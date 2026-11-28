@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import AdvancedSettings from './AdvancedSettings.svelte';
 import { demoSnapshot } from './lib/demo';
-import type { CapabilityInfo, EditModel, UiSettings } from './lib/types';
+import type { CapabilityInfo, EditModel, EditSpeed, UiSettings } from './lib/types';
 
 vi.mock('./lib/api', () => ({}));
 
@@ -60,13 +61,20 @@ async function open(
   capabilities: CapabilityInfo = base,
   updateSettings = vi.fn(),
   chooseOutput = vi.fn(async () => undefined),
-  options: { model?: EditModel; features?: string[] } = {},
+  options: {
+    model?: EditModel;
+    features?: string[];
+    speed?: EditSpeed | null;
+    addon?: EditModel;
+  } = {},
 ) {
   render(AdvancedSettings, {
     settings: { ...demoSnapshot().settings, task: 'edit', ...settings },
     editModel: options.model ?? editModel,
     capabilities,
     features: options.features ?? [],
+    speed: options.speed ?? null,
+    addon: options.addon,
     updateSettings,
     chooseOutput,
     refreshCapabilities: async () => true,
@@ -74,6 +82,51 @@ async function open(
   await fireEvent.click(screen.getByRole('button', { name: /Advanced/ }));
   return { updateSettings, chooseOutput };
 }
+
+const lightning: EditModel = demoSnapshot().edit.addons![0];
+
+describe('AdvancedSettings Steps with the Quality row', () => {
+  const withRow = (speed: EditSpeed) => ({ model: qwenQ3, addon: lightning, speed });
+
+  it('shows 4, disabled, with its reason, in Quick and writes nothing', async () => {
+    const { updateSettings } = await open(
+      { edit_steps: 30 },
+      base,
+      vi.fn(),
+      vi.fn(),
+      withRow('lightning'),
+    );
+    const steps = screen.getByLabelText('Steps') as HTMLInputElement;
+    expect(steps.disabled).toBe(true);
+    expect(steps.value).toBe('4');
+    expect(steps.title).toBe('Quick always runs 4 steps.');
+    expect(screen.getByText(/^Quick runs 4 steps\./).textContent?.replace(/\s+/g, ' ')).toBe(
+      'Quick runs 4 steps. The same seed with the same prompt and image repeats a result.',
+    );
+    await userEvent.setup().type(steps, '12');
+    expect(steps.value).toBe('4');
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it('keeps the saved number for Best, enabled', async () => {
+    await open({ edit_steps: 30 }, base, vi.fn(), vi.fn(), withRow('full'));
+    const steps = screen.getByLabelText('Steps') as HTMLInputElement;
+    expect(steps.disabled).toBe(false);
+    expect(steps.value).toBe('30');
+    expect(steps.title).toBe('');
+    expect(screen.getByText(/is tuned for 40 steps\./).textContent?.replace(/\s+/g, ' ')).toContain(
+      'is tuned for 40 steps. The same seed',
+    );
+  });
+
+  it('does not move Edit size in Quick on a Mac', async () => {
+    await open({}, macCaps, vi.fn(), vi.fn(), withRow('lightning'));
+    const quick = (screen.getByLabelText('Edit size') as HTMLSelectElement).value;
+    cleanup();
+    await open({}, macCaps, vi.fn(), vi.fn(), withRow('full'));
+    expect((screen.getByLabelText('Edit size') as HTMLSelectElement).value).toBe(quick);
+  });
+});
 
 describe('AdvancedSettings for Edit', () => {
   it('shows the Size, steps, seed summary and omits photo/video output controls', async () => {

@@ -81,6 +81,7 @@ from localsr.protocol.messages import (
 from localsr.worker.request_validation import (
     InvalidRequest,
     usable_job_id,
+    validate_edit_job,
     validate_image_job,
     validate_patch_request,
     validate_probe,
@@ -223,6 +224,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         "image_16bit",
         "edit_placement",
         "edit_expert",
+        # `speed` and `lightning_lora_path` on an edit_job_request.
+        "edit_lightning",
         "precision_auto",
         # stage_picture_max_dimension on a photo job and the stage_result message.
         "stage_results",
@@ -232,6 +235,11 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     for feature in REQUIRED_STEP_FEATURES + (DEV_STEP_FEATURES if dev_steps_enabled() else ()):
         if feature not in features:
             features.append(feature)
+    # A repair stage may name the catalog's inpainting model (MI-GAN) for its wide marks.
+    from localsr.core.repair import has_onnxruntime
+
+    if has_onnxruntime():
+        features.append("image_repair_model")
     features.append("compare_regions")
     features.append("preview_regions")
     features.append("patch_preview")
@@ -916,6 +924,8 @@ class WorkerServer:
                     self._run_image_job(data)
 
                 elif req_type == "edit_job_request":
+                    if not _accepts(data, validate_edit_job):
+                        continue
                     job_id = str(data.get("job_id") or "")
                     self._activate_job(job_id)
                     try:
@@ -2610,6 +2620,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.media_codecs",
     "localsr.core.model_adapter",
     "localsr.core.onnx_runtime",
+    "localsr.core.repair",
     "localsr.core.steps",
     "localsr.core.video_engines",
     "localsr.core.video_io",

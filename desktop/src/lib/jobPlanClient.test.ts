@@ -227,6 +227,32 @@ describe('jobPlanClient', () => {
     ).toThrow();
   });
 
+  it('plans the Lightning file for Quick only on an engine that runs it', () => {
+    const snapshot = demoSnapshot();
+    const settings: UiSettings = {
+      ...snapshot.settings,
+      task: 'edit',
+      edit_model_id: 'qwen_edit_2511_q2_k',
+    };
+    expect(planLocally(snapshot, settings).map((stage) => stage.kind)).toEqual(['edit']);
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'demo',
+      engine_version: '0.7.0',
+      features: ['image_edit', 'edit_lightning'],
+      model_formats: [],
+      video_engines: [],
+    };
+    const quick = planLocally(snapshot, settings);
+    expect(quick.map((stage) => [stage.kind, stage.edit_model_id])).toEqual([
+      ['edit', 'qwen_edit_2511_q2_k'],
+      ['edit_addon', 'qwen_edit_2511_lightning_4step'],
+    ]);
+    expect(hydrateStage(quick[1], snapshot).editModel?.kind).toBe('speed_addon');
+    expect(planLocally(snapshot, { ...settings, edit_speed: 'full' })).toHaveLength(1);
+  });
+
   it('round-trips every stage in the parity fixture through hydrateStage and toHostStage', () => {
     const raw = JSON.parse(fs.readFileSync(FIXTURE_PATH, 'utf8')) as {
       cases: {
@@ -266,6 +292,26 @@ describe('jobPlanClient', () => {
 
     expect(planKey(base, { ...settings, output_scale: 2 }, options)).not.toBe(keyBase);
     expect(planKey(base, settings, { face_enabled: false, has_audio: false })).not.toBe(keyBase);
+  });
+
+  it('computes a new planKey when the Quick add-on or its engine feature appears', () => {
+    const base = demoSnapshot();
+    const settings: UiSettings = { ...base.settings, task: 'edit' };
+    const key = planKey(base, settings);
+    const installed = demoSnapshot();
+    installed.edit.addons![0].installed = true;
+    expect(planKey(installed, settings)).not.toBe(key);
+    const featured = demoSnapshot();
+    featured.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'demo',
+      engine_version: '0.7.0',
+      features: ['image_edit', 'edit_lightning'],
+      model_formats: [],
+      video_engines: [],
+    };
+    expect(planKey(featured, settings)).not.toBe(key);
   });
 
   it('calls planJob once inside Tauri without invoking resolvePlan and transitions loading -> ready', async () => {

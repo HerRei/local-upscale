@@ -1,4 +1,4 @@
-import { editFamilyLabel, editVariantName } from './editing';
+import { editAddonName, editFamilyLabel, editVariantName } from './editing';
 import { displayName } from './plan';
 import type { AppSnapshot } from './types';
 import { videoModelShortName } from './videoEngines';
@@ -26,6 +26,9 @@ export function modelDisplayName(
     return withVariant ? `${family} · ${editVariantName(edit)}` : family;
   }
 
+  const addon = snapshot.edit.addons?.find((item) => item.model_id === modelId);
+  if (addon) return editAddonName(addon);
+
   return 'a model';
 }
 
@@ -41,6 +44,7 @@ export function modelDownloadSize(
     ...(snapshot.catalog.interpolation_models ?? []),
     ...(snapshot.catalog.audio_models ?? []),
     ...snapshot.edit.models,
+    ...(snapshot.edit.addons ?? []),
   ].find((item) => item.model_id === modelId);
   return multi?.total_size_bytes ?? 0;
 }

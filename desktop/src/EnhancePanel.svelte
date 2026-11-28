@@ -127,6 +127,8 @@
     selectedVideoModel,
     editModel,
     editFit,
+    editSpeed,
+    editAddon,
     editRuntime,
     editingDevice,
     editSupported,
@@ -333,6 +335,20 @@
     );
   }, 0);
 
+  $: quickMissing = editSpeed === 'lightning' && editAddon && !editAddon.installed;
+  $: addonDownload = quickMissing && editAddon ? formatBytes(editAddon.total_size_bytes) : '';
+  $: bestSteps = settings.edit_steps || editModel?.default_steps || 40;
+  $: qualityTip = [
+    `Quick runs the edit in ${editAddon?.default_steps ?? 4} steps with Lightning, a small add-on for this model. Best runs the model's own ${editModel?.default_steps ?? 40} steps, or the number you set under Advanced, and takes several times as long.`,
+    editingDevice?.id === 'mps'
+      ? 'Measured on a 16 GB M1 Pro Mac at 512 px: 2.3 minutes with Quick, 20.6 with Best.'
+      : editingDevice && !editingDevice.is_integrated
+        ? 'Measured on a 16 GB graphics card: 24 seconds with Quick, 161 with Best.'
+        : '',
+    'Colour and look changes come out the same either way. Removing an object or replacing a background follows the instruction more reliably with Best. With Quick, another seed changes the result less.',
+  ]
+    .filter(Boolean)
+    .join(' ');
   $: costTime = startSeconds === null ? null : formatEta(startSeconds);
   $: planSteps = planLine(plan, settings, selectedMedia);
   $: activeJobMediaId = snapshot.runtime.active_job_id
@@ -687,6 +703,7 @@
                 {seeFixOnPhoto}
                 {showCropGuide}
                 mediaFacts={repairFacts}
+                repairDownload={downloads.stages.some((stage) => stage.kind === 'repair')}
                 {paintRepair}
                 {radioGroupKeydown}
                 {patchLink}
@@ -937,7 +954,7 @@
               aria-label="Stages"
               aria-busy={planState.status === 'loading' && !planState.first ? 'true' : undefined}
             >
-              {#each plan as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
+              {#each plan.filter((stage) => stage.kind !== 'edit_addon') as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
                 {@const name = stage.editModel
                   ? editFamilyLabel(stage.editModel.family)
                   : stage.custom !== undefined
@@ -984,6 +1001,34 @@
                 </div>
               {/each}
             </div>
+            {#if editSpeed}
+              <div class="panel-row">
+                <div class="panel-key">
+                  <span class="panel-label">Quality</span><HelpTip
+                    label="Quality"
+                    text={`${qualityTip}${addonDownload ? ` The first Quick edit downloads ${addonDownload}.` : ''}`}
+                  />
+                </div>
+                <div class="seg-inline" role="radiogroup" aria-label="Quality">
+                  <button
+                    role="radio"
+                    aria-checked={editSpeed === 'lightning'}
+                    class:active={editSpeed === 'lightning'}
+                    title={`${editAddon?.default_steps ?? 4} steps${addonDownload ? ` · ${addonDownload} download` : ''}`}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() => updateSettings({ edit_speed: 'lightning' })}>Quick</button
+                  >
+                  <button
+                    role="radio"
+                    aria-checked={editSpeed === 'full'}
+                    class:active={editSpeed === 'full'}
+                    title={`${bestSteps} steps`}
+                    on:keydown={radioGroupKeydown}
+                    on:click={() => updateSettings({ edit_speed: 'full' })}>Best</button
+                  >
+                </div>
+              </div>
+            {/if}
           </section>
         {/if}
 
@@ -1027,6 +1072,8 @@
           <AdvancedSettings
             {settings}
             {editModel}
+            speed={editSpeed}
+            addon={editAddon}
             capabilities={snapshot.capabilities}
             features={snapshot.engine?.features ?? []}
             updateSettings={chooseInAdvanced}

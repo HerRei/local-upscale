@@ -11,6 +11,9 @@ import {
   isSlowMotionResult,
   resultFps,
   interpolationLabel,
+  isStepModel,
+  libraryModelsForTask,
+  modelsForTask,
   pendingDownloads,
   presetDownload,
   resolvePlan,
@@ -33,6 +36,25 @@ describe('isSlowMotionResult', () => {
       false,
     );
     expect(isSlowMotionResult(undefined, original)).toBe(false);
+  });
+});
+
+describe('step models', () => {
+  it('keeps the background and Dust & scratches models out of every model choice', () => {
+    const snapshot = demoSnapshot();
+    const byId = (id: string) => snapshot.catalog.models.find((model) => model.model_id === id)!;
+    expect(isStepModel(byId('birefnet_general'))).toBe(true);
+    expect(isStepModel(byId('migan'))).toBe(true);
+    expect(isStepModel(byId('fbcnn_color'))).toBe(false);
+    const ids = (models: { model_id: string }[]) => models.map((model) => model.model_id);
+    for (const task of ['denoise', 'upscale'] as const) {
+      expect(ids(modelsForTask(snapshot, task))).not.toContain('migan');
+      expect(ids(libraryModelsForTask(snapshot.catalog.models, task, 'photo'))).not.toContain(
+        'migan',
+      );
+    }
+    expect(ids(modelsForTask(snapshot, 'denoise'))).toContain('fbcnn_color');
+    expect(choosePresetModel(snapshot, 'denoise', 'best')?.model_id).not.toBe('migan');
   });
 });
 
@@ -799,5 +821,52 @@ describe('model library resolution', () => {
 
     const photoPlan = resolvePlan(snapshot, { ...baseVideo, task: 'upscale' }, options);
     expect(photoPlan.some((stage) => stage.kind === 'deflicker')).toBe(false);
+  });
+});
+
+describe('the Quick add-on stage of an Edit', () => {
+  const edit = (installedAddon: boolean, speed?: 'full' | 'lightning') => {
+    const snapshot = demoSnapshot();
+    const model = snapshot.edit.models.find((entry) => entry.model_id === 'qwen_edit_2511_q2_k')!;
+    const addon = snapshot.edit.addons![0];
+    addon.installed = installedAddon;
+    const settings: UiSettings = {
+      ...snapshot.settings,
+      task: 'edit',
+      edit_model_id: model.model_id,
+      edit_speed: speed,
+    };
+    return {
+      model,
+      addon,
+      stages: resolvePlan(snapshot, settings, {
+        faceEnabled: false,
+        usingTemporalVideo: false,
+        editModel: model,
+        editAddon: addon,
+      }),
+    };
+  };
+
+  it('adds a second stage in Quick that the download total counts', () => {
+    const { model, addon, stages } = edit(false, 'lightning');
+    expect(stages.map((stage) => stage.kind)).toEqual(['edit', 'edit_addon']);
+    expect(stages[1]).toMatchObject({
+      role: 'step',
+      label: 'Quick',
+      installed: false,
+      canDownload: true,
+      sizeBytes: addon.total_size_bytes,
+    });
+    const pending = pendingDownloads(stages);
+    expect(pending.bytes).toBe(model.total_size_bytes + addon.total_size_bytes);
+    expect(Object.keys(pending.left).sort()).toEqual([model.model_id, addon.model_id].sort());
+  });
+
+  it('has one stage in Best, and none to download once the file is there', () => {
+    expect(edit(false, 'full').stages.map((stage) => stage.kind)).toEqual(['edit']);
+    const installed = edit(true, 'lightning');
+    expect(installed.stages[1].sizeBytes).toBe(0);
+    expect(pendingDownloads(installed.stages).bytes).toBe(installed.model.total_size_bytes);
   });
 });

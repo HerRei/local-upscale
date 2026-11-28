@@ -75,6 +75,9 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
     for model in MODEL_CATALOG:
         if model.stage_kind == "background":
             assert any(step.model_task in model.purposes for step in STEPS if step.model_task)
+        elif model.stage_kind == "inpaint":
+            # Dust & scratches runs it when the host names it on the repair stage.
+            assert model.model_id == "migan" and STEPS_BY_ID["repair"].requires_mask
         else:
             assert model.stage_kind in IMAGE_PIPELINE_STAGE_KINDS, model.model_id
         assert set(model.fixes) <= FIX_KINDS, model.model_id
@@ -218,6 +221,7 @@ def test_stabilise_is_a_shipped_video_geometry_step() -> None:
 
 
 def test_repair_is_a_shipped_photo_cleanup_step() -> None:
+    from localsr.core.model_catalog import MODEL_CATALOG
     from localsr.core.steps import REQUIRED_STEP_FEATURES, STEPS_BY_ID
 
     step = STEPS_BY_ID["repair"]
@@ -227,3 +231,7 @@ def test_repair_is_a_shipped_photo_cleanup_step() -> None:
     assert not step.dev_only and not step.needs_model
     assert step.required_feature == "image_repair"
     assert "image_repair" in REQUIRED_STEP_FEATURES
+    # Without a model it runs as before; with the catalog's inpainting model on the stage it
+    # fills the wide marks with it. The desktop derives the engine feature from the step.
+    assert step.model_task == "inpaint"
+    assert [m.model_id for m in MODEL_CATALOG if step.model_task in m.purposes] == ["migan"]

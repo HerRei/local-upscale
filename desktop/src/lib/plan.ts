@@ -1,3 +1,4 @@
+import { editSpeed } from './editing';
 import { formatBytes } from './format';
 import {
   FIX_ROW_LABELS,
@@ -152,6 +153,7 @@ export interface PlanStage {
     | 'face_restore'
     | 'video'
     | 'edit'
+    | 'edit_addon'
     | 'deflicker'
     | 'interpolate'
     | 'audio_denoise'
@@ -225,6 +227,23 @@ export function servesStep(model: CatalogModel, step: StepDefinition): boolean {
   return step.model_task !== null && model.purposes.includes(step.model_task);
 }
 
+/**
+ * The catalog model a step that runs without a model may use (Dust & scratches fills wider marks
+ * with MI-GAN): the one that serves the step's task, when the engine lists the step's feature
+ * with `_model` appended (`image_repair_model`). Mirrors `optional_step_model` in job_plan.rs.
+ */
+export function optionalStepModel(
+  models: readonly CatalogModel[],
+  step: StepDefinition,
+  features: readonly string[],
+): CatalogModel | undefined {
+  if (step.needs_model || step.model_task === null || step.required_feature === null) {
+    return undefined;
+  }
+  if (!features.includes(`${step.required_feature}_model`)) return undefined;
+  return models.find((model) => servesStep(model, step));
+}
+
 /** The catalog model a step stage runs: the chosen one, when it serves the step's task. */
 export function stepStageModel(
   models: CatalogModel[],
@@ -272,9 +291,13 @@ export function resolvePlan(
     usingTemporalVideo: boolean;
     selectedVideoModel?: CatalogVideoModel;
     editModel?: EditModel;
+    /** The speed add-on Quick would use with `editModel` (`editSpeedAddon`). */
+    editAddon?: EditModel;
     hasAudio?: boolean;
     /** Steps that need paint, which the open photo has; a step that needs it runs only then. */
     maskedSteps?: readonly string[];
+    /** The engine's features: a step with an optional model gets it only when the engine lists it. */
+    features?: readonly string[];
     /** The step registry; tests add steps that exist only in them. */
     steps?: readonly StepDefinition[];
   },
@@ -294,6 +317,21 @@ export function resolvePlan(
         needsFile: !model.installed && !model.automated_download_allowed,
         sizeBytes: model.installed ? 0 : model.total_size_bytes,
       });
+      // Quick runs the add-on too: a stage only the download code reads, so a missing file
+      // is fetched with the model. The Model list leaves it out.
+      const addon = options.editAddon;
+      if (addon && editSpeed(settings, model, addon) === 'lightning') {
+        stages.push({
+          kind: 'edit_addon',
+          role: 'step',
+          label: 'Quick',
+          editModel: addon,
+          installed: addon.installed,
+          canDownload: !addon.installed && addon.automated_download_allowed,
+          needsFile: !addon.installed && !addon.automated_download_allowed,
+          sizeBytes: addon.installed ? 0 : addon.total_size_bytes,
+        });
+      }
     }
     return stages;
   }
@@ -341,6 +379,11 @@ export function resolvePlan(
   });
   const stepStageRow = (step: StepDefinition, selection: StepStageSelection): PlanStage => {
     const kind = step.id as PlanStage['kind'];
+    const optional = optionalStepModel(snapshot.catalog.models, step, options.features ?? []);
+    if (optional) {
+      // Runs without it, uses it when named: the row waits for the download like a fix.
+      return stageFor(kind, 'step', step.label, optional) ?? missingStage(kind, 'step', step.label);
+    }
     if (step.needs_model) {
       // Like a fix: the chosen model's row, or a row that waits for one.
       const model = stepStageModel(snapshot.catalog.models, step, selection);
@@ -614,6 +657,14 @@ export function withKeptBytes(
   return next;
 }
 
+/**
+ * A model that only a step uses (background removal, the Dust & scratches fill): never an
+ * upscaler, a fix or Restore's model. Mirrors `validate_model_for_task` in commands.rs.
+ */
+export function isStepModel(model: CatalogModel): boolean {
+  return model.purposes.includes('background') || model.purposes.includes('inpaint');
+}
+
 export function modelsForTask(
   snapshot: AppSnapshot,
   task: TaskKind | '',
@@ -622,17 +673,12 @@ export function modelsForTask(
   if (task === 'denoise' || (task === 'video' && videoTask === 'denoise')) {
     return snapshot.catalog.models.filter(
       (model) =>
-        model.native_scale === 1 &&
-        !model.purposes.includes('face') &&
-        !model.purposes.includes('background'),
+        model.native_scale === 1 && !model.purposes.includes('face') && !isStepModel(model),
     );
   }
   if (task === 'upscale' || task === 'video') {
     return snapshot.catalog.models.filter(
-      (model) =>
-        model.native_scale > 1 &&
-        !model.purposes.includes('face') &&
-        !model.purposes.includes('background'),
+      (model) => model.native_scale > 1 && !model.purposes.includes('face') && !isStepModel(model),
     );
   }
   return [];
@@ -652,17 +698,13 @@ export function libraryModelsForTask(
       (model) =>
         model.native_scale === 1 &&
         !model.purposes.includes('face') &&
-        !model.purposes.includes('background') &&
+        !isStepModel(model) &&
         (!fix || fixesOf(model).includes(fix)),
     );
   if (task !== 'upscale' && task !== 'video') return [];
   return models
     .filter((model) => {
-      if (
-        model.native_scale <= 1 ||
-        model.purposes.includes('face') ||
-        model.purposes.includes('background')
-      )
+      if (model.native_scale <= 1 || model.purposes.includes('face') || isStepModel(model))
         return false;
       return content === 'illustration'
         ? model.purposes.some((purpose) => ['illustration', 'anime', 'general'].includes(purpose))

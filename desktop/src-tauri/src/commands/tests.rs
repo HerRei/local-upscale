@@ -3611,6 +3611,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_vae: "auto".into(),
                     edit_vram_limit_mb: None,
                     edit_allow_any_size: None,
+                    speed: "full".into(),
                 },
             ),
         ),
@@ -3633,6 +3634,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                     edit_vae: "auto".into(),
                     edit_vram_limit_mb: None,
                     edit_allow_any_size: None,
+                    speed: "full".into(),
                 },
             ),
         ),
@@ -4313,6 +4315,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
             edit_vae: "auto".into(),
             edit_vram_limit_mb: None,
             edit_allow_any_size: None,
+            speed: "full".into(),
         },
     )
     .unwrap();
@@ -4397,6 +4400,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         edit_vae: vae.into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        speed: "full".into(),
     };
 
     // Old engine without edit_placement: auto succeeds and omits placement fields from the wire.
@@ -4434,6 +4438,205 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
     let latest: Value = serde_json::from_str(&next.request_json).unwrap();
     assert_eq!(latest["data"]["edit_text_encoder"], "cpu");
     assert_eq!(latest["data"]["edit_vae"], "gpu");
+}
+
+#[test]
+fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(&dir.path().join("app"))).unwrap();
+    let install = |model: &crate::editing::EditModel| {
+        let folder = state.paths.model_root.join(&model.family);
+        fs::create_dir_all(&folder).unwrap();
+        for file in &model.files {
+            fs::File::create(folder.join(&file.filename))
+                .unwrap()
+                .set_len(file.size_bytes)
+                .unwrap();
+        }
+    };
+    let qwen = crate::editing::catalog_in(&state.model_root())
+        .unwrap()
+        .into_iter()
+        .find(|m| m.model_id == "qwen_edit_2511_q2_k")
+        .unwrap();
+    install(&qwen);
+    let sd_cli = dir.path().join("sd-cli");
+    fs::write(&sd_cli, b"rt").unwrap();
+    *lock(&state.edit_runtime).unwrap() = sd_cli.to_string_lossy().into_owned();
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "old".into(),
+        engine_version: "0.6.3".into(),
+        features: vec!["image_edit".into()],
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    lock(&state.capabilities)
+        .unwrap()
+        .devices
+        .push(crate::types::DeviceInfo {
+            id: "mps".into(),
+            device_type: "mps".into(),
+            name: "Apple GPU".into(),
+            ..Default::default()
+        });
+    let photo = dir.path().join("photo.png");
+    fs::write(&photo, b"png").unwrap();
+    state.grants.grant_media_file(&photo);
+    {
+        let db = lock(&state.database).unwrap();
+        db.insert_media("m1", photo.to_str().unwrap(), "photo.png", "image")
+            .unwrap();
+        db.update_media_probe(
+            photo.to_str().unwrap(),
+            "image",
+            512,
+            512,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            false,
+            "",
+        )
+        .unwrap();
+    }
+    let input = |speed: &str| crate::editing::StartEditInput {
+        media_id: "m1".into(),
+        model_id: qwen.model_id.clone(),
+        prompt: "Remove the scratches".into(),
+        runtime_path: String::new(),
+        device: "mps".into(),
+        max_dimension: 512,
+        steps: 40,
+        seed: 42,
+        accepted_terms: false,
+        output_directory: String::new(),
+        edit_text_encoder: "auto".into(),
+        edit_vae: "auto".into(),
+        edit_vram_limit_mb: None,
+        edit_allow_any_size: None,
+        speed: speed.into(),
+    };
+    let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
+
+    // An engine without the feature would ignore the speed and run 40 steps.
+    let error = start_edit_checked(&state, input("lightning")).unwrap_err();
+    assert!(error.to_string().contains("cannot run Quick"), "{error}");
+    assert!(queued().is_none());
+    lock(&state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("edit_lightning".into());
+    // Without the file nothing is queued, and the message says what is missing.
+    let error = start_edit_checked(&state, input("lightning")).unwrap_err();
+    assert!(error.to_string().contains("not downloaded"), "{error}");
+    assert!(queued().is_none());
+    assert!(start_edit_checked(&state, input("turbo")).is_err());
+    assert!(queued().is_none());
+
+    let addons = crate::editing::addons_in(&state.model_root()).unwrap();
+    install(&addons[0]);
+    start_edit_checked(&state, input("lightning")).unwrap();
+    let job = queued().unwrap();
+    let wire: Value = serde_json::from_str(&job.request_json).unwrap();
+    assert_eq!(wire["data"]["speed"], "lightning");
+    assert_eq!(
+        wire["data"]["lightning_lora_path"],
+        json!(state
+            .model_root()
+            .join("qwen-image-edit-2511")
+            .join("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors")
+            .to_string_lossy())
+    );
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&job.id, "completed", "", "")
+        .unwrap();
+
+    // Best sends neither field, so engines that do not know them take the request.
+    start_edit_checked(&state, input("full")).unwrap();
+    let wire: Value = serde_json::from_str(&queued().unwrap().request_json).unwrap();
+    assert!(wire["data"].get("speed").is_none());
+    assert!(wire["data"].get("lightning_lora_path").is_none());
+}
+
+#[test]
+fn plan_job_adds_the_quick_add_on_stage_by_the_saved_speed_and_the_default_rule() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(&dir.path().join("app"))).unwrap();
+    let edit_settings = |speed: Option<&str>| UiSettings {
+        task: "edit".into(),
+        edit_model_id: "qwen_edit_2511_q2_k".into(),
+        edit_speed: speed.map(str::to_owned),
+        ..UiSettings::default()
+    };
+    let kinds = |settings: UiSettings| {
+        plan_job_checked(&state, settings, PlanJobOptions::default())
+            .unwrap()
+            .into_iter()
+            .map(|stage| (stage.kind, stage.edit_model_id, stage.size_bytes))
+            .collect::<Vec<_>>()
+    };
+    let qwen_size: u64 = crate::editing::catalog_in(&state.model_root())
+        .unwrap()
+        .into_iter()
+        .find(|m| m.model_id == "qwen_edit_2511_q2_k")
+        .unwrap()
+        .total_size_bytes;
+    let lightning = Some("qwen_edit_2511_lightning_4step".to_owned());
+    // An engine without edit_lightning offers no Quick.
+    assert_eq!(kinds(edit_settings(Some("lightning"))).len(), 1);
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "new".into(),
+        engine_version: "0.7.0".into(),
+        features: vec!["image_edit".into(), "edit_lightning".into()],
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    // Nothing chosen and nothing installed: Quick, and both downloads are counted.
+    assert_eq!(
+        kinds(edit_settings(None)),
+        vec![
+            (
+                "edit".to_owned(),
+                Some("qwen_edit_2511_q2_k".to_owned()),
+                qwen_size
+            ),
+            ("edit_addon".to_owned(), lightning.clone(), 849_608_296),
+        ]
+    );
+    assert_eq!(kinds(edit_settings(Some("full"))).len(), 1);
+    // The model installed before Quick existed: Best until the user chooses.
+    let folder = state.paths.model_root.join("qwen-image-edit-2511");
+    fs::create_dir_all(&folder).unwrap();
+    for model in crate::editing::catalog_in(&state.model_root()).unwrap() {
+        if model.model_id == "qwen_edit_2511_q2_k" {
+            for file in &model.files {
+                fs::File::create(folder.join(&file.filename))
+                    .unwrap()
+                    .set_len(file.size_bytes)
+                    .unwrap();
+            }
+        }
+    }
+    assert_eq!(kinds(edit_settings(None)).len(), 1);
+    assert_eq!(
+        kinds(edit_settings(Some("lightning")))[1],
+        ("edit_addon".to_owned(), lightning, 849_608_296)
+    );
+    // FLUX.2 klein has no add-on.
+    let mut flux = edit_settings(Some("lightning"));
+    flux.edit_model_id = "flux2_klein_4b_q4_0".into();
+    assert_eq!(kinds(flux).len(), 1);
 }
 
 #[test]
@@ -4508,6 +4711,19 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         ..UiSettings::default()
     };
     assert!(validate_settings(&bad_settings).is_err());
+    // The saved quality is unset (old settings files), full or lightning.
+    for (speed, valid) in [
+        (None, true),
+        (Some("full"), true),
+        (Some("lightning"), true),
+        (Some("fast"), false),
+    ] {
+        let settings = UiSettings {
+            edit_speed: speed.map(str::to_owned),
+            ..UiSettings::default()
+        };
+        assert_eq!(validate_settings(&settings).is_ok(), valid, "{speed:?}");
+    }
     assert!(validate_settings(&UiSettings {
         edit_text_encoder: "tpu".into(),
         ..UiSettings::default()
@@ -4542,6 +4758,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        speed: "full".into(),
     };
 
     // Old engine without edit_expert refuses non-default settings overrides.
@@ -6192,6 +6409,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
 
     let catalog_edit_model = crate::editing::EditModel {
         model_id: "qwen_edit_2511_q2_k".into(),
+        kind: None,
+        speed: None,
         name: "Qwen Image Edit 2511".into(),
         family: "qwen-image-edit-2511".into(),
         quantization: "Q2_K".into(),
@@ -6226,6 +6445,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        speed: "full".into(),
     };
     let custom_edit_model = crate::editing::EditModel {
         model_id: "__custom__".into(),
@@ -6247,6 +6467,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         edit_vae: "auto".into(),
         edit_vram_limit_mb: None,
         edit_allow_any_size: None,
+        speed: "full".into(),
     };
     let custom_files = std::collections::BTreeMap::from([
         ("diffusion".into(), "/custom/flux.gguf".into()),
@@ -6353,6 +6574,29 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 None,
                 0,
                 false,
+                None,
+            ))
+            .unwrap(),
+        ),
+        (
+            "edit_lightning",
+            serde_json::to_value(build_edit_request(
+                "sample-edit-lightning",
+                "/in/photo.png",
+                Path::new("/out/photo_localsr_edit_quick.png"),
+                &catalog_edit_model,
+                "/models/qwen-image-edit-2511".into(),
+                Path::new("/bin/sd-cli"),
+                &crate::editing::StartEditInput {
+                    speed: "lightning".into(),
+                    ..catalog_edit_input.clone()
+                },
+                None,
+                0,
+                false,
+                Some(Path::new(
+                    "/models/qwen-image-edit-2511/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors",
+                )),
             ))
             .unwrap(),
         ),
@@ -6369,6 +6613,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 Some(custom_files),
                 0,
                 false,
+                None,
             ))
             .unwrap(),
         ),
@@ -6874,17 +7119,23 @@ fn preview_regions_go_only_to_an_engine_that_has_them() {
 
 #[test]
 fn background_models_cannot_be_used_for_primary_or_fix_tasks() {
-    let model = crate::catalog::bundled_catalog()
-        .unwrap()
-        .models
-        .into_iter()
-        .find(|model| model.model_id == "birefnet_general")
-        .unwrap();
-    for task in ["denoise", "upscale", "video"] {
-        assert!(validate_model_for_task(&model, task).is_err());
-    }
-    for fix in ["blur", "noise", "jpeg", "colour"] {
-        assert!(!crate::job_plan::fits_fix(&model, fix));
+    // MI-GAN, the Dust & scratches model, is a 1x model that Restore must not take either.
+    for id in ["birefnet_general", "migan"] {
+        let model = crate::catalog::bundled_catalog()
+            .unwrap()
+            .models
+            .into_iter()
+            .find(|model| model.model_id == id)
+            .unwrap();
+        for task in ["denoise", "upscale", "video"] {
+            assert!(
+                validate_model_for_task(&model, task).is_err(),
+                "{id} {task}"
+            );
+        }
+        for fix in ["blur", "noise", "jpeg", "colour"] {
+            assert!(!crate::job_plan::fits_fix(&model, fix));
+        }
     }
 }
 
@@ -7012,6 +7263,65 @@ fn estimate_start_waits_for_two_measured_runs_of_the_same_work() {
         }
     )
     .is_err());
+}
+
+#[test]
+fn estimate_edit_needs_two_runs() {
+    let (_directory, state) = estimate_state();
+    let input = |speed: &str, steps: u32| crate::editing::StartEditInput {
+        media_id: "c".into(),
+        model_id: "qwen_edit_2511_q2_k".into(),
+        prompt: "Warmer light".into(),
+        runtime_path: String::new(),
+        device: "mps".into(),
+        max_dimension: 512,
+        steps,
+        seed: 1,
+        accepted_terms: false,
+        output_directory: String::new(),
+        edit_text_encoder: "auto".into(),
+        edit_vae: "auto".into(),
+        edit_vram_limit_mb: None,
+        edit_allow_any_size: None,
+        speed: speed.into(),
+    };
+    let ask =
+        |speed: &str, steps: u32| estimate_edit_checked(&state, &input(speed, steps)).unwrap();
+    // The model and the add-on are not downloaded: the estimate is for after Start fetched them.
+    assert_eq!(ask("lightning", 4), None);
+
+    // Finished edits of Quick and of Best, measured on the other two photos of the same size.
+    let finish = |media: &str, speed: &str, steps: u32, seconds: f64| {
+        let mut data = json!({"model_id": "qwen_edit_2511_q2_k", "device": "mps",
+            "steps": steps, "max_dimension": 512, "prompt": "Warmer light", "seed": 1});
+        if speed == "lightning" {
+            data["speed"] = json!("lightning");
+        }
+        let request = json!({"type": "edit_job_request", "data": data}).to_string();
+        let database = lock(&state.database).unwrap();
+        let id = format!("{media}-{speed}-{seconds}");
+        database.insert_job(&id, media, &request).unwrap();
+        database
+            .finish_job(&id, "completed", "out.png", "")
+            .unwrap();
+        database.record_job_duration(&id, seconds).unwrap();
+    };
+    finish("a", "lightning", 4, 400.0);
+    assert_eq!(ask("lightning", 4), None, "one run is not enough");
+    finish("b", "lightning", 4, 140.0);
+    assert_eq!(ask("lightning", 4), Some(140.0));
+    finish("a", "lightning", 4, 150.0);
+    // The lower middle of the three, not the newest or the average.
+    assert_eq!(ask("lightning", 4), Some(150.0));
+    // Best, other steps and a model that was never run have no runs of their own.
+    assert_eq!(ask("full", 40), None);
+    assert_eq!(ask("lightning", 8), None);
+    // Settings Start would refuse are an error, not a number.
+    assert!(estimate_edit_checked(&state, &input("turbo", 4)).is_err());
+    // Your own files have no number.
+    let mut own = input("full", 40);
+    own.model_id = crate::editing::CUSTOM_EDIT_MODEL_ID.into();
+    assert_eq!(estimate_edit_checked(&state, &own).unwrap(), None);
 }
 
 #[test]
@@ -7337,15 +7647,15 @@ mod repair {
         let (_directory, state) = repairing_state();
         for id in ["a", "b"] {
             set_repair_strokes_checked(&state, id, &[paint(10.0, 10.0)]).unwrap();
-            let path = repair_mask_path(&state, id).unwrap().unwrap();
+            let path = repair_mask_path(&state, id, true).unwrap().unwrap();
             assert!(path.is_file(), "{path:?}");
         }
         assert_eq!(mask_files(&state), ["a-1.png", "b-1.png"]);
         // A newer state of the paint replaces the older file on its first use.
         set_repair_strokes_checked(&state, "a", &[paint(20.0, 20.0)]).unwrap();
-        repair_mask_path(&state, "a").unwrap().unwrap();
+        repair_mask_path(&state, "a", true).unwrap().unwrap();
         assert_eq!(mask_files(&state), ["a-2.png", "b-1.png"]);
-        assert!(repair_mask_path(&state, "c").unwrap().is_none());
+        assert!(repair_mask_path(&state, "c", true).unwrap().is_none());
         remove_media_checked(&state, "a").unwrap();
         assert_eq!(mask_files(&state), ["b-1.png"]);
         clear_media_checked(&state).unwrap();
@@ -7391,6 +7701,246 @@ mod repair {
         let plain = &requests[1];
         assert!(!steps(plain).contains(&"repair".to_owned()));
         assert_eq!(steps(plain).len(), steps(painted).len() - 1);
+    }
+
+    #[test]
+    fn a_painted_photo_gets_an_estimate() {
+        let (_directory, state) = repairing_state();
+        for id in ["a", "b", "c"] {
+            set_repair_strokes_checked(&state, id, &[paint(10.0, 10.0)]).unwrap();
+        }
+        let painted = |ids: &[&str]| StartBatchInput {
+            media_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            step_stages: vec![repair_step()],
+            ..estimate_input(4)
+        };
+        let ask = |ids: &[&str]| {
+            estimate_start_checked(
+                &state,
+                ids.iter().map(|id| (*id).to_owned()).collect(),
+                painted(ids),
+            )
+            .unwrap()
+        };
+        assert_eq!(ask(&["c"]), None);
+        for (media, seconds) in [("a", 12.0), ("b", 4.0)] {
+            start_jobs_checked(&state, painted(&[media])).unwrap();
+            let job = lock(&state.database)
+                .unwrap()
+                .next_queued_job()
+                .unwrap()
+                .unwrap();
+            let database = lock(&state.database).unwrap();
+            database
+                .finish_job(&job.id, "completed", "out.png", "")
+                .unwrap();
+            database.record_job_duration(&job.id, seconds).unwrap();
+        }
+        // Each photo's job reads its own mask; the measured time of the same plan still counts.
+        assert_eq!(ask(&["c"]), Some(4.0));
+        // Asking draws no mask: only the two started photos have one.
+        assert_eq!(mask_files(&state), ["a-1.png", "b-1.png"]);
+        // Without paint the photo runs no repair, which is other work.
+        set_repair_strokes_checked(&state, "c", &[]).unwrap();
+        assert_eq!(ask(&["c"]), None);
+    }
+
+    /// The state of `repairing_state` with an engine that lists `image_repair_model`; MI-GAN is
+    /// installed at the returned path, or not installed at all.
+    fn repair_model_state(installed: bool) -> (tempfile::TempDir, Arc<AppState>, String) {
+        let (directory, state) = repairing_state();
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_repair_model".into());
+        let path = directory.path().join("migan.onnx");
+        fs::write(&path, "weights").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "migan" {
+                model.installed = installed;
+                model.installed_path = installed.then(|| path.clone());
+            }
+        }
+        (directory, state, path)
+    }
+
+    fn repair_stage(request: &serde_json::Value) -> Option<&serde_json::Value> {
+        request["data"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|stage| stage["step"] == "repair")
+    }
+
+    #[test]
+    fn a_painted_photo_carries_the_installed_model_and_an_unpainted_one_no_stage() {
+        let (_directory, state, path) = repair_model_state(true);
+        set_repair_strokes_checked(&state, "a", &[paint(10.0, 10.0)]).unwrap();
+        let mut both = estimate_input(4);
+        both.media_ids = vec!["a".into(), "b".into()];
+        both.batch_mode = true;
+        both.step_stages = vec![repair_step()];
+        start_jobs_checked(&state, both).unwrap();
+        let requests = queued_requests(&state);
+        let stage = repair_stage(&requests[0]).unwrap();
+        assert_eq!(stage["model_id"], "migan");
+        assert_eq!(stage["model_path"], path.as_str());
+        assert!(stage["mask_path"].as_str().unwrap().contains("a-1"));
+        assert!(repair_stage(&requests[1]).is_none());
+    }
+
+    #[test]
+    fn a_painted_photo_is_refused_while_the_model_is_missing() {
+        let (_directory, state, _path) = repair_model_state(false);
+        set_repair_strokes_checked(&state, "a", &[paint(10.0, 10.0)]).unwrap();
+        let mut both = estimate_input(4);
+        both.media_ids = vec!["a".into(), "b".into()];
+        both.batch_mode = true;
+        both.step_stages = vec![repair_step()];
+        let refused = start_jobs_checked(&state, both.clone())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("Choose or download the required models before starting."),
+            "{refused}"
+        );
+        assert!(queued_requests(&state).is_empty());
+        // Photos without marks need no model: the step is left out for them.
+        both.media_ids = vec!["b".into()];
+        both.batch_mode = false;
+        start_jobs_checked(&state, both).unwrap();
+        let requests = queued_requests(&state);
+        assert_eq!(requests.len(), 1);
+        assert!(repair_stage(&requests[0]).is_none());
+    }
+
+    #[test]
+    fn an_engine_without_the_model_feature_gets_the_stage_as_before() {
+        let (_directory, state, _path) = repair_model_state(true);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != "image_repair_model");
+        set_repair_strokes_checked(&state, "a", &[paint(10.0, 10.0)]).unwrap();
+        start_jobs_checked(&state, repair_alone(&["a"])).unwrap();
+        let requests = queued_requests(&state);
+        let stage = repair_stage(&requests[0]).unwrap();
+        assert!(stage.get("model_id").is_none_or(serde_json::Value::is_null));
+        assert!(stage
+            .get("model_path")
+            .is_none_or(serde_json::Value::is_null));
+        assert!(stage["mask_path"].is_string());
+    }
+
+    #[test]
+    fn a_queued_job_is_sent_with_the_model_path_of_the_day() {
+        let (directory, state, queued_path) = repair_model_state(true);
+        set_repair_strokes_checked(&state, "a", &[paint(10.0, 10.0)]).unwrap();
+        start_jobs_checked(&state, repair_alone(&["a"])).unwrap();
+        let queued: serde_json::Value = {
+            let job = lock(&state.database)
+                .unwrap()
+                .next_queued_job()
+                .unwrap()
+                .unwrap();
+            serde_json::from_str(&job.request_json).unwrap()
+        };
+        assert_eq!(
+            repair_stage(&queued).unwrap()["model_path"],
+            queued_path.as_str()
+        );
+        // The file moved (a changed model folder): the path sent is the installed one now.
+        let moved = directory.path().join("elsewhere.onnx");
+        fs::write(&moved, "weights").unwrap();
+        let moved = moved.to_string_lossy().into_owned();
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "migan" {
+                model.installed_path = Some(moved.clone());
+            }
+        }
+        for batch in [false, true] {
+            let mut sent = queued.clone();
+            if batch {
+                sent = serde_json::json!({"type": "image_batch_request", "data": {"jobs": [sent["data"].clone()]}});
+            }
+            use_current_programs(&state, &mut sent).unwrap();
+            let job = if batch {
+                &sent["data"]["jobs"][0]
+            } else {
+                &sent["data"]
+            };
+            let stage = job["stages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|stage| stage["step"] == "repair")
+                .unwrap();
+            assert_eq!(stage["model_path"], moved.as_str());
+        }
+        // Removed since it was queued: the job fails with the start's text.
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "migan" {
+                model.installed = false;
+                model.installed_path = None;
+            }
+        }
+        let mut sent = queued;
+        let error = use_current_programs(&state, &mut sent)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Choose or download the required models before starting."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_estimate_of_a_painted_photo_does_not_need_the_model() {
+        let (_directory, state, _path) = repair_model_state(false);
+        set_repair_strokes_checked(&state, "a", &[paint(10.0, 10.0)]).unwrap();
+        let input = StartBatchInput {
+            media_ids: vec!["a".into()],
+            step_stages: vec![repair_step()],
+            ..estimate_input(4)
+        };
+        assert_eq!(
+            estimate_start_checked(&state, vec!["a".into()], input).unwrap(),
+            None
+        );
+        assert_eq!(mask_files(&state), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_patch_of_a_painted_photo_names_the_missing_model() {
+        let (_directory, state, path) = repair_model_state(false);
+        set_repair_strokes_checked(&state, "a", &[paint(10.0, 10.0)]).unwrap();
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        let input = StartBatchInput {
+            media_ids: vec!["a".into()],
+            step_stages: vec![repair_step()],
+            ..estimate_input(4)
+        };
+        let plan = patch_plan(&state, input.clone(), &media).unwrap();
+        assert_eq!(plan.missing, ["migan"]);
+        assert_eq!(plan.stages[0].model_id.as_deref(), Some("migan"));
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "migan" {
+                model.installed = true;
+                model.installed_path = Some(path.clone());
+            }
+        }
+        let plan = patch_plan(&state, input, &media).unwrap();
+        assert!(plan.missing.is_empty());
+        assert_eq!(plan.stages[0].model_path.as_deref(), Some(path.as_str()));
     }
 
     #[test]

@@ -10,10 +10,13 @@
     displayName,
     fitFor,
     fixesOf,
+    isStepModel,
     libraryModelsForTask,
     modelsForTask,
     rightsAllowPreset,
+    servesStep,
   } from './lib/plan';
+  import { STEPS } from './lib/steps';
   import { chooseFixModel, fixQuality, rememberedFixModel } from './lib/fixStages';
   import { formatBytes } from './lib/format';
   import FileName from './FileName.svelte';
@@ -33,6 +36,7 @@
   import { estimateModelTrials, openCustomModelTutorial } from './lib/api';
   import {
     EDIT_FAMILIES,
+    EDIT_LIGHTNING_FEATURE,
     EDIT_FIT_LABELS,
     editDevice,
     editExpert,
@@ -40,8 +44,11 @@
     editFamilySummary,
     editFitFor,
     editHardwareLabel,
+    editAddonName,
     editRecommendedSize,
     editRuntimeLabel,
+    editSpeed,
+    editSpeedAddon,
     editVariantName,
   } from './lib/editing';
   import type {
@@ -174,7 +181,12 @@
   let estimateError = '';
   let runningTrials = false;
 
-  $: models = snapshot.catalog.models.filter((model) => !model.purposes.includes('background'));
+  $: models = snapshot.catalog.models.filter((model) => !isStepModel(model));
+  // A step's own model (MI-GAN for Dust & scratches, BiRefNet for the background) is nothing to
+  // choose: it is listed under Installed, where it can be read about and removed.
+  $: installedStepModels = snapshot.catalog.models.filter(
+    (model) => isStepModel(model) && model.installed,
+  );
   $: videoModels = snapshot.catalog.video_models;
   $: videoUnavailable = videoAvailability(
     videoModels,
@@ -188,6 +200,16 @@
       : [];
   $: audioModels = snapshot.catalog.audio_models ?? [];
   $: editModels = snapshot.edit.models;
+  // The speed add-ons (Quick's Lightning file) list with their model while the engine can use them.
+  $: editAddons = (snapshot.edit.addons ?? []).filter((addon) =>
+    (snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE),
+  );
+  $: chosenEdit =
+    settings.edit_model_id === '__custom__'
+      ? undefined
+      : editModels.find((model) => model.model_id === settings.edit_model_id);
+  $: chosenAddon = editSpeedAddon(chosenEdit, editAddons, snapshot.engine?.features ?? []);
+  $: quickApplies = editSpeed(settings, chosenEdit, chosenAddon) === 'lightning';
   $: customEdit = snapshot.edit.custom_model ?? undefined;
   $: interpolationModels = snapshot.catalog.interpolation_models ?? [];
   $: downloadMap = new Map(downloads.map((item) => [item.model_id, item]));
@@ -202,12 +224,13 @@
     snapshot.capabilities,
     editGpu,
     editExpert(settings, selectedEdit, editGpu, snapshot.engine?.features ?? []),
+    quickApplies && chosenEdit?.family === selectedEdit?.family ? chosenAddon : undefined,
   );
   $: editFit = (model: EditModel) => editFitFor(model, snapshot.capabilities, editGpu);
   $: installedVideoModels = videoModels.filter((model) => model.installed);
   $: installedInterpolationModels = interpolationModels.filter((model) => model.installed);
   $: installedAudioModels = audioModels.filter((model) => model.installed);
-  $: installedEditModels = editModels.filter((model) => model.installed);
+  $: installedEditModels = [...editModels, ...editAddons].filter((model) => model.installed);
   $: ownModels = customModels(settings);
   // Variants that cannot run here stay out of the way until asked for.
   $: onMac = editGpu?.id === 'mps';
@@ -327,12 +350,17 @@
     ...(audioModels.length
       ? [{ id: 'audio' as GroupId, label: 'Audio', count: audioModels.length }]
       : []),
-    { id: 'edit' as GroupId, label: 'Edit with a prompt', count: editModels.length },
+    {
+      id: 'edit' as GroupId,
+      label: 'Edit with a prompt',
+      count: editModels.length + editAddons.length,
+    },
     {
       id: 'installed' as GroupId,
       label: 'Installed',
       count:
         models.filter((model) => model.installed).length +
+        installedStepModels.length +
         installedVideoModels.length +
         installedInterpolationModels.length +
         installedAudioModels.length +
@@ -364,7 +392,7 @@
           (model) => model.native_scale === 1 && !model.purposes.includes('face'),
         );
       case 'installed':
-        return models.filter((model) => model.installed);
+        return [...models.filter((model) => model.installed), ...installedStepModels];
       default:
         return [];
     }
@@ -373,6 +401,7 @@
     models
       .filter((model) => model.installed)
       .reduce((total, model) => total + model.size_bytes, 0) +
+    installedStepModels.reduce((total, model) => total + model.size_bytes, 0) +
     installedVideoModels.reduce((total, model) => total + model.total_size_bytes, 0) +
     installedInterpolationModels.reduce((total, model) => total + model.total_size_bytes, 0) +
     installedAudioModels.reduce((total, model) => total + model.total_size_bytes, 0) +
@@ -380,6 +409,7 @@
   $: selectedEdit =
     (selectedId === '__custom__' ? customEdit : undefined) ??
     editModels.find((model) => model.model_id === selectedId) ??
+    editAddons.find((model) => model.model_id === selectedId) ??
     (group === 'edit'
       ? ((settings.edit_model_id === '__custom__' ? customEdit : undefined) ??
         editModels.find((model) => model.model_id === settings.edit_model_id) ??
@@ -402,7 +432,15 @@
   $: selected =
     selectedEdit || selectedAudio || selectedVideo || selectedInterpolation || selectedOwn
       ? undefined
-      : (models.find((model) => model.model_id === selectedId) ?? rows[0]);
+      : (snapshot.catalog.models.find((model) => model.model_id === selectedId) ?? rows[0]);
+  // What the selected model's row uses it for, when a step does: the warning under Remove.
+  $: selectedStep =
+    selected && isStepModel(selected)
+      ? STEPS.find((step) => servesStep(selected, step))
+      : undefined;
+  $: selectedStepTicked = Boolean(
+    selectedStep && (settings.step_stages ?? []).some((entry) => entry.step === selectedStep.id),
+  );
   // The accelerator the selected hardware will use for a model: the Neural Engine on a Mac,
   // an Intel NPU elsewhere. Memoised per model id: rows and details read it on every render.
   $: accelerator = (model: CatalogModel) =>
@@ -489,18 +527,21 @@
       termsAccepted = false;
       return;
     }
-    const edit = editModels.find((item) => item.model_id === modelId);
+    const edit = [...editModels, ...editAddons].find((item) => item.model_id === modelId);
     if (edit) {
       group = 'edit';
-      if (editFit(edit) === 'too_heavy') showHeavyEdit = true;
+      if (!edit.kind && editFit(edit) === 'too_heavy') showHeavyEdit = true;
       selectedId = modelId;
       termsAccepted = false;
       return;
     }
-    const image = models.find((item) => item.model_id === modelId);
+    const image = snapshot.catalog.models.find((item) => item.model_id === modelId);
     if (!image) return;
     if (jobModels.some((item) => item.model_id === modelId)) {
       group = 'job';
+    } else if (isStepModel(image)) {
+      // A step's model is only ever listed under Installed.
+      group = 'installed';
     } else if (image.purposes.includes('face')) {
       // Face models have no group of their own any more; installed ones stay removable.
       group = 'installed';
@@ -986,6 +1027,33 @@
                 </div>
               </button>
             {/each}
+            {#if shown.length}
+              {#each editAddons.filter((addon) => addon.family === family.id) as addon (addon.model_id)}
+                {@const dl = downloadMap.get(addon.model_id)}
+                {@const dlError = downloadErrors[addon.model_id]}
+                <button
+                  class="row"
+                  type="button"
+                  class:selected={selectedEdit?.model_id === addon.model_id}
+                  aria-pressed={selectedEdit?.model_id === addon.model_id}
+                  on:click={() => selectRow(addon)}
+                >
+                  <div>
+                    <div class="name">
+                      {editAddonName(addon)}<small class="tech">LoRA</small>
+                    </div>
+                    <div class="role">For Quick quality</div>
+                  </div>
+                  <div class="right">
+                    <b>{formatBytes(addon.total_size_bytes)}</b>{#if dl}<span
+                        class:downloading={dl.status === 'downloading'}
+                        >{dl.status === 'queued' ? 'Waiting' : 'Downloading'}</span
+                      >{:else if dlError}<span class="error">Failed</span
+                      >{:else if addon.installed}<span class="ok">Installed</span>{/if}
+                  </div>
+                </button>
+              {/each}
+            {/if}
           {/each}
           {#if heavyEditCount}
             <button
@@ -1259,8 +1327,12 @@
                 class:selected={selectedEdit?.model_id === model.model_id}
               >
                 <button class="row-select" type="button" on:click={() => selectRow(model)}>
-                  <div class="name">{model.name}</div>
-                  <div class="role">Edit with a prompt · {model.files.length} components</div>
+                  <div class="name">{model.kind ? editAddonName(model) : model.name}</div>
+                  <div class="role">
+                    {model.kind
+                      ? 'Edit with a prompt · add-on for Quick'
+                      : `Edit with a prompt · ${model.files.length} components`}
+                  </div>
                 </button>
                 <div class="right">
                   <b>{formatBytes(model.total_size_bytes)}</b><span class="ok">Verified</span>
@@ -1571,14 +1643,27 @@
         {:else if selectedEdit && group !== 'own'}
           {@const fit = editFit(selectedEdit)}
           {@const isCustomEdit = selectedEdit.model_id === '__custom__'}
+          {@const isAddon = Boolean(selectedEdit.kind)}
           <div>
-            <h3>{isCustomEdit ? editFamilyLabel(selectedEdit.family) : selectedEdit.name}</h3>
+            <h3>
+              {isCustomEdit
+                ? editFamilyLabel(selectedEdit.family)
+                : isAddon
+                  ? editAddonName(selectedEdit)
+                  : selectedEdit.name}
+            </h3>
             <div class="role">
-              {editFamilyLabel(selectedEdit.family)} · {selectedEdit.files.length} components
+              {#if isAddon}{editFamilyLabel(selectedEdit.family)} · add-on{:else}{editFamilyLabel(
+                  selectedEdit.family,
+                )} · {selectedEdit.files.length} components{/if}
             </div>
           </div>
           <p class="model-description">
-            {#if isCustomEdit}
+            {#if isAddon}
+              Lets {editFamilyLabel(selectedEdit.family)} finish an edit in {selectedEdit.default_steps}
+              steps in place of 40. Edit uses it when Quality is Quick. One file serves every size of
+              the model.
+            {:else if isCustomEdit}
               {editFamilySummary(selectedEdit.family)}. Local files stay where they are, and the
               memory check uses their real sizes.
             {:else}
@@ -1591,20 +1676,27 @@
               <dt>{isCustomEdit ? 'Size' : 'Download'}</dt>
               <dd>{formatBytes(selectedEdit.total_size_bytes)}</dd>
             </div>
-            <div>
-              <dt>Needs</dt>
-              <dd>
-                {onMac
-                  ? `${selectedEdit.min_unified_memory_gb} GB memory`
-                  : `${selectedEdit.min_vram_gb} GB GPU memory`}
-              </dd>
-            </div>
-            <div>
-              <dt>Largest edit here</dt>
-              <dd>{editLimit} px</dd>
-            </div>
+            {#if isAddon}
+              <div>
+                <dt>Steps</dt>
+                <dd>{selectedEdit.default_steps}</dd>
+              </div>
+            {:else}
+              <div>
+                <dt>Needs</dt>
+                <dd>
+                  {onMac
+                    ? `${selectedEdit.min_unified_memory_gb} GB memory`
+                    : `${selectedEdit.min_vram_gb} GB GPU memory`}
+                </dd>
+              </div>
+              <div>
+                <dt>Largest edit here</dt>
+                <dd>{editLimit} px</dd>
+              </div>
+            {/if}
           </dl>
-          {#if fit !== 'unknown'}
+          {#if fit !== 'unknown' && !isAddon}
             <div class="fit">
               <i class:warn={fit !== 'runs'}></i>{EDIT_FIT_LABELS[fit]} · {editHardwareLabel(
                 snapshot.capabilities,
@@ -1644,12 +1736,17 @@
               )}
               <div>
                 <dt>Format</dt>
-                <dd>GGUF {selectedEdit.quantization} · {selectedEdit.files.length} files</dd>
+                <dd>
+                  {#if isAddon}LoRA · safetensors · {selectedEdit.files.length} file{selectedEdit
+                      .files.length === 1
+                      ? ''
+                      : 's'}{:else}GGUF {selectedEdit.quantization} · {selectedEdit.files.length} files{/if}
+                </dd>
               </div>
-              <div>
-                <dt>Runtime</dt>
-                <dd>stable-diffusion.cpp · {editRuntimeLabel(editGpu)}</dd>
-              </div>
+              {#if !isAddon}<div>
+                  <dt>Runtime</dt>
+                  <dd>stable-diffusion.cpp · {editRuntimeLabel(editGpu)}</dd>
+                </div>{/if}
               {@render integrityAndRights(
                 selectedEdit.terms_acceptance_required
                   ? 'Research license · review the terms'
@@ -1703,7 +1800,7 @@
               {:else}
                 <div class="installed-badge">✓ Installed · integrity checked before use</div>
               {/if}
-              {#if context.slot === 'edit' || context.task === 'edit'}
+              {#if !isAddon && (context.slot === 'edit' || context.task === 'edit')}
                 <button
                   class="button"
                   type="button"
@@ -1718,6 +1815,13 @@
                   disabled={busy}
                   on:click={() => void remove(selectedEdit)}>Remove from this computer</button
                 >
+                {#if isAddon && quickApplies && chosenAddon?.model_id === selectedEdit.model_id}
+                  <p class="inline-warning">
+                    Quick uses this file. Removing it means a {formatBytes(
+                      selectedEdit.total_size_bytes,
+                    )} download again.
+                  </p>
+                {/if}
               {/if}
             {/if}
           </div>
@@ -1735,27 +1839,31 @@
           {/if}
           <p class="model-description">{selected.description}</p>
           <dl class="facts">
-            <div>
-              <dt>Scale</dt>
-              <dd>×{selected.native_scale}</dd>
-            </div>
+            {#if !selectedStep}
+              <div>
+                <dt>Scale</dt>
+                <dd>×{selected.native_scale}</dd>
+              </div>
+            {/if}
             <div>
               <dt>Download</dt>
               <dd>{formatBytes(selected.size_bytes)}</dd>
             </div>
-            <div>
-              <dt>Memory while running</dt>
-              <dd>{memoryLabel(selected)}</dd>
-            </div>
-            <div>
-              <dt>Speed</dt>
-              <dd>{speedLabel(selected)}</dd>
-            </div>
-            {#if accelerator(selected)}
+            {#if !selectedStep}
               <div>
-                <dt>Runs on</dt>
-                <dd>{accelerator(selected)}</dd>
+                <dt>Memory while running</dt>
+                <dd>{memoryLabel(selected)}</dd>
               </div>
+              <div>
+                <dt>Speed</dt>
+                <dd>{speedLabel(selected)}</dd>
+              </div>
+              {#if accelerator(selected)}
+                <div>
+                  <dt>Runs on</dt>
+                  <dd>{accelerator(selected)}</dd>
+                </div>
+              {/if}
             {/if}
           </dl>
           {#if fitLines.get(selected.model_id)}
@@ -1771,10 +1879,12 @@
               selected.author,
               selected.source_url,
             )}
-            <div>
-              <dt>Architecture</dt>
-              <dd>{selected.architecture} · Spandrel</dd>
-            </div>
+            {#if !selectedStep}
+              <div>
+                <dt>Architecture</dt>
+                <dd>{selected.architecture} · Spandrel</dd>
+              </div>
+            {/if}
             <div>
               <dt>File</dt>
               <dd><FileName name={selected.filename} /></dd>
@@ -1892,6 +2002,12 @@
                 <p class="inline-warning">
                   {selected.model_id === bestId ? 'Best' : 'Quick'} uses this model. Removing it means
                   the preset needs a {formatBytes(selected.size_bytes)} download again.
+                </p>
+              {:else if selectedStep && selectedStepTicked}
+                <p class="inline-warning">
+                  {selectedStep.label} uses this model. Removing it means a {formatBytes(
+                    selected.size_bytes,
+                  )} download again.
                 </p>
               {/if}
             {/if}

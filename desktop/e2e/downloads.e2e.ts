@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastOnPage, openApp, showPane } from './app';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
-import { ready, upscale, withOutputs } from './fixtures';
+import { qwenMac16, ready, scratchedModel, upscale, withOutputs } from './fixtures';
 
 const EDIT_SCENARIO = {
   ...upscale,
@@ -73,6 +73,28 @@ test.describe('downloads', () => {
     await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
   });
 
+  test('a Quick edit with the model and the Lightning file missing shows one status line and one percentage', async ({
+    page,
+  }) => {
+    await openApp(page, qwenMac16);
+    await showPane(page, 'enhance');
+    await page.getByLabel('What to change').fill('Add snow');
+    await page.getByRole('button', { name: 'Download 12.4 GB, then edit' }).click();
+    await progressDownload(page, 'qwen_edit_2511_q2_k', 9);
+    await progressDownload(page, 'qwen_edit_2511_lightning_4step', 9);
+
+    await expect(page.getByRole('progressbar')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: /Cancel/ })).toHaveCount(1);
+    const bar = page.locator('.status-bar');
+    await expect(page.locator('.status-copy strong')).toHaveCount(1);
+    await expect(bar).toContainText('Downloading 2 models · 9%');
+    await expect(page.locator('body')).not.toContainText('qwen_edit_');
+    const matches = await page.evaluate(() => document.body.innerText.match(/9%/g)?.length ?? 0);
+    expect(matches).toBe(1);
+    // A second Start is refused while it runs: the button is the download line, not Start.
+    await expect(page.getByRole('button', { name: /^Download .*, then edit$/ })).toHaveCount(0);
+  });
+
   for (const viewport of [
     { width: 1024, height: 700 },
     { width: 880, height: 640 },
@@ -98,6 +120,27 @@ test.describe('downloads', () => {
       after.forEach((y, index) => expect(Math.abs(y - before[index])).toBeLessThanOrEqual(0.5));
     });
   }
+
+  test('Start with a painted photo and no MI-GAN downloads it first, then starts the job', async ({
+    page,
+  }) => {
+    await openApp(page, { ...scratchedModel, concurrentDownloads: true });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await fix(page, 'Dust & scratches').check();
+    await expect(page.locator('.foot-cost')).toContainText('28 MB to download');
+    await page.getByRole('button', { name: 'Download 28 MB, then upscale' }).click();
+    await expect(page.locator('.status-copy strong')).toContainText('Downloading MI-GAN');
+    expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
+    await progressDownload(page, 'migan', 60);
+    await finishDownload(page, 'migan');
+    await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
+    const start = (await hostCalls(page, 'start_jobs'))[0];
+    expect((start.args as { input: { step_stages: unknown[] } }).input.step_stages).toEqual([
+      { step: 'repair' },
+    ]);
+    await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
+  });
 
   test('several downloads show one combined line and keep percentage from dropping when one finishes', async ({
     page,

@@ -107,6 +107,16 @@ export const scratched: Scenario = {
   },
 };
 
+/**
+ * `scratched` on an engine that fills the wider marks with MI-GAN, which is not downloaded: the
+ * first start with a painted photo fetches it. The plan wants its 28 MB, and the patch's chip
+ * names it.
+ */
+export const scratchedModel: Scenario = {
+  ...scratched,
+  features: [...(scratched.features ?? []), 'image_repair_model'],
+};
+
 /** Two finished results of photo 1 on a host with pair slots: an upscale and an Edit at 512 px. */
 export const withEdit: Scenario = {
   ...ready,
@@ -205,4 +215,33 @@ export const videoSync: Scenario = {
   video: true,
   videoSyncCompare: true,
   task: 'video',
+};
+
+/** A 16 GB Mac whose engine lists Quick for edits, Qwen Compact chosen, nothing downloaded. */
+export const qwenMac16: Scenario = {
+  devices: 'mac',
+  platform: 'MacIntel',
+  memoryGb: 16,
+  photos: 1,
+  task: 'edit',
+  worker: 'ready',
+  editRuntime: '/fixture/sd-cli',
+  features: ['image_edit', 'edit_placement', 'edit_lightning'],
+  settings: { edit_model_id: 'qwen_edit_2511_q2_k', edit_max_dimension: 512 },
+  installed: [],
+  concurrentDownloads: true,
+};
+
+/** A 16 GB graphics card with Qwen Q4_K_M and the Lightning file installed. */
+export const qwenCard: Scenario = {
+  devices: 'cuda',
+  platform: 'Win32',
+  memoryGb: 16,
+  photos: 1,
+  task: 'edit',
+  worker: 'ready',
+  editRuntime: '/fixture/sd-cli',
+  features: ['image_edit', 'edit_placement', 'edit_expert', 'edit_lightning'],
+  settings: { edit_model_id: 'qwen_edit_2511_q4_k_m', edit_max_dimension: 512 },
+  installed: ['qwen_edit_2511_q4_k_m', 'qwen_edit_2511_lightning_4step'],
 };

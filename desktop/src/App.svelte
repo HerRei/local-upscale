@@ -80,6 +80,9 @@
     editModelFits,
     editRecommendedSize,
     editSizeFor,
+    editSpeed,
+    editSpeedAddon,
+    editStepsFor,
     recommendAnyEditModel,
   } from './lib/editing';
   import {
@@ -98,7 +101,7 @@
     presetSlot,
     type PlanStage,
   } from './lib/plan';
-  import { withStepStage } from './lib/stepRows';
+  import { repairModel, startRepairStage, withStepStage } from './lib/stepRows';
   import { REPAIR_STEP, type MediaFacts } from './lib/fixRows';
   import { brushLimits, emptyHistory, type PaintHistory } from './lib/maskPaint';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
@@ -125,7 +128,7 @@
   import { plainEngineError, recommendedEngineOffer } from './lib/engines';
   import { videoAvailability } from './lib/videoEngines';
   import { buildStartInput } from './lib/startInput';
-  import { createStartEstimate } from './lib/startEstimate';
+  import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
   import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
@@ -164,6 +167,7 @@
     ResultSummary,
     SettingsSection,
     StartBatchInput,
+    StartEditInput,
     TaskKind,
     UiSettings,
     WorkerEnvelope,
@@ -778,6 +782,9 @@
       ? (snapshot.edit.custom_model ?? undefined)
       : editModels.find((model) => model.model_id === settings.edit_model_id);
   $: editFit = editModel ? editFitFor(editModel, snapshot.capabilities, editingDevice) : 'unknown';
+  // Quick: the model's speed add-on, while the engine lists `edit_lightning`.
+  $: editAddon = editSpeedAddon(editModel, snapshot.edit.addons, snapshot.engine?.features ?? []);
+  $: editSpeedNow = editSpeed(settings, editModel, editAddon);
   $: editExpertState = editExpert(
     settings,
     editModel,
@@ -789,6 +796,7 @@
     snapshot.capabilities,
     editingDevice,
     editExpertState,
+    editSpeedNow === 'lightning' ? editAddon : undefined,
   );
   $: editRuntime = editRuntimeOverride || snapshot.edit.runtime_path;
   $: editSupported = snapshot.engine?.features.includes(stepFeature('edit')) === true;
@@ -812,6 +820,7 @@
     settings.task !== 'edit' ||
     (!editBlockReason &&
       Boolean(editModel?.installed) &&
+      (editSpeedNow !== 'lightning' || Boolean(editAddon?.installed)) &&
       editPrompt.trim().length > 0 &&
       editPrompt.length <= 4000 &&
       (!editModel?.terms_acceptance_required || termsAccepted[editModel.model_id]));
@@ -1028,7 +1037,18 @@
   $: interpolationReady = !interpolationStage || interpolationStage.installed;
   $: audioStage = plan.find((stage) => stage.kind === 'audio_denoise');
   $: audioReady = !audioStage || audioStage.installed;
-  $: stepsReady = stepStagesReady(plan);
+  // Dust & scratches downloads its model with a start that has a painted photo, also when the
+  // open photo (whose plan this is) has no marks.
+  $: repairModelEntry = repairModel(snapshot.catalog.models, snapshot.engine?.features ?? []);
+  $: startRepairDownload = startRepairStage({
+    model: repairModelEntry,
+    ticked: repairTicked,
+    startMarked: queueSelection.some(
+      (media) => media.kind === 'image' && (media.repair_marks ?? 0) > 0,
+    ),
+    plan,
+  });
+  $: stepsReady = stepStagesReady(plan) && !startRepairDownload;
   $: fixesReady =
     fixPlanSupported &&
     imageFixes.every((selection) => {
@@ -1579,9 +1599,38 @@
             settings.task,
             settings.batch_mode,
           ),
-          stamp: `${$planState.stages.map((stage) => (stage.installed ? '1' : '0')).join('')}|${
+          stamp: `${$planState.stages.map((stage) => (stage.installed ? '1' : '0')).join('')}${
+            startRepairDownload ? '0' : ''
+          }|${
             snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length
           }`,
+        }
+      : null,
+  );
+  // The same for an edit, which has its own work profile: model, quality, steps, size, hardware.
+  const editEstimate = createEditEstimate();
+  const editSeconds = editEstimate.seconds;
+  $: editEstimate.want(
+    (void [editSpeedNow, editAddon, editSizeAllowed, editExpertState, editRuntime], !booting) &&
+      settings.task === 'edit' &&
+      $planState.status === 'ready' &&
+      !snapshot.runtime.active_job_id &&
+      !startingJob &&
+      !movingModels &&
+      selectedMedia?.kind === 'image' &&
+      selectedMedia.probe_status === 'ready' &&
+      editModel &&
+      editingDevice
+      ? {
+          mediaIds: [selectedMedia.id],
+          // The words and the seed do not change how long an edit takes.
+          input: {
+            ...makeEditInput(selectedMedia.id, editModel, editingDevice.id),
+            prompt: 'edit',
+          },
+          stamp: String(
+            snapshot.jobs.filter((job) => job.status === 'completed' && job.elapsed_seconds).length,
+          ),
         }
       : null,
   );
@@ -1589,7 +1638,10 @@
     planErrorRecorded = true;
     void api.recordFrontendError(`plan_job: ${$planState.message}`, '').catch(() => {});
   }
-  $: downloads = pendingDownloads(plan, keptDownloadBytes);
+  $: downloads = pendingDownloads(
+    startRepairDownload ? [...plan, startRepairDownload] : plan,
+    keptDownloadBytes,
+  );
   const stageModelId = (stage: (typeof plan)[number]): string =>
     (
       stage.model ??
@@ -2844,6 +2896,11 @@
     );
     const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : startVerb);
     if (!(await downloadModels(targets, label))) return;
+    // The plan the downloads changed (an installed add-on or step model is a stage of it)
+    // must be the one `canStart` reads, or the job that was waiting for the last file never
+    // starts.
+    await tick();
+    await planClient.settled();
     await tick();
     if (canStart) await start();
   }
@@ -3831,7 +3888,8 @@
       snapshot.catalog.video_models.find((item) => item.model_id === modelId) ??
       snapshot.catalog.interpolation_models?.find((item) => item.model_id === modelId) ??
       snapshot.catalog.audio_models?.find((item) => item.model_id === modelId) ??
-      snapshot.edit.models.find((item) => item.model_id === modelId)
+      snapshot.edit.models.find((item) => item.model_id === modelId) ??
+      snapshot.edit.addons?.find((item) => item.model_id === modelId)
     );
   }
 
@@ -4230,28 +4288,34 @@
     }
   }
 
+  /** What Start sends for an edit, and what the time estimate asks about. */
+  function makeEditInput(mediaId: string, model: EditModel, deviceId: string): StartEditInput {
+    return {
+      media_id: mediaId,
+      model_id: model.model_id,
+      prompt: editPrompt.trim(),
+      runtime_path: editRuntime,
+      device: deviceId,
+      max_dimension: editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState),
+      steps: editStepsFor(settings, model, editSpeedNow, editAddon),
+      speed: editSpeedNow ?? 'full',
+      seed: settings.edit_seed,
+      accepted_terms: Boolean(termsAccepted[model.model_id]),
+      output_directory: settings.output_directory,
+      edit_text_encoder: editExpertState.textEncoder,
+      edit_vae: editExpertState.vae,
+      edit_vram_limit_mb: editExpertState.vramLimitMb,
+      edit_allow_any_size: editExpertState.allowAnySize,
+    };
+  }
+
   /** The worker rechecks memory before loading the editing bundle. */
   async function startEdit(): Promise<void> {
     if (!selectedMedia || !editModel || !editingDevice) return;
     rememberedFailureIds = [];
     startingJob = true;
     try {
-      await api.startEdit({
-        media_id: selectedMedia.id,
-        model_id: editModel.model_id,
-        prompt: editPrompt.trim(),
-        runtime_path: editRuntime,
-        device: editingDevice.id,
-        max_dimension: editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState),
-        steps: settings.edit_steps || editModel.default_steps,
-        seed: settings.edit_seed,
-        accepted_terms: Boolean(termsAccepted[editModel.model_id]),
-        output_directory: settings.output_directory,
-        edit_text_encoder: editExpertState.textEncoder,
-        edit_vae: editExpertState.vae,
-        edit_vram_limit_mb: editExpertState.vramLimitMb,
-        edit_allow_any_size: editExpertState.allowAnySize,
-      });
+      await api.startEdit(makeEditInput(selectedMedia.id, editModel, editingDevice.id));
       unpinResults([selectedMedia.id]);
       page = 'preview';
       await refresh();
@@ -4278,7 +4342,9 @@
   }
 
   function isEditModelId(modelId: string): boolean {
-    return snapshot.edit.models.some((model) => model.model_id === modelId);
+    return [...snapshot.edit.models, ...(snapshot.edit.addons ?? [])].some(
+      (model) => model.model_id === modelId,
+    );
   }
 
   function openAnyLicense(modelId: string): Promise<void> {
@@ -5289,6 +5355,8 @@
     selectedVideoModel,
     editModel,
     editFit,
+    editSpeed: editSpeedNow,
+    editAddon,
     editRuntime,
     editingDevice,
     editSupported,
@@ -5331,7 +5399,7 @@
     acceleratorFailure,
     interpolationSupported,
     patchLink: patchLinkOffer,
-    startSeconds: $startSeconds,
+    startSeconds: settings.task === 'edit' ? $editSeconds : $startSeconds,
     repairFacts,
   };
 </script>
@@ -5517,6 +5585,8 @@
           onPaint={paintChanged}
           onPaintSize={(size) => (paintBrush = size)}
           onPaintDone={() => void endPainting(true)}
+          repairModel={Boolean(repairModelEntry)}
+          repairModelMissing={Boolean(repairModelEntry && !repairModelEntry.installed)}
           activeTileSize={snapshot.runtime.active_tile_size}
           stagePreview={!activeJobMediaId || selectedMedia?.id === activeJobMediaId
             ? activeStepPreview

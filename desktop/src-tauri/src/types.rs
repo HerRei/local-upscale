@@ -530,6 +530,10 @@ pub struct UiSettings {
     pub edit_vram_limit_mb: u64,
     #[serde(default)]
     pub edit_allow_any_size: bool,
+    /// `full` or `lightning` once the user chose; None until then, when the plan takes
+    /// `lightning` unless the model is installed and its add-on is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_speed: Option<String>,
     #[serde(default)]
     pub custom_edit_model: CustomEditModel,
     pub model_directory: String,
@@ -797,6 +801,7 @@ impl Default for UiSettings {
             edit_vae: default_edit_placement(),
             edit_vram_limit_mb: 0,
             edit_allow_any_size: false,
+            edit_speed: None,
             custom_edit_model: CustomEditModel::default(),
             model_directory: String::new(),
             gpu_download_notice_dismissed: false,
@@ -1572,7 +1577,9 @@ mod tests {
             serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
         for entry in catalog["models"].as_array().unwrap() {
             let model: CatalogModel = serde_json::from_value(entry.clone()).unwrap();
-            let excluded = model.model_id.contains("dat2") || model.model_id == "birefnet_general";
+            let excluded = model.model_id.contains("dat2")
+                || model.model_id == "birefnet_general"
+                || model.model_id == "migan";
             assert_eq!(model.preset_eligible, !excluded, "{}", model.model_id);
             let mut older = entry.clone();
             older.as_object_mut().unwrap().remove("preset_eligible");

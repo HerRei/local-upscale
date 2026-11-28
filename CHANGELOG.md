@@ -24,16 +24,26 @@
   ticked, the cut-out is the whole job and the file ends in `_cutout`. In the preview
   patch the Background chip is struck through, because the patch cannot show
   transparency.
+- **Quick or Best for Qwen edits.** Edit has a Quality row under the model, Quick and
+  Best. Quick runs Qwen Image Edit 2511 in 4 steps with the Lightning add-on (850 MB,
+  downloaded with the first Quick edit or from the Model library) and takes about a
+  ninth of the time: 24 s instead of 161 s on a 16 GB graphics card, 2.3 minutes instead
+  of 20.6 on a 16 GB Mac. Best runs the model's own 40 steps. The Steps field reads 4 in
+  Quick, and a result says Quick or Best first on its Outputs line. Qwen Compact (Q2_K)
+  now runs on 16 GB Macs. The cost line shows a time once two edits of the same kind
+  have finished.
 - **Dust & scratches on photos.** A photo gets a Dust & scratches row, first in the Fix
   list. Its value, `Paint…` or the number of marks, opens a paint bar in the viewer:
   paint over each speck, scratch or spot (Paint and Erase, a brush size, Undo, Clear,
   Done), and LocalSR fills the painted places from the picture around them before the
-  other fixes and the upscale (OpenCV inpainting, no model). Each photo keeps its own
-  marks; the host keeps the strokes, draws the mask and gives it only to that photo's
-  job, and a photo without marks is left as it is. With nothing else ticked at Same
-  size, only painted photos are started and the file ends in `_repaired`. The preview
-  patch shows the repair on its region. It works for small marks on even areas; large
-  areas or marks across fine detail come out smeared. Marks are not saved in recipes.
+  other fixes and the upscale: hairlines and specks with OpenCV inpainting, wider marks
+  with MI-GAN (28 MB, downloaded with the first start that has marks). Each photo keeps
+  its own marks; the host keeps the strokes, draws the mask and gives it only to that
+  photo's job, and a photo without marks is left as it is. With nothing else ticked at
+  Same size, only painted photos are started and the file ends in `_repaired`. The
+  preview patch shows the repair on its region, and Start shows how long it will take.
+  A mark across a face, lettering or other fine detail can still come out wrong. Marks
+  are not saved in recipes.
 - **Fix strength.** A ticked Blur, JPEG artifacts (Compression on a video) or Noise row
   now shows how strongly its fix is applied: Full, Medium or Light. Click the value to
   choose. Light and Medium mix the fixed picture with the picture before the fix, so
@@ -136,15 +146,16 @@
 - **Fixes.** Comparing videos keeps both sides on the same frame (#176). A result shown
   without its result list is no longer labelled Original. The hardware line shows no
   memory meter when there is no reading. Models can be chosen while Start waits for a
-  download; only the model folder stays locked. On Windows, the engine no longer waits
-  on a blocked input pipe when it loads a library for the first time. On the command
-  line, `localsr process` with the DDColor model keeps its colour on a black-and-white
-  picture. On Linux and Windows, Edit no longer stops with "the system swapped 0.5 GiB"
-  while plenty of memory is free; it stops when memory really runs short or the system
-  stalls on it, and a stopped edit says why instead of "Not enough memory for this
-  size". Mac exports with sound in HEVC, H.264 or ProRes no longer fail at the end
-  (broken since 0.5.2), a stopped one keeps its part with sound, and HEVC files keep the
-  tag Apple's players need.
+  download; only the model folder stays locked. Start right after a step's model has
+  downloaded (Dust & scratches, Backgr.) starts the job. On Windows, the engine no
+  longer waits on a blocked input pipe when it loads a library for the first time. On
+  the command line, `localsr process` with the DDColor model keeps its colour on a
+  black-and-white picture. On Linux and Windows, Edit no longer stops with "the system
+  swapped 0.5 GiB" while plenty of memory is free; it stops when memory really runs
+  short or the system stalls on it, and a stopped edit says why instead of "Not enough
+  memory for this size". Mac exports with sound in HEVC, H.264 or ProRes no longer fail
+  at the end (broken since 0.5.2), a stopped one keeps its part with sound, and HEVC
+  files keep the tag Apple's players need.
 
 ## [0.6.3-beta] - 2026-11-27
 

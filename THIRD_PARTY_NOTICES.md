@@ -88,6 +88,9 @@ own terms; this file is a distribution notice, not a replacement for their licen
   runtime, described in their release notes. See `docs/licensing-media.md`.
 - **YuNet 2023mar face detector** — MIT, copyright Shiqi Yu; downloaded on demand from the
   OpenCV Zoo with an exact size and SHA-256 rather than bundled in the application.
+- **MI-GAN inpainting model** (Dust & scratches): MIT, copyright 2024 Picsart AI Research
+  (PAIR); an optional download pinned by size and SHA-256 from the first author's ONNX
+  conversion, not included in installers. Source: https://github.com/Picsart-AI-Research/MI-GAN.
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
   `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external.
 - **FlashVSR video integration (Labs)**: an MLX port of the FlashVSR v1.1 Tiny pipeline
@@ -151,7 +154,9 @@ commercial workflow.
   Source: https://github.com/leejet/stable-diffusion.cpp.
 - **Qwen Image Edit 2511** — Qwen (Apache-2.0), with GGUF diffusion quantizations
   by Unsloth, matching Qwen2.5-VL text/vision encoders and the Qwen Image VAE.
-  Source: https://huggingface.co/Qwen/Qwen-Image-Edit-2511.
+  Source: https://huggingface.co/Qwen/Qwen-Image-Edit-2511. Its optional 4-step
+  Lightning LoRA is by LightX2V (Apache-2.0).
+  Source: https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning.
 - **FLUX.2 klein 4B** — Black Forest Labs (Apache-2.0), with GGUF diffusion
   quantizations by leejet, the Qwen3-4B text encoder (Qwen, Apache-2.0, GGUF by
   Unsloth) and the FLUX.2 autoencoder as published by Comfy-Org (Apache-2.0).

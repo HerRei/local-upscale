@@ -4,8 +4,10 @@ import { emit, failDownload, progressDownload } from './fake-host';
 import {
   cutout,
   firstRun,
+  qwenMac16,
   ready,
   scratched,
+  scratchedModel,
   shaky,
   slow,
   strength,
@@ -119,6 +121,17 @@ test.describe('screens @visual', () => {
     await expect(page.locator('.fix-value[data-paints]')).toHaveText('3 marks');
     await expect(page.locator('.foot-plan')).toHaveText(/^Dust & scratches → /);
     await shoot(page, 'panel-dust');
+  });
+
+  test('plan with Dust & scratches that has to download its model', async ({ page }) => {
+    await openApp(page, scratchedModel);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
+    await expect(page.locator('.fix-value[data-paints]')).toHaveText('3 marks');
+    await expect(page.locator('.foot-plan')).toHaveText(/^Dust & scratches → /);
+    await expect(page.locator('.foot-cost')).toContainText('28 MB to download');
+    await shoot(page, 'panel-dust-download');
   });
 
   test('painting Dust & scratches in the viewer', async ({ page }) => {
@@ -327,6 +340,51 @@ test.describe('screens @visual', () => {
     await page.locator('#edit-expert').click();
     await page.locator('#edit-expert-reset').scrollIntoViewIfNeeded();
     await shoot(page, 'edit-expert-windows');
+  });
+
+  test('Edit quality on a 16 GB Mac, Quick checked, model and file to download', async ({
+    page,
+  }) => {
+    await openApp(page, qwenMac16);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page
+      .getByLabel('What to change')
+      .fill('Add natural colour to this black-and-white photo');
+    await expect(page.getByRole('radio', { name: 'Quick' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await expect(page.locator('.foot-cost')).toContainText('12.4 GB to download');
+    await shoot(page, 'edit-quality-mac');
+  });
+
+  test('Edit quality with everything installed and Advanced open, Steps disabled', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...qwenMac16,
+      installed: ['qwen_edit_2511_q2_k', 'qwen_edit_2511_lightning_4step'],
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page
+      .getByLabel('What to change')
+      .fill('Add natural colour to this black-and-white photo');
+    await page.getByRole('button', { name: /^Advanced/ }).click();
+    await expect(page.locator('#edit-steps')).toBeDisabled();
+    await page.locator('#edit-steps').scrollIntoViewIfNeeded();
+    await shoot(page, 'edit-quality-advanced');
+  });
+
+  test('Model library, Edit with a prompt, the Lightning row selected', async ({ page }) => {
+    await openApp(page, qwenMac16);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
+    await library.getByRole('button', { name: /^Lightning 4-step/ }).click();
+    await expect(library.getByRole('heading', { name: 'Lightning 4-step' })).toBeVisible();
+    await shoot(page, 'library-edit-lightning');
   });
 
   test('Recipes library with the list and a recipe', async ({ page }) => {
