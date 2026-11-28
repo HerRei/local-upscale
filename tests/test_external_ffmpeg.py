@@ -15,13 +15,18 @@ import pytest
 from test_hdr import make_hdr
 from test_video_timing import make_vfr, run_standard, timestamps
 
-from localsr.core import media_codecs
+from localsr.core import external_ffmpeg, media_codecs
 from localsr.core.external_ffmpeg import (
+    ExternalFFmpeg,
     ExternalFFmpegError,
     SourcePlan,
     decodable_source,
+    external_has_audio,
+    external_timing,
+    first_frame_source,
     load_external_ffmpeg,
     plan_source,
+    transcode_output,
 )
 from localsr.core.video_io import (
     VideoStageError,
@@ -326,3 +331,60 @@ def test_audio_that_cannot_be_copied_becomes_opus(tmp_path):
     assert any("converted to Opus" in message for message in messages)
     with av.open(str(output)) as result:
         assert result.streams.audio[0].codec_context.name == "opus"
+
+
+@pytest.mark.parametrize("name", ["concat:a.mkv|b.mkv", "http:clip.mkv", "clip|copy.mkv"])
+def test_every_local_path_reaches_the_user_ffmpeg_through_its_file_protocol(
+    tmp_path, monkeypatch, name
+):
+    commands: list[list[str]] = []
+
+    class Finished:
+        stderr = ""
+
+    def run(command, **_options):
+        commands.append(command)
+        return Finished()
+
+    monkeypatch.setattr(external_ffmpeg, "_run", lambda _ffmpeg, arguments, **_: run(arguments))
+    monkeypatch.setattr(external_ffmpeg.subprocess, "run", run)
+    monkeypatch.setattr(external_ffmpeg, "plan_source", lambda *_, **__: SourcePlan(False, True))
+    ffmpeg = ExternalFFmpeg("ffmpeg", "7.0", frozenset({"libx264"}))
+
+    with decodable_source(name, ffmpeg=ffmpeg, temporary_directory=str(tmp_path)):
+        pass
+    with first_frame_source(name, ffmpeg=ffmpeg, temporary_directory=str(tmp_path)):
+        pass
+    external_timing(ffmpeg, name)
+    external_has_audio(ffmpeg, name)
+    transcode_output(
+        ffmpeg,
+        tmp_path / name,
+        tmp_path / f"out {name}",
+        video_codec="h264",
+        container="mp4",
+        crf=20,
+    )
+
+    assert len(commands) == 5
+    for command in commands:
+        source = command[command.index("-i") + 1]
+        assert source.startswith("file:") and source.endswith(name), command
+    for written in (commands[0], commands[1], commands[4]):
+        assert written[-1].startswith("file:"), written
+    assert commands[4][-1] == "file:" + str(tmp_path / f"out {name}")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold ':' or '|'")
+def test_a_source_named_like_a_concat_list_is_converted_as_that_file(
+    tmp_path, monkeypatch, user_ffmpeg
+):
+    monkeypatch.chdir(tmp_path)
+    name = "concat:first.mp4|second.mp4"
+    make_h264_aac(tmp_path / name, user_ffmpeg)
+    with decodable_source(name, ffmpeg=user_ffmpeg, temporary_directory=str(tmp_path)) as (
+        frames,
+        _audio,
+    ):
+        with av.open(frames) as converted:
+            assert converted.streams.video[0].codec_context.name == "ffv1"

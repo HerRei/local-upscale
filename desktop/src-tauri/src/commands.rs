@@ -191,6 +191,7 @@ pub(crate) fn start_edit_checked(
         lightning_lora.as_deref(),
     );
     lock(&state.database)?.insert_job(&id, &media.id, &serde_json::to_string(&request)?)?;
+    state.grants.remember_queued_output(&directory);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -1767,6 +1768,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             )
             .collect()
     })?;
+    state.grants.remember_queued_output(&output_directory);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -1885,7 +1887,8 @@ pub(crate) fn checkpoint_approved(state: &AppState, digest: &str) -> AppResult<b
 }
 
 /// Why a request read from the queue file is not sent, or None. The queue holds photo,
-/// video and edit jobs only, and one that names an approved own checkpoint is sent only
+/// video and edit jobs only, every file and folder one names must be one LocalSR may use
+/// now (`queued_paths_allowed`), and one that names an approved own checkpoint is sent only
 /// while the user's approval holds.
 pub(crate) fn queued_request_refusal(state: &AppState, request_json: &str) -> Option<&'static str> {
     let Ok(request) = serde_json::from_str::<Value>(request_json) else {
@@ -1897,11 +1900,93 @@ pub(crate) fn queued_request_refusal(state: &AppState, request_json: &str) -> Op
     ) {
         return Some(QUEUED_JOB_CANNOT_RUN);
     }
+    if !queued_paths_allowed(state, &request) {
+        return Some(QUEUED_PATH_NOT_ALLOWED);
+    }
     (!queued_checkpoint_still_approved(state, &request))
         .then_some("Confirm your own model again in the model library before running this job.")
 }
 
 const QUEUED_JOB_CANNOT_RUN: &str = "This job cannot run. Add it to the queue again.";
+const QUEUED_PATH_NOT_ALLOWED: &str =
+    "This file is no longer in a folder LocalSR may use. Add it again.";
+
+/// Whether every file and folder a queued request has the engine read or write passes the
+/// checks LocalSR makes now, the same ones Start makes: the photo or video is media the
+/// user added, the result goes into an output folder (`output_allowed`), a stage mask is
+/// one the host drew or media the user added, and each model, bundle and own file is in a
+/// model folder or was chosen by the user. An empty or missing field names nothing. The
+/// folders the host makes for the job (`cancellation::prepare`, `offer_step_files`) and the
+/// programs (`use_current_programs`) are set when the job is sent, whatever the queue file
+/// holds.
+fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
+    let data = &request["data"];
+    let named = |value: &'_ Value| -> Option<PathBuf> {
+        value
+            .as_str()
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+    };
+    let stages: Vec<&Value> = data["stages"].as_array().into_iter().flatten().collect();
+    let inputs = ["image_path", "video_path"]
+        .iter()
+        .filter_map(|key| named(&data[*key]))
+        .all(|path| state.grants.check_media_input(&path).is_ok());
+    let outputs = ["output_path", "output_video_path"]
+        .iter()
+        .filter_map(|key| named(&data[*key]))
+        .all(|path| output_allowed(state, &path));
+    let masks = stages
+        .iter()
+        .filter_map(|stage| named(&stage["mask_path"]))
+        .all(|path| mask_allowed(state, &path));
+    let models = [
+        "model_path",
+        "face_model_path",
+        "bundle_dir",
+        "interpolation_bundle_dir",
+        "audio_denoise_bundle_dir",
+    ]
+    .iter()
+    .map(|key| &data[*key])
+    .chain(stages.iter().map(|stage| &stage["model_path"]))
+    .chain(
+        data["custom_files"]
+            .as_object()
+            .into_iter()
+            .flat_map(|files| files.values()),
+    )
+    .filter_map(named)
+    .all(|path| state.grants.check_model_path(&path).is_ok());
+    inputs && outputs && masks && models
+}
+
+/// A result file named directly inside an output folder LocalSR may write to now, or inside
+/// one LocalSR queued jobs into in this run (`GrantRegistry::remember_queued_output`): a
+/// job queued before the output folder changed in the settings still runs.
+fn output_allowed(state: &AppState, output: &Path) -> bool {
+    output.file_name().is_some()
+        && output
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .is_some_and(|parent| {
+                state.grants.check_output_folder(parent).is_ok()
+                    || state.grants.check_queued_output(parent).is_ok()
+            })
+}
+
+/// A stage mask the host drew for a photo (`repair_mask_path`), or media the user added.
+fn mask_allowed(state: &AppState, mask: &Path) -> bool {
+    if state.grants.check_media_input(mask).is_ok() {
+        return true;
+    }
+    let drawn = crate::repair_mask::masks_root(&state.paths.next_root);
+    crate::grants::is_local(&mask.to_string_lossy())
+        && matches!(
+            (crate::grants::resolve_path(mask), crate::grants::resolve_path(&drawn)),
+            (Ok(mask), Ok(drawn)) if mask.starts_with(&drawn)
+        )
+}
 
 /// The programs the engine runs for a queued job are the ones LocalSR resolves when it
 /// sends the job, never paths the queue file holds: an edit runs the editing runtime
@@ -2146,6 +2231,7 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         }])
     })?;
     drop(database);
+    state.grants.remember_queued_output(output_parent);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -2547,6 +2633,7 @@ fn admit_model_trials(
             })
             .collect()
     })?;
+    state.grants.remember_queued_output(&directory);
     Ok(ids)
 }
 

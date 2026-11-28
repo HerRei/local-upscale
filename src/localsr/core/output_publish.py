@@ -59,11 +59,13 @@ def publish_output(
        holds an empty file while the complete result stays in the temporary.
 
     Raises ``OutputExistsError`` when the name is taken. The temporary stays in
-    place for the caller to remove on any failure.
+    place for the caller to remove on any failure. On POSIX the result gets the mode
+    a new file gets (``_give_new_file_mode``), not the temporary's private one.
     """
     temporary, destination = Path(temporary), Path(destination)
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Cancelled before the output was saved.")
+    _give_new_file_mode(temporary)
     try:
         os.link(temporary, destination)
     except FileExistsError:
@@ -75,6 +77,26 @@ def publish_output(
     # The callers remove the temporary again if this fails.
     try:
         temporary.unlink()
+    except OSError:
+        pass
+
+
+# os.umask is read by setting it; one read at a time, so two never undo each other.
+_UMASK_READ = threading.Lock()
+
+
+def _give_new_file_mode(temporary: Path) -> None:
+    """On POSIX, give ``temporary`` (``owned_temporary`` makes it 0600) the mode a newly
+    created file gets: 0666 less the process umask. A file system without POSIX modes
+    (exFAT, some network shares) keeps the mode it reports; Windows is left as it is."""
+    if os.name != "posix":
+        return
+    with _UMASK_READ:
+        # For this moment a file another thread creates is private, never more open.
+        umask = os.umask(0o077)
+        os.umask(umask)
+    try:
+        os.chmod(temporary, 0o666 & ~umask)
     except OSError:
         pass
 

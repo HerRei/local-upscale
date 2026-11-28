@@ -129,6 +129,11 @@ def test_face_detector_is_pinned_but_not_exposed_as_a_restoration_model():
         == "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
     )
     assert FACE_DETECTOR_MODEL.download_url.startswith("https://github.com/opencv/opencv_zoo/")
+    # A commit, not a branch: the file at that URL cannot change.
+    assert re.match(
+        r"https://github\.com/opencv/opencv_zoo/raw/[0-9a-f]{40}/",
+        FACE_DETECTOR_MODEL.download_url,
+    )
     assert FACE_DETECTOR_MODEL.license_name == "MIT"
 
 
