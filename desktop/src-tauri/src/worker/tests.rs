@@ -1649,6 +1649,7 @@ fn a_queued_job_naming_a_file_outside_what_localsr_may_use_now_fails_unsent() {
     type Elsewhere = fn(&Path) -> PathBuf;
     let away: Elsewhere = |root| root.join("elsewhere").join("p.png");
     let back_out: Elsewhere = |root| root.join("out").join("..").join("elsewhere").join("p.png");
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cases: Vec<(&str, &str, Elsewhere)> = vec![
         ("job_request", "/data/image_path", away),
         ("job_request", "/data/output_path", away),
