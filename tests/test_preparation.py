@@ -92,8 +92,13 @@ def test_late_result_reaches_the_hook():
 
 def test_status_is_repeated_with_elapsed_time_and_the_way_out():
     release, messages = threading.Event(), []
-    threading.Timer(0.45, release.set).start()
-    call(release.wait, limit=5.0, status=messages.append)
+
+    def status(message):
+        messages.append(message)
+        if len(messages) == 3:
+            release.set()
+
+    call(release.wait, limit=5.0, status=status)
     assert len(messages) >= 4
     assert messages[0] == "Preparing X. 0 s so far; going on in 5 s if it is not ready."
     assert messages[-1] == ""
