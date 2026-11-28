@@ -56,9 +56,6 @@ struct RegistryState {
     revoked_media: HashSet<PathBuf>,
     output_folders: HashSet<PathBuf>,
     persisted_outputs: HashSet<PathBuf>,
-    /// The output folders jobs were queued into in this run, as the check resolved them;
-    /// kept in memory only, so a restart begins without any.
-    queued_outputs: HashSet<PathBuf>,
     model_folders: HashSet<PathBuf>,
     persisted_model_folders: HashSet<PathBuf>,
     model_files: HashSet<PathBuf>,
@@ -210,32 +207,6 @@ impl GrantRegistry {
             if let Ok(mut state) = self.inner.lock() {
                 state.output_folders.insert(resolved);
             }
-        }
-    }
-
-    /// Remember `folder`, which passed `check_output_folder`, as one jobs were queued into.
-    pub fn remember_queued_output(&self, folder: &Path) {
-        let Ok(resolved) = resolve_path(folder) else {
-            return;
-        };
-        if let Ok(mut state) = self.inner.lock() {
-            state.queued_outputs.insert(resolved);
-        }
-    }
-
-    /// The folder itself, resolved, is one jobs were queued into in this run
-    /// (`remember_queued_output`), whether or not it is still an output folder.
-    pub fn check_queued_output(&self, folder: &Path) -> AppResult<PathBuf> {
-        let resolved = self.resolve_requested(folder, OUTPUT_REFUSAL)?;
-        let allowed = self
-            .inner
-            .lock()
-            .map(|state| state.queued_outputs.contains(&resolved))
-            .unwrap_or(false);
-        if allowed {
-            Ok(resolved)
-        } else {
-            Err(AppError::Validation(OUTPUT_REFUSAL.into()))
         }
     }
 
@@ -476,7 +447,6 @@ impl GrantRegistry {
                     .chain(&state.media_files)
                     .chain(&state.media_folders)
                     .chain(&state.output_folders)
-                    .chain(&state.queued_outputs)
                     .chain(&state.model_folders)
                     .chain(&state.model_files)
                     .chain(&state.export_files)

@@ -191,7 +191,6 @@ pub(crate) fn start_edit_checked(
         lightning_lora.as_deref(),
     );
     lock(&state.database)?.insert_job(&id, &media.id, &serde_json::to_string(&request)?)?;
-    state.grants.remember_queued_output(&directory);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -1768,7 +1767,6 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             )
             .collect()
     })?;
-    state.grants.remember_queued_output(&output_directory);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -1887,9 +1885,9 @@ pub(crate) fn checkpoint_approved(state: &AppState, digest: &str) -> AppResult<b
 }
 
 /// Why a request read from the queue file is not sent, or None. The queue holds photo,
-/// video and edit jobs only, every file and folder one names must be one LocalSR may use
-/// now (`queued_paths_allowed`), and one that names an approved own checkpoint is sent only
-/// while the user's approval holds.
+/// video and edit jobs only, every file and folder the engine reads for one must be one
+/// LocalSR may use now (`queued_paths_allowed`), and one that names an approved own
+/// checkpoint is sent only while the user's approval holds.
 pub(crate) fn queued_request_refusal(state: &AppState, request_json: &str) -> Option<&'static str> {
     let Ok(request) = serde_json::from_str::<Value>(request_json) else {
         return Some(QUEUED_JOB_CANNOT_RUN);
@@ -1911,14 +1909,15 @@ const QUEUED_JOB_CANNOT_RUN: &str = "This job cannot run. Add it to the queue ag
 const QUEUED_PATH_NOT_ALLOWED: &str =
     "This file is no longer in a folder LocalSR may use. Add it again.";
 
-/// Whether every file and folder a queued request has the engine read or write passes the
-/// checks LocalSR makes now, the same ones Start makes: the photo or video is media the
-/// user added, the result goes into an output folder (`output_allowed`), a stage mask is
-/// one the host drew or media the user added, and each model, bundle and own file is in a
-/// model folder or was chosen by the user. An empty or missing field names nothing. The
-/// folders the host makes for the job (`cancellation::prepare`, `offer_step_files`) and the
-/// programs (`use_current_programs`) are set when the job is sent, whatever the queue file
-/// holds.
+/// Whether every file and folder a queued request has the engine read passes the checks
+/// LocalSR makes now, the same ones Start makes: the photo or video is media the user added,
+/// a stage mask is one the host drew or media the user added, and each model, bundle and own
+/// file is in a model folder or was chosen by the user. An empty or missing field names
+/// nothing. The output folder was checked when the job was queued and is not checked again,
+/// so a job queued before another output folder was saved, also before a restart, still
+/// writes where it was queued to. The folders the host makes for the job
+/// (`cancellation::prepare`, `offer_step_files`) and the programs (`use_current_programs`)
+/// are set when the job is sent, whatever the queue file holds.
 fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
     let data = &request["data"];
     let named = |value: &'_ Value| -> Option<PathBuf> {
@@ -1932,10 +1931,6 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
         .iter()
         .filter_map(|key| named(&data[*key]))
         .all(|path| state.grants.check_media_input(&path).is_ok());
-    let outputs = ["output_path", "output_video_path"]
-        .iter()
-        .filter_map(|key| named(&data[*key]))
-        .all(|path| output_allowed(state, &path));
     let masks = stages
         .iter()
         .filter_map(|stage| named(&stage["mask_path"]))
@@ -1958,21 +1953,7 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
     )
     .filter_map(named)
     .all(|path| state.grants.check_model_path(&path).is_ok());
-    inputs && outputs && masks && models
-}
-
-/// A result file named directly inside an output folder LocalSR may write to now, or inside
-/// one LocalSR queued jobs into in this run (`GrantRegistry::remember_queued_output`): a
-/// job queued before the output folder changed in the settings still runs.
-fn output_allowed(state: &AppState, output: &Path) -> bool {
-    output.file_name().is_some()
-        && output
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .is_some_and(|parent| {
-                state.grants.check_output_folder(parent).is_ok()
-                    || state.grants.check_queued_output(parent).is_ok()
-            })
+    inputs && masks && models
 }
 
 /// A stage mask the host drew for a photo (`repair_mask_path`), or media the user added.
@@ -1991,8 +1972,9 @@ fn mask_allowed(state: &AppState, mask: &Path) -> bool {
 /// The programs the engine runs for a queued job are the ones LocalSR resolves when it
 /// sends the job, never paths the queue file holds: an edit runs the editing runtime
 /// `edit_runtime` accepts now (one chosen in LocalSR's file dialog, otherwise the one
-/// LocalSR found) and, in Quick, the Lightning file installed now; a video the FFmpeg the
-/// settings name, or none. An error fails the job.
+/// LocalSR found) and, in Quick, the Lightning file installed now (an edit with your own
+/// model runs in Best); a video the FFmpeg the settings name, or none. An error fails the
+/// job.
 pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> AppResult<()> {
     let kind = message["type"].as_str().unwrap_or_default().to_owned();
     let Some(data) = message.get_mut("data").and_then(Value::as_object_mut) else {
@@ -2020,6 +2002,12 @@ pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> App
                 "runtime_path".into(),
                 Value::String(runtime.to_string_lossy().into_owned()),
             );
+            // Your own edit model has no Quick (`editing::validate`): it runs in Best.
+            if data.get("model_id").and_then(Value::as_str)
+                == Some(crate::editing::CUSTOM_EDIT_MODEL_ID)
+            {
+                data.remove("speed");
+            }
             // A Quick edit loads the Lightning file installed now; a Best edit names none.
             if data.get("speed").and_then(Value::as_str) == Some("lightning") {
                 let family = match data.get("family").and_then(Value::as_str) {
@@ -2231,7 +2219,6 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         }])
     })?;
     drop(database);
-    state.grants.remember_queued_output(output_parent);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -2472,12 +2459,17 @@ fn model_fixes(model: &CatalogModel) -> Vec<String> {
 /// Validate every candidate against the settings the plan card shows. A model
 /// that cannot keep the scale, the fix recipe or Faces is refused; nothing is
 /// adjusted to make it fit, except that a model gets at least the tile overlap
-/// it needs (as choosing it in the library does).
+/// it needs (as choosing it in the library does). The photo's own steps are set as
+/// Start sets them (`input_for_photo`): Dust & scratches runs only on a painted photo,
+/// with its mask and the model it fills wider marks with. With `queue`, the mask is
+/// drawn and a missing step model refuses the trial; without it (the time estimate)
+/// the mask is only named and a missing model only means no measured time.
 fn trial_candidates(
     state: &AppState,
     media_id: &str,
     model_ids: &[String],
     base: &StartBatchInput,
+    queue: bool,
 ) -> AppResult<Vec<TrialCandidate>> {
     if model_ids.len() < 2
         || model_ids.len() > 4
@@ -2501,6 +2493,27 @@ fn trial_candidates(
     let base = &resolved;
     validate_start(base, state)?;
     validate_fix_engine(base, lock(&state.engine)?.as_ref())?;
+    // The photo's own steps and the models they use, as Start queues the photo.
+    let media = lock(&state.database)?
+        .get_media(media_id)?
+        .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
+    let photo = input_for_photo(state, base, &media, queue)?;
+    if !photo_has_work(&photo) {
+        return Err(AppError::Validation(
+            "Paint over the marks on a photo first.".into(),
+        ));
+    }
+    let step_models = {
+        let features = engine_features(state)?;
+        let catalog = lock(&state.catalog)?;
+        let mut not_installed = Vec::new();
+        optional_step_models(
+            &catalog,
+            &features,
+            &photo,
+            (!queue).then_some(&mut not_installed),
+        )?
+    };
     // The Restore model is the fix: each candidate must fix the active problem.
     // With several fixes it is the last one: the fixes before it keep their models.
     let active_fix = base.fix_stages.last().map(|stage| stage.fix.clone());
@@ -2568,6 +2581,8 @@ fn trial_candidates(
                 )));
             }
         }
+        input.step_stages.clone_from(&photo.step_stages);
+        let selection = selection_with_step_models(&selection, step_models.clone());
         candidates.push(TrialCandidate { input, selection });
     }
     Ok(candidates)
@@ -2586,7 +2601,7 @@ fn admit_model_trials(
             "Pick 2 to 4 different installed models.".into(),
         ));
     }
-    let candidates = trial_candidates(state, media_id, model_ids, base)?;
+    let candidates = trial_candidates(state, media_id, model_ids, base, true)?;
     let directory = prepare_output_directory(state, &base.output_directory)?;
     check_output_room(&directory, base, platform_path_limit())?;
     let database = lock(&state.database)?;
@@ -2633,7 +2648,6 @@ fn admit_model_trials(
             })
             .collect()
     })?;
-    state.grants.remember_queued_output(&directory);
     Ok(ids)
 }
 
@@ -2661,7 +2675,7 @@ pub fn estimate_model_trials(
     model_ids: Vec<String>,
     base_settings: StartBatchInput,
 ) -> AppResult<Vec<TrialEstimate>> {
-    let candidates = trial_candidates(&state, &media_id, &model_ids, &base_settings)?;
+    let candidates = trial_candidates(&state, &media_id, &model_ids, &base_settings, false)?;
     let labels: Vec<String> = {
         let catalog = lock(&state.catalog)?;
         candidates

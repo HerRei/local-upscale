@@ -272,7 +272,7 @@ describe('Lightning', () => {
     );
     const detail = screen.getByLabelText('Model details');
     expect(detail.textContent).toContain(
-      "Needs most of this Mac's memory · this Mac has 16 GB of unified memory",
+      'Needs most of the memory · this Mac has 16 GB of unified memory',
     );
   });
 
@@ -316,7 +316,7 @@ describe('Lightning', () => {
     expect(within(detail).getByText('✓ Installed · integrity checked before use')).toBeTruthy();
     expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
     expect(
-      within(detail).getByText('Quick uses this file. Removing it means a 850 MB download again.'),
+      within(detail).getByText('Quick uses this file. Removing it means downloading 850 MB again.'),
     ).toBeTruthy();
     expect(quick.snapshot.edit.addons![0].model_id).toBe(LIGHTNING_ID);
     cleanup();
@@ -340,6 +340,18 @@ describe('Lightning', () => {
     renderLibrary((snapshot) => mac(snapshot, false));
     await user.click(screen.getByRole('button', { name: /^Installed/ }));
     expect(screen.queryByRole('button', { name: /^Lightning 4-step/ })).toBeNull();
+  });
+
+  it('keeps an installed add-on under Installed, and removable, when the engine lacks the feature', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => {
+      mac(snapshot, true);
+      snapshot.engine!.features = ['image_edit'];
+    });
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    await user.click(screen.getByRole('button', { name: /^Lightning 4-step/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
   });
 });
 
@@ -480,7 +492,7 @@ describe('Step models', () => {
 
   it('warns about the download while the row that uses the model is ticked', async () => {
     const user = userEvent.setup();
-    const line = 'Dust & scratches uses this model. Removing it means a 28 MB download again.';
+    const line = 'Dust & scratches uses this model. Removing it means downloading 28 MB again.';
     cleanup();
     renderLibrary((value) => install(value, ['migan']));
     await user.click(screen.getByRole('button', { name: /^Installed/ }));

@@ -281,7 +281,8 @@ def validate_request(data: dict) -> dict:
     if speed not in EDIT_SPEEDS:
         raise ValueError("speed must be full or lightning.")
     if speed == "lightning":
-        if speed_addon(model["family"], speed) is None:
+        # The family's Lightning file is made for the catalog's bundles, not for own files.
+        if model["model_id"] == CUSTOM_EDIT_MODEL_ID or speed_addon(model["family"], speed) is None:
             raise ValueError(f"Quick is not available for {model['name']}. Choose Best.")
         lora_path = data.get("lightning_lora_path")
         if not isinstance(lora_path, str) or not lora_path.strip() or "\0" in lora_path:

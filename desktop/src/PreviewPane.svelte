@@ -161,9 +161,9 @@
   export let onPaint: (history: PaintHistory) => void = () => {};
   export let onPaintSize: (size: number) => void = () => {};
   export let onPaintDone: () => void = () => {};
-  /** A model fills the wider marks (MI-GAN), and it is not downloaded yet: for the bar's tip. */
+  /** A model fills the wider marks (MI-GAN); its formatted size while it is not downloaded yet, for the bar's tip. */
   export let repairModel = false;
-  export let repairModelMissing = false;
+  export let repairModelMissing = '';
   export let videoEngineBusy = false;
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
@@ -1766,7 +1766,7 @@
             onClear={() => onPaint(commit(paintHistory, []))}
             onDone={onPaintDone}
             model={repairModel}
-            missing={repairModelMissing}
+            missingSize={repairModelMissing}
           />
         {/if}
         {#if patchVisible && patchRegion && selectedMedia}

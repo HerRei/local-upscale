@@ -13,8 +13,9 @@ pub fn work_profile(
         return (String::new(), 0.0);
     };
     // Editing has denoising steps and bounded output dimensions, not the source
-    // image's restoration tiles: its work is one edit of the model, speed, steps and
-    // output size on this device, and never borrows a restoration job's tile estimate.
+    // image's restoration tiles: its work is one edit of the model, speed, steps, output
+    // size and Expert settings on this device, and never borrows a restoration job's tile
+    // estimate.
     if message["type"] == "edit_job_request" {
         return edit_profile(&message, width, height);
     }
@@ -127,8 +128,11 @@ fn edit_dimensions(width: u32, height: u32, limit: u32) -> (u32, u32) {
     (align(width), align(height))
 }
 
-/// An edit is one unit of work. Two edits share a key when model, speed, steps, device
-/// and output size agree (`speed` is left out of a full request, so absent is `full`).
+/// An edit is one unit of work. Two edits share a key when model, speed, steps, device,
+/// output size and the Expert settings agree: where the text encoder and the VAE run, the
+/// memory limit and Any size. A request leaves out what is automatic (`speed` full,
+/// placements `auto`, no limit, Any size off), so absent is the automatic value. The
+/// runtime's path names the install, not the work, and the request names no backend.
 fn edit_profile(message: &Value, width: u32, height: u32) -> (String, f64) {
     let data = &message["data"];
     let (Some(model_id), Some(steps), Some(limit)) = (
@@ -151,6 +155,10 @@ fn edit_profile(message: &Value, width: u32, height: u32) -> (String, f64) {
         "device": data["device"].as_str().unwrap_or_default(),
         "width": out_width,
         "height": out_height,
+        "edit_text_encoder": data["edit_text_encoder"].as_str().unwrap_or("auto"),
+        "edit_vae": data["edit_vae"].as_str().unwrap_or("auto"),
+        "edit_vram_limit_mb": data["edit_vram_limit_mb"].as_u64().unwrap_or(0),
+        "edit_allow_any_size": data["edit_allow_any_size"].as_bool().unwrap_or(false),
     });
     (key.to_string(), 1.0)
 }
@@ -246,6 +254,55 @@ mod tests {
         other["data"]["device"] = json!("mps");
         other["data"]["model_id"] = json!("qwen_edit_2511_q3_k_s");
         assert_ne!(key, work_profile(&other.to_string(), 4000, 3000, 0, "").0);
+    }
+
+    #[test]
+    fn an_edit_with_other_expert_settings_is_other_work() {
+        let key = |changes: &[(&str, Value)]| {
+            let mut request: Value =
+                serde_json::from_str(&edit(Some("lightning"), 4, 512)).unwrap();
+            for (field, value) in changes {
+                request["data"][*field] = value.clone();
+            }
+            work_profile(&request.to_string(), 4000, 3000, 0, "").0
+        };
+        let automatic = key(&[]);
+        // The host leaves the automatic settings out of the request; written out they are the
+        // same work, and so is the same edit through the runtime of another install.
+        assert_eq!(
+            automatic,
+            key(&[
+                ("edit_text_encoder", json!("auto")),
+                ("edit_vae", json!("auto")),
+                ("edit_vram_limit_mb", json!(0)),
+                ("edit_allow_any_size", json!(false)),
+                ("runtime_path", json!("/elsewhere/sd-cli")),
+            ])
+        );
+        let others = [
+            key(&[("edit_text_encoder", json!("cpu"))]),
+            key(&[("edit_text_encoder", json!("gpu"))]),
+            key(&[("edit_vae", json!("cpu"))]),
+            key(&[("edit_vae", json!("gpu"))]),
+            key(&[("edit_vram_limit_mb", json!(8192))]),
+            key(&[("edit_vram_limit_mb", json!(12288))]),
+            key(&[("edit_allow_any_size", json!(true))]),
+        ];
+        let distinct: std::collections::HashSet<&String> =
+            std::iter::once(&automatic).chain(&others).collect();
+        assert_eq!(distinct.len(), others.len() + 1, "{others:#?}");
+        // The same placements share a key.
+        assert_eq!(
+            key(&[
+                ("edit_vae", json!("cpu")),
+                ("edit_vram_limit_mb", json!(8192))
+            ]),
+            key(&[
+                ("edit_vram_limit_mb", json!(8192)),
+                ("edit_vae", json!("cpu")),
+                ("seed", json!(99)),
+            ])
+        );
     }
 
     #[test]

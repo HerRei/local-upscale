@@ -230,7 +230,10 @@
   $: installedVideoModels = videoModels.filter((model) => model.installed);
   $: installedInterpolationModels = interpolationModels.filter((model) => model.installed);
   $: installedAudioModels = audioModels.filter((model) => model.installed);
-  $: installedEditModels = [...editModels, ...editAddons].filter((model) => model.installed);
+  // Installed stays removable whatever the engine lists: the file is on the disk either way.
+  $: installedEditModels = [...editModels, ...(snapshot.edit.addons ?? [])].filter(
+    (model) => model.installed,
+  );
   $: ownModels = customModels(settings);
   // Variants that cannot run here stay out of the way until asked for.
   $: onMac = editGpu?.id === 'mps';
@@ -409,7 +412,7 @@
   $: selectedEdit =
     (selectedId === '__custom__' ? customEdit : undefined) ??
     editModels.find((model) => model.model_id === selectedId) ??
-    editAddons.find((model) => model.model_id === selectedId) ??
+    (snapshot.edit.addons ?? []).find((model) => model.model_id === selectedId) ??
     (group === 'edit'
       ? ((settings.edit_model_id === '__custom__' ? customEdit : undefined) ??
         editModels.find((model) => model.model_id === settings.edit_model_id) ??
@@ -1817,9 +1820,9 @@
                 >
                 {#if isAddon && quickApplies && chosenAddon?.model_id === selectedEdit.model_id}
                   <p class="inline-warning">
-                    Quick uses this file. Removing it means a {formatBytes(
+                    Quick uses this file. Removing it means downloading {formatBytes(
                       selectedEdit.total_size_bytes,
-                    )} download again.
+                    )} again.
                   </p>
                 {/if}
               {/if}
@@ -2005,9 +2008,9 @@
                 </p>
               {:else if selectedStep && selectedStepTicked}
                 <p class="inline-warning">
-                  {selectedStep.label} uses this model. Removing it means a {formatBytes(
+                  {selectedStep.label} uses this model. Removing it means downloading {formatBytes(
                     selected.size_bytes,
-                  )} download again.
+                  )} again.
                 </p>
               {/if}
             {/if}

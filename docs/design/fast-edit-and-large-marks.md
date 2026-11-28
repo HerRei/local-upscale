@@ -54,7 +54,7 @@ a heavily marked 12 MP photo takes about 25 s where Telea takes 0.4 s.
 | Steps | In Quick the Steps field shows `4` and is disabled. The saved number is not touched and applies to Best. | The LoRA is made for 4 steps and the engine's choice is one of two. Deriving Quick from a typed `4` would be a hidden rule. The field stays where it is, so no row moves. |
 | Time | The cost line shows `about 2:20` once this computer has finished two edits with the same model, quality, steps, size and hardware. Before that, no time. | The existing rule for every job (`typical_seconds_per_unit`, `src-tauri/src/queue_timing.rs:125`). Two machines were measured; a number for all others would be invented. The tip carries the two measurements as what they are. |
 | Plan line | None in Edit, as today (`enhance-panel.md:464`). | Edit is one step. Its name and quality are the two rows of the Model block. |
-| 16 GB Mac, memory | Qwen `Compact` (Q2_K) is listed as fitting. Its note reads `Needs most of this Mac's memory`. Whether enough is free is decided at the start, by the engine; its refusal shows in `Last error`, as today. | The engine reads free memory when the edit starts. A warning from the last hardware reading would be wrong as often as right (`edit-expert.md`, "Placement before a run"). |
+| 16 GB Mac, memory | Qwen `Compact` (Q2_K) is listed as fitting. Its note reads `Needs most of the memory`. Whether enough is free is decided at the start, by the engine; its refusal shows in `Last error`, as today. | The engine reads free memory when the edit starts. A warning from the last hardware reading would be wrong as often as right (`edit-expert.md`, "Placement before a run"). |
 | 16 GB Mac, default model | Unchanged: FLUX.2 klein 4B. Qwen Compact is an explicit choice. | `recommendAnyEditModel` leaves Q2_K out on purpose (`lib/editing.ts:188-217`); with Quick, Compact needs about 70 % of the Mac's memory free. |
 | Results | An Edit result made with the row says `Quick` or `Best` first in its Outputs line: `Quick · 512 × 320 · 24 s`. | Two results of one prompt are otherwise told apart only by their seconds. The slot exists (`ui.quality`, `OutputsList.svelte:66`). |
 | Names | The panel says `Quick`. Only the Quality tip and the library say `Lightning`. | The library names every file by its real name; the panel names what the user gets. |
@@ -73,7 +73,7 @@ Edit on a 16 GB Mac, Qwen Compact chosen, nothing downloaded yet:
 ├──────────────────────────────────────────────────────┤
 │ MODEL                                                │
 │ Edit       Qwen Image Edit 2511              Change… │
-│            Compact · Needs most of this Mac's memory │
+│            Compact · Needs most of the memory │
 │ Quality ?  [● Quick           ][ Best              ] │
 ├──────────────────────────────────────────────────────┤
 │ Advanced                         Size, steps, seed ⌄ │
@@ -165,7 +165,7 @@ in the library takes it away, choosing Qwen brings it back with the saved qualit
 | Steps tip, added when the row shows | ` Quick always runs 4 steps; this number is for Best.` |
 | Line under Steps and Seed, Quick (replaces `… is tuned for 40 steps.`, `AdvancedSettings.svelte:122-126`) | `Quick runs 4 steps. The same seed with the same prompt and image repeats a result.` |
 | The same line, Best | unchanged |
-| Model note on a Mac where the model needs more than two thirds of memory | `Compact · Needs most of this Mac's memory` (`EDIT_FIT_LABELS.heavy`) |
+| Model note on a Mac where the model needs more than two thirds of memory | `Compact · Needs most of the memory` (`EDIT_FIT_LABELS.heavy`) |
 | Cost line | `about 2:20` · `850 MB to download` (both existing formats, `EnhancePanel.svelte:1241-1255`) |
 | Start | `Download 850 MB, then edit` · `Download 12.4 GB, then edit` · `Edit selected` (existing, `App.svelte:5812`) |
 | Outputs line of an Edit result | `Quick · 512 × 320 · 24 s` · `Best · 512 × 320 · 2:41` |
@@ -174,7 +174,7 @@ in the library takes it away, choosing Qwen brings it back with the saved qualit
 | Library facts | `Download` `850 MB` · `Steps` `4` |
 | Library details, list | License `Apache-2.0`, author `LightX2V`, Source; `Format` `LoRA · safetensors · 1 file`; integrity and rights as an edit model |
 | Library buttons | `Download 850 MB` · `✓ Installed · integrity checked before use` · `Remove from this computer`. No `Use for this job`. |
-| Library, under Remove while Quick applies to the chosen model | `Quick uses this file. Removing it means an 850 MB download again.` (as `ModelLibrary.svelte:1891-1894`) |
+| Library, under Remove while Quick applies to the chosen model | `Quick uses this file. Removing it means downloading 850 MB again.` (as `ModelLibrary.svelte:1891-1894`) |
 | Library, `Installed` group | name `Lightning 4-step`, role `Edit with a prompt · add-on for Quick` |
 
 No badge, no icon, no note in the panel that says the row is new.
@@ -232,7 +232,7 @@ export function editStepsFor(settings: Pick<UiSettings, 'edit_steps'>, model: Ed
   `editPeakEstimate(model) + max(2 GiB, 10 % of memory)` is more than two thirds of
   `system_ram_total`. With today's catalog that is Qwen Q2_K on 16 GB alone (11.6 of 16 GiB);
   the largest bundle of every other Mac size stays under it. `EDIT_FIT_LABELS.heavy` becomes
-  `Needs most of this Mac's memory`. The label does not depend on Quality, so it does not flip.
+  `Needs most of the memory`. The label does not depend on Quality, so it does not flip.
   `heavy` is listed among the fitting models, can be used and is not hidden
   (`ModelLibrary.svelte:214-221`, `:1676`); the panel's note and the library's fit line show
   the label through code that is there (`EnhancePanel.svelte:948-953`, `ModelLibrary.svelte:1607-1614`).
@@ -263,8 +263,8 @@ What the user sees, in order:
 
 1. Library: `Compact` is in the list (today it is behind `Show 6 more that need more memory
    than this computer has`). Row `Needs 16 GB of memory`. The details' fit line, with the
-   warning dot: `Needs most of this Mac's memory · this Mac has 16 GB of unified memory`.
-2. Panel: `Compact · Needs most of this Mac's memory` under the model, `Quick` checked.
+   warning dot: `Needs most of the memory · this Mac has 16 GB of unified memory`.
+2. Panel: `Compact · Needs most of the memory` under the model, `Quick` checked.
 3. Start with enough free: the edit runs, 2 to 3 minutes.
 4. Start with other apps holding memory: the job fails at once, before anything is loaded,
    and `Last error` shows the engine's text with focus on it, as any failure
@@ -431,7 +431,7 @@ Each string has today's wording when there is no `model`.
 | Patch chip, model missing | `↓ Dust & scratches`, `title` `MI-GAN is not downloaded.` (`patchChips`, `lib/previewPatch.ts:199-202`) |
 | Library, `Installed` group | name `MI-GAN`, role `Fills wider marks in Dust & scratches` |
 | Library details | text `Fills the wider marks you paint in Dust & scratches by continuing what is around them. Thin marks are filled without it.`; `Download` `28 MB`; License `MIT`, author and source from the catalog; `File`; integrity. No `Scale`, `Speed`, `Memory while running` or `Architecture` line, no `Use for this job`. |
-| Library, under Remove while the row is ticked | `Dust & scratches uses this model. Removing it means a 28 MB download again.` |
+| Library, under Remove while the row is ticked | `Dust & scratches uses this model. Removing it means downloading 28 MB again.` |
 | `CHANGELOG.md:27-36`, the 0.7.0 bullet | `(OpenCV inpainting, no model)` becomes `(hairlines and specks with OpenCV inpainting, wider marks with MI-GAN, 28 MB, downloaded with the first start)`; `It works for small marks on even areas; large areas or marks across fine detail come out smeared.` becomes `A mark across a face, lettering or other fine detail can still come out wrong.` |
 
 ### Behaviour
@@ -583,7 +583,7 @@ Tests:
 | | both missing | `Download 12.4 GB, then edit` |
 | | Start in Quick, all installed | `start_edit` carries `steps: 4`, `speed: 'lightning'`; in Best `steps: 40`, `speed: 'full'` |
 | | model list | one row, `Edit`; no row named `Quick` |
-| | 16 GiB Mac, Q2_K | the note holds `Needs most of this Mac's memory` |
+| | 16 GiB Mac, Q2_K | the note holds `Needs most of the memory` |
 | | a `job_failed` with the admission text | shown in `Last error` |
 | | job running | both radios disabled |
 | | an Edit result with `ui.quality: 'quick'` | its Outputs line starts `Quick · ` |
@@ -592,7 +592,7 @@ Tests:
 | | `Installed` | listed when installed |
 | e2e, new `edit-quality.e2e.ts` | `qwenMac16`: the row sits under the model | the control's left edge equals the model name's (± 0.5 px); the tops of the model row and of Advanced are where they are without the row plus the row's height |
 | | arrow keys | Right checks `Best`, Left `Quick`; both show a focus ring (`hasFocusRing`, `e2e/keyboard.e2e.ts:11-17`) |
-| | nothing is cut at 1024 × 700, at 880 × 640 and at `interface_scale: 125` | `scrollWidth <= clientWidth` for the label, both segments and the note `Compact · Needs most of this Mac's memory` |
+| | nothing is cut at 1024 × 700, at 880 × 640 and at `interface_scale: 125` | `scrollWidth <= clientWidth` for the label, both segments and the note `Compact · Needs most of the memory` |
 | | the tip | wraps inside the column and the window (the loop of `layout.e2e.ts`) |
 | | Start with both missing | the button reads `Download 12.4 GB, then edit`; after the fake download `start_edit` has `speed: 'lightning'` |
 | | `qwenCard`, press `Best`, Start | `steps: 40`, `speed: 'full'` |

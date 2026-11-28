@@ -1648,24 +1648,19 @@ fn a_queued_job_naming_a_file_outside_what_localsr_may_use_now_fails_unsent() {
     let directory = tempfile::tempdir().unwrap();
     type Elsewhere = fn(&Path) -> PathBuf;
     let away: Elsewhere = |root| root.join("elsewhere").join("p.png");
-    let back_out: Elsewhere = |root| root.join("out").join("..").join("elsewhere").join("p.png");
     #[cfg_attr(not(unix), allow(unused_mut))]
     let mut cases: Vec<(&str, &str, Elsewhere)> = vec![
         ("job_request", "/data/image_path", away),
-        ("job_request", "/data/output_path", away),
-        ("job_request", "/data/output_path", back_out),
         ("job_request", "/data/model_path", away),
         ("job_request", "/data/face_model_path", away),
         ("job_request", "/data/stages/0/model_path", away),
         ("job_request", "/data/stages/1/model_path", away),
         ("job_request", "/data/stages/0/mask_path", away),
         ("video_job_request", "/data/video_path", away),
-        ("video_job_request", "/data/output_video_path", away),
         ("video_job_request", "/data/bundle_dir", away),
         ("video_job_request", "/data/interpolation_bundle_dir", away),
         ("video_job_request", "/data/audio_denoise_bundle_dir", away),
         ("edit_job_request", "/data/image_path", away),
-        ("edit_job_request", "/data/output_path", away),
         ("edit_job_request", "/data/custom_files/vae", away),
     ];
     #[cfg(unix)]
@@ -1885,42 +1880,42 @@ fn a_job_queued_into_a_folder_the_settings_no_longer_name_still_runs_into_it() {
 }
 
 #[test]
-fn a_queue_row_naming_an_output_folder_no_job_was_queued_into_fails() {
+fn a_job_queued_into_a_folder_the_settings_no_longer_name_runs_into_it_after_a_restart() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
-    let state = queued_into_a_then_b_chosen(root);
-    let queued = lock(&state.database)
+    drop(queued_into_a_then_b_chosen(root));
+    // LocalSR starts again: the saved settings name B, the queue still holds the job into A.
+    let state = Arc::new(AppState::from_paths(crate::paths::AppPaths::under(root)).unwrap());
+    assert!(state.grants.check_output_folder(&root.join("A")).is_err());
+    *lock(&state.engine).unwrap() = Some(
+        serde_json::from_value(json!({"protocol_version": 1, "minimum_protocol_version": 1,
+            "engine_id": "e", "engine_version": "1", "features": ["image"],
+            "model_formats": [], "video_engines": []}))
+        .unwrap(),
+    );
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    let id = lock(&state.database)
         .unwrap()
         .next_queued_job()
         .unwrap()
-        .unwrap();
-    let request: Value = serde_json::from_str(&queued.request_json).unwrap();
-    let a = std::fs::canonicalize(root.join("A")).unwrap();
-    std::fs::create_dir_all(root.join("C")).unwrap();
-    {
-        let db = lock(&state.database).unwrap();
-        db.cancel_queued_jobs().unwrap();
-        // A folder Start never checked, and one inside A.
-        for (id, folder) in [("c", root.join("C")), ("s", a.join("sub"))] {
-            let mut row = request.clone();
-            row["data"]["job_id"] = json!(id);
-            row["data"]["output_path"] = json!(folder.join("a.png"));
-            db.insert_job(id, "a", &row.to_string()).unwrap();
-        }
-    }
+        .unwrap()
+        .id;
     let (sender, receiver) = mpsc::channel();
     *lock(&state.worker.sender).unwrap() = Some(sender);
 
     assert!(begin_dispatch(&state, false).unwrap());
-    assert!(receiver.try_recv().is_err());
-    for id in ["c", "s"] {
-        assert_eq!(status(&state, id), "failed", "{id}");
-        assert_eq!(
-            failure(&state, id),
-            "This file is no longer in a folder LocalSR may use. Add it again.",
-            "{id}"
-        );
-    }
+    let sent: Value = serde_json::from_str(
+        &receiver
+            .try_recv()
+            .unwrap_or_else(|_| panic!("not sent: {}", failure(&state, &id))),
+    )
+    .unwrap();
+    let output = PathBuf::from(sent["data"]["output_path"].as_str().unwrap());
+    assert_eq!(
+        output.parent().unwrap(),
+        std::fs::canonicalize(root.join("A")).unwrap()
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
 }
 
 #[test]
