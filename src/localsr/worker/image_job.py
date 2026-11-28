@@ -670,6 +670,73 @@ def _run_background_stage(runner, image, _stage, _index, _data, _progress, _note
     return F.interpolate(matte, size=size, mode="bilinear", align_corners=False)[0, 0]
 
 
+# What one part of Low light is expected to take until the parts have been timed.
+LOWLIGHT_SECONDS_PER_PART = 0.1
+
+
+def lowlight_strength(stage: PipelineStage) -> float:
+    """The stage's ``lowlight_strength``, the registry's default when it names none."""
+    return float(resolved_step_params(stage.step_id, stage.params)["lowlight_strength"])
+
+
+def lowlight_network(model: StepModel) -> Any:
+    """The HVI-CIDNet module itself: Low light pads and crops its input on its own."""
+    return getattr(model.module, "model", model.module)
+
+
+def _run_lowlight_stage(runner, image, stage, _index, data, progress, _notes, model):
+    """Brighten the photo with HVI-CIDNet (core/lowlight.py). The colour and the alpha plane,
+    the bit depth (the picture stays float) and the grey flag are kept as they are; a strength
+    of 0 leaves the picture untouched and runs no model."""
+    import torch
+
+    from localsr.core import lowlight
+    from localsr.core.memory_errors import is_device_out_of_memory
+
+    strength = lowlight_strength(stage)
+    if strength <= 0.0:
+        return image
+    picture = image["tensor"].detach().to("cpu", torch.float32)
+    height = int(picture.shape[-2])
+    total = lowlight.piece_count(height, strength)
+    done = [0]
+
+    def step() -> None:
+        runner._check_cancelled()
+        done[0] = min(total, done[0] + 1)
+        progress.pieces(
+            done[0],
+            total,
+            seconds_each=LOWLIGHT_SECONDS_PER_PART,
+            detail=f"Brightening: {done[0]} of {total}",
+        )
+
+    network = lowlight_network(model)
+    long_side = lowlight.analysis_long_side(model.device, bool(data.get("safe_memory", True)))
+    started_at = time.monotonic()
+    analysis = None
+    try:
+        analysis = lowlight.analyse(picture, network, model.device, long_side, step)
+    except Exception as error:
+        # The lighter analysis is the fallback on a device that ran out of memory at the full
+        # one; a device without room for it ends the job with the engine's memory message.
+        if long_side == lowlight.SMALL_ANALYSIS_LONG_SIDE or not is_device_out_of_memory(error):
+            raise
+        runner._log(f"Low light ran out of memory at {long_side} px; trying the lighter size.")
+    if analysis is None:
+        # Outside the handler, so the failed attempt's tensors are gone before the retry.
+        lowlight.free_device_memory(model.device)
+        done[0] = 0
+        long_side = lowlight.SMALL_ANALYSIS_LONG_SIDE
+        analysis = lowlight.analyse(picture, network, model.device, long_side, step)
+    result, _ = lowlight.render(picture, analysis, model.device, strength=strength, step=step)
+    runner._log(
+        f"Low light analysed the photo at {long_side} px (noise {analysis.sigma:.4f}) and "
+        f"applied {strength:.0%} in {time.monotonic() - started_at:.1f} s."
+    )
+    return {**image, "tensor": result}
+
+
 # Dispatch non-primary stages by registry step id; new steps add one entry here.
 IMAGE_STEP_HANDLERS: dict[str, StageImpl] = {
     "blur": _run_fix_model_stage,
@@ -682,7 +749,10 @@ IMAGE_STEP_HANDLERS: dict[str, StageImpl] = {
 }
 
 # Step stages that bring a catalog model (`model_task`); each handler gets it loaded.
-IMAGE_MODEL_STEP_HANDLERS: dict[str, ModelStageImpl] = {"remove_background": _run_background_stage}
+IMAGE_MODEL_STEP_HANDLERS: dict[str, ModelStageImpl] = {
+    "remove_background": _run_background_stage,
+    "lowlight": _run_lowlight_stage,
+}
 
 # Primary steps that produce colour output from monochrome sources.
 _PRIMARY_GRAYSCALE_CLEARING_STEPS: frozenset[str] = frozenset({"colour"})

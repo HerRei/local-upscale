@@ -435,7 +435,7 @@ describe('Step models', () => {
       (model) =>
         model.native_scale === 1 &&
         !model.purposes.includes('face') &&
-        !model.purposes.some((purpose) => ['background', 'inpaint'].includes(purpose)),
+        !model.purposes.some((purpose) => ['background', 'inpaint', 'lowlight'].includes(purpose)),
     );
     // The fix group counts the fix models only; Installed counts the two step models too.
     expect(rail(/^Fix noise, blur, JPEG, colour/)).toBe(

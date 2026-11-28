@@ -98,9 +98,20 @@ pub fn work_profile(
         (f64::from(width) / tile).ceil() * (f64::from(height) / tile).ceil() * count
     };
     // A painted photo's mask is its own file: the same plan on another photo is the same work.
+    // Low light's strength is applied after its analysis and costs the same at every value.
     if let Some(stages) = data.get_mut("stages").and_then(Value::as_array_mut) {
         for stage in stages.iter_mut().filter_map(Value::as_object_mut) {
             stage.remove("mask_path");
+            let emptied = stage
+                .get_mut("params")
+                .and_then(Value::as_object_mut)
+                .is_some_and(|params| {
+                    params.remove(crate::commands::LOWLIGHT_STRENGTH_PARAM);
+                    params.is_empty()
+                });
+            if emptied {
+                stage.remove("params");
+            }
         }
     }
     for field in [
@@ -379,6 +390,51 @@ mod tests {
         assert!(!first.0.is_empty());
         assert_eq!(first, second);
         assert!(!first.0.contains("mask_path"));
+    }
+
+    #[test]
+    fn lowlight_strength_is_not_part_of_the_work_key() {
+        let brightened = |strength: Option<f64>| {
+            let mut lowlight = json!({"kind": "lowlight", "step": "lowlight",
+                "model_id": "cidnet_lowlight", "model_path": "/m/cidnet_lowlight.safetensors"});
+            if let Some(strength) = strength {
+                lowlight["params"] = json!({"lowlight_strength": strength});
+            }
+            json!({"type": "image_job_request", "data": {
+                "model_path": "/m/up.pth", "tile_size": 256, "device": "mps",
+                "stages": [
+                    lowlight,
+                    {"kind": "upscale", "role": "primary", "model_path": "/m/up.pth"}
+                ]
+            }})
+            .to_string()
+        };
+        let half = work_profile(&brightened(Some(0.5)), 4000, 3000, 0, "");
+        let more = work_profile(&brightened(Some(0.8)), 4000, 3000, 0, "");
+        assert!(!half.0.is_empty());
+        assert_eq!(half, more);
+        assert_eq!(half, work_profile(&brightened(None), 4000, 3000, 0, ""));
+        assert!(!half.0.contains("lowlight_strength"));
+        // The step itself is work: a plan without it has its own times.
+        let plain = json!({"type": "image_job_request", "data": {
+            "model_path": "/m/up.pth", "tile_size": 256, "device": "mps",
+            "stages": [{"kind": "upscale", "role": "primary", "model_path": "/m/up.pth"}]
+        }});
+        assert_ne!(
+            half.0,
+            work_profile(&plain.to_string(), 4000, 3000, 0, "").0
+        );
+        // Two finished runs at 50 % give a start at 80 % a time.
+        let mut runs: std::collections::HashMap<String, Vec<(f64, f64)>> = Default::default();
+        for seconds in [41.0, 43.0] {
+            runs.entry(half.0.clone())
+                .or_default()
+                .push((half.1, seconds));
+        }
+        assert!(runs
+            .get(&more.0)
+            .and_then(|runs| typical_seconds_per_unit(runs))
+            .is_some());
     }
 
     #[test]

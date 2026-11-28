@@ -236,8 +236,9 @@ class ModelAdapter:
 
         # Spandrel 0.4 does not expose a tiling capability flag. LocalSR tiles
         # ImageModelDescriptor inputs itself and applies the descriptor's size
-        # requirements to every tile; DDColor runs whole-image at its input size.
-        tiling_supported = arch not in {"DDColor", "BiRefNet"}
+        # requirements to every tile; DDColor runs whole-image at its input size, and Low
+        # light runs HVI-CIDNet once on a reduced copy of the whole photo.
+        tiling_supported = arch not in {"DDColor", "BiRefNet", "HVI-CIDNet"}
 
         half_supported = getattr(self.parsed, "supports_half", False)
 

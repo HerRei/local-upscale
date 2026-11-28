@@ -20,6 +20,7 @@ from localsr.core.model_catalog import (  # noqa: E402
     INTERPOLATION_MODEL_CATALOG,
     MODEL_CATALOG,
     VIDEO_MODEL_CATALOG,
+    ModelPurpose,
 )
 
 DEFAULT_OUTPUT = ROOT / "desktop" / "src-tauri" / "resources" / "model-catalog.json"
@@ -59,6 +60,9 @@ def build_manifest() -> dict:
         # labs); `rights_status` is what the checkpoint's terms allow. Presets
         # may use Labs models whose rights are verified, never the reverse.
         entry["support_tier"] = "labs" if model.commercial_use_status != "allowed" else "supported"
+        if ModelPurpose.LOWLIGHT in model.purposes:
+            # Low light is a Labs step: measured on one machine, and the most memory of a fix.
+            entry["support_tier"] = "labs"
         entry["rights_status"] = model.rights_status
         entry["display_name"] = model.display_name
         entry["role"] = model.role

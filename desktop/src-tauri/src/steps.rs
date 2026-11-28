@@ -689,7 +689,7 @@ mod tests {
         ] {
             assert!(reg.step_stage(id).is_none(), "{id} is not a step stage");
         }
-        assert_eq!(reg.limits().max_step_stages, 5);
+        assert_eq!(reg.limits().max_step_stages, 6);
         assert!(reg
             .steps
             .iter()
@@ -772,6 +772,20 @@ mod tests {
         assert_eq!(placement, StepPlacement::BeforeFixes);
         assert_eq!(background.model_task.as_deref(), Some("background"));
         assert!(background.output_alpha);
+
+        // Low light brings its own model and runs between Dust & scratches and the background.
+        let (lowlight, placement) = registry().step_stage("lowlight").unwrap();
+        assert_eq!(placement, StepPlacement::BeforeFixes);
+        assert!(lowlight.needs_model && !lowlight.output_alpha);
+        assert_eq!(lowlight.model_task.as_deref(), Some("lowlight"));
+        assert_eq!(lowlight.media, ["image"]);
+        let order = |id: &str| {
+            let step = registry().step(id).unwrap();
+            (registry().phase_index(&step.phase), step.order)
+        };
+        assert!(
+            order("repair") < order("lowlight") && order("lowlight") < order("remove_background")
+        );
     }
 
     #[test]

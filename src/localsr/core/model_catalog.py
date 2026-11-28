@@ -49,6 +49,8 @@ class ModelPurpose(StrEnum):
     BACKGROUND = "background"
     # Fills painted marks (Dust & scratches); never a fix, upscaler or preset choice.
     INPAINT = "inpaint"
+    # Brightens dark photos (Low light, Labs); never a fix, upscaler or preset choice.
+    LOWLIGHT = "lowlight"
 
 
 class QualityTier(IntEnum):
@@ -899,6 +901,43 @@ MODEL_CATALOG = (
         source_url="https://huggingface.co/andraniksargsyan/migan",
         license_name="MIT",
         author="Andranik Sargsyan et al. · Picsart AI Research",
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="cidnet_lowlight",
+        name="HVI-CIDNet",
+        role="Brightens dark photos in Low light",
+        stage="lowlight",
+        filename="cidnet_lowlight.safetensors",
+        description=(
+            "Brightens photos taken in too little light, for the Low light fix. It looks at a "
+            "reduced copy of the whole photo and carries brightness and colour back to full "
+            "size. Needs about 6 GB of graphics memory, or 5 GB on devices with less; on a Mac, "
+            "16 GB of memory or more."
+        ),
+        size_bytes=7_920_332,
+        sha256="2291407125e809cc9c0614cc2d010d21d309a66eb3da33e1ee2386a68fa05894",
+        # Fediory/HVI-CIDNet-Generalization, the weights trained for unseen scenes; the model
+        # card and the code repository (github.com/Fediory/HVI-CIDNet) are MIT.
+        download_url=(
+            "https://huggingface.co/Fediory/HVI-CIDNet-Generalization/resolve/"
+            "51481ef2546f870060c43eb6d6525399f5b3d2d3/model.safetensors"
+        ),
+        architecture="HVI-CIDNet",
+        native_scale=1,
+        purposes=(ModelPurpose.LOWLIGHT,),
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=0,
+        source_url="https://huggingface.co/Fediory/HVI-CIDNet-Generalization",
+        license_name="MIT",
+        author="Qingsen Yan, Yixu Feng et al. · HVI-CIDNet",
+        # The device memory the lighter analysis (long side 1333) needs. Measured at 12 MP
+        # (4:3) on an M1 Pro: it ran with a Metal allocator cap of 4.5 GiB and failed at 4.4.
+        # The engine lets a job use 62 % of the Apple GPU's recommended working set, which is
+        # what a device reports as its total, so the total must be 4.5 / 0.62 = 7.3 GiB: a
+        # Mac with 16 GB passes, an 8 GB Mac (5.3 GiB) does not. A square photo needs a third
+        # more (its reduced copy has more pixels at the same long side).
+        vram_estimate_mb=7450,
         preset_eligible=False,
     ),
 )

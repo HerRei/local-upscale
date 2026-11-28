@@ -724,8 +724,11 @@ class WorkerServer:
         os._exit(DEVICE_LOST_EXIT_CODE)
 
     def _release_patch_colour(self) -> None:
-        """Drop the Colour model the preview patches kept loaded; nothing is loaded for a
-        worker that never ran a Colour patch, and then the engine is not even built."""
+        """Drop the Colour model the preview patches kept loaded and Low light's analyses of
+        whole photos; nothing is loaded for a worker that never ran a Colour patch, and then the
+        engine is not even built."""
+        if self.patch_cache is not None:
+            self.patch_cache.lowlight.clear()
         if self.patch_cache is None or self.patch_cache.colour_model is None:
             return
         from localsr.worker.patch_preview import release_resident_colour

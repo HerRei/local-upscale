@@ -27,6 +27,7 @@ loading. Restoration weights are not included in installers.
 | DAT2 RealWebPhoto v4 | 4× | Noisy, compressed web and phone photos · very slow | 140.3 MB | CC BY 4.0 |
 | BiRefNet | 1× | Developer-only background removal | 444.5 MB | MIT |
 | MI-GAN | 1× | Fills wider marks in Dust & scratches | 28.1 MB | MIT |
+| HVI-CIDNet | 1× | Brightens dark photos in Low light · Labs | 7.9 MB | MIT |
 | DDColor (DDColor-L) | 1× | Photo colorization | 911.9 MB | Apache-2.0 |
 | HAT-S Face | 4× | Face companion · verified import | 40.5 MB | Rights unresolved |
 | HAT-L Face | 4× | Large face companion · verified import | 165.7 MB | Rights unresolved |
@@ -63,6 +64,33 @@ sharpness and fine detail stay intact. Already colourful photos still run with a
 note in the job details. Videos use the same model on selected frames and carry colour
 between frames, resetting at cuts. On DirectML, OpenVINO, and the Apple Neural Engine route, DDColor
 runs on the CPU or PyTorch Apple GPU instead.
+
+## Low light (HVI-CIDNet) · Labs
+
+**Low light** brightens a photo taken in too little light, after Dust & scratches and before the
+background is removed, the other fixes run and the photo is enlarged. It uses HVI-CIDNet
+(Generalization weights, 7.9 MB, MIT), downloaded with the first start that uses it.
+
+The model looks at the whole photo once, reduced to 1600 pixels on its long side (1333 on a
+device with less memory for it; a smaller photo is used as it is). A guided filter then carries
+the brightness and colour it found back to every pixel of the full-size photo, so the detail
+comes from the photo itself and nothing is cut into tiles. The photo is smoothed very lightly
+first, by an amount measured from its own grain, so brightening lifts less of the grain.
+
+The strength goes from 0 to 1, 0.5 at first. In between, the brightening is taken back in light
+rather than mixed with the photo: at 0.5 a night photo stays a night photo (mean brightness 46
+to 99 of 255 on a candlelit street, 190 at 1); at 1 it looks lit by day. A photo that is already
+bright changes little. Another strength does not run the model again. A strength of 0 leaves
+the photo as it is.
+
+The size, bit depth (16-bit photos stay 16-bit), colour profile, metadata and transparency of
+the photo are kept; a black-and-white photo stays black and white. A 12 MP photo takes about
+1.6 s on an M1 Pro (1.3 s with the lighter analysis) and about 7 s on its CPU. The model needs
+about 6 GB of graphics memory, or 5 GB with the lighter analysis, which LocalSR uses when the
+device has less than 7 GB for the step or the larger one runs out of memory. A Mac needs 16 GB of
+memory. DirectML and OpenVINO devices run it on the CPU. The preview patch shows what the saved
+photo gets at that place: it uses the analysis of the whole photo, kept while the photo is open,
+so moving the square or changing the strength does not run the model again. Photos only.
 
 ## Author credit and checkpoint terms
 

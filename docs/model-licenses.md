@@ -275,6 +275,21 @@ they take about ten times as long as Best. A model pinned to Best by the user is
 - Dust & scratches runs it on ONNX Runtime (CPU) for painted marks wider than a hairline; it is
   never a fix, an upscaler or a preset choice. Places2, its training set, was not re-checked.
 
+### HVI-CIDNet (`cidnet_lowlight`)
+
+- Source: [Fediory/HVI-CIDNet](https://github.com/Fediory/HVI-CIDNet), code under the MIT License
+  (copyright 2024 Fediory Feng); weights from
+  [Fediory/HVI-CIDNet-Generalization](https://huggingface.co/Fediory/HVI-CIDNet-Generalization)
+  (model card: `license: mit`). Paper: Yan, Feng et al., "HVI: A New Color Space for Low-light
+  Image Enhancement" (CVPR 2025, arXiv:2502.20272).
+- Asset: `model.safetensors`, revision `51481ef2546f870060c43eb6d6525399f5b3d2d3`, saved as
+  `cidnet_lowlight.safetensors`, size `7,920,332` bytes.
+- SHA-256: `2291407125e809cc9c0614cc2d010d21d309a66eb3da33e1ee2386a68fa05894`.
+- Loaded by Spandrel 0.4.2 (architecture `HVI-CIDNet`) from the safetensors file; no pickle is
+  read. The Low light step (Labs) runs it once per photo on a reduced copy; it is never a fix, an
+  upscaler or a preset choice. Its training data (the generalization set of the paper's
+  repository) was not re-checked.
+
 ### DDColor (`ddcolor_modelscope`)
 
 - Exact upstream asset: `pytorch_model.bin` from

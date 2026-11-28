@@ -160,6 +160,7 @@ export interface PlanStage {
     | 'grain'
     | 'remove_background'
     | 'repair'
+    | 'lowlight'
     | 'deinterlace'
     | 'stabilise';
   /**
@@ -658,11 +659,11 @@ export function withKeptBytes(
 }
 
 /**
- * A model that only a step uses (background removal, the Dust & scratches fill): never an
- * upscaler, a fix or Restore's model. Mirrors `validate_model_for_task` in commands.rs.
+ * A model that only a step uses (background removal, the Dust & scratches fill, Low light):
+ * never an upscaler, a fix or Restore's model. Mirrors `validate_model_for_task` in commands.rs.
  */
 export function isStepModel(model: CatalogModel): boolean {
-  return model.purposes.includes('background') || model.purposes.includes('inpaint');
+  return ['background', 'inpaint', 'lowlight'].some((purpose) => model.purposes.includes(purpose));
 }
 
 export function modelsForTask(
