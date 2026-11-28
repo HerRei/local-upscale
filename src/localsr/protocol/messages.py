@@ -125,7 +125,10 @@ class EditJobRequest:
     lightning_lora_path: str | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "edit_job_request", "data": asdict(self)})
+        # An optional field left at None is left out: the schema takes its absence, and
+        # lightning_lora_path is never null.
+        data = {key: value for key, value in asdict(self).items() if value is not None}
+        return json.dumps({"type": "edit_job_request", "data": data})
 
 
 @dataclass

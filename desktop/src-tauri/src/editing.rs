@@ -881,8 +881,16 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
     {
         return Err("Describe the edit in 1–4000 characters.".into());
     }
-    if input.speed.parse::<crate::protocol::EditSpeed>().is_err() {
-        return Err("Choose Quick or Best for the edit.".into());
+    match input.speed.parse::<crate::protocol::EditSpeed>() {
+        Err(_) => return Err("Choose Quick or Best for the edit.".into()),
+        // The Lightning file is made for the catalog's bundles of its family, not your own files.
+        Ok(crate::protocol::EditSpeed::Lightning) if model.model_id == CUSTOM_EDIT_MODEL_ID => {
+            return Err(format!(
+                "Quick is not available for {}. Choose Best.",
+                model.name
+            ));
+        }
+        Ok(_) => {}
     }
     let steps = crate::steps::registry();
     if !steps.param_has_int_choice("edit", "max_dimension", input.max_dimension)

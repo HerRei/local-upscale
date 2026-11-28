@@ -186,6 +186,55 @@ def test_worker_refuses_a_lightning_request_it_cannot_run():
     assert image_edit.validate_request(request_data()) == qwen()
 
 
+def test_worker_refuses_quick_for_your_own_edit_model(tmp_path):
+    files = {}
+    for role in ("diffusion", "text_encoder", "vision", "vae"):
+        path = tmp_path / f"{role}.gguf"
+        path.write_bytes(b"weights")
+        files[role] = str(path)
+    own = request_data(
+        model_id=image_edit.CUSTOM_EDIT_MODEL_ID,
+        bundle_dir="",
+        family="qwen-image-edit-2511",
+        custom_files=files,
+    )
+    assert image_edit.validate_request(own)["model_id"] == image_edit.CUSTOM_EDIT_MODEL_ID
+    # The Lightning file of the family is made for LocalSR's Qwen bundles, not for own files.
+    with pytest.raises(ValueError, match="Quick is not available for Your edit model"):
+        image_edit.validate_request(
+            {**own, "speed": "lightning", "lightning_lora_path": f"/m/{LORA_NAME}"}
+        )
+
+
+def test_an_edit_request_built_from_the_dataclass_passes_the_request_check():
+    request = EditJobRequest(
+        "job",
+        "/in/photo.png",
+        "/out/photo_edit.png",
+        "qwen_edit_2511_q2_k",
+        "/models/qwen-image-edit-2511",
+        "/bin/sd-cli",
+        "Remove the scratches.",
+        "mps",
+    )
+    data = json.loads(request.to_json())["data"]
+    validate_edit_job(data)
+    # Optional fields left unset are left out, not sent as null.
+    assert None not in data.values()
+    assert data["speed"] == "full"
+    quick = dataclasses.replace(
+        request,
+        speed="lightning",
+        lightning_lora_path=f"/models/qwen-image-edit-2511/{LORA_NAME}",
+        scratch_directory="/work/job",
+        output_temporary_directory="/out/.localsr",
+    )
+    data = json.loads(quick.to_json())["data"]
+    validate_edit_job(data)
+    assert data["lightning_lora_path"].endswith(LORA_NAME)
+    assert data["scratch_directory"] == "/work/job"
+
+
 def test_engine_lists_the_lightning_feature():
     from localsr.worker.server import _engine_features
 

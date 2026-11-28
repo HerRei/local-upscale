@@ -1140,7 +1140,7 @@ fn try_others_runs_a_gone_saved_device_on_the_cpu() {
     lock(&state.settings).unwrap().device_id = "cuda:1".into();
     let mut base = input("upscale");
     base.device = "cuda:1".into();
-    let candidates = trial_candidates(&state, "media", &ids, &base).unwrap();
+    let candidates = trial_candidates(&state, "media", &ids, &base, false).unwrap();
     assert!(candidates
         .iter()
         .all(|candidate| candidate.input.device == "cpu"));
@@ -1151,7 +1151,7 @@ fn try_others_needs_two_to_four_models_and_an_engine_that_runs_the_fixes() {
     let directory = tempfile::tempdir().unwrap();
     let (state, ids) = trial_state(directory.path(), 2, upscaler);
     let base = input("upscale");
-    let error = trial_candidates(&state, "media", &ids[..1], &base)
+    let error = trial_candidates(&state, "media", &ids[..1], &base, false)
         .err()
         .unwrap();
     assert!(error.to_string().contains("2 to 4"));
@@ -1165,7 +1165,7 @@ fn try_others_needs_two_to_four_models_and_an_engine_that_runs_the_fixes() {
             ..Default::default()
         })
         .collect();
-    let error = trial_candidates(&state, "media", &ids, &several)
+    let error = trial_candidates(&state, "media", &ids, &several, false)
         .err()
         .unwrap();
     assert!(error.to_string().contains("one fix at a time"));
@@ -1179,7 +1179,7 @@ fn trial_estimates_check_candidates_without_queueing_or_creating_folders() {
     let output = directory.path().join("not-yet");
     state.grants.grant_output_folder(&output);
     base.output_directory = output.to_string_lossy().into_owned();
-    let candidates = trial_candidates(&state, "media", &ids, &base).unwrap();
+    let candidates = trial_candidates(&state, "media", &ids, &base, false).unwrap();
     assert_eq!(candidates.len(), 2);
     assert!(!output.exists());
     assert!(no_jobs(&state));
@@ -4567,6 +4567,155 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
     assert!(wire["data"].get("lightning_lora_path").is_none());
 }
 
+/// A state that can edit photo "m1" on the Mac in Quick: the engine lists `edit_lightning`,
+/// the Lightning file is installed, and your own Qwen Image Edit 2511 files are chosen.
+fn own_qwen_edit_state(dir: &Path) -> AppState {
+    let state = AppState::from_paths(AppPaths::under(&dir.join("app"))).unwrap();
+    let addons = crate::editing::addons_in(&state.model_root()).unwrap();
+    let folder = state.model_root().join(&addons[0].family);
+    fs::create_dir_all(&folder).unwrap();
+    for file in &addons[0].files {
+        fs::File::create(folder.join(&file.filename))
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+    }
+    let own = dir.join("own");
+    fs::create_dir_all(&own).unwrap();
+    let file = |name: &str| {
+        let path = own.join(name);
+        fs::write(&path, b"weights").unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let custom = crate::types::CustomEditModel {
+        family: "qwen-image-edit-2511".into(),
+        diffusion_path: file("diffusion.gguf"),
+        text_encoder_path: file("text_encoder.gguf"),
+        vision_path: file("vision.gguf"),
+        vae_path: file("vae.safetensors"),
+    };
+    for path in custom.non_empty_paths() {
+        state.grants.grant_model_file(Path::new(path));
+    }
+    lock(&state.settings).unwrap().custom_edit_model = custom;
+    let sd_cli = dir.join("sd-cli");
+    fs::write(&sd_cli, b"rt").unwrap();
+    *lock(&state.edit_runtime).unwrap() = sd_cli.to_string_lossy().into_owned();
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0.7.0".into(),
+        features: vec!["image_edit".into(), "edit_lightning".into()],
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    lock(&state.capabilities)
+        .unwrap()
+        .devices
+        .push(crate::types::DeviceInfo {
+            id: "mps".into(),
+            device_type: "mps".into(),
+            name: "Apple GPU".into(),
+            ..Default::default()
+        });
+    let photo = dir.join("photo.png");
+    fs::write(&photo, b"png").unwrap();
+    state.grants.grant_media_file(&photo);
+    let db = lock(&state.database).unwrap();
+    db.insert_media("m1", photo.to_str().unwrap(), "photo.png", "image")
+        .unwrap();
+    db.update_media_probe(
+        photo.to_str().unwrap(),
+        "image",
+        512,
+        512,
+        1,
+        0.0,
+        0.0,
+        "",
+        "",
+        "",
+        false,
+        "",
+    )
+    .unwrap();
+    drop(db);
+    state
+}
+
+#[test]
+fn your_own_edit_model_starts_in_best_and_never_in_quick() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = own_qwen_edit_state(dir.path());
+    let input = |speed: &str| crate::editing::StartEditInput {
+        media_id: "m1".into(),
+        model_id: crate::editing::CUSTOM_EDIT_MODEL_ID.into(),
+        prompt: "Remove the scratches".into(),
+        runtime_path: String::new(),
+        device: "mps".into(),
+        max_dimension: 512,
+        steps: 40,
+        seed: 42,
+        accepted_terms: false,
+        output_directory: String::new(),
+        edit_text_encoder: "auto".into(),
+        edit_vae: "auto".into(),
+        edit_vram_limit_mb: None,
+        edit_allow_any_size: None,
+        speed: speed.into(),
+    };
+    let queued = || lock(&state.database).unwrap().next_queued_job().unwrap();
+
+    // The Lightning file is made for LocalSR's Qwen bundles, not for your own files.
+    let error = start_edit_checked(&state, input("lightning"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("Quick is not available for Your edit model. Choose Best."),
+        "{error}"
+    );
+    assert!(queued().is_none());
+    start_edit_checked(&state, input("full")).unwrap();
+    let wire: Value = serde_json::from_str(&queued().unwrap().request_json).unwrap();
+    assert_eq!(
+        wire["data"]["model_id"],
+        crate::editing::CUSTOM_EDIT_MODEL_ID
+    );
+    assert!(wire["data"].get("speed").is_none(), "{wire}");
+    assert!(wire["data"].get("lightning_lora_path").is_none(), "{wire}");
+}
+
+#[test]
+fn a_queued_quick_edit_of_your_own_model_is_sent_as_best() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = own_qwen_edit_state(dir.path());
+    let queued = |model_id: &str| {
+        json!({"type": "edit_job_request", "data": {
+            "model_id": model_id, "family": "qwen-image-edit-2511", "speed": "lightning",
+            "lightning_lora_path": "/elsewhere/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"
+        }})
+    };
+    // A queue row that asks for Quick with your own files runs them in Best.
+    let mut own = queued(crate::editing::CUSTOM_EDIT_MODEL_ID);
+    use_current_programs(&state, &mut own).unwrap();
+    assert!(own["data"].get("speed").is_none(), "{own}");
+    assert!(own["data"].get("lightning_lora_path").is_none(), "{own}");
+    // A Qwen bundle of the catalog keeps Quick, with the file installed now.
+    let mut bundle = queued("qwen_edit_2511_q2_k");
+    use_current_programs(&state, &mut bundle).unwrap();
+    assert_eq!(bundle["data"]["speed"], "lightning");
+    assert_eq!(
+        bundle["data"]["lightning_lora_path"],
+        json!(state
+            .model_root()
+            .join("qwen-image-edit-2511")
+            .join("Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors")
+            .to_string_lossy())
+    );
+}
+
 #[test]
 fn plan_job_adds_the_quick_add_on_stage_by_the_saved_speed_and_the_default_rule() {
     let dir = tempfile::tempdir().unwrap();
@@ -7815,6 +7964,81 @@ mod repair {
         let requests = queued_requests(&state);
         assert_eq!(requests.len(), 1);
         assert!(repair_stage(&requests[0]).is_none());
+    }
+
+    /// HAT-S and a second installed upscaler, for Try others… on one photo.
+    fn two_upscalers(state: &AppState) -> Vec<String> {
+        let mut catalog = lock(&state.catalog).unwrap();
+        let checkpoint = catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == "hat_s_x4")
+            .and_then(|model| model.installed_path.clone());
+        let other = catalog
+            .models
+            .iter_mut()
+            .find(|model| {
+                model.native_scale == 4
+                    && model.model_id != "hat_s_x4"
+                    && !model.purposes.iter().any(|purpose| purpose == "face")
+            })
+            .unwrap();
+        other.installed = true;
+        other.installed_path = checkpoint;
+        vec!["hat_s_x4".into(), other.model_id.clone()]
+    }
+
+    /// Try others… on photo `media` with Dust & scratches ticked.
+    fn trial_of(media: &str) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: vec![media.into()],
+            step_stages: vec![repair_step()],
+            ..estimate_input(4)
+        }
+    }
+
+    #[test]
+    fn a_trial_repairs_a_painted_photo_with_its_mask_and_leaves_an_unpainted_one_alone() {
+        let (_directory, state, path) = repair_model_state(true);
+        let ids = two_upscalers(&state);
+        set_repair_strokes_checked(&state, "a", &[paint(10.0, 10.0)]).unwrap();
+        admit_model_trials(&state, "a", &ids, &trial_of("a")).unwrap();
+        admit_model_trials(&state, "b", &ids, &trial_of("b")).unwrap();
+        let requests = queued_requests(&state);
+        assert_eq!(requests.len(), 4);
+        for request in &requests[..2] {
+            let stage = repair_stage(request).unwrap();
+            let mask = stage["mask_path"].as_str().unwrap_or_default();
+            assert!(mask.contains("a-1"), "{stage}");
+            assert!(Path::new(mask).is_file(), "{stage}");
+            assert_eq!(stage["model_id"], "migan");
+            assert_eq!(stage["model_path"], path.as_str());
+        }
+        for request in &requests[2..] {
+            assert!(request["data"]["image_path"]
+                .as_str()
+                .unwrap()
+                .ends_with("b.png"));
+            assert!(repair_stage(request).is_none(), "{request}");
+        }
+    }
+
+    #[test]
+    fn a_trial_on_a_painted_photo_is_refused_while_the_model_is_missing() {
+        let (_directory, state, _path) = repair_model_state(false);
+        let ids = two_upscalers(&state);
+        set_repair_strokes_checked(&state, "a", &[paint(10.0, 10.0)]).unwrap();
+        let refused = admit_model_trials(&state, "a", &ids, &trial_of("a"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains("Choose or download the required models before starting."),
+            "{refused}"
+        );
+        assert!(queued_requests(&state).is_empty());
+        // A photo without marks needs no model.
+        admit_model_trials(&state, "b", &ids, &trial_of("b")).unwrap();
+        assert_eq!(queued_requests(&state).len(), 2);
     }
 
     #[test]
