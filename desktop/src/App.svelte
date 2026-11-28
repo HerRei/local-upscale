@@ -2342,6 +2342,12 @@
    */
   function ensureEditSpeed(): void {
     if (snapshot.settings.edit_speed) return;
+    // Right after loading, `settingsLocked` has not caught up yet: read the queue itself. With
+    // a job running the host refuses to save, so the choice is made at a later start.
+    const busy =
+      Boolean(snapshot.runtime.active_job_id) ||
+      snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
+    if (busy) return;
     const addon = snapshot.edit.addons?.find(
       (item) => item.kind === 'speed_addon' && item.speed === 'lightning',
     );

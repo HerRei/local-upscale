@@ -1168,6 +1168,16 @@ describe('Edit quality', () => {
     expect(radio('Best').getAttribute('aria-checked')).toBe('true');
   });
 
+  it('saves no Quality default at a start with a job running, while the host refuses saves', async () => {
+    const snapshot = qualitySnapshot(16, ['model']);
+    snapshot.runtime = { ...snapshot.runtime, active_job_id: 'job-running' };
+    await mountWith(snapshot);
+    await tick();
+    expect(api.saveSettings).not.toHaveBeenCalledWith(
+      expect.objectContaining({ edit_speed: expect.anything() }),
+    );
+  });
+
   it('keeps Quick when the 850 MB download fails during Start after the model arrived', async () => {
     const { user, change } = await mountLive(qualitySnapshot(16));
     api.downloadModel.mockImplementation(async (id: string) => {
