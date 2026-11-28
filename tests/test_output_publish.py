@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import sys
 import threading
 from pathlib import Path, PureWindowsPath
@@ -282,6 +283,22 @@ def test_each_publish_step_moves_the_file_to_a_new_name(tmp_path, monkeypatch, s
     assert (tmp_path / "x.bin").read_bytes() == b"payload" * 100_000
     assert not temporary.exists()
     assert _names(tmp_path) == ["x.bin"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows keeps its own file permissions")
+@pytest.mark.parametrize("step", [1, 2, 3])
+@pytest.mark.parametrize("umask", [0o022, 0o027, 0o077])
+def test_a_published_output_has_the_mode_of_a_new_file(tmp_path, monkeypatch, step, umask):
+    _force_step(monkeypatch, step)
+    previous = os.umask(umask)
+    try:
+        temporary = owned_temporary(tmp_path, "image")
+        temporary.write_bytes(b"payload")
+        publish_output(temporary, tmp_path / "x.png")
+        assert os.umask(umask) == umask
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE((tmp_path / "x.png").stat().st_mode) == 0o666 & ~umask
 
 
 @pytest.mark.parametrize("code", [errno.EPERM, errno.ENOTSUP, errno.EINVAL, errno.EXDEV])

@@ -139,6 +139,13 @@ def _creation_flags() -> int:
     return 0x0800_0000 if os.name == "nt" else 0
 
 
+def _file(path: str | os.PathLike[str]) -> str:
+    """``path`` as FFmpeg's file protocol names it on the command line: a name that
+    starts like another protocol (``concat:``, ``http:``) or holds ``|`` still names
+    that local file."""
+    return "file:" + os.fspath(path)
+
+
 def load_external_ffmpeg(path: str | None) -> ExternalFFmpeg | None:
     """Validate the user's selected FFmpeg; ``None`` or empty means disabled."""
     selected = (path or os.environ.get(ENVIRONMENT_VARIABLE, "")).strip()
@@ -306,7 +313,7 @@ def plan_source(path: str, container: str = "mkv", *, decode_audio: bool = False
 
 
 def _intermediate_arguments(source: str, destination: Path, *, video: bool, frames: int = 0):
-    base = ["-i", source, "-map_metadata", "0", "-map_chapters", "-1", "-dn"]
+    base = ["-i", _file(source), "-map_metadata", "0", "-map_chapters", "-1", "-dn"]
     if video:
         base += [
             "-map",
@@ -323,7 +330,7 @@ def _intermediate_arguments(source: str, destination: Path, *, video: bool, fram
     else:
         base += ["-vn"]
     if frames:
-        return [*base, "-frames:v", str(frames), "-an", "-sn", "-f", "matroska", str(destination)]
+        return [*base, "-frames:v", str(frames), "-an", "-sn", "-f", "matroska", _file(destination)]
     with_subtitles = [
         *base,
         "-map",
@@ -337,7 +344,7 @@ def _intermediate_arguments(source: str, destination: Path, *, video: bool, fram
         "-copyts",
         "-f",
         "matroska",
-        str(destination),
+        _file(destination),
     ]
     without_subtitles = [
         *base,
@@ -349,7 +356,7 @@ def _intermediate_arguments(source: str, destination: Path, *, video: bool, fram
         "-copyts",
         "-f",
         "matroska",
-        str(destination),
+        _file(destination),
     ]
     return [with_subtitles, without_subtitles]
 
@@ -448,7 +455,7 @@ _FPS = re.compile(r"(\d+(?:\.\d+)?) fps")
 def external_timing(ffmpeg: ExternalFFmpeg, path: str) -> tuple[float, float]:
     """Read ``(fps, duration_seconds)`` from FFmpeg's input summary."""
     result = subprocess.run(
-        [ffmpeg.path, "-hide_banner", "-i", path],
+        [ffmpeg.path, "-hide_banner", "-i", _file(path)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -468,7 +475,7 @@ def external_timing(ffmpeg: ExternalFFmpeg, path: str) -> tuple[float, float]:
 def external_has_audio(ffmpeg: ExternalFFmpeg, path: str) -> bool:
     """Whether FFmpeg's input summary lists an audio stream."""
     result = subprocess.run(
-        [ffmpeg.path, "-hide_banner", "-i", path],
+        [ffmpeg.path, "-hide_banner", "-i", _file(path)],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -535,16 +542,16 @@ def transcode_output(
     muxer = ["-f", "mp4", "-movflags", "+faststart"] if container == "mp4" else ["-f", "matroska"]
     subtitles_copy = ["-map", "0:s?", "-c:s", "mov_text" if container == "mp4" else "copy"]
     audio = ["-map", "0:a?"]
-    head = ["-i", str(source), *video, "-fps_mode", "passthrough"]
+    head = ["-i", _file(source), *video, "-fps_mode", "passthrough"]
     # The master carries lossless FLAC or copied audio. MP4 players expect AAC,
     # which the user's FFmpeg (not LocalSR) encodes; MKV keeps the audio as is.
     aac = ["-c:a", "aac", "-b:a", "192k"]
     preferred = aac if container == "mp4" else ["-c:a", "copy"]
     fallback = ["-c:a", "copy"] if container == "mp4" else aac
     attempts = [
-        [*head, *audio, *preferred, *subtitles_copy, *muxer, str(destination)],
-        [*head, *audio, *fallback, *subtitles_copy, *muxer, str(destination)],
-        [*head, *audio, *preferred, "-sn", *muxer, str(destination)],
+        [*head, *audio, *preferred, *subtitles_copy, *muxer, _file(destination)],
+        [*head, *audio, *fallback, *subtitles_copy, *muxer, _file(destination)],
+        [*head, *audio, *preferred, "-sn", *muxer, _file(destination)],
     ]
     _run_with_fallbacks(
         ffmpeg,

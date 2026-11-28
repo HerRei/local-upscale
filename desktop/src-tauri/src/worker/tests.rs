@@ -1061,12 +1061,34 @@ fn capability_contract_preserves_every_supported_backend_identifier() {
 }
 fn photo_job(id: &str) -> Value {
     json!({"type": "job_request", "data": {
-        "job_id": id, "image_path": format!("/in/{id}.png"),
+        "job_id": id, "image_path": fixture(&format!("/in/{id}.png")),
         "output_path": format!("/out/{id}.png"), "scratch_directory": "/work",
-        "model_path": "/models/span.pth", "device": "mps", "neural_engine": true,
+        "model_path": fixture("/models/span.pth"), "device": "mps", "neural_engine": true,
         "output_format": "png", "tile_size": 256, "halo": 16, "face_model_path": null,
-        "stages": [{"kind": "upscale", "model_id": "span", "model_path": "/models/span.pth"}]
+        "stages": [{"kind": "upscale", "model_id": "span", "model_path": fixture("/models/span.pth")}]
     }})
+}
+
+/// `path`, written as on Unix ("/in/a.png"), as an absolute path on this platform: the
+/// same text on Unix, on the current drive on Windows.
+fn fixture(path: &str) -> String {
+    std::path::absolute(path)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Lets LocalSR use what the queued requests of these tests name: photos under /in,
+/// models under /models, and results anywhere in the test's folder.
+fn grant_fixtures(state: &AppState) {
+    let root = state.paths.default_output.parent().unwrap();
+    state.grants.grant_output_folder(root);
+    state
+        .grants
+        .grant_media_folder(std::path::Path::new(&fixture("/in")));
+    state
+        .grants
+        .grant_model_folder(std::path::Path::new(&fixture("/models")));
 }
 
 fn pending(messages: &[Value]) -> Vec<crate::database::PendingJob> {
@@ -1142,7 +1164,7 @@ fn every_other_job_is_sent_as_before() {
         let mut second = photo_job("b");
         second["data"][field] = value;
         let window = pending(&[first.clone(), second]);
-        let (ids, message) = next_dispatch(&window, |path| path == "/models/span.pth")
+        let (ids, message) = next_dispatch(&window, |path| path == fixture("/models/span.pth"))
             .unwrap()
             .unwrap();
         assert_eq!(ids, ["a"], "{field}");
@@ -1174,7 +1196,7 @@ fn batch_state(directory: &std::path::Path) -> Arc<AppState> {
     for id in ["a", "b", "c"] {
         let mut job = photo_job(id);
         job["data"]["output_path"] = json!(output.join(format!("{id}.png")));
-        db.insert_media(id, &format!("/in/{id}.png"), id, "image")
+        db.insert_media(id, &fixture(&format!("/in/{id}.png")), id, "image")
             .unwrap();
         db.insert_job(id, id, &job.to_string()).unwrap();
     }
@@ -1247,10 +1269,10 @@ fn a_queued_job_naming_an_unapproved_checkpoint_fails_and_the_next_runs_without_
     for (id, approved) in [("a", Some("1".repeat(64))), ("b", None)] {
         let mut job = photo_job(id);
         job["data"]["output_path"] = json!(output.join(format!("{id}.png")));
-        job["data"]["model_path"] = json!("/models/own.pth");
+        job["data"]["model_path"] = json!(fixture("/models/own.pth"));
         job["data"]["approved_checkpoint_sha256"] = json!(approved);
         job["data"]["allow_unverified_checkpoint"] = json!(true);
-        db.insert_media(id, &format!("/in/{id}.png"), id, "image")
+        db.insert_media(id, &fixture(&format!("/in/{id}.png")), id, "image")
             .unwrap();
         db.insert_job(id, id, &job.to_string()).unwrap();
     }
@@ -1279,11 +1301,11 @@ fn a_queued_photo_with_a_jobs_field_is_checked_and_sent_as_one_job() {
     for (id, approved) in [("a", Some("1".repeat(64))), ("b", None)] {
         let mut job = photo_job(id);
         job["data"]["output_path"] = json!(output.join(format!("{id}.png")));
-        job["data"]["model_path"] = json!("/models/own.pth");
+        job["data"]["model_path"] = json!(fixture("/models/own.pth"));
         job["data"]["approved_checkpoint_sha256"] = json!(approved);
         job["data"]["allow_unverified_checkpoint"] = json!(true);
         job["data"]["jobs"] = json!([]);
-        db.insert_media(id, &format!("/in/{id}.png"), id, "image")
+        db.insert_media(id, &fixture(&format!("/in/{id}.png")), id, "image")
             .unwrap();
         db.insert_job(id, id, &job.to_string()).unwrap();
     }
@@ -1314,7 +1336,8 @@ fn queued(directory: &std::path::Path, mut request: Value) -> Arc<AppState> {
     };
     request["data"][key] = json!(output.join("q.out"));
     let db = lock(&state.database).unwrap();
-    db.insert_media("q", "/in/q.png", "q", "image").unwrap();
+    db.insert_media("q", &fixture("/in/q.png"), "q", "image")
+        .unwrap();
     db.insert_job("q", "q", &request.to_string()).unwrap();
     drop(db);
     ready_for_batches(&state);
@@ -1333,7 +1356,7 @@ fn a_queued_edit_runs_the_editing_runtime_the_host_resolves_when_it_is_sent() {
     let (found, other, chosen) = (program("engine"), program("other"), program("chosen"));
     let edit = |runtime: &std::path::Path| {
         json!({"type": "edit_job_request", "data": {
-            "image_path": "/in/q.png", "runtime_path": runtime.to_string_lossy()
+            "image_path": fixture("/in/q.png"), "runtime_path": runtime.to_string_lossy()
         }})
     };
     let dispatch = |state: &Arc<AppState>| -> Option<Value> {
@@ -1380,7 +1403,7 @@ fn a_queued_quick_edit_loads_the_lightning_file_installed_when_it_is_sent() {
     let runtime = std::fs::canonicalize(runtime).unwrap();
     let edit = |speed: &str| {
         json!({"type": "edit_job_request", "data": {
-            "image_path": "/in/q.png", "model_id": "qwen_edit_2511_q2_k",
+            "image_path": fixture("/in/q.png"), "model_id": "qwen_edit_2511_q2_k",
             "runtime_path": runtime.to_string_lossy(), "speed": speed,
             "lightning_lora_path": "/elsewhere/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors"
         }})
@@ -1448,7 +1471,7 @@ fn a_queued_video_runs_the_ffmpeg_the_settings_name_when_it_is_sent() {
     let directory = tempfile::tempdir().unwrap();
     for (index, setting) in ["/opt/tools/ffmpeg", ""].into_iter().enumerate() {
         let request = json!({"type": "video_job_request", "data": {
-            "video_path": "/in/q.mov", "external_ffmpeg": "/opt/other/ffmpeg"
+            "video_path": fixture("/in/q.mov"), "external_ffmpeg": "/opt/other/ffmpeg"
         }});
         let state = queued(&directory.path().join(index.to_string()), request);
         lock(&state.settings).unwrap().external_ffmpeg_path = setting.into();
@@ -1502,7 +1525,7 @@ fn a_first_job_changed_in_the_queue_file_after_its_check_is_not_sent() {
     // names an own checkpoint the user never approved.
     let mut changed = photo_job("a");
     changed["data"]["output_path"] = json!(directory.path().join("out/a.png"));
-    changed["data"]["model_path"] = json!("/models/own.pth");
+    changed["data"]["model_path"] = json!(fixture("/models/own.pth"));
     changed["data"]["approved_checkpoint_sha256"] = json!("1".repeat(64));
     changed["data"]["allow_unverified_checkpoint"] = json!(true);
     let queue = state.paths.database.clone();
@@ -1531,6 +1554,373 @@ fn a_first_job_changed_in_the_queue_file_after_its_check_is_not_sent() {
         .iter()
         .all(|job| job["allow_unverified_checkpoint"] != json!(true)));
     lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// Another program rewrites the request of queued job `id` in the queue file.
+fn rewrite_queued_request(state: &AppState, id: &str, request: &Value) {
+    rusqlite::Connection::open(&state.paths.database)
+        .unwrap()
+        .execute(
+            "UPDATE jobs SET request_json=?1 WHERE id=?2",
+            [request.to_string(), id.to_owned()],
+        )
+        .unwrap();
+}
+
+/// The error a job ended with.
+fn failure(state: &AppState, id: &str) -> String {
+    let jobs = lock(&state.database).unwrap().list_jobs().unwrap();
+    jobs.into_iter().find(|job| job.id == id).unwrap().error
+}
+
+/// A request of `kind` for job "p" as Start queues it in the profile at `root`: the photo or
+/// video in `root/photos`, the result in `root/out`, models in the model folder and the
+/// mask in the folder the host draws masks into.
+fn granted_request(kind: &str, root: &Path) -> Value {
+    let paths = crate::paths::AppPaths::under(root);
+    let (photos, out, models) = (root.join("photos"), root.join("out"), &paths.model_root);
+    let runtime = root.join("engine").join("sd-cli");
+    let mask = crate::repair_mask::masks_root(&paths.next_root).join("p.png");
+    let common = json!({"job_id": "p", "device": "cpu", "neural_engine": false,
+        "tile_size": 256, "halo": 16});
+    let mut request = match kind {
+        "job_request" => json!({"type": kind, "data": {
+            "image_path": photos.join("p.png"), "output_path": out.join("p.png"),
+            "model_path": models.join("span.pth"), "face_model_path": models.join("face.pth"),
+            "output_format": "png",
+            "stages": [{"kind": "repair", "model_path": models.join("migan.onnx"), "mask_path": mask},
+                       {"kind": "upscale", "model_path": models.join("span.pth")}]
+        }}),
+        "video_job_request" => json!({"type": kind, "data": {
+            "video_path": photos.join("p.mov"), "output_video_path": out.join("p.mp4"),
+            "model_path": "", "bundle_dir": models.join("seedvr2"),
+            "interpolation_bundle_dir": models.join("rife"),
+            "audio_denoise_bundle_dir": models.join("deepfilternet")
+        }}),
+        _ => json!({"type": kind, "data": {
+            "image_path": photos.join("p.png"), "output_path": out.join("p.png"),
+            "bundle_dir": "", "runtime_path": runtime, "speed": "full",
+            "custom_files": {"diffusion": models.join("own").join("diffusion.gguf"),
+                             "vae": models.join("own").join("vae.safetensors")}
+        }}),
+    };
+    for (key, value) in common.as_object().unwrap() {
+        request["data"][key] = value.clone();
+    }
+    request
+}
+
+/// A ready engine with `request` queued in the profile at `root`, the photo and output
+/// folders granted as choosing them in LocalSR's dialogs leaves them.
+fn queued_in_granted_folders(root: &Path, request: &Value) -> Arc<AppState> {
+    let state = Arc::new(AppState::from_paths(crate::paths::AppPaths::under(root)).unwrap());
+    for folder in ["photos", "out", "elsewhere", "engine"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("engine").join("sd-cli"), b"program").unwrap();
+    *lock(&state.edit_runtime).unwrap() = root
+        .join("engine")
+        .join("sd-cli")
+        .to_string_lossy()
+        .into_owned();
+    state.grants.grant_media_folder(&root.join("photos"));
+    state.grants.grant_output_folder(&root.join("out"));
+    let media = request["data"]["image_path"]
+        .as_str()
+        .or(request["data"]["video_path"].as_str())
+        .unwrap_or_default();
+    let db = lock(&state.database).unwrap();
+    db.insert_media("p", media, "p", "image").unwrap();
+    db.insert_job("p", "p", &request.to_string()).unwrap();
+    drop(db);
+    *lock(&state.engine).unwrap() = Some(
+        serde_json::from_value(json!({"protocol_version": 1, "minimum_protocol_version": 1,
+            "engine_id": "e", "engine_version": "1", "features": ["image", "image_edit"],
+            "model_formats": [], "video_engines": []}))
+        .unwrap(),
+    );
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    state
+}
+
+#[test]
+fn a_queued_job_naming_a_file_outside_what_localsr_may_use_now_fails_unsent() {
+    let directory = tempfile::tempdir().unwrap();
+    type Elsewhere = fn(&Path) -> PathBuf;
+    let away: Elsewhere = |root| root.join("elsewhere").join("p.png");
+    let back_out: Elsewhere = |root| root.join("out").join("..").join("elsewhere").join("p.png");
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut cases: Vec<(&str, &str, Elsewhere)> = vec![
+        ("job_request", "/data/image_path", away),
+        ("job_request", "/data/output_path", away),
+        ("job_request", "/data/output_path", back_out),
+        ("job_request", "/data/model_path", away),
+        ("job_request", "/data/face_model_path", away),
+        ("job_request", "/data/stages/0/model_path", away),
+        ("job_request", "/data/stages/1/model_path", away),
+        ("job_request", "/data/stages/0/mask_path", away),
+        ("video_job_request", "/data/video_path", away),
+        ("video_job_request", "/data/output_video_path", away),
+        ("video_job_request", "/data/bundle_dir", away),
+        ("video_job_request", "/data/interpolation_bundle_dir", away),
+        ("video_job_request", "/data/audio_denoise_bundle_dir", away),
+        ("edit_job_request", "/data/image_path", away),
+        ("edit_job_request", "/data/output_path", away),
+        ("edit_job_request", "/data/custom_files/vae", away),
+    ];
+    #[cfg(unix)]
+    cases.push(("job_request", "/data/stages/0/mask_path", |root| {
+        // A link in the folder the host draws masks into, to a file outside it.
+        let next_root = crate::paths::AppPaths::under(root).next_root;
+        let link = crate::repair_mask::masks_root(&next_root).join("link.png");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::fs::write(root.join("elsewhere").join("p.png"), b"png").unwrap();
+        std::os::unix::fs::symlink(root.join("elsewhere").join("p.png"), &link).unwrap();
+        link
+    }));
+    let dispatch = |state: &Arc<AppState>| -> Option<Value> {
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        begin_dispatch(state, false).unwrap();
+        let sent = receiver
+            .try_recv()
+            .ok()
+            .map(|line| serde_json::from_str(&line).unwrap());
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+        sent
+    };
+
+    // Each request as Start queues it runs.
+    for kind in ["job_request", "video_job_request", "edit_job_request"] {
+        let root = directory.path().join(kind);
+        let state = queued_in_granted_folders(&root, &granted_request(kind, &root));
+        let sent = dispatch(&state).unwrap_or_else(|| panic!("{kind}: {}", failure(&state, "p")));
+        assert_eq!(sent["type"], kind);
+    }
+    // The queue file names one file elsewhere: nothing is sent.
+    for (index, (kind, field, elsewhere)) in cases.into_iter().enumerate() {
+        let root = directory.path().join(index.to_string());
+        let mut request = granted_request(kind, &root);
+        let state = queued_in_granted_folders(&root, &request);
+        *request.pointer_mut(field).unwrap() = json!(elsewhere(&root));
+        rewrite_queued_request(&state, "p", &request);
+        assert!(dispatch(&state).is_none(), "{kind} {field}");
+        assert_eq!(status(&state, "p"), "failed", "{kind} {field}");
+        assert_eq!(
+            failure(&state, "p"),
+            "This file is no longer in a folder LocalSR may use. Add it again.",
+            "{kind} {field}"
+        );
+    }
+}
+
+#[test]
+fn a_photo_naming_a_file_outside_what_localsr_may_use_is_not_sent_with_a_batch() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    let mut b = photo_job("b");
+    b["data"]["output_path"] = json!(directory.path().join("out").join("b.png"));
+    b["data"]["image_path"] = json!(directory.path().join("elsewhere").join("b.png"));
+    rewrite_queued_request(&state, "b", &b);
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+
+    assert!(begin_dispatch(&state, true).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["type"], "job_request");
+    assert_eq!(sent["data"]["job_id"], "a");
+    assert_eq!(status(&state, "b"), "queued");
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn a_job_queued_before_a_restart_runs_with_the_folders_the_restart_grants() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let paths = crate::paths::AppPaths::under(root);
+    let photo = granted_request("job_request", root);
+    let mut again = photo.clone();
+    again["data"]["job_id"] = json!("p2");
+    // The queue file names another file of the photo folder than the media item: the
+    // folder was granted for the run that ended, the media list is kept.
+    let mut stray = photo.clone();
+    stray["data"]["job_id"] = json!("q");
+    stray["data"]["image_path"] = json!(root.join("photos").join("other.png"));
+    stray["data"]["output_path"] = json!(root.join("out").join("q.png"));
+    {
+        let state = queued_in_granted_folders(root, &photo);
+        let db = lock(&state.database).unwrap();
+        db.cancel_queued_jobs().unwrap();
+        let q = root.join("photos").join("q.png");
+        db.insert_media("q", &q.to_string_lossy(), "q", "image")
+            .unwrap();
+        db.insert_job("q", "q", &stray.to_string()).unwrap();
+        db.insert_job("p2", "p", &again.to_string()).unwrap();
+        drop(db);
+        // The output folder chosen in the last run is in the settings it saved.
+        let saved = crate::types::UiSettings {
+            output_directory: root.join("out").to_string_lossy().into_owned(),
+            ..crate::types::UiSettings::default()
+        };
+        crate::settings::save(&paths, &saved, &[]).unwrap();
+    }
+
+    let state = Arc::new(AppState::from_paths(paths).unwrap());
+    *lock(&state.engine).unwrap() = Some(
+        serde_json::from_value(json!({"protocol_version": 1, "minimum_protocol_version": 1,
+            "engine_id": "e", "engine_version": "1", "features": ["image"],
+            "model_formats": [], "video_engines": []}))
+        .unwrap(),
+    );
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+
+    assert!(begin_dispatch(&state, false).unwrap());
+    assert_eq!(status(&state, "q"), "failed");
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    assert_eq!(sent["data"]["job_id"], "p2");
+    assert_eq!(
+        sent["data"]["image_path"],
+        json!(root.join("photos").join("p.png"))
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// A ready engine and a state Start can queue a photo in: photo "a" ready in
+/// `root/photos` and HAT-S installed in the model folder.
+fn ready_to_start(root: &Path) -> Arc<AppState> {
+    let state = Arc::new(AppState::from_paths(crate::paths::AppPaths::under(root)).unwrap());
+    let photo = root.join("photos").join("a.png");
+    std::fs::create_dir_all(photo.parent().unwrap()).unwrap();
+    std::fs::write(&photo, b"source").unwrap();
+    state.grants.grant_media_file(&photo);
+    let photo = photo.to_string_lossy();
+    let db = lock(&state.database).unwrap();
+    db.insert_media("a", &photo, "a.png", "image").unwrap();
+    db.update_media_probe(
+        &photo, "image", 200, 150, 1, 0.0, 0.0, "", "", "", false, "",
+    )
+    .unwrap();
+    drop(db);
+    let checkpoint = state.model_root().join("hat.pth");
+    std::fs::create_dir_all(checkpoint.parent().unwrap()).unwrap();
+    std::fs::write(&checkpoint, b"weights").unwrap();
+    for model in &mut lock(&state.catalog).unwrap().models {
+        if model.model_id == "hat_s_x4" {
+            model.installed = true;
+            model.installed_path = Some(checkpoint.to_string_lossy().into_owned());
+        }
+    }
+    lock(&state.capabilities).unwrap().system_ram_total = 8 << 30;
+    *lock(&state.engine).unwrap() = Some(
+        serde_json::from_value(json!({"protocol_version": 1, "minimum_protocol_version": 1,
+            "engine_id": "e", "engine_version": "1", "features": ["image"],
+            "model_formats": [], "video_engines": []}))
+        .unwrap(),
+    );
+    lock(&state.runtime).unwrap().worker = "ready".into();
+    state
+}
+
+/// Start for photo "a" into `output`, as the window sends it.
+fn start_into(output: &Path) -> crate::types::StartBatchInput {
+    serde_json::from_value(json!({
+        "media_ids": ["a"], "batch_mode": false, "task": "upscale", "model_id": "hat_s_x4",
+        "video_model_id": "frame_by_frame", "fix_stages": [], "custom_model_path": "",
+        "output_directory": output, "output_format": "png", "output_scale": 4,
+        "preserve_metadata": true, "jpeg_quality": 98, "device": "cpu", "tile_size": 256,
+        "halo": 32, "precision": "fp32", "safe_memory": false, "deflicker": false,
+        "deflicker_window": 3, "video_container": "mp4", "video_crf": 18,
+        "enable_face_model": false, "face_fidelity": 70, "enable_live_preview": false,
+        "allow_unsafe_pickle_model": false
+    }))
+    .unwrap()
+}
+
+/// Output folder `folder` chosen in LocalSR's dialog and saved in the settings.
+fn choose_output(state: &AppState, folder: &Path) {
+    std::fs::create_dir_all(folder).unwrap();
+    state.grants.grant_output_folder(folder);
+    crate::commands::save_settings_checked(
+        state,
+        crate::types::UiSettings {
+            output_directory: folder.to_string_lossy().into_owned(),
+            ..crate::types::UiSettings::default()
+        },
+    )
+    .unwrap();
+}
+
+/// A photo queued into folder A, then B chosen and saved while the queue is paused, so
+/// A is no longer an output folder.
+fn queued_into_a_then_b_chosen(root: &Path) -> Arc<AppState> {
+    let state = ready_to_start(root);
+    choose_output(&state, &root.join("A"));
+    crate::commands::start_jobs_checked(&state, start_into(&root.join("A"))).unwrap();
+    set_queue_paused_locked(&state, true);
+    choose_output(&state, &root.join("B"));
+    assert!(state.grants.check_output_folder(&root.join("A")).is_err());
+    set_queue_paused_locked(&state, false);
+    state
+}
+
+#[test]
+fn a_job_queued_into_a_folder_the_settings_no_longer_name_still_runs_into_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = queued_into_a_then_b_chosen(root);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+
+    assert!(begin_dispatch(&state, false).unwrap());
+    let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+    let output = PathBuf::from(sent["data"]["output_path"].as_str().unwrap());
+    assert_eq!(
+        output.parent().unwrap(),
+        std::fs::canonicalize(root.join("A")).unwrap()
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
+fn a_queue_row_naming_an_output_folder_no_job_was_queued_into_fails() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let state = queued_into_a_then_b_chosen(root);
+    let queued = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let request: Value = serde_json::from_str(&queued.request_json).unwrap();
+    let a = std::fs::canonicalize(root.join("A")).unwrap();
+    std::fs::create_dir_all(root.join("C")).unwrap();
+    {
+        let db = lock(&state.database).unwrap();
+        db.cancel_queued_jobs().unwrap();
+        // A folder Start never checked, and one inside A.
+        for (id, folder) in [("c", root.join("C")), ("s", a.join("sub"))] {
+            let mut row = request.clone();
+            row["data"]["job_id"] = json!(id);
+            row["data"]["output_path"] = json!(folder.join("a.png"));
+            db.insert_job(id, "a", &row.to_string()).unwrap();
+        }
+    }
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+
+    assert!(begin_dispatch(&state, false).unwrap());
+    assert!(receiver.try_recv().is_err());
+    for id in ["c", "s"] {
+        assert_eq!(status(&state, id), "failed", "{id}");
+        assert_eq!(
+            failure(&state, id),
+            "This file is no longer in a folder LocalSR may use. Add it again.",
+            "{id}"
+        );
+    }
 }
 
 #[test]
@@ -1570,7 +1960,7 @@ fn a_photo_whose_scratch_folder_cannot_be_made_ends_the_batch_before_it() {
         job["data"]["output_path"] = json!(directory.path().join("gone").join("c.png"));
         db.cancel_queued_jobs().unwrap();
         for id in ["a2", "b2", "c2"] {
-            db.insert_media(id, &format!("/in/{id}.png"), id, "image")
+            db.insert_media(id, &fixture(&format!("/in/{id}.png")), id, "image")
                 .unwrap();
         }
         let mut a = photo_job("a2");
@@ -1607,7 +1997,7 @@ fn a_job_whose_scratch_folder_cannot_be_made_fails_and_the_queue_goes_on() {
         let db = lock(&state.database).unwrap();
         db.cancel_queued_jobs().unwrap();
         for id in ["bad", "worse", "good"] {
-            db.insert_media(id, &format!("/in/{id}.png"), id, "image")
+            db.insert_media(id, &fixture(&format!("/in/{id}.png")), id, "image")
                 .unwrap();
             let mut job = photo_job(id);
             let folder = if id == "good" { "out" } else { "gone" };
@@ -1727,10 +2117,11 @@ fn ready_for_batches(state: &AppState) {
     for model in &mut lock(&state.catalog).unwrap().models {
         if model.architecture == "SPAN" {
             model.installed = true;
-            model.installed_path = Some("/models/span.pth".into());
+            model.installed_path = Some(fixture("/models/span.pth"));
         }
     }
     lock(&state.runtime).unwrap().worker = "ready".into();
+    grant_fixtures(state);
 }
 
 fn running_batch(directory: &std::path::Path) -> Arc<AppState> {
@@ -2564,7 +2955,7 @@ fn the_next_job_that_is_sent_ends_the_stop() {
     assert!(state.worker.disk_stop.load(Ordering::SeqCst));
     lock(&state.database)
         .unwrap()
-        .insert_media("d", "/in/d.png", "d", "image")
+        .insert_media("d", &fixture("/in/d.png"), "d", "image")
         .unwrap();
     let mut job = photo_job("d");
     job["data"]["output_path"] = json!(directory.path().join("out").join("d.png"));
@@ -3477,6 +3868,7 @@ fn ready_for_pipelined_batches(state: &AppState) {
         .unwrap(),
     );
     lock(&state.runtime).unwrap().worker = "ready".into();
+    grant_fixtures(state);
 }
 
 #[test]
@@ -3497,15 +3889,15 @@ fn pipelined_engine_batches_every_architecture_and_device_even_off_macos() {
                 let mut job = photo_job(id);
                 job["data"]["device"] = json!(device);
                 job["data"]["neural_engine"] = json!(neural_engine);
-                job["data"]["model_path"] = json!(model_path);
+                job["data"]["model_path"] = json!(fixture(model_path));
                 job["data"]["stages"] = json!([{
                     "kind": "upscale",
                     "model_id": "custom",
-                    "model_path": model_path
+                    "model_path": fixture(model_path)
                 }]);
                 job["data"]["output_path"] =
                     json!(directory.path().join("out").join(format!("{id}.png")));
-                db.insert_media(id, &format!("/in/{id}.png"), id, "image")
+                db.insert_media(id, &fixture(&format!("/in/{id}.png")), id, "image")
                     .unwrap();
                 db.insert_job(id, id, &job.to_string()).unwrap();
             }
@@ -3542,15 +3934,15 @@ fn without_pipelined_feature_non_coreml_jobs_still_dispatch_one_by_one() {
                 let mut job = photo_job(id);
                 job["data"]["device"] = json!(device);
                 job["data"]["neural_engine"] = json!(neural_engine);
-                job["data"]["model_path"] = json!(model_path);
+                job["data"]["model_path"] = json!(fixture(model_path));
                 job["data"]["stages"] = json!([{
                     "kind": "upscale",
                     "model_id": "m",
-                    "model_path": model_path
+                    "model_path": fixture(model_path)
                 }]);
                 job["data"]["output_path"] =
                     json!(directory.path().join("out").join(format!("{id}.png")));
-                db.insert_media(id, &format!("/in/{id}.png"), id, "image")
+                db.insert_media(id, &fixture(&format!("/in/{id}.png")), id, "image")
                     .unwrap();
                 db.insert_job(id, id, &job.to_string()).unwrap();
             }
@@ -3579,9 +3971,8 @@ fn pipelined_batch_respects_recipe_boundaries_and_max_batch_photos() {
         db.cancel_queued_jobs().unwrap();
         let mut diff_halo = photo_job("diff");
         diff_halo["data"]["device"] = json!("cpu");
-        diff_halo["data"]["model_path"] = json!("/models/hat.pth");
-        diff_halo["data"]["stages"] =
-            json!([{"kind": "upscale", "model_id": "hat", "model_path": "/models/hat.pth"}]);
+        diff_halo["data"]["model_path"] = json!(fixture("/models/hat.pth"));
+        diff_halo["data"]["stages"] = json!([{"kind": "upscale", "model_id": "hat", "model_path": fixture("/models/hat.pth")}]);
         diff_halo["data"]["halo"] = json!(32);
         diff_halo["data"]["output_path"] = json!(directory.path().join("out").join("diff.png"));
 
@@ -3589,15 +3980,14 @@ fn pipelined_batch_respects_recipe_boundaries_and_max_batch_photos() {
             let id = format!("q{index}");
             let mut job = photo_job(&id);
             job["data"]["device"] = json!("cpu");
-            job["data"]["model_path"] = json!("/models/hat.pth");
-            job["data"]["stages"] =
-                json!([{"kind": "upscale", "model_id": "hat", "model_path": "/models/hat.pth"}]);
+            job["data"]["model_path"] = json!(fixture("/models/hat.pth"));
+            job["data"]["stages"] = json!([{"kind": "upscale", "model_id": "hat", "model_path": fixture("/models/hat.pth")}]);
             job["data"]["output_path"] =
                 json!(directory.path().join("out").join(format!("{id}.png")));
-            db.insert_media(&id, &format!("/in/{id}.png"), &id, "image")
+            db.insert_media(&id, &fixture(&format!("/in/{id}.png")), &id, "image")
                 .unwrap();
             if index == 2 {
-                db.insert_media("diff", "/in/diff.png", "diff", "image")
+                db.insert_media("diff", &fixture("/in/diff.png"), "diff", "image")
                     .unwrap();
                 db.insert_job("diff", "diff", &diff_halo.to_string())
                     .unwrap();
@@ -3657,12 +4047,11 @@ fn cancelling_a_pipelined_batch_while_an_earlier_photo_saves_settles_every_membe
         for id in ["ca", "cb", "cc"] {
             let mut job = photo_job(id);
             job["data"]["device"] = json!("cpu");
-            job["data"]["model_path"] = json!("/models/hat.pth");
-            job["data"]["stages"] =
-                json!([{"kind": "upscale", "model_id": "hat", "model_path": "/models/hat.pth"}]);
+            job["data"]["model_path"] = json!(fixture("/models/hat.pth"));
+            job["data"]["stages"] = json!([{"kind": "upscale", "model_id": "hat", "model_path": fixture("/models/hat.pth")}]);
             job["data"]["output_path"] =
                 json!(directory.path().join("out").join(format!("{id}.png")));
-            db.insert_media(id, &format!("/in/{id}.png"), id, "image")
+            db.insert_media(id, &fixture(&format!("/in/{id}.png")), id, "image")
                 .unwrap();
             db.insert_job(id, id, &job.to_string()).unwrap();
         }
@@ -3855,7 +4244,8 @@ fn cancelling_a_running_batch_settles_its_unstarted_photos_and_frees_the_queue()
     }
     {
         let db = lock(&state.database).unwrap();
-        db.insert_media("d", "/in/d.png", "d", "image").unwrap();
+        db.insert_media("d", &fixture("/in/d.png"), "d", "image")
+            .unwrap();
         db.insert_job("d", "d", &photo_job("d").to_string())
             .unwrap();
     }
@@ -3974,9 +4364,10 @@ fn single_job_after_a_batch_does_not_inherit_the_batchs_keep_partial_flag() {
     {
         let db = lock(&state.database).unwrap();
         let mut faces = photo_job("d");
-        faces["data"]["face_model_path"] = json!("/models/face.pth");
+        faces["data"]["face_model_path"] = json!(fixture("/models/face.pth"));
         faces["data"]["output_path"] = json!(directory.path().join("out").join("d.png"));
-        db.insert_media("d", "/in/d.png", "d", "image").unwrap();
+        db.insert_media("d", &fixture("/in/d.png"), "d", "image")
+            .unwrap();
         db.insert_job("d", "d", &faces.to_string()).unwrap();
     }
     assert!(begin_dispatch(&state, true).unwrap());
@@ -4008,18 +4399,18 @@ fn single_job_after_a_batch_does_not_inherit_the_batchs_keep_partial_flag() {
 /// A photo job that removes JPEG blocks and noise, then upscales 4×.
 fn three_step_job(id: &str, output: &std::path::Path) -> Value {
     json!({"type": "job_request", "data": {
-        "job_id": id, "image_path": format!("/in/{id}.png"),
-        "output_path": output.join(format!("{id}.png")), "model_path": "/models/quick.pth",
+        "job_id": id, "image_path": fixture(&format!("/in/{id}.png")),
+        "output_path": output.join(format!("{id}.png")), "model_path": fixture("/models/quick.pth"),
         "device": "mps", "neural_engine": true, "precision": "fp32", "safe_memory": false,
         "output_format": "png", "jpeg_quality": 95, "preserve_metadata": true,
         "tile_size": 256, "halo": 16, "face_model_path": null, "output_scale": 4,
         "stages": [
             {"kind": "deblock", "role": "fix", "fix": "jpeg", "model_id": "fbcnn_color",
-             "model_path": "/models/fbcnn.pth"},
+             "model_path": fixture("/models/fbcnn.pth")},
             {"kind": "restore", "role": "fix", "fix": "noise", "model_id": "denoise_realplksr_1x",
-             "model_path": "/models/denoise.pth"},
+             "model_path": fixture("/models/denoise.pth")},
             {"kind": "upscale", "role": "primary", "model_id": "localsr_quick_x4_v1",
-             "model_path": "/models/quick.pth"}
+             "model_path": fixture("/models/quick.pth")}
         ]
     }})
 }
@@ -4037,7 +4428,7 @@ fn dispatch_to_engine(
     let id = string(&message["data"], "job_id");
     {
         let db = lock(&state.database).unwrap();
-        db.insert_media(&id, &format!("/in/{id}.png"), &id, "image")
+        db.insert_media(&id, &fixture(&format!("/in/{id}.png")), &id, "image")
             .unwrap();
         db.insert_job(&id, &id, &message.to_string()).unwrap();
     }
@@ -4048,6 +4439,7 @@ fn dispatch_to_engine(
         .unwrap(),
     );
     lock(&state.runtime).unwrap().worker = "ready".into();
+    grant_fixtures(&state);
     let (sender, receiver) = mpsc::channel();
     *lock(&state.worker.sender).unwrap() = Some(sender);
     assert!(begin_dispatch(&state, false).unwrap());
@@ -4519,7 +4911,7 @@ fn a_job_with_another_queued_behind_it_gets_no_step_files() {
     {
         let db = lock(&state.database).unwrap();
         for id in ["p", "q"] {
-            db.insert_media(id, &format!("/in/{id}.png"), id, "image")
+            db.insert_media(id, &fixture(&format!("/in/{id}.png")), id, "image")
                 .unwrap();
             db.insert_job(id, id, &three_step_job(id, &output).to_string())
                 .unwrap();
@@ -4532,6 +4924,7 @@ fn a_job_with_another_queued_behind_it_gets_no_step_files() {
         .unwrap(),
     );
     lock(&state.runtime).unwrap().worker = "ready".into();
+    grant_fixtures(&state);
     let (sender, receiver) = mpsc::channel();
     *lock(&state.worker.sender).unwrap() = Some(sender);
     assert!(begin_dispatch(&state, false).unwrap());
@@ -4596,7 +4989,8 @@ fn step_files_go_with_the_next_job_clear_results_remove_media_and_clear_media() 
         ("the next dispatch", |state| {
             let output = state.paths.default_output.parent().unwrap().join("out");
             let db = lock(&state.database).unwrap();
-            db.insert_media("n", "/in/n.png", "n", "image").unwrap();
+            db.insert_media("n", &fixture("/in/n.png"), "n", "image")
+                .unwrap();
             db.insert_job("n", "n", &three_step_job("n", &output).to_string())
                 .unwrap();
             drop(db);

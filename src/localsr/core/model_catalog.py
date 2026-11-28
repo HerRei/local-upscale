@@ -189,7 +189,7 @@ FACE_DETECTOR_MODEL = CatalogModel(
     size_bytes=232_589,
     sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
     download_url=(
-        "https://github.com/opencv/opencv_zoo/raw/refs/heads/main/"
+        "https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/"
         "models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
     ),
     architecture="YuNet",

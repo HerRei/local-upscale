@@ -147,15 +147,16 @@
   without its result list is no longer labelled Original. The hardware line shows no
   memory meter when there is no reading. Models can be chosen while Start waits for a
   download; only the model folder stays locked. Start right after a step's model has
-  downloaded (Dust & scratches, Backgr.) starts the job. On Windows, the engine no
-  longer waits on a blocked input pipe when it loads a library for the first time. On
-  the command line, `localsr process` with the DDColor model keeps its colour on a
-  black-and-white picture. On Linux and Windows, Edit no longer stops with "the system
-  swapped 0.5 GiB" while plenty of memory is free; it stops when memory really runs
-  short or the system stalls on it, and a stopped edit says why instead of "Not enough
-  memory for this size". Mac exports with sound in HEVC, H.264 or ProRes no longer fail
-  at the end (broken since 0.5.2), a stopped one keeps its part with sound, and HEVC
-  files keep the tag Apple's players need.
+  downloaded (Dust & scratches, Backgr.) starts the job. Saved results get the usual
+  permissions of a new file instead of being readable only by your account. On Windows,
+  the engine no longer waits on a blocked input pipe when it loads a library for the
+  first time. On the command line, `localsr process` with the DDColor model keeps its
+  colour on a black-and-white picture. On Linux and Windows, Edit no longer stops with
+  "the system swapped 0.5 GiB" while plenty of memory is free; it stops when memory
+  really runs short or the system stalls on it, and a stopped edit says why instead of
+  "Not enough memory for this size". Mac exports with sound in HEVC, H.264 or ProRes no
+  longer fail at the end (broken since 0.5.2), a stopped one keeps its part with sound,
+  and HEVC files keep the tag Apple's players need.
 
 ## [0.6.3-beta] - 2026-11-27
 
