@@ -801,3 +801,50 @@ describe('model library resolution', () => {
     expect(photoPlan.some((stage) => stage.kind === 'deflicker')).toBe(false);
   });
 });
+
+describe('the Quick add-on stage of an Edit', () => {
+  const edit = (installedAddon: boolean, speed?: 'full' | 'lightning') => {
+    const snapshot = demoSnapshot();
+    const model = snapshot.edit.models.find((entry) => entry.model_id === 'qwen_edit_2511_q2_k')!;
+    const addon = snapshot.edit.addons![0];
+    addon.installed = installedAddon;
+    const settings: UiSettings = {
+      ...snapshot.settings,
+      task: 'edit',
+      edit_model_id: model.model_id,
+      edit_speed: speed,
+    };
+    return {
+      model,
+      addon,
+      stages: resolvePlan(snapshot, settings, {
+        faceEnabled: false,
+        usingTemporalVideo: false,
+        editModel: model,
+        editAddon: addon,
+      }),
+    };
+  };
+
+  it('adds a second stage in Quick that the download total counts', () => {
+    const { model, addon, stages } = edit(false, 'lightning');
+    expect(stages.map((stage) => stage.kind)).toEqual(['edit', 'edit_addon']);
+    expect(stages[1]).toMatchObject({
+      role: 'step',
+      label: 'Quick',
+      installed: false,
+      canDownload: true,
+      sizeBytes: addon.total_size_bytes,
+    });
+    const pending = pendingDownloads(stages);
+    expect(pending.bytes).toBe(model.total_size_bytes + addon.total_size_bytes);
+    expect(Object.keys(pending.left).sort()).toEqual([model.model_id, addon.model_id].sort());
+  });
+
+  it('has one stage in Best, and none to download once the file is there', () => {
+    expect(edit(false, 'full').stages.map((stage) => stage.kind)).toEqual(['edit']);
+    const installed = edit(true, 'lightning');
+    expect(installed.stages[1].sizeBytes).toBe(0);
+    expect(pendingDownloads(installed.stages).bytes).toBe(installed.model.total_size_bytes);
+  });
+});

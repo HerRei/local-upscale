@@ -13,9 +13,10 @@ pub fn work_profile(
         return (String::new(), 0.0);
     };
     // Editing has denoising steps and bounded output dimensions, not the source
-    // image's restoration tiles. Do not borrow tile-based timing estimates.
+    // image's restoration tiles: its work is one edit of the model, speed, steps and
+    // output size on this device, and never borrows a restoration job's tile estimate.
     if message["type"] == "edit_job_request" {
-        return (String::new(), 0.0);
+        return edit_profile(&message, width, height);
     }
     let video = message["type"] == "video_job_request";
     let Some(data) = message.get_mut("data").and_then(Value::as_object_mut) else {
@@ -113,6 +114,41 @@ pub fn work_profile(
     (message.to_string(), units)
 }
 
+/// The edit's output size, the same fit and 32 px alignment as the engine's `edit_dimensions`.
+fn edit_dimensions(width: u32, height: u32, limit: u32) -> (u32, u32) {
+    let ratio = (f64::from(limit) / f64::from(width.max(height).max(1))).min(1.0);
+    let align = |value: u32| ((f64::from(value) * ratio / 32.0).floor() as u32 * 32).max(32);
+    (align(width), align(height))
+}
+
+/// An edit is one unit of work. Two edits share a key when model, speed, steps, device
+/// and output size agree (`speed` is left out of a full request, so absent is `full`).
+fn edit_profile(message: &Value, width: u32, height: u32) -> (String, f64) {
+    let data = &message["data"];
+    let (Some(model_id), Some(steps), Some(limit)) = (
+        data["model_id"].as_str().filter(|id| !id.is_empty()),
+        data["steps"].as_u64(),
+        data["max_dimension"].as_u64(),
+    ) else {
+        return (String::new(), 0.0);
+    };
+    if width == 0 || height == 0 || limit == 0 {
+        return (String::new(), 0.0);
+    }
+    let (out_width, out_height) =
+        edit_dimensions(width, height, u32::try_from(limit).unwrap_or(u32::MAX));
+    let key = json!({
+        "type": "edit_job_request",
+        "model_id": model_id,
+        "speed": data["speed"].as_str().unwrap_or("full"),
+        "steps": steps,
+        "device": data["device"].as_str().unwrap_or_default(),
+        "width": out_width,
+        "height": out_height,
+    });
+    (key.to_string(), 1.0)
+}
+
 /// How many of the newest runs of one workload say what it typically takes.
 const RECENT_RUNS: usize = 5;
 
@@ -167,12 +203,73 @@ pub fn attach_typical_speeds(jobs: &mut [crate::types::JobRecord]) {
 mod tests {
     use super::*;
 
+    fn edit(speed: Option<&str>, steps: u64, limit: u64) -> String {
+        let mut data = json!({"model_id":"qwen_edit_2511_q2_k","device":"mps","steps":steps,
+            "max_dimension":limit,"image_path":"a.png","output_path":"o.png","seed":7,
+            "prompt":"warmer"});
+        if let Some(speed) = speed {
+            data["speed"] = json!(speed);
+        }
+        json!({"type":"edit_job_request","data":data}).to_string()
+    }
+
     #[test]
-    fn edit_steps_do_not_reuse_restoration_tile_estimates() {
-        let request =
-            json!({"type":"edit_job_request", "data":{"steps":40,"max_dimension":512}}).to_string();
+    fn an_edit_has_its_own_work_profile() {
+        let (key, units) = work_profile(&edit(Some("lightning"), 4, 512), 4000, 3000, 0, "");
+        assert!(!key.is_empty());
+        assert_eq!(units, 1.0);
+        // The prompt, seed and paths do not make another workload.
+        let mut other: Value = serde_json::from_str(&edit(Some("lightning"), 4, 512)).unwrap();
+        other["data"]["prompt"] = json!("something else");
+        other["data"]["seed"] = json!(99);
+        other["data"]["image_path"] = json!("b.png");
+        assert_eq!(key, work_profile(&other.to_string(), 4000, 3000, 0, "").0);
+        // Speed, steps, output size, device and model do.
+        let keys = [
+            work_profile(&edit(None, 4, 512), 4000, 3000, 0, "").0,
+            work_profile(&edit(Some("full"), 4, 512), 4000, 3000, 0, "").0,
+            work_profile(&edit(Some("lightning"), 8, 512), 4000, 3000, 0, "").0,
+            work_profile(&edit(Some("lightning"), 4, 768), 4000, 3000, 0, "").0,
+            work_profile(&edit(Some("lightning"), 4, 512), 1600, 1600, 0, "").0,
+        ];
+        for (index, other) in keys.iter().enumerate() {
+            assert_ne!(&key, other, "case {index}");
+        }
+        other["data"]["device"] = json!("cuda:0");
+        assert_ne!(key, work_profile(&other.to_string(), 4000, 3000, 0, "").0);
+        other["data"]["device"] = json!("mps");
+        other["data"]["model_id"] = json!("qwen_edit_2511_q3_k_s");
+        assert_ne!(key, work_profile(&other.to_string(), 4000, 3000, 0, "").0);
+    }
+
+    #[test]
+    fn an_edit_of_the_same_output_size_shares_a_key_whatever_the_source() {
+        // 4000 x 3000 and 2000 x 1500 both come out at 512 x 384.
+        assert_eq!(
+            work_profile(&edit(Some("lightning"), 4, 512), 4000, 3000, 0, "").0,
+            work_profile(&edit(Some("lightning"), 4, 512), 2000, 1500, 0, "").0
+        );
+    }
+
+    #[test]
+    fn no_restoration_job_shares_an_edit_key() {
+        let tile = json!({"type":"job_request","data":{"model_path":"hat.pth","device":"mps","tile_size":256}});
+        let (tile_key, _) = work_profile(&tile.to_string(), 4000, 3000, 0, "");
+        assert_ne!(
+            tile_key,
+            work_profile(&edit(None, 40, 512), 4000, 3000, 0, "").0
+        );
+    }
+
+    #[test]
+    fn an_edit_without_a_size_or_steps_has_no_profile() {
+        let request = json!({"type":"edit_job_request","data":{"model_id":"m"}}).to_string();
         assert_eq!(
             work_profile(&request, 4000, 3000, 0, ""),
+            (String::new(), 0.0)
+        );
+        assert_eq!(
+            work_profile(&edit(None, 4, 512), 0, 0, 0, ""),
             (String::new(), 0.0)
         );
     }

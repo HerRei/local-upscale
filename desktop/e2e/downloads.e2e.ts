@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastOnPage, openApp, showPane } from './app';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
-import { ready, upscale, withOutputs } from './fixtures';
+import { qwenMac16, ready, upscale, withOutputs } from './fixtures';
 
 const EDIT_SCENARIO = {
   ...upscale,
@@ -71,6 +71,28 @@ test.describe('downloads', () => {
     // Finishing starts the edit job.
     await finishDownload(page, 'flux2_klein_4b_q4_0');
     await expect.poll(async () => (await hostCalls(page, 'start_edit')).length).toBe(1);
+  });
+
+  test('a Quick edit with the model and the Lightning file missing shows one status line and one percentage', async ({
+    page,
+  }) => {
+    await openApp(page, qwenMac16);
+    await showPane(page, 'enhance');
+    await page.getByLabel('What to change').fill('Add snow');
+    await page.getByRole('button', { name: 'Download 12.4 GB, then edit' }).click();
+    await progressDownload(page, 'qwen_edit_2511_q2_k', 9);
+    await progressDownload(page, 'qwen_edit_2511_lightning_4step', 9);
+
+    await expect(page.getByRole('progressbar')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: /Cancel/ })).toHaveCount(1);
+    const bar = page.locator('.status-bar');
+    await expect(page.locator('.status-copy strong')).toHaveCount(1);
+    await expect(bar).toContainText('Downloading 2 models · 9%');
+    await expect(page.locator('body')).not.toContainText('qwen_edit_');
+    const matches = await page.evaluate(() => document.body.innerText.match(/9%/g)?.length ?? 0);
+    expect(matches).toBe(1);
+    // A second Start is refused while it runs: the button is the download line, not Start.
+    await expect(page.getByRole('button', { name: /^Download .*, then edit$/ })).toHaveCount(0);
   });
 
   for (const viewport of [

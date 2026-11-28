@@ -131,7 +131,12 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   the Qwen bundles and larger edit sizes have not run on real hardware yet; their
   memory profiles are estimates. Up to v0.1.5-beta the memory guard misread free
   memory on Macs and refused edits that fit.
-- A 16 GB Mac can use FLUX.2 klein 4B or Mage-Flow-Edit-Turbo; Qwen Image Edit 2511 needs 24 GB or more.
+- A 16 GB Mac uses FLUX.2 klein 4B or Mage-Flow-Edit-Turbo by default. Qwen Image Edit 2511
+  Compact (Q2_K) is listed there too, with the note "Needs most of this Mac's memory": a
+  512 px edit needs about 11 GB free with Quick and about 9.5 GB with Best, so it is refused
+  while other apps hold the memory. The larger Qwen sizes need 24 GB or more.
+  Quick (Lightning, 4 steps) is about nine times faster than Best (40 steps) and follows
+  the instruction less reliably when it removes an object or replaces a background.
   Edits are limited to 512, 768 or 1024 px on the longest side, one image at a
   time, and the result is a new PNG.
 - The editing models are separate downloads of 5 to 26 GB. Qwen Image 2.1 is

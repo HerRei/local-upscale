@@ -11,6 +11,13 @@ export interface Scenario {
   devices?: 'mac' | 'windows' | 'cuda' | 'cpu';
   platform?: string;
   editRuntime?: string;
+  /** The memory of the computer: unified memory on the Mac, the card's memory on 'cuda'. */
+  memoryGb?: number;
+  /**
+   * What `estimate_edit` answers once two `start_edit` calls of the same model, quality,
+   * steps, size and device were made (the host's rule of two measured runs); else none.
+   */
+  estimateEditSeconds?: number;
   task?: string;
   /** Number of photos in the queue; the first one is selected. */
   photos?: number;
@@ -453,6 +460,7 @@ function hostScript(scenario: Scenario): void {
         ...(snapshot.catalog.interpolation_models ?? []),
         ...(snapshot.catalog.audio_models ?? []),
         ...snapshot.edit.models,
+        ...(snapshot.edit.addons ?? []),
       ]) {
         if (m.model_id === modelId) m.installed = true;
       }
@@ -579,7 +587,15 @@ function hostScript(scenario: Scenario): void {
       s.settings.device_id = 'cuda:0';
     }
     if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
-    s.capabilities.system_ram_total = 16 * GIB;
+    s.capabilities.system_ram_total = (kind === 'mac' ? (scenario.memoryGb ?? 16) : 16) * GIB;
+    if (kind === 'mac' && scenario.memoryGb) {
+      s.capabilities.devices[0].total_memory = scenario.memoryGb * GIB;
+      s.capabilities.devices[0].free_memory = (scenario.memoryGb - 4) * GIB;
+    }
+    if (kind === 'cuda' && scenario.memoryGb) {
+      s.capabilities.devices[1].total_memory = scenario.memoryGb * GIB;
+      s.capabilities.devices[1].free_memory = Math.round((scenario.memoryGb - 1.34) * GIB);
+    }
     for (const id of scenario.installed ?? []) {
       const model = [
         ...s.catalog.models,
@@ -587,6 +603,7 @@ function hostScript(scenario: Scenario): void {
         ...s.catalog.interpolation_models,
         ...(s.catalog.audio_models ?? []),
         ...s.edit.models,
+        ...(s.edit.addons ?? []),
       ].find((m: Json) => m.model_id === id);
       if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
       model.installed = true;
@@ -1112,6 +1129,17 @@ function hostScript(scenario: Scenario): void {
       }
       case 'estimate_start':
         return scenario.estimateSeconds ?? null;
+      case 'estimate_edit': {
+        const same = (call: HostCall) => {
+          const a = (call.args as { input: Json }).input;
+          const b = args.input as Json;
+          return ['model_id', 'speed', 'steps', 'max_dimension', 'device'].every(
+            (key) => a[key] === b[key],
+          );
+        };
+        const runs = calls.filter((call) => call.command === 'start_edit' && same(call));
+        return runs.length >= 2 ? (scenario.estimateEditSeconds ?? null) : null;
+      }
       case 'save_recipe': {
         const recipe = structuredClone(args.recipe);
         const trimmedName = String(recipe?.name ?? '')
@@ -1566,6 +1594,7 @@ function hostScript(scenario: Scenario): void {
           ...(snapshot.catalog.interpolation_models ?? []),
           ...(snapshot.catalog.audio_models ?? []),
           ...snapshot.edit.models,
+          ...(snapshot.edit.addons ?? []),
         ].find((m: Json) => m.model_id === modelId);
         const totalBytes = Number(model?.size_bytes ?? model?.total_size_bytes ?? 10_000_000);
         const runningCount = activeDownloads.filter((item) => item.status === 'downloading').length;

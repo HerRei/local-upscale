@@ -27,6 +27,7 @@ import type {
   Recipe,
   ResultSummary,
   StartBatchInput,
+  StartEditInput,
   TrialEstimate,
   UiSettings,
   WorkerEnvelope,
@@ -193,6 +194,7 @@ const api = vi.hoisted(() => ({
   estimateStart: vi.fn(
     async (_mediaIds: string[], _input: StartBatchInput): Promise<number | null> => null,
   ),
+  estimateEdit: vi.fn(async (_input: StartEditInput): Promise<number | null> => null),
   cancelJobsForMedia: vi.fn(
     async (_mediaId: string, _keepPartial?: boolean): Promise<void> => undefined,
   ),
@@ -307,6 +309,7 @@ const planFetch = vi.hoisted(() => ({
 vi.mock('./lib/jobPlanClient', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./lib/jobPlanClient')>();
   const { isRestoreTask, resolvePlan } = await import('./lib/plan');
+  const { editSpeedAddon } = await import('./lib/editing');
   const defaultFetchPlan: NonNullable<typeof planFetch.defaultImpl> = async (
     snapshot,
     settings,
@@ -324,6 +327,11 @@ vi.mock('./lib/jobPlanClient', async (importOriginal) => {
       editId === '__custom__'
         ? (snapshot.edit.custom_model ?? undefined)
         : snapshot.edit.models.find((model) => model.model_id === editId);
+    const editAddon = editSpeedAddon(
+      editModel,
+      snapshot.edit.addons,
+      snapshot.engine?.features ?? [],
+    );
     const usingTemporalVideo =
       options.using_temporal_video ??
       (settings.task === 'video' &&
@@ -335,6 +343,7 @@ vi.mock('./lib/jobPlanClient', async (importOriginal) => {
       usingTemporalVideo,
       selectedVideoModel,
       editModel,
+      editAddon,
       hasAudio: options.has_audio === null ? undefined : options.has_audio,
       maskedSteps: options.masked_steps ?? [],
     });
@@ -702,6 +711,7 @@ describe('Edit task', () => {
       device: 'mps',
       max_dimension: 512,
       steps: 40,
+      speed: 'full',
       seed: 42,
       accepted_terms: false,
       output_directory: '',
@@ -973,6 +983,222 @@ describe('Edit task', () => {
   });
 });
 
+/**
+ * A Mac with the editing engine that lists `edit_lightning`, Qwen chosen. Nothing is
+ * downloaded unless `installed` names it ('model' for the bundle, 'file' for the Lightning add-on).
+ */
+function qualitySnapshot(
+  unifiedGb: number,
+  installed: ('model' | 'file')[] = [],
+  model = 'qwen_edit_2511_q2_k',
+): AppSnapshot {
+  const snapshot = editSnapshot(unifiedGb);
+  snapshot.engine!.features.push('edit_lightning');
+  snapshot.edit.models.forEach((entry) => (entry.installed = installed.includes('model')));
+  snapshot.edit.addons!.forEach((entry) => (entry.installed = installed.includes('file')));
+  snapshot.settings.task = 'edit';
+  snapshot.settings.edit_model_id = model;
+  return snapshot;
+}
+
+describe('Edit quality', () => {
+  const quality = () => screen.getByRole('radiogroup', { name: 'Quality' });
+  const radio = (name: 'Quick' | 'Best') =>
+    within(quality()).getByRole('radio', { name }) as HTMLButtonElement;
+  const footCost = () => document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ');
+
+  it('puts the row under the model, with Quick checked and the measured sentence in its tip', async () => {
+    const user = await mountWith(qualitySnapshot(16));
+    const section = screen.getByRole('region', { name: 'Model plan' });
+    expect(section.contains(quality())).toBe(true);
+    const note = await within(section).findByText("Compact · Needs most of this Mac's memory");
+    // The row follows the model's note line.
+    expect(note.compareDocumentPosition(quality()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    expect(radio('Best').getAttribute('aria-checked')).toBe('false');
+    await user.click(screen.getByRole('button', { name: 'About Quality' }));
+    const tip = screen.getByRole('tooltip').textContent ?? '';
+    expect(tip).toContain('Quick runs the edit in 4 steps with Lightning, a small add-on');
+    expect(tip).toContain(
+      'Measured on a 16 GB M1 Pro Mac at 512 px: 2.3 minutes with Quick, 20.6 with Best.',
+    );
+    expect(tip).toContain('Removing an object or replacing a background follows');
+    expect(tip.endsWith(' The first Quick edit downloads 850 MB.')).toBe(true);
+  });
+
+  it('is absent for FLUX.2 klein, without the engine feature and for your own model', async () => {
+    const klein = qualitySnapshot(16, [], 'flux2_klein_4b_q4_0');
+    await mountWith(klein);
+    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+    cleanup();
+    const noFeature = qualitySnapshot(16);
+    noFeature.engine!.features = noFeature.engine!.features.filter(
+      (feature) => feature !== 'edit_lightning',
+    );
+    await mountWith(noFeature);
+    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+    cleanup();
+    const own = qualitySnapshot(32);
+    own.settings.edit_model_id = '__custom__';
+    own.settings.custom_edit_model = {
+      family: 'qwen-image-edit-2511',
+      diffusion_path: '/local/d.gguf',
+      text_encoder_path: '/local/t.gguf',
+      vision_path: '/local/v.gguf',
+      vae_path: '/local/vae.safetensors',
+    };
+    const base = own.edit.models.find((entry) => entry.model_id === 'qwen_edit_2511_q4_k_m')!;
+    own.edit.custom_model = { ...base, model_id: '__custom__', name: 'Your edit model' };
+    await mountWith(own);
+    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+  });
+
+  it('lists one model row and never a row for Quick', async () => {
+    await mountWith(qualitySnapshot(16));
+    const stages = screen.getByRole('list', { name: 'Stages' });
+    const rows = await within(stages).findAllByRole('listitem');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('Edit');
+    expect(within(stages).queryByText('Quick')).toBeNull();
+  });
+
+  it('counts the 850 MB file in the cost line and on Start while the model is installed', async () => {
+    const snapshot = qualitySnapshot(16, ['model']);
+    snapshot.settings.edit_speed = 'lightning';
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await waitFor(() => expect(footCost()).toContain('850 MB to download'));
+    expect(radio('Quick').title).toBe('4 steps · 850 MB download');
+    expect(radio('Best').title).toBe('40 steps');
+    const start = screen.getByRole('button', { name: 'Download 850 MB, then edit' });
+    await user.click(start);
+    expect(api.downloadModel).toHaveBeenCalledWith('qwen_edit_2511_lightning_4step', false);
+    expect(api.downloadModel).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds the model and the file into one download when both are missing', async () => {
+    const user = await mountWith(qualitySnapshot(16));
+    await waitFor(() => expect(footCost()).toContain('12.4 GB to download'));
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await user.click(screen.getByRole('button', { name: 'Download 12.4 GB, then edit' }));
+    expect(api.downloadModel.mock.calls.map((call) => call[0]).sort()).toEqual([
+      'qwen_edit_2511_lightning_4step',
+      'qwen_edit_2511_q2_k',
+    ]);
+  });
+
+  it('keeps an existing install on Best until the user chooses, without a new download', async () => {
+    const user = await mountWith(qualitySnapshot(16, ['model']));
+    expect(radio('Best').getAttribute('aria-checked')).toBe('true');
+    expect(footCost()).toBeUndefined();
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    expect(api.startEdit).toHaveBeenCalledWith(
+      expect.objectContaining({ steps: 40, speed: 'full' }),
+    );
+  });
+
+  it('saves Best and drops the 850 MB from the cost line', async () => {
+    const snapshot = qualitySnapshot(16, ['model']);
+    snapshot.settings.edit_speed = 'lightning';
+    const user = await mountWith(snapshot);
+    await waitFor(() => expect(footCost()).toContain('850 MB to download'));
+    await user.click(radio('Best'));
+    expect(api.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ edit_speed: 'full' }),
+    );
+    expect(radio('Best').getAttribute('aria-checked')).toBe('true');
+    await waitFor(() => expect(footCost() ?? '').not.toContain('850 MB'));
+  });
+
+  it('starts Quick with 4 steps and Best with the saved 40', async () => {
+    const snapshot = qualitySnapshot(16, ['model', 'file']);
+    snapshot.settings.edit_speed = 'lightning';
+    snapshot.settings.edit_steps = 30;
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    expect(api.startEdit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ model_id: 'qwen_edit_2511_q2_k', steps: 4, speed: 'lightning' }),
+    );
+    await user.click(radio('Best'));
+    expect(radio('Best').title).toBe('30 steps');
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    expect(api.startEdit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ steps: 30, speed: 'full' }),
+    );
+  });
+
+  it('sends the model its own 40 steps in Best when none is saved', async () => {
+    const snapshot = qualitySnapshot(16, ['model', 'file']);
+    snapshot.settings.edit_speed = 'full';
+    const user = await mountWith(snapshot);
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    expect(api.startEdit).toHaveBeenLastCalledWith(
+      expect.objectContaining({ steps: 40, speed: 'full' }),
+    );
+  });
+
+  it('shows the engine refusal in Last error and keeps both radios usable', async () => {
+    await mountWith(qualitySnapshot(16, ['model', 'file']));
+    const callback = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    const message =
+      'This edit needs about 11.2 GB of free memory, and 6.1 GB is free now. Close other apps and start again, or choose a smaller model.';
+    callback({ type: 'job_started', data: { job_id: 'edit-1' } });
+    callback({ type: 'job_failed', data: { job_id: 'edit-1', error_message: message } });
+    await waitFor(() =>
+      expect(screen.getByRole('alert', { name: 'Last error' }).textContent).toContain(message),
+    );
+    expect(radio('Quick').disabled).toBe(false);
+    expect(radio('Best').disabled).toBe(false);
+  });
+
+  it('disables both radios while a job runs, keeping the checked one readable', async () => {
+    const snapshot = qualitySnapshot(16, ['model', 'file']);
+    snapshot.runtime.active_job_id = 'job-running';
+    await mountWith(snapshot);
+    expect(radio('Quick').matches(':disabled')).toBe(true);
+    expect(radio('Best').matches(':disabled')).toBe(true);
+    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('asks the host for the edit time and shows it on the cost line', async () => {
+    api.estimateEdit.mockResolvedValue(140);
+    const snapshot = qualitySnapshot(16, ['model', 'file']);
+    snapshot.settings.edit_speed = 'lightning';
+    snapshot.settings.edit_seed = 7777;
+    await mountWith(snapshot);
+    await waitFor(() => expect(footCost()?.trim()).toBe('about 2:20'), { timeout: 4000 });
+    // A timer left by an earlier test may also have asked; this app asked for this one.
+    expect(api.estimateEdit.mock.calls.map(([input]) => input)).toContainEqual(
+      expect.objectContaining({
+        media_id: 'photo',
+        seed: 7777,
+        model_id: 'qwen_edit_2511_q2_k',
+        speed: 'lightning',
+        steps: 4,
+        device: 'mps',
+        max_dimension: 512,
+      }),
+    );
+  });
+
+  it('opens the licence and source of the Lightning add-on through the edit link command', async () => {
+    const user = await mountWith(qualitySnapshot(16, ['model', 'file']));
+    await chooseMenuItem('view.models');
+    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    await user.click(within(dialog).getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(within(dialog).getByRole('button', { name: /^Lightning 4-step/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'LightX2V · model source' }));
+    await user.click(within(dialog).getByRole('button', { name: /^Apache-2\.0/ }));
+    expect(api.openEditLink).toHaveBeenCalledWith('qwen_edit_2511_lightning_4step', 'source');
+    expect(api.openEditLink).toHaveBeenCalledWith('qwen_edit_2511_lightning_4step', 'license');
+    expect(api.openModelSource).not.toHaveBeenCalled();
+    expect(api.openModelLicense).not.toHaveBeenCalled();
+  });
+});
+
 it.each(['realplksr_nomoswebphoto_x4', 'realplksr_hfa2k_anime_x4'])(
   'downloads %s using its declared license and the selected model identity',
   async (modelId) => {
@@ -1040,6 +1266,7 @@ beforeEach(() => {
   api.startModelTrials.mockReset().mockResolvedValue([]);
   api.estimateModelTrials.mockReset().mockResolvedValue([]);
   api.estimateStart.mockReset().mockResolvedValue(null);
+  api.estimateEdit.mockReset().mockResolvedValue(null);
   api.cancelJobsForMedia.mockReset().mockResolvedValue(undefined);
   api.retryEngine.mockReset().mockResolvedValue(undefined);
   api.retryJobOnCpu.mockReset().mockResolvedValue(undefined);

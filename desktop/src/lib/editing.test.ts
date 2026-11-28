@@ -4,6 +4,7 @@ import { demoSnapshot } from './demo';
 import {
   CUSTOM_EDIT_FAMILIES,
   EDIT_FAMILIES,
+  EDIT_FIT_LABELS,
   EDIT_GIB,
   customEditFamilySpec,
   editDevice,
@@ -206,13 +207,62 @@ describe('Qwen memory recommendations', () => {
   });
 });
 
+describe('Edit fit on a Mac', () => {
+  const fitOn = (id: string, gib: number) => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = gib * EDIT_GIB;
+    return editFitFor(
+      models.find((model) => model.model_id === id)!,
+      capabilities,
+      gpu('mps', gib),
+    );
+  };
+
+  it('lists only Qwen Q2_K on 16 GiB as needing most of the memory', () => {
+    expect(fitOn('qwen_edit_2511_q2_k', 16)).toBe('heavy');
+    expect(fitOn('qwen_edit_2511_q3_k_s', 24)).toBe('runs');
+    expect(fitOn('qwen_edit_2511_q4_k_m', 32)).toBe('runs');
+    expect(fitOn('qwen_edit_2511_q6_k', 36)).toBe('runs');
+    expect(fitOn('qwen_edit_2511_q8_0', 48)).toBe('runs');
+    expect(fitOn('qwen_edit_2511_q3_k_s', 16)).toBe('too_heavy');
+    expect(fitOn('flux2_klein_4b_q8_0', 16)).toBe('runs');
+  });
+
+  it('says so in the label', () => {
+    expect(EDIT_FIT_LABELS.heavy).toBe("Needs most of this Mac's memory");
+  });
+
+  it('still recommends FLUX.2 klein Q4_0 on 16 GiB', () => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = 16 * EDIT_GIB;
+    expect(recommendAnyEditModel(models, capabilities, gpu('mps', 16))?.model_id).toBe(
+      'flux2_klein_4b_q4_0',
+    );
+  });
+});
+
+describe('Edit size with the Quick add-on', () => {
+  it('counts the add-on with the transformer on a card, not on a Mac', () => {
+    const capabilities = demoSnapshot().capabilities;
+    const qwenQ3 = models.find((model) => model.model_id === 'qwen_edit_2511_q3_k_s')!;
+    const card12 = { ...gpu('cuda:0', 12), free_memory: Math.floor(10.66 * EDIT_GIB) };
+    const limited = { ...autoExpert, vramLimitMb: 11264 };
+    expect(editRecommendedSize(qwenQ3, capabilities, card12, limited)).toBe(768);
+    expect(editRecommendedSize(qwenQ3, capabilities, card12, limited, lightning)).toBe(512);
+    capabilities.system_ram_total = 36 * EDIT_GIB;
+    expect(editRecommendedSize(qwenQ3, capabilities, gpu('mps', 36), autoExpert, lightning)).toBe(
+      768,
+    );
+  });
+});
+
 describe('Edit helpers', () => {
   it('judges the fit by unified memory on a Mac and by card memory elsewhere', () => {
     const capabilities = demoSnapshot().capabilities;
     capabilities.system_ram_total = 16 * EDIT_GIB;
     const q2 = models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
     // Measured on a 16 GB M1 Pro: 7.31 GiB at 40 steps, 9.00 GiB with Lightning.
-    expect(editFitFor(q2, capabilities, gpu('mps', 16))).toBe('runs');
+    expect(editFitFor(q2, capabilities, gpu('mps', 16))).toBe('heavy');
     capabilities.system_ram_total = 8 * EDIT_GIB;
     expect(editFitFor(q2, capabilities, gpu('mps', 8))).toBe('too_heavy');
     capabilities.system_ram_total = 16 * EDIT_GIB;

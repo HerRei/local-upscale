@@ -206,3 +206,32 @@ export const videoSync: Scenario = {
   videoSyncCompare: true,
   task: 'video',
 };
+
+/** A 16 GB Mac whose engine lists Quick for edits, Qwen Compact chosen, nothing downloaded. */
+export const qwenMac16: Scenario = {
+  devices: 'mac',
+  platform: 'MacIntel',
+  memoryGb: 16,
+  photos: 1,
+  task: 'edit',
+  worker: 'ready',
+  editRuntime: '/fixture/sd-cli',
+  features: ['image_edit', 'edit_placement', 'edit_lightning'],
+  settings: { edit_model_id: 'qwen_edit_2511_q2_k', edit_max_dimension: 512 },
+  installed: [],
+  concurrentDownloads: true,
+};
+
+/** A 16 GB graphics card with Qwen Q4_K_M and the Lightning file installed. */
+export const qwenCard: Scenario = {
+  devices: 'cuda',
+  platform: 'Win32',
+  memoryGb: 16,
+  photos: 1,
+  task: 'edit',
+  worker: 'ready',
+  editRuntime: '/fixture/sd-cli',
+  features: ['image_edit', 'edit_placement', 'edit_expert', 'edit_lightning'],
+  settings: { edit_model_id: 'qwen_edit_2511_q4_k_m', edit_max_dimension: 512 },
+  installed: ['qwen_edit_2511_q4_k_m', 'qwen_edit_2511_lightning_4step'],
+};

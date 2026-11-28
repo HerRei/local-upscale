@@ -294,6 +294,26 @@ describe('jobPlanClient', () => {
     expect(planKey(base, settings, { face_enabled: false, has_audio: false })).not.toBe(keyBase);
   });
 
+  it('computes a new planKey when the Quick add-on or its engine feature appears', () => {
+    const base = demoSnapshot();
+    const settings: UiSettings = { ...base.settings, task: 'edit' };
+    const key = planKey(base, settings);
+    const installed = demoSnapshot();
+    installed.edit.addons![0].installed = true;
+    expect(planKey(installed, settings)).not.toBe(key);
+    const featured = demoSnapshot();
+    featured.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'demo',
+      engine_version: '0.7.0',
+      features: ['image_edit', 'edit_lightning'],
+      model_formats: [],
+      video_engines: [],
+    };
+    expect(planKey(featured, settings)).not.toBe(key);
+  });
+
   it('calls planJob once inside Tauri without invoking resolvePlan and transitions loading -> ready', async () => {
     const snapshot = demoSnapshot();
     const settings: UiSettings = {

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import AdvancedSettings from './AdvancedSettings.svelte';
 import { demoSnapshot } from './lib/demo';
-import type { CapabilityInfo, UiSettings } from './lib/types';
+import type { CapabilityInfo, EditSpeed, UiSettings } from './lib/types';
 
 vi.mock('./lib/api', () => ({}));
 
@@ -52,10 +52,22 @@ interface Variant {
   settings: Partial<UiSettings>;
   capabilities: CapabilityInfo;
   features?: string[];
+  /** The Quality row is offered: the add-on and the speed that applies. */
+  quality?: EditSpeed;
   expected: string[];
 }
 
+const lightning = demoSnapshot().edit.addons![0];
+
 const variants: Variant[] = [
+  {
+    name: 'edit on a Mac with the Quality row, in Quick',
+    settings: { task: 'edit', device_id: 'mps' },
+    capabilities: mac,
+    features: EXPERT_FEATURES,
+    quality: 'lightning',
+    expected: ['Edit size', 'Steps', 'Seed', 'Save to', 'Memory pressure', 'Text encoder', 'VAE'],
+  },
   {
     name: 'edit on a Mac',
     settings: { task: 'edit', device_id: 'mps' },
@@ -96,6 +108,8 @@ async function open(variant: Variant): Promise<HTMLElement> {
     settings: { ...demoSnapshot().settings, ...variant.settings },
     capabilities: variant.capabilities,
     features: variant.features ?? [],
+    speed: variant.quality ?? null,
+    addon: variant.quality ? lightning : undefined,
     updateSettings: () => undefined,
     chooseOutput: async () => undefined,
     refreshCapabilities: async () => true,
@@ -160,6 +174,22 @@ describe('every labelled control in Advanced has a help tip or a reason not to',
   });
 });
 
+describe('the Steps tip', () => {
+  it('ends with the added sentence only when the Quality row shows', async () => {
+    const [withRow, withoutRow] = [variants[0], variants.find((item) => !item.quality)!];
+    const tipText = async (variant: Variant) => {
+      const root = await open(variant);
+      const tip = root.querySelector('#edit-steps')!.parentElement!.querySelector('[role=tooltip]');
+      cleanup();
+      return tip?.textContent ?? '';
+    };
+    expect(await tipText(withRow)).toMatch(
+      / Quick always runs 4 steps; this number is for Best\.$/,
+    );
+    expect(await tipText(withoutRow)).not.toContain('Quick');
+  });
+});
+
 describe('the wording of the help tips', () => {
   it('stays short and plain in every variant', async () => {
     const texts = new Map<string, string>();
@@ -203,6 +233,8 @@ describe('while a job runs, the whole Advanced section is locked', () => {
           settings: { ...demoSnapshot().settings, ...variant.settings },
           capabilities: variant.capabilities,
           features: variant.features ?? [],
+          speed: variant.quality ?? null,
+          addon: variant.quality ? lightning : undefined,
           updateSettings: () => undefined,
           chooseOutput: async () => undefined,
           refreshCapabilities: async () => true,

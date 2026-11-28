@@ -454,6 +454,9 @@ export const estimateStart = (
   input: StartBatchInput,
 ): Promise<number | null> =>
   isTauri() ? invoke('estimate_start', { mediaIds, input }) : Promise.resolve(null);
+/** Seconds the edit Start would queue takes, from earlier finished edits; null when unknown. */
+export const estimateEdit = (input: StartEditInput): Promise<number | null> =>
+  isTauri() ? invoke('estimate_edit', { input }) : Promise.resolve(null);
 export const cancelJobsForMedia = (mediaId: string, keepPartial = false): Promise<void> =>
   invoke('cancel_jobs_for_media', { mediaId, keepPartial });
 export const probePath = (path: string): Promise<void> => invoke('probe_path', { path });

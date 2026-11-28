@@ -2101,6 +2101,9 @@ input:focus-visible {
   grid-template-columns: 76px minmax(0, 1fr);
   align-items: center;
 }
+.model-section .panel-row {
+  grid-template-columns: 74px minmax(0, 1fr);
+}
 .panel-key {
   display: flex;
   align-items: center;

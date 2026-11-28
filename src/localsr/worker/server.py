@@ -81,6 +81,7 @@ from localsr.protocol.messages import (
 from localsr.worker.request_validation import (
     InvalidRequest,
     usable_job_id,
+    validate_edit_job,
     validate_image_job,
     validate_patch_request,
     validate_probe,
@@ -918,6 +919,8 @@ class WorkerServer:
                     self._run_image_job(data)
 
                 elif req_type == "edit_job_request":
+                    if not _accepts(data, validate_edit_job):
+                        continue
                     job_id = str(data.get("job_id") or "")
                     self._activate_job(job_id)
                     try:

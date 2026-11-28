@@ -834,7 +834,8 @@ def test_worker_releases_restoration_caches_before_edit_and_clears_active_job(mo
             raise ValueError("fixture failure")
 
     monkeypatch.setattr(image_edit, "run_edit_job", edit)
-    server.message_queue.put({"type": "edit_job_request", "data": {"job_id": "fixture-edit"}})
+    request = {**_sample_edit_request(), "job_id": "fixture-edit"}
+    server.message_queue.put({"type": "edit_job_request", "data": request})
     server.message_queue.put({"type": "shutdown_request"})
     try:
         server.run()
@@ -843,6 +844,58 @@ def test_worker_releases_restoration_caches_before_edit_and_clears_active_job(mo
             assert ("job_cancelled" if outcome == "cancel" else "job_failed") in events
     finally:
         server.result_previews.close()
+
+
+def _sample_edit_request() -> dict:
+    # The request the Rust host serialises (tests/fixtures/job_request_samples.json).
+    samples = json.loads(
+        (Path(__file__).parent / "fixtures" / "job_request_samples.json").read_text("utf-8")
+    )
+    return dict(samples["edit_catalog_model"]["data"])
+
+
+@pytest.mark.parametrize(
+    "change,named",
+    [
+        ({"steps": "40"}, "steps"),
+        ({"max_dimension": 2048}, "max_dimension"),
+        ({"surprise": 1}, "surprise"),
+        ({"speed": "lightning"}, "lightning_lora_path"),
+        ({"prompt": ""}, "prompt"),
+    ],
+)
+def test_worker_refuses_an_edit_request_the_schema_forbids_before_any_work(
+    monkeypatch, change, named
+):
+    from types import SimpleNamespace
+
+    from localsr.worker import server as worker
+
+    server = worker.WorkerServer()
+    sent = []
+    server.model_adapter = SimpleNamespace(release=lambda: pytest.fail("nothing is released"))
+    server.engine = SimpleNamespace(release_model=lambda: pytest.fail("nothing is released"))
+    monkeypatch.setattr(server, "reader_thread_func", lambda: None)
+    monkeypatch.setattr(
+        worker, "send_message", lambda message: sent.append(json.loads(message.to_json()))
+    )
+    monkeypatch.setattr(
+        image_edit, "run_edit_job", lambda *args: pytest.fail("a refused request must not run")
+    )
+    server.message_queue.put(
+        {"type": "edit_job_request", "data": {**_sample_edit_request(), **change}}
+    )
+    server.message_queue.put({"type": "shutdown_request"})
+    try:
+        server.run()
+    finally:
+        server.result_previews.close()
+    failed = [m for m in sent if m["type"] == "job_failed"]
+    assert len(failed) == 1
+    assert failed[0]["data"]["job_id"] == "sample-edit-catalog"
+    assert named in failed[0]["data"]["error_message"]
+    assert "job_started" not in [m["type"] for m in sent]
+    assert server.active_job_id is None
 
 
 def test_edit_refuses_an_output_name_the_file_system_cannot_hold_before_any_work(

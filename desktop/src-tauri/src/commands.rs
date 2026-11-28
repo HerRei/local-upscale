@@ -195,6 +195,60 @@ pub(crate) fn start_edit_checked(
     Ok(())
 }
 
+/// The run time of the edit Start would queue now, for the cost line, from earlier
+/// finished edits of the same model, quality, steps, size and hardware. None means no
+/// honest number: fewer than two such runs, or a photo that is not ready. A request
+/// Start would refuse is an error.
+#[tauri::command]
+pub async fn estimate_edit(
+    state: State<'_, Arc<AppState>>,
+    input: crate::editing::StartEditInput,
+) -> AppResult<Option<f64>> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || estimate_edit_checked(&state, &input))
+        .await
+        .map_err(|error| AppError::Config(format!("Could not estimate the edit: {error}")))?
+}
+
+pub(crate) fn estimate_edit_checked(
+    state: &AppState,
+    input: &crate::editing::StartEditInput,
+) -> AppResult<Option<f64>> {
+    // Your own files differ from one run to the next under one id: no honest number.
+    if input.model_id == crate::editing::CUSTOM_EDIT_MODEL_ID {
+        return Ok(None);
+    }
+    let mut model = crate::editing::catalog_in(&state.model_root())?
+        .into_iter()
+        .find(|model| model.model_id == input.model_id)
+        .ok_or_else(|| AppError::Validation("Unknown editing model.".into()))?;
+    // Start downloads what is missing first; the estimate is for the edit after that.
+    model.installed = true;
+    crate::editing::validate(input, &model).map_err(AppError::Validation)?;
+    let Some(media) = lock(&state.database)?.get_media(&input.media_id)? else {
+        return Ok(None);
+    };
+    if media.kind != "image" || media.probe_status != "ready" {
+        return Ok(None);
+    }
+    // The work profile reads only the model, speed, steps, device and size; the placeholders
+    // never run.
+    let request = build_edit_request(
+        "estimate",
+        "",
+        Path::new(""),
+        &model,
+        String::new(),
+        Path::new(""),
+        input,
+        None,
+        0,
+        false,
+        None,
+    );
+    lock(&state.database)?.estimate_request_seconds(&serde_json::to_string(&request)?, &media)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_edit_request(
     job_id: &str,

@@ -24,6 +24,13 @@
   ticked, the cut-out is the whole job and the file ends in `_cutout`. In the preview
   patch the Background chip is struck through, because the patch cannot show
   transparency.
+- **Quick or Best for Qwen edits.** Edit has a Quality row under the model, Quick and
+  Best. Quick runs Qwen Image Edit 2511 in 4 steps with the Lightning add-on (850 MB,
+  downloaded with the first Quick edit or from the Model library) and takes about a ninth
+  of the time: 24 s instead of 161 s on a 16 GB graphics card, 2.3 minutes instead of 20.6
+  on a 16 GB Mac. Best runs the model's own 40 steps. The Steps field reads 4 in Quick, and
+  a result says Quick or Best first on its Outputs line. Qwen Compact (Q2_K) now runs on 16
+  GB Macs. The cost line shows a time once two edits of the same kind have finished.
 - **Dust & scratches on photos.** A photo gets a Dust & scratches row, first in the Fix
   list. Its value, `Paint…` or the number of marks, opens a paint bar in the viewer:
   paint over each speck, scratch or spot (Paint and Erase, a brush size, Undo, Clear,

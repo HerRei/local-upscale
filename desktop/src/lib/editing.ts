@@ -83,7 +83,7 @@ export function customEditFamilySpec(family: string): CustomEditFamilySpec {
 
 export const EDIT_FIT_LABELS: Record<Fit, string> = {
   runs: 'Fits this computer',
-  heavy: 'Fits this computer',
+  heavy: "Needs most of this Mac's memory",
   too_heavy: 'Too heavy for this computer',
   unknown: '',
 };
@@ -162,8 +162,19 @@ export function editFitFor(
   device?: DeviceInfo,
 ): Fit {
   if (!device || !editCapacity(capabilities, device)) return 'unknown';
-  return editModelFits(model, capabilities, device) ? 'runs' : 'too_heavy';
+  if (!editModelFits(model, capabilities, device)) return 'too_heavy';
+  // On a Mac the bundle's peak plus the engine's reserve for other apps is what has to be
+  // free; above two thirds of the memory the edit starts only when little else is open.
+  if (device.id === 'mps') {
+    const total = capabilities.system_ram_total;
+    const reserve = Math.max(2 * EDIT_GIB, total * 0.1);
+    if (editPeakEstimate(model) + reserve > total * HEAVY_SHARE) return 'heavy';
+  }
+  return 'runs';
 }
+
+/** The share of a Mac's memory above which a model is listed as needing most of it. */
+const HEAVY_SHARE = 2 / 3;
 
 /** Share of a Mac's unified memory the default editing model plans to use. */
 export const MAC_DEFAULT_EDIT_SHARE = 0.35;
@@ -245,6 +256,11 @@ export function editSpeedAddon(
     (addon) =>
       addon.kind === 'speed_addon' && addon.speed === 'lightning' && addon.family === model.family,
   );
+}
+
+/** The add-on's own name in the library and the download line: `Lightning 4-step`. */
+export function editAddonName(addon: Pick<EditModel, 'name'>): string {
+  return addon.name.split(' · ').at(-1) ?? addon.name;
 }
 
 /**
@@ -373,6 +389,7 @@ export function editRecommendedSize(
   capabilities: CapabilityInfo,
   device: DeviceInfo | undefined,
   expert: EditExpertState,
+  addon?: EditModel,
 ): number {
   if (!device) return 512;
   if (device.id === 'mps') {
@@ -394,7 +411,9 @@ export function editRecommendedSize(
     model.files
       .filter((file) => file.role === role)
       .reduce((sum, file) => sum + file.size_bytes, 0);
-  const diffusion = size('diffusion');
+  // The engine holds the Lightning LoRA with the transformer on a card (`lora_footprint`).
+  const diffusion =
+    size('diffusion') + (addon?.files ?? []).reduce((sum, file) => sum + file.size_bytes, 0);
   const vae = size('vae');
   const encoders = size('text_encoder') + size('vision');
   for (const candidate of [1024, 768] as const) {

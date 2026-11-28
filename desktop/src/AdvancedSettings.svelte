@@ -10,10 +10,20 @@
     editSizeFor,
     editVramOptions,
   } from './lib/editing';
-  import type { CapabilityInfo, EditModel, EditPlacement, UiSettings } from './lib/types';
+  import type {
+    CapabilityInfo,
+    EditModel,
+    EditPlacement,
+    EditSpeed,
+    UiSettings,
+  } from './lib/types';
 
   export let settings: UiSettings;
   export let editModel: EditModel | undefined = undefined;
+  /** The speed an edit runs, null when the Quality row is not offered. */
+  export let speed: EditSpeed | null = null;
+  /** The speed add-on of the chosen model; its steps are what Quick runs. */
+  export let addon: EditModel | undefined = undefined;
   export let capabilities: CapabilityInfo;
   export let updateSettings: (patch: Partial<UiSettings>) => void;
   export let chooseOutput: () => Promise<void>;
@@ -30,7 +40,15 @@
   $: editingDevice = editDevice(capabilities, settings);
   $: expert = editExpert(settings, editModel, editingDevice, features);
   $: expertChanges = editExpertChanges(expert);
-  $: editRecommended = editRecommendedSize(editModel, capabilities, editingDevice, expert);
+  $: quick = speed === 'lightning' && Boolean(addon);
+  $: quickSteps = addon?.default_steps ?? 4;
+  $: editRecommended = editRecommendedSize(
+    editModel,
+    capabilities,
+    editingDevice,
+    expert,
+    quick ? addon : undefined,
+  );
   $: editSizeShown = editSizeFor(settings.edit_max_dimension, editRecommended, expert);
   $: hasPlacement = Boolean(editingDevice) && features.includes('edit_placement');
   $: hasExpert = Boolean(editingDevice) && features.includes('edit_expert');
@@ -83,13 +101,17 @@
         <div>
           <label for="edit-steps">Steps</label><HelpTip
             label="Steps"
-            text="How many refinement passes the model makes, from 1 to 60. More steps take longer. Choosing another model resets this to that model's own number."
+            text={`How many refinement passes the model makes, from 1 to 60. More steps take longer. Choosing another model resets this to that model's own number.${
+              addon ? ` Quick always runs ${quickSteps} steps; this number is for Best.` : ''
+            }`}
           /><input
             id="edit-steps"
             type="number"
             min="1"
             max="60"
-            value={settings.edit_steps || editModel?.default_steps || 40}
+            disabled={quick}
+            title={quick ? `Quick always runs ${quickSteps} steps.` : undefined}
+            value={quick ? quickSteps : settings.edit_steps || editModel?.default_steps || 40}
             on:change={(event) =>
               updateSettings({
                 edit_steps: Math.min(
@@ -120,9 +142,9 @@
         </div>
       </div>
       <p class="model-description">
-        {editModel
-          ? `${editModel.name} is tuned for ${editModel.default_steps} steps.`
-          : 'More steps take longer.'} The same seed with the same prompt and image repeats a result.
+        {#if quick}Quick runs {quickSteps} steps.{:else if editModel}{`${editModel.name} is tuned for ${editModel.default_steps} steps.`}{:else}More
+          steps take longer.{/if}
+        The same seed with the same prompt and image repeats a result.
       </p>
       <SaveToField outputDirectory={settings.output_directory} {chooseOutput} />
       <RunSettings

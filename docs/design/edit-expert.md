@@ -160,6 +160,7 @@ summary, the Model tag and Start all read it.
 - **A changed limit or placement** moves the recommendation at once, because it is computed
   from them. The free memory in it is the last hardware reading; `Refresh` in the memory line
   reads it again.
+- With the Quality row (`fast-edit-and-large-marks.md`, Part 1) Steps reads 4 and is disabled in Quick; the saved number applies to Best.
 - All four are saved settings like Edit size, Steps and Seed, not session choices
   (`sessionKeys`, `App.svelte:688`).
 

@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastOnPage, openApp, showPane } from './app';
 import { emit, hostCalls, type Scenario } from './fake-host';
-import { ready, upscale, video, windows, withOutputs } from './fixtures';
+import { qwenMac16, ready, upscale, video, windows, withOutputs } from './fixtures';
 
 // Geometry the pixel baselines only show indirectly: the pane headers form one line, and the
 // centre header keeps its tabs, file name and view options in a single row.
@@ -608,6 +608,44 @@ test.describe('overflow and alignment', () => {
       expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
       await list.evaluate((el) => el.scrollTo(0, el.scrollHeight));
       expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    });
+  }
+
+  for (const width of [880, 1380]) {
+    test(`at ${width} px the Lightning row and its details are not cut`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 640 });
+      await openApp(page, qwenMac16);
+      await emit(page, 'native-menu-action', 'view.models');
+      const library = page.getByRole('dialog', { name: 'Model library' });
+      await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
+      const row = library.getByRole('button', { name: /^Lightning 4-step/ });
+      await row.scrollIntoViewIfNeeded();
+      const list = await box(library.locator('section.list'));
+      const shown = await box(row);
+      expect(shown.x).toBeGreaterThanOrEqual(list.x);
+      expect(shown.x + shown.width).toBeLessThanOrEqual(list.x + list.width + 0.5);
+      await row.click();
+      // Nothing in the row or in the details is wider than its box.
+      const parts = [
+        ...(await row.locator('.name, .role, .right b, .right span, .tech').all()),
+        ...(await library.locator('aside.detail').locator('h3, .role, dd, dt, p, button').all()),
+      ];
+      expect(parts.length).toBeGreaterThan(10);
+      for (const part of parts) {
+        const [scroll, client] = await part.evaluate((node) => [
+          node.scrollWidth,
+          node.clientWidth,
+        ]);
+        expect(scroll, await part.innerText()).toBeLessThanOrEqual(client);
+      }
+      const detail = await box(library.locator('aside.detail'));
+      for (const part of parts.slice(5)) {
+        const b = await box(part);
+        expect(b.x + b.width, await part.innerText()).toBeLessThanOrEqual(
+          detail.x + detail.width + 0.5,
+        );
+      }
+      await expect(library.getByRole('button', { name: 'Download 850 MB' })).toBeVisible();
     });
   }
 

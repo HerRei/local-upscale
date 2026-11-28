@@ -1,16 +1,19 @@
 import { writable, type Readable } from 'svelte/store';
-import { estimateStart } from './api';
-import type { StartBatchInput } from './types';
+import { estimateEdit, estimateStart } from './api';
+import type { StartBatchInput, StartEditInput } from './types';
 
 /** What Start would send, and a stamp for what else changes the answer. */
-export interface StartWanted {
+export interface StartWanted<Input = StartBatchInput> {
   mediaIds: string[];
-  input: StartBatchInput;
+  input: Input;
   /** Anything outside the input that changes the answer: installed models, measured runs. */
   stamp: string;
 }
 
-export type StartFetcher = (mediaIds: string[], input: StartBatchInput) => Promise<number | null>;
+export type StartFetcher<Input = StartBatchInput> = (
+  mediaIds: string[],
+  input: Input,
+) => Promise<number | null>;
 
 /** Long enough that a run of clicks or a slider drag is one call, short enough to feel live. */
 export const ESTIMATE_DELAY_MS = 400;
@@ -21,10 +24,10 @@ export const ESTIMATE_DELAY_MS = 400;
  * the last answer on screen until its own answer arrives, so the line does not blink on
  * every click. An error or a missing estimate is the same as no estimate: null.
  */
-export function createStartEstimate(
-  fetchSeconds: StartFetcher = estimateStart,
+export function createStartEstimate<Input = StartBatchInput>(
+  fetchSeconds: StartFetcher<Input> = estimateStart as unknown as StartFetcher<Input>,
   delayMs: number = ESTIMATE_DELAY_MS,
-): { seconds: Readable<number | null>; want(wanted: StartWanted | null): void } {
+): { seconds: Readable<number | null>; want(wanted: StartWanted<Input> | null): void } {
   const store = writable<number | null>(null);
   const seconds: Readable<number | null> = { subscribe: store.subscribe };
   let current: number | null = null;
@@ -37,7 +40,7 @@ export function createStartEstimate(
   let lastKey: string | null = null;
   let generation = 0;
 
-  function want(wanted: StartWanted | null): void {
+  function want(wanted: StartWanted<Input> | null): void {
     if (wanted === null) {
       generation += 1;
       clearTimeout(timer);
@@ -66,3 +69,7 @@ export function createStartEstimate(
 
   return { seconds, want };
 }
+
+/** The estimate of one Edit: asked for the edit Start would queue, answered by the host. */
+export const createEditEstimate = (delayMs: number = ESTIMATE_DELAY_MS) =>
+  createStartEstimate<StartEditInput>((_mediaIds, input) => estimateEdit(input), delayMs);

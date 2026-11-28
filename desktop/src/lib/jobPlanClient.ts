@@ -1,6 +1,6 @@
 import { writable, type Readable } from 'svelte/store';
 import { isTauri, planJob, type HostPlanStage, type PlanJobOptions } from './api';
-import { editSpeedAddon } from './editing';
+import { EDIT_LIGHTNING_FEATURE, editSpeedAddon } from './editing';
 import { isRestoreTask, resolvePlan, type PlanStage } from './plan';
 import type { AppSnapshot, UiSettings } from './types';
 
@@ -173,6 +173,8 @@ export function planKey(
       interpolation: installedIds(snapshot.catalog.interpolation_models),
       audio: installedIds(snapshot.catalog.audio_models),
       edit: installedIds(snapshot.edit.models),
+      editAddons: installedIds(snapshot.edit.addons),
+      quick: (snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE),
       editCustom: snapshot.edit.custom_model
         ? [snapshot.edit.custom_model.installed, snapshot.edit.custom_model.total_size_bytes]
         : null,

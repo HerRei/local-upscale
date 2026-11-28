@@ -248,6 +248,29 @@ pub fn addon_file(model_root: &Path, addon: &EditModel) -> Option<PathBuf> {
         .then(|| model_root.join(&addon.family).join(&file.filename))
 }
 
+/// What the Outputs line of a recorded Edit says first: `quick` for a Lightning run, `best`
+/// for a full run of a model that had the choice, nothing for a model without a speed
+/// add-on (and for your own files). `speed` is the request's word, absent when full.
+pub fn result_quality(model_id: &str, speed: Option<&str>) -> &'static str {
+    if speed == Some(LIGHTNING_SPEED) {
+        return "quick";
+    }
+    let Ok(entries) = serde_json::from_str::<Vec<EditModel>>(EDIT_CATALOG) else {
+        return "";
+    };
+    let Some(model) = entries
+        .iter()
+        .find(|entry| entry.model_id == model_id && entry.kind.is_none())
+    else {
+        return "";
+    };
+    if speed_addon(&entries, &model.family, LIGHTNING_SPEED).is_some() {
+        "best"
+    } else {
+        ""
+    }
+}
+
 /// The name of an editing bundle, for labels of recorded Edit jobs.
 pub fn model_name(model_id: &str) -> Option<String> {
     if model_id == CUSTOM_EDIT_MODEL_ID {

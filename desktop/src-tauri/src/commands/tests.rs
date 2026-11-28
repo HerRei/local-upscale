@@ -7260,6 +7260,65 @@ fn estimate_start_waits_for_two_measured_runs_of_the_same_work() {
 }
 
 #[test]
+fn estimate_edit_needs_two_runs() {
+    let (_directory, state) = estimate_state();
+    let input = |speed: &str, steps: u32| crate::editing::StartEditInput {
+        media_id: "c".into(),
+        model_id: "qwen_edit_2511_q2_k".into(),
+        prompt: "Warmer light".into(),
+        runtime_path: String::new(),
+        device: "mps".into(),
+        max_dimension: 512,
+        steps,
+        seed: 1,
+        accepted_terms: false,
+        output_directory: String::new(),
+        edit_text_encoder: "auto".into(),
+        edit_vae: "auto".into(),
+        edit_vram_limit_mb: None,
+        edit_allow_any_size: None,
+        speed: speed.into(),
+    };
+    let ask =
+        |speed: &str, steps: u32| estimate_edit_checked(&state, &input(speed, steps)).unwrap();
+    // The model and the add-on are not downloaded: the estimate is for after Start fetched them.
+    assert_eq!(ask("lightning", 4), None);
+
+    // Finished edits of Quick and of Best, measured on the other two photos of the same size.
+    let finish = |media: &str, speed: &str, steps: u32, seconds: f64| {
+        let mut data = json!({"model_id": "qwen_edit_2511_q2_k", "device": "mps",
+            "steps": steps, "max_dimension": 512, "prompt": "Warmer light", "seed": 1});
+        if speed == "lightning" {
+            data["speed"] = json!("lightning");
+        }
+        let request = json!({"type": "edit_job_request", "data": data}).to_string();
+        let database = lock(&state.database).unwrap();
+        let id = format!("{media}-{speed}-{seconds}");
+        database.insert_job(&id, media, &request).unwrap();
+        database
+            .finish_job(&id, "completed", "out.png", "")
+            .unwrap();
+        database.record_job_duration(&id, seconds).unwrap();
+    };
+    finish("a", "lightning", 4, 400.0);
+    assert_eq!(ask("lightning", 4), None, "one run is not enough");
+    finish("b", "lightning", 4, 140.0);
+    assert_eq!(ask("lightning", 4), Some(140.0));
+    finish("a", "lightning", 4, 150.0);
+    // The lower middle of the three, not the newest or the average.
+    assert_eq!(ask("lightning", 4), Some(150.0));
+    // Best, other steps and a model that was never run have no runs of their own.
+    assert_eq!(ask("full", 40), None);
+    assert_eq!(ask("lightning", 8), None);
+    // Settings Start would refuse are an error, not a number.
+    assert!(estimate_edit_checked(&state, &input("turbo", 4)).is_err());
+    // Your own files have no number.
+    let mut own = input("full", 40);
+    own.model_id = crate::editing::CUSTOM_EDIT_MODEL_ID.into();
+    assert_eq!(estimate_edit_checked(&state, &own).unwrap(), None);
+}
+
+#[test]
 fn slow_motion_needs_two_or_four_times_and_an_engine_that_lists_it() {
     let mut slow = input("video");
     slow.video_slow_motion = true;

@@ -308,6 +308,23 @@ pub fn label_summary(catalog: &CatalogManifest, summary: &mut ResultSummary) {
     }
 }
 
+/// An Edit has no `ui_json`; its quality (Quick or Best) is read from the request, and only
+/// for a model that had the choice.
+fn edit_quality(request: &Value, kind: &str) -> Option<ResultUi> {
+    if kind != "edit" {
+        return None;
+    }
+    let data = &request["data"];
+    let quality = crate::editing::result_quality(
+        data["model_id"].as_str().unwrap_or_default(),
+        data["speed"].as_str(),
+    );
+    (!quality.is_empty()).then(|| ResultUi {
+        quality: quality.into(),
+        ..ResultUi::default()
+    })
+}
+
 /// A field only an Edit request carries; the default for any other kind.
 fn edit_field<T: Default>(request: &Value, name: &str, read: impl Fn(&Value) -> Option<T>) -> T {
     if request_kind(request) != "edit" {
@@ -561,7 +578,7 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
         device: data["device"].as_str().unwrap_or_default().to_owned(),
         neural_engine: data["neural_engine"].as_bool().unwrap_or(false),
         ui: if ui_json.is_empty() {
-            None
+            edit_quality(&request, kind)
         } else {
             serde_json::from_str(&ui_json).ok()
         },
@@ -610,6 +627,37 @@ mod tests {
     }
 
     use serde_json::json;
+
+    #[test]
+    fn an_edit_result_reads_quick_or_best_only_when_the_model_had_the_choice() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let quality = |request: serde_json::Value| {
+            db.query_row(
+                "SELECT 'job', 1, 'completed', '', '', 1.0, ?1, '', 0.0, 0.0, ''",
+                [request.to_string()],
+                super::summary_from_row,
+            )
+            .unwrap()
+            .ui
+            .map(|ui| ui.quality)
+        };
+        let qwen = |speed: Option<&str>| {
+            let mut data = json!({"model_id": "qwen_edit_2511_q2_k"});
+            if let Some(speed) = speed {
+                data["speed"] = json!(speed);
+            }
+            json!({"type": "edit_job_request", "data": data})
+        };
+        assert_eq!(quality(qwen(Some("lightning"))).as_deref(), Some("quick"));
+        assert_eq!(quality(qwen(None)).as_deref(), Some("best"));
+        let klein =
+            json!({"type": "edit_job_request", "data": {"model_id": "flux2_klein_4b_q4_0"}});
+        assert_eq!(quality(klein), None);
+        let own = json!({"type": "edit_job_request", "data": {"model_id": "__custom__"}});
+        assert_eq!(quality(own), None);
+        let upscale = json!({"type": "job_request", "data": {"speed": "lightning"}});
+        assert_eq!(quality(upscale), None);
+    }
 
     #[test]
     fn a_kept_part_reports_its_exact_frames_seconds_and_tiles() {

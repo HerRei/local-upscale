@@ -309,6 +309,19 @@ def test_derived_fields_match_schema_properties_and_required(definition, fields)
     assert {field.name for field in fields if field.required} == required
 
 
+def test_every_field_the_host_adds_or_sends_for_an_edit_is_in_the_schema():
+    # The host adds the two directories when it sends the job (cancellation.rs) and a
+    # Quick edit carries the speed and the LoRA the host resolved (commands.rs).
+    sent = {
+        **SAMPLES["edit_lightning"]["data"],
+        "scratch_directory": "/work/edit",
+        "output_temporary_directory": "/work/edit-out",
+    }
+    validate_edit_job(sent)
+    assert {"speed", "lightning_lora_path"} <= set(SAMPLES["edit_lightning"]["data"])
+    assert {field.name for field in EDIT_JOB_FIELDS} >= set(sent)
+
+
 def test_rust_job_request_samples_are_accepted_and_bad_types_rejected(monkeypatch):
     from localsr.worker import server as worker_server
 
