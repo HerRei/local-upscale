@@ -741,10 +741,14 @@ pub(crate) fn set_repair_strokes_checked(
     Ok(())
 }
 
-/// The mask file of a photo's paint, drawn on first use; `None` for a photo without paint.
-/// It lives in the host's folder, so every job and patch of the photo reads one file and the
-/// worker never opens a path the window chose.
-pub(crate) fn repair_mask_path(state: &AppState, media_id: &str) -> AppResult<Option<PathBuf>> {
+/// The mask file of a photo's paint, drawn on first use when `draw`; `None` for a photo without
+/// paint. It lives in the host's folder, so every job and patch of the photo reads one file and
+/// the worker never opens a path the window chose. The time estimate only names it.
+pub(crate) fn repair_mask_path(
+    state: &AppState,
+    media_id: &str,
+    draw: bool,
+) -> AppResult<Option<PathBuf>> {
     let (media, stored) = {
         let database = lock(&state.database)?;
         let Some(media) = database.get_media(media_id)? else {
@@ -759,6 +763,9 @@ pub(crate) fn repair_mask_path(state: &AppState, media_id: &str) -> AppResult<Op
     let root = crate::repair_mask::masks_root(&state.paths.next_root);
     let name = crate::repair_mask::mask_file_name(media_id, media.repair_rev);
     let path = root.join(&name);
+    if !draw {
+        return Ok(Some(path));
+    }
     if !path.is_file() {
         let strokes: Vec<crate::repair_mask::RepairStroke> = serde_json::from_str(&stored)?;
         crate::repair_mask::write_mask(&path, &strokes, media.width, media.height)?;
@@ -1535,6 +1542,7 @@ pub(crate) fn plan_job_checked(
         edit_addon,
         has_audio: options.has_audio,
         masked_steps: options.masked_steps,
+        features: engine_features(state)?,
     };
     Ok(crate::job_plan::resolve_plan(
         &catalog,
@@ -1704,11 +1712,23 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     }
     // A step that needs paint runs on the photos that have it. A photo left with nothing to run
     // is not queued.
-    let mut runnable = Vec::with_capacity(media.len());
+    let mut painted_inputs = Vec::with_capacity(media.len());
     for item in media {
-        let photo_input = input_for_photo(state, &input, &item)?;
+        let photo_input = input_for_photo(state, &input, &item, true)?;
         if photo_has_work(&photo_input) {
-            runnable.push((item, photo_input));
+            painted_inputs.push((item, photo_input));
+        }
+    }
+    // A painted photo takes the Dust & scratches model with it; it is refused, not started
+    // without it, while the model is missing.
+    let mut runnable = Vec::with_capacity(painted_inputs.len());
+    {
+        let features = engine_features(state)?;
+        let catalog = lock(&state.catalog)?;
+        for (item, photo_input) in painted_inputs {
+            let extra = optional_step_models(&catalog, &features, &photo_input, None)?;
+            let photo_selection = selection_with_step_models(&selection, extra);
+            runnable.push((item, photo_input, photo_selection));
         }
     }
     if runnable.is_empty() {
@@ -1719,30 +1739,32 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     refuse_when_disk_is_short(&input, &selection, &runnable[0].0, &output_directory)?;
     let engine = lock(&state.engine)?.clone();
     let ui_json = ui_json(input.ui.as_ref())?;
-    let media_ids: Vec<&str> = runnable.iter().map(|(item, _)| item.id.as_str()).collect();
+    let media_ids: Vec<&str> = runnable.iter().map(|(item, ..)| item.id.as_str()).collect();
     lock(&state.database)?.admit_jobs(&media_ids, |reserved| {
         runnable
             .iter()
-            .map(|(item, photo_input)| -> AppResult<NewJob> {
-                let job_id = Uuid::new_v4().to_string();
-                let output =
-                    unique_output_path(&output_directory, &item.path, photo_input, reserved);
-                let message = build_job_message_for_engine(
-                    &job_id,
-                    item,
-                    &output,
-                    &state.paths.work_root,
-                    photo_input,
-                    &selection,
-                    engine.as_ref(),
-                )?;
-                Ok(NewJob {
-                    id: job_id,
-                    media_id: item.id.clone(),
-                    request_json: serde_json::to_string(&message)?,
-                    ui_json: ui_json.clone(),
-                })
-            })
+            .map(
+                |(item, photo_input, photo_selection)| -> AppResult<NewJob> {
+                    let job_id = Uuid::new_v4().to_string();
+                    let output =
+                        unique_output_path(&output_directory, &item.path, photo_input, reserved);
+                    let message = build_job_message_for_engine(
+                        &job_id,
+                        item,
+                        &output,
+                        &state.paths.work_root,
+                        photo_input,
+                        photo_selection,
+                        engine.as_ref(),
+                    )?;
+                    Ok(NewJob {
+                        id: job_id,
+                        media_id: item.id.clone(),
+                        request_json: serde_json::to_string(&message)?,
+                        ui_json: ui_json.clone(),
+                    })
+                },
+            )
             .collect()
     })?;
     crate::stay_awake::sync(state);
@@ -1750,11 +1772,13 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
 }
 
 /// The start input as one photo runs it: a step that needs paint (Dust & scratches) gets the mask
-/// drawn from that photo's strokes, or is left out when the photo has none.
+/// drawn from that photo's strokes, or is left out when the photo has none. Without `draw` the
+/// mask is named but not drawn (the time estimate, whose work profile leaves masks out).
 fn input_for_photo(
     state: &AppState,
     input: &StartBatchInput,
     media: &crate::types::MediaItem,
+    draw: bool,
 ) -> AppResult<StartBatchInput> {
     let steps = crate::steps::registry();
     let mut photo_input = input.clone();
@@ -1767,7 +1791,7 @@ fn input_for_photo(
             .step(&selection.step)
             .is_some_and(|step| step.requires_mask)
         {
-            let Some(mask) = repair_mask_path(state, &media.id)? else {
+            let Some(mask) = repair_mask_path(state, &media.id, draw)? else {
                 continue;
             };
             selection.mask_path = Some(mask.to_string_lossy().into_owned());
@@ -1936,7 +1960,62 @@ pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> App
                 data.remove("lightning_lora_path");
             }
         }
+        "job_request" => refresh_step_models(state, data)?,
+        "image_batch_request" => {
+            for job in data
+                .get_mut("jobs")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_object_mut)
+            {
+                refresh_step_models(state, job)?;
+            }
+        }
         _ => {}
+    }
+    Ok(())
+}
+
+/// A photo job queued with a model on a step that runs without one (Dust & scratches names
+/// MI-GAN) is sent with the path of the installed catalog entry as it is now, never the path
+/// it was queued with. A model that was removed since fails the job with the start's text.
+fn refresh_step_models(
+    state: &AppState,
+    job: &mut serde_json::Map<String, Value>,
+) -> AppResult<()> {
+    let steps = crate::steps::registry();
+    let catalog = lock(&state.catalog)?;
+    for stage in job
+        .get_mut("stages")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        let Some((step, _)) = stage
+            .get("step")
+            .and_then(Value::as_str)
+            .and_then(|id| steps.step_stage(id))
+            .filter(|(step, _)| !step.needs_model)
+        else {
+            continue;
+        };
+        let Some(id) = stage
+            .get("model_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let path = catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == id && crate::job_plan::serves_step(model, step))
+            .and_then(|model| model.installed_path.as_deref().filter(|_| model.installed))
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| AppError::Validation(REQUIRED_MODELS_MISSING.into()))?;
+        stage.insert("model_path".into(), Value::String(path.to_owned()));
     }
     Ok(())
 }
@@ -2564,24 +2643,44 @@ pub(crate) fn estimate_start_checked(
     validate_start(&input, state)?;
     let selection = resolve_model_selection(state, &input)?;
     let engine = lock(&state.engine)?.clone();
-    let database = lock(&state.database)?;
+    let features = engine_features(state)?;
+    let mut media = Vec::with_capacity(media_ids.len());
+    {
+        let database = lock(&state.database)?;
+        for id in &media_ids {
+            let Some(item) = database.get_media(id)? else {
+                return Ok(None);
+            };
+            if item.probe_status != "ready" {
+                return Ok(None);
+            }
+            media.push(item);
+        }
+    }
     let mut requests = Vec::with_capacity(media_ids.len());
     let mut items = Vec::with_capacity(media_ids.len());
-    for id in &media_ids {
-        let Some(media) = database.get_media(id)? else {
-            return Ok(None);
-        };
-        if media.probe_status != "ready" {
-            return Ok(None);
+    for media in media {
+        // As Start queues it: a step that needs paint only on a painted photo, and a photo
+        // left with nothing to run is not queued. Reading the paint takes the database lock.
+        let photo_input = input_for_photo(state, &input, &media, false)?;
+        if !photo_has_work(&photo_input) {
+            continue;
         }
+        // As the job carries it; a model still to download only means no measured time yet.
+        let photo_selection = {
+            let catalog = lock(&state.catalog)?;
+            let extra =
+                optional_step_models(&catalog, &features, &photo_input, Some(&mut Vec::new()))?;
+            selection_with_step_models(&selection, extra)
+        };
         // The work profile ignores paths and ids; these placeholders never run.
         let message = build_job_message_for_engine(
             "estimate",
             &media,
             Path::new(""),
             &state.paths.work_root,
-            &input,
-            &selection,
+            &photo_input,
+            &photo_selection,
             engine.as_ref(),
         )?;
         requests.push(message.to_string());
@@ -2589,7 +2688,7 @@ pub(crate) fn estimate_start_checked(
     }
     let pairs: Vec<(String, &crate::types::MediaItem)> =
         requests.into_iter().zip(items.iter()).collect();
-    database.estimate_requests_seconds(&pairs)
+    lock(&state.database)?.estimate_requests_seconds(&pairs)
 }
 
 /// The finished attempts of one media for the result choosers, with catalog
@@ -4404,7 +4503,7 @@ pub fn open_bug_report(url: String) -> AppResult<()> {
     Ok(())
 }
 
-pub(crate) const USER_GUIDE_URL: &str = "https://herrei.github.io/localsr/guide/";
+pub(crate) const USER_GUIDE_URL: &str = "https://localsr.com/guide/";
 
 #[tauri::command]
 pub fn open_user_guide() -> AppResult<()> {
@@ -4414,7 +4513,7 @@ pub fn open_user_guide() -> AppResult<()> {
 
 /// The editions that use a GPU this one cannot (CUDA, DirectML, ROCm) are on this page;
 /// ci/public-beta-release.json publishes the same address.
-pub(crate) const DOWNLOAD_PAGE_URL: &str = "https://herrei.github.io/localsr/download/";
+pub(crate) const DOWNLOAD_PAGE_URL: &str = "https://localsr.com/download/";
 
 #[tauri::command]
 pub fn open_download_page() -> AppResult<()> {
@@ -4422,8 +4521,7 @@ pub fn open_download_page() -> AppResult<()> {
         .map_err(|error| AppError::Config(format!("could not open the download page: {error}")))
 }
 
-pub(crate) const CUSTOM_MODEL_TUTORIAL_URL: &str =
-    "https://herrei.github.io/localsr/help/#custom-model";
+pub(crate) const CUSTOM_MODEL_TUTORIAL_URL: &str = "https://localsr.com/help/#custom-model";
 
 #[tauri::command]
 pub fn open_custom_model_tutorial() -> AppResult<()> {
@@ -4431,7 +4529,7 @@ pub fn open_custom_model_tutorial() -> AppResult<()> {
         .map_err(|error| AppError::Config(format!("could not open the tutorial: {error}")))
 }
 
-pub(crate) const PRIVACY_PAGE_URL: &str = "https://herrei.github.io/localsr/privacy/";
+pub(crate) const PRIVACY_PAGE_URL: &str = "https://localsr.com/privacy/";
 
 #[tauri::command]
 pub fn open_privacy_page() -> AppResult<()> {
@@ -5530,6 +5628,74 @@ fn installed_stage_model<'a>(
     }
 }
 
+/// What a start that cannot run says while a model it needs is not installed (the window's
+/// own text for the same state).
+const REQUIRED_MODELS_MISSING: &str = "Choose or download the required models before starting.";
+
+/// The models the steps of one photo's input use without needing them (Dust & scratches fills
+/// wider marks with MI-GAN): one per such step that has paint (`mask_path`, so the photo is
+/// painted), when the engine lists the step's `_model` feature and the catalog has a model for
+/// it. They are resolved here, at send time, from the installed catalog entry. A model that is
+/// not installed refuses the photo, or with `missing` is recorded there (the preview patch and the
+/// time estimate, which never run it).
+fn optional_step_models(
+    catalog: &crate::types::CatalogManifest,
+    features: &[String],
+    input: &StartBatchInput,
+    mut missing: Option<&mut Vec<String>>,
+) -> AppResult<Vec<ResolvedStepModel>> {
+    let steps = crate::steps::registry();
+    let mut models = Vec::new();
+    for selection in input
+        .step_stages
+        .iter()
+        .filter(|selection| selection.mask_path.is_some())
+    {
+        let Some((step, _)) = steps.step_stage(&selection.step) else {
+            continue;
+        };
+        let Some(model) = crate::job_plan::optional_step_model(catalog, step, features) else {
+            continue;
+        };
+        let path = match model.installed_path.as_deref() {
+            Some(path) if model.installed && !path.is_empty() => path.to_owned(),
+            _ => match missing.as_deref_mut() {
+                Some(missing) => {
+                    missing.push(model.model_id.clone());
+                    String::new()
+                }
+                None => return Err(AppError::Validation(REQUIRED_MODELS_MISSING.into())),
+            },
+        };
+        models.push(ResolvedStepModel {
+            step: step.id.clone(),
+            model_id: model.model_id.clone(),
+            path,
+        });
+    }
+    Ok(models)
+}
+
+/// The engine's features, for `optional_step_models`.
+fn engine_features(state: &AppState) -> AppResult<Vec<String>> {
+    Ok(lock(&state.engine)?
+        .as_ref()
+        .map(|engine| engine.features.clone())
+        .unwrap_or_default())
+}
+
+/// `selection` with the models a photo's own steps add (`optional_step_models`).
+fn selection_with_step_models(
+    selection: &ModelSelection,
+    extra: Vec<ResolvedStepModel>,
+) -> ModelSelection {
+    let mut selection = selection.clone();
+    if let ModelSelection::Image { step_models, .. } = &mut selection {
+        step_models.extend(extra);
+    }
+    selection
+}
+
 fn resolve_model_selection(state: &AppState, input: &StartBatchInput) -> AppResult<ModelSelection> {
     resolve_model_selection_with(state, input, None)
 }
@@ -5552,6 +5718,7 @@ fn resolve_model_selection_with(
             "fixes run only before an upscale or restore".into(),
         ));
     }
+    let features = engine_features(state)?;
     let catalog = lock(&state.catalog)?;
     let skip_upscale = upscale_skips_sr(input) || no_restore_model(input);
     if input.task == "video" && input.video_model_id != "frame_by_frame" && !skip_upscale {
@@ -5722,6 +5889,8 @@ fn resolve_model_selection_with(
             path,
         });
     }
+    // The preview patch resolves one photo's input, which carries its mask.
+    step_models.extend(optional_step_models(&catalog, &features, input, missing)?);
     if restoring && !preprocess.is_empty() {
         if preprocess
             .last()
@@ -5820,6 +5989,11 @@ fn validate_model_for_task(model: &CatalogModel, task: &str) -> AppResult<()> {
     if model.purposes.iter().any(|purpose| purpose == "background") {
         return Err(AppError::Validation(
             "background removal checkpoints cannot be used as the primary model".into(),
+        ));
+    }
+    if model.purposes.iter().any(|purpose| purpose == "inpaint") {
+        return Err(AppError::Validation(
+            "the Dust & scratches model cannot be used as the primary model".into(),
         ));
     }
     if model.purposes.iter().any(|purpose| purpose == "face") {
@@ -6278,7 +6452,7 @@ pub(crate) fn patch_plan(
     validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
     validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
     // A step that needs paint gets the photo's mask, as the photo's job would.
-    let input = input_for_photo(state, &input, media)?;
+    let input = input_for_photo(state, &input, media, true)?;
     let mut missing = Vec::new();
     let selection = resolve_model_selection_with(state, &input, Some(&mut missing))?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
