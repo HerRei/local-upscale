@@ -1926,6 +1926,7 @@
       try {
         snapshot = await api.bootstrap();
         normalizeLoadedSettings();
+        ensureEditSpeed();
         setupAppearance = snapshot.settings.appearance ?? 'dark';
         setupColourBlind = snapshot.settings.colour_blind_palette ?? false;
         setupContrast = snapshot.settings.contrast ?? 'system';
@@ -2332,6 +2333,23 @@
     const model = recommendAnyEditModel(snapshot.edit.models, snapshot.capabilities, device);
     if (model && model.model_id !== current?.model_id)
       updateSettings({ edit_model_id: model.model_id, edit_steps: 0 });
+  }
+
+  /**
+   * Decide the Quick default once and save it, so the row never flips on its own later
+   * (a download, a removed file or a failed download changes what is installed, not the
+   * choice). A bundle of the add-on's family without the add-on is a 0.6 install: Best.
+   */
+  function ensureEditSpeed(): void {
+    if (snapshot.settings.edit_speed) return;
+    const addon = snapshot.edit.addons?.find(
+      (item) => item.kind === 'speed_addon' && item.speed === 'lightning',
+    );
+    if (!addon) return;
+    const bundleInstalled = snapshot.edit.models.some(
+      (model) => model.family === addon.family && model.installed,
+    );
+    updateSettings({ edit_speed: bundleInstalled && !addon.installed ? 'full' : 'lightning' });
   }
 
   /** Migrate loaded Upscale 1×, no-chip video Restore, and Faces settings. */
@@ -5586,7 +5604,9 @@
           onPaintSize={(size) => (paintBrush = size)}
           onPaintDone={() => void endPainting(true)}
           repairModel={Boolean(repairModelEntry)}
-          repairModelMissing={Boolean(repairModelEntry && !repairModelEntry.installed)}
+          repairModelMissing={repairModelEntry && !repairModelEntry.installed
+            ? formatBytes(repairModelEntry.size_bytes)
+            : ''}
           activeTileSize={snapshot.runtime.active_tile_size}
           stagePreview={!activeJobMediaId || selectedMedia?.id === activeJobMediaId
             ? activeStepPreview

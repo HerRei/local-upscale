@@ -120,7 +120,7 @@
       return 'This engine cannot repair marks. Update LocalSR.';
     }
     if (row.id === REPAIR_STEP && repairDownload && repairFill) {
-      return `${row.title} · ${formatBytes(repairFill.size_bytes)} download`;
+      return `${row.title.replace(/\.$/, '')} · ${formatBytes(repairFill.size_bytes)} download`;
     }
     return row.title;
   }

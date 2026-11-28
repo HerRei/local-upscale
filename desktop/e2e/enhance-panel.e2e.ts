@@ -495,7 +495,7 @@ test('Dust & scratches with its model: the cost line asks for 28 MB and no row m
   expect(Math.abs(after.result - before.result)).toBeLessThanOrEqual(0.5);
   await expect(fix(other, 'Dust & scratches').locator('../..')).toHaveAttribute(
     'title',
-    'Repairs marks that you paint over: dust, scratches, spots, stains. · 28 MB download',
+    'Repairs marks that you paint over: dust, scratches, spots, stains · 28 MB download',
   );
 });
 

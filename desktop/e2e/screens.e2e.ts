@@ -356,6 +356,7 @@ test.describe('screens @visual', () => {
       'true',
     );
     await expect(page.locator('.foot-cost')).toContainText('12.4 GB to download');
+    await page.mouse.move(0, 0);
     await shoot(page, 'edit-quality-mac');
   });
 

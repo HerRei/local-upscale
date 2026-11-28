@@ -137,7 +137,7 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   memory profiles are estimates. Up to v0.1.5-beta the memory guard misread free
   memory on Macs and refused edits that fit.
 - A 16 GB Mac uses FLUX.2 klein 4B or Mage-Flow-Edit-Turbo by default. Qwen Image Edit 2511
-  Compact (Q2_K) is listed there too, with the note "Needs most of this Mac's memory": a
+  Compact (Q2_K) is listed there too, with the note "Needs most of the memory": a
   512 px edit needs about 11 GB free with Quick and about 9.5 GB with Best, so it is refused
   while other apps hold the memory. The larger Qwen sizes need 24 GB or more.
   Quick (Lightning, 4 steps) is about nine times faster than Best (40 steps) and follows

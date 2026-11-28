@@ -5,7 +5,7 @@ import { qwenCard, qwenMac16 } from './fixtures';
 
 const MODEL = 'qwen_edit_2511_q2_k';
 const FILE = 'qwen_edit_2511_lightning_4step';
-const NOTE = "Compact · Needs most of this Mac's memory";
+const NOTE = 'Compact · Needs most of the memory';
 
 const tabKey = (browserName: string) =>
   browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
@@ -66,6 +66,14 @@ test.describe('Edit quality', () => {
     expect(Math.abs(advanced.y - (bare.advanced + row.height + gap))).toBeLessThan(0.5);
     await expect(page.getByText(NOTE)).toBeVisible();
     await expect(radio(page, 'Quick')).toHaveAttribute('aria-checked', 'true');
+    // The note stays on one line at the wide and at the narrow panel.
+    expect((await box(page.getByText(NOTE))).height).toBeLessThan(20);
+    const narrow = await page.context().newPage();
+    await narrow.setViewportSize({ width: 880, height: 640 });
+    await openPanel(narrow, qwenMac16);
+    await narrow.getByText(NOTE).scrollIntoViewIfNeeded();
+    expect((await box(narrow.getByText(NOTE))).height).toBeLessThan(20);
+    await narrow.close();
   });
 
   test('the arrow keys move and choose, and both segments show a focus ring', async ({

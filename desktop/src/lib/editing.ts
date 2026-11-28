@@ -83,7 +83,7 @@ export function customEditFamilySpec(family: string): CustomEditFamilySpec {
 
 export const EDIT_FIT_LABELS: Record<Fit, string> = {
   runs: 'Fits this computer',
-  heavy: "Needs most of this Mac's memory",
+  heavy: 'Needs most of the memory',
   too_heavy: 'Too heavy for this computer',
   unknown: '',
 };

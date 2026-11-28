@@ -229,7 +229,7 @@ describe('Edit fit on a Mac', () => {
   });
 
   it('says so in the label', () => {
-    expect(EDIT_FIT_LABELS.heavy).toBe("Needs most of this Mac's memory");
+    expect(EDIT_FIT_LABELS.heavy).toBe('Needs most of the memory');
   });
 
   it('still recommends FLUX.2 klein Q4_0 on 16 GiB', () => {

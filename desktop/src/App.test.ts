@@ -540,6 +540,8 @@ describe('Appearance from the host', () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.runtime.active_job_id = 'job-running';
     await mountWith(snapshot);
+    // The first start saves the Quick default once; the refresh below must save nothing.
+    api.saveSettings.mockClear();
     await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
     const changed = structuredClone(snapshot);
     changed.settings.appearance = 'light';
@@ -1012,7 +1014,7 @@ describe('Edit quality', () => {
     const user = await mountWith(qualitySnapshot(16));
     const section = screen.getByRole('region', { name: 'Model plan' });
     expect(section.contains(quality())).toBe(true);
-    const note = await within(section).findByText("Compact · Needs most of this Mac's memory");
+    const note = await within(section).findByText('Compact · Needs most of the memory');
     // The row follows the model's note line.
     expect(note.compareDocumentPosition(quality()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
@@ -1110,6 +1112,78 @@ describe('Edit quality', () => {
     );
     expect(radio('Best').getAttribute('aria-checked')).toBe('true');
     await waitFor(() => expect(footCost() ?? '').not.toContain('850 MB'));
+  });
+
+  /** Mounts a live snapshot; `change()` edits it and tells the app the host's state moved. */
+  async function mountLive(snapshot: AppSnapshot) {
+    const live = structuredClone(snapshot);
+    api.bootstrap.mockResolvedValue(structuredClone(live));
+    // The host keeps what the window saved.
+    api.refreshSnapshot.mockImplementation(async () => {
+      const saved = api.saveSettings.mock.calls.at(-1)?.[0];
+      const next = structuredClone(live);
+      if (saved?.edit_speed) next.settings.edit_speed = saved.edit_speed;
+      return next;
+    });
+    render(App);
+    await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
+    await screen.findByRole('radiogroup', { name: 'Quality' });
+    const change = async (edit: (value: AppSnapshot) => void) => {
+      edit(live);
+      (api.listenForStateChange.mock.calls[0][0] as () => void)();
+      await tick();
+    };
+    return { user: userEvent.setup(), change };
+  }
+
+  it('keeps Quick when the model gets installed later, and still asks for the 850 MB', async () => {
+    const { user, change } = await mountLive(qualitySnapshot(16));
+    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    await change((value) =>
+      value.edit.models.forEach(
+        (entry) => (entry.installed = entry.model_id === 'qwen_edit_2511_q2_k'),
+      ),
+    );
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Download 850 MB, then edit' })).toBeTruthy(),
+    );
+    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('keeps Quick when the Lightning file is removed, and asks for the 850 MB again', async () => {
+    const { user, change } = await mountLive(qualitySnapshot(16, ['model', 'file']));
+    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    await change((value) => value.edit.addons!.forEach((entry) => (entry.installed = false)));
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Download 850 MB, then edit' })).toBeTruthy(),
+    );
+    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('saves Best at the first start for a 0.6 install: the model without the file, no setting', async () => {
+    await mountWith(qualitySnapshot(16, ['model']));
+    expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ edit_speed: 'full' }));
+    expect(radio('Best').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('keeps Quick when the 850 MB download fails during Start after the model arrived', async () => {
+    const { user, change } = await mountLive(qualitySnapshot(16));
+    api.downloadModel.mockImplementation(async (id: string) => {
+      if (id === 'qwen_edit_2511_lightning_4step') throw new Error('network down');
+      await change((value) =>
+        value.edit.models.forEach((entry) => (entry.installed = entry.model_id === id)),
+      );
+    });
+    await user.type(screen.getByLabelText('What to change'), 'Add snow');
+    await user.click(screen.getByRole('button', { name: 'Download 12.4 GB, then edit' }));
+    await waitFor(() => expect(api.downloadModel).toHaveBeenCalledTimes(2));
+    await tick();
+    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Download 850 MB, then edit' })).toBeTruthy(),
+    );
   });
 
   it('starts Quick with 4 steps and Best with the saved 40', async () => {
@@ -3000,6 +3074,7 @@ describe('LocalSR desktop interface', () => {
     snapshot.settings.task = 'upscale';
     snapshot.runtime.active_job_id = 'image-job';
     const user = await mountWith(snapshot);
+    api.saveSettings.mockClear(); // the first start's one-time Quick default
     expect(screen.getByRole('group', { name: 'Processing settings' }).matches(':disabled')).toBe(
       true,
     );
@@ -13937,7 +14012,7 @@ describe('Dust & scratches', () => {
       await mountWith(modelSnapshot([3]));
       expect(await within(foot()).findByText('28 MB to download')).toBeTruthy();
       expect(startButton()!.textContent?.trim()).toBe('Download 28 MB, then upscale');
-      expect(rowTitle()).toBe(`${WIDE_TITLE} · 28 MB download`);
+      expect(rowTitle()).toBe(`${WIDE_TITLE.slice(0, -1)} · 28 MB download`);
       expect(value()!.textContent?.trim()).toBe('3 marks');
     });
 
@@ -13957,7 +14032,7 @@ describe('Dust & scratches', () => {
       // The plan line is the open photo's: it has no marks, so the step is not on it.
       expect(within(foot()).queryByText(/Dust & scratches/)).toBeNull();
       expect(startButton()).toBeTruthy();
-      expect(rowTitle()).toBe(`${WIDE_TITLE} · 28 MB download`);
+      expect(rowTitle()).toBe(`${WIDE_TITLE.slice(0, -1)} · 28 MB download`);
       expect(value()!.textContent?.trim()).toBe('Paint…');
     });
 
@@ -14006,6 +14081,13 @@ describe('Dust & scratches', () => {
     it("paint bar open, model missing: the tip adds the first start's download", async () => {
       await painting(modelSnapshot([3], false));
       expect(tip().endsWith(' The first start downloads 28 MB.')).toBe(true);
+    });
+
+    it("paint bar open, model missing: the tip's size is the catalog's, not a fixed 28 MB", async () => {
+      const snapshot = modelSnapshot([3], false);
+      snapshot.catalog.models.find((model) => model.model_id === 'migan')!.size_bytes = 41_000_000;
+      await painting(snapshot);
+      expect(tip().endsWith(' The first start downloads 41 MB.')).toBe(true);
     });
   });
 });
