@@ -236,10 +236,10 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         if feature not in features:
             features.append(feature)
     # Reflections runs WindowSeat in the engine's own editing runtime, built with LocalSR's patch.
-    from localsr.core import dereflect
+    from localsr.core.dereflect import FEATURE, feature_available
 
-    if dereflect.feature_available():
-        features.append(dereflect.FEATURE)
+    if feature_available():
+        features.append(FEATURE)
     # A repair stage may name the catalog's inpainting model (MI-GAN) for its wide marks.
     from localsr.core.repair import has_onnxruntime
 
@@ -2639,6 +2639,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.benchmark_v2",
     "localsr.core.benchmark_v3",
     "localsr.core.child_processes",
+    "localsr.core.dereflect",
     "localsr.core.hardware",
     "localsr.core.hdr",
     "localsr.core.image_edit",
