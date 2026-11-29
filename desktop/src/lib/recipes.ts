@@ -10,12 +10,53 @@ import type {
   UiSettings,
 } from './types';
 
+/** The menu and library cut an Edit recipe's instruction after this many characters. */
+const EDIT_LINE_CHARACTERS = 48;
+
+/** The second line of an Edit recipe: `Edit · ` and the instruction on one line, cut with `…`. */
+export function editRecipeLine(recipe: Pick<Recipe, 'edit_prompt'>): string {
+  const text = (recipe.edit_prompt ?? '').replace(/\s+/g, ' ').trim();
+  const characters = Array.from(text);
+  return `Edit · ${
+    characters.length > EDIT_LINE_CHARACTERS
+      ? `${characters.slice(0, EDIT_LINE_CHARACTERS).join('').trimEnd()}…`
+      : text
+  }`;
+}
+
+/**
+ * What applying an Edit recipe sets: the task, the model (when this LocalSR still lists the
+ * bundle, or has your own files), Steps, the saved Edit size, the Seed and Quality when stored.
+ * The instruction is set by the window; the Expert settings, Save to and hardware stay.
+ */
+function editRecipePatch(
+  recipe: Recipe,
+  snapshot: Partial<Pick<AppSnapshot, 'edit'>>,
+): Partial<UiSettings> {
+  const modelId = recipe.edit_model_id ?? '';
+  const known =
+    modelId === '__custom__'
+      ? Boolean(snapshot.edit?.custom_model)
+      : Boolean(snapshot.edit?.models.some((model) => model.model_id === modelId));
+  return {
+    task: 'edit',
+    ...(known ? { edit_model_id: modelId } : {}),
+    ...(recipe.edit_steps !== undefined ? { edit_steps: recipe.edit_steps } : {}),
+    ...(recipe.edit_max_dimension !== undefined
+      ? { edit_max_dimension: recipe.edit_max_dimension }
+      : {}),
+    ...(recipe.edit_seed !== undefined ? { edit_seed: recipe.edit_seed } : {}),
+    ...(recipe.edit_speed ? { edit_speed: recipe.edit_speed } : {}),
+  };
+}
+
 /** Build the UiSettings patch applied when activating a saved recipe. */
 export function recipeSettingsPatch(
   recipe: Recipe,
-  snapshot: Pick<AppSnapshot, 'catalog'>,
+  snapshot: Pick<AppSnapshot, 'catalog'> & Partial<Pick<AppSnapshot, 'edit'>>,
   current: UiSettings,
 ): Partial<UiSettings> {
+  if (recipe.task === 'edit') return editRecipePatch(recipe, snapshot);
   const fix_stages = recipeFixStages(recipe, snapshot.catalog);
   const recipeModel = snapshot.catalog.models.find((model) => model.model_id === recipe.model_id);
   const targetRestoring = isRestoreRecipe(recipe);
@@ -145,12 +186,27 @@ export function sameFixStages(left: FixStageSelection[], right: FixStageSelectio
   );
 }
 
-/** A saved recipe is selected while the current settings match what it applies. */
+/**
+ * A saved recipe is selected while the current settings match what it applies. An Edit recipe
+ * also needs the instruction in the field (`prompt`), which the settings do not hold.
+ */
 export function recipeMatches(
   recipe: Recipe,
   current: UiSettings,
   catalog: AppSnapshot['catalog'],
+  prompt = '',
 ): boolean {
+  if (recipe.task === 'edit') {
+    return (
+      current.task === 'edit' &&
+      prompt.trim() === (recipe.edit_prompt ?? '').trim() &&
+      current.edit_model_id === recipe.edit_model_id &&
+      current.edit_steps === recipe.edit_steps &&
+      current.edit_max_dimension === recipe.edit_max_dimension &&
+      current.edit_seed === recipe.edit_seed &&
+      (recipe.edit_speed === undefined || current.edit_speed === recipe.edit_speed)
+    );
+  }
   const restoring = isRestoreRecipe(recipe);
   const effectiveTask = recipe.task === 'upscale' && restoring ? 'denoise' : recipe.task;
   if (current.task !== effectiveTask) return false;

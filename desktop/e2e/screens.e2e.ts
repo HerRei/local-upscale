@@ -4,6 +4,9 @@ import { emit, failDownload, progressDownload } from './fake-host';
 import {
   cutout,
   dim,
+  editBatch,
+  editBatchRunning,
+  editRecipes,
   firstRun,
   qwenMac16,
   ready,
@@ -439,6 +442,65 @@ test.describe('screens @visual', () => {
     await sheet.locator('.row').filter({ hasText: 'Web image (JPEG)' }).click();
     await shoot(page, 'recipes-workflow-card');
   });
+  test('Edit with twelve photos: the count on the cost line and the two buttons', async ({
+    page,
+  }) => {
+    await openApp(page, editBatch);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page
+      .getByLabel('What to change')
+      .fill('Add natural colour to this black-and-white photo');
+    await expect(page.locator('.foot-cost')).toHaveText('about 28 min for 12 edits');
+    await page.mouse.move(0, 0);
+    await shoot(page, 'edit-batch-ready');
+  });
+
+  test('Edit with twelve photos while the batch runs: the rows and the bar', async ({ page }) => {
+    await page.clock.install();
+    await openApp(page, editBatchRunning);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page
+      .getByLabel('What to change')
+      .fill('Add natural colour to this black-and-white photo');
+    await page.getByRole('button', { name: 'Edit all 12' }).click();
+    await expect(page.locator('.status-bar strong')).toHaveText('Editing · 38% · 10 queued');
+    await showPane(page, 'media');
+    await expect(page.locator('.media-list .queue-state').first()).toHaveText('Done · 2 min 5 s');
+    await page.mouse.move(0, 0);
+    await shoot(page, 'edit-batch-running');
+  });
+
+  test('Recipes library with an Edit recipe selected', async ({ page }) => {
+    await openApp(page, editRecipes);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+    await page.getByRole('button', { name: 'Browse recipes…' }).click();
+    await page
+      .getByRole('dialog', { name: 'Recipes' })
+      .locator('.row')
+      .filter({ hasText: 'Colourise prints' })
+      .click();
+    await shoot(page, 'recipes-library-edit');
+  });
+
+  test('Recipes menu in Edit with an Edit recipe applied', async ({ page }) => {
+    await openApp(page, editRecipes);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+    await page.getByRole('button', { name: /^Colourise prints/ }).click();
+    await expect(page.getByLabel('What to change')).toHaveValue(/^Add natural colour/);
+    await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+    await expect(page.getByRole('button', { name: /^Colourise prints/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await page.mouse.move(0, 0);
+    await shoot(page, 'recipes-menu-edit');
+  });
+
   const stepsScenario = {
     ...ready,
     photos: 1,

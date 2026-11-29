@@ -560,6 +560,27 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_edit_recipe_is_listed_by_its_name() {
+        let edit: Recipe = serde_json::from_value(serde_json::json!({
+            "id": "e", "name": "Colourise prints", "task": "edit", "model_id": "",
+            "output_scale": 1, "tile_size": 0, "halo": 0, "precision": "", "safe_memory": false,
+            "edit_prompt": "Add natural colour", "edit_model_id": "qwen_edit_2511_q2_k",
+            "edit_steps": 0, "edit_max_dimension": 512, "edit_seed": 42
+        }))
+        .unwrap();
+        let recipes = [recipe("a", "Phone photos"), edit];
+        let mut expected = quick_and_best();
+        expected.extend([
+            LayoutEntry::Separator,
+            entry("preset.recipe.e", "Colourise prints", Some("CmdOrCtrl+3")),
+            entry("preset.recipe.a", "Phone photos", Some("CmdOrCtrl+4")),
+            LayoutEntry::Separator,
+            browse_recipes(),
+        ]);
+        assert_eq!(presets(&recipes, &["e", "a"]), expected);
+    }
+
+    #[test]
     fn only_seven_pins_that_name_a_recipe_or_workflow_get_a_shortcut() {
         let recipes: Vec<Recipe> = (0..9)
             .map(|index| recipe(&format!("r{index}"), &format!("Recipe {index}")))
