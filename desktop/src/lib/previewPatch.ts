@@ -215,16 +215,24 @@ export function patchChips(
 }
 
 /**
- * The step whose picture the patch shows: the newest finished one, until the user picked a
- * chip; the pick holds for as long as the plan keeps it and has a picture. -1 is Original.
+ * Whether a step has a picture to show: it is done, or the host mixes it again (a new strength)
+ * and it keeps its last picture until the new one lands.
+ */
+function hasPicture(step: PatchStep): boolean {
+  return step.state === 'done' || (step.state === 'running' && Boolean(step.url));
+}
+
+/**
+ * The step whose picture the patch shows: the newest one with a picture, until the user picked
+ * a chip; the pick holds for as long as the plan keeps it and has a picture. -1 is Original.
  */
 export function shownStep(steps: PatchStep[], picked: string | null): number {
   if (picked !== null) {
     const index = steps.findIndex((step) => patchStepKey(step) === picked);
-    if (index >= 0 && steps[index].state === 'done') return index;
+    if (index >= 0 && hasPicture(steps[index])) return index;
   }
   for (let index = steps.length - 1; index >= 0; index--) {
-    if (steps[index].state === 'done') return index;
+    if (hasPicture(steps[index])) return index;
   }
   return -1;
 }

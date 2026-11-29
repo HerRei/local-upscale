@@ -71,8 +71,10 @@ runs on the CPU or PyTorch Apple GPU instead.
 background is removed, the other fixes run and the photo is enlarged. It uses HVI-CIDNet
 (Generalization weights, 7.9 MB, MIT), downloaded with the first start that uses it.
 
-The model looks at the whole photo once, reduced to 1600 pixels on its long side (1333 on a
-device with less memory for it; a smaller photo is used as it is). A guided filter then carries
+The model looks at the whole photo once, reduced to about 1.9 megapixels with the photo's own
+shape (1600 × 1200 for a 4:3 photo, 1386 × 1386 for a square one; 1.3 megapixels on a device
+with less memory for it, and once more at that size when the full one runs out of memory; a
+smaller photo is used as it is). A guided filter then carries
 the brightness and colour it found back to every pixel of the full-size photo, so the detail
 comes from the photo itself and nothing is cut into tiles. The photo is smoothed very lightly
 first, by an amount measured from its own grain, so brightening lifts less of the grain.

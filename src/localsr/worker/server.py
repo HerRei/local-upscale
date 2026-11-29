@@ -297,6 +297,16 @@ def _release_engine_under_pressure(engine) -> None:
 # Models stay loaded between jobs so the next one starts at once; after this long
 # without any request they go back to the system.
 IDLE_RELEASE_SECONDS = 600.0
+# Requests that start a job: the preview patch's Low light analyses give their memory back first.
+JOB_REQUESTS = frozenset(
+    {
+        "job_request",
+        "image_batch_request",
+        "edit_job_request",
+        "video_job_request",
+        "benchmark_request",
+    }
+)
 
 
 def _release_adapter(adapter, *, clear_metadata: bool = False) -> None:
@@ -723,12 +733,17 @@ class WorkerServer:
         sys.stderr.flush()
         os._exit(DEVICE_LOST_EXIT_CODE)
 
+    def _release_lowlight_analyses(self) -> None:
+        """Drop Low light's analyses of whole photos that the preview patches kept (about 110 MB
+        each at 12 MP): a job or the idle release wants the memory."""
+        if self.patch_cache is not None:
+            self.patch_cache.lowlight.clear()
+
     def _release_patch_colour(self) -> None:
         """Drop the Colour model the preview patches kept loaded and Low light's analyses of
         whole photos; nothing is loaded for a worker that never ran a Colour patch, and then the
         engine is not even built."""
-        if self.patch_cache is not None:
-            self.patch_cache.lowlight.clear()
+        self._release_lowlight_analyses()
         if self.patch_cache is None or self.patch_cache.colour_model is None:
             return
         from localsr.worker.patch_preview import release_resident_colour
@@ -747,6 +762,7 @@ class WorkerServer:
         if self._idle_released or now - self._idle_since < IDLE_RELEASE_SECONDS:
             return
         self._idle_released = True
+        self._release_lowlight_analyses()
         _release_adapter(self._model_adapter)
         _release_engine_under_pressure(self._engine)
         gc.collect()
@@ -784,6 +800,9 @@ class WorkerServer:
                         )
                     )
                     continue
+
+                if req_type in JOB_REQUESTS:
+                    self._release_lowlight_analyses()
 
                 if req_type == "handshake_request":
                     requested_version = int(data.get("protocol_version", 0))

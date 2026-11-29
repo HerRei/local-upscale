@@ -646,8 +646,8 @@ fn with_lowlight(mut input: StartBatchInput, strength: f64) -> StartBatchInput {
     input
 }
 
-#[test]
-fn a_new_lowlight_strength_is_a_mix() {
+/// An engine that lists Low light, with HVI-CIDNet installed.
+fn lowlight_harness() -> Harness {
     let harness = Harness::new();
     {
         let mut engine = lock(&harness.state.engine).unwrap();
@@ -665,6 +665,16 @@ fn a_new_lowlight_strength_is_a_mix() {
         model.installed = true;
         model.installed_path = Some("/models/cidnet_lowlight.safetensors".into());
     }
+    harness
+}
+
+fn picture_path(harness: &Harness, url: &str) -> std::path::PathBuf {
+    crate::preview_cache::confined_preview_path(&harness.state.paths.preview_root, url).unwrap()
+}
+
+#[test]
+fn a_new_lowlight_strength_is_a_mix() {
+    let harness = lowlight_harness();
     request_checked(
         &harness.state,
         harness.ask("a", with_lowlight(input(), 0.5)),
@@ -697,6 +707,123 @@ fn a_new_lowlight_strength_is_a_mix() {
     let stages = sent.last().unwrap()["data"]["stages"].as_array().unwrap();
     assert_eq!(stages.len(), 3);
     assert_eq!(stages[0]["params"]["lowlight_strength"], json!(0.8));
+}
+
+#[test]
+fn a_lowlight_step_mixed_again_keeps_its_picture_until_the_new_one_lands() {
+    let harness = lowlight_harness();
+    request_checked(
+        &harness.state,
+        harness.ask("a", with_lowlight(input(), 0.5)),
+    )
+    .unwrap();
+    for index in 0..3 {
+        harness.stage_done("a", index, false, 1.0);
+    }
+    let first = harness.patch("a").steps[0].clone();
+    assert_eq!(first.state, "done");
+    // The slider moves: the window asks for Low light alone, twice before an answer.
+    for strength in [0.6, 0.65] {
+        let mut ask = harness.ask("a", with_lowlight(input(), strength));
+        ask.stage_limit = Some(1);
+        request_checked(&harness.state, ask).unwrap();
+        let patch = harness.patch("a");
+        assert_eq!(patch.state, "running");
+        assert_eq!(patch.estimate_seconds, 0.0);
+        let step = &patch.steps[0];
+        assert_eq!(step.state, "running");
+        assert_eq!(step.url, first.url);
+        assert_eq!((step.width, step.height), (384, 384));
+        assert!(picture_path(&harness, &first.url).is_file());
+        // The steps after it changed with it.
+        assert_eq!(patch.steps[1].state, "waiting");
+        assert!(patch.steps[1].url.is_empty());
+    }
+    // The new picture replaces the old one, whose file goes.
+    harness.stage_done("a", 0, true, 0.2);
+    let step = harness.patch("a").steps[0].clone();
+    assert_eq!(step.state, "done");
+    assert_ne!(step.url, first.url);
+    assert!(picture_path(&harness, &step.url).is_file());
+    assert!(!picture_path(&harness, &first.url).exists());
+    // Let go at the same value: the whole plan, and Low light is mixed again from its picture.
+    request_checked(
+        &harness.state,
+        harness.ask("a", with_lowlight(input(), 0.65)),
+    )
+    .unwrap();
+    let patch = harness.patch("a");
+    assert_eq!(patch.state, "running");
+    assert_eq!(patch.steps[0].url, step.url);
+}
+
+#[test]
+fn moving_the_square_after_the_analysis_is_estimated_as_a_new_mix_until_it_is_released() {
+    let harness = lowlight_harness();
+    measured(&harness, 1.0, 1.0);
+    lock(&harness.state.database)
+        .unwrap()
+        .record_patch_seconds("cidnet_lowlight", "cpu", 9.0)
+        .unwrap();
+    let moved = |x: u32| {
+        let mut ask = harness.ask("a", with_lowlight(input(), 0.5));
+        ask.region.x = x;
+        request_checked(&harness.state, ask).unwrap();
+        harness.patch("a")
+    };
+    // No analysis yet: 9 s for it, 1 s for the noise fix and 1 s for the upscale.
+    let patch = moved(160);
+    assert_eq!(
+        (patch.state.as_str(), patch.estimate_seconds),
+        ("stale", 11.0)
+    );
+    let mut ask = harness.ask("a", with_lowlight(input(), 0.5));
+    ask.force = true;
+    request_checked(&harness.state, ask).unwrap();
+    harness.stage_done("a", 0, false, 9.0);
+    // The engine keeps the analysis: the square elsewhere costs the mix (not measured yet,
+    // so nothing) and the two steps after it.
+    let patch = moved(320);
+    assert_eq!(patch.state, "running");
+    harness.stage_done("a", 0, true, 0.4);
+    let patch = moved(0);
+    assert_eq!(patch.state, "running");
+    // The analysis is still 9 s when it has to be made again: the mix did not count there.
+    assert_eq!(
+        lock(&harness.state.database)
+            .unwrap()
+            .patch_seconds("cidnet_lowlight", "cpu")
+            .unwrap(),
+        Some(9.0)
+    );
+    harness.mode("manual");
+    let patch = moved(64);
+    assert_eq!(
+        (patch.state.as_str(), patch.estimate_seconds),
+        ("stale", 2.4)
+    );
+    harness.mode("auto");
+
+    // Switching the patch off drops the analysis in the engine: the full analysis again.
+    switched_off(&harness.state);
+    let patch = moved(96);
+    assert_eq!(
+        (patch.state.as_str(), patch.estimate_seconds),
+        ("stale", 11.0)
+    );
+
+    // So does a job.
+    let mut ask = harness.ask("a", with_lowlight(input(), 0.5));
+    ask.force = true;
+    request_checked(&harness.state, ask).unwrap();
+    harness.stage_done("a", 0, false, 9.0);
+    assert_eq!(moved(128).state, "running");
+    job_dispatched(&harness.state);
+    let patch = moved(160);
+    assert_eq!(
+        (patch.state.as_str(), patch.estimate_seconds),
+        ("stale", 11.0)
+    );
 }
 
 #[test]

@@ -691,7 +691,6 @@ def _run_lowlight_stage(runner, image, stage, _index, data, progress, _notes, mo
     import torch
 
     from localsr.core import lowlight
-    from localsr.core.memory_errors import is_device_out_of_memory
 
     strength = lowlight_strength(stage)
     if strength <= 0.0:
@@ -711,28 +710,22 @@ def _run_lowlight_stage(runner, image, stage, _index, data, progress, _notes, mo
             detail=f"Brightening: {done[0]} of {total}",
         )
 
-    network = lowlight_network(model)
-    long_side = lowlight.analysis_long_side(model.device, bool(data.get("safe_memory", True)))
-    started_at = time.monotonic()
-    analysis = None
-    try:
-        analysis = lowlight.analyse(picture, network, model.device, long_side, step)
-    except Exception as error:
-        # The lighter analysis is the fallback on a device that ran out of memory at the full
-        # one; a device without room for it ends the job with the engine's memory message.
-        if long_side == lowlight.SMALL_ANALYSIS_LONG_SIDE or not is_device_out_of_memory(error):
-            raise
-        runner._log(f"Low light ran out of memory at {long_side} px; trying the lighter size.")
-    if analysis is None:
-        # Outside the handler, so the failed attempt's tensors are gone before the retry.
-        lowlight.free_device_memory(model.device)
+    def retrying() -> None:
         done[0] = 0
-        long_side = lowlight.SMALL_ANALYSIS_LONG_SIDE
-        analysis = lowlight.analyse(picture, network, model.device, long_side, step)
+        runner._log("Low light ran out of memory at the full size; trying the lighter analysis.")
+
+    network = lowlight_network(model)
+    pixels = lowlight.analysis_pixels(model.device, bool(data.get("safe_memory", True)))
+    started_at = time.monotonic()
+    # The lighter analysis is the fallback on a device that ran out of memory at the full one; a
+    # device without room for it ends the job with the engine's memory message.
+    analysis = lowlight.analyse_fitting(picture, network, model.device, pixels, step, retrying)
     result, _ = lowlight.render(picture, analysis, model.device, strength=strength, step=step)
+    analysed = lowlight.analysis_size(analysis.height, analysis.width, analysis.pixels)
     runner._log(
-        f"Low light analysed the photo at {long_side} px (noise {analysis.sigma:.4f}) and "
-        f"applied {strength:.0%} in {time.monotonic() - started_at:.1f} s."
+        f"Low light analysed the photo at {analysed[1]} x {analysed[0]} px (noise "
+        f"{analysis.sigma:.4f}) and applied {strength:.0%} in "
+        f"{time.monotonic() - started_at:.1f} s."
     )
     return {**image, "tensor": result}
 

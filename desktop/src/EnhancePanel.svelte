@@ -699,6 +699,7 @@
                 {downloadMap}
                 {settingsLocked}
                 {activeDevice}
+                devices={snapshot.capabilities.devices}
                 {openLibrary}
                 {toggleFix}
                 {seeFixOnPhoto}

@@ -7,7 +7,7 @@
 //! (a newer request cancels the older), and the rule that decides whether an update runs
 //! by itself or waits for a click.
 
-use std::{path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -29,6 +29,11 @@ const AUTO_SECONDS: f64 = 5.0;
 const PADDING: u32 = 32;
 /// The longest side of a region (the window sends 384).
 const MAX_REGION_SIDE: u32 = 384;
+/// The plan stage kind of Low light.
+const LOWLIGHT_STEP: &str = "lowlight";
+/// How many of Low light's analyses of whole photos the engine keeps
+/// (`_LOWLIGHT_ANALYSES_KEPT` in patch_preview.py).
+const LOWLIGHT_ANALYSES_KEPT: usize = 2;
 
 /// What the host keeps of a slot beyond the snapshot.
 #[derive(Default)]
@@ -47,12 +52,21 @@ pub struct SlotBook {
     /// The steps after the ones that were mixed again were left for `Update preview`.
     rest_waits: bool,
     device: String,
+    /// The first step the run works out; the engine answers the ones before it from its cache.
+    ran_from: usize,
+    /// Low light's analysis the run uses (`analysis_key`); empty without Low light.
+    analysis: String,
 }
 
 #[derive(Default)]
 pub struct PatchBook {
     a: SlotBook,
     b: SlotBook,
+    /// Low light's analyses the engine keeps for the patches, the newest last: a Low light step
+    /// on one of them applies it again and runs no model.
+    analyses: Vec<String>,
+    /// Per device, the seconds of the last Low light step that only applied a kept analysis.
+    remix_seconds: HashMap<String, f64>,
 }
 
 impl PatchBook {
@@ -62,6 +76,18 @@ impl PatchBook {
         } else {
             &mut self.b
         }
+    }
+
+    /// The engine has just used this analysis: it keeps it, and drops the oldest beyond
+    /// `LOWLIGHT_ANALYSES_KEPT`.
+    fn analysed(&mut self, analysis: &str) {
+        if analysis.is_empty() {
+            return;
+        }
+        self.analyses.retain(|kept| kept != analysis);
+        self.analyses.push(analysis.to_owned());
+        let extra = self.analyses.len().saturating_sub(LOWLIGHT_ANALYSES_KEPT);
+        self.analyses.drain(..extra);
     }
 
     fn slot_of(&mut self, patch_id: &str) -> Option<&'static str> {
@@ -196,6 +222,8 @@ pub(crate) fn job_dispatched(state: &AppState) {
     let Ok(mut book) = lock(&state.patch) else {
         return;
     };
+    // The engine lets go of Low light's analyses before a job starts.
+    book.analyses.clear();
     for slot in ["a", "b"] {
         stop_run(state, book.slot(slot));
         if runtime.patches.is_some() {
@@ -221,6 +249,10 @@ pub(crate) fn switched_off(state: &AppState) {
     if has_feature {
         let _ = send(state, &json!({"type": "patch_release", "data": {}}));
     }
+    // The release drops Low light's analyses too.
+    if let Ok(mut book) = lock(&state.patch) {
+        book.analyses.clear();
+    }
 }
 
 /// A new engine process knows no patch: runs that were under way are over.
@@ -231,6 +263,7 @@ pub(crate) fn engine_started(state: &AppState) {
     let Ok(mut book) = lock(&state.patch) else {
         return;
     };
+    book.analyses.clear();
     for slot in ["a", "b"] {
         let book = book.slot(slot);
         book.running = false;
@@ -317,6 +350,22 @@ fn step_base(stage: &crate::protocol::PipelineStageRequest) -> String {
     step_signature(&base)
 }
 
+/// What the engine keeps Low light's analysis of a whole photo under: the file, the model, the
+/// device and the analysis size, which follows the device and Safe memory mode.
+fn analysis_key(
+    path: &str,
+    stage: &crate::protocol::PipelineStageRequest,
+    device: &str,
+    precision: &str,
+    safe_memory: bool,
+) -> String {
+    format!(
+        "{path}|{}|{}|{device}|{precision}|{safe_memory}",
+        stage.model_id.as_deref().unwrap_or_default(),
+        stage.model_path.as_deref().unwrap_or_default(),
+    )
+}
+
 pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> {
     let slot = slot_name(&ask.slot)?;
     if !lock(&state.engine)?
@@ -401,6 +450,11 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
     ) + &format!("|{output_scale}");
     let signatures: Vec<String> = stages.iter().map(step_signature).collect();
     let bases: Vec<String> = stages.iter().map(step_base).collect();
+    let analysis = stages
+        .iter()
+        .find(|stage| stage.kind.as_deref() == Some(LOWLIGHT_STEP))
+        .map(|stage| analysis_key(&media.path, stage, &device, &precision, input.safe_memory))
+        .unwrap_or_default();
     let template: Vec<PatchStep> = stages
         .iter()
         .enumerate()
@@ -419,9 +473,11 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         .collect();
 
     // The steps the slot already shows for this file and position cost nothing again.
-    let (shown, mixed) = {
+    let (shown, mixed, held, remix) = {
         let runtime = lock(&state.runtime)?;
         let book = lock(&state.patch)?;
+        let held = !analysis.is_empty() && book.analyses.contains(&analysis);
+        let remix = book.remix_seconds.get(&device).copied().unwrap_or(0.0);
         let slot_book = if slot == "a" { &book.a } else { &book.b };
         let old = runtime.patches.as_ref().map(
             |patches| {
@@ -439,6 +495,13 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                         .get(index)
                         .is_some_and(|step| step.state == "done")
                 };
+                // A step being mixed again by the run this request replaces: it still shows its
+                // last picture, and the engine still holds what it mixes.
+                let remixing = |index: usize| {
+                    old.steps
+                        .get(index)
+                        .is_some_and(|step| step.state == "running" && !step.url.is_empty())
+                };
                 let shown = (0..runnable)
                     .take_while(|&index| {
                         slot_book.signatures.get(index) == Some(&signatures[index])
@@ -446,26 +509,36 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                     })
                     .count();
                 // Fixes that differ from the shown ones only in strength are mixed again
-                // from the engine's cache: no model runs for them.
+                // from the engine's cache: no model runs for them. Low light needs the
+                // engine to still hold the photo's analysis (a job or the release drops it).
                 let mixed = (shown..runnable)
                     .take_while(|&index| {
-                        slot_book.signatures.get(index) != Some(&signatures[index])
-                            && slot_book.bases.get(index) == Some(&bases[index])
-                            && is_done(index)
+                        slot_book.bases.get(index) == Some(&bases[index])
+                            && (held || template[index].kind != LOWLIGHT_STEP)
+                            && ((slot_book.signatures.get(index) != Some(&signatures[index])
+                                && is_done(index))
+                                || remixing(index))
                     })
                     .count();
-                (shown, mixed)
+                (shown, mixed, held, remix)
             }
-            _ => (0, 0),
+            _ => (0, 0, held, remix),
         }
     };
     let estimate = {
         let database = lock(&state.database)?;
         let mut seconds = 0.0;
-        for step in &template[shown + mixed..runnable] {
-            seconds += database
-                .patch_seconds(&step.model_id, &device)?
-                .unwrap_or(0.0);
+        for (index, step) in template.iter().enumerate().take(runnable).skip(shown) {
+            // Low light on an analysis the engine holds applies it again, wherever the square is.
+            seconds += if held && step.kind == LOWLIGHT_STEP {
+                remix
+            } else if index < shown + mixed {
+                0.0
+            } else {
+                database
+                    .patch_seconds(&step.model_id, &device)?
+                    .unwrap_or(0.0)
+            };
         }
         seconds
     };
@@ -525,6 +598,19 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         for (index, step) in steps.iter_mut().enumerate().take(shown) {
             *step = patch.steps[index].clone();
         }
+        // A step that is only mixed again keeps its picture while it runs, so the patch goes
+        // on showing it; the new picture replaces it when it lands (`apply_done`).
+        if run {
+            let remixed = (shown + mixed).min(sent);
+            for (index, step) in steps.iter_mut().enumerate().take(remixed).skip(shown) {
+                if let Some(old) = patch.steps.get(index) {
+                    *step = PatchStep {
+                        state: "running".into(),
+                        ..old.clone()
+                    };
+                }
+            }
+        }
         let kept: Vec<&str> = steps.iter().map(|step| step.url.as_str()).collect();
         let stale: Vec<String> = patch
             .steps
@@ -550,6 +636,8 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         slot_book.bases = bases;
         slot_book.rest_waits = rest_waits;
         slot_book.device = device;
+        slot_book.ran_from = shown;
+        slot_book.analysis = analysis;
         slot_book.patch_id = if run { patch_id } else { String::new() };
         stale
     };
@@ -653,20 +741,32 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
         let runtime = lock(&state.runtime)?;
         let mut book = lock(&state.patch)?;
         book.slot_of(patch_id).map(|slot| {
-            let model = runtime
+            let step = runtime
                 .patches
                 .as_ref()
                 .map(|patches| if slot == "a" { &patches.a } else { &patches.b })
                 .and_then(|patch| patch.steps.get(index))
-                .map(|step| step.model_id.clone());
-            (slot, model, book.slot(slot).device.clone())
+                .map(|step| (step.model_id.clone(), step.kind == LOWLIGHT_STEP));
+            let slot_book = book.slot(slot);
+            // A Low light step the engine worked out (not one of the steps before `ran_from`,
+            // which it answers from its cache): it keeps the photo's analysis now.
+            let analysis = (index >= slot_book.ran_from).then(|| slot_book.analysis.clone());
+            (step, slot_book.device.clone(), analysis)
         })
     };
-    let Some((_, Some(model_id), device)) = known else {
+    let Some((Some((model_id, lowlight)), device, analysis)) = known else {
         return Ok(());
     };
     if !cached {
         lock(&state.database)?.record_patch_seconds(&model_id, &device, elapsed)?;
+    }
+    if let (true, Some(analysis)) = (lowlight, analysis) {
+        let mut book = lock(&state.patch)?;
+        book.analysed(&analysis);
+        // `cached` here: the analysis was applied again and no model ran.
+        if cached && elapsed.is_finite() && elapsed > 0.0 {
+            book.remix_seconds.insert(device, elapsed);
+        }
     }
     // Written outside the locks: the window reads snapshots meanwhile.
     let url = crate::preview_cache::save_png_base64(

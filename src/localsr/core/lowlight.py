@@ -1,10 +1,13 @@
 """Low light (Labs): brighten a dark photo with HVI-CIDNet, run once on a reduced copy.
 
-HVI-CIDNet looks at the whole photo at one analysis size, its long side `ANALYSIS_LONG_SIDE`
-pixels (`SMALL_ANALYSIS_LONG_SIDE` when the device has less than `FULL_ANALYSIS_BUDGET` bytes
-for the step, see `analysis_long_side`; a smaller photo is used as it is). Its look depends on
-the size it runs at, so one size for every photo of a device also makes the preview patch, which
-takes the analysis of the whole photo, show what the saved photo gets.
+HVI-CIDNet looks at the whole photo once, reduced to at most `ANALYSIS_PIXELS` pixels with the
+photo's own aspect (`SMALL_ANALYSIS_PIXELS` when the device has less than `FULL_ANALYSIS_BUDGET`
+bytes for the step, see `analysis_pixels`; a smaller photo is used as it is). Its memory follows
+the number of pixels it sees, so a square photo gets a shorter long side than a 4:3 one. When the
+device or the system runs out of memory at the full size, the analysis runs once more at the
+lighter one (`analyse_fitting`). Its look depends on the size it runs at; the job and the preview
+patch, which takes the analysis of the whole photo, choose the size the same way, so the patch
+shows what the saved photo gets.
 
 From the reduced photo and the model's result, a colour guided filter (`COLOUR_RADIUS`,
 `COLOUR_EPS`) fits for each analysis pixel an affine map from the photo's three colours to the
@@ -35,12 +38,13 @@ from dataclasses import dataclass, replace
 import torch
 import torch.nn.functional as F
 
-ANALYSIS_LONG_SIDE = 1600
-SMALL_ANALYSIS_LONG_SIDE = 1333
-# The full analysis below this budget. Measured at 12 MP (4:3) on an M1 Pro: the driver held up to
-# 6.5 GB at 1600 and 4.4 GB at 1333; under a Metal cap the analysis at 1333 needed 4.5 GiB. A
-# square photo needs about a third more (its reduced copy has more pixels). A device that runs
-# out of memory at 1600 is given 1333 (image_job.py).
+# The pixels the model sees at most: 1600 x 1200 for a 4:3 photo, 1386 x 1386 for a square one.
+ANALYSIS_PIXELS = 1600 * 1200
+# The lighter analysis: 1333 x 1000 for a 4:3 photo, 1155 x 1155 for a square one.
+SMALL_ANALYSIS_PIXELS = 1333 * 1000
+# The full analysis from this budget on. Measured at 12 MP (4:3) on an M1 Pro: the driver held up
+# to 6.5 GB at 1600 x 1200 and 4.4 GB at 1333 x 1000; under a Metal cap the lighter analysis
+# needed 4.5 GiB. On the CPU the model's peak was about 3.67 GB per analysed megapixel.
 FULL_ANALYSIS_BUDGET = 7 * 10**9
 # The model sees the photo raised to this power; 1.0 is the photo as it is.
 GAMMA = 1.0
@@ -83,7 +87,8 @@ class Analysis:
 
     height: int
     width: int
-    long_side: int
+    # The pixel budget it was made at (`ANALYSIS_PIXELS` or `SMALL_ANALYSIS_PIXELS`).
+    pixels: int
     sigma: float
     colour: torch.Tensor
     gain: torch.Tensor | None = None
@@ -224,24 +229,21 @@ def strips(height: int) -> list[tuple[int, int]]:
     return [(top, min(height, top + STRIP_ROWS)) for top in range(0, height, STRIP_ROWS)]
 
 
-def analysis_size(height: int, width: int, long_side: int) -> tuple[int, int]:
-    """The size the model sees: ``long_side`` on the longer side, or the photo's own size when it
-    is not larger."""
-    longest = max(height, width)
-    if longest <= long_side:
+def analysis_size(height: int, width: int, pixels: int) -> tuple[int, int]:
+    """The size the model sees: about ``pixels`` pixels with the photo's aspect, or the photo's
+    own size when it has no more."""
+    if height * width <= pixels:
         return height, width
-    return (
-        max(1, round(height * long_side / longest)),
-        max(1, round(width * long_side / longest)),
-    )
+    factor = math.sqrt(pixels / (height * width))
+    return max(1, round(height * factor)), max(1, round(width * factor))
 
 
 def gain_grid(height: int, width: int) -> tuple[int, int]:
     return max(1, height // GAIN_GRID), max(1, width // GAIN_GRID)
 
 
-def long_side_for(budget: int) -> int:
-    return ANALYSIS_LONG_SIDE if budget >= FULL_ANALYSIS_BUDGET else SMALL_ANALYSIS_LONG_SIDE
+def pixels_for(budget: int) -> int:
+    return ANALYSIS_PIXELS if budget >= FULL_ANALYSIS_BUDGET else SMALL_ANALYSIS_PIXELS
 
 
 def analysis_budget(device: torch.device, safe_memory: bool) -> int:
@@ -271,8 +273,8 @@ def analysis_budget(device: torch.device, safe_memory: bool) -> int:
     return int(psutil.virtual_memory().total * CPU_MEMORY_SHARE)
 
 
-def analysis_long_side(device: torch.device, safe_memory: bool) -> int:
-    return long_side_for(analysis_budget(device, safe_memory))
+def analysis_pixels(device: torch.device, safe_memory: bool) -> int:
+    return pixels_for(analysis_budget(device, safe_memory))
 
 
 def model_device(device: str) -> torch.device:
@@ -356,7 +358,7 @@ def analyse(
     picture: torch.Tensor,
     network: Callable[[torch.Tensor], torch.Tensor],
     device: torch.device,
-    long_side: int,
+    pixels: int,
     step: Step = _nothing,
 ) -> Analysis:
     """Run the model once on the reduced photo (a CxHxW picture, 0..1) and fit the colour maps.
@@ -375,7 +377,7 @@ def analyse(
             guide = _self_guided(rows, GUIDE_RADIUS, eps)
             smoothed[:, :, top:bottom] = guide[:, :, offset : offset + bottom - top].cpu()
             step()
-        size = analysis_size(height, width, long_side)
+        size = analysis_size(height, width, pixels)
         guide_small = _shrink(smoothed, *size).to(device)
         del smoothed
         photo_small = _shrink(picture[None, :3].float().clamp(0, 1), *size).to(device)
@@ -385,7 +387,36 @@ def analyse(
         colour = _colour_coefficients(guide_small, result_small, COLOUR_RADIUS, COLOUR_EPS)
         del guide_small, result_small
         step()
-    return Analysis(height, width, long_side, sigma, colour)
+    return Analysis(height, width, pixels, sigma, colour)
+
+
+def analyse_fitting(
+    picture: torch.Tensor,
+    network: Callable[[torch.Tensor], torch.Tensor],
+    device: torch.device,
+    pixels: int,
+    step: Step = _nothing,
+    retrying: Step = _nothing,
+) -> Analysis:
+    """`analyse` at ``pixels``, and once more at `SMALL_ANALYSIS_PIXELS` when the device or the
+    system ran out of memory there (``retrying`` is called before the second try). A photo that
+    the lighter size would not reduce further, or another error, ends with the error.
+
+    The job and the preview patch both analyse through this, so they end at the same size."""
+    from localsr.core.memory_errors import is_out_of_memory
+
+    height, width = int(picture.shape[-2]), int(picture.shape[-1])
+    lighter = min(pixels, SMALL_ANALYSIS_PIXELS)
+    try:
+        return analyse(picture, network, device, pixels, step)
+    except Exception as error:
+        smaller = analysis_size(height, width, lighter) != analysis_size(height, width, pixels)
+        if not smaller or not is_out_of_memory(error):
+            raise
+    # Outside the handler, so the failed attempt's tensors are gone before the memory is freed.
+    free_device_memory(device)
+    retrying()
+    return analyse(picture, network, device, lighter, step)
 
 
 def _colour_window(

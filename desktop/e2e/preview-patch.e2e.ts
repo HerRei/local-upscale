@@ -592,4 +592,82 @@ test.describe('preview patch, Low light', () => {
       'false',
     );
   });
+
+  /** The patch on, every step shown, and the Low light popover open with its slider. */
+  async function lowLightReady(page: Page, delayMs: number) {
+    await openApp(page, {
+      ...dim,
+      installed: [...(dim.installed ?? []), HVI],
+      settings: { ...dim.settings, output_scale: 4, step_stages: [lowStage(0.5)] },
+      patch: { delayMs },
+    });
+    await turnOn(page);
+    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: /^Low light options/ }).click();
+    return page.getByRole('slider', { name: 'Strength' });
+  }
+
+  test('the Low light chip stays shown while dragging', async ({ page }) => {
+    const slider = await lowLightReady(page, 600);
+    const lowChip = chips(page).getByRole('button', { name: 'Low light' });
+    let previous = '';
+    for (const value of ['60', '70']) {
+      await slider.evaluate((input: HTMLInputElement, next) => {
+        input.value = next;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      }, value);
+      // While the new strength is mixed, the picture of the last one stays on the patch.
+      await expect(lowChip.locator('.activity-dot')).toHaveCount(1);
+      await expect(lowChip).toHaveAttribute('aria-pressed', 'true');
+      await expect(frame(page).locator('img')).toHaveCount(1);
+      const shown = (await frame(page).locator('img').getAttribute('src')) ?? '';
+      expect(shown).not.toBe('');
+      // From the second move on, that is the picture the move before it landed.
+      if (previous) expect(shown).toBe(previous);
+      await expect(lowChip.locator('.activity-dot')).toHaveCount(0);
+      await expect(frame(page).locator('img')).not.toHaveAttribute('src', shown);
+      previous = (await frame(page).locator('img').getAttribute('src')) ?? '';
+    }
+  });
+
+  test('a drag back to the start value lets the later steps run again', async ({ page }) => {
+    const slider = await lowLightReady(page, 0);
+    const box = await slider.boundingBox();
+    if (!box) throw new Error('missing slider');
+    const y = box.y + box.height / 2;
+    const before = (await hostCalls(page, 'save_settings')).length;
+    await page.mouse.move(box.x + box.width * 0.45, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.85, y, { steps: 4 });
+    await expect(slider).not.toHaveValue('50');
+    await expect
+      .poll(async () => (await requests(page)).filter((r) => r.stageLimit === 1).length)
+      .toBeGreaterThan(0);
+    // Back to where it started, found pixel by pixel: the browser fires no change there.
+    for (let x = box.x + box.width * 0.85; x > box.x; x -= 2) {
+      await page.mouse.move(x, y);
+      if ((await slider.inputValue()) === '50') break;
+    }
+    await expect(slider).toHaveValue('50');
+    await page.mouse.up();
+    // The whole plan runs again: the upscale is shown, and nothing was saved.
+    await expect
+      .poll(async () => {
+        const last = (await requests(page)).at(-1);
+        return last ? (last.stageLimit ?? null) : 'none';
+      })
+      .toBeNull();
+    await showPane(page, 'preview');
+    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect((await hostCalls(page, 'save_settings')).length).toBe(before);
+    const last = (await requests(page)).at(-1)!;
+    expect(last.input.step_stages).toEqual([lowStage(0.5)]);
+  });
 });

@@ -18,9 +18,10 @@
     fixRowValue,
     LOWLIGHT_FEATURE,
     LOWLIGHT_STEP,
+    lowLightDevice,
     lowLightFits,
-    lowLightMemory,
     lowLightModel,
+    lowLightNeed,
     lowLightPercent,
     lowLightStage,
     lowLightStrength,
@@ -58,6 +59,8 @@
   export let downloadMap: Map<string, ModelDownloadStatus>;
   export let settingsLocked: boolean;
   export let activeDevice: DeviceInfo | undefined;
+  /** Every device the engine reports: Low light runs on the CPU for some of them. */
+  export let devices: readonly DeviceInfo[] = [];
   export let openLibrary: EnhancePanelActions['openLibrary'];
   export let toggleFix: EnhancePanelActions['toggleFix'];
   export let seeFixOnPhoto: EnhancePanelActions['seeFixOnPhoto'];
@@ -87,7 +90,9 @@
   $: lowModel = lowLightModel(models);
   $: lowEntry = (settings.step_stages ?? []).find((selection) => selection.step === LOWLIGHT_STEP);
   $: lowListed = features.includes(LOWLIGHT_FEATURE);
-  $: lowFits = lowLightFits(lowModel, activeDevice);
+  $: lowDevice = lowLightDevice(activeDevice, devices);
+  $: lowFits = lowLightFits(lowModel, lowDevice);
+  $: lowNeed = lowLightNeed(lowModel, lowDevice);
   $: lowMissing = Boolean(lowModel && !lowModel.installed && !downloadMap.has(lowModel.model_id));
   $: rows = fixRows(mediaKind, features, undefined, undefined, storedSteps, [
     ...(repairFill ? [REPAIR_STEP] : []),
@@ -96,7 +101,10 @@
   // Low light's slider: what the pointer shows while it moves. Nothing is saved until release.
   let lowOpen = false;
   let lowDraft: number | null = null;
-  $: if (!lowEntry) lowOpen = false;
+  // A job that starts, a row that goes (Video) or an unticked step close the popover, and so end
+  // the draft: a value not let go before a job starts is not saved and the row shows the saved
+  // strength again, as every control is locked while a job runs.
+  $: if (settingsLocked || !lowEntry || mediaKind !== 'image') lowOpen = false;
   $: if (!lowOpen) endLowDraft();
   $: lowPercent =
     lowDraft ?? Math.min(100, Math.max(10, Math.round(lowLightStrength(lowEntry) * 100)));
@@ -110,16 +118,23 @@
   /**
    * A drag on the slider may end outside the popover; the browser then reports the click on
    * a common ancestor, which the popover reads as a click away from it and closes. The first
-   * click after the pointer is let go is kept from reaching it.
+   * click after the pointer is let go is kept from reaching it. A drag let go at the value it
+   * started from fires no `change`: the draft ends here too, so the patch runs the whole plan
+   * again (after a `change` the draft is already gone).
    */
   function keepPopoverThroughDrag(): void {
     const swallow = (event: MouseEvent): void => event.stopPropagation();
+    const release = (): void => {
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      setTimeout(() => {
+        window.removeEventListener('click', swallow, true);
+        endLowDraft();
+      }, 0);
+    };
     window.addEventListener('click', swallow, { capture: true, once: true });
-    window.addEventListener(
-      'pointerup',
-      () => setTimeout(() => window.removeEventListener('click', swallow, true), 0),
-      { once: true },
-    );
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
   }
 
   function dragLowLight(value: number): void {
@@ -139,7 +154,7 @@
     endLowDraft();
   }
   let stabiliseOpen = false;
-  $: if (!stabiliseEntry || preservingHdr) stabiliseOpen = false;
+  $: if (!stabiliseEntry || preservingHdr || mediaKind !== 'video') stabiliseOpen = false;
   $: showCropGuide(stabiliseOpen ? smoothingStop(smoothingOf(stabiliseEntry)).crop : null);
   onDestroy(() => {
     showCropGuide(null);
@@ -171,9 +186,7 @@
 
   function rowTitle(row: FixRow, hdrPreserved: boolean, ticked: boolean): string {
     if (row.id === LOWLIGHT_STEP) {
-      if (!lowFits) {
-        return `Not available on this device: Low light needs ${lowLightMemory(lowModel)} of memory.`;
-      }
+      if (!lowFits) return `Not available on ${lowNeed.where}: Low light needs ${lowNeed.need}.`;
       if (!lowListed) return 'This engine cannot brighten dark photos. Update LocalSR.';
       if (ticked && lowMissing && lowModel) {
         return `${row.title.replace(/\.$/, '')} · ${formatBytes(lowModel.size_bytes)} download`;
@@ -259,7 +272,7 @@
     features.includes(REPAIR_FEATURE),
     rows.some((row) => row.id === LOWLIGHT_STEP),
     lowFits,
-    lowLightMemory(lowModel),
+    lowNeed,
   );
 
   function fixTipFor(
@@ -269,7 +282,7 @@
     repair: boolean,
     lowlight: boolean,
     lowlightFits: boolean,
-    lowlightMemory: string,
+    lowlightNeed: { where: string; need: string },
   ): string {
     const thing = media === 'video' ? 'video' : 'picture';
     const unit = media === 'video' ? 'frame' : 'picture';
@@ -277,7 +290,7 @@
     const middle = strengthOffered
       ? ` A ticked row shows how strongly its fix is applied: click it to choose Light, Medium or Full, or another model. Light and Medium mix the fixed ${unit} with the ${unit} before the fix, so more of its grain and texture stays. LocalSR remembers the model you choose for a problem.`
       : ' A ticked row names its model; click the name to change it, and LocalSR remembers your choice for that problem.';
-    return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on this device: it needs ${lowlightMemory} of memory.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
+    return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on ${lowlightNeed.where}: it needs ${lowlightNeed.need}.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
   }
 </script>
 

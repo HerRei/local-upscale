@@ -125,10 +125,13 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   a stroke's edge; the result follows the host. On a trackpad, move the picture with Space
   held or the zoom controls while painting. Videos cannot be repaired.
 - **Low light** (HVI-CIDNet) is Labs, for photos only, and has been measured on one machine (an
-  M1 Pro). It needs about 7.5 GB of graphics memory in all (the window says about 7.8 GB), and a
-  square photo needs about a third more. With LocalSR's memory cap that means a Mac with 16 GB
-  of memory: on an 8 GB Mac the row is disabled, with the reason. On the CPU (also used
-  for DirectML and OpenVINO devices) a 12 MP photo takes about 7 s and up to 7.7 GB of system
+  M1 Pro). It looks at the whole photo reduced to about 1.9 megapixels whatever its shape
+  (1600 × 1200 for a 4:3 photo, 1386 × 1386 for a square one), or 1.3 megapixels on a device
+  with less memory for it and once more when the full size runs out of memory. It needs a device
+  with about 7.8 GB of graphics memory (a Mac with 16 GB); on the CPU (also for DirectML and
+  OpenVINO devices) about 10 GB of RAM. With less the row is disabled, with the reason. The
+  limit on NVIDIA cards is derived from the Mac measurement and was not measured with CUDA, so a
+  6 GB card is not offered. On the CPU a 12 MP photo takes about 7 s and up to 7.7 GB of system
   memory. Brightening brings out grain in the dark parts and can bring out the blocks of a
   strongly compressed JPEG. The preview patch analyses the photo as it was opened, so with Dust
   & scratches painted it can differ slightly from the result where a large bright mark was

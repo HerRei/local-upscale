@@ -149,7 +149,8 @@ class PatchCache:
         self.geometries: OrderedDict[tuple, _Geometry] = OrderedDict()
         # (colour planes, picture width, picture height) per file and colour model.
         self.planes: OrderedDict[tuple, tuple[np.ndarray, int, int]] = OrderedDict()
-        # Low light's analysis of the whole photo per file, model, device and analysis size.
+        # Low light's analysis of the whole photo per file, model, device and the analysis size
+        # it was made at.
         self.lowlight: OrderedDict[tuple, Any] = OrderedDict()
         # The Colour model a patch left loaded in the engine, so the next photo does not load
         # it again. The engine owns the weights; jobs, the idle release and memory pressure
@@ -768,9 +769,11 @@ class PatchRunner:
     ) -> tuple[np.ndarray, bool]:
         """Brighten the padded crop with the analysis of the whole photo, as the job does.
 
-        The model looks at the whole photo reduced to the job's analysis size, so the square
-        shows the job's pixels there. The analysis is kept per file, model, device and size:
-        moving the square or a new strength reapplies it and runs no model (returned True).
+        The model looks at the whole photo reduced to the job's analysis size, and runs once more
+        at the lighter size when memory runs out, as in a job (`lowlight.analyse_fitting`), so
+        the square shows the job's pixels there. The analysis is kept per file, model, device and
+        the size it was made at, the chosen one looked up first: moving the square or a new
+        strength reapplies it and runs no model (returned True).
         """
         import torch
 
@@ -784,16 +787,25 @@ class PatchRunner:
             raise ValueError("Low light runs before the picture is enlarged.")
         identity, frame, path = source
         device = lowlight.model_device(str(job["device"]))
-        long_side = lowlight.analysis_long_side(device, bool(job["safe_memory"]))
-        key = (
+        pixels = lowlight.analysis_pixels(device, bool(job["safe_memory"]))
+        photo = (
             identity,
             frame,
             _model_identity(chip.model_path),
             job["device"],
             job["precision"],
-            long_side,
         )
-        analysis = self.cache.lowlight.get(key)
+        # After the full size ran out of memory the lighter analysis is kept, and found again, so
+        # a moving square does not run out of memory once more each time.
+        sizes = dict.fromkeys((pixels, min(pixels, lowlight.SMALL_ANALYSIS_PIXELS)))
+        analysis = next(
+            (
+                found
+                for size in sizes
+                if (found := self.cache.lowlight.get((*photo, size))) is not None
+            ),
+            None,
+        )
         reused = analysis is not None
         picture = None
         if analysis is None:
@@ -812,21 +824,28 @@ class PatchRunner:
                 model = StepModel(
                     chip.model_path, info, self.engine.active_model, model_device, precision
                 )
-                analysis = lowlight.analyse(
-                    picture, lowlight_network(model), model_device, long_side, self._check_cancelled
+                analysis = lowlight.analyse_fitting(
+                    picture, lowlight_network(model), model_device, pixels, self._check_cancelled
                 ).to("cpu")
             finally:
                 # The model's working memory goes back at once; the analysis is kept here.
                 self.engine.release_model(chip.model_path)
                 self.model_adapter.release()
                 lowlight.free_device_memory(device)
+            # Kept before the gain map is fitted, so a stop during the fit keeps what the model
+            # made.
+            self.cache.remember(
+                self.cache.lowlight, (*photo, analysis.pixels), analysis, _LOWLIGHT_ANALYSES_KEPT
+            )
         if strength < 1.0 and analysis.gain is None:
             if picture is None:
                 picture = self._load(path, frame).tensor
             analysis = lowlight.with_gain(
                 picture, analysis.to(device), device, self._check_cancelled
             ).to("cpu")
-        self.cache.remember(self.cache.lowlight, key, analysis, _LOWLIGHT_ANALYSES_KEPT)
+        self.cache.remember(
+            self.cache.lowlight, (*photo, analysis.pixels), analysis, _LOWLIGHT_ANALYSES_KEPT
+        )
         left, top, _right, _bottom = geometry.box
         window = torch.from_numpy(working).float().div_(255.0)
         result = lowlight.render_window(window, analysis, top=top, left=left, strength=strength)

@@ -79,7 +79,7 @@ def test_feature_is_listed(monkeypatch):
 
 def test_strength_runs_from_the_input_to_the_whole_result():
     picture = _night(240, 320)
-    analysis = lowlight.analyse(picture, GainNet(), CPU, lowlight.ANALYSIS_LONG_SIDE)
+    analysis = lowlight.analyse(picture, GainNet(), CPU, lowlight.ANALYSIS_PIXELS)
     # A photo smaller than the analysis size is analysed as it is.
     assert analysis.colour.shape[-2:] == (240, 320) and analysis.gain is None
 
@@ -123,17 +123,17 @@ def test_strength_zero_leaves_the_photo_and_runs_no_model():
 def test_the_model_sees_the_whole_photo_once_at_the_analysis_size():
     network = GainNet()
     picture = _night(900, 1203)
-    analysis = lowlight.analyse(picture, network, CPU, 400)
+    analysis = lowlight.analyse(picture, network, CPU, 400 * 299)
     # 299 x 400 padded by mirroring to a multiple of 8.
     assert network.inputs == [(1, 3, 304, 400)]
     assert analysis.colour.shape == (1, 12, 299, 400)
-    assert (analysis.height, analysis.width, analysis.long_side) == (900, 1203, 400)
+    assert (analysis.height, analysis.width, analysis.pixels) == (900, 1203, 400 * 299)
 
 
 def test_a_12_mp_photo_has_no_seams(monkeypatch):
     picture = _night(3000, 4000, seed=8)
     network = MeanNet()
-    analysis = lowlight.analyse(picture, network, CPU, lowlight.ANALYSIS_LONG_SIDE)
+    analysis = lowlight.analyse(picture, network, CPU, lowlight.ANALYSIS_PIXELS)
     assert analysis.colour.shape[-2:] == (1200, 1600)
     whole, _ = lowlight.render(picture, analysis, CPU, strength=1.0)
     half, with_gain = lowlight.render(picture, analysis, CPU, strength=0.5)
@@ -148,7 +148,7 @@ def test_a_12_mp_photo_has_no_seams(monkeypatch):
 
     # The strips are exact: one strip of the whole height gives the same pixels.
     monkeypatch.setattr(lowlight, "STRIP_ROWS", 4096)
-    one = lowlight.analyse(picture, network, CPU, lowlight.ANALYSIS_LONG_SIDE)
+    one = lowlight.analyse(picture, network, CPU, lowlight.ANALYSIS_PIXELS)
     assert one.sigma == pytest.approx(analysis.sigma, rel=1e-6)
     assert float((one.colour - analysis.colour).abs().max()) < 1e-5
     half_in_one, one = lowlight.render(picture, one, CPU, strength=0.5)
@@ -167,7 +167,7 @@ def test_a_12_mp_photo_has_no_seams(monkeypatch):
 def test_16_bit_values_stay_between_the_8_bit_levels():
     levels = torch.arange(0, 2400, dtype=torch.float32).reshape(40, 60) / 65535.0
     picture = torch.stack([levels, levels * 0.95, levels * 1.05]).clamp(0, 1)
-    analysis = lowlight.analyse(picture, GainNet(), CPU, 1600)
+    analysis = lowlight.analyse(picture, GainNet(), CPU, lowlight.ANALYSIS_PIXELS)
     result, _ = lowlight.render(picture, analysis, CPU, strength=0.5)
     assert result.dtype == torch.float32
     eighths = (result * 255 - (result * 255).round()).abs()
@@ -176,7 +176,7 @@ def test_16_bit_values_stay_between_the_8_bit_levels():
 
 def test_a_part_of_the_photo_renders_as_the_whole_photo_does():
     picture = _night(700, 640, seed=4)
-    analysis = lowlight.analyse(picture, GainNet(), CPU, 300)
+    analysis = lowlight.analyse(picture, GainNet(), CPU, 300 * 274)
     whole, analysis = lowlight.render(picture, analysis, CPU, strength=0.4)
     top, left, height, width = 230, 150, 300, 260
     window = picture[:, top : top + height, left : left + width]
@@ -188,14 +188,18 @@ def test_a_part_of_the_photo_renders_as_the_whole_photo_does():
     )
     with pytest.raises(ValueError, match="gain map"):
         lowlight.render_window(
-            window, lowlight.analyse(picture, GainNet(), CPU, 300), top=top, left=left, strength=0.4
+            window,
+            lowlight.analyse(picture, GainNet(), CPU, 300 * 274),
+            top=top,
+            left=left,
+            strength=0.4,
         )
     assert lowlight.with_gain(picture, analysis, CPU) is analysis
 
 
 def test_cancelling_stops_between_strips():
     picture = _night(1300, 64)
-    analysis = lowlight.analyse(picture, GainNet(), CPU, 1600)
+    analysis = lowlight.analyse(picture, GainNet(), CPU, lowlight.ANALYSIS_PIXELS)
     calls = []
 
     def step():
@@ -251,56 +255,57 @@ def test_a_cancelled_job_stops_after_the_part_it_is_in():
 def test_the_analysis_size_follows_the_device_budget(monkeypatch):
     import psutil
 
-    assert lowlight.long_side_for(7 * 10**9) == 1600
-    assert lowlight.long_side_for(7 * 10**9 - 1) == 1333
-    assert lowlight.analysis_size(3000, 4000, 1600) == (1200, 1600)
-    assert lowlight.analysis_size(4000, 3000, 1333) == (1333, 1000)
-    assert lowlight.analysis_size(900, 1200, 1600) == (900, 1200)
+    assert lowlight.pixels_for(7 * 10**9) == lowlight.ANALYSIS_PIXELS == 1600 * 1200
+    assert lowlight.pixels_for(7 * 10**9 - 1) == lowlight.SMALL_ANALYSIS_PIXELS == 1333 * 1000
+    # The pixel count is the budget, the long side follows the photo's aspect.
+    assert lowlight.analysis_size(3000, 4000, lowlight.ANALYSIS_PIXELS) == (1200, 1600)
+    assert lowlight.analysis_size(4000, 3000, lowlight.SMALL_ANALYSIS_PIXELS) == (1333, 1000)
+    assert lowlight.analysis_size(2400, 2400, lowlight.ANALYSIS_PIXELS) == (1386, 1386)
+    assert lowlight.analysis_size(2400, 2400, lowlight.SMALL_ANALYSIS_PIXELS) == (1155, 1155)
+    assert lowlight.analysis_size(3000, 2400, lowlight.ANALYSIS_PIXELS) == (1549, 1239)
+    assert lowlight.analysis_size(3000, 2400, lowlight.SMALL_ANALYSIS_PIXELS) == (1291, 1033)
+    assert lowlight.analysis_size(900, 1200, lowlight.ANALYSIS_PIXELS) == (900, 1200)
 
     # The Apple GPU: the allocator cap of the engine, a share of the recommended working set.
     monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 12_713_115_648)
     mps = torch.device("mps")
-    assert lowlight.analysis_long_side(mps, safe_memory=False) == 1600  # 7.9 GB
-    assert lowlight.analysis_long_side(mps, safe_memory=True) == 1333  # 6.6 GB
+    full, small = lowlight.ANALYSIS_PIXELS, lowlight.SMALL_ANALYSIS_PIXELS
+    assert lowlight.analysis_pixels(mps, safe_memory=False) == full  # 7.9 GB
+    assert lowlight.analysis_pixels(mps, safe_memory=True) == small  # 6.6 GB
     monkeypatch.setattr(torch.mps, "recommended_max_memory", lambda: 22_906_503_168)
-    assert lowlight.analysis_long_side(mps, safe_memory=True) == 1600
+    assert lowlight.analysis_pixels(mps, safe_memory=True) == full
 
     # A CUDA or ROCm GPU: the engine's headroom of its total memory.
     monkeypatch.setattr(
         torch.cuda, "get_device_properties", lambda _device: SimpleNamespace(total_memory=8e9)
     )
     cuda = torch.device("cuda:0")
-    assert lowlight.analysis_long_side(cuda, safe_memory=False) == 1600  # 7.2 GB
-    assert lowlight.analysis_long_side(cuda, safe_memory=True) == 1333  # 6.4 GB
+    assert lowlight.analysis_pixels(cuda, safe_memory=False) == full  # 7.2 GB
+    assert lowlight.analysis_pixels(cuda, safe_memory=True) == small  # 6.4 GB
 
     # The CPU, where DirectML and OpenVINO devices run the model: half the system memory.
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * 10**9))
-    assert lowlight.analysis_long_side(CPU, safe_memory=True) == 1600
+    assert lowlight.analysis_pixels(CPU, safe_memory=True) == full
     monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=8 * 10**9))
-    assert lowlight.analysis_long_side(CPU, safe_memory=False) == 1333
+    assert lowlight.analysis_pixels(CPU, safe_memory=False) == small
     for device in ("directml:0", "openvino:GPU", "qnn:0"):
         assert lowlight.model_device(device) == CPU
     assert lowlight.model_device("mps") == mps
 
 
-def test_running_out_of_device_memory_tries_the_lighter_analysis(monkeypatch):
+def _run_job_stage(network, picture, logs=None, strength=0.5):
     from localsr.worker import image_job
 
-    class Tight(GainNet):
-        def forward(self, x):
-            if max(x.shape[-2:]) > 1340:
-                raise RuntimeError("MPS backend out of memory (MPS allocated: 7.1 GB)")
-            return super().forward(x)
-
-    network = Tight()
-    monkeypatch.setattr(lowlight, "analysis_long_side", lambda _device, _safe: 1600)
-    logs = []
-    runner = SimpleNamespace(_check_cancelled=lambda: None, _log=logs.append)
+    runner = SimpleNamespace(
+        _check_cancelled=lambda: None, _log=(logs if logs is not None else []).append
+    )
     progress = SimpleNamespace(pieces=lambda *args, **kwargs: None)
-    stage = PipelineStage(kind="lowlight", step_id="lowlight")
-    result = image_job._run_lowlight_stage(
+    stage = PipelineStage(
+        kind="lowlight", step_id="lowlight", params={"lowlight_strength": strength}
+    )
+    return image_job._run_lowlight_stage(
         runner,
-        {"tensor": _night(1500, 2000)},
+        {"tensor": picture},
         stage,
         0,
         {"safe_memory": False},
@@ -308,28 +313,95 @@ def test_running_out_of_device_memory_tries_the_lighter_analysis(monkeypatch):
         [],
         SimpleNamespace(module=network, device=CPU),
     )
+
+
+@pytest.mark.parametrize(
+    ("height", "width", "seen"),
+    [
+        # 1386 x 1386, padded to a multiple of 8; by the long side it was 1600 x 1600 (2.56 MP).
+        (2400, 2400, (1392, 1392)),
+        # 4:5: 1239 x 1549; by the long side it was 1280 x 1600 (2.05 MP).
+        (3000, 2400, (1552, 1240)),
+        # 4:3 keeps its 1600 x 1200.
+        (1500, 2000, (1200, 1600)),
+    ],
+)
+def test_the_job_analyses_about_the_same_pixel_count_whatever_the_aspect(
+    monkeypatch, height, width, seen
+):
+    monkeypatch.setattr(lowlight, "analysis_budget", lambda _device, _safe: 8 * 10**9)
+    network = GainNet()
+    result = _run_job_stage(network, _night(height, width), strength=1.0)
+    assert network.inputs == [(1, 3, *seen)]
+    assert result["tensor"].shape == (3, height, width)
+
+
+class Tight(GainNet):
+    """Raises ``error`` for an input of more than ``limit`` pixels (the lighter analysis's pixel
+    count, padded, by default)."""
+
+    def __init__(self, error: Exception, limit: float = 1.01 * lowlight.SMALL_ANALYSIS_PIXELS):
+        super().__init__()
+        self.error = error
+        self.limit = limit
+        self.tries: list[tuple[int, ...]] = []
+
+    def forward(self, x):
+        self.tries.append(tuple(x.shape))
+        if x.shape[-2] * x.shape[-1] > self.limit:
+            raise self.error
+        return super().forward(x)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        RuntimeError("MPS backend out of memory (MPS allocated: 7.1 GB)"),
+        RuntimeError(
+            "[enforce fail at alloc_cpu.cpp:135] err == 0. DefaultCPUAllocator: can't allocate "
+            "memory: you tried to allocate 4733894656 bytes. Error code 12 (Cannot allocate "
+            "memory)"
+        ),
+        MemoryError(),
+    ],
+    ids=["device", "cpu-allocator", "memory-error"],
+)
+def test_running_out_of_memory_tries_the_lighter_analysis(monkeypatch, error):
+    monkeypatch.setattr(lowlight, "analysis_budget", lambda _device, _safe: 8 * 10**9)
+    order = []
+    real_free = lowlight.free_device_memory
+    monkeypatch.setattr(
+        lowlight, "free_device_memory", lambda device: (order.append("free"), real_free(device))
+    )
+    network = Tight(error)
+    logs = []
+    result = _run_job_stage(network, _night(1500, 2000), logs)
+    # 1600 x 1200 first, then 1333 x 1000 (padded to 1336), after the memory was freed.
+    assert network.tries == [(1, 3, 1200, 1600), (1, 3, 1000, 1336)]
     assert network.inputs == [(1, 3, 1000, 1336)]
+    assert order == ["free"]
     assert result["tensor"].shape == (3, 1500, 2000)
-    assert any("lighter size" in line for line in logs)
-    assert any("at 1333 px" in line for line in logs)
+    assert any("lighter analysis" in line for line in logs)
+    assert any("at 1333 x 1000 px" in line for line in logs)
 
-    # Another error, or one at the lighter size already, ends the job with it.
-    class Broken(GainNet):
-        def forward(self, x):
-            raise RuntimeError("MPS backend out of memory")
 
-    monkeypatch.setattr(lowlight, "analysis_long_side", lambda _device, _safe: 1333)
+def test_another_error_or_one_at_the_lighter_size_ends_the_job(monkeypatch):
+    out_of_memory = RuntimeError("MPS backend out of memory")
+    monkeypatch.setattr(lowlight, "analysis_budget", lambda _device, _safe: 6 * 10**9)
+    broken = Tight(out_of_memory, limit=0)
     with pytest.raises(RuntimeError, match="out of memory"):
-        image_job._run_lowlight_stage(
-            runner,
-            {"tensor": _night(1500, 2000)},
-            stage,
-            0,
-            {},
-            progress,
-            [],
-            SimpleNamespace(module=Broken(), device=CPU),
-        )
+        _run_job_stage(broken, _night(1500, 2000))
+    assert broken.tries == [(1, 3, 1000, 1336)]
+    # A photo the lighter size would not reduce further is not tried twice.
+    small = Tight(out_of_memory, limit=0)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        lowlight.analyse_fitting(_night(1000, 1300), small, CPU, lowlight.ANALYSIS_PIXELS)
+    assert len(small.tries) == 1
+    # Not an out-of-memory error: no second try.
+    wrong = Tight(ValueError("bad weights"))
+    with pytest.raises(ValueError, match="bad weights"):
+        lowlight.analyse_fitting(_night(1500, 2000), wrong, CPU, lowlight.ANALYSIS_PIXELS)
+    assert len(wrong.tries) == 1
 
 
 # ---------------------------------------------------------------- jobs with a tiny HVI-CIDNet
@@ -524,7 +596,7 @@ def test_the_real_model_brightens_a_dark_photo():
     assert descriptor.architecture.id == "HVICIDNet"
     network = descriptor.model.eval()
     picture = _night(600, 800, seed=9, peak=0.35)
-    analysis = lowlight.analyse(picture, network, CPU, 400)
+    analysis = lowlight.analyse(picture, network, CPU, 400 * 300)
     levels = [_mean_level(picture)]
     for strength in (0.5, 1.0):
         result, analysis = lowlight.render(picture, analysis, CPU, strength=strength)

@@ -15,6 +15,10 @@ _DEVICE_OUT_OF_MEMORY = re.compile(
     r"|PYTORCH_CUDA_ALLOC_CONF",
     re.IGNORECASE,
 )
+# What PyTorch's CPU allocator raises when the system has no memory left for a tensor.
+_HOST_OUT_OF_MEMORY = re.compile(
+    r"DefaultCPUAllocator: (?:not enough memory|can't allocate memory)", re.IGNORECASE
+)
 _EDIT_OUT_OF_MEMORY = re.compile(
     r"out of memory|OutOfDeviceMemory|VK_ERROR_OUT_OF_DEVICE_MEMORY|OutOfHostMemory"
     r"|VK_ERROR_OUT_OF_HOST_MEMORY|failed to allocate|cudaErrorMemoryAllocation"
@@ -56,6 +60,16 @@ def is_device_out_of_memory(error: BaseException) -> bool:
     out_of_memory = getattr(torch, "OutOfMemoryError", None)
     return (out_of_memory is not None and isinstance(error, out_of_memory)) or bool(
         _DEVICE_OUT_OF_MEMORY.search(str(error))
+    )
+
+
+def is_out_of_memory(error: BaseException) -> bool:
+    """Whether ``error`` is any allocator that ran out of memory: a GPU's, PyTorch's CPU
+    allocator or Python's own (`MemoryError`)."""
+    return (
+        isinstance(error, MemoryError)
+        or is_device_out_of_memory(error)
+        or bool(_HOST_OUT_OF_MEMORY.search(str(error)))
     )
 
 
@@ -111,5 +125,6 @@ __all__ = [
     "EditMemoryStop",
     "is_device_out_of_memory",
     "is_edit_out_of_memory",
+    "is_out_of_memory",
     "memory_failure_message",
 ]

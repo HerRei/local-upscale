@@ -930,12 +930,13 @@ MODEL_CATALOG = (
         source_url="https://huggingface.co/Fediory/HVI-CIDNet-Generalization",
         license_name="MIT",
         author="Qingsen Yan, Yixu Feng et al. · HVI-CIDNet",
-        # The device memory the lighter analysis (long side 1333) needs. Measured at 12 MP
-        # (4:3) on an M1 Pro: it ran with a Metal allocator cap of 4.5 GiB and failed at 4.4.
-        # The engine lets a job use 62 % of the Apple GPU's recommended working set, which is
-        # what a device reports as its total, so the total must be 4.5 / 0.62 = 7.3 GiB: a
-        # Mac with 16 GB passes, an 8 GB Mac (5.3 GiB) does not. A square photo needs a third
-        # more (its reduced copy has more pixels at the same long side).
+        # The device memory the lighter analysis (1333 x 1000 pixels, the same count for any
+        # shape of photo) needs. Measured at 12 MP (4:3) on an M1 Pro: it ran with a Metal
+        # allocator cap of 4.5 GiB and failed at 4.4. The engine lets a job use 62 % of the Apple
+        # GPU's recommended working set, which is what a device reports as its total, so the
+        # total must be 4.5 / 0.62 = 7.3 GiB: a Mac with 16 GB passes, an 8 GB Mac (5.3 GiB)
+        # does not. Where the model runs on the CPU, the window checks the system memory
+        # instead (`LOWLIGHT_CPU_MEMORY` in fixRows.ts).
         vram_estimate_mb=7450,
         preset_eligible=False,
     ),
