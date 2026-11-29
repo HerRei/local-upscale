@@ -12,8 +12,10 @@ A hotfix for 0.6.3.
   Apple players need.
 - **The Linux AppImage starts again on systems where it crashed (#203).** The AppImage
   no longer carries its own copies of the ncurses and terminfo libraries, which clashed
-  with the system's. If LocalSR cannot reach an instance that is already registered but
-  not responding, it now starts on its own instead of crashing.
+  with the system's. If the LocalSR that was already open quits while a new launch
+  hands its files over to it, the new launch now starts again by itself instead of
+  crashing. If the open one keeps refusing the files, the new launch says so and quits
+  rather than opening a second copy on the same queue.
 
 ## [0.6.3-beta] - 2026-11-27
 
