@@ -10,6 +10,7 @@ import importlib.util
 import io
 import itertools
 import json
+import os
 import re
 import subprocess
 import threading
@@ -40,6 +41,125 @@ def _script(name: str):
 
 def _q2() -> dict:
     return dereflect.bundle_entry("windowseat_q2")
+
+
+# --- the masked mix ---------------------------------------------------------------------------
+
+
+def _blur(plane: np.ndarray, sigma: float) -> np.ndarray:
+    return cv2.GaussianBlur(
+        plane.astype(np.float32), (0, 0), sigma, borderType=cv2.BORDER_REFLECT_101
+    )
+
+
+def _synthetic_tile(seed: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    """A 768 px tile (8-bit, textured) and a model picture that changes its left third only:
+    darker and smoothed there, the rest given back untouched but for rounding noise."""
+    rng = np.random.default_rng(seed)
+    base = cv2.GaussianBlur(rng.random((768, 768, 3), np.float32), (0, 0), 3) * 180 + 40
+    texture = rng.normal(0, 6, (768, 768, 3)).astype(np.float32)
+    tile_in = np.clip(base + texture, 0, 255).round().astype(np.uint8)
+    out = tile_in.astype(np.float32)
+    out[:, :256] = cv2.GaussianBlur(out[:, :256], (0, 0), 2) * 0.7
+    out[:, 256:] += rng.integers(-1, 2, out[:, 256:].shape)
+    return tile_in, np.clip(out, 0, 255).round().astype(np.uint8)
+
+
+def test_the_masked_mix_is_the_experiments_definition():
+    tile_in, output = _synthetic_tile()
+    work = tile_in.astype(np.float32) / 255
+    masked = np.clip(dereflect.tile_carry(work, tile_in, output), 0, 1)
+    # Where the model changed the picture: its own; where it did not: the photo minus the
+    # removed layer, the photo itself up to the rounding of the 8-bit tile.
+    direct = dereflect.tile_carry(work, tile_in, output, "direct")
+    assert np.abs(masked[:, :200] - direct[:, :200]).max() < 0.02
+    assert np.abs(masked[:, 340:] - work[:, 340:]).max() < 0.005
+    assert np.abs(direct[:, 340:] - work[:, 340:]).max() < 0.02
+    # The experiment's weight (the blurred ramp of the low-passed change), with cv2's blurs.
+    weight = dereflect.change_weight(tile_in, output)
+    assert weight.shape == (768, 768) and weight.min() >= 0 and weight.max() <= 1
+    assert weight[:, :200].min() > 0.99 and weight[:, 340:].max() < 0.01
+    luma = np.array([0.299, 0.587, 0.114], np.float32)
+    change = _blur(((output.astype(np.float32) - tile_in.astype(np.float32)) @ luma), 4.0)
+    change = np.abs(change - np.median(change))
+    expected = _blur(np.clip((change - 3) / 5, 0, 1), 4.0)
+    assert np.abs(weight - expected).max() < 5e-3
+
+
+def test_the_mix_is_the_photos_own_pixels_where_the_model_did_nothing():
+    """A tile the model gave back as it got it comes out as the working picture, whatever the
+    tile's size: the direct result would be the 768 px detour."""
+    rng = np.random.default_rng(1)
+    work = rng.random((1500, 1500, 3), np.float32)
+    tile_in = dereflect.tile_input(work, (0, 0, 1500, 1500))
+    assert np.allclose(dereflect.tile_carry(work, tile_in, tile_in), work, atol=1e-6)
+    direct = dereflect.tile_carry(work, tile_in, tile_in, "direct")
+    assert np.abs(direct - work).mean() > 0.05
+
+
+def test_the_mix_is_masked_unless_direct_is_asked_for():
+    assert dereflect.MIX == "masked"
+    tile_in, output = _synthetic_tile()
+    work = tile_in.astype(np.float32) / 255
+    assert np.array_equal(
+        dereflect.tile_carry(work, tile_in, output),
+        dereflect.tile_carry(work, tile_in, output, "masked"),
+    )
+    with pytest.raises(ValueError, match="Unknown mix"):
+        dereflect.tile_carry(work, tile_in, output, "wat")
+
+
+def _luma(rgb: np.ndarray) -> np.ndarray:
+    return (0.299 * rgb[..., 0] + 0.587 * rgb[..., 1] + 0.114 * rgb[..., 2]) * 255.0
+
+
+def _area(result_y: np.ndarray, input_y: np.ndarray, mask: np.ndarray) -> dict:
+    a = (result_y - _blur(result_y, 1.5))[mask]
+    b = (input_y - _blur(input_y, 1.5))[mask]
+    return {
+        "hf_ratio": float((a**2).mean() / max((b**2).mean(), 1e-9)),
+        "hf_corr": float(np.corrcoef(a, b)[0, 1]),
+    }
+
+
+@pytest.mark.skipif(
+    not os.environ.get("LOCALSR_DEREFLECT_RUNS"),
+    reason="needs the experiment's tiles (LOCALSR_DEREFLECT_RUNS=<runs/q2>, "
+    "LOCALSR_DEREFLECT_PHOTOS=<photos>); the photos are never committed",
+)
+def test_the_masked_mix_reproduces_the_experiments_numbers():
+    """The five photos of the experiment (ws_compose.py, runs/q2/compose.json): the share of
+    changed pixels, the lift and the high-pass ratio and correlation in the unchanged and the
+    changed area of the masked result, within a small tolerance."""
+    runs = Path(os.environ["LOCALSR_DEREFLECT_RUNS"])
+    photos = Path(os.environ["LOCALSR_DEREFLECT_PHOTOS"])
+    report = json.loads((runs / "compose.json").read_text(encoding="utf-8"))
+    for stem, expected in report.items():
+        source = next(path for path in photos.iterdir() if path.stem == stem)
+        with Image.open(source) as image:
+            picture = np.asarray(image.convert("RGB"), np.float32) / 255
+        height, width = picture.shape[:2]
+        grid = dereflect.tile_grid(width, height)
+        work = dereflect.working_picture(picture, grid)
+        inputs, outputs = {}, {}
+        for index in range(len(grid.tiles)):
+            for name, store in (("in", inputs), ("out", outputs)):
+                with Image.open(runs / stem / f"t{index}_{name}.png") as tile:
+                    store[index] = np.asarray(tile.convert("RGB"), np.uint8)
+        masked = dereflect.compose(grid, work, inputs, outputs, width, height)
+        direct = dereflect.compose(grid, work, inputs, outputs, width, height, "direct")
+        input_y, result_y = _luma(picture), _luma(masked)
+        lp = max(2.0, 4.0 * grid.side / dereflect.PROCESSING_RESOLUTION)
+        change = _blur(_luma(direct) - input_y, lp)
+        change = np.abs(change - np.median(change))
+        changed, unchanged = change > 8, change < 3
+        want = expected["masked"]
+        assert float(changed.mean()) == pytest.approx(expected["changed_share"], abs=0.03), stem
+        assert float(result_y.mean() - input_y.mean()) == pytest.approx(want["lift"], abs=0.3), stem
+        for name, mask in (("unchanged", unchanged), ("changed", changed)):
+            got = _area(result_y, input_y, mask)
+            assert got["hf_ratio"] == pytest.approx(want[name]["hf_ratio"], abs=0.06), (stem, name)
+            assert got["hf_corr"] == pytest.approx(want[name]["hf_corr"], abs=0.06), (stem, name)
 
 
 # --- the tiles --------------------------------------------------------------------------------
@@ -111,9 +231,11 @@ def test_each_tile_is_shown_to_the_model_at_768_px_and_comes_back_at_the_photo_s
     assert len(tiles) == 2
     assert all(tile.shape == (768, 768, 3) and tile.dtype == np.uint8 for tile in tiles)
     outputs = {index: tile + 8 for index, tile in enumerate(tiles)}
-    result = dereflect.compose(grid, outputs, 1500, 900)
-    assert result.shape == picture.shape and result.dtype == np.float32
-    np.testing.assert_allclose(result, 108 / 255, atol=1 / 255)
+    inputs = dict(enumerate(tiles))
+    for mix in ("masked", "direct"):
+        result = dereflect.compose(grid, work, inputs, outputs, 1500, 900, mix)
+        assert result.shape == picture.shape and result.dtype == np.float32
+        np.testing.assert_allclose(result, 108 / 255, atol=1 / 255)
     assert dereflect.FEATURE == STEPS_BY_ID["dereflect"].required_feature
 
 
@@ -315,15 +437,6 @@ def test_the_catalog_has_the_generators_windowseat_entries():
     vae = next(f for f in raw[0]["files"] if f["role"] == "vae")
     assert [entry for entry in raw if entry.get("kind") == "step_model"] == (
         refresh.windowseat_entries(vae)
-    )
-
-
-def test_the_hosted_windowseat_files_are_pinned_to_their_upload():
-    """Fails until LOCALSR_MODELS_REVISION names the commit of the upload: no release without it."""
-    refresh = _script("refresh_edit_catalog")
-    assert re.fullmatch(r"[0-9a-f]{40}", refresh.LOCALSR_MODELS_REVISION), (
-        "Set LOCALSR_MODELS_REVISION in scripts/refresh_edit_catalog.py to the commit of "
-        "HerRei/localsr-models that holds windowseat/, then run the script."
     )
 
 

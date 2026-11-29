@@ -13,7 +13,9 @@ The photo is worked on as the authors' ``TilingDataset`` does by default
 (``use_short_edge_tile=True``): square tiles as large as the photo's short edge and at least
 768 px, at most four per axis with at least 64 px of overlap, each resized to 768 px for the
 model and blended back with a triangular window. A photo whose short edge is under 768 px is
-enlarged to it first and brought back to its own size at the end. ``tile_grid`` is the one
+enlarged to it first and brought back to its own size at the end. How a tile's result returns to full resolution is ``tile_carry``: the model's picture where it
+changed the photo, the photo minus the layer the model removed where it did not (so detail the
+model did not touch stays the photo's own). ``tile_grid`` is the one
 statement of that rule; ``tests/fixtures/dereflect_grid.json`` records it for the host's mirror
 (``desktop/src-tauri/src/dereflect.rs``).
 """
@@ -162,6 +164,69 @@ def tile_result(output: np.ndarray, side: int) -> np.ndarray:
     return resize(output.astype(np.float32) / 255.0, side, side)
 
 
+# How a tile's result is carried back to the tile's size: "masked" (the default), or "direct"
+# (the model's picture alone; kept for tests and diagnostics, no UI).
+MIX = "masked"
+# Where the model changed the picture (blurred |output - input| on luma, 8-bit levels) by less
+# than CHANGE_LOW the photo minus the removed layer is taken, above CHANGE_HIGH the model's
+# picture, smoothly between; the blur is BLUR_SIGMA px at the model's 768 px.
+CHANGE_LOW = 3.0
+CHANGE_HIGH = 8.0
+BLUR_SIGMA = 4.0
+LUMA = (0.299, 0.587, 0.114)
+
+
+def gaussian(plane: np.ndarray, sigma: float) -> np.ndarray:
+    """A separable Gaussian blur of a height x width float plane (reflected edges, radius 3 sigma)."""
+    radius = max(1, round(3 * sigma))
+    taps = np.exp(-(np.arange(-radius, radius + 1, dtype=np.float32) ** 2) / (2 * sigma**2))
+    taps /= taps.sum()
+    out = np.asarray(plane, dtype=np.float32)
+    for axis in (1, 0):
+        padded = np.pad(out, [(radius, radius) if a == axis else (0, 0) for a in (0, 1)], "reflect")
+        length = out.shape[axis]
+        out = sum(
+            taps[k] * np.take(padded, range(k, k + length), axis=axis)
+            for k in range(2 * radius + 1)
+        ).astype(np.float32)
+    return out
+
+
+def change_weight(tile_in: np.ndarray, tile_out: np.ndarray) -> np.ndarray:
+    """Per pixel of the 768 px tile, 0 where the model changed the picture by less than
+    CHANGE_LOW levels and 1 above CHANGE_HIGH: the blurred luma difference, less its median
+    (the brightening of the whole tile), taken as a size."""
+    weights = np.asarray(LUMA, dtype=np.float32)
+    difference = (tile_out.astype(np.float32) - tile_in.astype(np.float32)) @ weights
+    change = gaussian(difference, BLUR_SIGMA)
+    change = np.abs(change - np.median(change))
+    ramp = np.clip((change - CHANGE_LOW) / (CHANGE_HIGH - CHANGE_LOW), 0.0, 1.0)
+    return gaussian(ramp, BLUR_SIGMA)
+
+
+def tile_carry(
+    tile: np.ndarray, tile_in: np.ndarray, output: np.ndarray, mix: str = MIX
+) -> np.ndarray:
+    """A tile's result at the tile's size (0..1 float, not clipped).
+
+    ``tile`` is the working picture's tile at full resolution, ``tile_in`` and ``output`` the
+    768 px 8-bit picture the model got and gave. D is the model's picture enlarged to the tile
+    (``tile_result``); R is the tile minus the removed layer (``tile_in`` minus ``output``)
+    enlarged. "masked" takes R where the model changed little and D where it changed the picture,
+    "direct" always D.
+    """
+    side = tile.shape[0]
+    direct = tile_result(output, side)
+    if mix == "direct":
+        return direct
+    if mix != "masked":
+        raise ValueError(f"Unknown mix {mix!r}.")
+    removed = (tile_in.astype(np.float32) - output.astype(np.float32)) / 255.0
+    residual = tile - resize(removed, side, side)
+    weight = np.clip(resize(change_weight(tile_in, output)[..., None], side, side), 0.0, 1.0)
+    return weight * direct + (1.0 - weight) * residual
+
+
 def blend(
     grid: TileGrid,
     results: dict[int, np.ndarray],
@@ -201,10 +266,23 @@ def tiles_touching(grid: TileGrid, region: tuple[int, int, int, int]) -> list[in
     ]
 
 
-def compose(grid: TileGrid, outputs: dict[int, np.ndarray], width: int, height: int) -> np.ndarray:
-    """The photo from every tile's 768 px 8-bit result: each back at its tile's size, blended,
-    and the picture brought back to the photo's ``width`` x ``height`` (0..1 float)."""
-    results = {index: tile_result(output, grid.side) for index, output in outputs.items()}
+def compose(
+    grid: TileGrid,
+    work: np.ndarray,
+    inputs: dict[int, np.ndarray],
+    outputs: dict[int, np.ndarray],
+    width: int,
+    height: int,
+    mix: str = MIX,
+) -> np.ndarray:
+    """The photo from every tile's 768 px 8-bit result: each carried back to its tile's size
+    (``tile_carry``, from the working picture ``work`` and the 768 px ``inputs``), blended, and
+    the picture brought back to the photo's ``width`` x ``height`` (0..1 float)."""
+    results = {
+        index: tile_carry(work[y0:y1, x0:x1], inputs[index], output, mix)
+        for index, output in outputs.items()
+        for (x0, y0, x1, y1) in [grid.tiles[index]]
+    }
     return np.clip(resize(blend(grid, results), width, height), 0.0, 1.0)
 
 
@@ -578,7 +656,7 @@ def run_stage(
         on_wait=on_wait,
         sampler=sampler,
     )
-    result = compose(grid, outputs, width, height)
+    result = compose(grid, work, dict(inputs), outputs, width, height)
     log(
         f"Reflections: {bundle_entry(model_id)['name']}, {total} tiles of {grid.side} px at "
         f"{PROCESSING_RESOLUTION} px, {sum(seconds):.1f} s ("

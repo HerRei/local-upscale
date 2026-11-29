@@ -102,7 +102,11 @@ def prepare(gh: GitHub, main_sha: str, version: str, subjects: list[str], dry_ru
         cwd=ROOT,
         check=True,
     )
-    subprocess.run([sys.executable, "scripts/check_beta_readiness.py"], cwd=ROOT, check=True)
+    subprocess.run(
+        [sys.executable, "scripts/check_beta_readiness.py", "--require-beta-ready"],
+        cwd=ROOT,
+        check=True,
+    )
     git("add", "-A")
     git(
         "-c",
