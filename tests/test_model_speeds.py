@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from localsr.core import speed_table
 from localsr.core.speed_table import SpeedTable
 from localsr.protocol.messages import ModelSpeedsRequest
 from localsr.worker import server
@@ -47,7 +49,10 @@ def test_model_speeds_with_no_table_file_is_empty(tmp_path):
     assert model_speeds(REQUEST, SpeedTable(tmp_path / "missing.json")) == []
 
 
-def test_model_speeds_takes_the_newest_backend_of_a_model(tmp_path):
+def test_model_speeds_takes_the_newest_backend_of_a_model(tmp_path, monkeypatch):
+    # Two records in a row can share a clock reading on Windows; give each its own second.
+    clock = iter((1000.0, 2000.0))
+    monkeypatch.setattr(speed_table, "time", SimpleNamespace(time=lambda: next(clock)))
     table = SpeedTable(tmp_path / "speeds.json")
     table.record("hat_s_x4", "mps", "fp16", REQUEST, 3.0)
     table.record("hat_s_x4", "coreml", "fp16", REQUEST, 1.0)
