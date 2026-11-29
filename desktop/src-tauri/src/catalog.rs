@@ -215,6 +215,33 @@ mod tests {
     }
 
     #[test]
+    fn a_catalog_without_the_family_fields_loads_with_their_defaults() {
+        let mut manifest: serde_json::Value = serde_json::from_str(CATALOG_JSON).unwrap();
+        for model in manifest["models"].as_array_mut().unwrap() {
+            let fields = model.as_object_mut().unwrap();
+            for name in ["family", "variant", "relative_time"] {
+                fields.remove(name);
+            }
+        }
+        let catalog: CatalogManifest = serde_json::from_value(manifest).unwrap();
+        assert!(catalog
+            .models
+            .iter()
+            .all(|model| model.family.is_empty() && model.variant.is_empty()));
+        assert!(catalog
+            .models
+            .iter()
+            .all(|model| model.relative_time == 0.0));
+        // The shipped catalog carries the fields: HAT's two sizes are a family.
+        let shipped: CatalogManifest = serde_json::from_str(CATALOG_JSON).unwrap();
+        let small = shipped.models.iter().find(|m| m.model_id == "hat_s_x4");
+        assert_eq!(
+            small.map(|m| (m.family.as_str(), m.variant.as_str())),
+            Some(("hat", "Small"))
+        );
+    }
+
+    #[test]
     fn an_interpolation_bundle_counts_as_installed_only_with_its_exact_size() {
         let directory = tempfile::tempdir().unwrap();
         let paths = AppPaths::under(directory.path());

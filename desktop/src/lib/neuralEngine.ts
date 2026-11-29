@@ -148,6 +148,10 @@ export function runsOnAccelerator(
 export interface FitLine {
   fit: Fit;
   text: string;
+  /** The unit the model runs on, as the text names it: the device, or its accelerator. */
+  unit: string;
+  /** The memory of the device the model runs on, in bytes; 0 when it reports none. */
+  total_memory: number;
 }
 
 /** How a model fits the selected hardware, worded for the details pane and the list rows. */
@@ -168,7 +172,8 @@ export function fitLine(
   const fit = fitFor(model, used);
   if (fit === 'unknown' || !used) return undefined;
   const accelerator = runsOnAccelerator(settings, capabilities, model.architecture);
-  return { fit, text: `${FIT_LABELS[fit]} · ${accelerator ?? used.name}` };
+  const unit = accelerator ?? used.name;
+  return { fit, text: `${FIT_LABELS[fit]} · ${unit}`, unit, total_memory: used.total_memory };
 }
 
 /** Name interpolation only when it runs on a different unit from the upscale. */

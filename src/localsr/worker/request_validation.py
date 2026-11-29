@@ -228,6 +228,7 @@ _SCHEMA = _load_schema()
 _IMAGE_JOB_SPEC = _compile_request_spec(_SCHEMA, "jobRequest")
 _VIDEO_JOB_SPEC = _compile_request_spec(_SCHEMA, "videoJobRequest")
 _EDIT_JOB_SPEC = _compile_request_spec(_SCHEMA, "editJobRequest")
+_MODEL_SPEEDS_SPEC = _compile_request_spec(_SCHEMA, "modelSpeedsRequest")
 _PATCH_SPEC = _compile_request_spec(_SCHEMA, "patchRequest")
 _PATCH_REGION_SPEC = _compile_object_spec(
     _SCHEMA,
@@ -420,6 +421,10 @@ def validate_edit_job(data: Any) -> None:
             'The edit job request has an invalid "edit_vram_limit_mb": '
             f"it must be 0 or at least 1024, not {vram_limit}."
         )
+
+
+def validate_model_speeds_request(data: Any) -> None:
+    _validate_object(data, _MODEL_SPEEDS_SPEC, "model speeds request")
 
 
 def validate_patch_request(data: Any) -> None:

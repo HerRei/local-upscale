@@ -24,6 +24,18 @@ pub struct NewJob {
     pub ui_json: String,
 }
 
+/// A completed job as the model library reads it: the request, its source's size and
+/// frame count, and the seconds it took.
+#[derive(Clone, Debug)]
+pub struct FinishedRun {
+    pub request_json: String,
+    pub width: u32,
+    pub height: u32,
+    pub frame_count: u64,
+    pub hdr: String,
+    pub elapsed_seconds: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingJob {
     pub id: String,
@@ -867,6 +879,28 @@ impl Database {
             }
         }
         Ok(Some(total))
+    }
+
+    /// The newest completed, measured jobs with what the model library reads of them, newest
+    /// first: the request, the source's size and frame count, and the seconds it took.
+    pub fn finished_runs(&self, limit: u32) -> AppResult<Vec<FinishedRun>> {
+        let mut statement = self.connection.prepare(
+            "SELECT jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds
+               FROM jobs JOIN media ON media.id = jobs.media_id
+              WHERE jobs.status='completed' AND jobs.elapsed_seconds > 0
+              ORDER BY jobs.updated_at DESC, jobs.rowid DESC LIMIT ?1",
+        )?;
+        let rows = statement.query_map([limit], |row| {
+            Ok(FinishedRun {
+                request_json: row.get(0)?,
+                width: row.get(1)?,
+                height: row.get(2)?,
+                frame_count: u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
+                hdr: row.get(4)?,
+                elapsed_seconds: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// Every completed, measured job as (work profile, units, seconds), newest first.

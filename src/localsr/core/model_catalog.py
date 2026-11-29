@@ -107,6 +107,13 @@ class CatalogModel:
     # False keeps a checkpoint out of the Quick and Best presets: the library offers it,
     # and a user can pin it, but no preset picks it on its own (a slow specialist).
     preset_eligible: bool = True
+    # Models that are sizes of one design share a family; `variant` names the size in plain
+    # words ("Small", "Large"), so the library can offer the sizes side by side.
+    family: str = ""
+    variant: str = ""
+    # Seconds per megapixel of output relative to Real-ESRGAN x4 (1.0), measured by us; 0
+    # means not measured, and the model gets no estimated time in the library.
+    relative_time: float = 0.0
 
     @property
     def stage_kind(self) -> str:
@@ -219,6 +226,8 @@ FACE_DETECTOR_MODEL = CatalogModel(
 MODEL_CATALOG = (
     CatalogModel(
         model_id="hat_s_x4",
+        family="hat",
+        variant="Small",
         role="Lighter HAT for laptops and small GPUs",
         stage="upscale",
         name="HAT-S ×4 — Slim",
@@ -241,6 +250,8 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="hat_l_x4_imagenet",
+        family="hat",
+        variant="Large",
         role="Highest fidelity on clean sources; slow",
         stage="upscale",
         name="HAT-L ×4 ImageNet — Large",
@@ -263,11 +274,11 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="denoise_realplksr_1x",
-        role="Fast photo denoising",
+        role="Photo denoising",
         stage="restore",
         name="RealPLKSR Denoise — Slim",
         filename="1xDeNoise_realplksr_otf.pth",
-        description="A very fast, lightweight denoising model trained on Nomosv2 to rapidly clean up noisy photos.",
+        description="A lightweight denoising model trained on Nomosv2 to clean up noisy photos.",
         size_bytes=29_559_554,
         sha256="f4774fbe13ceaa9df390343c2baaa980061458ef27292fa6aca6740d87608a8e",
         download_url="https://github.com/Phhofm/models/releases/download/1xDeNoise_realplksr_otf/1xDeNoise_realplksr_otf.pth",
@@ -378,6 +389,8 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="localsr_quick_x4_v1",
+        family="localsr_photo",
+        variant="Small",
         role="Fast everyday photos; Neural Engine and tiny download",
         stage="upscale",
         name="LocalSR Photo S",
@@ -409,6 +422,8 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="localsr_best_x4_v1",
+        family="localsr_photo",
+        variant="Medium",
         role="Detailed photos and soft camera shots; Neural Engine",
         stage="upscale",
         name="LocalSR Photo M",
@@ -949,6 +964,8 @@ class CatalogVideoModel:
     # Speed 0 is slower than any frame-by-frame model. Quality 0 means not rated.
     quality_tier: int = 0
     speed_tier: int = 0
+    # The size in plain words when the family has several members ("Full detail", "Compact").
+    variant: str = ""
 
     @property
     def total_size_bytes(self) -> int:
@@ -987,6 +1004,7 @@ _FLASHVSR_BASE = (
 VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id="seedvr2_3b",
+        variant="Full detail",
         name="SeedVR2-3B — Labs",
         description=(
             "Experimental 3B FP16 video restoration for powerful hardware. Supports "
@@ -1018,6 +1036,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="seedvr2_3b_fp8",
+        variant="Compact",
         name="SeedVR2-3B FP8 — Labs",
         description=(
             "Experimental 3B FP8 video restoration for powerful NVIDIA CUDA or AMD ROCm GPUs. "

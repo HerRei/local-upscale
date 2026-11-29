@@ -141,10 +141,29 @@
   with the models your Quality choice picks, and starts nothing. Pin one to keep it in
   the menu, or Duplicate it to My recipes. The empty start screen links to them with "or
   start from a workflow…".
-- **Example pictures in the Model library.** The fix models and the photo and
-  illustration upscalers show a before and after picture, made with the model itself
-  from a CC0 or public-domain source; Before and After switch between them. The
-  recommended workflows show theirs on their card.
+- **Example pictures in the Model library.** Every model that runs on a Mac, and the video
+  and frame interpolation models, show a before and after picture, made with the model itself
+  from a CC0 or public-domain source. Before and After switch between them (hold the picture
+  for Before). A model that comes in several sizes, such as HAT-S and HAT-L or LocalSR Photo S
+  and M, gets a third button that flips to the other size on the same picture. Colour, Low
+  light and Remove background also show the whole photo, with Whole and Detail; a cut-out lies
+  on the checkered background. About this picture names the source, author and licence, the
+  settings, and what we did to the picture; Source opens its page. The models still waiting
+  for a picture (SeedVR2, the editing models, Reflections) show a size's picture where one
+  exists, and none otherwise. The recommended workflows show theirs on their card. The
+  sources are credited in THIRD_PARTY_NOTICES.md.
+- **Ratings that say what a model takes on your computer.** The Model library no longer shows
+  Quality and Speed dots. A row says what the model is for, how long one job takes here, and
+  whether it fits: a time such as `≈ 25 s`, with `measured here` when it comes from your own
+  jobs or the Benchmark, and `estimate` when LocalSR scaled it from another model's speed on
+  the same device. The list head names the job (a 1 MP photo enlarged by the model's own
+  scale, a 12 MP photo for a fix, or the open photo when you came from a job). Video and Edit
+  rows show the typical time of your own finished jobs per frame or per edit, after two. A
+  model nothing was measured for has an empty cell, and its details say how a time appears.
+  The details open on Time here with the memory need against what your computer has, a line
+  saying where the time comes from, and, for a model that comes in several sizes (HAT, LocalSR
+  Photo, SeedVR2-3B, the Qwen and FLUX edit sizes), Sizes of this model: name, download, time
+  and fit side by side, one click to switch.
 - **Prompt examples for Edit.** With FLUX.2 klein 4B and Qwen Image Edit 2511, Examples
   beside What to change offers the prompts that passed our tests on them; today that is
   Colour. Choosing one replaces your text, and ⌘Z brings it back.

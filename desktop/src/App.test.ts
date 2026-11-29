@@ -252,6 +252,10 @@ const api = vi.hoisted(() => ({
   })),
   openModelLicense: vi.fn(async () => undefined),
   openModelSource: vi.fn(async () => undefined),
+  openExampleSource: vi.fn(async () => undefined),
+  modelSpeeds: vi.fn(
+    async () => ({ speeds: [], runs: [] }) as import('./lib/modelTime').ModelSpeedsAnswer,
+  ),
   openResult: vi.fn(async () => undefined),
   openUserGuide: vi.fn(async () => undefined),
   useResultAsInput: vi.fn(async (): Promise<string> => 'new-input'),
@@ -3143,6 +3147,18 @@ describe('LocalSR desktop interface', () => {
   it('selects the active video model and marks it Chosen when opening the library', async () => {
     const flashJob = flashSnapshot(16);
     flashJob.settings.selected_video_model_id = 'flashvsr_v11';
+    // One video model has finished jobs on this computer, the other none: a time or no time.
+    api.modelSpeeds.mockResolvedValueOnce({
+      speeds: [],
+      runs: [
+        {
+          model_id: 'flashvsr_v11',
+          unit: 'frame',
+          seconds: 1.4,
+          detail: { width: 480, height: 270, target_resolution: 1080 },
+        },
+      ],
+    });
     const user = await mountWith(flashJob);
     await openPlanSheet(user);
     await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
@@ -3150,11 +3166,11 @@ describe('LocalSR desktop interface', () => {
     const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
     expect(flashRow.getAttribute('aria-pressed')).toBe('true');
     expect(within(flashRow).getByText('Chosen')).toBeTruthy();
-    expect(flashRow.textContent).toContain('Quality: 3 out of 4');
-    expect(flashRow.textContent).toContain('Speed: 1 out of 4');
+    await waitFor(() => expect(flashRow.textContent).toContain('≈ 1.4 s'));
+    expect(flashRow.textContent).toContain('per frame');
+    expect(flashRow.textContent).not.toMatch(/Quality|Speed/);
     const seedRow = within(library).getByRole('button', { name: /^SeedVR2-3B — Labs/ });
-    expect(seedRow.textContent).toContain('Quality: 4 out of 4');
-    expect(seedRow.textContent).toContain('Speed: 0 out of 4');
+    expect(seedRow.textContent).not.toMatch(/≈|per frame|Quality|Speed/);
     await user.click(within(library).getByRole('button', { name: 'Close model library' }));
 
     // Video Same size has no video rows in For this job and no Use for this job in Video (Labs).

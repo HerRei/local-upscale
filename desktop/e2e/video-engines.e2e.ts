@@ -39,7 +39,20 @@ async function openUpscalerLibrary(page: Page): Promise<Locator> {
 test('FlashVSR is chosen from the library on a Mac that can run it, with its own memory panel', async ({
   page,
 }) => {
-  await openApp(page, mac);
+  // FlashVSR has finished jobs on this Mac, SeedVR2-3B none.
+  await openApp(page, {
+    ...mac,
+    modelSpeeds: {
+      runs: [
+        {
+          model_id: 'flashvsr_v11',
+          unit: 'frame',
+          seconds: 1.4,
+          detail: { width: 480, height: 270, target_resolution: 1080 },
+        },
+      ],
+    },
+  });
   await showPane(page, 'enhance');
   await expect(page.locator('#video-engine')).toHaveCount(0);
   await expect(page.locator('.model-output-note')).toHaveCount(0);
@@ -58,12 +71,13 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   await flashRow.click();
   await expect(flashRow).toHaveAttribute('aria-pressed', 'true');
   await expect(flashRow).toBeInViewport();
-  await expect(flashRow).toContainText('Quality: 3 out of 4');
-  await expect(flashRow).toContainText('Speed: 1 out of 4');
+  await expect(flashRow.locator('.time b')).toHaveText('≈ 1.4 s');
+  await expect(flashRow.locator('.time span').first()).toHaveText('per frame');
+  await expect(flashRow).not.toContainText(/Quality|Speed/);
 
   const seedRow = library.getByRole('button', { name: /^SeedVR2-3B — Labs/ });
-  await expect(seedRow).toContainText('Quality: 4 out of 4');
-  await expect(seedRow).toContainText('Speed: 0 out of 4');
+  await expect(seedRow.locator('.time')).toHaveText('');
+  await expect(seedRow).not.toContainText(/Quality|Speed/);
 
   await library.getByRole('button', { name: 'About Frame by frame' }).click();
   await expect(library.getByRole('tooltip').filter({ visible: true })).toContainText(

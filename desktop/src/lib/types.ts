@@ -38,6 +38,11 @@ export interface CatalogModel {
   commercial_use_allowed: boolean | null;
   /** False: the library offers it, but no preset picks it on its own. */
   preset_eligible?: boolean;
+  /** Models that are sizes of one design share a family; `variant` names the size. */
+  family?: string;
+  variant?: string;
+  /** Seconds per megapixel relative to Real-ESRGAN ×4 (1.0), measured by us; 0 or missing: not measured. */
+  relative_time?: number;
   automated_download_allowed: boolean;
   redistribution_allowed: boolean;
   attribution_required: boolean;
@@ -163,6 +168,8 @@ export interface CatalogVideoModel {
   temporal_window: number;
   temporal_overlap: number;
   summary?: string;
+  /** The size in plain words when the family has several members. */
+  variant?: string;
   /** The library's dots, rated for video models only: quality 1–4, speed 0–3. */
   quality_tier?: number;
   speed_tier?: number;

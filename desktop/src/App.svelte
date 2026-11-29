@@ -6322,6 +6322,14 @@
     openCustomEdit={() => (customEditOpen = true)}
     openLicense={openAnyLicense}
     openSource={openAnySource}
+    openExampleSource={api.openExampleSource}
+    loadSpeeds={api.modelSpeeds}
+    jobPhoto={libraryContext.slot !== 'browse' &&
+    selectedMedia?.kind === 'image' &&
+    selectedMedia.width > 0 &&
+    selectedMedia.height > 0
+      ? { width: selectedMedia.width, height: selectedMedia.height }
+      : undefined}
   />
 {/if}
 
@@ -6335,6 +6343,7 @@
     initialGroup={recipesLibraryGroup}
     busy={settingsLocked}
     close={closeRecipesLibrary}
+    openExampleSource={api.openExampleSource}
     {applyRecipe}
     {applyWorkflow}
     {togglePinRecipe}

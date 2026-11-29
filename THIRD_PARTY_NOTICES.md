@@ -192,6 +192,27 @@ commercial workflow.
   included in installers. Exact revisions and component digests are in
   `src/localsr/core/edit_catalog.json`.
 
+## Example pictures in the Model library
+
+The before and after pictures in the Model library (`desktop/src/assets/examples/`) are made by
+LocalSR itself, from the public-domain and CC0 pictures below. Every source is pinned by file
+URL and SHA-256 in `scripts/model_examples/sources.json`; the library shows each picture's
+source, author and licence under About this picture. Each picture is reduced, cropped or
+degraded by us as its own notes say. CC0 pictures need no credit; they are listed anyway.
+
+- **Clothes line in use, Nowa Huta** — Mateusz Konieczny, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg>
+- **Cartoon elephant (Lemmling-Cartoon-elephant.svg)** — lemmling (Openclipart), CC0-1.0. <https://commons.wikimedia.org/wiki/File:Lemmling-Cartoon-elephant.svg>
+- **Strawberries ISO denoise test, ISO 12800 photo untouched JPEG from camera** — Alexis Jazz, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Strawberries_ISO_denoise_test,_ISO_12800_photo_untouched_JPEG_from_camera.jpg>
+- **Plaque place des Jacobins, Nantes** — Kalepom, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Plaque_place_des_Jacobins,_Nantes.jpg>
+- **Plaque rue la Bourdonnais, Nantes** — Kalepom, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Plaque_rue_la_Bourdonnais,_Nantes.jpg>
+- **Chicago's Michigan Avenue by John Vachon, 1940** — John Vachon (Farm Security Administration), Public domain (PD-USGov-FSA). <https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg>
+- **Abraham Lincoln O-77 matte collodion print** — Alexander Gardner, Public domain. <https://commons.wikimedia.org/wiki/File:Abraham_Lincoln_O-77_matte_collodion_print.jpg>
+- **Squirrel in Jardin botanique Roger-Van den Hende, Quebec city, Canada** — Wilfredor, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Squirrel_in_Jardin_botanique_Roger-Van_den_Hende,_Quebec_city,_Canada.jpg>
+- **Fairfax Street York Jun26** — Malcolmxl5, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Fairfax_Street_York_Jun26.jpg>
+- **Reading mail at night (Unsplash)** — Jay Wennington, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Reading_mail_at_night_(Unsplash).jpg>
+- **View of Braga Street in Bandung 2, 13 June 2024** — Jeromi Mikhael, CC0-1.0. <https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm>
+- **Designer apparel in retail store window with reflection of photographer** — Tomwsulcer, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Designer_apparel_in_retail_store_window_with_reflection_of_photographer.jpg>
+
 ## AMD ROCm MIT notice
 
 Copyright (C) Advanced Micro Devices, Inc.

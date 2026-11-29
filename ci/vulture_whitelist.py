@@ -198,3 +198,11 @@ PatchRequest
 tile_sample_min_size
 tile_latent_min_size
 _.compress_type  # zipfile reads ZipInfo.compress_type when it writes the entry
+
+# Model library times (engine feature model_speeds): the request message the Rust host sends,
+# parsed through the schema by request_validation.validate_model_speeds_request.
+ModelSpeedsRequest
+
+# Catalog weight measured against Real-ESRGAN x4 (task M0): exported with the catalog by
+# asdict and read by the model library's time estimate.
+relative_time

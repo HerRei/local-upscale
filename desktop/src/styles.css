@@ -3896,15 +3896,37 @@ select {
     object-fit: none;
   }
 }
+/* A whole picture is fitted, never cropped, at every pixel density. */
+.example-frame img.whole {
+  object-fit: contain;
+}
+/* A cut-out lies on the viewer's checkered background. */
+.example-frame.checker {
+  background-color: var(--stage);
+  background-image:
+    linear-gradient(45deg, var(--well-checker) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--well-checker) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--well-checker) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--well-checker) 75%);
+  background-size: 24px 24px;
+  background-position:
+    0 0,
+    0 12px,
+    12px -12px,
+    -12px 0;
+}
 .example-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
 }
 .example-switch {
   flex-shrink: 0;
-  grid-template-columns: auto auto;
+  grid-auto-columns: auto;
+  grid-auto-flow: column;
+  grid-template-columns: none;
 }
 .example-switch button {
   min-height: 26px;
@@ -3914,7 +3936,39 @@ select {
   min-width: 0;
   color: var(--secondary);
   font-size: calc(11px * var(--ui-scale));
-  text-align: right;
+}
+.example-about {
+  min-height: 24px;
+  font-size: calc(11px * var(--ui-scale));
+}
+.example-provenance {
+  display: grid;
+  gap: 6px;
+  width: 312px;
+  max-width: 100%;
+}
+.kv.example-kv div {
+  grid-template-columns: 76px minmax(0, 1fr);
+}
+.kv.example-kv dd {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.kv.example-kv dd .link-button {
+  display: inline;
+}
+.example-provenance .link-button {
+  min-height: 24px;
+}
+.example-source {
+  display: block;
+  color: var(--secondary);
+}
+.example-honest {
+  margin: 0;
+  color: var(--secondary);
+  font-size: calc(11px * var(--ui-scale));
 }
 
 /* Model library: quality state, content, fix chips, plan card */
@@ -4456,7 +4510,7 @@ select {
   flex: 0 0 auto;
   width: 100%;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 124px 96px;
+  grid-template-columns: minmax(0, 1fr) 92px 96px;
   gap: 12px;
   align-items: center;
   min-height: 68px;
@@ -4487,34 +4541,6 @@ select {
   flex-wrap: wrap;
   gap: 5px;
   margin-top: 6px;
-}
-.meters {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.meter {
-  display: grid;
-  grid-template-columns: 42px 1fr;
-  align-items: center;
-  gap: 6px;
-  color: var(--secondary);
-  font-size: calc(10px * var(--ui-scale));
-}
-.dots {
-  display: flex;
-  gap: 3px;
-}
-.dots i {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  border: 1px solid var(--surface-border);
-  background: transparent;
-}
-.dots i.f {
-  border-color: var(--meter-dot-fill);
-  background: var(--meter-dot-fill);
 }
 .row.dimmed .name,
 .row.dimmed .role {
@@ -4659,6 +4685,34 @@ select {
   margin-top: 2px;
   color: var(--secondary);
   font-size: calc(11px * var(--ui-scale));
+}
+/* The name and its role take one line each, so the picture below stays in one place. */
+.detail .title-block {
+  flex-shrink: 0;
+  min-width: 0;
+}
+.detail .title-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: calc(20px * var(--ui-scale));
+}
+.detail .title-line h3 {
+  min-width: 0;
+  overflow: hidden;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.detail .title-line .pill {
+  flex: none;
+  margin-left: auto;
+}
+.detail .title-block .role {
+  overflow: hidden;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .detail .model-description {
   margin: 0;
@@ -5827,4 +5881,118 @@ label.setting-label {
 .patch-action:hover,
 .patch-link:hover {
   background: var(--hover);
+}
+
+/* Model library: the times a rating gives, and the sizes of one design side by side */
+.row .time b {
+  font-variant-numeric: tabular-nums;
+}
+.row .time {
+  min-width: 0;
+}
+.row .time span {
+  display: block;
+  color: var(--secondary);
+  font-size: calc(11px * var(--ui-scale));
+}
+.time-basis {
+  margin: 0;
+  color: var(--secondary);
+  font-size: calc(11px * var(--ui-scale));
+}
+.facts dd small {
+  display: block;
+  margin-top: 1px;
+  overflow: hidden;
+  color: var(--secondary);
+  font-size: calc(10px * var(--ui-scale));
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+.sizes {
+  flex-shrink: 0;
+  display: grid;
+  gap: 2px;
+}
+.sizes .sizes-head {
+  flex: none;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  justify-content: flex-start;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sizes ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.size-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: calc(11px * var(--ui-scale));
+  text-align: left;
+}
+.size-line:hover .size-variant {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.size-line i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.size-line i.on {
+  background: var(--success-strong);
+}
+.size-line i {
+  flex: none;
+}
+.size-variant {
+  flex: none;
+  white-space: nowrap;
+}
+.size-need:empty {
+  display: none;
+}
+.size-tag {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--secondary);
+  font:
+    500 calc(10px * var(--ui-scale)) ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.size-download,
+.size-need,
+.size-end {
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.size-end {
+  min-width: 56px;
+  color: var(--text);
+}
+.size-end.note {
+  color: var(--secondary);
+}
+@media (forced-colors: active) {
+  .size-line i.on {
+    background: CanvasText;
+  }
 }

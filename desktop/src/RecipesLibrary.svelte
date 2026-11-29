@@ -24,6 +24,8 @@
   export let initialGroup: 'my' | 'recommended' | 'photo' | 'video' | undefined = undefined;
   export let busy = false;
   export let close: () => void;
+  /** Opens the page of an example picture's source. */
+  export let openExampleSource: (sourceId: string) => Promise<void> = async () => undefined;
   export let applyRecipe: (recipe: Recipe) => void;
   export let applyWorkflow: (workflow: Workflow) => void = () => {};
   export let togglePinRecipe: (id: string) => void;
@@ -651,6 +653,7 @@
                   { example: workflowCard.example, borrowed: false },
                   snapshot.catalog.models,
                 )}
+                openSource={openExampleSource}
               />
             {/key}
           {/if}

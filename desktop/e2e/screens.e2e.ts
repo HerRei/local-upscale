@@ -12,7 +12,9 @@ import {
   glassMid,
   kandinsky,
   kandinskyMid,
+  photoTimes,
   qwenMac16,
+  qwenMac36,
   ready,
   scratched,
   scratchedModel,
@@ -400,6 +402,105 @@ test.describe('screens @visual', () => {
       'Downloads · 3 active · 1 waiting',
     );
     await shoot(page, 'library-downloads');
+  });
+
+  test('library example: DDColor, the whole photo, with About this picture open', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    await library.getByRole('button', { name: /^DDColor/ }).click();
+    await expect(library.getByRole('radio', { name: 'Whole' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await library.getByRole('button', { name: 'About this picture' }).click();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-example-whole');
+  });
+
+  test('library example: the cut-out of BiRefNet on the checkered background', async ({ page }) => {
+    await openApp(page, {
+      ...cutout,
+      installed: [...(cutout.installed ?? []), 'birefnet_general'],
+    });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Installed/ }).click();
+    await library.getByRole('button', { name: /^BiRefNet/ }).click();
+    await expect(library.locator('.example-frame.checker')).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-example-cutout');
+  });
+
+  test('library example: a video model shows one frame', async ({ page }) => {
+    await openApp(page, ready);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Video/ }).click();
+    await library.getByRole('button', { name: /^FlashVSR/ }).click();
+    await expect(library.getByText('Example · one video frame')).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-video-example');
+  });
+
+  test('library example: HAT-S flipped to HAT-L, with the source behind About this picture', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Upscale photos/ }).click();
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await library.getByRole('radio', { name: 'Large' }).click();
+    await library.getByRole('button', { name: 'About this picture' }).click();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-example-sizes');
+  });
+
+  test('library photo times: measured, estimate and none, HAT-S with its sizes', async ({
+    page,
+  }) => {
+    await openApp(page, photoTimes);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Upscale photos/ }).click();
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await expect(library.getByRole('radio', { name: 'Large' })).toBeVisible();
+    await library
+      .getByRole('list', { name: 'Sizes of this model' })
+      .evaluate((list) => list.scrollIntoView({ block: 'center' }));
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-photo-times');
+  });
+
+  test('library with no speeds: empty cells and an empty head', async ({ page }) => {
+    await openApp(page, ready);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Upscale photos/ }).click();
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await expect(library.getByText('No time yet', { exact: true })).toBeVisible();
+    await library
+      .getByRole('list', { name: 'Sizes of this model' })
+      .evaluate((list) => list.scrollIntoView({ block: 'center' }));
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-no-times');
+  });
+
+  test('library edit sizes: Qwen Balanced with the picture and six sizes', async ({ page }) => {
+    await openApp(page, qwenMac36);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
+    await library.getByRole('button', { name: /^Balanced\s*Q4_K_M/ }).click();
+    await library
+      .getByRole('list', { name: 'Sizes of this model' })
+      .evaluate((list) => list.scrollIntoView({ block: 'center' }));
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-edit-sizes');
   });
 
   test('Edit Expert settings on Windows CUDA', async ({ page }) => {
