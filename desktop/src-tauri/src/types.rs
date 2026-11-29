@@ -54,6 +54,10 @@ pub struct CatalogModel {
     pub family: String,
     #[serde(default)]
     pub variant: String,
+    /// Seconds per megapixel relative to Real-ESRGAN x4 (1.0), measured by us; 0 for not
+    /// measured, which leaves the model without an estimated time.
+    #[serde(default)]
+    pub relative_time: f64,
     pub automated_download_allowed: bool,
     pub redistribution_allowed: bool,
     pub attribution_required: bool,

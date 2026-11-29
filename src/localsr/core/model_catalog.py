@@ -105,6 +105,9 @@ class CatalogModel:
     # words ("Small", "Large"), so the library can offer the sizes side by side.
     family: str = ""
     variant: str = ""
+    # Seconds per megapixel of output relative to Real-ESRGAN x4 (1.0), measured by us; 0
+    # means not measured, and the model gets no estimated time in the library.
+    relative_time: float = 0.0
 
     @property
     def stage_kind(self) -> str:

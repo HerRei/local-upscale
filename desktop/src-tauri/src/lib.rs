@@ -25,6 +25,7 @@ mod job_plan;
 mod launch;
 #[cfg(any(target_os = "linux", test))]
 mod media_server;
+mod model_speeds;
 mod model_storage;
 mod native_menu;
 mod output_names;
@@ -268,6 +269,7 @@ pub fn run() {
             commands::get_snapshot,
             commands::open_model_license,
             commands::open_example_source,
+            model_speeds::model_speeds,
             commands::take_launch_intents,
             commands::scan_media_folder,
             commands::add_media,

@@ -90,6 +90,11 @@ class SpeedTable:
                 best = entry
         return None if best is None else float(best["seconds"])
 
+    def entries(self, request: str) -> list[dict[str, Any]]:
+        """Every entry measured under this request, whatever it resolved to, newest first."""
+        found = [entry for entry in self._load().values() if entry["request"] == request]
+        return sorted(found, key=lambda entry: entry["updated"], reverse=True)
+
     def record(
         self, subject: str, backend: str, precision: str, request: str, seconds: float
     ) -> None:

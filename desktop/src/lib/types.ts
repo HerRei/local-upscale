@@ -41,6 +41,8 @@ export interface CatalogModel {
   /** Models that are sizes of one design share a family; `variant` names the size. */
   family?: string;
   variant?: string;
+  /** Seconds per megapixel relative to Real-ESRGAN ×4 (1.0), measured by us; 0 or missing: not measured. */
+  relative_time?: number;
   automated_download_allowed: boolean;
   redistribution_allowed: boolean;
   attribution_required: boolean;

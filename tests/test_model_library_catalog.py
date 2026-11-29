@@ -154,3 +154,13 @@ def test_models_that_are_sizes_of_one_design_share_a_family_and_name_their_size(
         "hat",
         "Large",
     )
+
+
+def test_relative_time_is_a_measured_weight_that_defaults_to_not_measured() -> None:
+    from scripts.export_desktop_catalog import build_manifest
+
+    # Until a model has been measured against Real-ESRGAN x4 it carries 0: no estimate.
+    assert all(model.relative_time >= 0 for model in MODEL_CATALOG)
+    exported = {entry["model_id"]: entry for entry in build_manifest()["models"]}
+    assert exported["hat_s_x4"]["relative_time"] == CATALOG_BY_ID["hat_s_x4"].relative_time
+    assert all("relative_time" in entry for entry in exported.values())
