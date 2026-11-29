@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count LocalSR website visits, release downloads and app update checks.
+"""Count LocalSR website visits, clicks, release downloads and app update checks.
 
 Caddy streams its JSON access log to `serve` over loopback TCP. Nothing but
 daily totals is kept: repeat requests are recognised with a salted hash whose
@@ -59,6 +59,22 @@ MAX_KEYS_PER_DAY = 500
 VISITOR_CHOSEN = ("view", "referrer", "update_check")
 OVERFLOW_KEY = "(other)"
 GITHUB_REPOSITORY = "HerRei/local-upscale"
+# Website clicks: only these names are counted (the same list sits at the top of the site's
+# count.js). A name carries no address, page or text; anything else is rejected.
+EVENT_PAGES = ("home", "models", "guide", "help", "phone", "download", "compat", "notes",
+               "demo", "privacy", "terms", "press", "compare", "other")
+EVENT_NAMES = frozenset(
+    ("dl-mac", "dl-win-cpu", "dl-win-directml", "dl-win-cuda", "dl-win-cuda-engine",
+     "dl-linux-appimage", "dl-linux-cuda", "dl-linux-rocm", "dl-linux-deb", "dl-portable-win",
+     "dl-portable-linux", "dl-android", "dl-ios", "dl-checksums", "dl-other",
+     "out-github-repo", "out-github-releases", "out-github-issues", "out-github-models",
+     "out-huggingface", "out-discord", "out-reddit", "out-hermesreisner", "out-other",
+     "home-hero-download", "home-header-download", "home-header-app", "share-link",
+     "theme-toggle", "menu-open")
+    + tuple(f"{zone}-{page}" for zone in ("nav", "foot", "link") for page in EVENT_PAGES)
+)
+# One visitor and day may add this many clicks; further ones are ignored.
+MAX_EVENTS_PER_VISITOR = 60
 
 
 def day_of(ts: float) -> str:
@@ -99,6 +115,11 @@ def classify(entry: dict) -> tuple[str, str, list[tuple[str, str]]] | None:
         referrer = arg("r").lower()
         if referrer and referrer not in OWN_HOSTS and HOSTNAME.fullmatch(referrer):
             counts.append(("referrer", referrer))
+    elif path == "/ev" and status == 204:
+        name = arg("e")
+        if not agent or BOT.search(agent) or name not in EVENT_NAMES:
+            return None
+        counts = [("event", name)]
     elif path == "/ping/update-check" and status == 204:
         values = [arg("v"), arg("t"), arg("c")]
         if not all(TOKEN.fullmatch(v) for v in values):
@@ -170,6 +191,19 @@ class Store:
                 visitor = hashlib.sha256(
                     self._salt(day) + ip.encode() + b"\0" + agent.encode()
                 ).hexdigest()[:32]
+                if counts[0][0] == "event":
+                    # Rate limit: one marker row per click, removed with the other hashes.
+                    used = self.db.execute(
+                        "SELECT COUNT(*) FROM seen WHERE day = ? AND kind = 'event_rate' "
+                        "AND visitor = ?", (day, visitor)).fetchone()[0]
+                    if used >= MAX_EVENTS_PER_VISITOR:
+                        self.db.execute("COMMIT")
+                        self.pruned_for = today
+                        return False
+                    self.db.execute(
+                        "INSERT INTO seen VALUES (?, 'event_rate', ?, ?)",
+                        (day, str(used), visitor),
+                    )
                 for kind, key in counts:
                     key = self._bounded(day, kind, key)
                     new = self.db.execute(
@@ -297,6 +331,7 @@ def summary(db: sqlite3.Connection, today: str) -> dict:
     }
     totals = {"visitors": 0, "views": 0, "downloads": 0, "update_checks": 0}
     by_file: dict[str, list[int]] = {}
+    events: dict[str, list[int]] = {}
     for day, kind, key, uniques, requests in rows("SELECT * FROM daily"):
         slot = daily.get(day)
         if kind == "visitor":
@@ -314,6 +349,12 @@ def summary(db: sqlite3.Connection, today: str) -> dict:
                 by_file[key][1] += uniques
             if slot:
                 slot["downloads"] += uniques
+        elif kind == "event":
+            row = events.setdefault(key, [0, 0, 0])
+            row[0] += requests
+            if day >= month:
+                row[1] += requests
+                row[2] += uniques
         elif kind == "update_check":
             totals["update_checks"] += requests
         elif kind == "install" and slot:
@@ -329,6 +370,11 @@ def summary(db: sqlite3.Connection, today: str) -> dict:
              for k, (a, m) in by_file.items()),
             key=lambda item: item["file"],
             reverse=True,
+        ),
+        "events": sorted(
+            ({"event": k, "all_time": a, "last_30_days": m, "visitor_days_30": u}
+             for k, (a, m, u) in events.items()),
+            key=lambda item: (-item["last_30_days"], item["event"]),
         ),
         "pages": rows(
             "SELECT key, SUM(requests), SUM(uniques) FROM daily WHERE kind = 'view' AND day >= ? "
@@ -396,6 +442,8 @@ td.bar{{position:relative;min-width:140px}}td.bar span{{position:absolute;inset:
 <h2>Downloads by file</h2><div class=wrap>{table(["File", "Kind", "All time", "Last 30 days"], [(d["file"], d["group"], d["all_time"], d["last_30_days"]) for d in data["downloads"]])}</div>
 <h2>App versions checking for updates, last 7 days</h2><p class=mute>Install-days: one per install per day.</p>
 <div class=wrap>{table(["Version · target · channel", "Install-days", "Last seen"], data["versions"])}</div>
+<h2>Clicks, last 30 days</h2><p class=mute>Counted by name only. Visitor-days: one per visitor, day and name.</p>
+<div class=wrap>{table(["Click", "Clicks", "Visitor-days", "All time"], [(d["event"], d["last_30_days"], d["visitor_days_30"], d["all_time"]) for d in data["events"]])}</div>
 <h2>Pages, last 30 days</h2><div class=wrap>{table(["Page", "Views", "Visitors"], data["pages"])}</div>
 <h2>Referring websites, last 30 days</h2><div class=wrap>{table(["Website", "Visitors"], data["referrers"])}</div>
 </html>"""

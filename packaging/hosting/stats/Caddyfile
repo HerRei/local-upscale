@@ -25,13 +25,13 @@ http://:8788 {
     header @immutable Cache-Control "public, max-age=31536000, immutable"
 
     # Counting endpoints: the request itself is the count (see localsr-stats).
-    @count path /hit /ping/update-check
+    @count path /hit /ev /ping/update-check
     header @count Cache-Control no-store
     respond @count 204
 
     # Only counted paths leave Caddy, and only to the loopback collector.
     # No access log is written to disk.
-    @uncounted not path /hit /ping/update-check /releases/*
+    @uncounted not path /hit /ev /ping/update-check /releases/*
     log_skip @uncounted
     log {
         output net 127.0.0.1:8791 {

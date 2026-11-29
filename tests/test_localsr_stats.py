@@ -224,3 +224,63 @@ def test_github_downloads_add_only_growth_to_the_daily_totals(tmp_path):
     summary = stats.summary(store.db, stats.day_of(NOW))
     assert summary["totals"]["downloads"] == 9
     assert {row["file"]: row["group"] for row in summary["downloads"]}[assets[0][0]] == "Installers"
+
+
+def test_clicks_count_allow_listed_names_per_day_and_visitor(tmp_path):
+    store = stats.Store(tmp_path / "s.db")
+    assert store.record(entry("/ev?e=dl-win-cuda"), NOW)
+    assert store.record(entry("/ev?e=dl-win-cuda"), NOW)
+    assert store.record(entry("/ev?e=dl-win-cuda", ip="198.51.100.2"), NOW)
+    assert store.record(entry("/ev?e=out-github-repo"), NOW)
+    assert store.record(entry("/ev?e=nav-guide"), NOW)
+    counts = daily(store)
+    assert counts[("event", "dl-win-cuda")] == (2, 3)
+    assert counts[("event", "out-github-repo")] == (1, 1)
+    # Clicks are not visits.
+    assert ("visitor", "") not in counts and not [k for k in counts if k[0] == "view"]
+    data = stats.summary(store.db, stats.day_of(NOW))
+    assert data["events"][0] == {
+        "event": "dl-win-cuda",
+        "all_time": 3,
+        "last_30_days": 3,
+        "visitor_days_30": 2,
+    }
+    assert "dl-win-cuda" in stats.render(data, NOW)
+
+
+def test_clicks_reject_unknown_names_bots_and_other_requests(tmp_path):
+    store = stats.Store(tmp_path / "s.db")
+    rejected = [
+        entry("/ev?e=made-up"),
+        entry("/ev?e=https://evil.example/x"),
+        entry("/ev?e=dl-mac%0A"),
+        entry("/ev?e=DL-MAC"),
+        entry("/ev"),
+        entry("/ev?e=dl-mac", agent="Googlebot/2.1"),
+        entry("/ev?e=dl-mac", agent=""),
+        entry("/ev?e=dl-mac", status=405),
+        {
+            **entry("/ev?e=dl-mac"),
+            "request": {**entry("/ev?e=dl-mac")["request"], "method": "POST"},
+        },
+    ]
+    assert not any(store.record(e, NOW) for e in rejected)
+    assert daily(store) == {}
+
+
+def test_clicks_are_rate_limited_per_visitor_and_day(tmp_path):
+    store = stats.Store(tmp_path / "s.db")
+    limit = stats.MAX_EVENTS_PER_VISITOR
+    results = [store.record(entry("/ev?e=link-home"), NOW) for _ in range(limit + 5)]
+    assert results.count(True) == limit
+    assert store.record(entry("/ev?e=link-home", ip="198.51.100.9"), NOW)
+    assert daily(store)[("event", "link-home")] == (2, limit + 1)
+    # The limit markers are deleted with the other hashes.
+    later = NOW + 3 * 86400
+    store.record(entry("/ev?e=link-home", ts=later), later)
+    assert (
+        store.db.execute(
+            "SELECT COUNT(*) FROM seen WHERE day < ?", (stats.day_of(later),)
+        ).fetchone()[0]
+        == 0
+    )
