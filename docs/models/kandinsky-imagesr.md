@@ -6,8 +6,8 @@ baked modulation, and the Q8_0 GGUF) were published on 28 November 2026. One
 transformer serves three modes: **×1** enhances a photo at its own size, **×2** and **×4**
 upscale it. A **Creativity** level from 0 to 8 says how far the model may move from the photo:
 0 stays closest, 8 invents the most detail; 4 is the release default. The window offers three
-stops, Faithful (0), Balanced (4) and Creative (8); a recipe may hold any whole level. It is Labs: new, slow, and
-measured on one Mac so far.
+stops, Faithful (0), Balanced (4) and Creative (8); a recipe may hold any whole level. It is Labs: new and slow; measured
+on one Mac and one AMD card so far.
 
 ## Files
 
@@ -68,7 +68,8 @@ The engine admits a job before it loads the model:
 DirectML, Intel XPU and OpenVINO devices cannot run it. The CUDA and ROCm figures are the
 release's measured peaks with compiled kernels (5.92 GiB for Q8, 9.35 GiB for BF16 at ×4 on an
 H100) plus the 1.9 GiB that its eager, uncompiled runs needed more in the release's own
-comparison, which is how LocalSR runs it; they still have to be measured on a 16 GB AMD card.
+comparison, which is how LocalSR runs it. On a 16 GB AMD card (below) Q8 peaked at 11.2 GiB
+allocated and also finished when PyTorch was held to 8 GiB.
 
 ## Measurements
 
@@ -93,6 +94,16 @@ a low system load; runs during heavy load took up to three times as long.
 - The BF16 variant was not measured on the Mac (a 16 GB Mac has no room for it next to the
   rest), and Q8 was not compared with BF16 on these photos. The release reports 50.1–53.9 dB
   between Q8_0 and BF16 for an earlier ×2/×4 bundle.
+
+AMD Radeon RX 9060 XT with 16 GB (Linux, ROCm 7.2, PyTorch 2.14.1), Q8 weights, BF16 compute,
+one CC0 photo of 1224 × 918 at ×2 and Creativity 4, 9 tiles, measured on 29 November 2026:
+
+- About 10 s per tile once warm, so about 1.5 minutes for the photo.
+- The first tile took 492 s: on a first run at a new size ROCm compiles GPU kernels for several
+  minutes. Later runs at that size start at once.
+- Graphics memory: 11.2 GiB allocated at the peak (14.9 GiB with PyTorch's cache). With PyTorch
+  held to 8 GiB the photo finished at the same speed, at 7.4 GiB allocated; the picture then
+  differed slightly, at about the level of the VAE's tiled fallback.
 
 What the results looked like (comparison sheets of the run; LocalSR Photo S and NomosWebPhoto,
 the photo presets' models, on the same inputs):

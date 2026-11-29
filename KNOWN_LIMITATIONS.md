@@ -136,8 +136,9 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   strongly compressed JPEG. The preview patch analyses the photo as it was opened, so with Dust
   & scratches painted it can differ slightly from the result where a large bright mark was
   removed. The model was not tried on drawings.
-- **Kandinsky ImageSR 2.0** is Labs, for photos only, and has been measured on one machine (an
-  M1 Pro with 16 GB). It redraws the photo: the fine detail it adds (hair, skin, fabric, brick)
+- **Kandinsky ImageSR 2.0** is Labs, for photos only, and has been measured on two machines (an
+  M1 Pro with 16 GB and an AMD RX 9060 XT with 16 GB, about 10 s a tile there; on AMD the first
+  run at a new size compiles GPU kernels for several minutes, 492 s for the first tile). It redraws the photo: the fine detail it adds (hair, skin, fabric, brick)
   is made up to fit the photo, more of it at higher Creativity. Lettering too small to read
   turned into letter-like marks at 4 and 8, and at 8 a damaged sign's "903-A" became "9035A";
   clear lettering stayed as it was. At 8 small faces in a crowd got features of their own. It
