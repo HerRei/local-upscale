@@ -41,8 +41,8 @@ pub struct SlotBook {
     context: String,
     /// One signature per step of the slot's plan.
     signatures: Vec<String>,
-    /// The same signatures without any `strength`: a step that differs only there is a
-    /// new mix of a result the engine still holds.
+    /// The same signatures without any strength (`step_base`): a step that differs only there
+    /// is a new mix of a result the engine still holds.
     bases: Vec<String>,
     /// The steps after the ones that were mixed again were left for `Update preview`.
     rest_waits: bool,
@@ -302,11 +302,14 @@ fn step_signature(stage: &crate::protocol::PipelineStageRequest) -> String {
     serde_json::to_string(stage).unwrap_or_default()
 }
 
-/// The signature of a step with its `strength` left out.
+/// The signature of a step with its strength left out: a fix's `strength` (the engine mixes
+/// the fix's whole result again) and Low light's `lowlight_strength` (it applies the photo's
+/// analysis again).
 fn step_base(stage: &crate::protocol::PipelineStageRequest) -> String {
     let mut base = stage.clone();
     if let Some(params) = base.params.as_mut() {
         params.remove(crate::commands::FIX_STRENGTH_PARAM);
+        params.remove(crate::commands::LOWLIGHT_STRENGTH_PARAM);
         if params.is_empty() {
             base.params = None;
         }

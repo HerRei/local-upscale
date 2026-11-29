@@ -24,7 +24,8 @@
       "quality": "quick",
       "fixes": ["noise"],
       "output_scale": 1,
-      "example": "noise"
+      "example": "noise",
+      "detail_extra": "Too dark as well? Tick Low light (Labs) afterwards."
     },
     {
       "id": "workflow.drawing",

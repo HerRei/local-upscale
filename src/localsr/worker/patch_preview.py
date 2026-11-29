@@ -49,6 +49,10 @@ _COLOUR_PLANES_KEPT = 16
 COLOUR_RESIDENT_MIN_TOTAL = 10 * 1024**3
 COLOUR_RESIDENT_MIN_FREE = 2 * 1024**3
 _GEOMETRIES_KEPT = 256
+# Low light's analyses of whole photos (about 110 MB each at 12 MP): the open photo and the one
+# before it.
+_LOWLIGHT_ANALYSES_KEPT = 2
+LOWLIGHT_STEP = "lowlight"
 
 FACE_NOTE = "Face restoration is not shown in the preview patch."
 MASK_NOTE = "A masked step is not shown in the preview patch."
@@ -127,6 +131,8 @@ class _Done:
     scale: int
     skipped: bool = False
     note: str = ""
+    # The step's model did not run for it (Low light reused the photo's analysis).
+    reused: bool = False
 
     @property
     def cost(self) -> int:
@@ -143,6 +149,8 @@ class PatchCache:
         self.geometries: OrderedDict[tuple, _Geometry] = OrderedDict()
         # (colour planes, picture width, picture height) per file and colour model.
         self.planes: OrderedDict[tuple, tuple[np.ndarray, int, int]] = OrderedDict()
+        # Low light's analysis of the whole photo per file, model, device and analysis size.
+        self.lowlight: OrderedDict[tuple, Any] = OrderedDict()
         # The Colour model a patch left loaded in the engine, so the next photo does not load
         # it again. The engine owns the weights; jobs, the idle release and memory pressure
         # release them there, and this only says which model the patches keep.
@@ -152,6 +160,7 @@ class PatchCache:
         self.steps.clear()
         self.geometries.clear()
         self.planes.clear()
+        self.lowlight.clear()
         self.bytes = 0
 
     def get(self, key: tuple) -> _Done | None:
@@ -417,7 +426,7 @@ class PatchRunner:
                     )
                 self.cache.put((*base_key, tuple(keys[: index + 1])), done)
                 finished.append(done)
-                self._announce(patch_id, index, stage_count, done, cached=not ran)
+                self._announce(patch_id, index, stage_count, done, cached=not ran or done.reused)
         finally:
             self.source = None
         self.emit(PatchCompleted(patch_id=patch_id, elapsed_seconds=time.monotonic() - started_at))
@@ -569,6 +578,10 @@ class PatchRunner:
             return self._run_masked(position, chip, job, working, scale, geometry, started_at)
         info = self.model_adapter.inspect(chip.model_path) if chip.model_path else None
         brings_model = step is not None and is_model_step_stage(step)
+        if chip.step_id == LOWLIGHT_STEP and info is not None:
+            result, reused = self._lowlight(chip, info, working, scale, geometry, job, source)
+            done = self._finish(result, scale, geometry, time.monotonic() - started_at)
+            return replace(done, reused=reused)
         if info is not None and info.architecture == "DDColor" and not brings_model:
             result = self._colour(chip, info, working, geometry, job, identity, frame, path)
             result_scale = scale
@@ -742,6 +755,82 @@ class PatchRunner:
         return np.ascontiguousarray(
             np.rint(coloured * 255.0).clip(0, 255).astype(np.uint8).transpose(2, 0, 1)
         )
+
+    def _lowlight(
+        self,
+        chip: PipelineStage,
+        info: Any,
+        working: np.ndarray,
+        scale: int,
+        geometry: _Geometry,
+        job: Mapping[str, Any],
+        source: tuple[tuple, int, str],
+    ) -> tuple[np.ndarray, bool]:
+        """Brighten the padded crop with the analysis of the whole photo, as the job does.
+
+        The model looks at the whole photo reduced to the job's analysis size, so the square
+        shows the job's pixels there. The analysis is kept per file, model, device and size:
+        moving the square or a new strength reapplies it and runs no model (returned True).
+        """
+        import torch
+
+        from localsr.core import lowlight
+        from localsr.worker.image_job import lowlight_network, lowlight_strength
+
+        strength = lowlight_strength(chip)
+        if strength <= 0.0:
+            return working, True
+        if scale != 1:
+            raise ValueError("Low light runs before the picture is enlarged.")
+        identity, frame, path = source
+        device = lowlight.model_device(str(job["device"]))
+        long_side = lowlight.analysis_long_side(device, bool(job["safe_memory"]))
+        key = (
+            identity,
+            frame,
+            _model_identity(chip.model_path),
+            job["device"],
+            job["precision"],
+            long_side,
+        )
+        analysis = self.cache.lowlight.get(key)
+        reused = analysis is not None
+        picture = None
+        if analysis is None:
+            picture = self._load(path, frame).tensor
+            self._check_cancelled()
+            try:
+                model_device, precision = self.engine.load_model(
+                    chip.model_path,
+                    job["device"],
+                    job["precision"],
+                    info,
+                    safe_memory=bool(job["safe_memory"]),
+                )
+                from localsr.worker.image_job import StepModel
+
+                model = StepModel(
+                    chip.model_path, info, self.engine.active_model, model_device, precision
+                )
+                analysis = lowlight.analyse(
+                    picture, lowlight_network(model), model_device, long_side, self._check_cancelled
+                ).to("cpu")
+            finally:
+                # The model's working memory goes back at once; the analysis is kept here.
+                self.engine.release_model(chip.model_path)
+                self.model_adapter.release()
+                lowlight.free_device_memory(device)
+        if strength < 1.0 and analysis.gain is None:
+            if picture is None:
+                picture = self._load(path, frame).tensor
+            analysis = lowlight.with_gain(
+                picture, analysis.to(device), device, self._check_cancelled
+            ).to("cpu")
+        self.cache.remember(self.cache.lowlight, key, analysis, _LOWLIGHT_ANALYSES_KEPT)
+        left, top, _right, _bottom = geometry.box
+        window = torch.from_numpy(working).float().div_(255.0)
+        result = lowlight.render_window(window, analysis, top=top, left=left, strength=strength)
+        return _to_uint8(result), reused
 
     def _colour_planes(
         self, chip: PipelineStage, info: Any, job: Mapping[str, Any], path: str, frame: int

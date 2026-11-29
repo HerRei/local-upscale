@@ -78,6 +78,9 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
         elif model.stage_kind == "inpaint":
             # Dust & scratches runs it when the host names it on the repair stage.
             assert model.model_id == "migan" and STEPS_BY_ID["repair"].requires_mask
+        elif model.stage_kind == "lowlight":
+            # Low light's own model, named by the step stage.
+            assert model.model_id == "cidnet_lowlight" and STEPS_BY_ID["lowlight"].needs_model
         else:
             assert model.stage_kind in IMAGE_PIPELINE_STAGE_KINDS, model.model_id
         assert set(model.fixes) <= FIX_KINDS, model.model_id
@@ -235,3 +238,37 @@ def test_repair_is_a_shipped_photo_cleanup_step() -> None:
     # fills the wide marks with it. The desktop derives the engine feature from the step.
     assert step.model_task == "inpaint"
     assert [m.model_id for m in MODEL_CATALOG if step.model_task in m.purposes] == ["migan"]
+
+
+def test_lowlight_is_a_photo_cleanup_step() -> None:
+    from localsr.core.model_catalog import MODEL_CATALOG
+    from localsr.core.steps import (
+        LIMITS,
+        REQUIRED_STEP_FEATURES,
+        STEP_STAGE_IDS,
+        STEPS_BY_ID,
+        is_model_step_stage,
+        parameter_for,
+    )
+
+    step = STEPS_BY_ID["lowlight"]
+    assert step.media == ("image",) and step.label == "Low light"
+    assert step.phase == "cleanup" and step.in_image_pipeline and not step.in_recipe_stages
+    # After Dust & scratches (the marks are painted on the picture as it is), before the
+    # background is found and before the fixes, which run in the next phase.
+    assert STEPS_BY_ID["repair"].order < step.order < STEPS_BY_ID["remove_background"].order
+    assert step.needs_model and step.model_task == "lowlight" and is_model_step_stage(step)
+    assert not step.dev_only and not step.supports_mask and not step.output_alpha
+    assert step.required_feature == "image_lowlight" and "image_lowlight" in REQUIRED_STEP_FEATURES
+    strength = parameter_for("lowlight", "lowlight_strength")
+    assert (strength.kind, strength.default, strength.minimum, strength.maximum) == (
+        "number",
+        0.5,
+        0.0,
+        1.0,
+    )
+    assert [m.model_id for m in MODEL_CATALOG if step.model_task in m.purposes] == [
+        "cidnet_lowlight"
+    ]
+    # Each added step runs at most once, so the bound grows with the step.
+    assert "lowlight" in STEP_STAGE_IDS and LIMITS.max_step_stages == len(STEP_STAGE_IDS)

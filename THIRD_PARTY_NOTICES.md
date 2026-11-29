@@ -91,6 +91,10 @@ own terms; this file is a distribution notice, not a replacement for their licen
 - **MI-GAN inpainting model** (Dust & scratches): MIT, copyright 2024 Picsart AI Research
   (PAIR); an optional download pinned by size and SHA-256 from the first author's ONNX
   conversion, not included in installers. Source: https://github.com/Picsart-AI-Research/MI-GAN.
+- **HVI-CIDNet low-light model** (Low light, Labs): MIT, copyright 2024 Fediory Feng; an
+  optional download pinned by size and SHA-256 from Fediory/HVI-CIDNet-Generalization on Hugging
+  Face, not included in installers, and run through Spandrel's HVI-CIDNet architecture. Source:
+  https://github.com/Fediory/HVI-CIDNet.
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
   `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external.
 - **FlashVSR video integration (Labs)**: an MLX port of the FlashVSR v1.1 Tiny pipeline

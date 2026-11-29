@@ -3,6 +3,7 @@ import { openApp, showPane } from './app';
 import { emit, failDownload, progressDownload } from './fake-host';
 import {
   cutout,
+  dim,
   firstRun,
   qwenMac16,
   ready,
@@ -160,6 +161,29 @@ test.describe('screens @visual', () => {
       .click();
     await expect(page.locator('.foot-plan')).toContainText('Noise (light)');
     await shoot(page, 'panel-strength');
+  });
+
+  test('plan with Low light that has to download its model', async ({ page }) => {
+    await openApp(page, dim);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('checkbox', { name: 'Low light', exact: true }).check();
+    await expect(page.locator('.fix-value').filter({ hasText: '50% · 8 MB' })).toHaveCount(1);
+    await expect(page.locator('.foot-plan')).toHaveText(/^Low light/);
+    await expect(page.locator('.foot-cost')).toContainText('8 MB to download');
+    await shoot(page, 'panel-lowlight');
+  });
+
+  test('plan with Low light, the strength popover open at 50 %', async ({ page }) => {
+    await openApp(page, { ...dim, installed: [...(dim.installed ?? []), 'cidnet_lowlight'] });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const lowLight = page.getByRole('checkbox', { name: 'Low light', exact: true });
+    await lowLight.check();
+    await lowLight.locator('../..').getByRole('button').click();
+    await expect(page.getByRole('slider', { name: 'Strength' })).toHaveValue('50');
+    await expect(page.locator('.foot-plan')).toHaveText(/^Low light/);
+    await shoot(page, 'panel-lowlight-strength');
   });
 
   test('Outputs tab with two ticked results', async ({ page }) => {

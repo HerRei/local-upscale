@@ -16,6 +16,14 @@
     choiceShown,
     fixRows,
     fixRowValue,
+    LOWLIGHT_FEATURE,
+    LOWLIGHT_STEP,
+    lowLightFits,
+    lowLightMemory,
+    lowLightModel,
+    lowLightPercent,
+    lowLightStage,
+    lowLightStrength,
     marksTitle,
     marksValue,
     REPAIR_STEP,
@@ -53,6 +61,7 @@
   export let openLibrary: EnhancePanelActions['openLibrary'];
   export let toggleFix: EnhancePanelActions['toggleFix'];
   export let seeFixOnPhoto: EnhancePanelActions['seeFixOnPhoto'];
+  export let previewStepParams: EnhancePanelActions['previewStepParams'] = () => {};
   /** The preview patch is on offer: `photo` when a photo is open, `example` otherwise, empty when off. */
   export let patchLink: 'photo' | 'example' | '' = '';
   export let updateSettings: EnhancePanelActions['updateSettings'];
@@ -73,20 +82,69 @@
   );
   $: storedSteps = (settings.step_stages ?? [])
     .map((selection) => selection.step)
-    .filter((step) => step === STABILISE_STEP || step === REPAIR_STEP);
+    .filter((step) => step === STABILISE_STEP || step === REPAIR_STEP || step === LOWLIGHT_STEP);
   $: repairFill = repairModel(models, features);
-  $: rows = fixRows(
-    mediaKind,
-    features,
-    undefined,
-    undefined,
-    storedSteps,
-    repairFill ? [REPAIR_STEP] : [],
-  );
+  $: lowModel = lowLightModel(models);
+  $: lowEntry = (settings.step_stages ?? []).find((selection) => selection.step === LOWLIGHT_STEP);
+  $: lowListed = features.includes(LOWLIGHT_FEATURE);
+  $: lowFits = lowLightFits(lowModel, activeDevice);
+  $: lowMissing = Boolean(lowModel && !lowModel.installed && !downloadMap.has(lowModel.model_id));
+  $: rows = fixRows(mediaKind, features, undefined, undefined, storedSteps, [
+    ...(repairFill ? [REPAIR_STEP] : []),
+    ...(lowModel ? [LOWLIGHT_STEP] : []),
+  ]);
+  // Low light's slider: what the pointer shows while it moves. Nothing is saved until release.
+  let lowOpen = false;
+  let lowDraft: number | null = null;
+  $: if (!lowEntry) lowOpen = false;
+  $: if (!lowOpen) endLowDraft();
+  $: lowPercent =
+    lowDraft ?? Math.min(100, Math.max(10, Math.round(lowLightStrength(lowEntry) * 100)));
+
+  function endLowDraft(): void {
+    if (lowDraft === null) return;
+    lowDraft = null;
+    previewStepParams(LOWLIGHT_STEP, null);
+  }
+
+  /**
+   * A drag on the slider may end outside the popover; the browser then reports the click on
+   * a common ancestor, which the popover reads as a click away from it and closes. The first
+   * click after the pointer is let go is kept from reaching it.
+   */
+  function keepPopoverThroughDrag(): void {
+    const swallow = (event: MouseEvent): void => event.stopPropagation();
+    window.addEventListener('click', swallow, { capture: true, once: true });
+    window.addEventListener(
+      'pointerup',
+      () => setTimeout(() => window.removeEventListener('click', swallow, true), 0),
+      { once: true },
+    );
+  }
+
+  function dragLowLight(value: number): void {
+    lowDraft = value;
+    previewStepParams(LOWLIGHT_STEP, { lowlight_strength: value / 100 });
+  }
+
+  function setLowLight(value: number): void {
+    if (!lowModel) return;
+    updateSettings({
+      step_stages: withStepStage(
+        settings.step_stages,
+        LOWLIGHT_STEP,
+        lowLightStage(lowModel, value / 100),
+      ),
+    });
+    endLowDraft();
+  }
   let stabiliseOpen = false;
   $: if (!stabiliseEntry || preservingHdr) stabiliseOpen = false;
   $: showCropGuide(stabiliseOpen ? smoothingStop(smoothingOf(stabiliseEntry)).crop : null);
-  onDestroy(() => showCropGuide(null));
+  onDestroy(() => {
+    showCropGuide(null);
+    endLowDraft();
+  });
   $: preservingHdr = settings.video_hdr_mode === 'preserve';
 
   function isRowTicked(row: FixRow, currentSettings: UiSettings, hdrPreserved: boolean): boolean {
@@ -105,11 +163,23 @@
     return field ? Boolean(currentSettings[field]) : false;
   }
 
-  function isRowDisabled(row: FixRow, hdrPreserved: boolean): boolean {
+  function isRowDisabled(row: FixRow, hdrPreserved: boolean, ticked: boolean): boolean {
+    // A stored step stays tickable off, so it can still be removed.
+    if (row.id === LOWLIGHT_STEP) return !ticked && !lowFits;
     return (row.id === 'deflicker' || row.id === STABILISE_STEP) && hdrPreserved;
   }
 
-  function rowTitle(row: FixRow, hdrPreserved: boolean): string {
+  function rowTitle(row: FixRow, hdrPreserved: boolean, ticked: boolean): string {
+    if (row.id === LOWLIGHT_STEP) {
+      if (!lowFits) {
+        return `Not available on this device: Low light needs ${lowLightMemory(lowModel)} of memory.`;
+      }
+      if (!lowListed) return 'This engine cannot brighten dark photos. Update LocalSR.';
+      if (ticked && lowMissing && lowModel) {
+        return `${row.title.replace(/\.$/, '')} · ${formatBytes(lowModel.size_bytes)} download`;
+      }
+      return row.title;
+    }
     if ((row.id === 'deflicker' || row.id === STABILISE_STEP) && hdrPreserved) {
       return 'Not available while HDR is preserved.';
     }
@@ -145,7 +215,9 @@
             ? null
             : row.choice
               ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
-              : { step: row.id },
+              : row.amount && lowModel
+                ? lowLightStage(lowModel, row.amount.fallback)
+                : { step: row.id },
         ),
       });
       // Ticking opens painting on an open photo that has no paint yet.
@@ -185,6 +257,9 @@
     strengthListed,
     features.includes(STABILISE_FEATURE),
     features.includes(REPAIR_FEATURE),
+    rows.some((row) => row.id === LOWLIGHT_STEP),
+    lowFits,
+    lowLightMemory(lowModel),
   );
 
   function fixTipFor(
@@ -192,6 +267,9 @@
     strengthOffered: boolean,
     stabilise: boolean,
     repair: boolean,
+    lowlight: boolean,
+    lowlightFits: boolean,
+    lowlightMemory: string,
   ): string {
     const thing = media === 'video' ? 'video' : 'picture';
     const unit = media === 'video' ? 'frame' : 'picture';
@@ -199,7 +277,7 @@
     const middle = strengthOffered
       ? ` A ticked row shows how strongly its fix is applied: click it to choose Light, Medium or Full, or another model. Light and Medium mix the fixed ${unit} with the ${unit} before the fix, so more of its grain and texture stays. LocalSR remembers the model you choose for a problem.`
       : ' A ticked row names its model; click the name to change it, and LocalSR remembers your choice for that problem.';
-    return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
+    return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on this device: it needs ${lowlightMemory} of memory.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
   }
 </script>
 
@@ -209,8 +287,8 @@
 <div class="fix-list" role="group" aria-label="Fix">
   {#each shown as row (row.id)}
     {@const ticked = isRowTicked(row, settings, preservingHdr)}
-    {@const rowDisabled = isRowDisabled(row, preservingHdr)}
-    {@const title = rowTitle(row, preservingHdr)}
+    {@const rowDisabled = isRowDisabled(row, preservingHdr, ticked)}
+    {@const title = rowTitle(row, preservingHdr, ticked)}
     {@const entry = settings.fix_stages.find((selection) => selection.fix === row.id)}
     {@const showStrength = ticked && choiceShown(row, features, entry)}
     {@const value =
@@ -319,6 +397,69 @@
               >
             {/each}
           </div>
+        </Popover>
+      {/if}
+      {#if ticked && row.source === 'step_stage' && row.amount}
+        {@const lowSize = lowMissing && lowModel ? ` · ${formatBytes(lowModel.size_bytes)}` : ''}
+        {@const lowValue = `${lowLightPercent(lowPercent / 100)}${lowSize}`}
+        <Popover
+          label={`${row.label} options`}
+          triggerLabel={`${row.label} options, ${lowValue}`}
+          triggerClass="fix-value"
+          triggerTitle={`${lowLightPercent(lowPercent / 100)}${lowModel ? ` · ${displayName(lowModel)}` : ''}${lowSize}`}
+          disabled={settingsLocked || !lowListed || !lowFits || !lowModel}
+          bind:open={lowOpen}
+        >
+          <svelte:fragment slot="trigger">
+            <span class="fix-value-text">{lowValue}</span><svg
+              class="pop-chevron"
+              aria-hidden="true"
+              xmlns="http://www.w3.org/2000/svg"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.25"
+              stroke-linecap="round"
+              stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+            >
+          </svelte:fragment>
+          <div class="fix-pop-head">{row.label}</div>
+          <div class="range-row">
+            <div class="range-head">
+              <label for="lowlight-strength">{row.amount.name}</label><b>{lowPercent}%</b>
+            </div>
+            <input
+              id="lowlight-strength"
+              type="range"
+              min={row.amount.min}
+              max={row.amount.max}
+              step={row.amount.step}
+              value={lowPercent}
+              aria-valuetext={`${lowPercent} %`}
+              on:pointerdown={keepPopoverThroughDrag}
+              on:input={(event) => dragLowLight(Number(event.currentTarget.value))}
+              on:change={(event) => setLowLight(Number(event.currentTarget.value))}
+            />
+          </div>
+          <div class="fix-pop-model">
+            <span>Model</span><strong>{lowModel ? displayName(lowModel) : ''}</strong>
+          </div>
+          {#if lowModel?.support_tier === 'labs'}<p class="fix-pop-note">Labs</p>{/if}
+          <p class="fix-pop-note">
+            At 100 % a night scene looks lit by day. Grain in the dark parts gets a little stronger:
+            tick Noise if it shows.
+          </p>
+          {#if patchLink === 'photo'}
+            <div class="fix-pop-change">
+              <button
+                class="link-button"
+                type="button"
+                on:click={() => seeFixOnPhoto(LOWLIGHT_STEP)}>See it on this photo</button
+              >
+            </div>
+          {/if}
         </Popover>
       {/if}
       {#if ticked && row.source === 'fix_stage' && value}

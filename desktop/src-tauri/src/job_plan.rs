@@ -1469,6 +1469,105 @@ mod tests {
     }
 
     #[test]
+    fn lowlight_follows_repair_and_precedes_the_background() {
+        use crate::types::StepStageSelection;
+
+        let steps = crate::steps::registry();
+        let mut catalog = crate::catalog::bundled_catalog().unwrap();
+        for model in &mut catalog.models {
+            if ["span_photo_x4", "denoise_realplksr_1x", "birefnet_general"]
+                .contains(&model.model_id.as_str())
+            {
+                model.installed = true;
+            }
+        }
+        let request = StartRequest {
+            media_ids: vec!["m".into()],
+            task: "upscale",
+            batch_mode: false,
+            recipe_name: "",
+        };
+        let lowlight = StepStageSelection {
+            step: "lowlight".into(),
+            model_id: Some("cidnet_lowlight".into()),
+            params: serde_json::json!({"lowlight_strength": 0.5})
+                .as_object()
+                .cloned(),
+            mask_path: None,
+        };
+        let settings = |task: &str| UiSettings {
+            task: task.into(),
+            selected_model_id: "span_photo_x4".into(),
+            output_scale: 4,
+            fix_stages: vec![crate::types::FixStageSelection {
+                fix: "noise".into(),
+                model_id: "denoise_realplksr_1x".into(),
+                ..Default::default()
+            }],
+            // Ticked in another order than they run.
+            step_stages: vec![
+                StepStageSelection {
+                    step: "remove_background".into(),
+                    model_id: Some("birefnet_general".into()),
+                    ..StepStageSelection::default()
+                },
+                lowlight.clone(),
+                StepStageSelection {
+                    step: "repair".into(),
+                    ..StepStageSelection::default()
+                },
+            ],
+            ..UiSettings::default()
+        };
+        let plan = |settings: &UiSettings, catalog: &CatalogManifest| {
+            plan_job(
+                catalog,
+                steps,
+                &CapabilityInfo::default(),
+                settings,
+                &PlanOptions {
+                    masked_steps: vec!["repair".into()],
+                    ..PlanOptions::default()
+                },
+                &request,
+            )
+        };
+        let photo = plan(&settings("upscale"), &catalog);
+        assert_eq!(
+            photo
+                .stages
+                .iter()
+                .map(|stage| stage.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "repair",
+                "lowlight",
+                "remove_background",
+                "restore",
+                "upscale"
+            ]
+        );
+        let row = &photo.stages[1];
+        assert_eq!(
+            (row.role.as_str(), row.label.as_str()),
+            ("step", "Low light")
+        );
+        assert_eq!(row.model_id.as_deref(), Some("cidnet_lowlight"));
+        assert_eq!(row.size_bytes, 7_920_332);
+        assert!(!row.installed && row.can_download && !row.needs_file);
+        for model in &mut catalog.models {
+            if model.model_id == "cidnet_lowlight" {
+                model.installed = true;
+            }
+        }
+        let ready = plan(&settings("upscale"), &catalog);
+        assert!(ready.stages[1].installed && ready.stages[1].size_bytes == 0);
+        // A video never runs it.
+        let video = plan(&settings("video"), &catalog);
+        assert!(video.stages.iter().all(|stage| stage.kind != "lowlight"));
+    }
+
+    #[test]
     fn deinterlace_is_the_first_row_of_a_frame_by_frame_video_plan() {
         use crate::types::StepStageSelection;
 

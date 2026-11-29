@@ -8262,3 +8262,285 @@ mod repair {
         assert_eq!(sent, ["repair", "remove_background", "upscale"]);
     }
 }
+
+mod lowlight {
+    use super::*;
+
+    fn lowlight_step(strength: f64) -> StepStageSelection {
+        StepStageSelection {
+            step: "lowlight".into(),
+            model_id: Some("cidnet_lowlight".into()),
+            params: Some(serde_json::Map::from_iter([(
+                "lowlight_strength".into(),
+                serde_json::json!(strength),
+            )])),
+            mask_path: None,
+        }
+    }
+
+    /// The estimate state with Low light's model installed or not, and the engine's feature.
+    fn lowlight_state(installed: bool) -> (tempfile::TempDir, Arc<AppState>, String) {
+        let (directory, state) = estimate_state();
+        let path = directory.path().join("cidnet_lowlight.safetensors");
+        fs::write(&path, "weights").unwrap();
+        let path = path.to_string_lossy().into_owned();
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "cidnet_lowlight" {
+                model.installed = installed;
+                model.installed_path = installed.then(|| path.clone());
+            }
+        }
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_lowlight".into());
+        (directory, state, path)
+    }
+
+    /// Restore at Same size with nothing but Low light.
+    fn brightened_alone(ids: &[&str]) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            batch_mode: true,
+            model_id: String::new(),
+            output_scale: 1,
+            step_stages: vec![lowlight_step(0.5)],
+            ..input("denoise")
+        }
+    }
+
+    fn lowlight_stage(request: &serde_json::Value) -> Option<&serde_json::Value> {
+        request["data"]["stages"]
+            .as_array()?
+            .iter()
+            .find(|stage| stage["step"] == "lowlight")
+    }
+
+    fn next_request(state: &AppState) -> serde_json::Value {
+        let job = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&job.request_json).unwrap()
+    }
+
+    #[test]
+    fn the_low_light_model_is_no_primary_model() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let model = catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == "cidnet_lowlight")
+            .unwrap();
+        for task in ["denoise", "upscale", "video"] {
+            let refusal = validate_model_for_task(model, task)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refusal.contains("the Low light model cannot be used as the primary model"),
+                "{task}: {refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn low_light_alone_is_named_brightened() {
+        let mut alone = brightened_alone(&["a"]);
+        alone.output_format = "jpg".into();
+        assert_eq!(output_ending(&alone), ("_brightened".to_owned(), "jpg"));
+        let mut with_fix = alone.clone();
+        with_fix.fix_stages = vec![crate::types::FixStageSelection {
+            fix: "noise".into(),
+            model_id: "denoise_realplksr_1x".into(),
+            ..Default::default()
+        }];
+        assert_eq!(output_ending(&with_fix).0, "_denoised");
+        let mut upscaled = alone.clone();
+        upscaled.task = "upscale".into();
+        upscaled.model_id = "span_photo_x4".into();
+        upscaled.output_scale = 2;
+        assert_eq!(output_ending(&upscaled).0, "_upscaled_2x");
+        let mut repaired = alone.clone();
+        repaired.step_stages.insert(
+            0,
+            StepStageSelection {
+                step: "repair".into(),
+                mask_path: Some("/masks/a-1.png".into()),
+                ..StepStageSelection::default()
+            },
+        );
+        assert_eq!(output_ending(&repaired).0, "_repaired");
+        let mut cutout = alone;
+        cutout.step_stages.push(StepStageSelection {
+            step: "remove_background".into(),
+            model_id: Some("birefnet_general".into()),
+            ..StepStageSelection::default()
+        });
+        assert_eq!(output_ending(&cutout).0, "_cutout");
+    }
+
+    #[test]
+    fn a_lowlight_strength_outside_0_to_1_is_refused() {
+        for strength in [0.0, 0.1, 0.5, 1.0] {
+            assert!(
+                validate_step_stages(&[lowlight_step(strength)], Some("image")).is_ok(),
+                "{strength}"
+            );
+        }
+        for strength in [2.0, 1.01, -0.1] {
+            assert!(
+                validate_step_stages(&[lowlight_step(strength)], Some("image")).is_err(),
+                "{strength}"
+            );
+        }
+        assert!(validate_step_stages(&[lowlight_step(0.5)], Some("video")).is_err());
+    }
+
+    #[test]
+    fn the_stage_runs_after_repair_and_before_the_background_and_carries_its_strength() {
+        let (_directory, state, path) = lowlight_state(true);
+        let mut photo = input("upscale");
+        photo.model_id = "hat_s_x4".into();
+        photo.media_ids = vec!["a".into()];
+        photo.fix_stages = vec![crate::types::FixStageSelection {
+            fix: "noise".into(),
+            model_id: "scunet_color_real_psnr".into(),
+            ..Default::default()
+        }];
+        photo.step_stages = vec![
+            StepStageSelection {
+                step: "remove_background".into(),
+                model_id: Some("birefnet_general".into()),
+                ..StepStageSelection::default()
+            },
+            lowlight_step(0.8),
+            StepStageSelection {
+                step: "repair".into(),
+                mask_path: Some("/masks/a-1.png".into()),
+                ..StepStageSelection::default()
+            },
+        ];
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "birefnet_general" {
+                model.installed = true;
+                model.installed_path = Some(path.clone());
+            }
+        }
+        let message = build_job_message(
+            "job",
+            &photo_media(),
+            Path::new("/out/photo.png"),
+            Path::new("/work"),
+            &photo,
+            &resolve_model_selection(&state, &photo).unwrap(),
+        )
+        .unwrap();
+        let stages = message["data"]["stages"].as_array().unwrap();
+        let order: Vec<&str> = stages
+            .iter()
+            .map(|stage| {
+                stage["step"]
+                    .as_str()
+                    .or_else(|| stage["kind"].as_str())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "repair",
+                "lowlight",
+                "remove_background",
+                "restore",
+                "upscale"
+            ]
+        );
+        assert_eq!(
+            stages[1],
+            serde_json::json!({
+                "kind": "lowlight",
+                "step": "lowlight",
+                "model_id": "cidnet_lowlight",
+                "model_path": path,
+                "params": {"lowlight_strength": 0.8}
+            })
+        );
+    }
+
+    #[test]
+    fn a_start_waits_for_the_model_and_an_old_engine_is_told_to_update() {
+        let (_directory, state, _path) = lowlight_state(false);
+        let refusal = start_jobs_checked(&state, brightened_alone(&["a"]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refusal.contains("download and verify the model for Low light first"),
+            "{refusal}"
+        );
+        let (_directory, state, _path) = lowlight_state(true);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != "image_lowlight");
+        let refusal = start_jobs_checked(&state, brightened_alone(&["a"]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refusal.contains("This engine cannot run Low light. Update LocalSR."),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn a_queued_lowlight_job_is_sent_with_the_model_path_of_the_day() {
+        let (directory, state, queued_path) = lowlight_state(true);
+        start_jobs_checked(&state, brightened_alone(&["a"])).unwrap();
+        let queued = next_request(&state);
+        assert_eq!(
+            lowlight_stage(&queued).unwrap()["model_path"],
+            queued_path.as_str()
+        );
+        // The file moved (a changed model folder): the path sent is the installed one now.
+        let moved = directory.path().join("elsewhere.safetensors");
+        fs::write(&moved, "weights").unwrap();
+        let moved = moved.to_string_lossy().into_owned();
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "cidnet_lowlight" {
+                model.installed_path = Some(moved.clone());
+            }
+        }
+        for batch in [false, true] {
+            let mut sent = queued.clone();
+            if batch {
+                sent = serde_json::json!({"type": "image_batch_request", "data": {"jobs": [sent["data"].clone()]}});
+            }
+            use_current_programs(&state, &mut sent).unwrap();
+            let job = if batch {
+                serde_json::json!({"data": sent["data"]["jobs"][0].clone()})
+            } else {
+                sent.clone()
+            };
+            assert_eq!(lowlight_stage(&job).unwrap()["model_path"], moved.as_str());
+        }
+        // Removed since it was queued: the job fails with the start's text.
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "cidnet_lowlight" {
+                model.installed = false;
+                model.installed_path = None;
+            }
+        }
+        let mut sent = queued;
+        let error = use_current_programs(&state, &mut sent)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Choose or download the required models before starting."),
+            "{error}"
+        );
+    }
+}

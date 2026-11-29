@@ -2050,9 +2050,10 @@ pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> App
     Ok(())
 }
 
-/// A photo job queued with a model on a step that runs without one (Dust & scratches names
-/// MI-GAN) is sent with the path of the installed catalog entry as it is now, never the path
-/// it was queued with. A model that was removed since fails the job with the start's text.
+/// A photo job queued with a model on a step stage (Low light's HVI-CIDNet, the background's
+/// BiRefNet, and MI-GAN on Dust & scratches, which runs without one) is sent with the path of
+/// the installed catalog entry as it is now, never the path it was queued with. A model that
+/// was removed since fails the job with the start's text.
 fn refresh_step_models(
     state: &AppState,
     job: &mut serde_json::Map<String, Value>,
@@ -2070,7 +2071,6 @@ fn refresh_step_models(
             .get("step")
             .and_then(Value::as_str)
             .and_then(|id| steps.step_stage(id))
-            .filter(|(step, _)| !step.needs_model)
         else {
             continue;
         };
@@ -5245,6 +5245,9 @@ fn validate_fix_engine(
 
 /// The parameter that mixes a fix with its input, and the engine feature that runs it.
 pub(crate) const FIX_STRENGTH_PARAM: &str = "strength";
+/// Low light's strength (`steps.json`): applied after the photo's analysis, so another value
+/// costs no new run of the model, in the preview patch or in a job's time.
+pub(crate) const LOWLIGHT_STRENGTH_PARAM: &str = "lowlight_strength";
 const FIX_STRENGTH_FEATURE: &str = "fix_strength";
 
 /// The fix's strength when it asks for less than the whole fix. An older engine would run
@@ -6097,6 +6100,11 @@ fn validate_model_for_task(model: &CatalogModel, task: &str) -> AppResult<()> {
             "the Dust & scratches model cannot be used as the primary model".into(),
         ));
     }
+    if model.purposes.iter().any(|purpose| purpose == "lowlight") {
+        return Err(AppError::Validation(
+            "the Low light model cannot be used as the primary model".into(),
+        ));
+    }
     if model.purposes.iter().any(|purpose| purpose == "face") {
         return Err(AppError::Validation(
             "face checkpoints cannot be used as the primary model".into(),
@@ -6670,11 +6678,23 @@ fn is_repair_alone(input: &StartBatchInput) -> bool {
         })
 }
 
+/// A restore job with no model and no fix whose added steps include Low light: the
+/// brightening is all of it (after a cut-out or a repair, which name the result first).
+fn is_brightening_alone(input: &StartBatchInput) -> bool {
+    input.model_id.is_empty()
+        && input.fix_stages.is_empty()
+        && input
+            .step_stages
+            .iter()
+            .any(|selection| selection.step == "lowlight")
+}
+
 /// The name and extension a result of `input` ends with, before any counter.
 fn output_ending(input: &StartBatchInput) -> (String, &str) {
     let mut suffix = match input.task.as_str() {
         "denoise" if is_cutout_alone(input) => "_cutout".to_owned(),
         "denoise" if is_repair_alone(input) => "_repaired".to_owned(),
+        "denoise" if is_brightening_alone(input) => "_brightened".to_owned(),
         "denoise" => "_denoised".to_owned(),
         "video" if input.video_task == "denoise" => "_video_restored".to_owned(),
         "video"

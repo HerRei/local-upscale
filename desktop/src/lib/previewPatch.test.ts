@@ -231,6 +231,65 @@ describe('Patch, Dust & scratches model', () => {
   });
 });
 
+describe('Patch, Low light', () => {
+  const snapshot = demoSnapshot();
+  const settings = {
+    ...snapshot.settings,
+    task: 'upscale' as const,
+    selected_model_id: 'span_photo_x4',
+    output_scale: 4,
+    fix_stages: [],
+    step_stages: [
+      { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.8 } },
+    ],
+  };
+  const entries = patchPlanEntries(
+    resolvePlan(snapshot, settings, { faceEnabled: false, usingTemporalVideo: false }),
+    settings,
+  );
+
+  it('is a chip named Low light with HVI-CIDNet, and a missing model gives the download chip', () => {
+    expect(entries.map((entry) => entry.name)).toEqual(['Low light', '4×']);
+    expect(entries[0].modelName).toBe('HVI-CIDNet');
+    const chips = patchChips(
+      state([step({ kind: 'lowlight', model_id: 'cidnet_lowlight', state: 'missing' }), step({})]),
+      entries,
+    );
+    expect(chips[1].label).toBe('↓ Low light');
+    expect(chips[1].title).toBe('HVI-CIDNet is not downloaded.');
+    const done = patchChips(
+      state([
+        step({ kind: 'lowlight', model_id: 'cidnet_lowlight', state: 'done', seconds: 1.1 }),
+        step({}),
+      ]),
+      entries,
+    );
+    expect(done[1].title).toBe('After Low light · 1.1 s');
+  });
+
+  it('the request key differs for two strengths and for a stage limit', () => {
+    const request = (strength: number, stageLimit?: number) => ({
+      mediaId: 'p1',
+      slot: 'a' as const,
+      region: { x: 0, y: 0, width: 384, height: 384 },
+      input: {
+        step_stages: [
+          {
+            step: 'lowlight',
+            model_id: 'cidnet_lowlight',
+            params: { lowlight_strength: strength },
+          },
+        ],
+        output_scale: 1,
+      } as never,
+      stageLimit,
+    });
+    expect(patchRequestKey(request(0.5))).not.toBe(patchRequestKey(request(0.7)));
+    expect(patchRequestKey(request(0.5, 1))).not.toBe(patchRequestKey(request(0.5)));
+    expect(patchRequestKey(request(0.5, 1))).toBe(patchRequestKey(request(0.5, 1)));
+  });
+});
+
 describe('Patch, video', () => {
   it('names a frame-by-frame video plan without De-flicker, added frames and audio', () => {
     const stage = (kind: string, role: string, label: string, fix?: string) =>

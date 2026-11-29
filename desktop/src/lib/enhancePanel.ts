@@ -246,8 +246,13 @@ export interface EnhancePanelActions {
   setContent: (content: UiSettings['content']) => void;
   radioGroupKeydown: (event: KeyboardEvent) => void;
   toggleFix: (fix: FixKind) => void;
-  /** Turns the preview patch on with this fix's chip pressed. */
-  seeFixOnPhoto: (fix: FixKind) => void;
+  /** Turns the preview patch on with this fix's (or step's) chip pressed. */
+  seeFixOnPhoto: (fix: FixKind | 'lowlight') => void;
+  /**
+   * A step's parameters while a slider moves, or null when it is let go. A state of the
+   * window, not a setting: the patch follows it and nothing is saved.
+   */
+  previewStepParams: (step: string, params: Record<string, unknown> | null) => void;
   /** The viewer dims this fraction of each edge while Stabilise's popover is open; null clears it. */
   showCropGuide: (fraction: number | null) => void;
   /** Opens painting Dust & scratches on the open photo. */

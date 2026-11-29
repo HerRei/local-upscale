@@ -205,6 +205,28 @@ describe('planLine, Dust & scratches', () => {
   });
 });
 
+describe('planLine, Low light', () => {
+  const lowlight = stage({ kind: 'lowlight', role: 'step', label: 'Low light' });
+  const withStrength = (strength: number) => ({
+    ...baseSettings,
+    step_stages: [
+      { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: strength } },
+    ],
+  });
+
+  it('names the step Low light, with its strength when it is not 50%', () => {
+    expect(planLine([lowlight], withStrength(0.5), photo)).toEqual(['Low light']);
+    expect(planLine([lowlight], withStrength(0.8), photo)).toEqual(['Low light (80%)']);
+    expect(planLine([lowlight], baseSettings, photo)).toEqual(['Low light']);
+  });
+
+  it('leaves the amount out when amounts is false', () => {
+    expect(planLine([lowlight], withStrength(0.8), photo, { amounts: false })).toEqual([
+      'Low light',
+    ]);
+  });
+});
+
 describe('planLine, strength', () => {
   const entry = (fix: 'noise' | 'jpeg', strength?: number) => ({
     fix,

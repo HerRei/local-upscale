@@ -1579,7 +1579,8 @@ mod tests {
             let model: CatalogModel = serde_json::from_value(entry.clone()).unwrap();
             let excluded = model.model_id.contains("dat2")
                 || model.model_id == "birefnet_general"
-                || model.model_id == "migan";
+                || model.model_id == "migan"
+                || model.model_id == "cidnet_lowlight";
             assert_eq!(model.preset_eligible, !excluded, "{}", model.model_id);
             let mut older = entry.clone();
             older.as_object_mut().unwrap().remove("preset_eligible");

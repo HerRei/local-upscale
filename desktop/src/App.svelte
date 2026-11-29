@@ -159,6 +159,7 @@
     MediaResults,
     ModelDownloadStatus,
     PatchRegion,
+    PatchState,
     PatchReplace,
     ModelMoveProgress,
     PairChoice,
@@ -3954,6 +3955,8 @@
     input: StartBatchInput;
     replace?: PatchReplace;
     repairRev?: number;
+    /** A slider is moving: only the stages up to and including this many are mixed again. */
+    stageLimit?: number | null;
   };
   // Two models: the library's candidate for one slot of the plan, shown as variant B. `fix` is
   // the fix it replaces, or `upscale` for the size step. It outlives a running job, which only
@@ -3994,9 +3997,48 @@
     patchRegion !== null &&
     !paintingRepair &&
     $planState.status === 'ready';
+  // A step's parameters while its slider moves (Low light): the patch follows them, nothing
+  // is saved. A job that starts ends the draft.
+  let stepDraft: { step: string; params: Record<string, unknown> } | null = null;
+  function previewStepParams(step: string, params: Record<string, unknown> | null): void {
+    stepDraft = params ? { step, params } : null;
+  }
+  $: if (patchJobBusy) stepDraft = null;
+  $: draftSettings = stepDraft
+    ? {
+        ...settings,
+        step_stages: (settings.step_stages ?? []).map((entry) =>
+          entry.step === stepDraft?.step
+            ? { ...entry, params: { ...entry.params, ...stepDraft.params } }
+            : entry,
+        ),
+      }
+    : settings;
+  $: patchStageLimit = (() => {
+    if (!stepDraft) return null;
+    const at = plan.findIndex((stage) => stage.kind === stepDraft?.step);
+    return at < 0 ? null : at + 1;
+  })();
+  // A moving slider asks only once the stage it moves is finished for this photo and position
+  // (the photo is analysed) and the request before it is answered: the host takes a stage that
+  // is still running for a stage to run again. The answer lets the latest request go out.
+  $: patchDragReady = {
+    a: Boolean(
+      patchStageLimit !== null &&
+      patchMedia &&
+      patchRegion &&
+      patchStepDone(snapshot.runtime.patches?.a, patchMedia.id, patchRegion, patchStageLimit),
+    ),
+    b: Boolean(
+      patchStageLimit !== null &&
+      patchMedia &&
+      patchRegion &&
+      patchStepDone(snapshot.runtime.patches?.b, patchMedia.id, patchRegion, patchStageLimit),
+    ),
+  };
   $: patchInput =
     patchActive && patchMedia
-      ? buildStartInput(settings, {
+      ? buildStartInput(draftSettings, {
           mediaIds: [patchMedia.id],
           task: settings.task as TaskKind,
           batchMode: false,
@@ -4019,9 +4061,12 @@
             region: patchRegion,
             input: patchInput,
             repairRev: patchMedia.repair_rev ?? 0,
+            stageLimit: patchStageLimit,
           }
         : null,
       installed,
+      false,
+      patchDragReady.a,
     );
     syncPatch(
       'b',
@@ -4033,10 +4078,12 @@
             input: patchInput,
             replace: patchBPick,
             repairRev: patchMedia.repair_rev ?? 0,
+            stageLimit: patchStageLimit,
           }
         : null,
       installed,
       renewed,
+      patchDragReady.b,
     );
   }
   function patchSlotStage(fix: string): PlanStage | undefined {
@@ -4111,9 +4158,25 @@
         region: request.region,
         input: request.input,
         replace: request.replace ?? null,
+        stageLimit: request.stageLimit ?? null,
         force: forced,
       })
       .catch((error) => console.error('Could not ask for the preview patch', error));
+  }
+
+  const PATCH_DRAG_INTERVAL = 100;
+  const patchDragSent: Record<PatchSlot, number> = { a: 0, b: 0 };
+
+  /** The slot shows the stage a slider moves for this photo and position, finished. */
+  function patchStepDone(
+    state: PatchState | undefined,
+    mediaId: string,
+    region: PatchRegion,
+    stageLimit: number,
+  ): boolean {
+    if (!state || state.media_id !== mediaId || !state.region) return false;
+    if (state.region.x !== region.x || state.region.y !== region.y) return false;
+    return state.steps[stageLimit - 1]?.state === 'done';
   }
 
   function syncPatch(
@@ -4121,6 +4184,7 @@
     request: PatchWanted | null,
     installed: string,
     renewed = false,
+    dragReady = false,
   ): void {
     patchLatest[slot] = request;
     if (!request) {
@@ -4135,6 +4199,25 @@
     }
     const key = `${patchRequestKey(request)}|${installed}`;
     if (key === patchKeys[slot]) return;
+    if (request.stageLimit != null) {
+      // The slider moves: at most one request every 100 ms, the last one always, and only
+      // once the photo has been analysed (the step is done), so the model runs no more.
+      if (!dragReady) return;
+      patchKeys[slot] = key;
+      patchPlaces[slot] = `${request.mediaId}|${request.region.x}|${request.region.y}`;
+      if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
+      const wait = Math.max(0, PATCH_DRAG_INTERVAL - (Date.now() - patchDragSent[slot]));
+      const fire = (): void => {
+        patchTimers[slot] = undefined;
+        const latest = patchLatest[slot];
+        if (!latest || latest.stageLimit == null) return;
+        patchDragSent[slot] = Date.now();
+        sendPatch(latest, false);
+      };
+      if (wait === 0) fire();
+      else patchTimers[slot] = setTimeout(fire, wait);
+      return;
+    }
     patchKeys[slot] = key;
     const place = `${request.mediaId}|${request.region.x}|${request.region.y}`;
     if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
@@ -4272,7 +4355,7 @@
     cropGuide = fraction;
   }
 
-  function seeFixOnPhoto(fix: FixKind): void {
+  function seeFixOnPhoto(fix: FixKind | 'lowlight'): void {
     page = 'preview';
     previewPane?.showPatchStep(fix);
   }
@@ -5328,6 +5411,7 @@
     radioGroupKeydown,
     toggleFix,
     seeFixOnPhoto,
+    previewStepParams,
     showCropGuide,
     paintRepair: () => void paintRepair(),
     setSize,

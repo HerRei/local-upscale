@@ -52,8 +52,9 @@ def test_catalog_has_pinned_optional_downloads():
         "ddcolor_modelscope",
         "birefnet_general",
         "migan",
+        "cidnet_lowlight",
     ]
-    assert len({model.filename for model in MODEL_CATALOG}) == 24
+    assert len({model.filename for model in MODEL_CATALOG}) == 25
     upstream_hat = [
         model
         for model in MODEL_CATALOG

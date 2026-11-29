@@ -1045,6 +1045,66 @@ function buildCorpus(): ParityCase[] {
     installedIds: ['span_photo_x4'],
   });
 
+  // 13. Low light (Labs) brings its own model: its row waits for the download like a fix's; it
+  // runs after Dust & scratches and before the background and the fixes, alone at Same size,
+  // and never on a video.
+  const lowlight = {
+    step: 'lowlight',
+    model_id: 'cidnet_lowlight',
+    params: { lowlight_strength: 0.5 },
+  };
+  const lowlightCases: [string, Partial<UiSettings>, string[], string[]][] = [
+    ['missing', { task: 'upscale', step_stages: [lowlight] }, [], []],
+    [
+      'installed',
+      { task: 'upscale', step_stages: [{ ...lowlight, params: { lowlight_strength: 0.8 } }] },
+      [],
+      ['cidnet_lowlight'],
+    ],
+    [
+      'with-repair-and-background',
+      {
+        task: 'upscale',
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        fixes: ['noise'],
+        step_stages: [
+          { step: 'remove_background', model_id: 'birefnet_general' },
+          lowlight,
+          repair,
+        ],
+      },
+      ['repair'],
+      ['cidnet_lowlight'],
+    ],
+    [
+      'restore-alone',
+      {
+        task: 'denoise',
+        selected_model_id: '',
+        output_scale: 1,
+        fix_stages: [],
+        fixes: [],
+        step_stages: [lowlight],
+      },
+      [],
+      [],
+    ],
+    [
+      'video',
+      { task: 'video', selected_video_model_id: 'frame_by_frame', step_stages: [lowlight] },
+      [],
+      ['cidnet_lowlight'],
+    ],
+  ];
+  for (const [tag, patch, maskedSteps, installed] of lowlightCases) {
+    push(`lowlight-${tag}`, {
+      maskedSteps,
+      features: ['image_lowlight', 'image_repair'],
+      settingsPatch: { selected_model_id: 'span_photo_x4', output_scale: 4, ...patch },
+      installedIds: ['span_photo_x4', 'denoise_realplksr_1x', 'birefnet_general', ...installed],
+    });
+  }
+
   return cases;
 }
 
@@ -1072,6 +1132,7 @@ describe('job_plan parity corpus', () => {
         'grain',
         'remove_background',
         'repair',
+        'lowlight',
         'deinterlace',
         'stabilise',
         'test_cutout',
@@ -1127,6 +1188,38 @@ describe('job_plan parity corpus', () => {
         .get('upscale-with-fix-and-background')!
         .expected_start_input.step_stages!.map((stage) => stage.step),
     ).toEqual(['repair', 'remove_background']);
+    const lowlightPlans = new Map(
+      cases
+        .filter((c) => c.id.includes('-lowlight-'))
+        .map((c) => [c.id.replace(/^case-\d+-lowlight-/, ''), c]),
+    );
+    const lowlightPlan = (tag: string) => lowlightPlans.get(tag)!.expected_plan;
+    expect(lowlightPlan('missing')[0]).toEqual(
+      expect.objectContaining({
+        kind: 'lowlight',
+        role: 'step',
+        label: 'Low light',
+        model_id: 'cidnet_lowlight',
+        installed: false,
+        can_download: true,
+        size_bytes: 7_920_332,
+      }),
+    );
+    expect(lowlightPlan('installed')[0]).toEqual(
+      expect.objectContaining({ kind: 'lowlight', installed: true, size_bytes: 0 }),
+    );
+    expect(lowlightPlan('with-repair-and-background').map((s) => s.kind)).toEqual([
+      'repair',
+      'lowlight',
+      'remove_background',
+      'restore',
+      'upscale',
+    ]);
+    expect(lowlightPlan('restore-alone').map((s) => s.kind)).toEqual(['lowlight']);
+    expect(lowlightPlan('video').map((s) => s.kind)).not.toContain('lowlight');
+    expect(
+      lowlightPlans.get('installed')!.expected_start_input.step_stages!.map((s) => s.params),
+    ).toEqual([{ lowlight_strength: 0.8 }]);
     const modelStepRows = cases.flatMap((c) =>
       c.expected_plan.filter((s) => s.role === 'step' && s.kind.startsWith('test_')),
     );

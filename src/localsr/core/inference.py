@@ -164,6 +164,16 @@ def _integrated_gpu(backend, device: torch.device) -> bool:
     )
 
 
+def mps_memory_fraction(safe_memory: bool) -> float:
+    """The share of the Apple GPU's recommended working set LocalSR's allocator may use."""
+    return 0.52 if safe_memory else 0.62
+
+
+def gpu_memory_headroom(safe_memory: bool) -> float:
+    """The share of a CUDA, ROCm or XPU GPU's memory LocalSR's allocator may use at most."""
+    return 0.80 if safe_memory else 0.90
+
+
 def _apply_gpu_memory_limit(device: torch.device, safe_memory: bool) -> float | None:
     """Apply a hard allocator ceiling and return its fraction of device capacity."""
     if device.type in {"cuda", "xpu"}:
@@ -182,7 +192,7 @@ def _apply_gpu_memory_limit(device: torch.device, safe_memory: bool) -> float | 
         # LocalSR's own: without them the cap shrinks after every emptied model cache.
         reserved = getattr(backend, "memory_reserved", lambda _device: 0)(device)
         free_share = min(1.0, (free_memory + reserved) / total_memory)
-        headroom = 0.80 if safe_memory else 0.90
+        headroom = gpu_memory_headroom(safe_memory)
         fraction = max(0.01, min(0.90, free_share * headroom))
         backend.set_per_process_memory_fraction(fraction, device)
         return fraction
@@ -190,7 +200,7 @@ def _apply_gpu_memory_limit(device: torch.device, safe_memory: bool) -> float | 
     if device.type == "mps":
         # MPS uses unified memory, but Metal allocations still receive a hard
         # ceiling. Non-GPU macOS memory pressure remains advisory in preflight.
-        fraction = 0.52 if safe_memory else 0.62
+        fraction = mps_memory_fraction(safe_memory)
         setter = getattr(torch.mps, "set_per_process_memory_fraction", None)
         if callable(setter):
             setter(fraction)
@@ -290,6 +300,9 @@ def _onnx_route(device_str: str):
 
 _ACCELERATORS = frozenset({"mps", "cuda", "xpu"})
 AUTO_FP16_NOTE = "Ran in FP16 on the Apple GPU (verified for this model)."
+# Models that run whole in PyTorch and have no ONNX, DirectML or OpenVINO path: on those
+# devices they run on the CPU (DDColor, BiRefNet, and HVI-CIDNet for Low light).
+CPU_ONLY_ON_OTHER_BACKENDS = frozenset({"DDColor", "BiRefNet", "HVI-CIDNet"})
 _GATE_ARCH_ALIASES = {"RealESRGAN": "ESRGAN", "RealPLKSR": "PLKSR"}
 
 
@@ -473,11 +486,11 @@ class InferenceEngine:
         onnx_route = _onnx_route(device_str)
         architecture = str(getattr(model_info, "architecture", ""))
         if onnx_route is not None and (
-            architecture in {"DDColor", "BiRefNet"} or onnx_route.kind == "NPU"
+            architecture in CPU_ONLY_ON_OTHER_BACKENDS or onnx_route.kind == "NPU"
         ):
             from .onnx_runtime import NPU_ARCHITECTURES
 
-            if architecture in {"DDColor", "BiRefNet"} or architecture not in NPU_ARCHITECTURES:
+            if architecture in CPU_ONLY_ON_OTHER_BACKENDS or architecture not in NPU_ARCHITECTURES:
                 if self.status_callback is not None:
                     self.status_callback(
                         f"{architecture} does not run on {onnx_route.label}, so it runs on the CPU."
@@ -487,7 +500,7 @@ class InferenceEngine:
                 # The CPU runs FP32 whatever the accelerator route was asked for.
                 precision_str = "fp32"
         if (
-            architecture in {"DDColor", "BiRefNet"}
+            architecture in CPU_ONLY_ON_OTHER_BACKENDS
             and onnx_route is None
             and device_str.startswith(("directml:", "openvino:", "qnn"))
         ):

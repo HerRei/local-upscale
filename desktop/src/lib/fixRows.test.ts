@@ -3,6 +3,13 @@ import { demoSnapshot } from './demo';
 import {
   fixRowOrder,
   fixRows,
+  lowLightFits,
+  lowLightMemory,
+  lowLightModel,
+  lowLightName,
+  lowLightPercent,
+  lowLightStage,
+  lowLightStrength,
   marksTitle,
   marksValue,
   smoothingOf,
@@ -60,6 +67,7 @@ describe('fixRows', () => {
     expect(fixRowOrder()).toEqual([
       'stabilise',
       'repair',
+      'lowlight',
       'blur',
       'jpeg',
       'noise',
@@ -426,5 +434,113 @@ describe('fixRows, Dust & scratches', () => {
     expect(marksTitle({ ...facts, marked: 1, photos: 3 })).toBe(
       'Paint over the marks on this photo. 1 of 3 photos has marks.',
     );
+  });
+});
+
+describe('fixRows, low light', () => {
+  const features = ['image_repair', 'image_lowlight'];
+  const catalog = demoSnapshot().catalog.models;
+  const model = lowLightModel(catalog)!;
+
+  it('is the second photo row after Dust & scratches, a common Labs step_stage row with a slider', () => {
+    const rows = fixRows('image', features, STEPS, undefined, [], ['repair', 'lowlight']);
+    expect(rows.map((row) => row.id)).toEqual([
+      'repair',
+      'lowlight',
+      'blur',
+      'jpeg',
+      'noise',
+      'colour',
+    ]);
+    expect(rows[1]).toMatchObject({
+      id: 'lowlight',
+      label: 'Low light',
+      title:
+        'Brightens photos taken in too little light. A photo that is already bright changes little.',
+      source: 'step_stage',
+      tag: 'Labs',
+      common: true,
+      amount: {
+        param: 'lowlight_strength',
+        name: 'Strength',
+        min: 10,
+        max: 100,
+        step: 5,
+        fallback: 0.5,
+      },
+    });
+    expect(rows[1].choice).toBeUndefined();
+    expect(rows.filter((row) => row.amount)).toHaveLength(1);
+    expect(splitFixRows(rows, () => false, false).hiddenCount).toBe(0);
+  });
+
+  it('has no row on a video, without the feature or without a catalog model, unless stored', () => {
+    const modelled = ['lowlight'];
+    expect(
+      fixRows('video', features, STEPS, undefined, [], modelled).some(
+        (row) => row.id === 'lowlight',
+      ),
+    ).toBe(false);
+    expect(
+      fixRows('image', [], STEPS, undefined, [], modelled).some((row) => row.id === 'lowlight'),
+    ).toBe(false);
+    expect(fixRows('image', ['image_lowlight']).some((row) => row.id === 'lowlight')).toBe(false);
+    // Stored: the row stays whatever the engine and the catalog list.
+    expect(
+      fixRows('image', [], STEPS, undefined, ['lowlight']).some((row) => row.id === 'lowlight'),
+    ).toBe(true);
+    expect(
+      fixRows('video', [], STEPS, undefined, ['lowlight']).some((row) => row.id === 'lowlight'),
+    ).toBe(false);
+  });
+
+  it('lowLightModel finds the catalog model that serves the step', () => {
+    expect(model.model_id).toBe('cidnet_lowlight');
+    expect(
+      lowLightModel(catalog.filter((entry) => entry.model_id !== 'cidnet_lowlight')),
+    ).toBeUndefined();
+  });
+
+  it('lowLightStrength reads a number from 0 to 1 and falls back to 0.5', () => {
+    expect(lowLightStrength(undefined)).toBe(0.5);
+    expect(lowLightStrength({})).toBe(0.5);
+    expect(lowLightStrength({ params: { lowlight_strength: '0.8' } })).toBe(0.5);
+    expect(lowLightStrength({ params: { lowlight_strength: -1 } })).toBe(0.5);
+    expect(lowLightStrength({ params: { lowlight_strength: 2 } })).toBe(0.5);
+    expect(lowLightStrength({ params: { lowlight_strength: 0.8 } })).toBe(0.8);
+  });
+
+  it('lowLightStage always writes the model and the parameter', () => {
+    expect(lowLightStage(model, 0.8)).toEqual({
+      step: 'lowlight',
+      model_id: 'cidnet_lowlight',
+      params: { lowlight_strength: 0.8 },
+    });
+  });
+
+  it('prints the percent and names the plan line', () => {
+    expect(lowLightPercent(0.5)).toBe('50%');
+    expect(lowLightName(0.5)).toBe('Low light');
+    expect(lowLightPercent(0.8)).toBe('80%');
+    expect(lowLightName(0.8)).toBe('Low light (80%)');
+    expect(lowLightName(0.503)).toBe('Low light');
+  });
+
+  it('fits unless the catalog need is above the device total', () => {
+    const device = (gib: number) =>
+      ({ total_memory: gib * 1024 ** 3 }) as Parameters<typeof lowLightFits>[1];
+    expect(model.vram_estimate_mb).toBe(7450);
+    expect(lowLightFits(model, device(4))).toBe(false);
+    expect(lowLightFits(model, device(5.3))).toBe(false);
+    expect(lowLightFits(model, device(8))).toBe(true);
+    expect(lowLightFits(model, device(16))).toBe(true);
+    expect(lowLightFits(model, undefined)).toBe(true);
+    expect(lowLightFits(model, device(0))).toBe(true);
+    expect(lowLightFits({ ...model, vram_estimate_mb: 0 }, device(4))).toBe(true);
+    expect(lowLightFits(undefined, device(4))).toBe(true);
+  });
+
+  it('says the memory from the catalog estimate', () => {
+    expect(lowLightMemory(model)).toBe('about 7.8 GB');
   });
 });

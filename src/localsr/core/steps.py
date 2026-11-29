@@ -406,6 +406,26 @@ STEPS: tuple[StepDefinition, ...] = (
         model_task="inpaint",
     ),
     StepDefinition(
+        # Low light (Labs): after Dust & scratches, whose marks are painted on the picture as
+        # it is, and before the background is found and the fixes run (core/lowlight.py).
+        id="lowlight",
+        media=("image",),
+        phase="cleanup",
+        order=4,
+        needs_model=True,
+        in_image_pipeline=True,
+        label="Low light",
+        stage_label="Brightening",
+        required_feature="image_lowlight",
+        model_task="lowlight",
+        parameters=(
+            # 0 leaves the photo as it is, 1 is the model's whole result.
+            StepParameter(
+                name="lowlight_strength", kind="number", default=0.5, minimum=0.0, maximum=1.0
+            ),
+        ),
+    ),
+    StepDefinition(
         id="remove_background",
         media=("image",),
         phase="cleanup",

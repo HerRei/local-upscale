@@ -82,14 +82,15 @@ def test_catalog_has_all_curated_models():
         "ddcolor_modelscope",
         "birefnet_general",
         "migan",
+        "cidnet_lowlight",
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 24
+    assert len(MODEL_CATALOG) == 25
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 24
-    assert len({model.filename for model in MODEL_CATALOG}) == 24
+    assert len({model.model_id for model in MODEL_CATALOG}) == 25
+    assert len({model.filename for model in MODEL_CATALOG}) == 25
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -720,6 +721,7 @@ def test_specialist_models_stay_out_of_the_presets():
         "realwebphoto_v4_dat2_x4",
         "birefnet_general",
         "migan",
+        "cidnet_lowlight",
     }
 
 

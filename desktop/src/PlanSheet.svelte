@@ -8,7 +8,13 @@
   import type { PlanState } from './lib/jobPlanClient';
   import { FIT_LABELS, displayName, fitFor, frameRateChange, type PlanStage } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
-  import { marksValue, smoothingNote, smoothingOf } from './lib/fixRows';
+  import {
+    lowLightPercent,
+    lowLightStrength,
+    marksValue,
+    smoothingNote,
+    smoothingOf,
+  } from './lib/fixRows';
   import { FIX_NAMES } from './lib/steps';
   import { scanChoice, scanOptions, scanRate } from './lib/stepRows';
   import type {
@@ -107,6 +113,11 @@
         }`
       : stage.model
         ? [
+            stage.kind === 'lowlight'
+              ? lowLightPercent(
+                  lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')),
+                )
+              : '',
             stage.remembered ? 'Your pick' : '',
             stage.model.support_tier === 'labs' ? 'Labs' : '',
             stage.model.commercial_use_allowed === false ? 'Non-commercial' : '',

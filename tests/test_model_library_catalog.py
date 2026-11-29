@@ -27,6 +27,9 @@ def test_every_catalog_model_has_a_role_and_a_stage() -> None:
         if ModelPurpose.INPAINT in model.purposes:
             assert model.stage_kind == "inpaint" and not model.fixes
             continue
+        if ModelPurpose.LOWLIGHT in model.purposes:
+            assert model.stage_kind == "lowlight" and not model.fixes and not model.content
+            continue
         assert model.stage_kind in {"upscale", "deblock", "restore", "face_restore"}, model.model_id
         if model.native_scale > 1:
             assert model.stage_kind in {"upscale", "face_restore"}
@@ -59,6 +62,12 @@ def test_rights_status_is_separate_from_support_tier() -> None:
     assert face["rights_status"] == "unresolved"
     assert face["automated_download_allowed"] is False
 
+    # Low light is a Labs step; its model's rights are verified (MIT) and it downloads itself.
+    lowlight = by_id["cidnet_lowlight"]
+    assert lowlight["support_tier"] == "labs" and lowlight["rights_status"] == "verified"
+    assert lowlight["automated_download_allowed"] is True and lowlight["preset_eligible"] is False
+    assert lowlight["purposes"] == ["lowlight"] and lowlight["stage"] == "lowlight"
+
     for entry in manifest["models"]:
         assert entry["display_name"] and " — " not in entry["display_name"]
         assert "4x" not in entry["display_name"]
@@ -70,6 +79,7 @@ def test_rights_status_is_separate_from_support_tier() -> None:
             "face_restore",
             "background",
             "inpaint",
+            "lowlight",
         }
         assert set(entry["fixes"]) <= {"noise", "jpeg", "blur", "colour"}
         assert set(entry["content"]) <= {"photo", "illustration", "face"}

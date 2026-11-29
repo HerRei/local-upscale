@@ -1,4 +1,4 @@
-import { strengthLabel, strengthOf } from './fixRows';
+import { lowLightName, lowLightStrength, strengthLabel, strengthOf } from './fixRows';
 import type { PlanStage } from './plan';
 import { deinterlaceName, scanChoice } from './stepRows';
 import type { FixKind, InterpolationTarget, MediaItem, UiSettings } from './types';
@@ -93,6 +93,11 @@ function stageStepName(
   if (stage.kind === 'deinterlace') return deinterlaceName(scanChoice(settings), fps);
   if (stage.kind === 'stabilise') return 'Stabilise';
   if (stage.kind === 'repair') return 'Dust & scratches';
+  if (stage.kind === 'lowlight') {
+    return amounts
+      ? lowLightName(lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')))
+      : 'Low light';
+  }
   return stage.label;
 }
 

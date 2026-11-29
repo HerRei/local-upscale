@@ -756,3 +756,97 @@ def test_a_patch_on_a_video_cuts_its_first_frame(harness, monkeypatch):
     assert np.abs(picture.astype(np.int16) - expected.astype(np.int16)).max() <= 1
     # Frame 2 is a different red: the patch is the frame it was told, not the last one.
     assert abs(int(picture[..., 0].mean()) - 60) < 10
+
+
+# ---------------------------------------------------------------- Low light
+
+
+def _lowlight_stage(harness: Harness, strength: float = 0.5) -> dict:
+    from test_lowlight import lowlight_stage, tiny_cidnet
+
+    path = harness.tmp / "lowlight.safetensors"
+    if not path.exists():
+        tiny_cidnet(path)
+    return lowlight_stage(str(path), strength)
+
+
+@pytest.fixture
+def reduced_analysis(monkeypatch):
+    """The 300 x 260 photo is analysed reduced, as a camera photo is, so the square's pixels
+    come from the whole photo's analysis and not from the crop."""
+    from localsr.core import lowlight
+
+    monkeypatch.setattr(lowlight, "analysis_long_side", lambda _device, _safe: 128)
+
+
+@pytest.mark.parametrize("strength", [0.5, 1.0])
+def test_the_lowlight_square_equals_the_job(harness, reduced_analysis, strength):
+    stage = _lowlight_stage(harness, strength)
+    output = harness.tmp / f"lowlight-{strength}.png"
+    harness.server._run_job(
+        "lowlight-job",
+        {
+            "job_id": "lowlight-job",
+            "image_path": harness.image,
+            "model_path": "",
+            "output_path": str(output),
+            "scratch_directory": str(harness.tmp / "scratch"),
+            "output_format": "png",
+            "device": "cpu",
+            "precision": "fp32",
+            "tile_size": 256,
+            "halo": 16,
+            "jpeg_quality": 95,
+            "preserve_metadata": False,
+            "safe_memory": True,
+            "output_scale": 1,
+            "preview_enabled": False,
+            "neural_engine": False,
+            "stages": [stage],
+        },
+    )
+    with Image.open(output) as saved:
+        job = np.asarray(saved.convert("RGB")).astype(np.int16)
+    messages = harness.run([stage])
+    assert _types(messages)[-1] == "patch_completed"
+    square = _png(_done(messages)[0]).astype(np.int16)
+    region = job[30 : 30 + 192, 40 : 40 + 192]
+    assert square.shape == region.shape
+    assert np.abs(square - region).max() <= 2
+    with Image.open(harness.image) as opened:
+        source = np.asarray(opened.convert("RGB")).astype(np.int16)[30:222, 40:232]
+    assert np.abs(square - source).mean() > 1
+
+
+def test_a_new_lowlight_strength_runs_no_model(harness, reduced_analysis):
+    first = harness.run([_lowlight_stage(harness, 0.5)])
+    assert harness.loads == 1
+    assert [m["data"]["cached"] for m in _done(first)] == [False]
+    second = harness.run([_lowlight_stage(harness, 0.8)])
+    assert harness.loads == 1
+    assert [m["data"]["cached"] for m in _done(second)] == [True]
+    assert np.abs(_png(_done(second)[0]).astype(np.int16) - _png(_done(first)[0])).max() > 0
+    # The whole result needs no gain map, and back at 50 % the first picture returns.
+    harness.run([_lowlight_stage(harness, 1.0)])
+    again = harness.run([_lowlight_stage(harness, 0.5)])
+    assert harness.loads == 1
+    np.testing.assert_array_equal(_png(_done(again)[0]), _png(_done(first)[0]))
+
+
+def test_moving_the_square_keeps_the_analysis(harness, reduced_analysis):
+    harness.run([_lowlight_stage(harness)])
+    moved = harness.run(
+        [_lowlight_stage(harness)], region={"x": 100, "y": 60, "width": 128, "height": 128}
+    )
+    assert harness.loads == 1
+    assert [m["data"]["cached"] for m in _done(moved)] == [True]
+    assert _png(_done(moved)[0]).shape == (128, 128, 3)
+
+
+def test_switching_the_patch_off_drops_the_lowlight_analyses(harness, reduced_analysis):
+    harness.run([_lowlight_stage(harness)])
+    assert len(harness.server.patch_cache.lowlight) == 1
+    # The model's memory went back after the analysis; only the analysis is kept.
+    assert harness.engine.active_model is None
+    harness.server._release_patch_colour()
+    assert len(harness.server.patch_cache.lowlight) == 0

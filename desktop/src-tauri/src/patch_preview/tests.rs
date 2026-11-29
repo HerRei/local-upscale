@@ -632,6 +632,73 @@ fn a_strength_change_costs_nothing_by_itself() {
         .all(|message| message["type"] != "patch_request"));
 }
 
+/// The patch's plan with Low light at `strength` ahead of the noise fix and the upscale.
+fn with_lowlight(mut input: StartBatchInput, strength: f64) -> StartBatchInput {
+    input.step_stages = vec![StepStageSelection {
+        step: "lowlight".into(),
+        model_id: Some("cidnet_lowlight".into()),
+        params: Some(serde_json::Map::from_iter([(
+            crate::commands::LOWLIGHT_STRENGTH_PARAM.into(),
+            json!(strength),
+        )])),
+        mask_path: None,
+    }];
+    input
+}
+
+#[test]
+fn a_new_lowlight_strength_is_a_mix() {
+    let harness = Harness::new();
+    {
+        let mut engine = lock(&harness.state.engine).unwrap();
+        engine
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_lowlight".into());
+        let mut catalog = lock(&harness.state.catalog).unwrap();
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|model| model.model_id == "cidnet_lowlight")
+            .unwrap();
+        model.installed = true;
+        model.installed_path = Some("/models/cidnet_lowlight.safetensors".into());
+    }
+    request_checked(
+        &harness.state,
+        harness.ask("a", with_lowlight(input(), 0.5)),
+    )
+    .unwrap();
+    let sent = harness.messages();
+    let stages = sent.last().unwrap()["data"]["stages"].as_array().unwrap();
+    assert_eq!(stages[0]["kind"], "lowlight");
+    assert_eq!(stages[0]["params"]["lowlight_strength"], json!(0.5));
+    for index in 0..3 {
+        harness.stage_done("a", index, false, 1.0);
+    }
+    // The analysis takes 5 s on average now; a new strength applies it again and costs
+    // nothing, so only the noise fix and the upscale after it count (2 s), and Automatic runs
+    // it. Counted as a new analysis it would be 7 s and wait.
+    measured(&harness, 1.0, 1.0);
+    lock(&harness.state.database)
+        .unwrap()
+        .record_patch_seconds("cidnet_lowlight", "cpu", 9.0)
+        .unwrap();
+    request_checked(
+        &harness.state,
+        harness.ask("a", with_lowlight(input(), 0.8)),
+    )
+    .unwrap();
+    let patch = harness.patch("a");
+    assert_eq!(patch.state, "running");
+    assert_eq!(patch.estimate_seconds, 0.0);
+    let sent = harness.messages();
+    let stages = sent.last().unwrap()["data"]["stages"].as_array().unwrap();
+    assert_eq!(stages.len(), 3);
+    assert_eq!(stages[0]["params"]["lowlight_strength"], json!(0.8));
+}
+
 #[test]
 fn timings_are_the_mean_of_the_last_three_real_runs() {
     let harness = Harness::new();

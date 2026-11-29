@@ -22,6 +22,19 @@ export const cutout: Scenario = {
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
 };
 
+/**
+ * A ready engine that can brighten dark photos and preview a part of one; HVI-CIDNet is not
+ * downloaded.
+ */
+export const dim: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_lowlight', 'stage_params_and_masks', 'patch_preview'],
+  settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+};
+
+/** `dim` on a graphics card with 4 GB, too little for Low light. */
+export const dimSmall: Scenario = { ...dim, devices: 'cuda', memoryGb: 4 };
+
 /** A ready engine that can change how strongly Blur, JPEG artifacts and Noise are applied. */
 export const strength: Scenario = {
   ...ready,

@@ -242,7 +242,8 @@ function hostScript(scenario: Scenario): void {
   };
   const patchSteps = (input: Json, replace: Json | null, slot: string, limit: number | null) => {
     const steps: Json[] = [];
-    // Dust & scratches runs first, then the cut-out, both before the fixes, as the plan orders them.
+    // Dust & scratches runs first, then Low light, then the cut-out, all before the fixes, as
+    // the plan orders them.
     for (const stage of input.step_stages ?? []) {
       if (stage.step === 'repair')
         steps.push({
@@ -250,6 +251,16 @@ function hostScript(scenario: Scenario): void {
           fix: '',
           // The host names the model on the stage when the engine lists it.
           model_id: snapshot?.engine?.features?.includes('image_repair_model') ? 'migan' : '',
+        });
+    }
+    for (const stage of input.step_stages ?? []) {
+      // Low light's picture follows its strength: a new strength is a new picture.
+      if (stage.step === 'lowlight')
+        steps.push({
+          kind: stage.step,
+          fix: '',
+          model_id: stage.model_id ?? '',
+          hue: 20 + Math.round(100 * (stage.params?.lowlight_strength ?? 0.5)),
         });
     }
     for (const stage of input.step_stages ?? []) {
@@ -265,7 +276,7 @@ function hostScript(scenario: Scenario): void {
       });
     }
     for (const stage of input.step_stages ?? []) {
-      if (stage.step === 'remove_background' || stage.step === 'repair') continue;
+      if (['remove_background', 'repair', 'lowlight'].includes(stage.step)) continue;
       steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
     }
     if (input.output_scale > 1) {
@@ -1401,7 +1412,7 @@ function hostScript(scenario: Scenario): void {
             step.width = args.region.width * upscaled;
             step.height = args.region.height * upscaled;
             step.seconds = 1 + index;
-            step.url = picture(40 + 50 * index, step.width, step.height);
+            step.url = picture(step.hue ?? 40 + 50 * index, step.width, step.height);
             emit('state-changed', null);
           });
         }
