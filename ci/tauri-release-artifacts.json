@@ -9,7 +9,8 @@
       "architecture": "arm64",
       "backend": "MPS",
       "signing": "developer-id-notarized",
-      "update_target": "darwin-aarch64-mps-native"
+      "update_target": "darwin-aarch64-mps-native",
+      "portable_zip": "LocalSR-v0.7.0-beta-macOS-arm64-portable.zip"
     },
     {
       "id": "windows-x86_64-cuda",
@@ -19,7 +20,8 @@
       "backend": "CUDA",
       "signing": "authenticode-valid",
       "update_target": "windows-x86_64-cuda-native",
-      "external_engine": true
+      "external_engine": true,
+      "portable_zip": "LocalSR-v0.7.0-beta-Windows-CUDA-x86_64-portable.zip"
     },
     {
       "id": "windows-x86_64-cpu",
@@ -28,7 +30,8 @@
       "architecture": "x86_64",
       "backend": "CPU",
       "signing": "authenticode-valid",
-      "update_target": "windows-x86_64-cpu-native"
+      "update_target": "windows-x86_64-cpu-native",
+      "portable_zip": "LocalSR-v0.7.0-beta-Windows-CPU-x86_64-portable.zip"
     },
     {
       "id": "windows-x86_64-directml",
@@ -37,7 +40,8 @@
       "architecture": "x86_64",
       "backend": "DirectML",
       "signing": "authenticode-valid",
-      "update_target": "windows-x86_64-directml-native"
+      "update_target": "windows-x86_64-directml-native",
+      "portable_zip": "LocalSR-v0.7.0-beta-Windows-DirectML-x86_64-portable.zip"
     },
     {
       "id": "linux-x86_64-cpu",
@@ -46,7 +50,8 @@
       "architecture": "x86_64",
       "backend": "CPU",
       "signing": "sha256",
-      "update_target": "linux-x86_64-cpu-native"
+      "update_target": "linux-x86_64-cpu-native",
+      "portable_zip": "LocalSR-v0.7.0-beta-Linux-CPU-x86_64-portable.zip"
     },
     {
       "id": "linux-x86_64-cpu-deb",

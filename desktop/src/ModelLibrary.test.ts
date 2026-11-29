@@ -355,6 +355,207 @@ describe('Lightning', () => {
   });
 });
 
+describe('WindowSeat', () => {
+  /** A 12 GB graphics card whose engine lists Reflections; `ticked` names the stored size. */
+  function card(
+    snapshot: AppSnapshot,
+    options: { installed?: string[]; ticked?: string; feature?: boolean } = {},
+  ) {
+    snapshot.capabilities.devices = [
+      {
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'GeForce RTX',
+        total_memory: 12 * 1024 ** 3,
+        free_memory: 11 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [256],
+      },
+    ];
+    snapshot.settings.device_id = 'cuda:0';
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.7.0',
+      features: options.feature === false ? ['image_edit'] : ['image_edit', 'image_dereflect'],
+      model_formats: [],
+      video_engines: [],
+    };
+    for (const model of snapshot.edit.step_models!) {
+      model.installed = (options.installed ?? []).includes(model.model_id);
+    }
+    if (options.ticked) {
+      snapshot.settings.step_stages = [{ step: 'dereflect', model_id: options.ticked }];
+    }
+  }
+  const open = async (user: ReturnType<typeof userEvent.setup>, group: RegExp) =>
+    user.click(screen.getByRole('button', { name: group }));
+  const text = (node: Element) => node.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const FIX = /^Fix noise, blur, JPEG, colour/;
+
+  it('ends the fix group with the family head and three rows, Small, Medium, Large, each with Labs', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot));
+    await open(user, FIX);
+    const entries = [...document.querySelectorAll('.list-head, .row')].map(text);
+    const head = entries.findIndex((entry) => entry.startsWith('WindowSeat'));
+    expect(entries[head]).toBe('WindowSeatRemoves reflections from photos taken through glass');
+    expect(entries.slice(head + 1)).toEqual([
+      'SmallQ2 Needs 8 GB of GPU memory · Labs 7.9 GB',
+      'MediumQ3 Needs 12 GB of GPU memory · Labs 10.2 GB',
+      'LargeQ4 Needs 16 GB of GPU memory · Labs 13.5 GB',
+    ]);
+  });
+
+  it('counts the three sizes in the group, and lists none without the feature', async () => {
+    const count = () => screen.getByRole('button', { name: FIX }).textContent!;
+    renderLibrary((snapshot) => card(snapshot, { feature: false }));
+    const without = Number(/(\d+)\s*$/.exec(count())![1]);
+    cleanup();
+    renderLibrary((snapshot) => card(snapshot));
+    expect(Number(/(\d+)\s*$/.exec(count())![1])).toBe(without + 3);
+    cleanup();
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot, { feature: false }));
+    await open(user, FIX);
+    expect(screen.queryByRole('button', { name: /^Small\s*Q2/ })).toBeNull();
+    expect(document.body.textContent).not.toContain('WindowSeat');
+  });
+
+  it('on a Mac says what Medium needs and that Large is not offered', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => {
+      card(snapshot);
+      snapshot.capabilities.devices = [
+        {
+          id: 'mps',
+          type: 'mps',
+          name: 'Apple M1 Pro',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 12 * 1024 ** 3,
+          supports_fp16: true,
+          is_integrated: true,
+          recommended_tile_sizes: [256],
+        },
+      ];
+      snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
+      snapshot.settings.device_id = 'mps';
+    });
+    await open(user, FIX);
+    expect(
+      screen.getByRole('button', { name: /^Small\s*Q2\s*Needs 16 GB of memory · Labs/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', {
+        name: /^Medium\s*Q3\s*Needs a Mac with 24 GB of memory · Labs/,
+      }),
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole('button', { name: /^Large\s*Q4\s*Not offered on a Mac · Labs/ }),
+    );
+    const facts = within(screen.getByLabelText('Model details'))
+      .getAllByRole('definition')
+      .map((node) => node.textContent);
+    expect(facts.slice(0, 2)).toEqual(['13.5 GB', 'Not on a Mac']);
+  });
+
+  it('lists no size under Edit with a prompt', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot));
+    await open(user, /^Edit with a prompt/);
+    expect(document.body.textContent).not.toContain('WindowSeat');
+    expect(screen.queryByRole('button', { name: /^Large\s*Q4/ })).toBeNull();
+  });
+
+  it('a size that does not fit stays listed and says what it needs', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => {
+      card(snapshot);
+      snapshot.capabilities.devices[0].total_memory = 6 * 1024 ** 3;
+    });
+    await open(user, FIX);
+    expect(
+      screen.getByRole('button', { name: /^Large\s*Q4\s*Needs 16 GB of GPU memory/ }),
+    ).toBeTruthy();
+  });
+
+  it('details have the head, the text and Download, and no Use for this job or Largest edit', async () => {
+    const user = userEvent.setup();
+    const { openLicense, openSource } = renderLibrary((snapshot) => card(snapshot));
+    await open(user, FIX);
+    await user.click(screen.getByRole('button', { name: /^Large\s*Q4/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByRole('heading', { name: 'WindowSeat · Q4' })).toBeTruthy();
+    expect(within(detail).getByText('Removes reflections · 3 files')).toBeTruthy();
+    expect(within(detail).getByText('Labs')).toBeTruthy();
+    expect(
+      text(within(detail).getByText(/^Removes reflections from photos taken through glass,/)),
+    ).toBe(
+      'Removes reflections from photos taken through glass, for the Reflections fix. WindowSeat is an add-on by its authors for Qwen Image Edit 2509; LocalSR merged the two and made three sizes of the result. It works without a prompt. Small may remove strong reflections only partly.',
+    );
+    const facts = within(detail)
+      .getAllByRole('definition')
+      .map((node) => node.textContent);
+    expect(facts.slice(0, 2)).toEqual(['13.5 GB', '16 GB GPU memory']);
+    expect(within(detail).queryByText('Largest edit here')).toBeNull();
+    expect(within(detail).queryByText('Runtime')).toBeNull();
+    expect(within(detail).getByText('GGUF Q4 · 3 files')).toBeTruthy();
+    expect(within(detail).getByText('Apache-2.0 ↗')).toBeTruthy();
+    expect(within(detail).getByRole('button', { name: 'Download 13.5 GB' })).toBeTruthy();
+    expect(within(detail).queryByRole('button', { name: 'Use for this job' })).toBeNull();
+    await user.click(within(detail).getByRole('button', { name: 'Apache-2.0 ↗' }));
+    expect(openLicense).toHaveBeenCalledWith('windowseat_q4');
+    expect(openSource).not.toHaveBeenCalled();
+  });
+
+  it('installed: Remove, the Chosen pill and the warning while the ticked row uses it', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) =>
+      card(snapshot, { installed: ['windowseat_q3'], ticked: 'windowseat_q3' }),
+    );
+    await open(user, FIX);
+    const medium = screen.getByRole('button', { name: /^Medium\s*Q3/ });
+    expect(text(medium)).toContain('Chosen');
+    expect(text(medium)).toContain('Installed');
+    expect(text(screen.getByRole('button', { name: /^Small\s*Q2/ }))).not.toContain('Chosen');
+    await user.click(medium);
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('✓ Installed · integrity checked before use')).toBeTruthy();
+    expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
+    expect(
+      within(detail).getByText(
+        'Reflections uses this model. Removing it means downloading 10.2 GB again.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('installed but not ticked: no pill and no warning', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot, { installed: ['windowseat_q3'] }));
+    await open(user, FIX);
+    const medium = screen.getByRole('button', { name: /^Medium\s*Q3/ });
+    expect(text(medium)).not.toContain('Chosen');
+    await user.click(medium);
+    expect(screen.queryByText(/^Reflections uses this model/)).toBeNull();
+  });
+
+  it('lists an installed size under Installed, also when the engine lacks the feature', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot, { installed: ['windowseat_q2'], feature: false }));
+    await open(user, /^Installed/);
+    const row = screen.getByRole('button', { name: /^WindowSeat · Q2/ });
+    expect(text(row)).toContain('WindowSeat · Q2 Removes reflections · 3 files');
+    await user.click(row);
+    expect(
+      within(screen.getByLabelText('Model details')).getByRole('button', {
+        name: 'Remove from this computer',
+      }),
+    ).toBeTruthy();
+  });
+});
+
 describe('Examples', () => {
   const dir = join(process.cwd(), 'src/assets/examples');
   const budget = JSON.parse(

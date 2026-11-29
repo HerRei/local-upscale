@@ -314,6 +314,45 @@ describe('desktop state', () => {
     expect(snapshot.runtime.tiles_completed).toBe(0);
   });
 
+  it('names the Reflections step and its size, then counts its tiles with the time left', () => {
+    let snapshot = applyWorkerEnvelope(demoSnapshot(), {
+      type: 'job_started',
+      data: {
+        job_id: 'job-1',
+        job_steps: [
+          { kind: 'dereflect', fix: '', model_id: 'windowseat_q4', state: 'waiting' },
+          { kind: 'upscale', fix: '', model_id: 'span_photo_x4', state: 'waiting' },
+        ],
+      },
+    });
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-1',
+        stage_index: 0,
+        stage_count: 2,
+        step: 'dereflect',
+        model_id: 'windowseat_q4',
+      },
+    });
+    expect(snapshot.runtime.status_title).toBe('Step 1 of 2 · Reflections');
+    expect(snapshot.runtime.status_detail).toBe('Preparing WindowSeat · Q4.');
+    snapshot = applyWorkerEnvelope(snapshot, {
+      type: 'progress',
+      data: {
+        job_id: 'job-1',
+        percentage: 40,
+        completed_tiles: 1,
+        total_tiles: 2,
+        estimated_remaining_seconds: 12,
+      },
+    });
+    expect(snapshot.runtime.status_title).toBe('Step 1 of 2 · Reflections');
+    expect(snapshot.runtime.status_detail).toBe('1 of 2 tiles · ETA ≈ 12 s');
+    expect(snapshot.runtime.tiles_completed).toBe(1);
+    expect(snapshot.runtime.tiles_total).toBe(2);
+  });
+
   it('shows which engine runs the active job', () => {
     let snapshot = demoSnapshot();
     snapshot = applyWorkerEnvelope(snapshot, { type: 'job_started', data: { job_id: 'job-1' } });

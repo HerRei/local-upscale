@@ -6,6 +6,7 @@ import {
   MAX_RECIPE_RECENT,
   menuRows,
   recipeDetails,
+  recipeMissingBytes,
   recipePlanLine,
   recordUse,
   searchRecipes,
@@ -373,5 +374,154 @@ describe('recipeList', () => {
     expect(detail.output).toBe('PNG');
     expect(detail.quality).toBe('Quick');
     expect(detail.run).toBe('Tile 256 · Halo 32 · FP16 · Safe memory');
+  });
+});
+
+describe('Edit recipes, rules', () => {
+  const colourise = makeRecipe('colourise', {
+    name: 'Colourise prints',
+    task: 'edit',
+    model_id: '',
+    output_scale: 1,
+    tile_size: 0,
+    halo: 0,
+    precision: '',
+    edit_prompt:
+      'Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.',
+    edit_model_id: 'qwen_edit_2511_q2_k',
+    edit_speed: 'lightning',
+    edit_steps: 0,
+    edit_max_dimension: 512,
+    edit_seed: 42,
+  });
+  const dateStamp = makeRecipe('date', {
+    ...colourise,
+    id: 'date',
+    name: 'Remove the date stamp',
+    edit_prompt: 'Remove the date stamp in the corner.\nKeep everything else unchanged.',
+    edit_model_id: 'qwen_edit_2511_q4_k_m',
+    edit_speed: 'full',
+  });
+  const withLightning = () => {
+    const snapshot = demoSnapshot();
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.7.0',
+      features: ['image_edit', 'edit_lightning'],
+      model_formats: [],
+      video_engines: [],
+    };
+    return snapshot;
+  };
+
+  it('names an Edit recipe by its instruction on one line, cut after 48 characters', () => {
+    const catalog = demoSnapshot().catalog;
+    expect(recipePlanLine(colourise, catalog)).toBe(
+      'Edit · Add natural colour to this black-and-white photo…',
+    );
+    expect(recipePlanLine({ ...colourise, edit_prompt: 'Warmer light.' }, catalog)).toBe(
+      'Edit · Warmer light.',
+    );
+    expect(recipePlanLine(dateStamp, catalog)).toBe(
+      'Edit · Remove the date stamp in the corner. Keep everyt…',
+    );
+  });
+
+  it('finds an Edit recipe by the words of its instruction and its model', () => {
+    const snapshot = demoSnapshot();
+    const recipes = [colourise, dateStamp, makeRecipe('phone', { name: 'Phone photos' })];
+    expect(
+      searchRecipes(recipes, 'date stamp qwen', snapshot.catalog, snapshot.edit.models).map(
+        (recipe) => recipe.id,
+      ),
+    ).toEqual(['date']);
+    expect(
+      searchRecipes(recipes, 'faces lighting', snapshot.catalog, snapshot.edit.models).map(
+        (recipe) => recipe.id,
+      ),
+    ).toEqual(['colourise']);
+    expect(
+      searchRecipes(recipes, 'balanced', snapshot.catalog, snapshot.edit.models).map(
+        (recipe) => recipe.id,
+      ),
+    ).toEqual(['date']);
+  });
+
+  it('counts the bundle and, in Quick, the Lightning file that are not downloaded', () => {
+    const snapshot = withLightning();
+    const bundle = snapshot.edit.models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
+    const addon = snapshot.edit.addons![0];
+    expect(recipeMissingBytes(colourise, snapshot, snapshot.settings)).toBe(
+      bundle.total_size_bytes + addon.total_size_bytes,
+    );
+    expect(
+      recipeMissingBytes({ ...colourise, edit_speed: 'full' }, snapshot, snapshot.settings),
+    ).toBe(bundle.total_size_bytes);
+    bundle.installed = true;
+    expect(recipeMissingBytes(colourise, snapshot, snapshot.settings)).toBe(addon.total_size_bytes);
+    addon.installed = true;
+    expect(recipeMissingBytes(colourise, snapshot, snapshot.settings)).toBe(0);
+  });
+
+  it('details the one Edit step, Quality, the run and no output', () => {
+    const snapshot = withLightning();
+    snapshot.edit.models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!.installed =
+      true;
+    snapshot.edit.addons![0].installed = true;
+    expect(recipeDetails(colourise, snapshot, snapshot.settings)).toEqual({
+      steps: [
+        {
+          name: 'Edit',
+          modelName: 'Qwen Image Edit 2511 · Compact',
+          downloadBytes: 0,
+          needsFile: false,
+        },
+      ],
+      output: '',
+      quality: 'Quick',
+      run: '512 px · 4 steps · Seed 42',
+      downloadBytes: 0,
+    });
+    const best = recipeDetails(
+      { ...colourise, edit_speed: 'full', edit_steps: 30 },
+      snapshot,
+      snapshot.settings,
+    );
+    expect([best.quality, best.run]).toEqual(['Best', '512 px · 30 steps · Seed 42']);
+    const noRow = recipeDetails(
+      { ...colourise, edit_model_id: 'flux2_klein_4b_q4_0', edit_speed: undefined },
+      snapshot,
+      snapshot.settings,
+    );
+    expect([noRow.quality, noRow.run]).toEqual(['', '512 px · 4 steps · Seed 42']);
+    expect(
+      recipeDetails({ ...colourise, edit_model_id: 'gone' }, snapshot, snapshot.settings).steps[0]
+        .modelName,
+    ).toBe('No longer listed');
+    expect(
+      recipeDetails({ ...colourise, edit_model_id: '__custom__' }, snapshot, snapshot.settings)
+        .steps[0].modelName,
+    ).toBe('Your own edit model');
+  });
+
+  it('is offered on a photo and disabled on a video, like a photo recipe', () => {
+    const enhance = makeRecipe('phone');
+    const clip = makeRecipe('clip', { task: 'video' });
+    const state = (mediaKind: 'image' | 'video') =>
+      menuRows([colourise, enhance, clip], { mediaKind })
+        .filter((row) => row.kind === 'recipe')
+        .map((row) => [row.id, row.kind === 'recipe' && row.disabled]);
+    expect(state('image')).toEqual([
+      ['colourise', false],
+      ['phone', false],
+      ['clip', true],
+    ]);
+    expect(state('video')).toEqual([
+      ['colourise', true],
+      ['phone', true],
+      ['clip', false],
+    ]);
   });
 });

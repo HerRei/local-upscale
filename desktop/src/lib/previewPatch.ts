@@ -1,3 +1,4 @@
+import { DEREFLECT_FAMILY } from './dereflect';
 import { displayName, type PlanStage } from './plan';
 import { planLine } from './planLine';
 import type { Size } from './viewport';
@@ -157,7 +158,11 @@ export function patchPlanEntries(
   const names = planLine(kept, settings, { kind: 'image' }, { amounts: false });
   return kept.map((stage, index) => ({
     name: names[index].replace(/^Upscale (?=\d)/, ''),
-    modelName: stage.model ? displayName(stage.model) : undefined,
+    modelName: stage.model
+      ? displayName(stage.model)
+      : stage.kind === 'dereflect' && stage.editModel
+        ? DEREFLECT_FAMILY.label
+        : undefined,
     needsPanel: !stage.installed && stage.needsFile ? true : undefined,
   }));
 }

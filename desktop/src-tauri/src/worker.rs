@@ -36,9 +36,10 @@ fn helper_override_path(value: &std::ffi::OsStr, host_directory: &Path) -> PathB
     }
 }
 
-/// The environment of an engine process: helper paths from LocalSR's own environment, and
-/// never the general permission to load pickle-based checkpoints, which a job grants only
-/// through an approved checkpoint.
+/// The environment of an engine process: helper paths from LocalSR's own environment, the
+/// cache folders of a portable copy, and never the general permission to load pickle-based
+/// checkpoints, which a job grants only through an approved checkpoint. Every engine
+/// process LocalSR starts (the worker, its codec helper, handshakes) gets it here.
 pub(crate) fn set_helper_overrides(command: &mut Command) -> std::io::Result<()> {
     command.env_remove("LOCALSR_ALLOW_UNVERIFIED_CHECKPOINTS");
     for name in ["LOCALSR_MEDIA_HELPER", "LOCALSR_EXTERNAL_FFMPEG"] {
@@ -46,6 +47,11 @@ pub(crate) fn set_helper_overrides(command: &mut Command) -> std::io::Result<()>
             let path = helper_override_path(&value, &env::current_dir()?);
             command.env(name, path);
         }
+    }
+    let user_set = |name: &str| env::var_os(name).is_some_and(|value| !value.is_empty());
+    let copy = crate::portable_copy::current();
+    for (name, folder) in crate::portable_copy::engine_environment(copy, user_set) {
+        command.env(name, folder);
     }
     Ok(())
 }
@@ -787,6 +793,9 @@ fn image_batch_key(message: &Value, policy: BatchPolicy) -> Option<Value> {
         || stages.is_some_and(|stages| {
             stages.len() != 1
                 || stages[0]["kind"] == "face_restore"
+                // Reflections takes most of the graphics memory in the editing runtime: each
+                // photo with it is a job of its own.
+                || stages[0]["step"] == "dereflect"
                 || stages[0].get("params").is_some_and(|v| !v.is_null())
                 || stages[0].get("mask_path").is_some_and(|v| !v.is_null())
                 || stages[0]["model_path"].as_str().is_none_or(str::is_empty)
@@ -3212,9 +3221,7 @@ fn resolve_worker_command(state: &AppState, app: &AppHandle) -> AppResult<Worker
     }
 
     #[cfg(not(debug_assertions))]
-    return Err(AppError::Worker(
-        "the packaged application is missing its bundled inference engine".into(),
-    ));
+    return Err(AppError::Worker(NO_ENGINE.into()));
 
     #[cfg(debug_assertions)]
     {
@@ -3343,6 +3350,45 @@ fn set_worker_failure(state: &AppState, app: &AppHandle, detail: String) {
     }
     crate::stay_awake::sync(state);
     emit_state_changed(app);
+}
+
+/// A start that found neither a bundled nor an installed engine.
+pub(crate) const NO_ENGINE: &str =
+    "the packaged application is missing its bundled inference engine";
+
+/// The status bar after the engine could not start when LocalSR opened: the worker state,
+/// the title and the detail. A portable copy without any engine is the Windows CUDA zip,
+/// whose engine is larger than one download may be: it waits for its engine, which the
+/// window offers to download and the Engine dialog imports, and is not broken.
+pub(crate) fn start_failure(
+    portable: bool,
+    backend: &str,
+    error: &AppError,
+) -> (&'static str, &'static str, String) {
+    match error {
+        AppError::Worker(message) if portable && message == NO_ENGINE => (
+            "unavailable",
+            "No engine yet",
+            format!(
+                "This portable copy carries no engine: the {} engine is larger than one \
+                 download may be. Download it, or import its files under Settings › \
+                 Performance › Engine.",
+                backend_name(backend)
+            ),
+        ),
+        other => ("failed", "Engine unavailable", other.to_string()),
+    }
+}
+
+/// The name of an engine kind as the window writes it (`engineDisplayName`).
+fn backend_name(backend: &str) -> &'static str {
+    match backend {
+        "cuda" => "NVIDIA CUDA",
+        "rocm" => "AMD ROCm",
+        "directml" => "DirectML",
+        "mps" => "Apple Silicon (MPS)",
+        _ => "CPU",
+    }
 }
 
 /// The restart limit is reached: the failure stays, and the user may try again.

@@ -4,7 +4,12 @@ import { emit, failDownload, progressDownload } from './fake-host';
 import {
   cutout,
   dim,
+  editBatch,
+  editBatchRunning,
+  editRecipes,
   firstRun,
+  glass,
+  glassMid,
   qwenMac16,
   ready,
   scratched,
@@ -184,6 +189,35 @@ test.describe('screens @visual', () => {
     await expect(page.getByRole('slider', { name: 'Strength' })).toHaveValue('50');
     await expect(page.locator('.foot-plan')).toHaveText(/^Low light/);
     await shoot(page, 'panel-lowlight-strength');
+  });
+
+  test('plan with Reflections that has to download its model', async ({ page }) => {
+    await openApp(page, glass);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('checkbox', { name: 'Reflections', exact: true }).check();
+    await expect(
+      page.locator('.fix-value').filter({ hasText: 'WindowSeat · 10.2 GB' }),
+    ).toHaveCount(1);
+    await expect(page.locator('.foot-plan')).toHaveText(/^Reflections/);
+    await expect(page.locator('.foot-cost')).toContainText('10.2 GB to download');
+    await shoot(page, 'panel-reflections');
+  });
+
+  test('Reflections, the sizes popover on a 12 GB card with Medium checked and Large disabled', async ({
+    page,
+  }) => {
+    await openApp(page, glassMid);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const reflections = page.getByRole('checkbox', { name: 'Reflections', exact: true });
+    await reflections.check();
+    await reflections.locator('../..').getByRole('button').click();
+    const sizes = page.getByRole('radiogroup', { name: 'Model size' });
+    await expect(sizes.getByRole('radio', { name: 'Medium' })).toBeChecked();
+    await expect(sizes.getByRole('radio', { name: 'Large' })).toBeDisabled();
+    await expect(page.locator('.foot-plan')).toHaveText(/^Reflections/);
+    await shoot(page, 'panel-reflections-sizes');
   });
 
   test('Outputs tab with two ticked results', async ({ page }) => {
@@ -412,6 +446,17 @@ test.describe('screens @visual', () => {
     await shoot(page, 'library-edit-lightning');
   });
 
+  test('Model library, the WindowSeat sizes with Large selected', async ({ page }) => {
+    await openApp(page, glass);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    await library.getByRole('button', { name: /^Large\s*Q4/ }).click();
+    await expect(library.getByRole('heading', { name: 'WindowSeat · Q4' })).toBeVisible();
+    await library.getByRole('button', { name: /^Large\s*Q4/ }).scrollIntoViewIfNeeded();
+    await shoot(page, 'library-reflections');
+  });
+
   test('Recipes library with the list and a recipe', async ({ page }) => {
     await openApp(page, {
       ...ready,
@@ -439,6 +484,65 @@ test.describe('screens @visual', () => {
     await sheet.locator('.row').filter({ hasText: 'Web image (JPEG)' }).click();
     await shoot(page, 'recipes-workflow-card');
   });
+  test('Edit with twelve photos: the count on the cost line and the two buttons', async ({
+    page,
+  }) => {
+    await openApp(page, editBatch);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page
+      .getByLabel('What to change')
+      .fill('Add natural colour to this black-and-white photo');
+    await expect(page.locator('.foot-cost')).toHaveText('about 28 min for 12 edits');
+    await page.mouse.move(0, 0);
+    await shoot(page, 'edit-batch-ready');
+  });
+
+  test('Edit with twelve photos while the batch runs: the rows and the bar', async ({ page }) => {
+    await page.clock.install();
+    await openApp(page, editBatchRunning);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page
+      .getByLabel('What to change')
+      .fill('Add natural colour to this black-and-white photo');
+    await page.getByRole('button', { name: 'Edit all 12' }).click();
+    await expect(page.locator('.status-bar strong')).toHaveText('Editing · 38% · 10 queued');
+    await showPane(page, 'media');
+    await expect(page.locator('.media-list .queue-state').first()).toHaveText('Done · 2 min 5 s');
+    await page.mouse.move(0, 0);
+    await shoot(page, 'edit-batch-running');
+  });
+
+  test('Recipes library with an Edit recipe selected', async ({ page }) => {
+    await openApp(page, editRecipes);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+    await page.getByRole('button', { name: 'Browse recipes…' }).click();
+    await page
+      .getByRole('dialog', { name: 'Recipes' })
+      .locator('.row')
+      .filter({ hasText: 'Colourise prints' })
+      .click();
+    await shoot(page, 'recipes-library-edit');
+  });
+
+  test('Recipes menu in Edit with an Edit recipe applied', async ({ page }) => {
+    await openApp(page, editRecipes);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+    await page.getByRole('button', { name: /^Colourise prints/ }).click();
+    await expect(page.getByLabel('What to change')).toHaveValue(/^Add natural colour/);
+    await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+    await expect(page.getByRole('button', { name: /^Colourise prints/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await page.mouse.move(0, 0);
+    await shoot(page, 'recipes-menu-edit');
+  });
+
   const stepsScenario = {
     ...ready,
     photos: 1,

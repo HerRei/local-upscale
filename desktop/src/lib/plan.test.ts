@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
+import { FACE_TEST_MODEL_ID, withFaceTestModel } from './faceTestModel';
 import type { Recipe, UiSettings } from './types';
 import { applyWorkerEnvelope } from './workerEvents';
 import { chooseFixModel } from './fixStages';
@@ -128,6 +129,95 @@ describe('Low light in the plan', () => {
     expect(plan[0].kind).toBe('lowlight');
     expect(plan[0].installed).toBe(true);
     expect(stepStagesReady(plan)).toBe(true);
+  });
+});
+
+describe('Reflections in the plan', () => {
+  const entry = { step: 'dereflect', model_id: 'windowseat_q3' };
+  function snapshotWith(installed: string[]) {
+    const snapshot = structuredClone(demoSnapshot());
+    snapshot.catalog.models.forEach((model) => (model.installed = true));
+    for (const model of snapshot.edit.step_models!) {
+      model.installed = installed.includes(model.model_id);
+    }
+    return snapshot;
+  }
+  const settingsWith = (
+    snapshot: ReturnType<typeof demoSnapshot>,
+    steps: UiSettings['step_stages'],
+    patch: Partial<UiSettings> = {},
+  ): UiSettings => ({
+    ...snapshot.settings,
+    task: 'upscale',
+    selected_model_id: 'span_photo_x4',
+    output_scale: 4,
+    fix_stages: [],
+    step_stages: steps,
+    ...patch,
+  });
+  const optionsFor = (snapshot: ReturnType<typeof demoSnapshot>) => ({
+    faceEnabled: false,
+    usingTemporalVideo: false,
+    maskedSteps: ['repair'],
+    features: ['image_repair', 'image_lowlight', 'image_dereflect'],
+    stepModels: snapshot.edit.step_models,
+  });
+
+  it('puts the stage after repair and before Low light, with the size bundle and its bytes', () => {
+    const snapshot = snapshotWith([]);
+    const settings = settingsWith(snapshot, [
+      { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.5 } },
+      entry,
+      { step: 'repair' },
+    ]);
+    const plan = resolvePlan(snapshot, settings, optionsFor(snapshot));
+    expect(plan.slice(0, 3).map((stage) => stage.kind)).toEqual([
+      'repair',
+      'dereflect',
+      'lowlight',
+    ]);
+    const reflections = plan[1];
+    expect(reflections.role).toBe('step');
+    expect(reflections.label).toBe('Reflections');
+    expect(reflections.editModel?.model_id).toBe('windowseat_q3');
+    expect(reflections.installed).toBe(false);
+    expect(reflections.canDownload).toBe(true);
+    expect(reflections.sizeBytes).toBe(reflections.editModel!.total_size_bytes);
+    expect(stepStagesReady(plan)).toBe(false);
+  });
+
+  it('counts the download once, and none once installed', () => {
+    const snapshot = snapshotWith([]);
+    const plan = resolvePlan(snapshot, settingsWith(snapshot, [entry]), optionsFor(snapshot));
+    const pending = pendingDownloads(plan);
+    expect(pending.stages.map((stage) => stage.kind)).toEqual(['dereflect']);
+    expect(pending.bytes).toBe(plan[0].editModel!.total_size_bytes);
+    const ready = snapshotWith(['windowseat_q3']);
+    const done = resolvePlan(ready, settingsWith(ready, [entry]), optionsFor(ready));
+    expect(done[0].installed).toBe(true);
+    expect(stepStagesReady(done)).toBe(true);
+    expect(pendingDownloads(done).stages).toEqual([]);
+  });
+
+  it('is a missing stage when the catalog has lost the size, and Start waits', () => {
+    const snapshot = snapshotWith([]);
+    const plan = resolvePlan(
+      snapshot,
+      settingsWith(snapshot, [{ step: 'dereflect', model_id: 'windowseat_gone' }]),
+      optionsFor(snapshot),
+    );
+    expect(plan[0]).toMatchObject({ kind: 'dereflect', missing: true, installed: false });
+    expect(stepStagesReady(plan)).toBe(false);
+  });
+
+  it('runs alone at Same size', () => {
+    const snapshot = snapshotWith([]);
+    const plan = resolvePlan(
+      snapshot,
+      settingsWith(snapshot, [entry], { output_scale: 1, task: 'denoise' }),
+      optionsFor(snapshot),
+    );
+    expect(plan.map((stage) => stage.kind)).toEqual(['dereflect']);
   });
 });
 
@@ -436,14 +526,14 @@ describe('model library resolution', () => {
   });
 
   it('lists the stages a job will run and what still needs downloading', () => {
-    const snapshot = demoSnapshot();
+    const snapshot = withFaceTestModel(demoSnapshot());
     snapshot.settings.task = 'upscale';
     snapshot.settings.fix_stages = [{ fix: 'jpeg' as const, model_id: 'fbcnn_color' }];
     snapshot.settings.selected_model_id = 'realplksr_nomoswebphoto_x4';
     snapshot.catalog.models.find(
       (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
     )!.installed = true;
-    const face = snapshot.catalog.models.find((model) => model.model_id === 'hat_l_x4_face');
+    const face = snapshot.catalog.models.find((model) => model.model_id === FACE_TEST_MODEL_ID);
     const plan = resolvePlan(snapshot, snapshot.settings, {
       faceModel: face,
       faceEnabled: true,
@@ -790,7 +880,7 @@ describe('model library resolution', () => {
           fixes: ['faces'],
           stages: [
             { kind: 'upscale', model_id: 'hat_s_x4' },
-            { kind: 'face_restore', model_id: 'hat_s_x4_face', fidelity: 0.7 },
+            { kind: 'face_restore', model_id: FACE_TEST_MODEL_ID, fidelity: 0.7 },
           ],
         },
         {

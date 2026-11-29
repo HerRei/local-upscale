@@ -260,3 +260,19 @@ describe('planLine, strength', () => {
     expect(planLine(stages, settings, video, { amounts: false })).toEqual(['Compression']);
   });
 });
+
+describe('planLine, Reflections', () => {
+  it('names the step Reflections, between Dust & scratches and Low light', () => {
+    expect(
+      planLine(
+        [
+          stage({ kind: 'repair', role: 'step', label: 'Repairing marks' }),
+          stage({ kind: 'dereflect', role: 'step', label: 'Reflections' }),
+          stage({ kind: 'lowlight', role: 'step', label: 'Low light' }),
+        ],
+        baseSettings,
+        photo,
+      ),
+    ).toEqual(['Dust & scratches', 'Reflections', 'Low light']);
+  });
+});

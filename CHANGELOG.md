@@ -2,6 +2,11 @@
 
 ## [0.7.0-beta] - Unreleased
 
+- **Face models with unclear rights are gone.** The two face-tuned HAT checkpoints (HAT-S Face and
+  HAT-L Face) are no longer in the model library, are never downloaded and no longer pair with a
+  stock HAT model, because we could not verify the rights to their weights. A copy you downloaded
+  earlier stays where it is, untouched, and is ignored. A face model with clear rights will return
+  later.
 - **Preview on your photo.** Under the viewer's header, Preview shows what the ticked
   fixes and the upscale will do on a square of the open photo, before you start. The
   square sits over the photo with a tab above it: one chip for Original and one for each
@@ -32,6 +37,15 @@
   Quick, and a result says Quick or Best first on its Outputs line. Qwen Compact (Q2_K)
   now runs on 16 GB Macs. The cost line shows a time once two edits of the same kind
   have finished.
+- **Edit recipes and Edit batches.** Recipes › Save current as recipe… now saves an
+  Edit: the instruction, the exact model, Quality, Steps, edit size and seed (never
+  Expert settings, Save to or hardware). Applying one switches to Edit and replaces the
+  instruction; ⌘Z brings the old text back. With several photos, Edit offers Only this
+  one and Edit all 12: one edit per photo in list order, the same instruction and seed
+  for each, run one after another, with the queue, rows, times and Cancel queue of a
+  photo batch. The cost line says "about 28 min for 12 edits" once each photo size has
+  been measured twice. After a stop or a failed photo, Edit the other 3 edits only the
+  photos that have no result yet (#199).
 - **Dust & scratches on photos.** A photo gets a Dust & scratches row, first in the Fix
   list. Its value, `Paint…` or the number of marks, opens a paint bar in the viewer:
   paint over each speck, scratch or spot (Paint and Erase, a brush size, Undo, Clear,
@@ -156,6 +170,19 @@
   start; an engine whose files differ shows Needs reinstall. An engine installed by an
   earlier version gets its list the next time LocalSR checks for updates. Approvals of
   your own model files are sealed with a key kept in the system's key store.
+- **Portable version (#200).** Each Windows edition, the Linux AppImage and the Mac app
+  also come as a zip that runs from its own folder, also from a USB stick. The file
+  `LocalSR-portable.txt` beside the app makes LocalSR keep its settings, recipes, queue,
+  models, engines, logs and caches in the folder `LocalSR-Data` beside it. Settings >
+  Storage shows that folder first, with Reveal and the free space on its drive. A portable
+  copy does not update itself: the update notice and Check for Updates… say how to move
+  `LocalSR-Data` into the new zip and open the download page. A model folder or Save to
+  folder inside the portable folder moves with it; a Save to folder that is not on this
+  computer gives way to the Desktop until LocalSR quits. After the move, a graphics engine
+  downloaded by the earlier version is offered again in this version's form. The Windows
+  CUDA zip carries no engine and offers to download or import it on its first start. A
+  copy that cannot write to its folder, or a `LocalSR.exe` started from inside the zip,
+  says so before any window opens.
 - **Fixes.** Comparing videos keeps both sides on the same frame (#176). A result shown
   without its result list is no longer labelled Original. The hardware line shows no
   memory meter when there is no reading. Models can be chosen while Start waits for a

@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastOnPage, openApp, showPane } from './app';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
-import { dim, qwenMac16, ready, scratchedModel, upscale, withOutputs } from './fixtures';
+import { dim, glass, qwenMac16, ready, scratchedModel, upscale, withOutputs } from './fixtures';
 
 const EDIT_SCENARIO = {
   ...upscale,
@@ -159,6 +159,31 @@ test.describe('downloads', () => {
     const start = (await hostCalls(page, 'start_jobs'))[0];
     expect((start.args as { input: { step_stages: unknown[] } }).input.step_stages).toEqual([
       { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.5 } },
+    ]);
+    await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
+  });
+
+  test('Start with the Reflections model missing downloads it first, then starts the job', async ({
+    page,
+  }) => {
+    await openApp(page, { ...glass, concurrentDownloads: true });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await fix(page, 'Reflections').check();
+    await expect(page.locator('.foot-cost')).toContainText('10.2 GB to download');
+    await page.getByRole('button', { name: 'Download 10.2 GB, then upscale' }).click();
+    await expect(page.locator('.status-copy strong')).toContainText('Downloading WindowSeat');
+    // One download for the three files of the size, one percentage.
+    expect(await hostCalls(page, 'download_model')).toHaveLength(1);
+    await expect(page.getByRole('progressbar')).toHaveCount(1);
+    expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
+    await progressDownload(page, 'windowseat_q3', 60);
+    await expect(page.locator('.status-copy strong')).toContainText('· 60%');
+    await finishDownload(page, 'windowseat_q3');
+    await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
+    const start = (await hostCalls(page, 'start_jobs'))[0];
+    expect((start.args as { input: { step_stages: unknown[] } }).input.step_stages).toEqual([
+      { step: 'dereflect', model_id: 'windowseat_q3' },
     ]);
     await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
   });

@@ -96,7 +96,8 @@ jobs:
           if [ -n "$ONLY" ]; then
             mapfile -t files < <(compgen -G "assets/$ONLY" || true)
           else
-            files=(assets/*.AppImage assets/*.AppImage.part-* assets/*.deb assets/*.exe assets/*.sha256 \
+            files=(assets/*.AppImage assets/*.AppImage.part-* assets/*.deb assets/*.exe \
+              assets/*-portable.zip assets/*.sha256 \
               assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
               assets/*-source-and-notices.tar.gz)
           fi

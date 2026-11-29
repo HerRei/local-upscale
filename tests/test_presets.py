@@ -265,14 +265,14 @@ class TestStandardCatalogRankings:
             picked = select_model_for_preset(MODEL_CATALOG, mode, purpose=ModelPurpose.PHOTO)
             assert ModelPurpose.PHOTO in picked.purposes
 
-    def test_face_quick_selects_hat_s_x4_face(self):
+    def test_face_purpose_never_selects_a_face_checkpoint(self):
         selected = select_model_for_preset(
             MODEL_CATALOG,
             PresetMode.QUICK_UPSCALE,
             purpose=ModelPurpose.FACE,
             output_scale=4,
         )
-        assert selected.model_id == "hat_s_x4_face"
+        assert ModelPurpose.FACE not in selected.purposes
 
     def test_denoise_quick_selects_realplksr(self):
         selected = select_model_for_preset(

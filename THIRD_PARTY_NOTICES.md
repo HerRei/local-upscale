@@ -135,10 +135,9 @@ own terms; this file is a distribution notice, not a replacement for their licen
   checksum-pinned downloads and are not included in installers.
 - **Curated checkpoints** — each catalog entry shows its author, source, and license before
   download. CC-BY checkpoints require attribution. The official Real-ESRGAN ×2 project/asset is
-  recorded as BSD-3-Clause and the official FBCNN project/model-zoo asset as Apache-2.0. The HAT-S
-  Face and HAT-L Face checkpoints' separate weight/training-data rights could not be verified,
-  so LocalSR does not auto-download or commercially recommend them. Exact evidence and
-  digests are in `docs/model-licenses.md`.
+  recorded as BSD-3-Clause and the official FBCNN project/model-zoo asset as Apache-2.0. The face-tuned
+  HAT-S Face and HAT-L Face checkpoints, whose weight/training-data rights could not be verified,
+  were removed from the catalog in 0.7.0. Details are in `docs/model-licenses.md`.
 - **RealPLKSR 4x NomosWebPhoto / HFA2k** — models by **Philip Hofmann (Phips / Phhofm)**,
   declared by the author under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
   Sources: [NomosWebPhoto](https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR) and
@@ -155,7 +154,17 @@ commercial workflow.
 - **Native image-editing runtime** — stable-diffusion.cpp and GGML (MIT), pinned to
   `3f8527a46c54ecf4cb4ed6003da8e8982283c73c`. Its retained licenses, third-party
   notices and source revision are bundled under `engine/_internal/edit/`.
-  Source: https://github.com/leejet/stable-diffusion.cpp.
+  Source: https://github.com/leejet/stable-diffusion.cpp. The macOS and Linux runtimes are
+  built with LocalSR's change `packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch`
+  (the `--cond-file` and `--one-step` options), named with its SHA-256 in the bundled
+  `SOURCE-NOTICES.txt`; the Windows runtimes are upstream's prebuilt archives, unchanged.
+- **WindowSeat reflection removal** (Reflections, Labs) — by Daniyar Zakarin, Thiemo Wandel,
+  Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), Apache-2.0, merged by LocalSR into
+  Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised; optional downloads from LocalSR's
+  Hugging Face repository, pinned by size and SHA-256, with both license texts and a NOTICE,
+  not included in installers. Sources:
+  https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0 and
+  https://huggingface.co/Qwen/Qwen-Image-Edit-2509. See `docs/model-licenses.md`.
 - **Qwen Image Edit 2511** — Qwen (Apache-2.0), with GGUF diffusion quantizations
   by Unsloth, matching Qwen2.5-VL text/vision encoders and the Qwen Image VAE.
   Source: https://huggingface.co/Qwen/Qwen-Image-Edit-2511. Its optional 4-step

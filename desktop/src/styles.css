@@ -4379,6 +4379,23 @@ select {
   color: var(--secondary);
   font-size: calc(11px * var(--ui-scale));
 }
+/* An Edit recipe's line in the menu and the library: one line, cut where the row ends. */
+.recipe-line-cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* An Edit recipe's instruction, in full: eight lines, then it scrolls inside its block. */
+.recipe-prompt {
+  margin: 4px 0 0;
+  max-height: calc(8 * 1.45em);
+  overflow: auto;
+  color: var(--text);
+  font-size: calc(12px * var(--ui-scale));
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .recipe-question {
   margin: 0 0 2px;
   display: flex;

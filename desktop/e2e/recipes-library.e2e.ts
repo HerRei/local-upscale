@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
-import { empty, ready } from './fixtures';
+import { editRecipes, empty, ready } from './fixtures';
 
 const recipe = (id: string, name: string, extra: Record<string, unknown> = {}) => ({
   id,
@@ -311,5 +311,106 @@ test.describe('Workflows', () => {
       page.getByRole('group', { name: 'Quality' }).getByRole('button', { name: 'Quick' }),
     ).toHaveAttribute('aria-pressed', 'true');
     expect((await hostCalls(page, 'start_job')).length).toBe(0);
+  });
+});
+
+test.describe('Edit recipes', () => {
+  test('a 4000-character instruction scrolls in its block; the pane and its actions stay', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1024, height: 700 });
+    const long = 'Keep every face and every detail unchanged. '.repeat(100).slice(0, 4000).trim();
+    await openApp(page, {
+      ...editRecipes,
+      recipes: editRecipes.recipes!.map((entry) =>
+        entry.id === 'colourise' ? { ...entry, edit_prompt: long } : entry,
+      ),
+    });
+    await openLibrary(page);
+    await row(page, 'Colourise prints').click();
+    const sheet = dialog(page);
+    const detail = sheet.locator('.detail');
+    await expect(detail.getByText('Edit recipe')).toBeVisible();
+    const box = (await sheet.boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(700);
+    const prompt = detail.locator('.recipe-prompt');
+    expect(
+      await prompt.evaluate((element) => element.scrollHeight > element.clientHeight + 1),
+    ).toBe(true);
+    // Eight lines, then the block scrolls; the pane itself does not.
+    const lines = await prompt.evaluate(
+      (element) => element.clientHeight / parseFloat(getComputedStyle(element).lineHeight),
+    );
+    expect(Math.round(lines)).toBe(8);
+    expect(
+      await detail.evaluate((element) => element.scrollHeight > element.clientHeight + 1),
+    ).toBe(false);
+    for (const name of ['Apply', 'Unpin']) {
+      const button = (await detail.getByRole('button', { name, exact: true }).boundingBox())!;
+      const pane = (await detail.boundingBox())!;
+      expect(button.y + button.height).toBeLessThanOrEqual(pane.y + pane.height);
+    }
+  });
+
+  test('the menu at 260 px cuts the instruction line on one line inside the row', async ({
+    page,
+  }) => {
+    await openApp(page, editRecipes);
+    await openMenu(page);
+    const menu = page.locator('.recipes-menu');
+    expect(Math.round((await menu.boundingBox())!.width)).toBeLessThanOrEqual(260);
+    const entry = menu.locator('.saved-recipe').filter({ hasText: 'Colourise prints' });
+    const line = entry.locator('.recipe-copy > span');
+    await expect(line).toHaveText('Edit · Add natural colour to this black-and-white photo…');
+    const lineBox = (await line.boundingBox())!;
+    const rowBox = (await entry.locator('button').boundingBox())!;
+    expect(lineBox.x + lineBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+    // One line: shorter than two lines of its font.
+    const twoLines = await line.evaluate(
+      (element) => 2 * parseFloat(getComputedStyle(element).fontSize),
+    );
+    expect(lineBox.height).toBeLessThan(twoLines);
+    // A wide letter mix is cut by the row as well.
+    expect(
+      await line.evaluate((element) => {
+        element.textContent = `Edit · ${'W'.repeat(48)}…`;
+        return element.scrollWidth > element.clientWidth;
+      }),
+    ).toBe(true);
+    expect((await line.boundingBox())!.height).toBeLessThan(twoLines);
+  });
+
+  test('the save entry in Edit waits for an instruction, then saves an Edit recipe', async ({
+    page,
+  }) => {
+    await openApp(page, { ...editRecipes, recipes: [] });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+    const save = page.getByRole('button', { name: 'Save current as recipe…' });
+    await expect(save).toBeDisabled();
+    await expect(save).toHaveAttribute('title', 'Write what to change first.');
+    await page.keyboard.press('Escape');
+    await page.getByLabel('What to change').fill('Warmer light, softer shadows.');
+    await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+    await page.getByRole('button', { name: 'Save current as recipe…' }).click();
+    await page.getByRole('textbox', { name: 'Recipe name' }).fill('Warm');
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    const saved = (await hostCalls(page, 'save_recipe')).map(
+      (call) => (call.args as { recipe: Record<string, unknown> }).recipe,
+    );
+    expect(saved).toEqual([
+      expect.objectContaining({
+        name: 'Warm',
+        task: 'edit',
+        edit_prompt: 'Warmer light, softer shadows.',
+        edit_model_id: 'qwen_edit_2511_q2_k',
+        edit_speed: 'lightning',
+        edit_max_dimension: 512,
+      }),
+    ]);
+    await expect(
+      page.locator('.recipes-menu .saved-recipe').filter({ hasText: 'Warm' }).locator('button'),
+    ).toHaveAttribute('aria-pressed', 'true');
   });
 });

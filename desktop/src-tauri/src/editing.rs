@@ -76,17 +76,23 @@ pub fn find_family_spec(id: &str) -> Option<&'static EditFamilySpec> {
 /// on top of an edit model, never a model to edit with.
 pub const SPEED_ADDON_KIND: &str = "speed_addon";
 pub const LIGHTNING_SPEED: &str = "lightning";
+/// The catalog `kind` of a pipeline step's model: a bundle the native editing runtime runs
+/// for one step (Reflections' WindowSeat sizes), never a model to edit with.
+pub const STEP_MODEL_KIND: &str = "step_model";
 
 /// A catalog entry: an editing bundle, or (with a `kind`) a speed add-on of a family.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct EditModel {
     pub model_id: String,
-    /// None for an editing bundle; `speed_addon` for a speed LoRA.
+    /// None for an editing bundle; `speed_addon` for a speed LoRA; `step_model` for a step's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     /// For a speed add-on: the speed it gives (`lightning`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speed: Option<String>,
+    /// For a step model: the `model_task` of the step it serves (`dereflect`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     pub name: String,
     pub family: String,
     pub quantization: String,
@@ -136,6 +142,10 @@ pub struct EditSetup {
     /// Speed add-ons (the Lightning LoRA), with their install state; never edit models.
     #[serde(default)]
     pub addons: Vec<EditModel>,
+    /// The bundles pipeline steps run (Reflections), with their install state; never edit
+    /// models. An entry is in one of the three lists only.
+    #[serde(default)]
+    pub step_models: Vec<EditModel>,
     pub runtime_path: String,
     #[serde(default)]
     pub custom_model: Option<EditModel>,
@@ -144,6 +154,10 @@ pub struct EditSetup {
 #[derive(Clone, Deserialize)]
 pub struct StartEditInput {
     pub media_id: String,
+    /// The photos of a batch, edited one after another in this order with the same request.
+    /// Absent or empty means `[media_id]`.
+    #[serde(default)]
+    pub media_ids: Vec<String>,
     pub model_id: String,
     pub prompt: String,
     pub runtime_path: String,
@@ -164,6 +178,22 @@ pub struct StartEditInput {
     /// `full` (the default) or `lightning`.
     #[serde(default = "default_edit_speed")]
     pub speed: String,
+}
+
+impl StartEditInput {
+    /// The photos this request edits, in list order and each once: `media_ids`, or
+    /// `media_id` alone when the list is absent or empty.
+    pub fn photo_ids(&self) -> Vec<String> {
+        if self.media_ids.is_empty() {
+            return vec![self.media_id.clone()];
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.media_ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .cloned()
+            .collect()
+    }
 }
 
 fn default_edit_placement() -> String {
@@ -212,6 +242,33 @@ pub fn addons_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
         .into_iter()
         .filter(|model| model.kind.as_deref() == Some(SPEED_ADDON_KIND))
         .collect())
+}
+
+/// The bundles of pipeline steps, with their install state.
+pub fn step_models_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
+    Ok(entries_in(model_root)?
+        .into_iter()
+        .filter(|model| model.kind.as_deref() == Some(STEP_MODEL_KIND))
+        .collect())
+}
+
+/// The step model `model_id` when it serves a step whose `model_task` is `task`.
+pub fn step_model<'a>(
+    models: &'a [EditModel],
+    task: &str,
+    model_id: &str,
+) -> Option<&'a EditModel> {
+    models.iter().find(|model| {
+        model.kind.as_deref() == Some(STEP_MODEL_KIND)
+            && model.task.as_deref() == Some(task)
+            && model.model_id == model_id
+    })
+}
+
+/// Whether this build's catalog has the step model `model_id` for a step's `task`.
+pub fn is_step_model(task: &str, model_id: &str) -> bool {
+    serde_json::from_str::<Vec<EditModel>>(EDIT_CATALOG)
+        .is_ok_and(|models| step_model(&models, task, model_id).is_some())
 }
 
 /// The add-on that gives `speed` to a model family, if the catalog has one.
@@ -406,6 +463,7 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
         model_id: CUSTOM_EDIT_MODEL_ID.into(),
         kind: None,
         speed: None,
+        task: None,
         name: "Your edit model".into(),
         family: spec.id.into(),
         quantization: "Custom".into(),
@@ -1013,7 +1071,11 @@ mod tests {
     #[test]
     fn all_edit_bundles_pin_each_component_under_an_open_license() {
         let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
-        assert_eq!(entries.len(), 10);
+        assert_eq!(entries.len(), 13);
+        let (step_models, entries): (Vec<EditModel>, Vec<EditModel>) = entries
+            .into_iter()
+            .partition(|model| model.kind.as_deref() == Some(STEP_MODEL_KIND));
+        assert_eq!(step_models.len(), 3);
         let (addons, models): (Vec<EditModel>, Vec<EditModel>) =
             entries.into_iter().partition(|model| model.kind.is_some());
         assert_eq!(models.len(), 9);
@@ -1053,6 +1115,56 @@ mod tests {
             assert_eq!(model.attribution_required, model.license_name != "MIT");
             assert!(!model.terms_acceptance_required);
         }
+    }
+
+    #[test]
+    fn reflections_sizes_are_step_models_and_share_the_family_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let sizes = step_models_in(&paths.model_root).unwrap();
+        let ids: Vec<&str> = sizes.iter().map(|model| model.model_id.as_str()).collect();
+        assert_eq!(ids, ["windowseat_q4", "windowseat_q3", "windowseat_q2"]);
+        for model in &sizes {
+            assert_eq!(model.task.as_deref(), Some("dereflect"));
+            assert_eq!(model.family, "windowseat-reflection");
+            let roles: Vec<&str> = model.files.iter().map(|file| file.role.as_str()).collect();
+            assert_eq!(roles, ["diffusion", "vae", "conditioning"]);
+            assert!(model.min_vram_gb >= 8 && model.automated_download_allowed);
+            assert_eq!(model.license_name, "Apache-2.0");
+            assert!(model.attribution_required);
+        }
+        // Never a model to edit with, nor an add-on.
+        let listed: Vec<String> = catalog(&paths)
+            .unwrap()
+            .into_iter()
+            .chain(addons_in(&paths.model_root).unwrap())
+            .map(|model| model.model_id)
+            .collect();
+        assert!(sizes.iter().all(|size| !listed.contains(&size.model_id)));
+        assert!(model_name("windowseat_q4").is_none());
+        assert!(step_model(&sizes, "dereflect", "windowseat_q3").is_some());
+        assert!(step_model(&sizes, "lowlight", "windowseat_q3").is_none());
+        assert!(is_step_model("dereflect", "windowseat_q2"));
+        assert!(!is_step_model("dereflect", "qwen_edit_2511_q2_k"));
+        // Removing one size keeps the VAE and the conditioning file another size uses.
+        for model in sizes
+            .iter()
+            .filter(|model| model.model_id != "windowseat_q4")
+        {
+            install(&paths, model);
+        }
+        assert!(remove_bundle(&paths, "windowseat_q3").unwrap());
+        let folder = paths.model_root.join("windowseat-reflection");
+        let q3 = &sizes[1];
+        assert!(!folder.join(&q3.files[0].filename).exists());
+        assert!(folder.join(&q3.files[1].filename).exists());
+        assert!(folder.join(&q3.files[2].filename).exists());
+        let q2 = step_models_in(&paths.model_root)
+            .unwrap()
+            .into_iter()
+            .find(|model| model.model_id == "windowseat_q2")
+            .unwrap();
+        assert!(q2.installed);
     }
 
     #[test]
@@ -1138,6 +1250,7 @@ mod tests {
         model.terms_acceptance_required = true;
         let mut input = StartEditInput {
             media_id: "image".into(),
+            media_ids: Vec::new(),
             model_id: model.model_id.clone(),
             prompt: "Replace the background.".into(),
             runtime_path: "sd-cli".into(),

@@ -43,6 +43,9 @@ ring = "0.17"
 semver = "1"
 tempfile = "3.23.0"
 tauri-plugin-dialog = "2.8.4"
+# Already built for tauri-plugin-dialog, with its features: the system message a portable
+# copy shows before any window when it cannot write beside itself (portable_copy.rs).
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
 tauri-plugin-notification = "2.3.3"
 tauri-plugin-single-instance = "2.4.3"
 thiserror = "2.0.20"
@@ -61,6 +64,8 @@ security-framework-sys = "2.17"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
+# Already built for other crates: statfs, to refuse a file over 4 GB on a FAT32 drive.
+libc = "0.2"
 
 [dev-dependencies]
 jsonschema = { version = "0.63", default-features = false }

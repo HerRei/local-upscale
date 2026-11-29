@@ -72,6 +72,7 @@ describe('fixRows', () => {
     expect(fixRowOrder()).toEqual([
       'stabilise',
       'repair',
+      'dereflect',
       'lowlight',
       'blur',
       'jpeg',
@@ -615,5 +616,47 @@ describe('fixRows, low light', () => {
       where: 'this device',
       need: 'about 10 GB of memory',
     });
+  });
+});
+
+describe('fixRows, reflections', () => {
+  const features = ['image_repair', 'image_lowlight', 'image_dereflect'];
+  const modelled = ['repair', 'dereflect', 'lowlight'];
+
+  it('is the second photo row, after Dust & scratches, a common Labs step_stage row with sizes', () => {
+    const rows = fixRows('image', features, STEPS, undefined, [], modelled);
+    expect(rows.map((row) => row.id)).toEqual([
+      'repair',
+      'dereflect',
+      'lowlight',
+      'blur',
+      'jpeg',
+      'noise',
+      'colour',
+    ]);
+    expect(rows[1]).toMatchObject({
+      id: 'dereflect',
+      label: 'Reflections',
+      title:
+        'Removes reflections from a photo taken through glass: a shop window, a car window, a museum case, a picture frame.',
+      source: 'step_stage',
+      tag: 'Labs',
+      common: true,
+      sizes: true,
+    });
+    expect(rows.filter((row) => row.sizes)).toHaveLength(1);
+    expect(rows[1].choice).toBeUndefined();
+    expect(rows[1].amount).toBeUndefined();
+    expect(splitFixRows(rows, () => false, false).hiddenCount).toBe(0);
+  });
+
+  it('has no row on a video, without the feature or without sizes, unless stored', () => {
+    const has = (rows: ReturnType<typeof fixRows>) => rows.some((row) => row.id === 'dereflect');
+    expect(has(fixRows('video', features, STEPS, undefined, [], modelled))).toBe(false);
+    expect(has(fixRows('image', [], STEPS, undefined, [], modelled))).toBe(false);
+    expect(has(fixRows('image', features, STEPS, undefined, [], []))).toBe(false);
+    // Stored: the row stays whatever the engine and the catalog list, on a photo only.
+    expect(has(fixRows('image', [], STEPS, undefined, ['dereflect']))).toBe(true);
+    expect(has(fixRows('video', [], STEPS, undefined, ['dereflect']))).toBe(false);
   });
 });

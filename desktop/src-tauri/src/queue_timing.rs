@@ -89,11 +89,20 @@ pub fn work_profile(
     if count <= 0.0 {
         return (String::new(), 0.0);
     }
+    let dereflect = !video
+        && data
+            .get("stages")
+            .and_then(Value::as_array)
+            .is_some_and(|stages| stages.iter().any(|stage| stage["step"] == "dereflect"));
     let units = if temporal {
         // Temporal memory plans depend on both input and output shape. Do not
         // extrapolate a small clip's speed to an unmeasured 4K configuration.
         data.insert("input_shape".into(), json!([width, height]));
         count
+    } else if dereflect {
+        // Reflections' tiles take most of such a job, and their number follows the photo's
+        // shape, not the upscaler's tile size.
+        f64::from(crate::dereflect::dereflect_tiles(width, height))
     } else {
         (f64::from(width) / tile).ceil() * (f64::from(height) / tile).ceil() * count
     };
@@ -435,6 +444,45 @@ mod tests {
             .get(&more.0)
             .and_then(|runs| typical_seconds_per_unit(runs))
             .is_some());
+    }
+
+    #[test]
+    fn a_job_with_reflections_is_counted_in_its_tiles() {
+        let job = |tile_size: u32, with_step: bool| {
+            let mut stages = vec![json!({"kind": "restore", "role": "fix", "fix": "noise",
+                "model_id": "denoise_realplksr_1x", "model_path": "/m/denoise.pth"})];
+            if with_step {
+                stages.insert(
+                    0,
+                    json!({"kind": "dereflect", "step": "dereflect",
+                    "model_id": "windowseat_q4", "model_path": "/m/windowseat-reflection"}),
+                );
+            }
+            stages.push(json!({"kind": "upscale", "role": "primary", "model_path": "/m/up.pth"}));
+            json!({"type": "job_request", "data": {
+                "model_path": "/m/up.pth", "tile_size": tile_size, "device": "cuda:0",
+                "stages": stages
+            }})
+            .to_string()
+        };
+        // The engine's tiles, whatever the upscaler's tile size.
+        let twelve_mp = work_profile(&job(256, true), 4032, 3024, 0, "");
+        assert_eq!(
+            twelve_mp.1,
+            f64::from(crate::dereflect::dereflect_tiles(4032, 3024))
+        );
+        assert_eq!(
+            work_profile(&job(512, true), 4032, 3024, 0, "").1,
+            twelve_mp.1
+        );
+        assert_eq!(work_profile(&job(256, true), 1024, 768, 0, "").1, 2.0);
+        // The same plan without the step has its own key and the upscaler's tiles.
+        let plain = work_profile(&job(256, false), 4032, 3024, 0, "");
+        assert_ne!(plain.0, twelve_mp.0);
+        assert_eq!(plain.1, 16.0 * 12.0);
+        // Two finished runs of 12 MP photos give a third one a time.
+        let runs = [(twelve_mp.1, 30.0), (twelve_mp.1, 28.0)];
+        assert!(typical_seconds_per_unit(&runs).is_some());
     }
 
     #[test]

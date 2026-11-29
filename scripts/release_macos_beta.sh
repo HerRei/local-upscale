@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build, sign, notarize and package a LocalSR macOS arm64 (MPS) beta, including the
 # separate signed engine payload the in-app updater needs when the engine identity
-# changes, and a ready update-feed entry. Usage: scripts/release_macos_beta.sh
+# changes, the portable zip, and a ready update-feed entry. Usage: scripts/release_macos_beta.sh
 # The version comes from pyproject.toml; the tree must be committed. LOCALSR_FEED_NOTES
 # sets the text the update dialog shows for this entry.
 set -euo pipefail
@@ -75,6 +75,18 @@ notarize "$OUT/notarize-app.zip" "$OUT/notary-app.json"
 xcrun stapler staple "$APP" && xcrun stapler validate "$APP"
 spctl --assess --type execute --verbose=2 "$APP"
 
+step "portable zip"
+# LocalSR.app as stapled above, with the marker that keeps the copy's data in LocalSR-Data
+# beside it (#200). The ticket is stapled to the app inside; the zip itself is notarized
+# too, as Apple then checks the exact copy users download. The smoke test runs the unzipped
+# copy and fails if anything in ~/Library/Application Support/LocalSR or ~/Library/Caches/
+# LocalSR changes, so quit any running LocalSR first. A translocated start (the zip opened
+# from Downloads) needs the published zip: docs/releasing.md has that check by hand.
+PORTABLE="$OUT/LocalSR-v$VERSION-macOS-arm64-portable.zip"
+python scripts/make_portable_zip.py build --target macos-arm64-mps --app "$APP" --out "$OUT"
+notarize "$PORTABLE" "$OUT/notary-portable.json"
+python scripts/make_portable_zip.py smoke "$PORTABLE" --report "$OUT/portable-smoke.json"
+
 step "disk image"
 DMG="$OUT/LocalSR-v$VERSION-macOS-arm64.dmg"
 # The drag-to-Applications window: app, Applications shortcut and the arrow background.
@@ -139,7 +151,7 @@ python scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/source" 
 tar -C "$OUT" -czf "$OUT/LocalSR-v$VERSION-source-and-notices.tar.gz" source
 
 step "checksums and feed entry"
-(cd "$OUT" && shasum -a 256 "LocalSR-v$VERSION-macOS-arm64.dmg" "LocalSR-v$VERSION-macOS-arm64.app.tar.gz" "LocalSR-v$VERSION-source-and-notices.tar.gz" > SHA256SUMS)
+(cd "$OUT" && shasum -a 256 "LocalSR-v$VERSION-macOS-arm64.dmg" "LocalSR-v$VERSION-macOS-arm64.app.tar.gz" "LocalSR-v$VERSION-macOS-arm64-portable.zip" "LocalSR-v$VERSION-source-and-notices.tar.gz" > SHA256SUMS)
 (cd "$ENGINE_OUT" && shasum -a 256 "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" *.part-* >> "$OUT/SHA256SUMS")
 python3 - "$OUT" "$VERSION" "$COMMIT" "$LOCALSR_ENGINE_ID" "$HOST_BASE" "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" <<'PY'
 import datetime, hashlib, json, os, sys, tarfile

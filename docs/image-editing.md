@@ -4,7 +4,25 @@
 image, choose Edit, write what should change, and press **Edit selected**. The
 result is a new PNG in the output folder; the original stays intact. Progress,
 cancellation and the before/after preview use the same queue as every other job.
-Edit works on the selected image only; batches are not supported yet.
+With several photos in the Inputs list the status bar offers **Only this one** and
+**Edit all 12**: the whole list is the batch, and LocalSR queues one edit per photo in
+list order, each with the same instruction, model, Quality, steps, edit size and seed
+(the number in the Seed field), so a photo comes out as **Only this one** would edit it.
+Videos in the list are left out. The edits run one after another; each loads the model,
+runs and releases it, and the engine checks the free memory before every one. A photo
+that fails does not stop the others; **Last error** shows why. **Cancel queue** stops the
+running edit and drops the waiting ones; finished edits stay. After a stop or a failure,
+**Edit the other 7** edits only the photos of that batch that have no result yet, as long
+as the instruction, the settings and the list are unchanged (in this session only). The
+cost line reads "about 28 min for 12 edits" once this computer has measured two edits of
+every photo size in the batch.
+
+`Recipes ▾ › Save current as recipe…` saves an Edit as a recipe: the instruction, the
+exact edit model, Quality (when the model offers it), Steps, the edit size and the seed.
+The Expert settings, Save to and the hardware are not saved. Applying an Edit recipe
+switches to Edit and replaces the instruction (⌘Z or Ctrl+Z in the field brings the old
+text back); it starts nothing. A recipe whose model the catalog no longer lists sets the
+instruction and the values and keeps the chosen model.
 
 The model row under **Model** shows the chosen editing bundle and its size
 variant; when the bundle is not on this computer yet, the start button names the
@@ -256,6 +274,14 @@ To build the development Metal executable without model inference:
 python scripts/build_edit_runtime.py --backend MPS
 ```
 
+The runtimes built here (Metal on macOS, CPU and Vulkan on Linux) carry LocalSR's change
+`packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch`, applied to the pinned source
+after checkout and checked by its SHA-256: `--cond-file` takes a prompt conditioning from a file
+in place of the text encoder, and `--one-step` makes one model call, which Reflections needs.
+Without those options every command runs as upstream's. The script refuses a source checkout
+with any other change, and the runtime's `runtime.json` and `SOURCE-NOTICES.txt` name the
+patch. The prebuilt Windows archives are upstream's and do not have the options.
+
 The desktop refreshes the editing runtime when the active engine changes. A runtime
 chosen by the user stays selected. The desktop discovers `.cache/edit-runtime/sd-cli` in development and
 `engine/_internal/edit/sd-cli` (`sd-cli.exe` on Windows) in packaged builds.
@@ -265,7 +291,9 @@ its required CLI controls before using it. Removing a bundle from the library
 keeps components that another installed size of the same family still uses.
 
 `scripts/refresh_edit_catalog.py` regenerates the catalog from the explicitly
-pinned model revisions using metadata only. Updating a family requires reviewing
+pinned model revisions using metadata only. It also writes Reflections' three WindowSeat sizes
+(kind `step_model`), LocalSR's own files, whose URLs follow `LOCALSR_MODELS_REVISION`; with the
+revision set it checks the uploaded files' sizes and SHA-256 against the pinned ones. Updating a family requires reviewing
 the matching components, runtime support and model license together.
 
 Upstream references:

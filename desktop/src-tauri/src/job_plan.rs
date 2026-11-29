@@ -87,6 +87,9 @@ pub struct PlanOptions<'a> {
     /// The engine's features: a step that runs without a model and may use one (Dust & scratches)
     /// gets its model on the plan only when the engine lists `<required_feature>_model`.
     pub features: Vec<String>,
+    /// The editing catalog's step models with their install state (`EditSetup::step_models`):
+    /// a step whose models are native bundles takes the one its entry names from these.
+    pub step_models: &'a [EditModel],
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -339,14 +342,59 @@ pub fn output_format_keeping_alpha(
     }
 }
 
+/// The step model a native-bundle step's entry names (Reflections' size), from the editing
+/// catalog's step models. Mirrors `stepBundle` in plan.ts.
+pub fn step_bundle<'a>(
+    step_models: &'a [EditModel],
+    step: &StepDefinition,
+    selection: &StepStageSelection,
+) -> Option<&'a EditModel> {
+    if !step.native_bundle {
+        return None;
+    }
+    crate::editing::step_model(
+        step_models,
+        step.model_task.as_deref()?,
+        selection.model_id.as_deref()?,
+    )
+}
+
 fn step_stage_row(
     catalog: &CatalogManifest,
     settings: &UiSettings,
     selection: &StepStageSelection,
     step: &StepDefinition,
-    features: &[String],
+    options: &PlanOptions<'_>,
 ) -> PlanStage {
-    if let Some(model) = optional_step_model(catalog, step, features) {
+    if step.native_bundle {
+        // A bundle of several files that downloads with the start, as Quick's add-on does.
+        let Some(bundle) = step_bundle(options.step_models, step, selection) else {
+            return missing_stage(&step.id, "step", &step.label, None);
+        };
+        return PlanStage {
+            kind: step.id.clone(),
+            role: "step".into(),
+            fix: None,
+            remembered: None,
+            missing: None,
+            label: step.label.clone(),
+            model_id: None,
+            video_model_id: None,
+            interpolation_model_id: None,
+            audio_model_id: None,
+            edit_model_id: Some(bundle.model_id.clone()),
+            custom: None,
+            installed: bundle.installed,
+            can_download: !bundle.installed && bundle.automated_download_allowed,
+            needs_file: !bundle.installed && !bundle.automated_download_allowed,
+            size_bytes: if bundle.installed {
+                0
+            } else {
+                bundle.total_size_bytes
+            },
+        };
+    }
+    if let Some(model) = optional_step_model(catalog, step, &options.features) {
         // Runs without it, uses it when named: the row waits for the download like a fix.
         return stage_for(
             catalog,
@@ -528,13 +576,7 @@ pub fn resolve_plan(
     );
     for (selection, step, placement) in &step_stages {
         if *placement == StepPlacement::BeforeFixes {
-            stages.push(step_stage_row(
-                catalog,
-                settings,
-                selection,
-                step,
-                &options.features,
-            ));
+            stages.push(step_stage_row(catalog, settings, selection, step, options));
         }
     }
     // Steps ahead of the fixes (Scan) also run ahead of frames added before upscaling.
@@ -752,13 +794,7 @@ pub fn resolve_plan(
 
     for (selection, step, placement) in &step_stages {
         if *placement == StepPlacement::AfterPrimary {
-            stages.push(step_stage_row(
-                catalog,
-                settings,
-                selection,
-                step,
-                &options.features,
-            ));
+            stages.push(step_stage_row(catalog, settings, selection, step, options));
         }
     }
 
@@ -1024,6 +1060,9 @@ mod tests {
                 model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
                 model.installed = installed.contains(model.model_id.as_str());
             }
+            let (step_models, edit_models): (Vec<EditModel>, Vec<EditModel>) = edit_models
+                .into_iter()
+                .partition(|model| model.kind.as_deref() == Some(crate::editing::STEP_MODEL_KIND));
             let (edit_addons, edit_models): (Vec<EditModel>, Vec<EditModel>) = edit_models
                 .into_iter()
                 .partition(|model| model.kind.is_some());
@@ -1059,6 +1098,7 @@ mod tests {
                 has_audio: case.options.has_audio,
                 masked_steps: case.options.masked_steps.clone(),
                 features: case.options.features.clone(),
+                step_models: &step_models,
             };
             let request = StartRequest {
                 media_ids: case.start_request.media_ids.clone(),
@@ -1752,11 +1792,19 @@ mod tests {
             step: "tool_from_a_newer_version".into(),
             ..StepStageSelection::default()
         };
-        let face = catalog
-            .models
-            .iter()
-            .find(|model| model.model_id == "hat_l_x4_face")
-            .unwrap();
+        // The bundled catalog lists no face checkpoint, so a stand-in carries the Faces stage.
+        let face = &{
+            let mut face = catalog
+                .models
+                .iter()
+                .find(|model| model.model_id == "span_photo_x4")
+                .unwrap()
+                .clone();
+            face.model_id = "test_face_l_x4".into();
+            face.purposes = vec!["face".into(), "photo".into()];
+            face.automated_download_allowed = false;
+            face
+        };
         let photo = UiSettings {
             task: "upscale".into(),
             selected_model_id: "span_photo_x4".into(),

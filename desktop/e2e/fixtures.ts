@@ -32,6 +32,24 @@ export const dim: Scenario = {
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
 };
 
+/**
+ * A ready engine that can remove reflections and preview a part of a photo, on a 16 GB graphics
+ * card with no size of the model downloaded.
+ */
+export const glass: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_dereflect', 'stage_params_and_masks', 'patch_preview'],
+  devices: 'cuda',
+  memoryGb: 16,
+  settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+};
+
+/** `glass` on a 12 GB card: Large does not fit. */
+export const glassMid: Scenario = { ...glass, memoryGb: 12 };
+
+/** `glass` on a 6 GB card: no size fits. */
+export const glassSmall: Scenario = { ...glass, memoryGb: 6 };
+
 /** `dim` on a graphics card with 4 GB, too little for Low light. */
 export const dimSmall: Scenario = { ...dim, devices: 'cuda', memoryGb: 4 };
 
@@ -257,4 +275,97 @@ export const qwenCard: Scenario = {
   features: ['image_edit', 'edit_placement', 'edit_expert', 'edit_lightning'],
   settings: { edit_model_id: 'qwen_edit_2511_q4_k_m', edit_max_dimension: 512 },
   installed: ['qwen_edit_2511_q4_k_m', 'qwen_edit_2511_lightning_4step'],
+};
+
+/**
+ * Twelve photos on a 16 GB Mac with Qwen Compact and the Lightning file installed, Quick, two
+ * edits measured at 140 s each, the batch scope chosen.
+ */
+export const editBatch: Scenario = {
+  ...qwenMac16,
+  photos: 12,
+  installed: ['qwen_edit_2511_q2_k', 'qwen_edit_2511_lightning_4step'],
+  settings: { ...qwenMac16.settings, edit_speed: 'lightning', batch_mode: true },
+  estimateEditSeconds: 140,
+  editMeasured: true,
+};
+
+/** `editBatch` whose Start runs: the first edit done after 2 min 5 s, the second at 38%. */
+export const editBatchRunning: Scenario = {
+  ...editBatch,
+  rows: {
+    1: { status: 'completed', progress: 100, elapsed_seconds: 125 },
+    2: { status: 'running', progress: 38 },
+  },
+};
+
+const COLOURISE =
+  'Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.';
+
+/** The fields every recipe has, as the host stores them for an Edit recipe. */
+const editRecipe = {
+  task: 'edit',
+  model_id: '',
+  output_scale: 4,
+  tile_size: 256,
+  halo: 32,
+  precision: 'fp32',
+  safe_memory: false,
+  output_format: 'png',
+  edit_model_id: 'qwen_edit_2511_q2_k',
+  edit_speed: 'lightning',
+  edit_steps: 0,
+  edit_max_dimension: 512,
+  edit_seed: 42,
+};
+
+/** `editBatch` with one photo, two Edit recipes (one pinned) and one Enhance recipe. */
+export const editRecipes: Scenario = {
+  ...editBatch,
+  photos: 1,
+  recipes: [
+    { ...editRecipe, id: 'colourise', name: 'Colourise prints', edit_prompt: COLOURISE },
+    {
+      task: 'upscale',
+      id: 'phone',
+      name: 'Phone photos',
+      model_id: 'span_photo_x4',
+      output_scale: 4,
+      tile_size: 512,
+      halo: 32,
+      precision: 'fp32',
+      safe_memory: false,
+      fixes: ['noise'],
+      stages: [
+        { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
+        { kind: 'upscale', model_id: 'span_photo_x4' },
+      ],
+    },
+    {
+      ...editRecipe,
+      id: 'date',
+      name: 'Remove the date stamp',
+      edit_prompt:
+        'Remove the date stamp in the lower right corner. Keep everything else unchanged.',
+      edit_model_id: 'qwen_edit_2511_q3_k_s',
+      edit_speed: 'full',
+      edit_steps: 40,
+    },
+  ],
+  settings: { ...editBatch.settings, batch_mode: false, recipe_pins: ['colourise', 'phone'] },
+};
+
+/**
+ * A Windows portable copy on a USB stick: its data folder beside the app with 41 GB free, and
+ * a new version the copy only reports.
+ */
+export const portableStick: Scenario = {
+  ...windows,
+  portable: {
+    dataDirectory: 'E:\\LocalSR\\LocalSR-Data',
+    folderName: 'LocalSR-Data',
+    freeBytes: 41_000_000_000,
+  },
+  target: 'windows-x86_64-cpu-native',
+  update: '0.7.1-beta',
 };

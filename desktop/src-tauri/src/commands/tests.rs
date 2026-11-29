@@ -299,7 +299,7 @@ fn multi_fix_host_resolves_every_catalog_stage_and_rejects_invalid_choices() {
         _ => panic!("expected image plan"),
     }
     let valid = options.fix_stages.clone();
-    for id in ["unknown", "hat_s_x4", "hat_s_x4_face", "fbcnn_color"] {
+    for id in ["unknown", "hat_s_x4", "fbcnn_color"] {
         options.fix_stages[0].model_id = id.into();
         assert!(
             resolve_model_selection(&state, &options).is_err(),
@@ -697,12 +697,33 @@ fn face_companions_require_the_matching_installed_model_and_explicit_selection()
     fs::create_dir_all(&paths.next_root).unwrap();
     fs::create_dir_all(&paths.model_root).unwrap();
     let state = AppState::from_paths(paths).unwrap();
+    // The bundled catalog lists no face checkpoint until one with clear rights ships, so the
+    // pairing is exercised with a stand-in companion.
     for (primary_id, face_id) in [
-        ("hat_s_x4", "hat_s_x4_face"),
-        ("hat_l_x4_imagenet", "hat_l_x4_face"),
+        ("hat_s_x4", "test_face_s_x4"),
+        ("hat_l_x4_imagenet", "test_face_l_x4"),
     ] {
         {
             let mut catalog = lock(&state.catalog).unwrap();
+            if !catalog.models.iter().any(|model| model.model_id == face_id) {
+                let mut face = catalog
+                    .models
+                    .iter()
+                    .find(|model| model.model_id == primary_id)
+                    .unwrap()
+                    .clone();
+                face.model_id = face_id.into();
+                face.filename = format!("{face_id}.pth");
+                face.purposes = vec!["face".into(), "photo".into()];
+                face.pair_with = primary_id.into();
+                catalog.models.push(face);
+                let primary = catalog
+                    .models
+                    .iter_mut()
+                    .find(|model| model.model_id == primary_id)
+                    .unwrap();
+                primary.pair_with = face_id.into();
+            }
             for model in &mut catalog.models {
                 model.installed = model.model_id == primary_id || model.model_id == face_id;
                 model.installed_path = model
@@ -1816,7 +1837,7 @@ fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
         }],
         step_models: Vec::new(),
         face_path: Some("/models/face.pth".into()),
-        face_model_id: "hat_l_x4_face".into(),
+        face_model_id: "test_face_l_x4".into(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
@@ -1843,7 +1864,7 @@ fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
             .collect::<Vec<_>>(),
         vec!["deblock", "upscale", "face_restore"]
     );
-    assert_eq!(stages[2]["model_id"], "hat_l_x4_face");
+    assert_eq!(stages[2]["model_id"], "test_face_l_x4");
     assert_eq!(stages[2]["model_path"], "/models/face.pth");
     assert_eq!(stages[2]["execution"], "fused-with-upscale");
     assert_eq!(stages[2]["fidelity"], 0.65);
@@ -2017,6 +2038,12 @@ fn recipe_stage_validation_accepts_legacy_and_rejects_ambiguous_order() {
         video_slow_motion: false,
         video_clean_audio: false,
         video_audio_model: String::new(),
+        edit_prompt: None,
+        edit_model_id: None,
+        edit_speed: None,
+        edit_steps: None,
+        edit_max_dimension: None,
+        edit_seed: None,
     };
     assert!(validate_recipe_stages(&legacy).is_ok());
 
@@ -3598,6 +3625,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                 &state,
                 crate::editing::StartEditInput {
                     media_id: "media".into(),
+                    media_ids: Vec::new(),
                     model_id: edit_model.model_id.clone(),
                     prompt: "Brighten".into(),
                     runtime_path: String::new(),
@@ -3621,6 +3649,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                 &state,
                 crate::editing::StartEditInput {
                     media_id: "media".into(),
+                    media_ids: Vec::new(),
                     model_id: edit_model.model_id.clone(),
                     prompt: "Brighten".into(),
                     runtime_path: ungranted_exe.to_string_lossy().into_owned(),
@@ -4302,6 +4331,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
         &reloaded,
         crate::editing::StartEditInput {
             media_id: "m1".into(),
+            media_ids: Vec::new(),
             model_id: "__custom__".into(),
             prompt: "Add snow".into(),
             runtime_path: String::new(),
@@ -4387,6 +4417,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
 
     let make_input = |te: &str, vae: &str| crate::editing::StartEditInput {
         media_id: "m1".into(),
+        media_ids: Vec::new(),
         model_id: edit_model.model_id.clone(),
         prompt: "Add snow".into(),
         runtime_path: String::new(),
@@ -4507,6 +4538,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
     }
     let input = |speed: &str| crate::editing::StartEditInput {
         media_id: "m1".into(),
+        media_ids: Vec::new(),
         model_id: qwen.model_id.clone(),
         prompt: "Remove the scratches".into(),
         runtime_path: String::new(),
@@ -4651,6 +4683,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
     let state = own_qwen_edit_state(dir.path());
     let input = |speed: &str| crate::editing::StartEditInput {
         media_id: "m1".into(),
+        media_ids: Vec::new(),
         model_id: crate::editing::CUSTOM_EDIT_MODEL_ID.into(),
         prompt: "Remove the scratches".into(),
         runtime_path: String::new(),
@@ -4894,6 +4927,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
 
     let base_input = || crate::editing::StartEditInput {
         media_id: "m1".into(),
+        media_ids: Vec::new(),
         model_id: edit_model.model_id.clone(),
         prompt: "Add snow".into(),
         runtime_path: String::new(),
@@ -6274,7 +6308,7 @@ fn image_pipeline_stages_place_step_stages_by_their_phase() {
         "span_photo_x4",
         "/models/span.pth",
         Some("/models/face.pth"),
-        "hat_l_x4_face",
+        "test_face_l_x4",
         false,
         &photo,
     );
@@ -6358,7 +6392,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         ],
         step_models: Vec::new(),
         face_path: Some("/models/face.pth".into()),
-        face_model_id: "hat_l_x4_face".into(),
+        face_model_id: "test_face_l_x4".into(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
@@ -6560,6 +6594,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         model_id: "qwen_edit_2511_q2_k".into(),
         kind: None,
         speed: None,
+        task: None,
         name: "Qwen Image Edit 2511".into(),
         family: "qwen-image-edit-2511".into(),
         quantization: "Q2_K".into(),
@@ -6581,6 +6616,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
     };
     let catalog_edit_input = crate::editing::StartEditInput {
         media_id: "media".into(),
+        media_ids: Vec::new(),
         model_id: "qwen_edit_2511_q2_k".into(),
         prompt: "Replace the sky with sunset clouds.".into(),
         runtime_path: "/bin/sd-cli".into(),
@@ -6603,6 +6639,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
     };
     let custom_edit_input = crate::editing::StartEditInput {
         media_id: "media".into(),
+        media_ids: Vec::new(),
         model_id: "__custom__".into(),
         prompt: "Make it warmer.".into(),
         runtime_path: "/bin/sd-cli".into(),
@@ -7419,6 +7456,7 @@ fn estimate_edit_needs_two_runs() {
     let (_directory, state) = estimate_state();
     let input = |speed: &str, steps: u32| crate::editing::StartEditInput {
         media_id: "c".into(),
+        media_ids: Vec::new(),
         model_id: "qwen_edit_2511_q2_k".into(),
         prompt: "Warmer light".into(),
         runtime_path: String::new(),
@@ -8543,4 +8581,835 @@ mod lowlight {
             "{error}"
         );
     }
+}
+
+mod dereflect {
+    use super::*;
+
+    fn dereflect_step(model_id: &str) -> StepStageSelection {
+        StepStageSelection {
+            step: "dereflect".into(),
+            model_id: Some(model_id.into()),
+            ..StepStageSelection::default()
+        }
+    }
+
+    /// The estimate state with WindowSeat Q2's files in the model folder or not (sparse files of
+    /// the catalog's sizes), and the engine's feature.
+    fn dereflect_state(installed: bool) -> (tempfile::TempDir, Arc<AppState>, PathBuf) {
+        let (directory, state) = estimate_state();
+        let model_root = state.model_root();
+        let models = crate::editing::step_models_in(&model_root).unwrap();
+        let q2 = models
+            .iter()
+            .find(|model| model.model_id == "windowseat_q2")
+            .unwrap();
+        let folder = model_root.join(&q2.family);
+        if installed {
+            fs::create_dir_all(&folder).unwrap();
+            for file in &q2.files {
+                fs::File::create(folder.join(&file.filename))
+                    .unwrap()
+                    .set_len(file.size_bytes)
+                    .unwrap();
+            }
+        }
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_dereflect".into());
+        (directory, state, folder)
+    }
+
+    /// Restore at Same size with nothing but Reflections.
+    fn dereflected_alone(ids: &[&str]) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            batch_mode: true,
+            model_id: String::new(),
+            output_scale: 1,
+            step_stages: vec![dereflect_step("windowseat_q2")],
+            ..input("denoise")
+        }
+    }
+
+    fn dereflect_stage(request: &serde_json::Value) -> Option<&serde_json::Value> {
+        request["data"]["stages"]
+            .as_array()?
+            .iter()
+            .find(|stage| stage["step"] == "dereflect")
+    }
+
+    #[test]
+    fn a_dereflect_entry_must_name_one_of_its_sizes() {
+        let (_directory, state, _folder) = dereflect_state(true);
+        for model_id in [
+            "cidnet_lowlight",
+            "qwen_edit_2511_q2_k",
+            "qwen_edit_2511_lightning_4step",
+        ] {
+            let mut photo = dereflected_alone(&["a"]);
+            photo.step_stages = vec![dereflect_step(model_id)];
+            let refusal = start_jobs_checked(&state, photo).unwrap_err().to_string();
+            assert!(
+                refusal.contains("Reflections must use one of its own models"),
+                "{model_id}: {refusal}"
+            );
+        }
+        // It has no parameters.
+        let mut with_params = dereflect_step("windowseat_q2");
+        with_params.params = Some(serde_json::Map::from_iter([(
+            "strength".into(),
+            serde_json::json!(0.5),
+        )]));
+        assert!(validate_step_stages(&[with_params], Some("image")).is_err());
+        assert!(validate_step_stages(&[dereflect_step("windowseat_q2")], Some("image")).is_ok());
+        assert!(validate_step_stages(&[dereflect_step("windowseat_q2")], Some("video")).is_err());
+    }
+
+    #[test]
+    fn reflections_alone_is_named_dereflected() {
+        let mut alone = dereflected_alone(&["a"]);
+        alone.output_format = "jpg".into();
+        assert_eq!(output_ending(&alone), ("_dereflected".to_owned(), "jpg"));
+        // It runs before Low light, so it names the result.
+        let mut brightened = alone.clone();
+        brightened.step_stages.push(StepStageSelection {
+            step: "lowlight".into(),
+            model_id: Some("cidnet_lowlight".into()),
+            ..StepStageSelection::default()
+        });
+        assert_eq!(output_ending(&brightened).0, "_dereflected");
+        let mut with_fix = alone.clone();
+        with_fix.fix_stages = vec![crate::types::FixStageSelection {
+            fix: "noise".into(),
+            model_id: "denoise_realplksr_1x".into(),
+            ..Default::default()
+        }];
+        assert_eq!(output_ending(&with_fix).0, "_denoised");
+        let mut upscaled = alone;
+        upscaled.task = "upscale".into();
+        upscaled.model_id = "span_photo_x4".into();
+        upscaled.output_scale = 2;
+        assert_eq!(output_ending(&upscaled).0, "_upscaled_2x");
+    }
+
+    #[test]
+    fn a_start_waits_for_the_files_and_an_old_engine_is_told_to_update() {
+        let (_directory, state, _folder) = dereflect_state(false);
+        let refusal = start_jobs_checked(&state, dereflected_alone(&["a"]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refusal.contains("Choose or download the required models before starting."),
+            "{refusal}"
+        );
+        let (_directory, state, _folder) = dereflect_state(true);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != "image_dereflect");
+        let refusal = start_jobs_checked(&state, dereflected_alone(&["a"]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refusal.contains("This engine cannot run Reflections. Update LocalSR."),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn the_stage_sends_the_bundle_folder_after_repair_and_before_low_light() {
+        let (_directory, state, folder) = dereflect_state(true);
+        let mut photo = input("upscale");
+        photo.model_id = "hat_s_x4".into();
+        photo.media_ids = vec!["a".into()];
+        photo.step_stages = vec![
+            StepStageSelection {
+                step: "lowlight".into(),
+                model_id: Some("cidnet_lowlight".into()),
+                ..StepStageSelection::default()
+            },
+            dereflect_step("windowseat_q2"),
+            StepStageSelection {
+                step: "repair".into(),
+                mask_path: Some("/masks/a-1.png".into()),
+                ..StepStageSelection::default()
+            },
+        ];
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "cidnet_lowlight" {
+                model.installed = true;
+                model.installed_path = Some("/m/cidnet_lowlight.safetensors".into());
+            }
+        }
+        let message = build_job_message(
+            "job",
+            &photo_media(),
+            Path::new("/out/photo.png"),
+            Path::new("/work"),
+            &photo,
+            &resolve_model_selection(&state, &photo).unwrap(),
+        )
+        .unwrap();
+        let stages = message["data"]["stages"].as_array().unwrap();
+        let order: Vec<&str> = stages
+            .iter()
+            .map(|stage| {
+                stage["step"]
+                    .as_str()
+                    .or_else(|| stage["kind"].as_str())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(order, ["repair", "dereflect", "lowlight", "upscale"]);
+        assert_eq!(
+            stages[1],
+            serde_json::json!({
+                "kind": "dereflect",
+                "step": "dereflect",
+                "model_id": "windowseat_q2",
+                "model_path": folder.to_string_lossy(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_queued_dereflect_job_is_sent_with_the_folder_of_the_day() {
+        let (_directory, state, folder) = dereflect_state(true);
+        start_jobs_checked(&state, dereflected_alone(&["a"])).unwrap();
+        let job = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let mut queued: serde_json::Value = serde_json::from_str(&job.request_json).unwrap();
+        assert_eq!(
+            dereflect_stage(&queued).unwrap()["model_path"],
+            folder.to_string_lossy().as_ref()
+        );
+        // A path in the queue file is never what is sent.
+        queued["data"]["stages"][0]["model_path"] = serde_json::json!("/elsewhere");
+        let mut sent = queued.clone();
+        use_current_programs(&state, &mut sent).unwrap();
+        assert_eq!(
+            dereflect_stage(&sent).unwrap()["model_path"],
+            folder.to_string_lossy().as_ref()
+        );
+        // A size removed since: the job fails with the start's text.
+        fs::remove_dir_all(&folder).unwrap();
+        let error = use_current_programs(&state, &mut queued)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Choose or download the required models before starting."),
+            "{error}"
+        );
+    }
+}
+
+/// Edit batches (#199): one instruction on every photo of the list, one job per photo.
+pub(crate) mod edit_batches {
+    use super::*;
+
+    /// A Mac host ready to edit with Qwen Q2_K, and its photos: `a`, `b` and `c` at
+    /// 512 × 512, `wide` at 768 × 512, `clip` a video, `waiting` not probed yet.
+    pub(crate) fn edit_state(directory: &Path) -> AppState {
+        let state = AppState::from_paths(AppPaths::under(&directory.join("app"))).unwrap();
+        let qwen = crate::editing::catalog_in(&state.model_root())
+            .unwrap()
+            .into_iter()
+            .find(|model| model.model_id == "qwen_edit_2511_q2_k")
+            .unwrap();
+        let folder = state.paths.model_root.join(&qwen.family);
+        fs::create_dir_all(&folder).unwrap();
+        for file in &qwen.files {
+            fs::File::create(folder.join(&file.filename))
+                .unwrap()
+                .set_len(file.size_bytes)
+                .unwrap();
+        }
+        let sd_cli = directory.join("sd-cli");
+        fs::write(&sd_cli, b"rt").unwrap();
+        *lock(&state.edit_runtime).unwrap() = sd_cli.to_string_lossy().into_owned();
+        lock(&state.runtime).unwrap().worker = "ready".into();
+        *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+            protocol_version: 1,
+            minimum_protocol_version: 1,
+            engine_id: "test".into(),
+            engine_version: "0.7.0".into(),
+            features: vec!["image_edit".into()],
+            model_formats: vec![],
+            video_engines: vec![],
+        });
+        lock(&state.capabilities)
+            .unwrap()
+            .devices
+            .push(crate::types::DeviceInfo {
+                id: "mps".into(),
+                device_type: "mps".into(),
+                name: "Apple GPU".into(),
+                ..Default::default()
+            });
+        let photos: [(&str, &str, u32, u32, bool); 6] = [
+            ("a", "image", 512, 512, true),
+            ("b", "image", 512, 512, true),
+            ("c", "image", 512, 512, true),
+            ("wide", "image", 768, 512, true),
+            ("clip", "video", 512, 512, true),
+            ("waiting", "image", 0, 0, false),
+        ];
+        for (id, kind, width, height, probed) in photos {
+            let path = directory.join(format!(
+                "{id}.{}",
+                if kind == "video" { "mp4" } else { "png" }
+            ));
+            fs::write(&path, b"media").unwrap();
+            state.grants.grant_media_file(&path);
+            let path = path.to_string_lossy().into_owned();
+            let db = lock(&state.database).unwrap();
+            db.insert_media(id, &path, &format!("{id}.png"), kind)
+                .unwrap();
+            if probed {
+                db.update_media_probe(
+                    &path, kind, width, height, 1, 0.0, 0.0, "", "", "", false, "",
+                )
+                .unwrap();
+            }
+        }
+        state
+    }
+
+    pub(crate) fn edit_input(ids: &[&str]) -> crate::editing::StartEditInput {
+        crate::editing::StartEditInput {
+            media_id: ids.first().copied().unwrap_or("a").into(),
+            media_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            model_id: "qwen_edit_2511_q2_k".into(),
+            prompt: "Add natural colour".into(),
+            runtime_path: String::new(),
+            device: "mps".into(),
+            max_dimension: 512,
+            steps: 40,
+            seed: 42,
+            accepted_terms: false,
+            output_directory: String::new(),
+            edit_text_encoder: "auto".into(),
+            edit_vae: "auto".into(),
+            edit_vram_limit_mb: None,
+            edit_allow_any_size: None,
+            speed: "full".into(),
+        }
+    }
+
+    /// The queued jobs in the order the queue sends them, with their media.
+    fn queued(state: &AppState) -> Vec<(String, Value)> {
+        let database = lock(&state.database).unwrap();
+        let media: std::collections::HashMap<String, String> = database
+            .list_jobs()
+            .unwrap()
+            .into_iter()
+            .map(|job| (job.id, job.media_id))
+            .collect();
+        database
+            .queued_job_window(100)
+            .unwrap()
+            .into_iter()
+            .map(|job| {
+                (
+                    media[&job.id].clone(),
+                    serde_json::from_str(&job.request_json).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn three_photos_queue_three_edits_in_list_order_with_one_prompt_and_seed() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        start_edit_checked(&state, edit_input(&["c", "a", "b"])).unwrap();
+        let jobs = queued(&state);
+        assert_eq!(
+            jobs.iter()
+                .map(|(media, _)| media.as_str())
+                .collect::<Vec<_>>(),
+            ["c", "a", "b"]
+        );
+        let mut outputs = HashSet::new();
+        for (media, request) in &jobs {
+            let data = &request["data"];
+            assert_eq!(request["type"], "edit_job_request");
+            assert_eq!(data["prompt"], "Add natural colour");
+            assert_eq!(data["seed"], 42);
+            assert!(data["image_path"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("{media}.png")));
+            let output = Path::new(data["output_path"].as_str().unwrap());
+            let name = output.file_name().unwrap().to_string_lossy().into_owned();
+            let id = data["job_id"].as_str().unwrap();
+            assert_eq!(name, format!("{media}_localsr_edit_{}.png", &id[..8]));
+            outputs.insert(name);
+        }
+        assert_eq!(outputs.len(), 3);
+    }
+
+    #[test]
+    fn one_photo_that_cannot_run_refuses_the_batch_and_queues_nothing() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        for (other, refusal) in [
+            (
+                "clip",
+                "the chosen task does not match one or more media items",
+            ),
+            (
+                "waiting",
+                "the preview for waiting.png is still being prepared",
+            ),
+            ("gone", "a selected media item no longer exists"),
+        ] {
+            let error = start_edit_checked(&state, edit_input(&["a", other, "b"]))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(refusal), "{other}: {error}");
+            assert!(queued(&state).is_empty(), "{other}");
+        }
+        // A photo whose file was moved away since it was added.
+        fs::remove_file(directory.path().join("b.png")).unwrap();
+        let error = start_edit_checked(&state, edit_input(&["a", "b"]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("b.png is no longer available"), "{error}");
+        assert!(queued(&state).is_empty());
+        // Already queued: the queue is not empty, so nothing new is admitted.
+        start_edit_checked(&state, edit_input(&["c"])).unwrap();
+        assert!(start_edit_checked(&state, edit_input(&["a", "c"])).is_err());
+        assert_eq!(queued(&state).len(), 1);
+    }
+
+    #[test]
+    fn without_media_ids_one_edit_is_queued_for_media_id_as_before() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let mut input = edit_input(&[]);
+        input.media_id = "b".into();
+        assert!(input.media_ids.is_empty());
+        start_edit_checked(&state, input).unwrap();
+        let jobs = queued(&state);
+        assert_eq!(
+            jobs.iter()
+                .map(|(media, _)| media.as_str())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
+    }
+
+    #[test]
+    fn a_batch_is_refused_while_the_queue_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        start_edit_checked(&state, edit_input(&["a"])).unwrap();
+        let error = start_edit_checked(&state, edit_input(&["b", "c"]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("the processing queue is already active"),
+            "{error}"
+        );
+        assert_eq!(queued(&state).len(), 1);
+    }
+
+    #[test]
+    fn the_estimate_of_a_batch_is_the_sum_once_every_size_was_measured_twice() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        let runs = std::cell::Cell::new(0);
+        let finish = |media: &str, seconds: f64| {
+            runs.set(runs.get() + 1);
+            let request = json!({"type": "edit_job_request", "data": {
+                "model_id": "qwen_edit_2511_q2_k", "device": "mps", "steps": 40,
+                "max_dimension": 512, "prompt": "Earlier", "seed": 1}})
+            .to_string();
+            let database = lock(&state.database).unwrap();
+            let id = format!("{media}-{}", runs.get());
+            database.insert_job(&id, media, &request).unwrap();
+            database
+                .finish_job(&id, "completed", "out.png", "")
+                .unwrap();
+            database.record_job_duration(&id, seconds).unwrap();
+        };
+        let ask = |ids: &[&str]| estimate_edit_checked(&state, &edit_input(ids)).unwrap();
+        // Two sizes: the square photos are measured twice, the wide one is not.
+        finish("a", 100.0);
+        finish("b", 100.0);
+        assert_eq!(ask(&["a"]), Some(100.0));
+        assert_eq!(ask(&["a", "b", "wide"]), None);
+        finish("wide", 60.0);
+        assert_eq!(ask(&["a", "b", "wide"]), None, "one run is not enough");
+        finish("wide", 60.0);
+        assert_eq!(ask(&["a", "b", "wide"]), Some(260.0));
+        assert_eq!(ask(&["a", "b", "c"]), Some(300.0));
+        // A photo that is not ready, or a video, gives no number.
+        assert_eq!(ask(&["a", "waiting"]), None);
+        assert_eq!(ask(&["a", "clip"]), None);
+    }
+
+    fn edit_recipe(id: &str) -> Recipe {
+        serde_json::from_value(json!({
+            "id": id, "name": "Colourise prints", "task": "edit", "model_id": "",
+            "output_scale": 1, "tile_size": 0, "halo": 0, "precision": "",
+            "safe_memory": false,
+            "edit_prompt": "  Add natural colour to this black-and-white photo.  ",
+            "edit_model_id": "qwen_edit_2511_q2_k", "edit_speed": "lightning",
+            "edit_steps": 0, "edit_max_dimension": 512, "edit_seed": 42
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_edit_recipe_is_stored_with_its_six_settings_and_read_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let mut sent = edit_recipe("e1");
+        // What only an Enhance recipe uses is not kept, whatever the window sends.
+        sent.model_id = "hat_s_x4".into();
+        sent.custom_model_path = "/elsewhere/model.safetensors".into();
+        save_recipe_checked(&state, sent).unwrap();
+        save_recipe_checked(&state, recipe_named("enhance")).unwrap();
+
+        let restarted = AppState::from_paths(paths.clone()).unwrap();
+        let recipes = lock(&restarted.recipes).unwrap().clone();
+        let edit = recipes.iter().find(|recipe| recipe.id == "e1").unwrap();
+        assert_eq!(edit.task, "edit");
+        assert_eq!(
+            edit.edit_prompt.as_deref(),
+            Some("Add natural colour to this black-and-white photo.")
+        );
+        assert_eq!(edit.edit_model_id.as_deref(), Some("qwen_edit_2511_q2_k"));
+        assert_eq!(edit.edit_speed.as_deref(), Some("lightning"));
+        assert_eq!(edit.edit_steps, Some(0));
+        assert_eq!(edit.edit_max_dimension, Some(512));
+        assert_eq!(edit.edit_seed, Some(42));
+        assert_eq!(edit.model_id, "");
+        assert_eq!(edit.custom_model_path, "");
+        // Another recipe keeps no Edit field, and the file has none for it.
+        let file: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        let stored = file["recipes"].as_array().unwrap();
+        let enhance = stored
+            .iter()
+            .find(|recipe| recipe["id"] == "enhance")
+            .unwrap();
+        for key in [
+            "edit_prompt",
+            "edit_model_id",
+            "edit_speed",
+            "edit_steps",
+            "edit_max_dimension",
+            "edit_seed",
+        ] {
+            assert!(enhance.get(key).is_none(), "{key}");
+        }
+        // Quality is optional: a model without the row stores none.
+        let mut best_less = edit_recipe("e2");
+        best_less.edit_speed = None;
+        save_recipe_checked(&state, best_less).unwrap();
+        assert!(lock(&state.recipes)
+            .unwrap()
+            .iter()
+            .any(|recipe| recipe.id == "e2" && recipe.edit_speed.is_none()));
+    }
+
+    #[test]
+    fn an_edit_recipe_that_could_not_run_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+        type Change = Box<dyn Fn(&mut Recipe)>;
+        let refused: [(&str, Change); 9] = [
+            (
+                "empty",
+                Box::new(|recipe| recipe.edit_prompt = Some("   ".into())),
+            ),
+            ("absent", Box::new(|recipe| recipe.edit_prompt = None)),
+            (
+                "4001 characters",
+                Box::new(|recipe| recipe.edit_prompt = Some("a".repeat(4001))),
+            ),
+            (
+                "turbo",
+                Box::new(|recipe| recipe.edit_speed = Some("turbo".into())),
+            ),
+            (
+                "seed out of range",
+                Box::new(|recipe| recipe.edit_seed = Some(u32::MAX)),
+            ),
+            (
+                "no model",
+                Box::new(|recipe| recipe.edit_model_id = Some(String::new())),
+            ),
+            (
+                "a 65-character model id",
+                Box::new(|recipe| recipe.edit_model_id = Some("m".repeat(65))),
+            ),
+            ("61 steps", Box::new(|recipe| recipe.edit_steps = Some(61))),
+            (
+                "an edit size not offered",
+                Box::new(|recipe| recipe.edit_max_dimension = Some(640)),
+            ),
+        ];
+        for (case, change) in refused {
+            let mut recipe = edit_recipe("e");
+            change(&mut recipe);
+            assert!(save_recipe_checked(&state, recipe).is_err(), "{case}");
+        }
+        assert!(lock(&state.recipes).unwrap().is_empty());
+        let mut longest = edit_recipe("e");
+        longest.edit_prompt = Some("a".repeat(4000));
+        save_recipe_checked(&state, longest).unwrap();
+    }
+
+    #[test]
+    fn a_settings_file_with_an_edit_recipe_loads_and_its_pin_stays() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        fs::create_dir_all(paths.settings.parent().unwrap()).unwrap();
+        let recipe = serde_json::to_value(edit_recipe("e1")).unwrap();
+        fs::write(
+            &paths.settings,
+            json!({"schema_version": 2, "ui": {"recipe_pins": ["e1"]}, "recipes": [recipe]})
+                .to_string(),
+        )
+        .unwrap();
+        let state = AppState::from_paths(paths).unwrap();
+        let snapshot = state.snapshot().unwrap();
+        assert_eq!(snapshot.recipes.len(), 1);
+        assert_eq!(snapshot.recipes[0].task, "edit");
+        assert_eq!(snapshot.settings.recipe_pins, ["e1"]);
+    }
+
+    /// The fields a recipe of LocalSR 0.6 and earlier must have; everything else it ignores.
+    #[derive(serde::Deserialize)]
+    #[allow(dead_code)]
+    struct OlderRecipe {
+        id: String,
+        name: String,
+        task: String,
+        model_id: String,
+        output_scale: u32,
+        tile_size: u32,
+        halo: u32,
+        precision: String,
+        safe_memory: bool,
+    }
+
+    #[test]
+    fn an_edit_recipe_as_written_is_readable_by_an_older_localsr() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        save_recipe_checked(&state, edit_recipe("e1")).unwrap();
+        let file: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        // The schema an older version reads is unchanged, so it does not take the file for a
+        // newer one it must leave alone.
+        assert_eq!(file["schema_version"], 2);
+        let older: Vec<OlderRecipe> = serde_json::from_value(file["recipes"].clone()).unwrap();
+        assert_eq!(older[0].task, "edit");
+        assert_eq!(older[0].precision, "fp32");
+    }
+
+    /// What LocalSR 0.6.3 saves as settings when a recipe is chosen there: its `applyRecipe`
+    /// (`desktop/src/App.svelte` at v0.6.3-beta) over the settings it has, as JSON.
+    fn applied_by_0_6_3(recipe: &Value, current: &Value) -> Value {
+        let mut settings = current.clone();
+        // A missing field is null in JSON: `??` takes the setting, `||` also an empty text.
+        let either = |key: &str, empty_too: bool| -> Value {
+            match &recipe[key] {
+                Value::Null => current[key].clone(),
+                Value::String(text) if empty_too && text.is_empty() => current[key].clone(),
+                value => value.clone(),
+            }
+        };
+        let restoring = recipe["task"] == "denoise"
+            || (recipe["task"] == "video" && recipe["video_task"] == "denoise")
+            || ((recipe["task"] == "upscale" || recipe["task"] == "video")
+                && recipe["output_scale"] == 1);
+        let task = if recipe["task"] == "upscale" && restoring {
+            json!("denoise")
+        } else {
+            recipe["task"].clone()
+        };
+        // No catalog model has the id "" (the edit recipe's), so the scale is the recipe's.
+        let scale = if restoring {
+            json!(1)
+        } else {
+            recipe["output_scale"].clone()
+        };
+        for (key, value) in [
+            ("task", task),
+            ("selected_model_id", recipe["model_id"].clone()),
+            ("output_scale", scale),
+            ("output_format", either("output_format", false)),
+            ("preserve_metadata", either("preserve_metadata", false)),
+            ("jpeg_quality", either("jpeg_quality", false)),
+            ("tile_size", recipe["tile_size"].clone()),
+            ("halo", recipe["halo"].clone()),
+            ("precision", recipe["precision"].clone()),
+            ("safe_memory", recipe["safe_memory"].clone()),
+            ("deflicker_window", either("deflicker_window", false)),
+            ("video_container", either("video_container", true)),
+            ("video_codec", either("video_codec", true)),
+            (
+                "video_hdr_mode",
+                if recipe["video_hdr_mode"].is_null() {
+                    json!("tone_map")
+                } else {
+                    recipe["video_hdr_mode"].clone()
+                },
+            ),
+            (
+                "video_target_resolution",
+                if recipe["video_target_resolution"].is_null() {
+                    json!(0)
+                } else {
+                    recipe["video_target_resolution"].clone()
+                },
+            ),
+            ("video_crf", either("video_crf", false)),
+            (
+                "video_interpolation",
+                match recipe["video_interpolation"].as_str() {
+                    Some(value) if !value.is_empty() => json!(value),
+                    _ => json!("off"),
+                },
+            ),
+            (
+                "video_interpolation_order",
+                match recipe["video_interpolation_order"].as_str() {
+                    Some(value) if !value.is_empty() => json!(value),
+                    _ => json!("after_upscale"),
+                },
+            ),
+            ("face_fidelity", either("face_fidelity", false)),
+            (
+                "quality",
+                match recipe["quality"].as_str() {
+                    Some(value) if !value.is_empty() => json!(value),
+                    _ => json!("custom"),
+                },
+            ),
+            ("content", either("content", true)),
+        ] {
+            settings[key] = value;
+        }
+        settings
+    }
+
+    /// The rules of `validate_settings` at v0.6.3-beta for every field `applied_by_0_6_3` sets.
+    fn valid_for_0_6_3(settings: &Value) -> Result<(), String> {
+        let text = |key: &str| settings[key].as_str().unwrap_or("<not text>").to_owned();
+        let number = |key: &str| settings[key].as_u64().unwrap_or(u64::MAX);
+        let task = text("task");
+        if !task.is_empty() && !matches!(task.as_str(), "upscale" | "denoise" | "edit" | "video") {
+            return Err("unknown task".into());
+        }
+        if !matches!(text("quality").as_str(), "" | "quick" | "best" | "custom")
+            || !matches!(text("content").as_str(), "" | "photo" | "illustration")
+        {
+            return Err("unsupported quality, content, fix, or preset pin setting".into());
+        }
+        let format_ok = matches!(
+            text("output_format").as_str(),
+            "png" | "jpg" | "tif" | "webp"
+        ) || (text("output_format") == "heic" && cfg!(target_os = "macos"));
+        if !format_ok
+            || !matches!(text("video_hdr_mode").as_str(), "tone_map" | "preserve")
+            || !matches!(text("precision").as_str(), "fp32" | "fp16" | "bf16")
+            || !matches!(
+                text("video_interpolation").as_str(),
+                "off" | "x2" | "x4" | "fps60" | "fps120"
+            )
+            || !matches!(
+                text("video_interpolation_order").as_str(),
+                "after_upscale" | "before_upscale"
+            )
+        {
+            return Err("unsupported output or precision setting".into());
+        }
+        if !(1..=8).contains(&number("output_scale"))
+            || !(32..=2048).contains(&number("tile_size"))
+            || number("halo") > 256
+            || !(1..=9).contains(&number("deflicker_window"))
+            || number("video_crf") > 51
+            || !(1..=100).contains(&number("jpeg_quality"))
+            || number("face_fidelity") > 100
+            || !matches!(
+                number("video_target_resolution"),
+                0 | 256 | 512 | 720 | 1080 | 1440 | 2160
+            )
+        {
+            return Err("one or more numeric settings are out of range".into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn choosing_an_edit_recipe_in_localsr_0_6_3_saves_settings_its_host_accepts() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        // Whatever the window sends in the fields an Edit recipe does not use.
+        let mut sent = edit_recipe("e1");
+        sent.output_format = "avif".into();
+        sent.video_codec = "h264".into();
+        sent.jpeg_quality = Some(0);
+        save_recipe_checked(&state, sent).unwrap();
+        let file: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        let written = &file["recipes"][0];
+        // The settings of a 0.6.3 install: its defaults (FP32 then), and one that was in use.
+        let mut current = serde_json::to_value(UiSettings::default()).unwrap();
+        current["precision"] = json!("fp32");
+        assert_eq!(valid_for_0_6_3(&current), Ok(()));
+        let mut in_use = current.clone();
+        in_use["output_format"] = json!("jpg");
+        in_use["precision"] = json!("fp16");
+        in_use["task"] = json!("upscale");
+        for current in [current, in_use] {
+            let applied = applied_by_0_6_3(written, &current);
+            assert_eq!(valid_for_0_6_3(&applied), Ok(()), "{written}");
+            assert_eq!(applied["task"], "edit");
+        }
+        // The values the first draft stored would have been refused there.
+        let mut first_draft = written.clone();
+        for (key, value) in [
+            ("output_scale", json!(1)),
+            ("tile_size", json!(0)),
+            ("halo", json!(0)),
+            ("precision", json!("")),
+        ] {
+            first_draft[key] = value;
+        }
+        let current = serde_json::to_value(UiSettings::default()).unwrap();
+        assert!(valid_for_0_6_3(&applied_by_0_6_3(&first_draft, &current)).is_err());
+    }
+}
+
+#[test]
+fn a_portable_copy_opens_the_download_page_at_its_section() {
+    let directory = tempfile::tempdir().unwrap();
+    assert_eq!(
+        download_page_for(&AppPaths::under(directory.path())),
+        "https://localsr.com/download/"
+    );
+    assert_eq!(
+        download_page_for(&AppPaths::portable_under(directory.path())),
+        "https://localsr.com/download/#portable"
+    );
 }

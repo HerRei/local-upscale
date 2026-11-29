@@ -43,6 +43,12 @@ pub fn backup_profile(paths: &AppPaths, label: &str) -> AppResult<PathBuf> {
     Ok(backup)
 }
 
+/// Whether another version of LocalSR used this profile last, before `before_version`
+/// records this one. A profile without a record (a first start) is no other version's.
+pub fn from_other_version(paths: &AppPaths, version: &str) -> bool {
+    fs::read_to_string(paths.next_root.join("data-version.json")).is_ok_and(|old| old != version)
+}
+
 pub fn before_version(paths: &AppPaths, version: &str) -> AppResult<()> {
     fs::create_dir_all(&paths.next_root)?;
     let marker = paths.next_root.join("data-version.json");

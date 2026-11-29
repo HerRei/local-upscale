@@ -163,3 +163,129 @@ describe('slow motion in recipes', () => {
     );
   });
 });
+
+describe('Edit recipes, rules', () => {
+  const editRecipe = (overrides: Partial<Recipe> = {}): Recipe => ({
+    id: 'colourise',
+    name: 'Colourise prints',
+    task: 'edit',
+    model_id: '',
+    output_scale: 1,
+    tile_size: 0,
+    halo: 0,
+    precision: '',
+    safe_memory: false,
+    edit_prompt: 'Add natural colour to this black-and-white photo.',
+    edit_model_id: 'qwen_edit_2511_q2_k',
+    edit_speed: 'lightning',
+    edit_steps: 0,
+    edit_max_dimension: 768,
+    edit_seed: 7,
+    ...overrides,
+  });
+
+  it('sets the task, the model and the four values, and Quality only when stored', () => {
+    const snapshot = demoSnapshot();
+    const patch = recipeSettingsPatch(editRecipe(), snapshot, snapshot.settings);
+    expect(patch).toEqual({
+      task: 'edit',
+      edit_model_id: 'qwen_edit_2511_q2_k',
+      edit_steps: 0,
+      edit_max_dimension: 768,
+      edit_seed: 7,
+      edit_speed: 'lightning',
+    });
+    for (const key of [
+      'edit_text_encoder',
+      'edit_vae',
+      'edit_vram_limit_mb',
+      'edit_allow_any_size',
+      'output_directory',
+      'device_id',
+    ]) {
+      expect(patch).not.toHaveProperty(key);
+    }
+    const best = recipeSettingsPatch(
+      editRecipe({ edit_speed: undefined }),
+      snapshot,
+      snapshot.settings,
+    );
+    expect(best).not.toHaveProperty('edit_speed');
+  });
+
+  it('leaves the model as it is for a bundle this LocalSR does not list', () => {
+    const snapshot = demoSnapshot();
+    const patch = recipeSettingsPatch(
+      editRecipe({ edit_model_id: 'qwen_edit_2509_q4' }),
+      snapshot,
+      snapshot.settings,
+    );
+    expect(patch).not.toHaveProperty('edit_model_id');
+    expect(patch).toMatchObject({ task: 'edit', edit_seed: 7, edit_max_dimension: 768 });
+    // Your own files are a model while they are set up.
+    const own = editRecipe({ edit_model_id: '__custom__', edit_speed: undefined });
+    expect(recipeSettingsPatch(own, snapshot, snapshot.settings)).not.toHaveProperty(
+      'edit_model_id',
+    );
+    snapshot.edit.custom_model = { ...snapshot.edit.models[0], model_id: '__custom__' };
+    expect(recipeSettingsPatch(own, snapshot, snapshot.settings)).toHaveProperty(
+      'edit_model_id',
+      '__custom__',
+    );
+  });
+
+  it('matches after applying and not after one more word, another seed, model or Quality', () => {
+    const snapshot = demoSnapshot();
+    const recipe = editRecipe();
+    const applied = {
+      ...snapshot.settings,
+      ...recipeSettingsPatch(recipe, snapshot, snapshot.settings),
+    };
+    const prompt = '  Add natural colour to this black-and-white photo. ';
+    expect(recipeMatches(recipe, applied, snapshot.catalog, prompt)).toBe(true);
+    expect(recipeMatches(recipe, applied, snapshot.catalog, `${prompt} Now.`)).toBe(false);
+    expect(recipeMatches(recipe, { ...applied, edit_seed: 8 }, snapshot.catalog, prompt)).toBe(
+      false,
+    );
+    expect(
+      recipeMatches(
+        recipe,
+        { ...applied, edit_model_id: 'qwen_edit_2511_q4_k_m' },
+        snapshot.catalog,
+        prompt,
+      ),
+    ).toBe(false);
+    expect(
+      recipeMatches(recipe, { ...applied, edit_speed: 'full' }, snapshot.catalog, prompt),
+    ).toBe(false);
+    expect(recipeMatches(recipe, { ...applied, task: 'upscale' }, snapshot.catalog, prompt)).toBe(
+      false,
+    );
+    // A model without the Quality row stored none: either value matches.
+    const noRow = editRecipe({ edit_speed: undefined });
+    expect(recipeMatches(noRow, { ...applied, edit_speed: 'full' }, snapshot.catalog, prompt)).toBe(
+      true,
+    );
+  });
+
+  it('leaves an Enhance recipe to its own rules whatever the instruction', () => {
+    const snapshot = demoSnapshot();
+    const enhance: Recipe = {
+      id: 'phone',
+      name: 'Phone photos',
+      task: 'upscale',
+      model_id: 'localsr_quick_x4_v1',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp16',
+      safe_memory: false,
+    };
+    const settings = {
+      ...snapshot.settings,
+      ...recipeSettingsPatch(enhance, snapshot, snapshot.settings),
+    };
+    expect(recipeMatches(enhance, settings, snapshot.catalog)).toBe(true);
+    expect(recipeMatches(enhance, settings, snapshot.catalog, 'Remove the date stamp')).toBe(true);
+  });
+});

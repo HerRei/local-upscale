@@ -63,6 +63,7 @@ def build_manifest() -> dict[str, Any]:
                 "dev_only": step.dev_only,
                 "model_task": step.model_task,
                 "output_alpha": step.output_alpha,
+                "native_bundle": step.native_bundle,
                 "parameters": [_encode_parameter(param) for param in step.parameters],
             }
         )

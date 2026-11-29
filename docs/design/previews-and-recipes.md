@@ -527,6 +527,9 @@ source and how it was made.
 
 ## 5. Recipes
 
+Edit recipes (an instruction with its model and values) and Edit batches are specified in
+`edit-batches-and-portable.md`, Part A.
+
 ### The menu
 
 Under `Recipes ▾`, 260 px, as today (`src/EnhancePanel.svelte:345-358`). Three shapes:

@@ -76,14 +76,20 @@ export type EditSpeed = 'full' | 'lightning';
 /** An editing bundle, or with `kind` a speed add-on of its family (`EditSetup.addons`). */
 export interface EditModel {
   model_id: string;
-  /** Set on a speed add-on only; an add-on is never a model to edit with. */
-  kind?: 'speed_addon';
+  /**
+   * Set on a speed add-on and on a pipeline step's model (Reflections' sizes); neither is a
+   * model to edit with.
+   */
+  kind?: 'speed_addon' | 'step_model';
   /** The speed an add-on gives. */
   speed?: EditSpeed;
+  /** A step model's task: the `model_task` of the step it serves (`dereflect`). */
+  task?: string;
   name: string;
   family: string;
   quantization: string;
   files: ModelFile[];
+  /** 0 on a step model that has not been measured on a Mac: it does not run there. */
   min_unified_memory_gb: number;
   min_vram_gb: number;
   default_steps: number;
@@ -112,6 +118,8 @@ export interface EditSetup {
   models: EditModel[];
   /** Speed add-ons (the Lightning LoRA) with their install state; absent from older hosts. */
   addons?: EditModel[];
+  /** The bundles pipeline steps run (Reflections), with their install state; absent from older hosts. */
+  step_models?: EditModel[];
   runtime_path: string;
   custom_model?: EditModel | null;
 }
@@ -120,6 +128,8 @@ export type EditPlacement = 'auto' | 'gpu' | 'cpu';
 
 export interface StartEditInput {
   media_id: string;
+  /** The photos of a batch, edited one after another in this order; absent is `[media_id]`. */
+  media_ids?: string[];
   model_id: string;
   prompt: string;
   runtime_path: string;
@@ -315,6 +325,19 @@ export interface Recipe {
   video_slow_motion?: boolean;
   video_clean_audio?: boolean;
   video_audio_model?: string;
+  // An Edit recipe (`task: 'edit'`) stores what decides the picture; the fields above then
+  // carry neutral values and are not read.
+  /** The instruction, 1 to 4000 characters, trimmed. */
+  edit_prompt?: string;
+  /** The exact editing bundle, or `__custom__`. */
+  edit_model_id?: string;
+  /** Only when the model had the Quality row. */
+  edit_speed?: EditSpeed;
+  /** The saved number; 0 is the model's own. */
+  edit_steps?: number;
+  /** The saved size, not the one this computer allows. */
+  edit_max_dimension?: number;
+  edit_seed?: number;
 }
 
 /** AV1/VP9/FFV1 are bundled and royalty-free; H.264/HEVC use the user's own FFmpeg. */
@@ -812,6 +835,11 @@ export interface EngineManagerSnapshot {
   catalog: EngineCatalogEntry[];
   catalog_error?: string | null;
   download: EngineDownloadStatus;
+  /**
+   * The kind of graphics engine a portable copy's data folder brought from another version:
+   * this version's engine of that kind is offered until it is installed or turned down.
+   */
+  offer_after_move?: string | null;
 }
 
 export interface AppSnapshot {
@@ -834,6 +862,16 @@ export interface AppSnapshot {
   linux_menu_installed?: boolean;
   linux_menu_available?: boolean;
   engines?: EngineManagerSnapshot;
+  /** A portable copy: its data folder beside the app. Null or absent for an installed copy. */
+  portable?: PortableInfo | null;
+}
+
+/** What the window shows of a portable copy; the host gives the folder's real path and name. */
+export interface PortableInfo {
+  data_directory: string;
+  folder_name: string;
+  /** Free space on the data folder's drive; null when the host cannot read it. */
+  free_bytes: number | null;
 }
 
 export interface WorkerEnvelope {
