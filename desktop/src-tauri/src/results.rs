@@ -219,12 +219,8 @@ pub fn catalog_label(catalog: &CatalogManifest, model_id: &str) -> Option<String
         .iter()
         .find(|model| model.model_id == model_id)
     else {
-        // Video engines and frame-interpolation models are bundles with a plain name.
-        return catalog
-            .video_models
-            .iter()
-            .chain(&catalog.interpolation_models)
-            .chain(&catalog.audio_models)
+        // Video engines, frame-interpolation, audio and photo bundles have a plain name.
+        return crate::catalog::bundles(catalog)
             .find(|model| model.model_id == model_id)
             .map(|model| model.name.clone());
     };

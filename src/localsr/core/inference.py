@@ -602,6 +602,21 @@ class InferenceEngine:
             self.add_note(AUTO_FP16_NOTE)
         return device, precision
 
+    def keep_loaded(
+        self, path: str, model, device: torch.device, precision: torch.dtype, backend_id: str
+    ) -> None:
+        """Cache a model LocalSR loaded itself (a bundle such as Kandinsky ImageSR's) under
+        ``path`` as the active one, so the cache's release rules cover it as a checkpoint's."""
+        self._loaded_models[path] = (model, device, precision)
+        self._loaded_backend_ids[path] = backend_id
+        self._loaded_stamps[path] = None
+        self._active_path = path
+        self._sync_legacy_fields()
+
+    def loaded_entry(self, path: str) -> tuple[object, torch.device, torch.dtype] | None:
+        """The cached (model, device, precision) under ``path``, or None."""
+        return self._loaded_models.get(path)
+
     def _attach_status(self, model) -> None:
         setter = getattr(model, "set_status_callback", None)
         if callable(setter):

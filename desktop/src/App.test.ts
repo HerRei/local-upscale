@@ -15421,3 +15421,487 @@ describe('Dust & scratches', () => {
     });
   });
 });
+
+describe('Kandinsky ImageSR', () => {
+  const Q8 = 'kandinsky_imagesr_2_q8';
+  const BF16 = 'kandinsky_imagesr_2_bf16';
+
+  /** A photo open in Upscale on a 16 GB Mac, the engine listing the feature. */
+  function kandinskySnapshot(
+    options: { installed?: boolean; features?: boolean; gpuGb?: number } = {},
+  ): AppSnapshot {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
+    if (options.features !== false) snapshot.engine!.features.push('image_kandinsky_sr');
+    for (const model of snapshot.catalog.photo_models ?? []) {
+      model.installed = options.installed ?? false;
+    }
+    if (options.gpuGb !== undefined) {
+      snapshot.capabilities.devices.push({
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'GPU',
+        total_memory: options.gpuGb * 1024 ** 3,
+        free_memory: options.gpuGb * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [64, 128],
+      });
+      snapshot.settings.device_id = 'cuda:0';
+    }
+    return snapshot;
+  }
+
+  async function openUpscalerLibrary(
+    user: ReturnType<typeof userEvent.setup>,
+  ): Promise<HTMLElement> {
+    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    return screen.getByRole('dialog', { name: 'Model library' });
+  }
+
+  async function takeQ8(user: ReturnType<typeof userEvent.setup>, id = Q8): Promise<void> {
+    if (screen.queryByRole('button', { name: 'Change the upscaler' })) {
+      await openUpscalerLibrary(user);
+    } else {
+      await openRestoreModel(user);
+    }
+    const library = screen.getByRole('dialog', { name: 'Model library' });
+    const name = id === Q8 ? /^Kandinsky ImageSR 2\.0 Q8 — Labs/ : /^Kandinsky ImageSR 2\.0 BF16/;
+    await user.click(within(library).getByRole('button', { name }));
+    await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
+  }
+
+  const savedSettings = () => api.saveSettings.mock.calls.at(-1)![0] as UiSettings;
+  const planLineText = () => document.querySelector('.foot-plan-text')?.textContent?.trim();
+  const creativityTrigger = () =>
+    screen.getByRole('button', { name: /^Creativity options, / }) as HTMLButtonElement;
+
+  it('lists both variants under the Generative head of For this job, Q8 first', async () => {
+    const user = await mountWith(kandinskySnapshot());
+    const library = await openUpscalerLibrary(user);
+    expect(within(library).getByText('Generative · Labs')).toBeTruthy();
+    const rows = within(library)
+      .getAllByRole('button', { name: /^Kandinsky ImageSR 2\.0/ })
+      .map((row) => row.querySelector('.name')?.textContent);
+    expect(rows).toEqual(['Kandinsky ImageSR 2.0 Q8 — Labs', 'Kandinsky ImageSR 2.0 BF16 — Labs']);
+    const q8 = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ });
+    expect(q8.textContent).toContain('MIT · Apache-2.0');
+    expect(q8.textContent).toContain('4.4 GB');
+  });
+
+  it('lists no such rows without the engine feature, for a video or for a fix', async () => {
+    const user = await mountWith(kandinskySnapshot({ features: false }));
+    let library = await openUpscalerLibrary(user);
+    expect(within(library).queryByText('Generative · Labs')).toBeNull();
+    expect(within(library).queryByRole('button', { name: /^Kandinsky/ })).toBeNull();
+    cleanup();
+
+    const withFeature = kandinskySnapshot();
+    withFeature.media = [video('clip', true)];
+    withFeature.settings.task = 'video';
+    const videoUser = await mountWith(withFeature);
+    library = await openUpscalerLibrary(videoUser);
+    expect(within(library).queryByText('Generative · Labs')).toBeNull();
+    cleanup();
+
+    const fixing = kandinskySnapshot();
+    fixing.settings.fixes = ['noise'];
+    fixing.settings.fix_stages = [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }];
+    const fixUser = await mountWith(fixing);
+    const popover = await openFixPopover(fixUser, 'Noise');
+    await fixUser.click(within(popover).getByRole('button', { name: /Change the .* fix model/ }));
+    library = screen.getByRole('dialog', { name: 'Model library' });
+    expect(within(library).queryByText('Generative · Labs')).toBeNull();
+  });
+
+  it('takes Q8 for the job: the model line, Creativity, no Quality pressed, the download', async () => {
+    const snapshot = kandinskySnapshot();
+    snapshot.settings.fixes = ['noise'];
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }];
+    const user = await mountWith(snapshot);
+    await takeQ8(user);
+    expect(savedSettings()).toMatchObject({
+      selected_model_id: Q8,
+      task: 'upscale',
+      quality: 'custom',
+      output_scale: 4,
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+    });
+    expect(screen.getByText('Kandinsky ImageSR 2.0 Q8 · Labs')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(screen.getByRole('button', { name: /^Best/ }).getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(await screen.findByText('4.4 GB to download')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Download 4.4 GB, then upscale' })).toBeTruthy();
+    expect(planLineText()).toBe('Noise → Upscale 4×');
+  });
+
+  it('shows the Creativity line only for a model that has it', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.selected_model_id = 'span_photo_x4';
+    const user = await mountWith(snapshot);
+    expect(screen.queryByText('Creativity')).toBeNull();
+    await takeQ8(user);
+    expect(screen.getByText('Creativity')).toBeTruthy();
+    expect(creativityTrigger().textContent).toContain('Balanced');
+    expect(creativityTrigger().title).toBe('Creativity 4 of 8');
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    expect(screen.getByText('Creativity')).toBeTruthy();
+    cleanup();
+
+    const editing = kandinskySnapshot({ installed: true });
+    editing.settings.selected_model_id = Q8;
+    editing.settings.quality = 'custom';
+    editing.settings.task = 'edit';
+    await mountWith(editing);
+    expect(screen.queryByText('Creativity')).toBeNull();
+  });
+
+  it('runs Same size as Upscale at 1×: Enhance, Restore selected, Content still on', async () => {
+    const snapshot = kandinskySnapshot();
+    snapshot.settings.fixes = ['noise'];
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }];
+    const user = await mountWith(snapshot);
+    await takeQ8(user);
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    expect(savedSettings()).toMatchObject({ output_scale: 1, task: 'upscale' });
+    expect(planLineText()).toBe('Noise → Enhance');
+    expect(screen.getByRole('button', { name: 'Download 4.4 GB, then restore' })).toBeTruthy();
+    expect(screen.queryByText(/Nothing to run/)).toBeNull();
+    expect((screen.getByRole('radio', { name: /Photo/ }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    expect(savedSettings().output_scale).toBe(2);
+    expect(planLineText()).toBe('Noise → Upscale 2×');
+  });
+
+  it('starts Same size with Restore selected once the model is installed', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    snapshot.settings.output_scale = 1;
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Restore selected' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ task: 'upscale', output_scale: 1, model_id: Q8 }),
+    );
+  });
+
+  it('sends Quick at Same size to Same size`s own task and leaves the fixes ticked', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.fixes = ['noise'];
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }];
+    const user = await mountWith(snapshot);
+    await takeQ8(user);
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    await user.click(screen.getByRole('button', { name: /^Quick/ }));
+    expect(savedSettings().task).toBe('denoise');
+    expect(savedSettings().selected_model_id).not.toBe(Q8);
+    expect((screen.getByRole('checkbox', { name: 'Noise' }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    expect(screen.queryByText('Creativity')).toBeNull();
+  });
+
+  it('takes Q8 from Same size at the same size, keeping the fix', async () => {
+    const snapshot = kandinskySnapshot();
+    snapshot.settings.task = 'denoise';
+    snapshot.settings.output_scale = 1;
+    snapshot.settings.fixes = ['noise'];
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }];
+    snapshot.settings.selected_model_id = 'denoise_realplksr_1x';
+    const user = await mountWith(snapshot);
+    await takeQ8(user);
+    expect(savedSettings()).toMatchObject({
+      task: 'upscale',
+      output_scale: 1,
+      selected_model_id: Q8,
+      fixes: ['noise'],
+    });
+  });
+
+  it('does not move saved settings of Q8 at 1× to Restore, as it does for an image model', async () => {
+    const saved = kandinskySnapshot({ installed: true });
+    saved.settings.quality = 'custom';
+    saved.settings.selected_model_id = Q8;
+    saved.settings.output_scale = 1;
+    const user = await mountWith(saved);
+    expect(savedSettings === undefined).toBe(false);
+    expect(screen.getByRole('radio', { name: 'Same size' }).getAttribute('aria-checked')).toBe(
+      'true',
+    );
+    expect(planLineText()).toBe('Enhance');
+    expect(api.saveSettings.mock.calls.every(([settings]) => settings.task !== 'denoise')).toBe(
+      true,
+    );
+    void user;
+    cleanup();
+
+    const image1x = kandinskySnapshot({ installed: true });
+    image1x.settings.selected_model_id = 'span_photo_x4';
+    image1x.settings.output_scale = 1;
+    await mountWith(image1x);
+    await waitFor(() => expect(api.saveSettings.mock.calls.at(-1)![0].task).toBe('denoise'));
+  });
+
+  it('returns from Edit to Upscale with Q8 at Same size', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    snapshot.settings.output_scale = 1;
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    await user.click(screen.getByRole('button', { name: 'Upscale & restore' }));
+    expect(savedSettings()).toMatchObject({ task: 'upscale', output_scale: 1 });
+    expect(screen.getByRole('radio', { name: 'Same size' }).getAttribute('aria-checked')).toBe(
+      'true',
+    );
+  });
+
+  it('says why BF16 cannot run on a 16 GB Mac and keeps Start off until Q8 is taken', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = BF16;
+    const user = await mountWith(snapshot);
+    expect(document.querySelector('.inline-warning')?.textContent?.trim()).toBe(
+      'Kandinsky ImageSR 2.0 BF16 needs 24 GB of memory. This Mac has 16 GB.',
+    );
+    expect(
+      (screen.getByRole('button', { name: 'Upscale selected' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(creativityTrigger().disabled).toBe(true);
+    expect(creativityTrigger().textContent).toContain('Balanced');
+    const library = await openUpscalerLibrary(user);
+    const row = within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0 BF16/ });
+    expect(within(row).getByText('Needs 24 GB')).toBeTruthy();
+    await user.click(row);
+    expect(
+      (within(library).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    await user.click(within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ }));
+    await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
+    await waitFor(() => expect(document.querySelector('.inline-warning')).toBeNull());
+    expect(
+      (screen.getByRole('button', { name: 'Upscale selected' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it('says it when the engine lacks the feature but keeps the model line', async () => {
+    const snapshot = kandinskySnapshot({ installed: true, features: false });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    await mountWith(snapshot);
+    expect(screen.getByText('Kandinsky ImageSR 2.0 Q8 · Labs')).toBeTruthy();
+    expect(document.querySelector('.inline-warning')?.textContent?.trim()).toBe(
+      'This installation cannot run Kandinsky ImageSR 2.0 Q8. Update LocalSR or choose another model.',
+    );
+    expect(
+      (screen.getByRole('button', { name: 'Upscale selected' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it('says on a GPU what it needs and lists the tags by the card`s memory', async () => {
+    const user = await mountWith(kandinskySnapshot({ gpuGb: 12 }));
+    const library = await openUpscalerLibrary(user);
+    expect(within(library).queryByText('Needs 10 GB')).toBeNull();
+    expect(
+      within(
+        within(library).getByRole('button', { name: /^Kandinsky ImageSR 2\.0 BF16/ }),
+      ).getByText('Needs 16 GB'),
+    ).toBeTruthy();
+  });
+
+  it('sends the chosen creativity with the start, in Upscale only', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    const user = await mountWith(snapshot);
+    await user.click(creativityTrigger());
+    await user.click(screen.getByRole('radio', { name: 'Creative' }));
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: 'Upscale selected' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: Q8, primary_params: { creativity: 8 } }),
+    );
+  });
+
+  it('keeps the saved creativity when an image model is taken and shows no bracket for it', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    snapshot.settings.primary_params = { creativity: 8 };
+    const user = await mountWith(snapshot);
+    expect(planLineText()).toBe('Upscale 4× (Creative)');
+    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    const library = screen.getByRole('dialog', { name: 'Model library' });
+    await user.click(within(library).getByRole('button', { name: /^SPAN/ }));
+    await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
+    expect(savedSettings().primary_params).toEqual({ creativity: 8 });
+    expect(screen.queryByText('Creativity')).toBeNull();
+    expect(planLineText()).not.toContain('(');
+  });
+
+  it('shows the status of a running job: the step, the model, and no way to change the value', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    snapshot.settings.fixes = ['noise'];
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }];
+    snapshot.jobs = [
+      {
+        id: 'job-k',
+        media_id: 'photo',
+        media_kind: 'image',
+        status: 'running',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 1,
+        model_id: Q8,
+      } as unknown as JobRecord,
+    ];
+    snapshot.runtime.active_job_id = 'job-k';
+    await mountWith(snapshot);
+    const emitWorker = api.listenForWorker.mock.calls.at(-1)![0] as (
+      message: WorkerEnvelope,
+    ) => void;
+    const emit = (message: WorkerEnvelope) => {
+      snapshot.runtime = applyWorkerEnvelope(snapshot, message).runtime;
+      api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+      emitWorker(message);
+    };
+    emit({
+      type: 'job_started',
+      data: {
+        job_id: 'job-k',
+        job_steps: [
+          {
+            kind: 'restore',
+            fix: 'noise',
+            model_id: 'denoise_realplksr_1x',
+            state: 'waiting',
+            note: '',
+            preview_url: '',
+            kept: false,
+          },
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: Q8,
+            state: 'waiting',
+            note: '',
+            preview_url: '',
+            kept: false,
+          },
+        ],
+      },
+    });
+    emit({
+      type: 'stage_started',
+      data: { job_id: 'job-k', stage_index: 1, stage_count: 2, step: 'upscale', model_id: Q8 },
+    });
+    await waitFor(() =>
+      expect(document.querySelector('.status-copy strong')?.textContent).toContain(
+        'Step 2 of 2 · Upscale 4×',
+      ),
+    );
+    expect(document.body.textContent).toContain('Preparing Kandinsky ImageSR 2.0 Q8.');
+    expect(creativityTrigger().disabled).toBe(true);
+  });
+
+  it('opens the popover with the three stops, the facts and the note', async () => {
+    const snapshot = kandinskySnapshot({ gpuGb: 16 });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    const user = await mountWith(snapshot);
+    await user.click(creativityTrigger());
+    const popover = screen.getByRole('group', { name: 'Creativity options' });
+    expect(within(popover).getByText('Kandinsky ImageSR 2.0 Q8')).toBeTruthy();
+    const stops = within(popover).getAllByRole('radio');
+    expect(stops.map((stop) => stop.textContent)).toEqual(['Faithful', 'Balanced', 'Creative']);
+    expect(stops.map((stop) => stop.getAttribute('aria-checked'))).toEqual([
+      'false',
+      'true',
+      'false',
+    ]);
+    expect(popover.textContent).toContain('Labs · 4.4 GB download · needs 10 GB of GPU memory');
+    const said = popover.textContent!.replace(/\s+/g, ' ');
+    expect(said).toContain('at Creative they look older');
+    expect(said).toContain('damaged lettering can turn into other letters');
+  });
+
+  it('saves a stop, changes the plan line and keeps the popover open', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    const user = await mountWith(snapshot);
+    await user.click(creativityTrigger());
+    await user.click(screen.getByRole('radio', { name: 'Creative' }));
+    expect(savedSettings().primary_params).toEqual({ creativity: 8 });
+    expect(creativityTrigger().textContent).toContain('Creative');
+    expect(planLineText()).toBe('Upscale 4× (Creative)');
+    expect(screen.getByRole('group', { name: 'Creativity options' })).toBeTruthy();
+    await user.click(screen.getByRole('radio', { name: 'Faithful' }));
+    expect(savedSettings().primary_params).toEqual({ creativity: 0 });
+    expect(planLineText()).toBe('Upscale 4× (Faithful)');
+    await user.click(screen.getByRole('radio', { name: 'Balanced' }));
+    expect(planLineText()).toBe('Upscale 4×');
+  });
+
+  it('names the model, its creativity and Labs in the Plan sheet, without Tile, Halo and Precision', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    const user = await mountWith(snapshot);
+    const sheet = await openPlanSheet(user);
+    const row = within(sheet)
+      .getByText('Kandinsky ImageSR 2.0 Q8')
+      .closest('.plan-row') as HTMLElement;
+    expect(within(row).getByText('Upscale 4×')).toBeTruthy();
+    expect(row.textContent).toContain('Creativity Balanced · Labs');
+    expect(within(sheet).queryByLabelText('Tile')).toBeNull();
+    expect(within(sheet).queryByLabelText('Halo')).toBeNull();
+    expect(within(sheet).queryByLabelText('Precision')).toBeNull();
+    expect(within(sheet).queryByRole('checkbox', { name: /Safe memory/ })).toBeNull();
+  });
+
+  it('saves a recipe with its creativity and brings it back', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    snapshot.settings.primary_params = { creativity: 8 };
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
+    await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Lively');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
+    const recipe = api.saveRecipe.mock.calls[0][0];
+    expect(recipe.model_id).toBe(Q8);
+    expect(recipe.stages?.at(-1)).toMatchObject({ kind: 'upscale', params: { creativity: 8 } });
+  });
+
+  it('opens the patch with the model`s chip from See it on this photo', async () => {
+    const snapshot = kandinskySnapshot({ installed: true });
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = Q8;
+    snapshot.engine!.features.push('patch_preview');
+    snapshot.settings.preview_patch_shown = false;
+    const user = await mountWith(snapshot);
+    await user.click(creativityTrigger());
+    await user.click(screen.getByRole('button', { name: 'See it on this photo' }));
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', true),
+    );
+  });
+});

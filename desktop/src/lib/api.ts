@@ -235,6 +235,7 @@ export interface HostPlanStage {
   interpolation_model_id?: string;
   audio_model_id?: string;
   edit_model_id?: string;
+  photo_model_id?: string;
   custom?: string;
   installed: boolean;
   can_download: boolean;
@@ -547,8 +548,9 @@ export async function listenForLaunchIntent(handler: () => void): Promise<Unlist
   return listen('launch-intent-available', handler);
 }
 
-export async function openModelLicense(modelId: string): Promise<void> {
-  if (isTauri()) await invoke('open_model_license', { modelId });
+/** The licence page of a model, or of one part of a bundle (`part` names it). */
+export async function openModelLicense(modelId: string, part?: string): Promise<void> {
+  if (isTauri()) await invoke('open_model_license', { modelId, part });
 }
 
 export async function openModelSource(modelId: string): Promise<void> {

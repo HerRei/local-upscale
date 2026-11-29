@@ -93,6 +93,17 @@ memory. DirectML and OpenVINO devices run it on the CPU. The preview patch shows
 photo gets at that place: it uses the analysis of the whole photo, kept while the photo is open,
 so moving the square or changing the strength does not run the model again. Photos only.
 
+## Kandinsky ImageSR 2.0 · Labs
+
+**Kandinsky ImageSR 2.0** by Kandinsky Lab is a one-step diffusion model for photos, chosen in
+**Upscale** like an upscaler. One model enhances a photo at its own size (1×) or upscales it
+2× and 4× (3× runs 4× and is resized when saved), and **Creativity** (0 to 8, 4 at first) says
+how far it may move from the photo. It comes in two variants that share their FLUX.1-schnell
+VAE: **Q8** (4.4 GB, Q8_0 weights) and **BF16** (8.1 GB, the release's weights). The
+transformer is MIT, the VAE Apache-2.0. It works in fixed 1024-pixel output tiles, so it is
+much slower than the other upscalers; see [Kandinsky ImageSR 2.0](kandinsky-imagesr.md) for
+how LocalSR runs it, where it runs and what it was measured to take.
+
 ## Reflections (WindowSeat) · Labs
 
 **Reflections** removes what a pane of glass reflects in a photo taken through it (a shop window,

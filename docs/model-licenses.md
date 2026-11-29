@@ -267,6 +267,41 @@ they take about ten times as long as Best. A model pinned to Best by the user is
   upscaler or a preset choice. Its training data (the generalization set of the paper's
   repository) was not re-checked.
 
+### Kandinsky ImageSR 2.0 (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`) · Labs
+
+- Source: [kandinskylab/kandinsky-image-sr](https://github.com/kandinskylab/kandinsky-image-sr)
+  (commit `968896e3842cfba27ec459ece48091fb9d698d5c`), code under the MIT License, "Copyright
+  (c) 2026 kandinskylab" and "Copyright (c) 2026 gen-ai-team". The model cards of both weight
+  repositories declare `license: mit`; the BF16 card says: "The transformer and pipeline use the
+  MIT License. The bundled VAE comes from the Apache-2.0-licensed
+  `black-forest-labs/FLUX.1-schnell` release." The GGUF repository ships the MIT text in its
+  `LICENSE` file (copyright 2026 gen-ai-team).
+- Assets, each pinned by revision, size and SHA-256 (Hugging Face LFS metadata, checked against
+  the downloaded bytes):
+  - BF16 transformer: `transformer/diffusion_pytorch_model.safetensors` of
+    [kandinskylab/Kandinsky-ImageSR-2.0](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0)
+    at `7b97cf49816622f60b1b5282dab0e1d24b553171`, saved as
+    `kandinsky_imagesr_2_transformer_bf16.safetensors`, `7,929,931,224` bytes, SHA-256
+    `ec04f8d456b197bb0281d0ea7bb263f096d4ba3899233fa5c2ff8aceea8796af`. It carries the
+    precomputed zero-text conditioning and visual modulation for 26 timesteps.
+  - Q8_0 transformer: `Kandinsky-ImageSR-2.0-x1-Q8_0.gguf` of
+    [kandinskylab/Kandinsky-ImageSR-2.0-GGUF](https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF)
+    at `c81ed13a3095b61319473e1c32ae620e0a68db9d`, `4,243,504,000` bytes, SHA-256
+    `4e56a9da4e37f0114283d2a62bdcf240a7047a3e2252d9fd73568b8f4aff5ac7`.
+  - VAE (both variants, one file): `vae/diffusion_pytorch_model.safetensors` of the BF16
+    repository at the revision above (the GGUF repository has the same bytes), saved as
+    `flux1_schnell_vae.safetensors`, `167,666,902` bytes, SHA-256
+    `f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3`. It is the AutoencoderKL
+    of [black-forest-labs/FLUX.1-schnell](https://huggingface.co/black-forest-labs/FLUX.1-schnell),
+    Apache-2.0, copyright Black Forest Labs.
+- The configuration files of the release (`model_index.json`, `transformer/config.json`,
+  `vae/config.json`) are not downloaded: their values are built into
+  `src/localsr/image_models/kandinsky_sr`, which vendors the pipeline under MIT (see its
+  `NOTICE.md`). Safetensors and GGUF files only; no pickle is read.
+- Labs photo model in Upscale (×1 enhancement at the same size, ×2 and ×4, with Creativity
+  0 to 8); never a fix or a preset choice. Its training data is not described in the release and
+  was not checked.
+
 ### DDColor (`ddcolor_modelscope`)
 
 - Exact upstream asset: `pytorch_model.bin` from

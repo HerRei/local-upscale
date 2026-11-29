@@ -139,6 +139,7 @@ function makeCase(
     ...snapshot.catalog.video_models,
     ...snapshot.catalog.interpolation_models,
     ...(snapshot.catalog.audio_models ?? []),
+    ...(snapshot.catalog.photo_models ?? []),
   ]) {
     model.installed = installedSet.has(model.model_id);
   }
@@ -1181,6 +1182,88 @@ function buildCorpus(): ParityCase[] {
     });
   }
 
+  // 15. Kandinsky ImageSR (Labs), a photo bundle: its row downloads all its files; Upscale runs
+  // it at every scale up to 4×, 1× included; its creativity rides the start input in Upscale
+  // and nowhere else; before a fix and with Faces asked for, its row is the same.
+  for (const model of ['kandinsky_imagesr_2_q8', 'kandinsky_imagesr_2_bf16']) {
+    for (const installed of [false, true]) {
+      for (const scale of [1, 2, 3, 4]) {
+        for (const creativity of [undefined, 0, 8]) {
+          push(`kandinsky-${model.slice(20)}-${installed}-x${scale}-c${creativity ?? 'none'}`, {
+            settingsPatch: {
+              task: 'upscale',
+              selected_model_id: model,
+              output_scale: scale,
+              fixes: [],
+              fix_stages: [],
+              ...(creativity === undefined ? {} : { primary_params: { creativity } }),
+            },
+            installedIds: installed ? [model] : [],
+            features: ['image_kandinsky_sr'],
+          });
+        }
+      }
+    }
+  }
+  const kandinskyCases: [string, Partial<UiSettings>, string[]][] = [
+    [
+      'after-noise-fix',
+      {
+        task: 'upscale',
+        selected_model_id: 'kandinsky_imagesr_2_q8',
+        output_scale: 2,
+        fixes: ['noise'],
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        primary_params: { creativity: 2 },
+      },
+      ['kandinsky_imagesr_2_q8', 'denoise_realplksr_1x'],
+    ],
+    [
+      'restore-keeps-no-creativity',
+      {
+        task: 'denoise',
+        selected_model_id: 'denoise_realplksr_1x',
+        output_scale: 1,
+        fixes: ['noise'],
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        primary_params: { creativity: 2 },
+      },
+      ['denoise_realplksr_1x'],
+    ],
+    [
+      'other-upscaler-carries-saved-creativity',
+      {
+        task: 'upscale',
+        selected_model_id: 'span_photo_x4',
+        output_scale: 4,
+        fixes: [],
+        fix_stages: [],
+        primary_params: { creativity: 7 },
+      },
+      ['span_photo_x4'],
+    ],
+    [
+      'video-leaves-it-out',
+      {
+        task: 'video',
+        selected_model_id: 'span_photo_x4',
+        selected_video_model_id: 'frame_by_frame',
+        output_scale: 2,
+        fixes: [],
+        fix_stages: [],
+        primary_params: { creativity: 3 },
+      },
+      ['span_photo_x4'],
+    ],
+  ];
+  for (const [tag, patch, installed] of kandinskyCases) {
+    push(`kandinsky-${tag}`, {
+      settingsPatch: patch,
+      installedIds: installed,
+      features: ['image_kandinsky_sr'],
+    });
+  }
+
   return cases;
 }
 
@@ -1359,6 +1442,38 @@ describe('job_plan parity corpus', () => {
         (c) => c.expected_start_input.device === 'cpu' && c.settings.device_id === 'cuda:0',
       ),
     ).toBe(true);
+
+    const kandinsky = (tag: string) => cases.find((c) => c.id.endsWith(`kandinsky-${tag}`))!;
+    expect(kandinsky('q8-false-x4-cnone').expected_plan).toEqual([
+      expect.objectContaining({
+        kind: 'upscale',
+        role: 'primary',
+        label: 'Upscale ×4',
+        photo_model_id: 'kandinsky_imagesr_2_q8',
+        installed: false,
+        can_download: true,
+        size_bytes: 4_243_504_000 + 167_666_902,
+      }),
+    ]);
+    expect(kandinsky('bf16-true-x1-c8').expected_plan).toEqual([
+      expect.objectContaining({ label: 'Upscale ×1', installed: true, size_bytes: 0 }),
+    ]);
+    expect(kandinsky('bf16-true-x1-c8').expected_start_input).toEqual(
+      expect.objectContaining({
+        model_id: 'kandinsky_imagesr_2_bf16',
+        output_scale: 1,
+        primary_params: { creativity: 8 },
+      }),
+    );
+    expect(kandinsky('q8-true-x2-cnone').expected_start_input.primary_params).toBeUndefined();
+    expect(kandinsky('after-noise-fix').expected_plan.map((s) => s.kind)).toEqual([
+      'restore',
+      'upscale',
+    ]);
+    expect(
+      kandinsky('restore-keeps-no-creativity').expected_start_input.primary_params,
+    ).toBeUndefined();
+    expect(kandinsky('video-leaves-it-out').expected_start_input.primary_params).toBeUndefined();
 
     for (const task of ['upscale', 'denoise']) {
       const full = cases.find((c) => c.id.endsWith(`strength-${task}-full`));

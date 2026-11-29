@@ -18,6 +18,10 @@ pub struct CatalogManifest {
     // Optional speech audio denoising stages (ONNX bundles).
     #[serde(default)]
     pub audio_models: Vec<CatalogVideoModel>,
+    // Catalog schema 4: photo models that come as several files and run on their own engine
+    // code (Kandinsky ImageSR 2.0, Labs). A photo job's main model, installed like a bundle.
+    #[serde(default)]
+    pub photo_models: Vec<CatalogVideoModel>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -128,6 +132,40 @@ pub struct CatalogVideoModel {
     pub installed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub installed_path: Option<String>,
+    /// Photo bundles: the factors the model runs at natively (Kandinsky ImageSR: 1, 2, 4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scales: Vec<u32>,
+    /// Photo bundles: the `upscale` step parameters its stage may carry (`creativity`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parameters: Vec<String>,
+    /// Photo bundles: Q8_0 weights, about half the memory of the BF16 ones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quantized: bool,
+    /// Photo bundles: too slow on the CPU to offer there (measured); the engine refuses it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gpu_only: bool,
+    /// Photo bundles: the peak the engine admits a job from on Apple GPUs (measured).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub peak_memory_bytes: u64,
+    /// Photo bundles: the free graphics memory the engine needs on CUDA and ROCm.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub peak_vram_bytes: u64,
+    /// The licence of each part of a bundle whose parts have different ones.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub licenses: Vec<ComponentLicense>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+/// The licence of one part of a bundle, for the library's attribution line.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ComponentLicense {
+    pub part: String,
+    pub license_name: String,
+    pub holder: String,
+    pub url: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -457,6 +495,10 @@ pub struct UiSettings {
     pub fix_stages: Vec<FixStageSelection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub step_stages: Vec<StepStageSelection>,
+    /// Parameters of the main model's stage that its model declares (`parameters` of a photo
+    /// bundle: Kandinsky ImageSR's `creativity`); sent only with such a model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_params: Option<serde_json::Map<String, serde_json::Value>>,
     pub custom_model_path: String,
     pub custom_models: Vec<CustomModel>,
     pub trusted_checkpoint_sha256: Vec<String>,
@@ -768,6 +810,7 @@ impl Default for UiSettings {
             selected_video_model_id: "frame_by_frame".into(),
             fix_stages: Vec::new(),
             step_stages: Vec::new(),
+            primary_params: None,
             custom_model_path: String::new(),
             custom_models: Vec::new(),
             trusted_checkpoint_sha256: Vec::new(),
@@ -1539,6 +1582,9 @@ pub struct StartBatchInput {
     pub fix_stages: Vec<FixStageSelection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub step_stages: Vec<StepStageSelection>,
+    /// The main model's stage parameters (`UiSettings::primary_params`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_params: Option<serde_json::Map<String, serde_json::Value>>,
     pub custom_model_path: String,
     pub output_directory: String,
     pub output_format: String,

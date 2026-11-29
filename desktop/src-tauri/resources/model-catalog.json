@@ -1120,7 +1120,143 @@
       "vram_estimate_mb": 7450
     }
   ],
-  "schema_version": 3,
+  "photo_models": [
+    {
+      "attribution_required": true,
+      "author": "Kandinsky Lab",
+      "automated_download_allowed": true,
+      "commercial_use_allowed": true,
+      "description": "Redraws a photo in one step, without a prompt: at the same size with more detail, or enlarged 2\u00d7 or 4\u00d7. It adds fine detail of its own (single hairs, skin, fabric), which is made up to fit the photo and not recovered from it. Creativity has three stops, Faithful, Balanced (the default) and Creative. At 4\u00d7 the model redraws faces at every creativity, so they are not the real people, and at Creative they look older. Clear lettering stays exact; at Creative, damaged lettering can turn into other letters (in one test \"903-A\" became \"9035A\"). It works in tiles of 1024 pixels of the result and is much slower than the other upscalers. Not on the CPU, DirectML, Intel or OpenVINO devices, and not for video. Q8 weights, 4.4 GB: it needs a Mac with 16 GB of memory or a graphics card with 10 GB. Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, so about 1 minute for a 1 MP photo at the same size, 3 minutes at 2\u00d7 and 13 minutes at 4\u00d7.",
+      "engine_id": "localsr.image.kandinsky_sr",
+      "engine_kind": "kandinsky_sr",
+      "family": "kandinsky_imagesr_2",
+      "files": [
+        {
+          "download_url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/resolve/c81ed13a3095b61319473e1c32ae620e0a68db9d/Kandinsky-ImageSR-2.0-x1-Q8_0.gguf?download=true",
+          "filename": "Kandinsky-ImageSR-2.0-x1-Q8_0.gguf",
+          "role": "transformer",
+          "sha256": "4e56a9da4e37f0114283d2a62bdcf240a7047a3e2252d9fd73568b8f4aff5ac7",
+          "size_bytes": 4243504000
+        },
+        {
+          "download_url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/resolve/7b97cf49816622f60b1b5282dab0e1d24b553171/vae/diffusion_pytorch_model.safetensors?download=true",
+          "filename": "flux1_schnell_vae.safetensors",
+          "role": "vae",
+          "sha256": "f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3",
+          "size_bytes": 167666902
+        }
+      ],
+      "gpu_only": true,
+      "license_name": "MIT AND Apache-2.0",
+      "license_url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/blob/7b97cf49816622f60b1b5282dab0e1d24b553171/README.md#license",
+      "licenses": [
+        {
+          "holder": "Kandinsky Lab",
+          "license_name": "MIT",
+          "part": "transformer",
+          "url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/blob/c81ed13a3095b61319473e1c32ae620e0a68db9d/LICENSE"
+        },
+        {
+          "holder": "Black Forest Labs (FLUX.1-schnell)",
+          "license_name": "Apache-2.0",
+          "part": "vae",
+          "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell"
+        }
+      ],
+      "min_unified_memory_gb": 16,
+      "min_vram_gb": 10,
+      "model_id": "kandinsky_imagesr_2_q8",
+      "name": "Kandinsky ImageSR 2.0 Q8 \u2014 Labs",
+      "parameters": [
+        "creativity"
+      ],
+      "peak_memory_bytes": 12348030976,
+      "peak_vram_bytes": 8589934592,
+      "quality_tier": 4,
+      "quantized": true,
+      "redistribution_allowed": false,
+      "scales": [
+        1,
+        2,
+        4
+      ],
+      "source_url": "https://github.com/kandinskylab/kandinsky-image-sr",
+      "speed_tier": 0,
+      "summary": "One-step diffusion for photos, Q8",
+      "support_tier": "labs",
+      "temporal_overlap": 0,
+      "temporal_window": 0,
+      "terms_acceptance_required": false
+    },
+    {
+      "attribution_required": true,
+      "author": "Kandinsky Lab",
+      "automated_download_allowed": true,
+      "commercial_use_allowed": true,
+      "description": "Redraws a photo in one step, without a prompt: at the same size with more detail, or enlarged 2\u00d7 or 4\u00d7. It adds fine detail of its own (single hairs, skin, fabric), which is made up to fit the photo and not recovered from it. Creativity has three stops, Faithful, Balanced (the default) and Creative. At 4\u00d7 the model redraws faces at every creativity, so they are not the real people, and at Creative they look older. Clear lettering stays exact; at Creative, damaged lettering can turn into other letters (in one test \"903-A\" became \"9035A\"). It works in tiles of 1024 pixels of the result and is much slower than the other upscalers. Not on the CPU, DirectML, Intel or OpenVINO devices, and not for video. The release's BF16 weights, 8.1 GB: twice the download of Q8, and it needs a Mac with 24 GB of memory or a graphics card with 16 GB.",
+      "engine_id": "localsr.image.kandinsky_sr",
+      "engine_kind": "kandinsky_sr",
+      "family": "kandinsky_imagesr_2",
+      "files": [
+        {
+          "download_url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/resolve/7b97cf49816622f60b1b5282dab0e1d24b553171/transformer/diffusion_pytorch_model.safetensors?download=true",
+          "filename": "kandinsky_imagesr_2_transformer_bf16.safetensors",
+          "role": "transformer",
+          "sha256": "ec04f8d456b197bb0281d0ea7bb263f096d4ba3899233fa5c2ff8aceea8796af",
+          "size_bytes": 7929931224
+        },
+        {
+          "download_url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/resolve/7b97cf49816622f60b1b5282dab0e1d24b553171/vae/diffusion_pytorch_model.safetensors?download=true",
+          "filename": "flux1_schnell_vae.safetensors",
+          "role": "vae",
+          "sha256": "f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3",
+          "size_bytes": 167666902
+        }
+      ],
+      "gpu_only": true,
+      "license_name": "MIT AND Apache-2.0",
+      "license_url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/blob/7b97cf49816622f60b1b5282dab0e1d24b553171/README.md#license",
+      "licenses": [
+        {
+          "holder": "Kandinsky Lab",
+          "license_name": "MIT",
+          "part": "transformer",
+          "url": "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/blob/c81ed13a3095b61319473e1c32ae620e0a68db9d/LICENSE"
+        },
+        {
+          "holder": "Black Forest Labs (FLUX.1-schnell)",
+          "license_name": "Apache-2.0",
+          "part": "vae",
+          "url": "https://huggingface.co/black-forest-labs/FLUX.1-schnell"
+        }
+      ],
+      "min_unified_memory_gb": 24,
+      "min_vram_gb": 16,
+      "model_id": "kandinsky_imagesr_2_bf16",
+      "name": "Kandinsky ImageSR 2.0 BF16 \u2014 Labs",
+      "parameters": [
+        "creativity"
+      ],
+      "peak_memory_bytes": 16106127360,
+      "peak_vram_bytes": 12348030976,
+      "quality_tier": 4,
+      "quantized": false,
+      "redistribution_allowed": false,
+      "scales": [
+        1,
+        2,
+        4
+      ],
+      "source_url": "https://github.com/kandinskylab/kandinsky-image-sr",
+      "speed_tier": 0,
+      "summary": "One-step diffusion for photos, BF16",
+      "support_tier": "labs",
+      "temporal_overlap": 0,
+      "temporal_window": 0,
+      "terms_acceptance_required": false
+    }
+  ],
+  "schema_version": 4,
   "video_models": [
     {
       "attribution_required": true,

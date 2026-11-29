@@ -1,4 +1,5 @@
 import { lowLightName, lowLightStrength, strengthLabel, strengthOf } from './fixRows';
+import { creativityNote } from './photoBundles';
 import type { PlanStage } from './plan';
 import { deinterlaceName, scanChoice } from './stepRows';
 import type { FixKind, InterpolationTarget, MediaItem, UiSettings } from './types';
@@ -42,6 +43,7 @@ type PlanLineSettings = Pick<
   | 'video_interpolation'
   | 'video_slow_motion'
   | 'step_stages'
+  | 'primary_params'
 > &
   Partial<Pick<UiSettings, 'fix_stages'>>;
 
@@ -70,6 +72,12 @@ function stageStepName(
   if (stage.role === 'primary' && (stage.kind === 'upscale' || stage.kind === 'video')) {
     if (stage.kind === 'video' && settings.video_target_resolution) {
       return `Upscale to ${settings.video_target_resolution} px`;
+    }
+    if (stage.photoModel) {
+      // Kandinsky ImageSR: its own word at the same size, and a level other than the default.
+      const note = amounts ? creativityNote(settings.primary_params) : '';
+      const name = settings.output_scale === 1 ? 'Enhance' : `Upscale ${settings.output_scale}×`;
+      return note ? `${name} (${note})` : name;
     }
     return `Upscale ${settings.output_scale}×`;
   }

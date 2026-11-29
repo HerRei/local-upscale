@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { hostCalls } from './fake-host';
+import { kandinsky } from './fixtures';
 
 const recipe = {
   id: 'r1',
@@ -30,4 +31,50 @@ test('recipes menu shows plan-line subtitle without delete buttons, applies, and
   await row.click();
   await expect.poll(async () => (await hostCalls(page, 'save_settings')).length).toBeGreaterThan(0);
   await expect(page.getByRole('group', { name: 'Recipes' })).toHaveCount(0);
+});
+
+test('a recipe brings its creativity back and loses its tick at another stop', async ({ page }) => {
+  const lively = {
+    id: 'k1',
+    name: 'Lively',
+    task: 'upscale',
+    model_id: 'kandinsky_imagesr_2_q8',
+    output_scale: 4,
+    tile_size: 512,
+    halo: 32,
+    precision: 'fp16',
+    safe_memory: false,
+    quality: 'custom',
+    stages: [{ kind: 'upscale', model_id: 'kandinsky_imagesr_2_q8', params: { creativity: 8 } }],
+  };
+  await openApp(page, {
+    ...kandinsky,
+    installed: [...(kandinsky.installed ?? []), 'kandinsky_imagesr_2_q8'],
+    recipes: [lively],
+  });
+  await showPane(page, 'enhance');
+  const note = page.getByRole('button', { name: 'Not now' });
+  if (await note.isVisible()) await note.click();
+  const stop = page.getByRole('button', { name: /^Creativity options, / });
+  await expect(stop).toHaveText('Balanced');
+  await page.getByRole('button', { name: 'Recipes' }).click();
+  const row = page.getByRole('button', { name: /^Lively/ });
+  await expect(row).toContainText('Upscale 4× (Creative)');
+  await row.click();
+  await expect(stop).toHaveText('Creative');
+  await expect(page.locator('.foot-plan')).toHaveText('Upscale 4× (Creative)');
+  await page.getByRole('button', { name: 'Recipes' }).click();
+  await expect(page.getByRole('button', { name: /^Lively/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await page.keyboard.press('Escape');
+  await stop.click();
+  await page.getByRole('radio', { name: 'Faithful' }).click();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Recipes' }).click();
+  await expect(page.getByRole('button', { name: /^Lively/ })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
 });

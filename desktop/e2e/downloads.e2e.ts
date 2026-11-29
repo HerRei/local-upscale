@@ -1,7 +1,16 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastOnPage, openApp, showPane } from './app';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
-import { dim, glass, qwenMac16, ready, scratchedModel, upscale, withOutputs } from './fixtures';
+import {
+  dim,
+  glass,
+  kandinsky,
+  qwenMac16,
+  ready,
+  scratchedModel,
+  upscale,
+  withOutputs,
+} from './fixtures';
 
 const EDIT_SCENARIO = {
   ...upscale,
@@ -185,6 +194,30 @@ test.describe('downloads', () => {
     expect((start.args as { input: { step_stages: unknown[] } }).input.step_stages).toEqual([
       { step: 'dereflect', model_id: 'windowseat_q3' },
     ]);
+    await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
+  });
+
+  test('Start with the Kandinsky model missing downloads its two files as one, then starts the job', async ({
+    page,
+  }) => {
+    await openApp(page, { ...kandinsky, concurrentDownloads: true });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await expect(page.locator('.foot-cost')).toContainText('4.4 GB to download');
+    await page.getByRole('button', { name: 'Download 4.4 GB, then upscale' }).click();
+    await expect(page.locator('.status-copy strong')).toContainText('Downloading Kandinsky');
+    // One download for the two files (the transformer and the shared VAE), one percentage.
+    expect(await hostCalls(page, 'download_model')).toHaveLength(1);
+    await expect(page.getByRole('progressbar')).toHaveCount(1);
+    expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
+    await progressDownload(page, 'kandinsky_imagesr_2_q8', 55);
+    await expect(page.locator('.status-copy strong')).toContainText('· 55%');
+    await finishDownload(page, 'kandinsky_imagesr_2_q8');
+    await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
+    const start = (await hostCalls(page, 'start_jobs'))[0];
+    expect(
+      (start.args as { input: { model_id: string; output_scale: number } }).input,
+    ).toMatchObject({ model_id: 'kandinsky_imagesr_2_q8', output_scale: 4 });
     await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
   });
 

@@ -391,4 +391,37 @@ describe('Patch, strength', () => {
       });
     expect(key(0.4)).not.toBe(key(0.7));
   });
+
+  it('names a photo bundle stage Enhance at the same size and by its model', () => {
+    const entries = patchPlanEntries(
+      [
+        {
+          kind: 'upscale',
+          role: 'primary',
+          label: 'Upscale ×1',
+          installed: false,
+          photoModel: { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' },
+        } as never,
+      ],
+      { task: 'upscale', output_scale: 1, video_target_resolution: 0, video_interpolation: 'off' },
+    );
+    expect(entries).toEqual([
+      expect.objectContaining({ name: 'Enhance', modelName: 'Kandinsky ImageSR 2.0 Q8' }),
+    ]);
+  });
+
+  it('asks again for another creativity and not for the same one', () => {
+    const request = (primary_params?: Record<string, number>) => ({
+      mediaId: 'photo',
+      slot: 'a' as const,
+      region: { x: 0, y: 0, width: 384, height: 384 },
+      input: { task: 'upscale' as const, model_id: 'kandinsky_imagesr_2_q8', primary_params },
+    });
+    expect(patchRequestKey(request({ creativity: 8 }))).not.toBe(
+      patchRequestKey(request({ creativity: 0 })),
+    );
+    expect(patchRequestKey(request({ creativity: 8 }))).toBe(
+      patchRequestKey(request({ creativity: 8 })),
+    );
+  });
 });

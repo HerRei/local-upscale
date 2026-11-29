@@ -28,6 +28,7 @@ import localsr.core.steps as step_registry
 from localsr.core.face_compositing import load_mask
 from localsr.core.image_formats import is_video_input
 from localsr.core.image_io import ImageManager
+from localsr.core.kandinsky_sr import photo_model
 from localsr.core.output_writer import default_work_directory
 from localsr.core.pipeline import ImagePipeline, PipelineStage, resolve_image_pipeline
 from localsr.core.steps import FACE_STAGE_KIND, is_model_step_stage
@@ -588,7 +589,11 @@ class PatchRunner:
             result, reused = self._dereflect(chip, working, geometry, job, source)
             done = self._finish(result, scale, geometry, time.monotonic() - started_at)
             return replace(done, reused=reused)
-        info = self.model_adapter.inspect(chip.model_path) if chip.model_path else None
+        # A bundle (Kandinsky ImageSR) is no single checkpoint; the job's runner checks it.
+        bundle = photo_model(chip.model_id) is not None
+        info = (
+            self.model_adapter.inspect(chip.model_path) if chip.model_path and not bundle else None
+        )
         brings_model = step is not None and is_model_step_stage(step)
         if chip.step_id == LOWLIGHT_STEP and info is not None:
             result, reused = self._lowlight(chip, info, working, scale, geometry, job, source)

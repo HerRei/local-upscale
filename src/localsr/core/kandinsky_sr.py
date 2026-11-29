@@ -1,0 +1,396 @@
+"""Kandinsky ImageSR 2.0 (Labs) as a photo job's main model.
+
+The bundle is checked against the catalog, admitted for the job's device from the memory it
+was measured to need, loaded once and kept in the engine's model cache, and run over the
+photo in its own 1024 px output tiles; finished rows go straight into the job's output file.
+The model itself lives in ``localsr.image_models.kandinsky_sr``.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from importlib.util import find_spec
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from localsr.core.model_catalog import (
+    PHOTO_CATALOG_BY_ID,
+    CatalogPhotoModel,
+    ModelStore,
+    default_model_directory,
+)
+from localsr.core.preparation import PreparationTimeout, bounded_preparation
+
+FEATURE = "image_kandinsky_sr"
+# What a result says when a whole tile did not fit and the VAE worked in its own tiles.
+VAE_TILES_NOTE = (
+    "Kandinsky ImageSR ran its VAE in 512-pixel parts because a whole tile did not fit in "
+    "memory; the result can differ slightly where those parts meet."
+)
+CREATIVITY_PARAM = "creativity"
+GIB = 1024**3
+# Hashing a 4-8 GB bundle is local disk work; the limits only catch a drive that stopped
+# answering (the worker's BUNDLE_CHECK_SECONDS and BUNDLE_LOAD_SECONDS).
+CHECK_SECONDS = 600.0
+LOAD_SECONDS = 900.0
+# Devices whose PyTorch backend the model runs on; ROCm is PyTorch's CUDA device.
+SUPPORTED_DEVICES = ("mps", "cuda", "cpu")
+# Apple GPUs: the release's BF16 (docs/models/kandinsky-imagesr.md has the measurements).
+MPS_DTYPE = "bf16"
+
+_stores: dict[str, ModelStore] = {}
+_stores_lock = threading.Lock()
+
+
+class KandinskyRefused(ValueError):
+    """The job cannot run here; the message says why and what to change."""
+
+
+def photo_model(model_id: str) -> CatalogPhotoModel | None:
+    """The catalog's Kandinsky ImageSR variant named ``model_id``, or None."""
+    return PHOTO_CATALOG_BY_ID.get(model_id)
+
+
+def shown_name(model: CatalogPhotoModel) -> str:
+    """The variant's name in a sentence: without the library's " — Labs"."""
+    return model.name.split(" — ", 1)[0]
+
+
+def _version(distribution: str) -> tuple[int, int] | None:
+    from importlib.metadata import PackageNotFoundError, version
+
+    try:
+        return tuple(int(part) for part in version(distribution).split(".")[:2])  # type: ignore[return-value]
+    except (PackageNotFoundError, ValueError):
+        return None
+
+
+def runtime_issue() -> str | None:
+    """Why this engine cannot run Kandinsky ImageSR, or None when it can. Reads installed
+    versions only, so listing the engine's features imports neither PyTorch nor Diffusers."""
+    for module in ("gguf", "safetensors"):
+        if find_spec(module) is None:
+            return f"Kandinsky ImageSR needs {module}, which this engine does not include."
+    torch_version = _version("torch")
+    if torch_version is None or torch_version < (2, 5):
+        # The DirectML engine pins an older PyTorch that modern Diffusers cannot run on.
+        return "Kandinsky ImageSR needs PyTorch 2.5 or newer in the engine."
+    diffusers_version = _version("diffusers")
+    if diffusers_version is None or diffusers_version < (0, 38):
+        # Diffusers 0.38 brings the Kandinsky 5 blocks the model is built from.
+        return "Kandinsky ImageSR needs Diffusers 0.38 or newer in the engine."
+    return None
+
+
+@dataclass(frozen=True)
+class Admission:
+    """Where and how the job runs: the device, the compute and VAE dtypes."""
+
+    device: Any
+    compute_dtype: Any
+    vae_dtype: Any
+    backend_id: str
+
+    @property
+    def dtype_name(self) -> str:
+        return str(self.compute_dtype).removeprefix("torch.")
+
+
+def _dtypes(kind: str, precision: str, quantized: bool) -> tuple[str, str]:
+    """(compute, VAE) dtype names for a device kind and the job's precision setting."""
+    if kind == "cpu":
+        # BF16 weights stay BF16 (twice the memory in FP32); Q8_0 expands to FP32 per layer.
+        return ("bf16", "fp32") if not quantized else ("fp32", "fp32")
+    if precision in ("fp16", "bf16"):
+        return precision, precision
+    return (MPS_DTYPE, MPS_DTYPE) if kind == "mps" else ("bf16", "bf16")
+
+
+def admit(
+    model: CatalogPhotoModel,
+    device: str,
+    precision: str,
+    *,
+    loaded_on: Any = None,
+    total_ram: int | None = None,
+    cuda_free: int | None = None,
+    cuda_bf16: bool | None = None,
+) -> Admission:
+    """Admit a job for ``device`` from the memory ``model`` needs there.
+
+    Apple GPUs share the Mac's memory: the Mac must have ``min_unified_memory_gb``. A CUDA or
+    ROCm GPU needs ``peak_vram_bytes`` free when the job starts, unless the engine already
+    holds the model there (``loaded_on``): its weights are then part of what is in use. The CPU
+    needs the measured peak in RAM. ``total_ram``, ``cuda_free`` and ``cuda_bf16`` replace the
+    readings in tests.
+    """
+    import psutil
+    import torch
+
+    from localsr.image_models.kandinsky_sr.engine import COMPUTE_DTYPES
+
+    kind = device.split(":", 1)[0]
+    if kind not in SUPPORTED_DEVICES:
+        raise KandinskyRefused(
+            f"{shown_name(model)} runs on Apple, NVIDIA and AMD graphics or on the CPU. "
+            "Choose one of those devices, or another model."
+        )
+    if kind == "cpu" and model.gpu_only:
+        raise KandinskyRefused(
+            f"{shown_name(model)} is too slow on the CPU to run there: one 1024-pixel tile took "
+            "minutes on a fast CPU. Choose an Apple, NVIDIA or AMD graphics device."
+        )
+    ram = int(psutil.virtual_memory().total) if total_ram is None else int(total_ram)
+    if kind == "mps":
+        # A Mac sold as 16 GB reports 16 GiB.
+        if ram < model.min_unified_memory_gb * GIB:
+            raise KandinskyRefused(
+                f"{shown_name(model)} needs a Mac with at least {model.min_unified_memory_gb} GB of "
+                f"memory; this one has {ram / GIB:.0f} GB."
+            )
+    elif kind == "cuda" and loaded_on != torch.device(device):
+        if cuda_free is None:
+            cuda_free = int(torch.cuda.mem_get_info(torch.device(device))[0])
+        if cuda_free < model.peak_vram_bytes:
+            raise KandinskyRefused(
+                f"{shown_name(model)} needs about {model.peak_vram_bytes / GIB:.1f} GB of free "
+                f"graphics memory; {cuda_free / GIB:.1f} GB is free on this GPU. Close other "
+                "programs that use it"
+                + (", or choose the Q8 variant." if not model.quantized else ".")
+            )
+    elif kind == "cpu" and ram < model.peak_memory_bytes + 2 * GIB:
+        raise KandinskyRefused(
+            f"{shown_name(model)} needs about {(model.peak_memory_bytes + 2 * GIB) / GIB:.0f} GB of "
+            f"memory on the CPU; this computer has {ram / GIB:.0f} GB."
+        )
+    compute, vae = _dtypes(kind, precision, model.quantized)
+    if kind == "cuda" and compute == "bf16":
+        supported = torch.cuda.is_bf16_supported() if cuda_bf16 is None else cuda_bf16
+        if not supported:
+            compute, vae = "fp16", "fp16"
+    return Admission(
+        device=torch.device(device),
+        compute_dtype=COMPUTE_DTYPES[compute],
+        vae_dtype=COMPUTE_DTYPES[vae],
+        backend_id=f"kandinsky-{kind}",
+    )
+
+
+def _store() -> ModelStore:
+    root = str(default_model_directory())
+    with _stores_lock:
+        store = _stores.get(root)
+        if store is None:
+            store = _stores[root] = ModelStore(root)
+        return store
+
+
+def _bounded(name: str, limit: float, work, cancel_event, status):
+    try:
+        return bounded_preparation(
+            name,
+            limit,
+            work,
+            fallback="the job stops",
+            slot="kandinsky-bundle",
+            cancel_event=cancel_event,
+            status=status,
+        )
+    except PreparationTimeout as error:
+        raise RuntimeError(
+            f"{error}. LocalSR stopped the job; check that the drive holding the models "
+            "is connected, then try again."
+        ) from error
+
+
+def verify_bundle(
+    model: CatalogPhotoModel,
+    supplied: str,
+    *,
+    cancel_event: threading.Event | None = None,
+    status: Callable[[str], None] | None = None,
+    store: ModelStore | None = None,
+) -> Path:
+    """The bundle directory, after it matched the catalog's place and SHA-256 digests."""
+    store = store or _store()
+    try:
+        directory = Path(supplied).resolve(strict=True)
+        expected = store.bundle_dir_for(model).resolve(strict=True)
+    except OSError as error:
+        raise FileNotFoundError(
+            f"{shown_name(model)} is not installed. Download it in the model library."
+        ) from error
+    if directory != expected:
+        raise ValueError(f"The {shown_name(model)} path does not match the trusted catalog.")
+    if not _bounded(
+        "Checking the Kandinsky ImageSR files",
+        CHECK_SECONDS,
+        lambda: store.is_bundle_installed(model),
+        cancel_event,
+        status,
+    ):
+        raise ValueError(
+            f"{shown_name(model)} failed its catalog SHA-256 check. LocalSR refused to load it; "
+            "remove it in the model library and download it again."
+        )
+    return directory
+
+
+def bundle_files(model: CatalogPhotoModel, directory: Path) -> tuple[Path, Path]:
+    """(transformer, VAE) paths of a verified bundle."""
+    roles = {file.role: directory / file.filename for file in model.files}
+    return roles["transformer"], roles["vae"]
+
+
+def load(
+    engine: Any,
+    model: CatalogPhotoModel,
+    directory: Path,
+    admission: Admission,
+    *,
+    cancel_event: threading.Event | None = None,
+    status: Callable[[str], None] | None = None,
+):
+    """The loaded bundle: the engine's cached one when it runs on the same device and dtype,
+    else a fresh load that replaces it in the cache."""
+    key = str(directory)
+    cached = engine.loaded_entry(key)
+    if (
+        cached is not None
+        and cached[1] == admission.device
+        and cached[2] == admission.compute_dtype
+        and getattr(cached[0], "vae_dtype", None) == admission.vae_dtype
+    ):
+        engine.keep_loaded(key, cached[0], cached[1], cached[2], admission.backend_id)
+        return cached[0]
+    if cached is not None:
+        engine.release_model(key)
+    from localsr.image_models.kandinsky_sr.engine import load_bundle
+
+    transformer_path, vae_path = bundle_files(model, directory)
+    pipeline = _bounded(
+        f"Loading {shown_name(model)}",
+        LOAD_SECONDS,
+        lambda: load_bundle(
+            transformer_path,
+            vae_path,
+            quantized=model.quantized,
+            device=admission.device,
+            compute_dtype=admission.compute_dtype,
+            vae_dtype=admission.vae_dtype,
+            cancel_event=cancel_event,
+        ),
+        cancel_event,
+        status,
+    )
+    engine.keep_loaded(
+        key, pipeline, admission.device, admission.compute_dtype, admission.backend_id
+    )
+    return pipeline
+
+
+def creativity_of(params: Mapping[str, Any]) -> int:
+    """The stage's creativity, the release default (4) when it names none."""
+    from localsr.image_models.kandinsky_sr import DEFAULT_CREATIVITY
+
+    value = params.get(CREATIVITY_PARAM, DEFAULT_CREATIVITY)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 8:
+        raise ValueError(f"Creativity must be a whole number from 0 to 8, not {value!r}.")
+    return value
+
+
+@dataclass(frozen=True)
+class _TileBox:
+    """A finished tile in the progress messages' terms."""
+
+    out_x: int
+    out_y: int
+    out_w: int
+    out_h: int
+
+
+def _store_rows(target: np.ndarray, top: int, pixels: Any) -> None:
+    """Write finished rows (3, n, W float 0..1) into an 8- or 16-bit output, rounded as every
+    LocalSR output is."""
+    import torch
+
+    rows = pixels.clamp(0.0, 1.0)
+    if target.dtype == np.uint16:
+        values = rows.mul(65535.0).round().to(torch.int32).numpy()
+        target[:, top : top + values.shape[1]] = values.astype(np.uint16, copy=False)
+    else:
+        target[:, top : top + rows.shape[1]] = rows.mul(255.0).round().byte().numpy()
+
+
+def run_into(
+    pipeline: Any,
+    image: Any,
+    factor: int,
+    creativity: int,
+    target: np.ndarray,
+    *,
+    on_tile_started: Callable[[int, int], None] | None = None,
+    on_tile_done: Callable[[_TileBox, np.ndarray, int, int], None] | None = None,
+    cancel_event: threading.Event | None = None,
+) -> tuple[list[tuple[int, int, int, int]], int]:
+    """Run ``pipeline`` over ``image`` (C, H, W float) into ``target`` (3, H*f, W*f).
+
+    Returns the finished rows as (x, y, width, height) boxes and the tile count. A stop raises
+    InterruptedError with ``finished`` and ``total`` attributes for a partial save.
+    """
+    from localsr.image_models.kandinsky_sr import plan_tiles
+
+    height, width = int(image.shape[-2]), int(image.shape[-1])
+    plan = plan_tiles(height, width, factor, tile_size=pipeline.tile_size)
+    finished: list[tuple[int, int, int, int]] = []
+
+    def rows(done) -> None:
+        _store_rows(target, done.top, done.pixels)
+        finished.append((0, done.top, int(done.pixels.shape[2]), int(done.pixels.shape[1])))
+
+    def tile_done(done) -> None:
+        if on_tile_done is None:
+            return
+        pixels = done.pixels.clamp(0.0, 1.0).mul(255.0).round().byte().numpy()
+        box = _TileBox(done.x, done.y, done.width, done.height)
+        on_tile_done(box, pixels, done.index, done.total)
+
+    try:
+        pipeline.run(
+            image,
+            factor,
+            creativity,
+            rows=rows,
+            tile_done=tile_done,
+            tile_started=on_tile_started,
+            cancel_event=cancel_event,
+        )
+    except InterruptedError as error:
+        error.finished = list(finished)  # type: ignore[attr-defined]
+        error.total = plan.count  # type: ignore[attr-defined]
+        raise
+    return finished, plan.count
+
+
+def out_of_memory_message(model: CatalogPhotoModel, device: str) -> str:
+    """What a job that ran out of memory on one tile says: the tile cannot get smaller."""
+    if device.startswith("mps"):
+        where = "this Mac's memory"
+    elif device.startswith("cuda"):
+        where = "the GPU's memory"
+    else:
+        where = "the computer's memory"
+    advice = (
+        "Close other programs and try again"
+        if model.quantized
+        else "Choose Kandinsky ImageSR 2.0 Q8, which needs about half the memory, or close "
+        "other programs"
+    )
+    return (
+        f"{shown_name(model)} works on fixed 1024-pixel tiles and one did not fit in {where}. "
+        f"{advice}."
+    )

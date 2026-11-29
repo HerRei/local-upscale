@@ -249,6 +249,11 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("preview_regions")
     features.append("patch_preview")
     features.append("video_slow_motion")
+    from localsr.core.kandinsky_sr import FEATURE as KANDINSKY_FEATURE
+    from localsr.core.kandinsky_sr import runtime_issue as kandinsky_issue
+
+    if kandinsky_issue() is None:
+        features.append(KANDINSKY_FEATURE)
     engines = _video_engines() if video_engines is None else video_engines
     if "seedvr2" in engines:
         features.append("video_seedvr2")
@@ -2336,7 +2341,11 @@ class WorkerServer:
             face_fidelity=float(data.get("face_fidelity", 0.7)),
             media="video",
         )
+        from localsr.core.kandinsky_sr import photo_model, shown_name
+
         for stage in pipeline.stages:
+            if (bundle := photo_model(stage.model_id)) is not None:
+                raise ValueError(f"{shown_name(bundle)} runs on photos only.")
             if stage.mask_path:
                 raise ValueError(f"Video stage {stage.step_id!r} does not support masks.")
             if is_model_step_stage(STEPS_BY_ID[stage.step_id]):
@@ -2645,6 +2654,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.image_edit",
     "localsr.core.image_io",
     "localsr.core.inference",
+    "localsr.core.kandinsky_sr",
     "localsr.core.live_preview",
     "localsr.core.media_bridge",
     "localsr.core.media_codecs",
@@ -2665,7 +2675,18 @@ DEFERRED_IMPORTS = (
 )
 
 
-def import_check(modules: tuple[str, ...] = DEFERRED_IMPORTS) -> int:
+# Model code a job imports on its first use, outside this file: Kandinsky ImageSR's engine and
+# the Diffusers, gguf and safetensors modules it loads the bundle with. A packaged worker without
+# them would fail only when the model first runs.
+MODEL_IMPORTS = (
+    "diffusers.models.autoencoders.autoencoder_kl",
+    "gguf",
+    "localsr.image_models.kandinsky_sr",
+    "safetensors",
+)
+
+
+def import_check(modules: tuple[str, ...] = DEFERRED_IMPORTS + MODEL_IMPORTS) -> int:
     """Import every deferred module; print what failed as JSON and return 1 if any did."""
     failed: dict[str, str] = {}
     for name in modules:

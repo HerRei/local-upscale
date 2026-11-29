@@ -19,6 +19,7 @@ from localsr.core.model_catalog import (  # noqa: E402
     CATALOG_REVISION,
     INTERPOLATION_MODEL_CATALOG,
     MODEL_CATALOG,
+    PHOTO_MODEL_CATALOG,
     VIDEO_MODEL_CATALOG,
     ModelPurpose,
 )
@@ -109,17 +110,33 @@ def build_manifest() -> dict:
         entry["support_tier"] = "supported"
         audio_models.append(entry)
 
+    photo_models = []
+    for model in PHOTO_MODEL_CATALOG:
+        entry = asdict(model)
+        entry["files"] = [asdict(file) for file in model.files]
+        entry["licenses"] = [asdict(part) for part in model.licenses]
+        entry["scales"] = list(model.scales)
+        entry["parameters"] = list(model.parameters)
+        entry["quality_tier"] = int(model.quality_tier)
+        entry["speed_tier"] = int(model.speed_tier)
+        entry.update(_license_policy(model.license_name, "allowed", model.license_url))
+        entry["engine_id"] = f"localsr.image.{model.engine_kind}"
+        entry["support_tier"] = "labs"
+        photo_models.append(entry)
+
     return {
         # Schema 2 adds the model-library fields (role, stage, fixes, content,
         # rights_status, display_name); schema 3 adds interpolation_models, the
-        # optional frame-interpolation stage of a video job. Every earlier field is
+        # optional frame-interpolation stage of a video job; schema 4 adds photo_models,
+        # photo models that come as bundles (Kandinsky ImageSR). Every earlier field is
         # unchanged.
-        "schema_version": 3,
+        "schema_version": 4,
         "catalog_revision": CATALOG_REVISION,
         "models": models,
         "video_models": video_models,
         "interpolation_models": interpolation_models,
         "audio_models": audio_models,
+        "photo_models": photo_models,
     }
 
 

@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
-import { dim, glass, ready, scratchedModel, video } from './fixtures';
+import { dim, glass, kandinsky, ready, scratchedModel, video } from './fixtures';
 
 // The preview patch (section 3 of docs/design/previews-and-recipes.md) against the fake host:
 // the Preview button, the request the app sends, the tab with its chips, moving it, the states
@@ -741,5 +741,72 @@ test.describe('preview patch, Reflections', () => {
     await expect
       .poll(async () => (await hostCalls(page, 'download_model')).map((call) => call.args))
       .toEqual([expect.objectContaining({ modelId: WINDOWSEAT })]);
+  });
+});
+
+const KANDINSKY = 'kandinsky_imagesr_2_q8';
+const kandinskyPatch = {
+  ...kandinsky,
+  installed: [...(kandinsky.installed ?? []), KANDINSKY],
+};
+
+test.describe('preview patch, Kandinsky ImageSR', () => {
+  test('an untimed model waits for Update preview, then runs and shows a picture', async ({
+    page,
+  }) => {
+    await openApp(page, kandinskyPatch);
+    await turnOn(page);
+    await expect(chips(page).getByRole('button')).toHaveText(['Original', '4×']);
+    const update = patchTab(page).getByRole('button', { name: /^Update preview/ });
+    // No time until this computer has timed the model: it would load 4 to 8 GB by itself.
+    await expect(update).toHaveText('Update preview');
+    await expect(frame(page)).toHaveClass(/dashed/);
+    expect((await requests(page)).every((request) => !request.force)).toBe(true);
+    await expect(frame(page).locator('img')).toHaveCount(0);
+    await update.click();
+    await expect.poll(async () => (await requests(page)).at(-1)!.force).toBe(true);
+    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await expect(frame(page).locator('img')).toHaveCount(1);
+  });
+
+  test('a new creativity makes the patch wait again, now with the measured time', async ({
+    page,
+  }) => {
+    await openApp(page, kandinskyPatch);
+    await turnOn(page);
+    await patchTab(page)
+      .getByRole('button', { name: /^Update preview/ })
+      .click();
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    const before = (await requests(page)).length;
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: /^Creativity options, / }).click();
+    await page.getByRole('radio', { name: 'Creative' }).click();
+    await page.keyboard.press('Escape');
+    await showPane(page, 'preview');
+    await expect.poll(async () => (await requests(page)).length).toBeGreaterThan(before);
+    const last = (await requests(page)).at(-1)!;
+    expect(last.force).toBe(false);
+    expect(
+      (last.input as unknown as { primary_params?: { creativity: number } }).primary_params,
+    ).toEqual({ creativity: 8 });
+    await expect(frame(page)).toHaveClass(/dashed/);
+    await expect(patchTab(page).getByRole('button', { name: /^Update preview/ })).toHaveText(
+      'Update preview · about 36 s',
+    );
+  });
+
+  test('a missing model offers its download', async ({ page }) => {
+    await openApp(page, kandinsky);
+    await turnOn(page);
+    await expect(chips(page).getByRole('button')).toHaveText(['Original', /^↓\s*4×$/]);
+    await expect(
+      patchTab(page).getByRole('button', { name: 'Download 4.4 GB and preview' }),
+    ).toBeVisible();
   });
 });

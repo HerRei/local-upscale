@@ -556,6 +556,179 @@ describe('WindowSeat', () => {
   });
 });
 
+describe('Generative', () => {
+  // The demo catalog is shared by the file: a variant installed here must not be installed in
+  // the next block.
+  afterEach(() => {
+    for (const model of demoSnapshot().catalog.photo_models ?? []) model.installed = false;
+  });
+  /** A 12 GB graphics card; the engine lists Kandinsky ImageSR unless `feature` is false. */
+  function card(
+    snapshot: AppSnapshot,
+    options: { feature?: boolean; installed?: string[]; chosen?: string } = {},
+  ) {
+    snapshot.capabilities.devices = [
+      {
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'GeForce RTX',
+        total_memory: 12 * 1024 ** 3,
+        free_memory: 11 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [256],
+      },
+    ];
+    snapshot.settings.device_id = 'cuda:0';
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.7.0',
+      features: options.feature === false ? ['image'] : ['image', 'image_kandinsky_sr'],
+      model_formats: [],
+      video_engines: [],
+    };
+    for (const model of snapshot.catalog.photo_models ?? []) {
+      model.installed = (options.installed ?? []).includes(model.model_id);
+    }
+    if (options.chosen) {
+      snapshot.settings.task = 'upscale';
+      snapshot.settings.selected_model_id = options.chosen;
+    }
+  }
+  const text = (node: Element) => node.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const counts = () =>
+    Object.fromEntries(
+      screen
+        .getAllByRole('button')
+        .map((button) => /^(For this job|Upscale photos)\s*(\d+)$/.exec(text(button)))
+        .filter((match): match is RegExpExecArray => Boolean(match))
+        .map((match) => [match[1], Number(match[2])]),
+    );
+
+  it('ends For this job and Upscale photos with the head and two rows, and counts them', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
+    const rowsAfterHead = () => {
+      const head = screen.getByText('Generative · Labs').closest('.list-head')!;
+      const rows: string[] = [];
+      for (let node = head.nextElementSibling; node; node = node.nextElementSibling) {
+        rows.push(node.querySelector('.name')?.textContent ?? '');
+      }
+      return rows;
+    };
+    expect(rowsAfterHead()).toEqual([
+      'Kandinsky ImageSR 2.0 Q8 — Labs',
+      'Kandinsky ImageSR 2.0 BF16 — Labs',
+    ]);
+    const withRows = counts();
+    cleanup();
+    renderLibrary((snapshot) => card(snapshot, { feature: false }), { slot: 'primary' });
+    const without = counts();
+    expect(withRows['For this job']).toBe(without['For this job'] + 2);
+    expect(withRows['Upscale photos']).toBe(without['Upscale photos'] + 2);
+    expect(screen.queryByText('Generative · Labs')).toBeNull();
+    await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
+    expect(screen.queryByRole('button', { name: /^Kandinsky/ })).toBeNull();
+    cleanup();
+    renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
+    expect(screen.getByText('Generative · Labs')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /^Kandinsky ImageSR 2\.0/ })).toHaveLength(2);
+  });
+
+  it('is not listed for a video, a fix or Edit', () => {
+    for (const context of [
+      { task: 'video' as const, slot: 'primary' as const },
+      { task: 'denoise' as const, slot: 'fix' as const },
+      { task: 'edit' as const, slot: 'edit' as const },
+    ]) {
+      renderLibrary((snapshot) => card(snapshot), context);
+      expect(screen.queryByText('Generative · Labs')).toBeNull();
+      cleanup();
+    }
+  });
+
+  it('tags a variant the card cannot hold with what it needs, and disables Use for this job', async () => {
+    const user = userEvent.setup();
+    const use = vi.fn();
+    renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
+    void use;
+    const bf16 = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 BF16/ });
+    expect(within(bf16).getByText('Needs 16 GB')).toBeTruthy();
+    expect(
+      within(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ })).queryByText(
+        /^Needs/,
+      ),
+    ).toBeNull();
+    await user.click(bf16);
+    const detail = screen.getByLabelText('Model details');
+    expect(text(detail)).toContain('needs 16 GB of GPU memory. This GPU has 12 GB.');
+    expect(
+      (within(detail).getByRole('button', { name: 'Use for this job' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+  });
+
+  it('shows the facts, the licences of both parts and two files, and no video lines', async () => {
+    const user = userEvent.setup();
+    const { openLicense } = renderLibrary((snapshot) => card(snapshot), { slot: 'primary' });
+    await user.click(screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(
+      within(detail).getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
+    ).toBeTruthy();
+    expect(text(detail)).toContain('Kandinsky Lab · 2 files');
+    for (const [name, value] of [
+      ['Download', '4.4 GB'],
+      ['Needs', '10 GB GPU memory'],
+      ['Scale', 'Same size, 2×, 4×'],
+      ['Creativity', 'Three stops'],
+    ]) {
+      expect(text(within(detail).getByText(name).closest('div')!)).toBe(`${name} ${value}`);
+    }
+    expect(within(detail).queryByText('Engine')).toBeNull();
+    expect(within(detail).queryByText('Works on')).toBeNull();
+    expect(within(detail).queryByText('Memory')).toBeNull();
+    expect(within(detail).queryByRole('button', { name: /Use for Quick/ })).toBeNull();
+    expect(within(detail).queryByRole('button', { name: /Use for Best/ })).toBeNull();
+    expect(within(detail).getByText('Files')).toBeTruthy();
+    expect(text(within(detail).getByText('Files').closest('div')!)).toBe('Files 2 files');
+    await user.click(within(detail).getByRole('button', { name: 'MIT · Kandinsky Lab ↗' }));
+    expect(openLicense).toHaveBeenCalledWith('kandinsky_imagesr_2_q8', 'transformer');
+    await user.click(
+      within(detail).getByRole('button', {
+        name: 'Apache-2.0 · Black Forest Labs (FLUX.1-schnell) ↗',
+      }),
+    );
+    expect(openLicense).toHaveBeenCalledWith('kandinsky_imagesr_2_q8', 'vae');
+  });
+
+  it('marks the job`s variant Chosen and selects it on opening', () => {
+    renderLibrary((snapshot) => card(snapshot, { chosen: 'kandinsky_imagesr_2_q8' }), {
+      slot: 'primary',
+    });
+    const q8 = screen.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ });
+    expect(within(q8).getByText('Chosen')).toBeTruthy();
+    expect(q8.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' })).toBeTruthy();
+  });
+
+  it('lists an installed variant under Installed only, also without the feature', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => card(snapshot, { feature: false, installed: ['kandinsky_imagesr_2_q8'] }),
+      { slot: 'primary' },
+    );
+    expect(screen.queryByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8 — Labs/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    const row = screen.getByText('Kandinsky ImageSR 2.0 Q8').closest('.installed-row')!;
+    expect(within(row as HTMLElement).getByRole('button', { name: /^Remove/ })).toBeTruthy();
+    expect(screen.queryByText('Kandinsky ImageSR 2.0 BF16')).toBeNull();
+  });
+});
+
 describe('Examples', () => {
   const dir = join(process.cwd(), 'src/assets/examples');
 

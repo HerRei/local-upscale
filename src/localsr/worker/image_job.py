@@ -23,13 +23,14 @@ import psutil
 from PIL import Image
 
 import localsr.core.steps as step_registry
-from localsr.core import repair
+from localsr.core import kandinsky_sr, repair
 from localsr.core.disk_space import failure_fields, require_image_room
 from localsr.core.face_compositing import blend_with_alpha, load_mask
 from localsr.core.grain import add_grain
 from localsr.core.image_io import ImageManager, require_output_format
 from localsr.core.inference import InferenceEngine, UnstableRestorationError
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
+from localsr.core.memory_errors import is_out_of_memory
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
 from localsr.core.model_catalog import CATALOG_BY_ID
 from localsr.core.output_publish import DiscardOnStop
@@ -789,6 +790,19 @@ IMAGE_MODEL_STEP_HANDLERS: dict[str, ModelStageImpl] = {
     "lowlight": _run_lowlight_stage,
 }
 
+
+def primary_scale(pipeline: ImagePipeline, data: Mapping[str, Any]) -> int:
+    """The factor the main model enlarges by: Kandinsky ImageSR's own x1, x2 or x4 for the
+    requested scale, a catalog checkpoint's native scale, else the requested scale."""
+    primary = pipeline.primary
+    if primary is not None and kandinsky_sr.photo_model(primary.model_id) is not None:
+        from localsr.image_models.kandinsky_sr import factor_for
+
+        return factor_for(primary.kind, data.get("output_scale"))
+    model = CATALOG_BY_ID.get(primary.model_id) if primary else None
+    return model.native_scale if model else int(data.get("output_scale") or 1)
+
+
 # Primary steps that produce colour output from monochrome sources.
 _PRIMARY_GRAYSCALE_CLEARING_STEPS: frozenset[str] = frozenset({"colour"})
 
@@ -887,15 +901,7 @@ class ImageJobRunner:
                     **({"bit_depth": 16} if bit_depth == 16 else {}),
                 )
                 height, width = image["tensor"].shape[-2:]
-                primary_model = (
-                    CATALOG_BY_ID.get(pipeline.primary.model_id) if pipeline.primary else None
-                )
-                scale = (
-                    primary_model.native_scale
-                    if primary_model
-                    else int(data.get("output_scale") or 1)
-                )
-                progress.configure_work(width, height, scale)
+                progress.configure_work(width, height, primary_scale(pipeline, data))
                 self._log("Starting inference pipeline...")
                 processing_started_at = time.monotonic()
                 working_image = image
@@ -1305,6 +1311,10 @@ class ImageJobRunner:
         progress.start(pipeline.primary_index, primary, span=1 + int(face is not None))
         if face is not None:
             progress.emit_start(pipeline.primary_index + 1, face)
+        if kandinsky_sr.photo_model(primary.model_id) is not None:
+            return self._kandinsky_primary(image, pipeline, data, progress, resources, kept_writer)
+        if kandinsky_sr.CREATIVITY_PARAM in primary.params:
+            raise PipelineStageError(primary, "Creativity applies to Kandinsky ImageSR only.")
         self._log("Loading primary model...")
         info = self._inspect(primary.model_path, primary)
         if int(data.get("output_scale") or 1) > info.scale:
@@ -1379,6 +1389,121 @@ class ImageJobRunner:
         progress.complete(pipeline.primary_index, primary)
         if face is not None:
             progress.complete(pipeline.primary_index + 1, face)
+        return writer, info
+
+    def _kandinsky_primary(
+        self,
+        image: dict[str, Any],
+        pipeline: ImagePipeline,
+        data: Mapping[str, Any],
+        progress: ImageJobProgress,
+        resources: ExitStack,
+        kept_writer: list[OutputWriter | None] | None,
+    ) -> tuple[OutputWriter, NormalizedModelInfo]:
+        """Kandinsky ImageSR 2.0 (Labs) as the main model: checked, admitted for the device,
+        loaded once and run in its own 1024 px tiles straight into the output."""
+        from localsr.image_models.kandinsky_sr import TILE_SIZE, factor_for
+
+        primary = pipeline.primary
+        assert primary is not None and pipeline.primary_index is not None
+        model = kandinsky_sr.photo_model(primary.model_id)
+        assert model is not None
+        if pipeline.face is not None:
+            raise PipelineStageError(
+                primary, f"Faces cannot run with {kandinsky_sr.shown_name(model)}."
+            )
+        status = self.engine.status_callback
+        try:
+            factor = factor_for(primary.kind, data.get("output_scale"))
+            creativity = kandinsky_sr.creativity_of(primary.params)
+            directory = kandinsky_sr.verify_bundle(
+                model, primary.model_path, cancel_event=self.cancel_event, status=status
+            )
+            loaded = self.engine.loaded_entry(str(directory))
+            admission = kandinsky_sr.admit(
+                model,
+                str(data["device"]),
+                str(data.get("precision") or "auto"),
+                loaded_on=loaded[1] if loaded is not None else None,
+            )
+        except InterruptedError:
+            raise
+        except Exception as error:  # noqa: BLE001
+            raise PipelineStageError(primary, str(error)) from error
+        tensor = image["tensor"]
+        height, width = (int(size) for size in tensor.shape[-2:])
+        bit_depth = int(data.get("output_bit_depth") or 8)
+        if self.save_pipeline is not None:
+            self.save_pipeline.wait_if_large(width * factor * height * factor, bit_depth)
+        require_image_room(data, width, height, factor, image.get("alpha_image") is not None)
+        info = NormalizedModelInfo(
+            "Kandinsky ImageSR", factor, 3, 3, True, False, 1, 1, model.model_id, []
+        )
+        output_width, output_height = width * factor, height * factor
+        writer = OutputWriter(
+            (3, output_height, output_width),
+            dtype=np.uint16 if bit_depth == 16 else np.uint8,
+            temporary_directory=data.get("scratch_directory"),
+        )
+
+        def started(index: int, total: int) -> None:
+            progress.tile(
+                "started", None, None, index, total, output_width, output_height, TILE_SIZE
+            )
+
+        def done(box: Any, pixels: np.ndarray, index: int, total: int) -> None:
+            progress.tile(
+                "completed", box, pixels, index, total, output_width, output_height, TILE_SIZE
+            )
+            progress.update(index, total, TILE_SIZE)
+
+        started_at = time.monotonic()
+        try:
+            self._log(f"Loading {kandinsky_sr.shown_name(model)}...")
+            network = kandinsky_sr.load(
+                self.engine,
+                model,
+                directory,
+                admission,
+                cancel_event=self.cancel_event,
+                status=status,
+            )
+            self._check_cancelled()
+            _, total = kandinsky_sr.run_into(
+                network,
+                tensor,
+                factor,
+                creativity,
+                writer.mmap,
+                on_tile_started=started,
+                on_tile_done=done,
+                cancel_event=self.cancel_event,
+            )
+        except InterruptedError as stop:
+            finished = list(getattr(stop, "finished", []))
+            if finished and self.keep_partial is not None and self.keep_partial():
+                stopped = TilesStopped(writer, finished, int(getattr(stop, "total", 0)))
+                stopped.info = info
+                raise stopped from None
+            writer.cleanup()
+            raise
+        except Exception as error:  # noqa: BLE001
+            writer.cleanup()
+            if is_out_of_memory(error):
+                self.engine.release_model(str(directory))
+                message = kandinsky_sr.out_of_memory_message(model, str(data["device"]))
+                raise PipelineStageError(primary, message) from error
+            raise PipelineStageError(primary, str(error)) from error
+        writer.mmap.flush()
+        self._register_writer(resources, writer, kept_writer)
+        if getattr(network, "vae_tiled", False):
+            self.engine.add_note(kandinsky_sr.VAE_TILES_NOTE)
+        self._log(
+            f"{kandinsky_sr.shown_name(model)} ran {total} tiles at x{factor}, creativity "
+            f"{creativity}, in {admission.dtype_name} on {data['device']} "
+            f"({time.monotonic() - started_at:.1f} s)."
+        )
+        progress.complete(pipeline.primary_index, primary)
         return writer, info
 
     def _inspect(self, path: str, stage: PipelineStage) -> NormalizedModelInfo:

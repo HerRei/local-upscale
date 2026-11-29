@@ -53,6 +53,30 @@ export const glassSmall: Scenario = { ...glass, memoryGb: 6 };
 /** `dim` on a graphics card with 4 GB, too little for Low light. */
 export const dimSmall: Scenario = { ...dim, devices: 'cuda', memoryGb: 4 };
 
+/**
+ * A ready engine that can run Kandinsky ImageSR (Labs) and preview a part of a photo, on a 16 GB
+ * graphics card, with neither variant downloaded and Q8 chosen at 4×.
+ */
+export const kandinsky: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_kandinsky_sr', 'stage_params_and_masks', 'patch_preview'],
+  devices: 'cuda',
+  memoryGb: 16,
+  settings: {
+    ...ready.settings,
+    quality: 'custom',
+    selected_model_id: 'kandinsky_imagesr_2_q8',
+    output_scale: 4,
+    output_directory: '/Users/test/Desktop',
+  },
+};
+
+/** `kandinsky` on a 12 GB card: BF16 does not fit. */
+export const kandinskyMid: Scenario = { ...kandinsky, memoryGb: 12 };
+
+/** `kandinsky` on an 8 GB card: neither variant fits. */
+export const kandinskySmall: Scenario = { ...kandinsky, memoryGb: 8 };
+
 /** A ready engine that can change how strongly Blur, JPEG artifacts and Noise are applied. */
 export const strength: Scenario = {
   ...ready,

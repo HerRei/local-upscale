@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .image_formats import require_ordinary_source
+from .model_catalog import PHOTO_CATALOG_BY_ID
 from .steps import (
     DEFAULT_FIX_ORDER,
     DEV_STEPS_ENV,
@@ -138,7 +139,11 @@ def resolve_image_pipeline(
     primary_index = _primary_index(stages)
     pipeline = ImagePipeline(stages, primary_index)
     assert pipeline.primary is not None
-    if output_scale == 1 and pipeline.primary.kind == "upscale":
+    if (
+        output_scale == 1
+        and pipeline.primary.kind == "upscale"
+        and not runs_at_1x(pipeline.primary)
+    ):
         # At 1× in Upscale, drop the upscaling stage (and any fused face pass)
         # so the engine never loads or runs an SR model only to resize back.
         return ImagePipeline(
@@ -149,6 +154,13 @@ def resolve_image_pipeline(
     if pipeline.face is not None and (face_model_path or "") != pipeline.face.model_path:
         raise ValueError("The face pipeline stage does not match the authenticated face model.")
     return pipeline
+
+
+def runs_at_1x(stage: PipelineStage) -> bool:
+    """Whether the stage's model has a mode of its own at the same size (Kandinsky ImageSR's
+    x1 enhancement), so Upscale at 1× still runs it."""
+    model = PHOTO_CATALOG_BY_ID.get(stage.model_id)
+    return model is not None and 1 in model.scales
 
 
 def _is_fix_only_stages(raw: object) -> bool:

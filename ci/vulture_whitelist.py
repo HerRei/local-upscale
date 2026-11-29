@@ -19,6 +19,7 @@ engine_kind
 engine_version
 estimated_remaining_seconds
 gpu_suggestion
+holder  # ComponentLicense field of a photo bundle, read by the desktop catalog export
 image_path
 input_height
 input_width
@@ -192,4 +193,8 @@ framerate  # PyAV codec_context.framerate: set to 0/1 so Matroska writes no Defa
 # Preview patch (engine feature patch_preview): the request message the Rust host sends,
 # parsed through the schema by request_validation.validate_patch_request.
 PatchRequest
+
+# Diffusers' AutoencoderKL reads these when its tiling is on (Kandinsky ImageSR's VAE fallback).
+tile_sample_min_size
+tile_latent_min_size
 _.compress_type  # zipfile reads ZipInfo.compress_type when it writes the entry

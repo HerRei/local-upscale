@@ -14,6 +14,7 @@
   import type { PlanState } from './lib/jobPlanClient';
   import { FIT_LABELS, displayName, frameRateChange, type PlanStage } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
+  import { creativityLabel, creativityOf } from './lib/photoBundles';
   import {
     lowLightPercent,
     lowLightStrength,
@@ -43,6 +44,7 @@
   export let settingsLocked: boolean;
   export let restoring: boolean;
   export let usingTemporalVideo: boolean;
+  export let ownTiles = false;
   export let selectedModel: CatalogModel | undefined;
   export let selectedMedia: MediaItem | undefined;
   export let editFit: keyof typeof EDIT_FIT_LABELS;
@@ -106,6 +108,7 @@
     {@const target =
       stage.model ??
       stage.videoModel ??
+      stage.photoModel ??
       stage.editModel ??
       stage.interpolationModel ??
       stage.audioModel}
@@ -117,21 +120,23 @@
           ? displayName(stage.model)
           : stage.videoModel
             ? videoModelShortName(stage.videoModel)
-            : stage.interpolationModel
-              ? stage.interpolationModel.name.split(' — ')[0]
-              : stage.audioModel
-                ? stage.audioModel.name.split(' — ')[0]
-                : stage.kind === 'dereflect' && stage.editModel
-                  ? DEREFLECT_FAMILY.label
-                  : stage.editModel
-                    ? editFamilyLabel(stage.editModel.family)
-                    : stage.missing
-                      ? 'No model for this fix'
-                      : stage.custom !== undefined
-                        ? (customModels(settings).find(
-                            (model) => model.path === settings.custom_model_path,
-                          )?.name ?? 'Checkpoint')
-                        : ''}
+            : stage.photoModel
+              ? videoModelShortName(stage.photoModel)
+              : stage.interpolationModel
+                ? stage.interpolationModel.name.split(' — ')[0]
+                : stage.audioModel
+                  ? stage.audioModel.name.split(' — ')[0]
+                  : stage.kind === 'dereflect' && stage.editModel
+                    ? DEREFLECT_FAMILY.label
+                    : stage.editModel
+                      ? editFamilyLabel(stage.editModel.family)
+                      : stage.missing
+                        ? 'No model for this fix'
+                        : stage.custom !== undefined
+                          ? (customModels(settings).find(
+                              (model) => model.path === settings.custom_model_path,
+                            )?.name ?? 'Checkpoint')
+                          : ''}
     <!-- Licenses live in the model library; only exceptions show here. -->
     {@const modelMeta =
       stage.kind === 'dereflect' && stage.editModel
@@ -160,29 +165,31 @@
                 .join(' · ')
             : stage.videoModel
               ? 'Labs · several frames at once'
-              : stage.interpolationModel
-                ? [
-                    slowMotionName(settings)
-                      ? `${settings.video_interpolation === 'x4' ? 4 : 2}× slower`
-                      : settings.video_interpolation && settings.video_interpolation !== 'off'
-                        ? frameRateChange(settings.video_interpolation, baseFps)
-                        : '',
-                    settings.video_interpolation_order === 'before_upscale'
-                      ? 'before upscaling'
-                      : 'after upscaling',
-                    'Labs',
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                : stage.audioModel
-                  ? stage.audioModel.summary || 'Audio cleanup'
-                  : stage.kind === 'deinterlace'
-                    ? scanNote
-                    : stage.kind === 'stabilise'
-                      ? smoothingNote(
-                          smoothingOf(settings.step_stages?.find((s) => s.step === 'stabilise')),
-                        )
-                      : ''}
+              : stage.photoModel
+                ? `Creativity ${creativityLabel(creativityOf(settings.primary_params))} · Labs`
+                : stage.interpolationModel
+                  ? [
+                      slowMotionName(settings)
+                        ? `${settings.video_interpolation === 'x4' ? 4 : 2}× slower`
+                        : settings.video_interpolation && settings.video_interpolation !== 'off'
+                          ? frameRateChange(settings.video_interpolation, baseFps)
+                          : '',
+                      settings.video_interpolation_order === 'before_upscale'
+                        ? 'before upscaling'
+                        : 'after upscaling',
+                      'Labs',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')
+                  : stage.audioModel
+                    ? stage.audioModel.summary || 'Audio cleanup'
+                    : stage.kind === 'deinterlace'
+                      ? scanNote
+                      : stage.kind === 'stabilise'
+                        ? smoothingNote(
+                            smoothingOf(settings.step_stages?.find((s) => s.step === 'stabilise')),
+                          )
+                        : ''}
     <!-- The marks are what the user did; the model is a detail, said on the note line. -->
     {@const meta =
       stage.kind === 'repair' ? (stage.model ? displayName(stage.model) : '') : modelMeta}
@@ -300,6 +307,7 @@
   {selectedModel}
   capabilities={snapshot.capabilities}
   {usingTemporalVideo}
+  {ownTiles}
   updateSettings={chooseInAdvanced}
   defaults={defaultSettings}
   onUseDefaults={useDefaultsForSession}

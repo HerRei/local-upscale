@@ -1760,11 +1760,17 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     }
     input.device = resolve_device(state, &input.device)?;
     keep_alpha_output_format(&mut input);
+    keep_declared_primary_params(&*lock(&state.catalog)?, &mut input);
     validate_start(&input, state)?;
     validate_bit_depth_engine(&input, lock(&state.engine)?.as_ref())?;
     validate_fix_engine(&input, lock(&state.engine)?.as_ref())?;
     validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
     validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
+    validate_photo_bundle_engine(
+        &*lock(&state.catalog)?,
+        &input,
+        lock(&state.engine)?.as_ref(),
+    )?;
     let steps = crate::steps::registry();
     if input.task == "video"
         && input.video_interpolation != "off"
@@ -2206,7 +2212,10 @@ pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> App
                 data.remove("lightning_lora_path");
             }
         }
-        "job_request" => refresh_step_models(state, data)?,
+        "job_request" => {
+            refresh_step_models(state, data)?;
+            refresh_photo_bundle(state, data)?;
+        }
         "image_batch_request" => {
             for job in data
                 .get_mut("jobs")
@@ -2216,6 +2225,7 @@ pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> App
                 .filter_map(Value::as_object_mut)
             {
                 refresh_step_models(state, job)?;
+                refresh_photo_bundle(state, job)?;
             }
         }
         _ => {}
@@ -2268,6 +2278,41 @@ fn refresh_step_models(
             .filter(|path| !path.is_empty())
             .ok_or_else(|| AppError::Validation(REQUIRED_MODELS_MISSING.into()))?;
         stage.insert("model_path".into(), Value::String(path.to_owned()));
+    }
+    Ok(())
+}
+
+/// A photo job queued with a photo bundle as its main model (Kandinsky ImageSR) is sent with
+/// the bundle directory of the installed catalog entry as it is now, on its main stage and as
+/// the job's model, never the path it was queued with. A bundle removed since fails the job
+/// with the start's text.
+fn refresh_photo_bundle(
+    state: &AppState,
+    job: &mut serde_json::Map<String, Value>,
+) -> AppResult<()> {
+    let catalog = lock(&state.catalog)?;
+    let Some(stages) = job.get_mut("stages").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    let mut current = None;
+    for stage in stages.iter_mut().filter_map(Value::as_object_mut) {
+        let Some(bundle) = stage
+            .get("model_id")
+            .and_then(Value::as_str)
+            .and_then(|id| crate::catalog::photo_model(&catalog, id))
+        else {
+            continue;
+        };
+        let path = bundle
+            .installed_path
+            .as_deref()
+            .filter(|path| bundle.installed && !path.is_empty())
+            .ok_or_else(|| AppError::Validation(REQUIRED_MODELS_MISSING.into()))?;
+        stage.insert("model_path".into(), Value::String(path.to_owned()));
+        current = Some(path.to_owned());
+    }
+    if let Some(path) = current {
+        job.insert("model_path".into(), Value::String(path));
     }
     Ok(())
 }
@@ -2920,6 +2965,7 @@ pub(crate) fn estimate_start_checked(
     input.media_ids.clone_from(&media_ids);
     input.device = resolve_device(state, &input.device)?;
     keep_alpha_output_format(&mut input);
+    keep_declared_primary_params(&*lock(&state.catalog)?, &mut input);
     validate_start(&input, state)?;
     let selection = resolve_model_selection(state, &input)?;
     let engine = lock(&state.engine)?.clone();
@@ -5024,6 +5070,12 @@ pub fn diagnostic_summary(state: State<'_, Arc<AppState>>) -> AppResult<String> 
         .iter()
         .filter(|model| model.installed)
         .count();
+    let installed_photo_bundles = snapshot
+        .catalog
+        .photo_models
+        .iter()
+        .filter(|model| model.installed)
+        .count();
     let jobs = snapshot
         .jobs
         .iter()
@@ -5057,6 +5109,7 @@ pub fn diagnostic_summary(state: State<'_, Arc<AppState>>) -> AppResult<String> 
         "catalog_revision": snapshot.catalog.catalog_revision,
         "installed_image_models": installed_images,
         "installed_video_models": installed_video,
+        "installed_photo_bundles": installed_photo_bundles,
         "media_count": snapshot.media.len(),
         "job_status_counts": jobs,
         "memory_pressure": snapshot.capabilities.system_memory_pressure_level,
@@ -5240,6 +5293,7 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     let limits = steps.limits();
     validate_fix_selections(&settings.fix_stages)?;
     validate_step_stages(&settings.step_stages, None)?;
+    validate_primary_params(settings.primary_params.as_ref())?;
     if !matches!(
         settings.preview_patch.as_str(),
         "auto" | "live" | "manual" | "off"
@@ -5415,6 +5469,72 @@ fn validate_bit_depth_engine(
     {
         return Err(AppError::Validation(
             "This engine does not support 16-bit output. Update LocalSR or choose 8-bit output."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The step whose parameters the main model's stage carries (`primary_params`).
+const PRIMARY_PARAMS_STEP: &str = "upscale";
+/// The engine feature that runs photo bundles (Kandinsky ImageSR).
+pub(crate) const PHOTO_BUNDLE_FEATURE: &str = "image_kandinsky_sr";
+/// Kandinsky ImageSR's creativity (`steps.json`): it changes the picture, never the work.
+pub(crate) const CREATIVITY_PARAM: &str = "creativity";
+
+/// The main model's stage parameters are parameters of the `upscale` step, valid by the
+/// registry's bounds. Which model may carry them is checked with the catalog at start.
+fn validate_primary_params(
+    params: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> AppResult<()> {
+    let Some(params) = params else {
+        return Ok(());
+    };
+    crate::steps::registry()
+        .validate_stage_params(PRIMARY_PARAMS_STEP, Some(params))
+        .map_err(AppError::Validation)?;
+    if params.contains_key("output_scale") {
+        return Err(AppError::Validation(
+            "the output scale is a setting of its own, not a stage parameter".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// The main model's stage keeps the parameters its model declares (Kandinsky ImageSR's
+/// creativity) and no others: the setting stays saved for when that model is chosen again,
+/// and every other main model takes none.
+fn keep_declared_primary_params(
+    catalog: &crate::types::CatalogManifest,
+    input: &mut StartBatchInput,
+) {
+    let declared = crate::catalog::photo_model(catalog, &input.model_id)
+        .filter(|_| input.task == "upscale")
+        .map(|bundle| bundle.parameters.as_slice())
+        .unwrap_or_default();
+    if let Some(params) = input.primary_params.as_mut() {
+        params.retain(|name, _| declared.contains(name));
+    }
+    if input
+        .primary_params
+        .as_ref()
+        .is_some_and(|params| params.is_empty())
+    {
+        input.primary_params = None;
+    }
+}
+
+/// A photo bundle runs only on an engine that lists its feature.
+fn validate_photo_bundle_engine(
+    catalog: &crate::types::CatalogManifest,
+    input: &StartBatchInput,
+    engine: Option<&crate::types::EngineInfo>,
+) -> AppResult<()> {
+    if crate::catalog::photo_model(catalog, &input.model_id).is_some()
+        && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == PHOTO_BUNDLE_FEATURE))
+    {
+        return Err(AppError::Validation(
+            "This engine cannot run Kandinsky ImageSR. Update LocalSR or choose another model."
                 .into(),
         ));
     }
@@ -5688,6 +5808,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         selected_video_model_id: input.video_model_id.clone(),
         fix_stages: input.fix_stages.clone(),
         step_stages: input.step_stages.clone(),
+        primary_params: input.primary_params.clone(),
         custom_model_path: input.custom_model_path.clone(),
         output_scale: input.output_scale,
         output_directory: input.output_directory.clone(),
@@ -5797,7 +5918,10 @@ fn upscale_skips_sr(input: &StartBatchInput) -> bool {
         return false;
     }
     match input.task.as_str() {
-        "upscale" => input.output_scale == 1,
+        // Kandinsky ImageSR has a mode of its own at the same size.
+        "upscale" => {
+            input.output_scale == 1 && !crate::catalog::photo_model_runs_at_1x(&input.model_id)
+        }
         "video" => {
             let temporal = input.video_model_id != "frame_by_frame";
             if temporal && input.video_target_resolution > 0 {
@@ -6120,6 +6244,33 @@ fn resolve_model_selection_with(
             ));
         }
         (path.to_string_lossy().into_owned(), None)
+    } else if let Some(bundle) = crate::catalog::photo_model(&catalog, &input.model_id) {
+        // Kandinsky ImageSR: a bundle directory, resolved from the installed catalog entry.
+        if restoring || input.task != "upscale" {
+            return Err(AppError::Validation(format!(
+                "{} runs in Upscale on photos",
+                bundle.name.split(" — ").next().unwrap_or(&bundle.name)
+            )));
+        }
+        let largest = bundle.scales.iter().copied().max().unwrap_or(1);
+        if input.output_scale > largest {
+            return Err(AppError::Validation(format!(
+                "the selected model supports output scales up to {largest}×"
+            )));
+        }
+        let path = match bundle.installed_path.as_deref() {
+            Some(path) if bundle.installed && !path.is_empty() => path.to_owned(),
+            _ => {
+                let Some(missing) = missing.as_deref_mut() else {
+                    return Err(AppError::Validation(
+                        "download and verify the selected model first".into(),
+                    ));
+                };
+                missing.push(bundle.model_id.clone());
+                String::new()
+            }
+        };
+        (path, None)
     } else {
         let model = catalog
             .models
@@ -6742,7 +6893,15 @@ fn image_pipeline_stages(
         fix: primary_selection.map(|stage| stage.fix.clone()),
         model_id: Some(model_id.to_owned()),
         model_path: Some(model_path.to_owned()),
-        params: primary_selection.and_then(|stage| stage.params.clone()),
+        params: if restoring {
+            primary_selection.and_then(|stage| stage.params.clone())
+        } else {
+            // Kandinsky ImageSR's creativity; start validation lets no other model carry any.
+            input
+                .primary_params
+                .clone()
+                .filter(|params| !params.is_empty())
+        },
         mask_path: primary_selection.and_then(|stage| stage.mask_path.clone()),
         ..Default::default()
     });
@@ -6804,11 +6963,17 @@ pub(crate) fn patch_plan(
             .is_none_or(|step| step.media.iter().any(|media| media == "image"))
     });
     input.device = resolve_device(state, &input.device)?;
+    keep_declared_primary_params(&*lock(&state.catalog)?, &mut input);
     validate_start_input(&input, external_codecs_available(state))?;
     validate_bit_depth_engine(&input, lock(&state.engine)?.as_ref())?;
     validate_fix_engine(&input, lock(&state.engine)?.as_ref())?;
     validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
     validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
+    validate_photo_bundle_engine(
+        &*lock(&state.catalog)?,
+        &input,
+        lock(&state.engine)?.as_ref(),
+    )?;
     // A step that needs paint gets the photo's mask, as the photo's job would.
     let input = input_for_photo(state, &input, media, true)?;
     let mut missing = Vec::new();
@@ -6966,6 +7131,13 @@ fn output_ending(input: &StartBatchInput) -> (String, &str) {
         }
         "video" if input.video_slow_motion => format!("_video_{}x_slow", input.output_scale),
         "video" => format!("_video_{}x", input.output_scale),
+        // Kandinsky ImageSR's x1 enhances the photo at its own size.
+        "upscale"
+            if input.output_scale == 1
+                && crate::catalog::photo_model_runs_at_1x(&input.model_id) =>
+        {
+            "_enhanced".to_owned()
+        }
         _ => format!("_upscaled_{}x", input.output_scale),
     };
     if input.name_by_model && input.task != "video" {
@@ -7248,12 +7420,8 @@ fn authorized_result(state: &AppState, requested: &str) -> AppResult<PathBuf> {
 fn remove_catalog_bundle(state: &AppState, model_id: &str) -> AppResult<bool> {
     let target = {
         let catalog = lock(&state.catalog)?;
-        let bundles: Vec<&crate::types::CatalogVideoModel> = catalog
-            .video_models
-            .iter()
-            .chain(&catalog.interpolation_models)
-            .chain(&catalog.audio_models)
-            .collect();
+        let bundles: Vec<&crate::types::CatalogVideoModel> =
+            crate::catalog::bundles(&catalog).collect();
         let Some(model) = bundles.iter().find(|item| item.model_id == model_id) else {
             return Ok(false);
         };
@@ -7307,6 +7475,7 @@ pub fn open_model_license(
     state: State<'_, Arc<AppState>>,
     model_id: String,
     source: Option<bool>,
+    part: Option<String>,
 ) -> AppResult<()> {
     let catalog = lock(&state.catalog)?;
     let (license_url, source_url) = if let Some(model) = catalog
@@ -7315,14 +7484,17 @@ pub fn open_model_license(
         .find(|model| model.model_id == model_id)
     {
         (model.license_url.as_str(), model.source_url.as_str())
-    } else if let Some(model) = catalog
-        .video_models
-        .iter()
-        .chain(&catalog.interpolation_models)
-        .chain(&catalog.audio_models)
-        .find(|model| model.model_id == model_id)
+    } else if let Some(model) =
+        crate::catalog::bundles(&catalog).find(|model| model.model_id == model_id)
     {
-        (model.license_url.as_str(), model.source_url.as_str())
+        // A bundle's parts carry licences of their own (Kandinsky ImageSR: MIT, Apache-2.0).
+        let own = part
+            .as_deref()
+            .and_then(|name| model.licenses.iter().find(|license| license.part == name));
+        match own {
+            Some(license) => (license.url.as_str(), model.source_url.as_str()),
+            None => (model.license_url.as_str(), model.source_url.as_str()),
+        }
     } else {
         return Err(AppError::Validation("Unknown model".into()));
     };

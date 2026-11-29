@@ -71,6 +71,22 @@
   it runs on the CPU (also for DirectML and OpenVINO devices), and is not offered on a
   device with less; on the CPU a 12 MP photo takes about 7 s. Not for video, and not
   saved in recipes.
+- **Kandinsky ImageSR 2.0 (Labs).** A new kind of upscale model for photos, under
+  Generative · Labs in the Model library (Models…). It redraws the photo in one step and
+  adds fine detail of its own (hairs, skin, fabric) at 2× or 4× (3× is made at 4× and
+  resized), or at Same size, where the file ends in `_enhanced`. The detail is made up to fit
+  the photo, so the result is less true to the original than the other upscalers' are. Under
+  the model's name, Creativity has three stops: Faithful, Balanced (the start) and Creative.
+  At 4× the model redraws faces at every stop, so they are not the real people, and at
+  Creative they look older. Clear lettering stays exact; at Creative, damaged lettering can
+  turn into other letters (in one test "903-A" became "9035A"). Two variants: Q8 (4.4 GB; a
+  Mac with 16 GB of memory or a graphics card with 10 GB) and BF16 (8.1 GB; a Mac with 24 GB
+  or a card with 16 GB). It works in tiles of 1024 pixels of the result and is much slower
+  than the other upscalers: on an M1 Pro with 16 GB (Q8) about 1 minute for a 1 MP photo at
+  Same size, 3 minutes at 2× and 13 minutes at 4×. Not on the CPU, DirectML, Intel or OpenVINO
+  devices, and not for video. Quick and Best never choose it. Recipes save the model and its
+  creativity, the preview waits for Update preview until your computer has timed the model,
+  and a Mac that cannot hold a variant says what it needs.
 - **Fix strength.** A ticked Blur, JPEG artifacts (Compression on a video) or Noise row
   now shows how strongly its fix is applied: Full, Medium or Light. Click the value to
   choose. Light and Medium mix the fixed picture with the picture before the fix, so

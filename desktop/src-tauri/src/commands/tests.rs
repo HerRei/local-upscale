@@ -851,6 +851,7 @@ fn input(task: &str) -> StartBatchInput {
         video_clean_audio: false,
         video_audio_model: String::new(),
         step_stages: Vec::new(),
+        primary_params: None,
     }
 }
 
@@ -9412,4 +9413,301 @@ fn a_portable_copy_opens_the_download_page_at_its_section() {
         download_page_for(&AppPaths::portable_under(directory.path())),
         "https://localsr.com/download/#portable"
     );
+}
+
+mod kandinsky {
+    use super::*;
+
+    const Q8: &str = "kandinsky_imagesr_2_q8";
+
+    /// The estimate state with Kandinsky ImageSR Q8 installed or not, and the engine's feature.
+    fn kandinsky_state(installed: bool) -> (tempfile::TempDir, Arc<AppState>, String) {
+        let (directory, state) = estimate_state();
+        let bundle = directory.path().join("kandinsky_imagesr_2");
+        fs::create_dir_all(&bundle).unwrap();
+        let bundle = bundle.to_string_lossy().into_owned();
+        for model in &mut lock(&state.catalog).unwrap().photo_models {
+            if model.model_id == Q8 {
+                model.installed = installed;
+                model.installed_path = installed.then(|| bundle.clone());
+            }
+        }
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push(PHOTO_BUNDLE_FEATURE.into());
+        (directory, state, bundle)
+    }
+
+    fn creativity(value: i64) -> Option<serde_json::Map<String, serde_json::Value>> {
+        Some(serde_json::Map::from_iter([(
+            CREATIVITY_PARAM.into(),
+            serde_json::json!(value),
+        )]))
+    }
+
+    fn photo(
+        scale: u32,
+        params: Option<serde_json::Map<String, serde_json::Value>>,
+    ) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            model_id: Q8.into(),
+            output_scale: scale,
+            primary_params: params,
+            ..input("upscale")
+        }
+    }
+
+    fn next_request(state: &AppState) -> serde_json::Value {
+        let job = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        serde_json::from_str(&job.request_json).unwrap()
+    }
+
+    fn primary(request: &serde_json::Value) -> &serde_json::Value {
+        request["data"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|stage| stage["role"] == "primary")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_job_sends_the_bundle_directory_and_its_creativity() {
+        let (_directory, state, bundle) = kandinsky_state(true);
+        start_jobs_checked(&state, photo(2, creativity(6))).unwrap();
+        let request = next_request(&state);
+        assert_eq!(request["data"]["model_path"], bundle.as_str());
+        assert_eq!(request["data"]["output_scale"], 2);
+        let stage = primary(&request);
+        assert_eq!(stage["kind"], "upscale");
+        assert_eq!(stage["model_id"], Q8);
+        assert_eq!(stage["model_path"], bundle.as_str());
+        assert_eq!(stage["params"], serde_json::json!({"creativity": 6}));
+    }
+
+    #[test]
+    fn upscale_at_one_times_runs_its_own_x1() {
+        let (_directory, state, _bundle) = kandinsky_state(true);
+        let input = photo(1, None);
+        assert!(!upscale_skips_sr(&input));
+        assert!(upscale_skips_sr(&StartBatchInput {
+            model_id: "hat_s_x4".into(),
+            ..input.clone()
+        }));
+        start_jobs_checked(&state, input).unwrap();
+        let request = next_request(&state);
+        assert_eq!(request["data"]["output_scale"], 1);
+        assert_eq!(primary(&request)["model_id"], Q8);
+        assert!(primary(&request).get("params").is_none());
+    }
+
+    #[test]
+    fn another_upscaler_never_gets_the_saved_creativity() {
+        let (_directory, state, _bundle) = kandinsky_state(true);
+        let mut other = photo(4, creativity(7));
+        other.model_id = "hat_s_x4".into();
+        start_jobs_checked(&state, other).unwrap();
+        assert!(primary(&next_request(&state)).get("params").is_none());
+    }
+
+    #[test]
+    fn a_creativity_above_eight_is_refused() {
+        let (_directory, state, _bundle) = kandinsky_state(true);
+        let error = start_jobs_checked(&state, photo(2, creativity(9)))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("creativity"), "{error}");
+    }
+
+    #[test]
+    fn an_engine_without_the_feature_or_a_missing_bundle_is_refused() {
+        let (_directory, state, _bundle) = kandinsky_state(true);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != PHOTO_BUNDLE_FEATURE);
+        let error = start_jobs_checked(&state, photo(2, None))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cannot run Kandinsky ImageSR"), "{error}");
+
+        let (_directory, state, _bundle) = kandinsky_state(false);
+        let error = start_jobs_checked(&state, photo(2, None))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("download and verify"), "{error}");
+        let mut missing = Vec::new();
+        resolve_model_selection_with(&state, &photo(2, None), Some(&mut missing)).unwrap();
+        assert_eq!(missing, [Q8]);
+    }
+
+    #[test]
+    fn faces_video_restore_and_scales_above_four_are_refused() {
+        let (_directory, state, _bundle) = kandinsky_state(true);
+        let mut faces = photo(4, None);
+        faces.enable_face_model = true;
+        assert!(resolve_model_selection(&state, &faces).is_err());
+        let mut video = photo(2, None);
+        video.task = "video".into();
+        let error = resolve_model_selection(&state, &video)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("runs in Upscale on photos"), "{error}");
+        let error = resolve_model_selection(&state, &photo(6, None))
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(error.contains("up to 4×"), "{error}");
+    }
+
+    #[test]
+    fn a_queued_job_is_sent_with_the_bundle_of_the_day() {
+        let (directory, state, bundle) = kandinsky_state(true);
+        start_jobs_checked(&state, photo(2, creativity(3))).unwrap();
+        let queued = next_request(&state);
+        assert_eq!(primary(&queued)["model_path"], bundle.as_str());
+        let moved = directory.path().join("moved").join("kandinsky_imagesr_2");
+        fs::create_dir_all(&moved).unwrap();
+        let moved = moved.to_string_lossy().into_owned();
+        for model in &mut lock(&state.catalog).unwrap().photo_models {
+            if model.model_id == Q8 {
+                model.installed_path = Some(moved.clone());
+            }
+        }
+        for batch in [false, true] {
+            let mut sent = queued.clone();
+            if batch {
+                sent = serde_json::json!({"type": "image_batch_request", "data": {"jobs": [sent["data"].clone()]}});
+            }
+            use_current_programs(&state, &mut sent).unwrap();
+            let job = if batch {
+                serde_json::json!({"data": sent["data"]["jobs"][0].clone()})
+            } else {
+                sent.clone()
+            };
+            assert_eq!(primary(&job)["model_path"], moved.as_str());
+            assert_eq!(job["data"]["model_path"], moved.as_str());
+            assert_eq!(
+                primary(&job)["params"],
+                serde_json::json!({"creativity": 3})
+            );
+        }
+        for model in &mut lock(&state.catalog).unwrap().photo_models {
+            if model.model_id == Q8 {
+                model.installed = false;
+                model.installed_path = None;
+            }
+        }
+        let mut sent = queued;
+        let error = use_current_programs(&state, &mut sent)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Choose or download the required models before starting."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_preview_patch_runs_the_same_stage_and_names_a_missing_bundle() {
+        let (_directory, state, bundle) = kandinsky_state(true);
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        let plan = patch_plan(&state, photo(2, creativity(5)), &media).unwrap();
+        let stage = plan
+            .stages
+            .iter()
+            .find(|s| s.role.as_deref() == Some("primary"))
+            .unwrap();
+        assert_eq!(stage.model_path.as_deref(), Some(bundle.as_str()));
+        assert_eq!(stage.params, creativity(5));
+        assert_eq!(plan.output_scale, 2);
+
+        let (_directory, state, _bundle) = kandinsky_state(false);
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        let plan = patch_plan(&state, photo(2, None), &media).unwrap();
+        assert_eq!(plan.missing, [Q8]);
+    }
+
+    #[test]
+    fn a_recipe_keeps_its_creativity_on_the_upscale_stage_from_zero_to_eight() {
+        let base = serde_json::json!({"id":"r", "name":"r", "task":"upscale", "model_id":Q8,
+            "output_scale":1, "tile_size":128, "halo":16, "precision":"fp32", "safe_memory":true});
+        let mut recipe: Recipe = serde_json::from_value(base).unwrap();
+        for (creativity, valid) in [(0, true), (4, true), (8, true), (9, false), (-1, false)] {
+            recipe.stages = serde_json::from_value(serde_json::json!([
+                {"kind":"restore","model_id":"noise","fix":"noise"},
+                {"kind":"upscale","model_id":Q8,"params":{"creativity":creativity}}
+            ]))
+            .unwrap();
+            assert_eq!(
+                validate_recipe_stages(&recipe).is_ok(),
+                valid,
+                "{creativity}"
+            );
+        }
+        recipe.stages = serde_json::from_value(serde_json::json!([
+            {"kind":"upscale","model_id":Q8,"params":{"creativity":2.5}}
+        ]))
+        .unwrap();
+        assert!(validate_recipe_stages(&recipe).is_err());
+    }
+
+    #[test]
+    fn its_x1_result_is_named_enhanced_and_its_upscales_as_usual() {
+        assert_eq!(output_ending(&photo(1, None)).0, "_enhanced");
+        assert_eq!(output_ending(&photo(2, None)).0, "_upscaled_2x");
+        let mut other = photo(1, None);
+        other.model_id = "hat_s_x4".into();
+        assert_eq!(output_ending(&other).0, "_upscaled_1x");
+    }
+
+    #[test]
+    fn the_catalog_lists_both_variants_as_photo_bundles_with_their_licences() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        let ids: Vec<_> = catalog
+            .photo_models
+            .iter()
+            .map(|m| m.model_id.as_str())
+            .collect();
+        assert_eq!(ids, [Q8, "kandinsky_imagesr_2_bf16"]);
+        for model in &catalog.photo_models {
+            assert_eq!(model.scales, [1, 2, 4]);
+            assert_eq!(model.parameters, [CREATIVITY_PARAM]);
+            assert_eq!(model.license_name, "MIT AND Apache-2.0");
+            assert!(model.attribution_required);
+            let parts: Vec<_> = model
+                .licenses
+                .iter()
+                .map(|l| l.license_name.as_str())
+                .collect();
+            assert_eq!(parts, ["MIT", "Apache-2.0"]);
+            assert!(crate::catalog::photo_model_runs_at_1x(&model.model_id));
+        }
+        assert!(!crate::catalog::photo_model_runs_at_1x("hat_s_x4"));
+        assert_eq!(
+            crate::catalog::bundles(&catalog)
+                .filter(|model| model.family == "kandinsky_imagesr_2")
+                .count(),
+            2
+        );
+    }
 }

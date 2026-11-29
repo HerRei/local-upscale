@@ -37,7 +37,10 @@ pub fn work_profile(
             .and_then(Value::as_str)
             .is_some_and(|kind| kind != "spandrel_image");
     let output_scale_one = data.get("output_scale").and_then(Value::as_u64) == Some(1);
+    // Kandinsky ImageSR runs its own 1024 px tiles at x1, x2 or x4, whatever the tile setting.
+    let photo_bundle = (!video).then(|| photo_bundle_factor(data)).flatten();
     let skipped_upscale_stage = output_scale_one
+        && photo_bundle.is_none()
         && data
             .get("stages")
             .and_then(Value::as_array)
@@ -99,6 +102,11 @@ pub fn work_profile(
         // extrapolate a small clip's speed to an unmeasured 4K configuration.
         data.insert("input_shape".into(), json!([width, height]));
         count
+    } else if let Some(factor) = photo_bundle {
+        // Its own tiles, so the tile and halo settings are no part of the work.
+        data.remove("tile_size");
+        data.remove("halo");
+        photo_bundle_tiles(width, height, factor) as f64
     } else if dereflect {
         // Reflections' tiles take most of such a job, and their number follows the photo's
         // shape, not the upscaler's tile size.
@@ -111,11 +119,13 @@ pub fn work_profile(
     if let Some(stages) = data.get_mut("stages").and_then(Value::as_array_mut) {
         for stage in stages.iter_mut().filter_map(Value::as_object_mut) {
             stage.remove("mask_path");
+            // Kandinsky ImageSR's creativity picks the timestep of its one step: the same work.
             let emptied = stage
                 .get_mut("params")
                 .and_then(Value::as_object_mut)
                 .is_some_and(|params| {
                     params.remove(crate::commands::LOWLIGHT_STRENGTH_PARAM);
+                    params.remove(crate::commands::CREATIVITY_PARAM);
                     params.is_empty()
                 });
             if emptied {
@@ -139,6 +149,49 @@ pub fn work_profile(
     }
     data.insert("input_hdr".into(), json!(hdr));
     (message.to_string(), units)
+}
+
+/// Kandinsky ImageSR's output tile (`TILE_SIZE` in the engine) and its overlap of a quarter.
+const PHOTO_BUNDLE_TILE: u32 = 1024;
+
+/// The factor a photo job's main photo bundle runs at: x1 at 1×, else the smallest of x2 and
+/// x4 that reaches the scale (`factor_for` in the engine). None without such a model.
+fn photo_bundle_factor(data: &serde_json::Map<String, Value>) -> Option<u32> {
+    let scales = data
+        .get("stages")
+        .and_then(Value::as_array)?
+        .iter()
+        .find(|stage| stage["kind"] == "upscale")
+        .and_then(|stage| stage["model_id"].as_str())
+        .and_then(crate::catalog::photo_bundle_scales)?;
+    let scale = data
+        .get("output_scale")
+        .and_then(Value::as_u64)
+        .unwrap_or(4);
+    Some(if scale <= 1 && scales.contains(&1) {
+        1
+    } else if scale <= 2 {
+        2
+    } else {
+        4
+    })
+}
+
+/// Tiles along one side: every `stride`, the last flush with the end (`tile_positions`).
+fn tile_count(length: u32, tile: u32, stride: u32) -> u64 {
+    if length <= tile {
+        return 1;
+    }
+    let span = length - tile;
+    let count = span.div_ceil(stride);
+    u64::from(count) + u64::from((count - 1) * stride + tile < length)
+}
+
+/// The engine's tiles for a photo of `width` x `height` at `factor` (`plan_tiles`).
+fn photo_bundle_tiles(width: u32, height: u32, factor: u32) -> u64 {
+    let lq_tile = PHOTO_BUNDLE_TILE / factor.max(1);
+    let stride = (lq_tile * 3 / 4).max(1);
+    tile_count(width, lq_tile, stride) * tile_count(height, lq_tile, stride)
 }
 
 /// The edit's output size, the same fit and 32 px alignment as the engine's `edit_dimensions`.
@@ -355,6 +408,44 @@ mod tests {
             work_profile(&edit(None, 4, 512), 0, 0, 0, ""),
             (String::new(), 0.0)
         );
+    }
+
+    fn kandinsky(scale: u32, creativity: Option<u32>, tile: u32) -> String {
+        let mut stage = json!({"kind":"upscale","role":"primary","model_id":"kandinsky_imagesr_2_q8","model_path":"/m/kandinsky_imagesr_2"});
+        if let Some(value) = creativity {
+            stage["params"] = json!({"creativity": value});
+        }
+        json!({"type":"job_request","data":{"model_path":"/m/kandinsky_imagesr_2","device":"mps","tile_size":tile,"halo":16,"output_scale":scale,"image_path":"a.png","stages":[stage]}}).to_string()
+    }
+
+    #[test]
+    fn kandinsky_counts_its_own_tiles_and_its_creativity_costs_nothing() {
+        // The engine's tiles of a 1220 x 820 photo: 2 at x1, 6 at x2, 28 at x4 (3× runs x4).
+        for (scale, tiles) in [(1, 2.0), (2, 6.0), (3, 28.0), (4, 28.0)] {
+            assert_eq!(
+                work_profile(&kandinsky(scale, None, 256), 1220, 820, 0, "").1,
+                tiles
+            );
+        }
+        // 1× is Kandinsky's own x1, not a skipped upscale.
+        let (key, _) = work_profile(&kandinsky(1, None, 256), 1220, 820, 0, "");
+        assert!(key.contains("kandinsky_imagesr_2_q8"), "{key}");
+        let key =
+            |creativity, tile| work_profile(&kandinsky(2, creativity, tile), 1220, 820, 0, "").0;
+        assert_eq!(key(None, 256), key(Some(0), 256));
+        assert_eq!(key(Some(8), 256), key(Some(0), 512));
+        assert_ne!(
+            key(None, 256),
+            work_profile(&kandinsky(4, None, 256), 1220, 820, 0, "").0
+        );
+    }
+
+    #[test]
+    fn kandinsky_tiles_follow_the_engine_grid() {
+        assert_eq!(photo_bundle_tiles(1024, 1024, 1), 1);
+        assert_eq!(photo_bundle_tiles(1025, 100, 1), 2);
+        assert_eq!(photo_bundle_tiles(1160, 864, 4), 30);
+        assert_eq!(photo_bundle_tiles(2000, 3001, 2), 5 * 8);
     }
 
     #[test]

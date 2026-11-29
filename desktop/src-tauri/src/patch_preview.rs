@@ -60,6 +60,8 @@ pub struct SlotBook {
     ran_from: usize,
     /// Low light's analysis the run uses (`analysis_key`); empty without Low light.
     analysis: String,
+    /// The scale the slot's square is made at: a photo bundle's time is kept per mode.
+    output_scale: u32,
     /// Reflections' tiles under the square (`tile_keys`) and how many of them the run works
     /// out; empty without Reflections.
     tiles: Vec<String>,
@@ -327,6 +329,24 @@ fn apply_replace(input: &mut StartBatchInput, replace: &PatchReplace) {
 
 /// Whether a request for `mode` runs now: Some(true) runs, Some(false) waits for a click
 /// and None is refused. `estimate` is the predicted seconds of the steps that would run.
+/// Under what a step's patch time is kept: the model, and for a photo bundle (Kandinsky
+/// ImageSR) also its mode, x1, x2 or x4: its square is one tile at x1 and x2 and four at x4.
+fn timing_key(model_id: &str, output_scale: u32) -> String {
+    match crate::catalog::photo_bundle_scales(model_id) {
+        Some(scales) => {
+            let factor = if output_scale <= 1 && scales.contains(&1) {
+                1
+            } else if output_scale <= 2 {
+                2
+            } else {
+                4
+            };
+            format!("{model_id}@x{factor}")
+        }
+        None => model_id.to_owned(),
+    }
+}
+
 fn runs_by_itself(mode: &str, force: bool, estimate: f64) -> Option<bool> {
     match mode {
         "off" => None,
@@ -606,19 +626,37 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                 per_tile.unwrap_or(0.0) * tiles_to_run as f64
             } else {
                 database
-                    .patch_seconds(&step.model_id, &device)?
+                    .patch_seconds(&timing_key(&step.model_id, output_scale), &device)?
                     .unwrap_or(0.0)
             };
         }
         seconds
     };
+    // A photo bundle (Kandinsky ImageSR) loads 4 to 8 GB and takes tens of seconds a tile: an
+    // unknown time would count 0, so under Automatic its first look on this device waits for
+    // `Update preview`, with no time on the button. Once timed, the rule of every step decides.
+    let untimed_bundle = {
+        let database = lock(&state.database)?;
+        let mut untimed = false;
+        for step in template.iter().take(runnable).skip(shown + mixed) {
+            if crate::catalog::photo_bundle_scales(&step.model_id).is_some()
+                && database
+                    .patch_seconds(&timing_key(&step.model_id, output_scale), &device)?
+                    .is_none()
+            {
+                untimed = true;
+            }
+        }
+        untimed
+    };
+    let estimate = if untimed_bundle { 0.0 } else { estimate };
     let mut wait = match runs_by_itself(&mode, ask.force, estimate) {
         None => {
             return Err(AppError::Validation(
                 "The preview patch is turned off in Settings.".into(),
             ))
         }
-        Some(runs) => !runs,
+        Some(runs) => !runs || (untimed_bundle && mode == "auto" && !ask.force),
     };
     // Under Automatic, Reflections with a tile to run waits for `Update preview` whatever its
     // time: a tile loads up to 13 GB and takes about 12 s, and before it is measured it counts 0.
@@ -718,6 +756,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         slot_book.device = device;
         slot_book.ran_from = shown;
         slot_book.analysis = analysis;
+        slot_book.output_scale = output_scale;
         slot_book.tiles = tiles;
         slot_book.tiles_to_run = tiles_to_run;
         slot_book.patch_id = if run { patch_id } else { String::new() };
@@ -835,10 +874,16 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
             let worked = index >= slot_book.ran_from;
             let analysis = worked.then(|| slot_book.analysis.clone());
             let tiles = worked.then(|| (slot_book.tiles.clone(), slot_book.tiles_to_run));
-            (step, slot_book.device.clone(), analysis, tiles)
+            (
+                step,
+                slot_book.device.clone(),
+                analysis,
+                tiles,
+                slot_book.output_scale,
+            )
         })
     };
-    let Some((Some((model_id, kind)), device, analysis, tiles)) = known else {
+    let Some((Some((model_id, kind)), device, analysis, tiles, output_scale)) = known else {
         return Ok(());
     };
     let lowlight = kind == LOWLIGHT_STEP;
@@ -855,7 +900,11 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
             lock(&state.patch)?.tiled(&tiles);
         }
     } else if !cached {
-        lock(&state.database)?.record_patch_seconds(&model_id, &device, elapsed)?;
+        lock(&state.database)?.record_patch_seconds(
+            &timing_key(&model_id, output_scale),
+            &device,
+            elapsed,
+        )?;
     }
     if let (true, Some(analysis)) = (lowlight, analysis) {
         let mut book = lock(&state.patch)?;

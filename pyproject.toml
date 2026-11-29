@@ -126,6 +126,7 @@ where = ["src"]
 "localsr.image_models.heart" = ["*.md"]
 "localsr.image_models.nerve" = ["*.md"]
 "localsr.image_models.pulse" = ["*.md"]
+"localsr.image_models.kandinsky_sr" = ["*.md", "LICENSE"]
 "localsr.video_models.rife" = ["*.md"]
 "localsr.video_models.flashvsr" = ["*.safetensors", "*.md", "LICENSE", "LICENSES/*.txt"]
 "localsr.video_models.seedvr2" = [

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
   import AdvancedSettings from './AdvancedSettings.svelte';
+  import CreativityRow from './CreativityRow.svelte';
   import FixList from './FixList.svelte';
   import HelpTip from './HelpTip.svelte';
   import ModelCredit from './ModelCredit.svelte';
@@ -32,10 +33,13 @@
     displayName,
     fitFor,
     FIT_LABELS,
+    photoModel,
+    photoModelRunsAt1x,
     resultFps,
     slowMotionApplies,
     type PlanStage,
   } from './lib/plan';
+  import { CREATIVITY_PARAM, creativityOf, photoModelNeeds } from './lib/photoBundles';
   import { planMarks } from './lib/jobSteps';
   import { planLine } from './lib/planLine';
   import {
@@ -161,6 +165,8 @@
     hasNothingToRun,
     nothingToRunReason,
     temporalUnavailableReason,
+    chosenPhotoModel,
+    photoModelReason,
     fixPlanSupported,
     downloads,
     flashVideo,
@@ -263,6 +269,7 @@
       stage.videoModel ??
       stage.interpolationModel ??
       stage.audioModel ??
+      stage.photoModel ??
       stage.editModel
     );
   }
@@ -270,6 +277,7 @@
   function stageName(stage: PlanStage): string {
     if (stage.model) return displayName(stage.model);
     if (stage.videoModel) return videoModelShortName(stage.videoModel);
+    if (stage.photoModel) return videoModelShortName(stage.photoModel);
     if (stage.interpolationModel) return stage.interpolationModel.name.split(' — ')[0];
     if (stage.audioModel) return stage.audioModel.name.split(' — ')[0];
     if (stage.kind === 'dereflect') return DEREFLECT_FAMILY.label;
@@ -424,9 +432,24 @@
       ]
         .filter(Boolean)
         .join(' · ')
-    : primaryStage?.videoModel
+    : primaryStage?.videoModel || primaryStage?.photoModel
       ? 'Labs'
       : '';
+  // Kandinsky ImageSR: its one control, and what the popover says of where it runs.
+  $: creativityShown =
+    Boolean(primaryStage?.photoModel) &&
+    Boolean(primaryStage?.photoModel?.parameters?.includes(CREATIVITY_PARAM));
+  $: creativityFacts = primaryStage?.photoModel
+    ? [
+        'Labs',
+        primaryStage.photoModel.installed
+          ? ''
+          : `${formatBytes(primaryStage.photoModel.total_size_bytes)} download`,
+        photoModelNeeds(primaryStage.photoModel, settings.device_id),
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
   $: fps = selectedMedia?.fps ?? 0;
   $: baseFps = scanRate(scanSelected, fieldOrder, fps);
   $: outputFps =
@@ -553,7 +576,12 @@
               on:click={() => {
                 // A video has this one task; pressing it again must not reset the setup.
                 if (settings.task !== 'video')
-                  setTask(settings.output_scale === 1 ? 'denoise' : 'upscale');
+                  setTask(
+                    settings.output_scale === 1 &&
+                      !photoModelRunsAt1x(photoModel(snapshot, settings.selected_model_id))
+                      ? 'denoise'
+                      : 'upscale',
+                  );
               }}>Upscale & restore</button
             >
             <button
@@ -747,7 +775,9 @@
                     ? `Smaller output takes less time and memory. For a first test, try 256 or 512 px.${flashVideo ? ' FlashVSR works best up to 4× the source: above that, it runs at 4× and resizes the rest.' : ''}`
                     : settings.task === 'video'
                       ? `Same size keeps the resolution and runs only the fixes you picked. With nothing picked, only De-flicker, Frame rate and Clean up audio run. 2× to 4× enlarges the result after the fixes. A 2× or 3× choice on a ${sizeMaxScale}× model resizes down afterwards.`
-                      : `Same size keeps the pixel size and runs only the fixes you picked. 2× to 4× enlarges the result after the fixes. The model always works at its own ${sizeMaxScale}× scale; a smaller choice resizes that result down afterwards, so it saves no time.`}
+                      : chosenPhotoModel
+                        ? 'Same size redraws the photo with more detail and keeps its pixel size. 2× and 4× enlarge it; 3× is made at 4× and resized down, so it takes as long as 4×. The fixes you picked run first. For the fixes alone, press Quick or Best.'
+                        : `Same size keeps the pixel size and runs only the fixes you picked. 2× to 4× enlarges the result after the fixes. The model always works at its own ${sizeMaxScale}× scale; a smaller choice resizes that result down afterwards, so it saves no time.`}
                 />
               </div>
               {#if usingTemporalVideo}
@@ -833,6 +863,19 @@
                   >
                 </div>
               </div>{/if}
+            {#if creativityShown && primaryStage?.photoModel}<CreativityRow
+                modelName={videoModelShortName(primaryStage.photoModel)}
+                value={creativityOf(settings.primary_params)}
+                disabled={settingsLocked || Boolean(photoModelReason)}
+                facts={creativityFacts}
+                canSee={patchLink === 'photo' && Boolean(primaryStage.installed)}
+                onChange={(creativity) =>
+                  updateSettings({
+                    primary_params: { ...settings.primary_params, [CREATIVITY_PARAM]: creativity },
+                  })}
+                onSee={() => seeFixOnPhoto('upscale')}
+                {radioGroupKeydown}
+              />{/if}
             {#if settings.task === 'video' && !usingTemporalVideo}<div class="panel-row">
                 <div class="panel-key">
                   <label class="panel-label" for="frame-rate">Frames</label><HelpTip
@@ -1173,6 +1216,8 @@
         <p class="inline-warning" role="status">{nothingToRunReason}</p>
       {/if}{#if usingTemporalVideo && temporalUnavailableReason}
         <p class="inline-warning" role="status">{temporalUnavailableReason}</p>
+      {/if}{#if photoModelReason}
+        <p class="inline-warning" role="status">{photoModelReason}</p>
       {/if}{#if settings.task === 'video' && !restoring && selectedMedia?.hdr_format && !hdrPreservationAvailable}
         <p class="inline-warning" role="status">
           SDR output selected. This model cannot preserve HDR.
@@ -1240,6 +1285,7 @@
             {settingsLocked}
             {restoring}
             {usingTemporalVideo}
+            ownTiles={Boolean(chosenPhotoModel)}
             {selectedModel}
             {selectedMedia}
             {editFit}

@@ -10,6 +10,10 @@
   export let selectedModel: CatalogModel | undefined;
   export let capabilities: CapabilityInfo;
   export let usingTemporalVideo: boolean;
+  /** The chosen model works in tiles of its own (Kandinsky ImageSR), as a video model does. */
+  export let ownTiles = false;
+
+  $: ownEngine = usingTemporalVideo || ownTiles;
   export let updateSettings: (patch: Partial<UiSettings>) => void;
   /** The saved defaults from Settings; hardware and low priority here apply to this session. */
   export let defaults: UiSettings | undefined = undefined;
@@ -34,7 +38,7 @@
     return groupedHardware(
       choice.task === 'edit'
         ? editingDevices(capabilities)
-        : usingTemporalVideo
+        : ownEngine
           ? capabilities.devices
           : hardwareChoices(capabilities, selectedModel?.architecture),
     );
@@ -43,7 +47,7 @@
   function hardwareValueFor(choice: UiSettings): string {
     return choice.task === 'edit'
       ? (editDevice(capabilities, choice)?.id ?? '')
-      : usingTemporalVideo
+      : ownEngine
         ? choice.device_id
         : selectedHardware(choice, capabilities, selectedModel?.architecture);
   }
@@ -98,7 +102,7 @@
       value={hardwareValue}
       on:change={(event) =>
         updateSettings(
-          settings.task === 'edit' || usingTemporalVideo
+          settings.task === 'edit' || ownEngine
             ? { device_id: event.currentTarget.value }
             : hardwarePatch(event.currentTarget.value, selectedModel?.architecture),
         )}
@@ -143,7 +147,7 @@
       >
     </p>
   {/if}
-  {#if !usingTemporalVideo && settings.task !== 'edit'}
+  {#if !ownEngine && settings.task !== 'edit'}
     <div class="field-grid">
       <div>
         <label for="tile-size">Tile</label><HelpTip
@@ -188,7 +192,7 @@
       </div>
     </div>
   {/if}
-  {#if !usingTemporalVideo && settings.task !== 'edit'}<div class="check-line">
+  {#if !ownEngine && settings.task !== 'edit'}<div class="check-line">
       <label class="check-row"
         ><input
           type="checkbox"

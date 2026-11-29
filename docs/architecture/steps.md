@@ -61,6 +61,21 @@ Each `StepDefinition` in `STEPS` declares:
 
 7. `dereflect` (Reflections, Labs, task `dereflect`, `native_bundle`) is the step whose models run in the editing runtime: phase `cleanup`, order 4, after `repair` and before `lowlight` (5) and `remove_background` (6). Its three sizes (`windowseat_q4`, `windowseat_q3`, `windowseat_q2`) are WindowSeat merged into Qwen-Image-Edit-2509 (`core/dereflect.py`). The engine works on the photo in the authors' tiles (`tile_grid`, recorded in `tests/fixtures/dereflect_grid.json` by `scripts/export_dereflect_grid.py` and mirrored by `desktop/src-tauri/src/dereflect.rs`), runs one `sd-cli --cond-file … --one-step` per tile under the edit guard, and lists the feature `image_dereflect` only when its bundled runtime's `--help` lists those options (LocalSR's runtime patch) and, on a Mac, a size has a measured peak (`UNIFIED_PEAKS`). A job with the step is counted in its tiles (`work_profile`) and never joins a photo batch; the preview patch runs the job's tiles under the square, keeps them, and under Automatic waits for a click while a tile has to run. A result of Reflections alone at Same size ends in `_dereflected`.
 
+## Main-model parameters: Kandinsky ImageSR's creativity
+
+The `upscale` step declares `creativity` (0 to 8, default 4), the one parameter of the main
+model's stage, and only a photo bundle that lists it in its `parameters` (Kandinsky ImageSR 2.0,
+Labs, catalog `photo_models`) takes it. The window keeps it in `UiSettings.primary_params`; both
+planners copy it into `StartBatchInput.primary_params` in Upscale only (`build_start_input`,
+`buildStartInput`); at start the host keeps the parameters the chosen model declares
+(`keep_declared_primary_params`), so a saved value never reaches another upscaler, and sends them
+as the main stage's `params`. The engine refuses `creativity` on any other main model. A photo
+bundle runs at 1× in Upscale too (its x1 mode: `runs_at_1x` in `pipeline.py`,
+`photo_model_runs_at_1x` in `catalog.rs`), runs only on engines that list `image_kandinsky_sr`,
+and is sent with the bundle directory installed at dispatch (`refresh_photo_bundle`). The timing
+key leaves `creativity`, the tile size and the halo out and counts the model's own 1024 px tiles
+(`work_profile`): creativity picks the timestep of the one step, not the work.
+
 ## Adding a Video Step
 
 1. Add or update the `StepDefinition` in `src/localsr/core/steps.py` with `"video"` in `media` (and `phase`, `order`, `needs_model`, `required_feature`, and any `StepParameter` entries), then run `.venv/bin/python scripts/export_desktop_steps.py` to keep `desktop/src-tauri/resources/steps.json` in sync.

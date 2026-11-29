@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::paths::AppPaths;
 use crate::{
     error::{AppError, AppResult},
-    types::CatalogManifest,
+    types::{CatalogManifest, CatalogVideoModel},
 };
 
 const CATALOG_JSON: &str = include_str!("../resources/model-catalog.json");
@@ -32,6 +32,65 @@ pub fn bundled_catalog() -> AppResult<CatalogManifest> {
     Ok(serde_json::from_str(CATALOG_JSON)?)
 }
 
+/// Every model that installs as a directory of files: video engines, frame interpolation,
+/// audio cleanup and photo bundles (Kandinsky ImageSR).
+pub fn bundles(catalog: &CatalogManifest) -> impl Iterator<Item = &CatalogVideoModel> {
+    catalog
+        .video_models
+        .iter()
+        .chain(&catalog.interpolation_models)
+        .chain(&catalog.audio_models)
+        .chain(&catalog.photo_models)
+}
+
+/// `bundles`, to change their install state.
+pub fn bundles_mut(catalog: &mut CatalogManifest) -> impl Iterator<Item = &mut CatalogVideoModel> {
+    catalog
+        .video_models
+        .iter_mut()
+        .chain(catalog.interpolation_models.iter_mut())
+        .chain(catalog.audio_models.iter_mut())
+        .chain(catalog.photo_models.iter_mut())
+}
+
+/// The photo bundle (Kandinsky ImageSR) named `model_id`.
+pub fn photo_model<'a>(
+    catalog: &'a CatalogManifest,
+    model_id: &str,
+) -> Option<&'a CatalogVideoModel> {
+    catalog
+        .photo_models
+        .iter()
+        .find(|model| model.model_id == model_id)
+}
+
+/// The native factors of the photo bundle `model_id` in the catalog shipped with this build
+/// (Kandinsky ImageSR: 1, 2, 4), or None for any other model.
+pub fn photo_bundle_scales(model_id: &str) -> Option<&'static [u32]> {
+    static BUNDLED: std::sync::OnceLock<Vec<(String, Vec<u32>)>> = std::sync::OnceLock::new();
+    BUNDLED
+        .get_or_init(|| {
+            bundled_catalog()
+                .map(|catalog| {
+                    catalog
+                        .photo_models
+                        .into_iter()
+                        .map(|model| (model.model_id, model.scales))
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .iter()
+        .find(|(id, _)| id == model_id)
+        .map(|(_, scales)| scales.as_slice())
+}
+
+/// Whether `model_id` is a photo bundle that runs at the same size itself (Kandinsky
+/// ImageSR's x1), so Upscale at 1× still runs it.
+pub fn photo_model_runs_at_1x(model_id: &str) -> bool {
+    photo_bundle_scales(model_id).is_some_and(|scales| scales.contains(&1))
+}
+
 #[cfg(test)]
 pub fn refresh_install_state(catalog: &mut CatalogManifest, paths: &AppPaths) {
     refresh_install_state_in(catalog, &paths.model_root);
@@ -49,12 +108,7 @@ pub fn refresh_install_state_in(catalog: &mut CatalogManifest, model_root: &Path
         model.installed = root_present && installed_file(&path, model.size_bytes);
         model.installed_path = model.installed.then(|| path.to_string_lossy().into_owned());
     }
-    for model in catalog
-        .video_models
-        .iter_mut()
-        .chain(catalog.interpolation_models.iter_mut())
-        .chain(catalog.audio_models.iter_mut())
-    {
+    for model in bundles_mut(catalog) {
         model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
         let bundle = model_root.join(&model.family);
         model.installed = root_present
@@ -141,6 +195,7 @@ mod tests {
                     .map(|model| &model.model_id),
             )
             .chain(catalog.audio_models.iter().map(|model| &model.model_id))
+            .chain(catalog.photo_models.iter().map(|model| &model.model_id))
         {
             assert!(ids.insert(id), "duplicate catalog id: {id}");
         }
