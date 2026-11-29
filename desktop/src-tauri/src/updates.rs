@@ -252,6 +252,8 @@ struct ReleaseStatement {
 pub struct UpdateStatus {
     pub configured: bool,
     pub managed_by_store: bool,
+    /// Where a managed install is updated: "Microsoft Store" or "Flathub". Empty otherwise.
+    pub store_name: String,
     /// The .deb: apt installs updates, the app only reports them.
     pub managed_by_package_manager: bool,
     pub channel: String,
@@ -526,10 +528,12 @@ pub fn update_status(state: State<'_, Arc<AppState>>) -> AppResult<UpdateStatus>
     if crate::distribution::managed_by_store() {
         return Ok(UpdateStatus {
             managed_by_store: true,
+            store_name: crate::distribution::store_name().into(),
             stage: "store".into(),
-            message:
-                "App and inference engine updates are provided together through Microsoft Store."
-                    .into(),
+            message: format!(
+                "App and inference engine updates are provided together through {}.",
+                crate::distribution::store_name()
+            ),
             settings_recovery: crate::settings::needs_recovery(&state.paths),
             ..Default::default()
         });
@@ -622,16 +626,14 @@ pub fn skip_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult
 #[tauri::command]
 pub fn open_store_updates(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     if !crate::distribution::managed_by_store() {
-        return Err(invalid(
-            "This installation is not managed by Microsoft Store",
-        ));
+        return Err(invalid("This installation is not managed by a store"));
     }
     if !lock(&state.runtime)?.active_job_id.is_empty() {
         return Err(invalid(
             "Finish or cancel processing before opening Store updates",
         ));
     }
-    open::that_detached("ms-windows-store://downloadsandupdates")?;
+    open::that_detached(crate::distribution::store_updates_target())?;
     Ok(())
 }
 fn launch_check_allowed(settings: &crate::types::UiSettings) -> bool {

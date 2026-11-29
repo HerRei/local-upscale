@@ -139,12 +139,7 @@ pub fn run() {
         // This plugin must be registered first. A second file-manager launch
         // is folded into the existing queue instead of starting a competing
         // worker and SQLite connection.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            let parsed = parse_forwarded_arguments(argv, &cwd);
-            if parsed.action == ImmediateAction::Run {
-                enqueue_launch_intent(app, parsed.intent);
-            }
-        }))
+        .plugin(single_instance_plugin())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -496,6 +491,21 @@ fn hide_instead_of_close(window: &tauri::Window, event: &tauri::WindowEvent) {
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (window, event);
+}
+
+/// A Flatpak may only own bus names that start with its application ID, so inside one the
+/// plugin's name is derived from that ID instead of the bundle identifier.
+fn single_instance_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    let mut builder = tauri_plugin_single_instance::Builder::new().callback(|app, argv, cwd| {
+        let parsed = parse_forwarded_arguments(argv, &cwd);
+        if parsed.action == ImmediateAction::Run {
+            enqueue_launch_intent(app, parsed.intent);
+        }
+    });
+    if let Some(id) = distribution::flatpak_app_id() {
+        builder = builder.dbus_id(id);
+    }
+    builder.build()
 }
 
 pub(crate) fn focus_main_window(app: &tauri::AppHandle) {

@@ -10,6 +10,7 @@
   let recoveryConfirmed = false;
   const downloadLine = new SingleDownloadLine();
   $: status = $updateState;
+  $: storeName = status.store_name || 'Microsoft Store';
   $: error = $updateError;
   $: inProgress = working || ['checking', 'downloading', 'installing'].includes(status.stage);
   $: sizeText = status.size ? `${(status.size / 1024 ** 2).toFixed(1)} MB` : '';
@@ -116,7 +117,7 @@
         <p>{downloadDetailText || 'Downloading…'}</p>{/if}
       {#if processing}<p class="notice">
           {status.managed_by_store
-            ? 'Finish or cancel your queue before opening Microsoft Store updates.'
+            ? `Finish or cancel your queue before opening ${storeName} updates.`
             : 'Finish or cancel your queue before installation. You can check for and download an update meanwhile.'}
         </p>{/if}
       {#if status.settings_recovery}
@@ -142,7 +143,7 @@
         {#if status.managed_by_store}<button
             class="button primary"
             disabled={processing || working}
-            on:click={() => run(api.openStoreUpdates)}>Open Microsoft Store updates</button
+            on:click={() => run(api.openStoreUpdates)}>Open {storeName} updates</button
           >
         {:else if status.stage === 'downloading'}<button
             class="button"

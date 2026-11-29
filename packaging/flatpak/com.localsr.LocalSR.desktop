@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=LocalSR
+GenericName=AI Image and Video Upscaler
+Comment=Upscale and restore photos and video on your own computer
+Exec=localsr-next %F
+Icon=com.localsr.LocalSR
+Terminal=false
+Categories=Graphics;Photography;
+Keywords=upscale;super resolution;enhance;denoise;restore;photo;video;AI;
+MimeType=image/png;image/jpeg;image/webp;image/tiff;image/bmp;image/gif;image/avif;image/x-adobe-dng;video/mp4;video/quicktime;video/x-matroska;video/webm;video/mpeg;video/mp2t;video/x-ms-wmv;video/x-ms-asf;video/x-flv;video/3gpp;video/3gpp2;video/ogg;video/x-msvideo;
+StartupNotify=true

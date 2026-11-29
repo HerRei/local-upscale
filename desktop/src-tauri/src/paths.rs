@@ -33,9 +33,15 @@ impl AppPaths {
         let preview_root = base.cache_dir().join("LocalSR").join("previews");
         std::fs::create_dir_all(&preview_root)?;
 
-        let default_output = UserDirs::new()
-            .and_then(|dirs| dirs.desktop_dir().map(Path::to_path_buf))
-            .unwrap_or_else(|| base.home_dir().to_path_buf());
+        let default_output = default_output_folder(
+            crate::distribution::is_flatpak(),
+            &shared_root,
+            UserDirs::new().and_then(|dirs| dirs.desktop_dir().map(Path::to_path_buf)),
+            base.home_dir(),
+        );
+        if crate::distribution::is_flatpak() {
+            std::fs::create_dir_all(&default_output)?;
+        }
         #[cfg(debug_assertions)]
         let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .parent()
@@ -59,6 +65,21 @@ impl AppPaths {
     }
 }
 
+/// Where results go until a folder is chosen. The Desktop folder is outside a Flatpak's
+/// sandbox, so there the app's own data folder holds them; the folder picker (a portal)
+/// grants any other place.
+fn default_output_folder(
+    sandboxed: bool,
+    shared_root: &Path,
+    desktop: Option<PathBuf>,
+    home: &Path,
+) -> PathBuf {
+    if sandboxed {
+        return shared_root.join("Output");
+    }
+    desktop.unwrap_or_else(|| home.to_path_buf())
+}
+
 #[cfg(test)]
 impl AppPaths {
     pub fn under(root: &Path) -> Self {
@@ -77,5 +98,26 @@ impl AppPaths {
             repo_root: root.to_path_buf(),
             next_root,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sandbox_keeps_results_inside_its_own_data_folder() {
+        let root = Path::new("/data/LocalSR");
+        let home = Path::new("/home/me");
+        let desktop = Some(PathBuf::from("/home/me/Desktop"));
+        assert_eq!(
+            default_output_folder(true, root, desktop.clone(), home),
+            root.join("Output")
+        );
+        assert_eq!(
+            default_output_folder(false, root, desktop, home),
+            PathBuf::from("/home/me/Desktop")
+        );
+        assert_eq!(default_output_folder(false, root, None, home), home);
     }
 }

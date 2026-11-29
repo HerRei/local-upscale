@@ -1,0 +1,75 @@
+# Flatpak manifest for LocalSR. See SUBMISSION.md for how this file becomes the Flathub one.
+#
+# The desktop app (Tauri 2 host and Svelte UI) is built from source, offline, from the
+# generated cargo-sources.json and node-sources.json. The inference engine (a frozen
+# Python/PyTorch program) is the one part that is NOT built here: it is LocalSR's own
+# release engine package, pinned by URL and SHA-256 (see the localsr-engine module).
+app-id: com.localsr.LocalSR
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node24
+command: localsr-next
+
+finish-args:
+  # Download models, and the Hugging Face / GitHub files the Model library lists.
+  - --share=network
+  # X11 shared memory; the linter requires it beside the X11 fallback.
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  # Hardware-accelerated WebKit rendering and GPU access for the engine.
+  - --device=dri
+  # Files come in through the FileChooser portal and drag-and-drop (document portal).
+  # No --filesystem permission is requested.
+
+modules:
+  - name: localsr-engine
+    buildsystem: simple
+    build-options:
+      # The frozen worker keeps its Python archive inside the executable and its libraries
+      # beside it; stripping or debug-info splitting would corrupt it.
+      strip: false
+      no-debuginfo: true
+    build-commands:
+      - mkdir -p /app/bin/engine
+      - cp -a . /app/bin/engine/
+      - chmod 755 /app/bin/engine/localsr-worker
+    sources:
+      - type: archive
+        archive-type: tar-gzip
+        strip-components: 0
+        only-arches: [x86_64]
+        url: https://github.com/HerRei/local-upscale/releases/download/v0.6.3-beta/LocalSR-v0.6.3-beta-Linux-CPU-x86_64.engine.tar.gz.part-0001
+        sha256: cdf9fa20667cd9154a24effb9a8e4197f400da7d7ffaad9c603db30fbe34e1df
+
+  - name: localsr
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node24/bin
+      env:
+        CARGO_HOME: /run/build/localsr/cargo
+        XDG_CACHE_HOME: /run/build/localsr/flatpak-node/cache
+        npm_config_cache: /run/build/localsr/flatpak-node/npm-cache
+        npm_config_offline: 'true'
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - npm ci --offline --no-audit --no-fund --prefix desktop
+      - cd desktop && npx tauri build --no-bundle -- --offline --locked
+      - install -Dm755 desktop/src-tauri/target/release/localsr-next /app/bin/localsr-next
+      - install -Dm644 packaging/flatpak/com.localsr.LocalSR.desktop /app/share/applications/com.localsr.LocalSR.desktop
+      - install -Dm644 packaging/flatpak/com.localsr.LocalSR.metainfo.xml /app/share/metainfo/com.localsr.LocalSR.metainfo.xml
+      - install -Dm644 packaging/flatpak/icons/256x256/com.localsr.LocalSR.png /app/share/icons/hicolor/256x256/apps/com.localsr.LocalSR.png
+      - install -Dm644 packaging/flatpak/icons/512x512/com.localsr.LocalSR.png /app/share/icons/hicolor/512x512/apps/com.localsr.LocalSR.png
+      - install -Dm644 LICENSE /app/share/licenses/com.localsr.LocalSR/LICENSE
+      - install -Dm644 THIRD_PARTY_NOTICES.md /app/share/licenses/com.localsr.LocalSR/THIRD_PARTY_NOTICES.md
+    sources:
+      # Local checkout for the CI build. The Flathub manifest uses a `git` source with the
+      # release tag and commit instead (SUBMISSION.md).
+      - type: dir
+        path: ../..
+        skip: [.git, node_modules, target, build, mobile, dist, .venv]
+      - cargo-sources.json
+      - node-sources.json

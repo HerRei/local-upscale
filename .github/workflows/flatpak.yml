@@ -1,0 +1,65 @@
+name: Flatpak build and lint
+
+# Builds the Flatpak (packaging/flatpak/) and runs flatpak-builder-lint on the manifest,
+# the AppStream metadata and the built repo, the checks Flathub's reviewers run. It
+# publishes nothing: no Flathub repository, no release, no pull request. Run it by hand
+# on a branch. The bundle is only kept as a workflow artifact when asked for.
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_bundle:
+        description: Keep the built .flatpak bundle as a workflow artifact (about 0.7 GB)
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  flatpak:
+    name: Build and lint the x86_64 Flatpak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install the Flathub linter
+        run: |
+          flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y flathub org.flatpak.Builder
+
+      - name: Lint the manifest
+        run: |
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
+            manifest packaging/flatpak/com.localsr.LocalSR.yml
+
+      - uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
+        with:
+          manifest-path: packaging/flatpak/com.localsr.LocalSR.yml
+          bundle: LocalSR.flatpak
+          build-dir: flatpak-build
+          repo-dir: flatpak-repo
+          cache: false
+          upload-artifact: ${{ inputs.upload_bundle }}
+
+      - name: The engine is in place
+        run: |
+          flatpak-builder --run flatpak-build packaging/flatpak/com.localsr.LocalSR.yml \
+            sh -c 'test -x /app/bin/localsr-next && test -x /app/bin/engine/localsr-worker'
+
+      - name: Lint the AppStream file and the built repo
+        run: |
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
+            appstream flatpak-build/files/share/metainfo/com.localsr.LocalSR.metainfo.xml
+          flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo flatpak-repo

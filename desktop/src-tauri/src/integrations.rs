@@ -25,7 +25,20 @@ pub struct IntegrationStatus {
     pub command_name: String,
 }
 
+/// Inside a Flatpak the sandbox cannot write to the host's file manager or `~/.local/bin`;
+/// the package installs its own menu entry and file associations.
+const FLATPAK_INTEGRATION_NOTE: &str =
+    "The Flatpak package installs the menu entry and file associations itself; file-manager actions are not available in the sandbox.";
+
 pub fn status() -> AppResult<IntegrationStatus> {
+    if crate::distribution::is_flatpak() {
+        return Ok(IntegrationStatus {
+            platform: std::env::consts::OS.into(),
+            installed: false,
+            summary: FLATPAK_INTEGRATION_NOTE.into(),
+            command_name: "localsr-next".into(),
+        });
+    }
     let installed = platform_marker()?.exists() || legacy_platform_marker()?.exists();
     Ok(IntegrationStatus {
         platform: std::env::consts::OS.into(),
@@ -40,6 +53,9 @@ pub fn status() -> AppResult<IntegrationStatus> {
 }
 
 pub fn install() -> AppResult<IntegrationStatus> {
+    if crate::distribution::is_flatpak() {
+        return Err(AppError::Config(FLATPAK_INTEGRATION_NOTE.into()));
+    }
     let executable = integration_executable()?;
     install_platform(&executable)?;
     status()
@@ -190,6 +206,9 @@ pub fn offer_linux_menu(dismissed: bool) -> bool {
 }
 
 pub fn install_linux_menu() -> AppResult<()> {
+    if crate::distribution::is_flatpak() {
+        return Err(AppError::Config(FLATPAK_INTEGRATION_NOTE.into()));
+    }
     #[cfg(target_os = "linux")]
     {
         let executable = integration_executable()?;

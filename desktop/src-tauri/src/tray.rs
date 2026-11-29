@@ -485,6 +485,11 @@ pub fn sync<R: Runtime>(app: &AppHandle<R>) {
     if TypeId::of::<R>() != TypeId::of::<tauri::Wry>() {
         return;
     }
+    // The status-notifier tray needs a D-Bus permission and a library the Flatpak
+    // runtime does not ship; the sandbox goes without it.
+    if crate::distribution::is_flatpak() {
+        return;
+    }
     let Some(state) = app.try_state::<std::sync::Arc<crate::state::AppState>>() else {
         return;
     };

@@ -86,6 +86,23 @@ it('uses Store updates and waits for the active queue to finish', async () => {
   expect(api.installUpdate).not.toHaveBeenCalled();
 });
 
+it('names Flathub as the update source inside a Flatpak', async () => {
+  api.updateStatus.mockResolvedValue({
+    managed_by_store: true,
+    store_name: 'Flathub',
+    configured: false,
+    channel: '',
+    stage: 'store',
+    message: 'App and inference engine updates are provided together through Flathub.',
+    settings_recovery: false,
+  });
+  render(UpdatePanel);
+  const button = await screen.findByRole('button', { name: 'Open Flathub updates' });
+  expect(button.matches(':disabled')).toBe(false);
+  expect(screen.queryByRole('button', { name: 'Open Microsoft Store updates' })).toBeNull();
+  expect(screen.queryByLabelText('Release channel')).toBeNull();
+});
+
 it('keeps the release channel select without update or sound switches', async () => {
   render(UpdatePanel);
   await screen.findByText('Software update');

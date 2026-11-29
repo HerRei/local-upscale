@@ -1,0 +1,102 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.localsr.LocalSR</id>
+
+  <name>LocalSR</name>
+  <summary>Upscale and restore photos locally</summary>
+
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+
+  <developer id="com.localsr">
+    <name>Hermes Reisner</name>
+  </developer>
+
+  <description>
+    <p>
+      LocalSR is a free, open-source desktop app for upscaling photos, cleaning up noise and
+      blur, and enhancing video. Choose an image, pick Quick or Best, and compare the result with
+      your original. The models run on your computer, and your photos stay there too: there is no
+      account, no upload and no watermark.
+    </p>
+    <p>Features:</p>
+    <ul>
+      <li>Upscale photos and artwork four times with AI models, and compare before and after</li>
+      <li>Fix noise, JPEG artifacts and blur first, then enlarge</li>
+      <li>Enhance video, and edit pictures with text instructions</li>
+      <li>Process whole folders in a queue, and save your settings as recipes</li>
+    </ul>
+    <p>
+      The AI models are downloaded the first time you use them, and each one is shown with its
+      license and source in the Model library. This Flatpak runs on the processor (CPU); the
+      downloadable NVIDIA CUDA and AMD ROCm engines of the other Linux downloads are not part
+      of it. Updates come through Flathub.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">com.localsr.LocalSR.desktop</launchable>
+
+  <screenshots>
+    <screenshot type="default">
+      <image type="source" width="2760" height="1722">https://localsr.com/press/localsr-window.webp</image>
+      <caption>Compare a photo before and after a 4x upscale</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="2760" height="1722">https://localsr.com/press/localsr-model-library.webp</image>
+      <caption>The Model library shows each model's license, source and memory estimate</caption>
+    </screenshot>
+  </screenshots>
+
+  <url type="homepage">https://localsr.com/</url>
+  <url type="bugtracker">https://github.com/HerRei/local-upscale/issues</url>
+  <url type="vcs-browser">https://github.com/HerRei/local-upscale</url>
+  <url type="help">https://localsr.com/guide/</url>
+  <url type="faq">https://localsr.com/help/</url>
+
+  <categories>
+    <category>Graphics</category>
+    <category>Photography</category>
+  </categories>
+  <keywords>
+    <keyword>upscale</keyword>
+    <keyword>super resolution</keyword>
+    <keyword>enhance</keyword>
+    <keyword>denoise</keyword>
+    <keyword>photo</keyword>
+    <keyword>video</keyword>
+    <keyword>AI</keyword>
+  </keywords>
+
+  <content_rating type="oars-1.1" />
+
+  <requires>
+    <display_length compare="ge">640</display_length>
+  </requires>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <releases>
+    <release version="0.6.3-beta" date="2026-11-27">
+      <description>
+        <p>A hotfix: stopping a batch of photos no longer blocks the queue.</p>
+      </description>
+    </release>
+    <release version="0.6.2-beta" date="2026-11-26">
+      <description>
+        <p>A speed and responsiveness update: editing uses all CPU threads.</p>
+      </description>
+    </release>
+    <release version="0.6.1-beta" date="2026-11-25">
+      <description>
+        <p>A hotfix for 0.6.0.</p>
+      </description>
+    </release>
+    <release version="0.6.0-beta" date="2026-11-24">
+      <description>
+        <p>LocalSR's own photo upscalers, Photo S and Photo M, trained on public-domain photos.</p>
+      </description>
+    </release>
+  </releases>
+</component>
