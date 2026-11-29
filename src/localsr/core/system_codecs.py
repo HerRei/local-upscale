@@ -31,7 +31,7 @@ import numpy as np
 
 from .child_processes import start as start_child
 from .external_ffmpeg import ExternalFFmpegError
-from .media_codecs import MOV_CODECS, encode_spec
+from .media_codecs import MOV_CODECS, encode_spec, stream_decodable
 from .pixel_budget import require_pixel_budget
 
 ENVIRONMENT_VARIABLE = "LOCALSR_MEDIA_HELPER"
@@ -736,9 +736,19 @@ class SystemCodecs:
 
     @staticmethod
     def _master_audio(source: Path, wav: Path, cancel_event: threading.Event | None) -> Path | None:
-        """Decode the master's audio to 16-bit PCM WAV, aligned to the video's start."""
+        """Decode the master's audio to 16-bit PCM WAV, aligned to the video's start.
+
+        Its first decodable track is used; a track LocalSR's runtime has no decoder for
+        has no codec context to read (the export converts it first when it can)."""
         with av.open(str(source), options={"protocol_whitelist": "file"}) as master:
-            audio = next((stream for stream in master.streams if stream.type == "audio"), None)
+            audio = next(
+                (
+                    stream
+                    for stream in master.streams
+                    if stream.type == "audio" and stream_decodable(stream)
+                ),
+                None,
+            )
             if audio is None:
                 return None
             video = next((stream for stream in master.streams if stream.type == "video"), None)
