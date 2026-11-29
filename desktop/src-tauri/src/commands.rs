@@ -7475,6 +7475,7 @@ pub fn open_model_license(
     state: State<'_, Arc<AppState>>,
     model_id: String,
     source: Option<bool>,
+    part: Option<String>,
 ) -> AppResult<()> {
     let catalog = lock(&state.catalog)?;
     let (license_url, source_url) = if let Some(model) = catalog
@@ -7486,7 +7487,14 @@ pub fn open_model_license(
     } else if let Some(model) =
         crate::catalog::bundles(&catalog).find(|model| model.model_id == model_id)
     {
-        (model.license_url.as_str(), model.source_url.as_str())
+        // A bundle's parts carry licences of their own (Kandinsky ImageSR: MIT, Apache-2.0).
+        let own = part
+            .as_deref()
+            .and_then(|name| model.licenses.iter().find(|license| license.part == name));
+        match own {
+            Some(license) => (license.url.as_str(), model.source_url.as_str()),
+            None => (model.license_url.as_str(), model.source_url.as_str()),
+        }
     } else {
         return Err(AppError::Validation("Unknown model".into()));
     };

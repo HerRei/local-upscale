@@ -1,5 +1,12 @@
 import { strengthOf, withStrength } from './fixRows';
-import { choosePresetModel, fixesOf } from './plan';
+import {
+  CREATIVITY_DEFAULT,
+  CREATIVITY_MAX,
+  CREATIVITY_MIN,
+  CREATIVITY_PARAM,
+  creativityOf,
+} from './photoBundles';
+import { choosePresetModel, fixesOf, photoModelRunsAt1x } from './plan';
 import { isFixStageKind, isVideoOrUpscalePrimaryKind } from './steps';
 import type {
   AppSnapshot,
@@ -59,7 +66,7 @@ export function recipeSettingsPatch(
   if (recipe.task === 'edit') return editRecipePatch(recipe, snapshot);
   const fix_stages = recipeFixStages(recipe, snapshot.catalog);
   const recipeModel = snapshot.catalog.models.find((model) => model.model_id === recipe.model_id);
-  const targetRestoring = isRestoreRecipe(recipe);
+  const targetRestoring = isRestoreRecipe(recipe, snapshot.catalog);
   const targetTask: TaskKind =
     recipe.task === 'upscale' && targetRestoring ? 'denoise' : recipe.task;
   const targetVideoTask =
@@ -126,13 +133,44 @@ export function recipeSettingsPatch(
     quality: recipe.quality || 'custom',
     content: recipe.content || current.content,
     fixes: fix_stages.map((selection) => selection.fix),
+    ...recipeCreativityPatch(recipe, current),
   };
+}
+
+/** The creativity a recipe's upscale stage holds, when it is a whole number from 0 to 8. */
+export function recipeCreativity(recipe: Recipe): number | undefined {
+  const value = recipe.stages?.find((stage) => stage.kind === 'upscale')?.params?.[
+    CREATIVITY_PARAM
+  ];
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= CREATIVITY_MIN &&
+    value <= CREATIVITY_MAX
+    ? value
+    : undefined;
+}
+
+/** `primary_params` with the recipe's creativity; the other keys stay, and a recipe without
+ * one leaves them as they are. */
+function recipeCreativityPatch(recipe: Recipe, current: UiSettings): Partial<UiSettings> {
+  const creativity = recipeCreativity(recipe);
+  return creativity === undefined
+    ? {}
+    : { primary_params: { ...current.primary_params, [CREATIVITY_PARAM]: creativity } };
 }
 
 /** True when a recipe runs Restore (including old non-Restore recipes saved at 1×). */
 export function isRestoreRecipe(
-  recipe: Pick<Recipe, 'task' | 'video_task' | 'output_scale'>,
+  recipe: Pick<Recipe, 'task' | 'video_task' | 'output_scale'> & Partial<Pick<Recipe, 'model_id'>>,
+  catalog?: Pick<AppSnapshot['catalog'], 'photo_models'>,
 ): boolean {
+  // A photo bundle (Kandinsky ImageSR) has a mode of its own at the same size: Upscale at 1×.
+  if (
+    recipe.task === 'upscale' &&
+    recipe.output_scale === 1 &&
+    photoModelRunsAt1x(catalog?.photo_models?.find((model) => model.model_id === recipe.model_id))
+  )
+    return false;
   return (
     recipe.task === 'denoise' ||
     (recipe.task === 'video' && recipe.video_task === 'denoise') ||
@@ -148,7 +186,7 @@ export function recipeFixStages(
   if (recipe.task !== 'upscale' && recipe.task !== 'denoise' && recipe.task !== 'video') return [];
   const stages = recipe.stages ?? [];
   const chip = recipe.fixes?.find((fix): fix is Exclude<FixKind, 'faces'> => fix !== 'faces');
-  const restoring = isRestoreRecipe(recipe);
+  const restoring = isRestoreRecipe(recipe, catalog);
   const primary = restoring
     ? stages.length - 1
     : stages.findIndex((stage) => isVideoOrUpscalePrimaryKind(stage.kind));
@@ -207,7 +245,7 @@ export function recipeMatches(
       (recipe.edit_speed === undefined || current.edit_speed === recipe.edit_speed)
     );
   }
-  const restoring = isRestoreRecipe(recipe);
+  const restoring = isRestoreRecipe(recipe, catalog);
   const effectiveTask = recipe.task === 'upscale' && restoring ? 'denoise' : recipe.task;
   if (current.task !== effectiveTask) return false;
   if (
@@ -236,8 +274,13 @@ export function recipeMatches(
           : current.selected_model_id))
     : recipe.model_id;
   const defaultAudioId = catalog.audio_models?.[0]?.model_id ?? '';
+  // A photo bundle's creativity is part of the recipe: a recipe saved at one level loses its
+  // tick at another.
+  const bundleRecipe = catalog.photo_models?.some((model) => model.model_id === recipe.model_id);
   return (
     current.selected_model_id === expectedModelId &&
+    (!bundleRecipe ||
+      creativityOf(current.primary_params) === (recipeCreativity(recipe) ?? CREATIVITY_DEFAULT)) &&
     current.output_scale === scale &&
     current.precision === recipe.precision &&
     current.tile_size === recipe.tile_size &&

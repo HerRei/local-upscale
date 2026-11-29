@@ -160,9 +160,11 @@ export function patchPlanEntries(
     name: names[index].replace(/^Upscale (?=\d)/, ''),
     modelName: stage.model
       ? displayName(stage.model)
-      : stage.kind === 'dereflect' && stage.editModel
-        ? DEREFLECT_FAMILY.label
-        : undefined,
+      : stage.photoModel
+        ? stage.photoModel.name.split(' — ')[0]
+        : stage.kind === 'dereflect' && stage.editModel
+          ? DEREFLECT_FAMILY.label
+          : undefined,
     needsPanel: !stage.installed && stage.needsFile ? true : undefined,
   }));
 }
@@ -266,6 +268,8 @@ export function patchRequestKey(request: {
     input.fix_stages,
     input.step_stages,
     input.output_scale,
+    // Kandinsky ImageSR's creativity: another level is another picture.
+    input.primary_params,
     input.ui?.quality,
     input.ui?.content,
     input.device,

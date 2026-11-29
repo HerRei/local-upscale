@@ -1,5 +1,6 @@
 import { formatDuration } from './format';
-import { stepName } from './jobSteps';
+import { stepName, type StepNameSettings } from './jobSteps';
+import { enhancesAtSameSize } from './photoBundles';
 import { modelDisplayName } from './modelNames';
 import { keptTilesText, keptVideoText } from './unfinished';
 import type {
@@ -10,6 +11,14 @@ import type {
   RuntimeStatus,
   WorkerEnvelope,
 } from './types';
+/** The settings step names read: Kandinsky ImageSR at the same size is `Enhance`. */
+function stepSettings(snapshot: Pick<AppSnapshot, 'settings' | 'catalog'>): StepNameSettings {
+  return {
+    ...snapshot.settings,
+    enhance: enhancesAtSameSize(snapshot.catalog, snapshot.settings),
+  };
+}
+
 export function resultPreviewForSelectedMedia(snapshot: AppSnapshot): string {
   const selected = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
   if (!selected) return '';
@@ -250,7 +259,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       const isVideo = activeJob
         ? activeJob.media_kind === 'video'
         : snapshot.settings.task === 'video';
-      const name = stepName({ kind, fix }, snapshot.settings, isVideo);
+      const name = stepName({ kind, fix }, stepSettings(snapshot), isVideo);
       const modelId = String(step?.model_id || data.model_id || '');
       // A new stage starts its tiles again: none of them is finished yet.
       next.runtime.tiles_completed = 0;
@@ -282,7 +291,7 @@ function applyJobEnvelope(snapshot: AppSnapshot, envelope: WorkerEnvelope): AppS
       const isVideo = activeJob
         ? activeJob.media_kind === 'video'
         : snapshot.settings.task === 'video';
-      const name = stepName({ kind, fix }, snapshot.settings, isVideo);
+      const name = stepName({ kind, fix }, stepSettings(snapshot), isVideo);
       next.runtime.status_detail = `${name} done.`;
       break;
     }

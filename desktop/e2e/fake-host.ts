@@ -171,6 +171,8 @@ export interface Scenario {
     missing?: number;
     /** The seconds the button says for Reflections under Automatic; none until measured. */
     reflectionSeconds?: number;
+    /** Seconds per 1024 px tile of a photo bundle once it has been timed (9 by default). */
+    bundleTileSeconds?: number;
   };
   /** Start answers by running a job on the first photo, which marks both patch slots busy. */
   startRuns?: boolean;
@@ -263,6 +265,18 @@ function hostScript(scenario: Scenario): void {
     for (const timer of patchTimers[slot]) clearTimeout(timer);
     patchTimers[slot] = [];
   };
+  const isBundle = (modelId: unknown): boolean =>
+    Boolean(snapshot?.catalog?.photo_models?.some((model: Json) => model.model_id === modelId));
+  const bundleInstalled = (modelId: unknown): boolean =>
+    Boolean(
+      snapshot?.catalog?.photo_models?.some(
+        (model: Json) => model.model_id === modelId && model.installed,
+      ),
+    );
+  // A photo bundle is timed once a forced run of it has finished: from then on its time is
+  // known (`bundleTileSeconds` per 1024 px tile, 9 s by default), as the host keeps it per mode.
+  const timedBundles = new Set<string>();
+  const bundleTiles = (scale: number) => (scale >= 4 ? 4 : 1);
   const patchSteps = (input: Json, replace: Json | null, slot: string, limit: number | null) => {
     const steps: Json[] = [];
     // Dust & scratches runs first, then Low light, then the cut-out, all before the fixes, as
@@ -307,7 +321,9 @@ function hostScript(scenario: Scenario): void {
       if (['remove_background', 'repair', 'dereflect', 'lowlight'].includes(stage.step)) continue;
       steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
     }
-    if (input.output_scale > 1) {
+    // A photo bundle (Kandinsky ImageSR) also runs at the same size: its own x1 mode.
+    const bundleAtSameSize = isBundle(input.model_id);
+    if (input.output_scale > 1 || bundleAtSameSize) {
       const swapped = replace && slot === replace.slot && replace.fix === 'upscale';
       steps.push({
         kind: 'upscale',
@@ -505,6 +521,7 @@ function hostScript(scenario: Scenario): void {
       for (const m of [
         ...snapshot.catalog.models,
         ...snapshot.catalog.video_models,
+        ...(snapshot.catalog.photo_models ?? []),
         ...(snapshot.catalog.interpolation_models ?? []),
         ...(snapshot.catalog.audio_models ?? []),
         ...snapshot.edit.models,
@@ -649,6 +666,7 @@ function hostScript(scenario: Scenario): void {
       const model = [
         ...s.catalog.models,
         ...s.catalog.video_models,
+        ...(s.catalog.photo_models ?? []),
         ...s.catalog.interpolation_models,
         ...(s.catalog.audio_models ?? []),
         ...s.edit.models,
@@ -1501,6 +1519,9 @@ function hostScript(scenario: Scenario): void {
                 ...step,
                 state:
                   scenario.patch?.missing === index ||
+                  (step.kind === 'upscale' &&
+                    isBundle(step.model_id) &&
+                    !bundleInstalled(step.model_id)) ||
                   // The host reports a step whose model is not on the disk as missing.
                   (step.kind === 'dereflect' &&
                     !snapshot.edit.step_models?.some(
@@ -1529,6 +1550,28 @@ function hostScript(scenario: Scenario): void {
           !args.force &&
           setting === 'auto' &&
           steps.some((step) => step.kind === 'dereflect' && step.state !== 'missing');
+        // A photo bundle loads 4 to 8 GB and runs tiles of its own: Automatic waits for a click
+        // until this computer has timed it, then lets the 5 s rule decide.
+        const bundleStep = steps.find(
+          (step: Json) =>
+            step.kind === 'upscale' && isBundle(step.model_id) && step.state !== 'missing',
+        );
+        const bundleKey = bundleStep ? `${bundleStep.model_id}@x${scale}` : '';
+        const bundleSeconds = scenario.patch?.bundleTileSeconds ?? 9;
+        const bundleHolds =
+          !args.force &&
+          setting === 'auto' &&
+          Boolean(bundleStep) &&
+          (!timedBundles.has(bundleKey) || bundleSeconds * bundleTiles(scale) > 5);
+        if (bundleHolds) {
+          patches[slot] = {
+            ...base,
+            state: 'stale',
+            estimate_seconds: timedBundles.has(bundleKey) ? bundleSeconds * bundleTiles(scale) : 0,
+          };
+          emit('state-changed', null);
+          return null;
+        }
         if (holdsForClick) {
           patches[slot] = {
             ...base,
@@ -1582,6 +1625,7 @@ function hostScript(scenario: Scenario): void {
           });
         }
         later(clock, () => {
+          if (bundleKey) timedBundles.add(bundleKey);
           if (scenario.patch?.fail) {
             patches[slot].state = 'failed';
             patches[slot].error = scenario.patch.fail;
@@ -1769,6 +1813,7 @@ function hostScript(scenario: Scenario): void {
         const model = [
           ...snapshot.catalog.models,
           ...snapshot.catalog.video_models,
+          ...(snapshot.catalog.photo_models ?? []),
           ...(snapshot.catalog.interpolation_models ?? []),
           ...(snapshot.catalog.audio_models ?? []),
           ...snapshot.edit.models,

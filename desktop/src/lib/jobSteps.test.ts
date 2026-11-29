@@ -311,3 +311,31 @@ describe('jobSteps', () => {
     expect(chips[0].title).toBe('The picture after the marks were repaired');
   });
 });
+
+describe('jobSteps, Kandinsky ImageSR at the same size', () => {
+  const same = { output_scale: 1, task: 'upscale' as const, enhance: true };
+  const finished: LastSteps = {
+    job_id: 'job',
+    media_id: 'photo',
+    steps: [
+      step({ kind: 'restore', fix: 'noise', state: 'done', kept: true }),
+      step({ kind: 'upscale', state: 'done', kept: true }),
+    ],
+  };
+
+  it('calls the step Enhance and leaves Upscale alone otherwise', () => {
+    expect(stepName(step({ kind: 'upscale' }), same)).toBe('Enhance');
+    expect(stepName(step({ kind: 'upscale' }), { ...same, enhance: false })).toBe('Upscale 1×');
+    expect(stepName(step({ kind: 'upscale' }), { ...same, output_scale: 2 })).toBe('Upscale 2×');
+    expect(stepLabel(finished.steps, same)).toBe('Step 2 of 2 · Enhance');
+  });
+
+  it('labels the last chip Enhance with its own title', () => {
+    const chips = resultStepChips(finished, 'job', same);
+    expect(chips.at(-1)).toMatchObject({
+      label: 'Enhance',
+      title: 'The picture after it was redrawn at its own size',
+    });
+    expect(resultStepChips(finished, 'job', { output_scale: 4 }, 4).at(-1)?.label).toBe('4×');
+  });
+});

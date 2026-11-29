@@ -142,7 +142,7 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   turned into letter-like marks at 4 and 8, and at 8 a damaged sign's "903-A" became "9035A";
   clear lettering stayed as it was. At 8 small faces in a crowd got features of their own. It
   works in fixed 1024-pixel tiles of the result, each about half a
-  minute on the M1 Pro (a 1 MP photo: about 1 minute at 1×, 3 minutes at 2×, 14 minutes at 4×),
+  minute on the M1 Pro (a 1 MP photo: about 1 minute at 1×, 3 minutes at 2×, 13 minutes at 4×),
   and with the Q8 weights it used up to about 12 GB of the Mac's memory, so other programs may
   be swapped out meanwhile. At 4× every Creativity, 0 included, drew whole faces from a few
   blurred pixels; at 8 they got deeper lines. It is not offered on the CPU, nor on DirectML, Intel or OpenVINO

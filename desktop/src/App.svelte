@@ -100,8 +100,16 @@
     stepStagesReady,
     withKeptBytes,
     presetSlot,
+    photoModel,
+    photoModelRunsAt1x,
     type PlanStage,
   } from './lib/plan';
+  import {
+    CREATIVITY_PARAM,
+    creativityOf,
+    enhancesAtSameSize,
+    photoModelUnavailable,
+  } from './lib/photoBundles';
   import { repairModel, startRepairStage, withStepStage } from './lib/stepRows';
   import { REPAIR_STEP, type MediaFacts } from './lib/fixRows';
   import { brushLimits, emptyHistory, type PaintHistory } from './lib/maskPaint';
@@ -124,6 +132,7 @@
     stepName,
     stepShowingLabel,
     validStepTarget,
+    type StepNameSettings,
   } from './lib/jobSteps';
   import { formatBytes, formatDuration, formatVideoClock } from './lib/format';
   import { plainEngineError, recommendedEngineOffer } from './lib/engines';
@@ -365,7 +374,7 @@
   function observeJobSteps(
     jobId: string,
     steps: readonly JobStep[],
-    currentSettings: UiSettings,
+    currentSettings: StepNameSettings,
     isVideo: boolean,
   ): void {
     if (!jobId || steps.length < 2) {
@@ -830,6 +839,23 @@
   $: selectedMedia = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
   $: videoTask = effectiveVideoTask(settings);
   $: restoring = isRestoreTask(settings);
+  // Kandinsky ImageSR (Labs), a photo bundle chosen in Upscale: its stage, and why it cannot
+  // run here ('' when it can).
+  $: chosenPhotoModel =
+    settings.task === 'upscale' ? photoModel(snapshot, settings.selected_model_id) : undefined;
+  $: photoModelReason = chosenPhotoModel
+    ? (photoModelUnavailable(
+        chosenPhotoModel,
+        snapshot.engine,
+        snapshot.capabilities,
+        settings.device_id,
+      )?.reason ?? '')
+    : '';
+  // The step names read this: the upscale of a photo bundle at the same size is `Enhance`.
+  $: stepNameSettings = {
+    ...settings,
+    enhance: enhancesAtSameSize(snapshot.catalog, settings),
+  };
   $: compatibleModels = modelsForTask(snapshot, settings.task, videoTask);
   $: selectedModel = compatibleModels.find(
     (model) => model.model_id === settings.selected_model_id,
@@ -1032,10 +1058,12 @@
         ? hasVideoOnlyWork || hasStepWork || (paintOnlyWork && runnableMedia.length > 0)
         : usingTemporalVideo
           ? !temporalUnavailableReason && Boolean(selectedVideoModel?.installed)
-          : settings.selected_model_id === '__custom__'
-            ? Boolean(settings.custom_model_path) &&
-              (!customModelNeedsOptIn || settings.allow_unsafe_pickle_model)
-            : Boolean(selectedModel?.installed);
+          : chosenPhotoModel
+            ? !photoModelReason && chosenPhotoModel.installed
+            : settings.selected_model_id === '__custom__'
+              ? Boolean(settings.custom_model_path) &&
+                (!customModelNeedsOptIn || settings.allow_unsafe_pickle_model)
+              : Boolean(selectedModel?.installed);
   $: interpolationStage = plan.find((stage) => stage.kind === 'interpolate');
   $: interpolationReady = !interpolationStage || interpolationStage.installed;
   $: audioStage = plan.find((stage) => stage.kind === 'audio_denoise');
@@ -1074,17 +1102,22 @@
   $: videoEngineBusy = activeJob?.media_kind === 'video';
   $: activeJobIsVideo = activeJob ? activeJob.media_kind === 'video' : settings.task === 'video';
   $: activeJobSteps = snapshot.runtime.job_steps ?? [];
-  $: observeJobSteps(snapshot.runtime.active_job_id, activeJobSteps, settings, activeJobIsVideo);
+  $: observeJobSteps(
+    snapshot.runtime.active_job_id,
+    activeJobSteps,
+    stepNameSettings,
+    activeJobIsVideo,
+  );
   $: viewerStepLabel =
     activeJobMediaId && selectedMedia?.id === activeJobMediaId && activeJobSteps.length >= 2
-      ? skippedStepLabel || stepLabel(activeJobSteps, settings, activeJobIsVideo)
+      ? skippedStepLabel || stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo)
       : '';
   $: activeStepTitle =
     snapshot.runtime.active_job_id &&
     activeJobSteps.length >= 2 &&
     !snapshot.runtime.status_title.startsWith('Step ') &&
     ['Processing', 'Enhancing', ''].includes(snapshot.runtime.status_title)
-      ? stepLabel(activeJobSteps, settings, activeJobIsVideo)
+      ? stepLabel(activeJobSteps, stepNameSettings, activeJobIsVideo)
       : '';
   $: taskMedia = settings.task
     ? snapshot.media.filter((media) => (settings.task === 'video') === (media.kind === 'video'))
@@ -1302,7 +1335,7 @@
       ]
     : [];
   $: showingStepLabel = selectedImage
-    ? stepShowingLabel(choice.showing, activeLastSteps, settings)
+    ? stepShowingLabel(choice.showing, activeLastSteps, stepNameSettings)
     : '';
   $: showingSideRaw = selectedImage
     ? describeSide(
@@ -1384,7 +1417,7 @@
           : ''
       : '';
   $: pairLoadingLabel = loadingTarget
-    ? stepShowingLabel(loadingTarget, activeLastSteps, settings) ||
+    ? stepShowingLabel(loadingTarget, activeLastSteps, stepNameSettings) ||
       (resultRows.find((row) => row.job_id === loadingTarget)?.model_label ?? 'result')
     : '';
   $: shownLastSteps =
@@ -1409,7 +1442,7 @@
       settings.output_scale
     : 0;
   $: viewerStepChips = shownLastSteps
-    ? resultStepChips(shownLastSteps, choice.showing, settings, lastStepsScale)
+    ? resultStepChips(shownLastSteps, choice.showing, stepNameSettings, lastStepsScale)
     : [];
   // A stopped job's kept result is marked Unfinished wherever it shows. A photo's finished
   // tiles are measured in pixels of its saved file, which the decoded side reports.
@@ -1588,7 +1621,11 @@
           : `${selectedMedia.width * settings.output_scale} × ${selectedMedia.height * settings.output_scale} · ${settings.output_scale}×`
     : '—';
   $: currentDownloadTarget =
-    settings.task === 'edit' ? editModel : usingTemporalVideo ? selectedVideoModel : selectedModel;
+    settings.task === 'edit'
+      ? editModel
+      : usingTemporalVideo
+        ? selectedVideoModel
+        : (chosenPhotoModel ?? selectedModel);
   $: quickModel = settings.task
     ? choosePresetModel(
         snapshot,
@@ -1705,6 +1742,7 @@
       stage.videoModel ??
       stage.interpolationModel ??
       stage.audioModel ??
+      stage.photoModel ??
       stage.editModel
     )?.model_id ?? '';
   $: anyDownloadBlockingStart = Boolean(activeDownload) && downloads.stages.length > 0;
@@ -1750,6 +1788,7 @@
     Boolean(settings.task) &&
     hdrModelCompatible &&
     (!usingTemporalVideo || !temporalUnavailableReason) &&
+    !photoModelReason &&
     (settings.task !== 'edit' || !editBlockReason);
   $: canPrepare = prepareReady && allReady(queueSelection);
   $: canPrepareOne = prepareReady && allReady(selectedOnly);
@@ -1757,7 +1796,7 @@
   $: startVerb =
     settings.task === 'video'
       ? 'start video'
-      : settings.task === 'denoise'
+      : settings.task === 'denoise' || (chosenPhotoModel && settings.output_scale === 1)
         ? 'restore'
         : settings.task === 'edit'
           ? 'edit'
@@ -2448,7 +2487,11 @@
       current.output_scale === 1 &&
       (current.selected_video_model_id === 'frame_by_frame' ||
         !(current.video_target_resolution ?? 0));
-    const photoUpscale1x = current.task === 'upscale' && current.output_scale === 1;
+    // Kandinsky ImageSR has a mode of its own at the same size: Upscale at 1× stays Upscale.
+    const photoUpscale1x =
+      current.task === 'upscale' &&
+      current.output_scale === 1 &&
+      !photoModelRunsAt1x(photoModel(snapshot, current.selected_model_id));
 
     if (photoUpscale1x) {
       patch.task = 'denoise';
@@ -2978,6 +3021,7 @@
       (stage) =>
         stage.model ??
         stage.videoModel ??
+        stage.photoModel ??
         stage.editModel ??
         stage.interpolationModel ??
         stage.audioModel,
@@ -3159,6 +3203,11 @@
   }
 
   function setSize(scale: 1 | 2 | 3 | 4): void {
+    if (chosenPhotoModel && photoModelRunsAt1x(chosenPhotoModel)) {
+      // Kandinsky ImageSR enhances at the same size itself: Same is another scale, not Restore.
+      if (settings.output_scale !== scale) updateSettings({ output_scale: scale });
+      return;
+    }
     if (scale === 1) {
       if (restoring) return;
       const remembered = activeQuality === 'custom' ? settings.selected_model_id : '';
@@ -3245,7 +3294,12 @@
         : prevQuality === 'custom'
           ? models.find((model) => model.model_id === settings.selected_model_id)
           : undefined;
-    const keptId = enlargeCustom ? '__custom__' : (kept?.model_id ?? '');
+    // A photo bundle chosen by hand (Kandinsky ImageSR) comes back with Upscale: its size is kept.
+    const keptBundle =
+      task === 'upscale' && !enlarge && prevQuality === 'custom'
+        ? photoModel(snapshot, settings.selected_model_id)
+        : undefined;
+    const keptId = enlargeCustom ? '__custom__' : (kept?.model_id ?? keptBundle?.model_id ?? '');
     const targetScale = enlarge
       ? enlarge.scale
       : settings.output_scale >= 2
@@ -3263,7 +3317,9 @@
       selected_model_id: keptId,
       output_scale: targetRestoring
         ? 1
-        : Math.min(kept?.native_scale ?? 4, Math.max(2, targetScale)),
+        : keptBundle
+          ? Math.min(4, Math.max(1, settings.output_scale))
+          : Math.min(kept?.native_scale ?? 4, Math.max(2, targetScale)),
       enable_face_model: false,
     });
     termsAccepted = {};
@@ -3850,6 +3906,22 @@
     libraryOpen = false;
   }
 
+  /** Kandinsky ImageSR for this job: an upscale model of a photo, Same size included. */
+  function usePhotoModelForJob(model: CatalogVideoModel | undefined): void {
+    if (!model) return;
+    updateSettings({
+      selected_model_id: model.model_id,
+      task: 'upscale',
+      quality: 'custom',
+      enable_face_model: false,
+      allow_unsafe_pickle_model: false,
+      output_scale: restoring ? 1 : Math.min(4, Math.max(1, settings.output_scale)),
+    });
+    upscalerBeforeSameSize = '';
+    termsAccepted = {};
+    libraryOpen = false;
+  }
+
   function selectPrimaryModel(modelId: string): void {
     const model = snapshot.catalog.models.find((candidate) => candidate.model_id === modelId);
     if (restoring && model) {
@@ -3900,6 +3972,9 @@
     }
     upscalerBeforeSameSize = '';
     lastAppliedRecipeId = '';
+    // Quick and Best never choose Kandinsky ImageSR: at its Same size they go to Same size's
+    // own task first, and the fixes stay ticked.
+    if (chosenPhotoModel && settings.output_scale === 1) setTask('denoise');
     // Keep the current size: Quick and Best choose the upscaler and every fix model.
     resolveRecipe({ quality: kind }, { keepScale: true });
   }
@@ -3986,6 +4061,7 @@
     return (
       snapshot.catalog.models.find((item) => item.model_id === modelId) ??
       snapshot.catalog.video_models.find((item) => item.model_id === modelId) ??
+      snapshot.catalog.photo_models?.find((item) => item.model_id === modelId) ??
       snapshot.catalog.interpolation_models?.find((item) => item.model_id === modelId) ??
       snapshot.catalog.audio_models?.find((item) => item.model_id === modelId) ??
       snapshot.edit.models.find((item) => item.model_id === modelId) ??
@@ -4061,7 +4137,7 @@
   // A step's own bundle (Reflections' size) is the missing model of its chip too.
   $: patchMissingStage = plan.find(
     (stage) =>
-      (stage.model || (stage.role === 'step' && stage.editModel)) &&
+      (stage.model || stage.photoModel || (stage.role === 'step' && stage.editModel)) &&
       !stage.installed &&
       stage.canDownload,
   );
@@ -4320,7 +4396,8 @@
   }
 
   async function downloadPatchModel(): Promise<void> {
-    const target = patchMissingStage?.model ?? patchMissingStage?.editModel;
+    const target =
+      patchMissingStage?.model ?? patchMissingStage?.photoModel ?? patchMissingStage?.editModel;
     if (!target) return;
     patchForceNext = true;
     await runDownload(target);
@@ -4437,7 +4514,7 @@
     cropGuide = fraction;
   }
 
-  function seeFixOnPhoto(fix: FixKind | 'lowlight' | 'dereflect'): void {
+  function seeFixOnPhoto(fix: FixKind | 'lowlight' | 'dereflect' | 'upscale'): void {
     page = 'preview';
     previewPane?.showPatchStep(fix);
   }
@@ -4558,9 +4635,13 @@
     ].some((model) => model.model_id === modelId);
   }
 
-  function openAnyLicense(modelId: string): Promise<void> {
+  function openAnyLicense(modelId: string, part?: string): Promise<void> {
     return attempt('Could not open the link', () =>
-      isEditModelId(modelId) ? api.openEditLink(modelId, 'license') : api.openModelLicense(modelId),
+      isEditModelId(modelId)
+        ? api.openEditLink(modelId, 'license')
+        : part === undefined
+          ? api.openModelLicense(modelId)
+          : api.openModelLicense(modelId, part),
     );
   }
 
@@ -4818,6 +4899,10 @@
                 settings.task === 'video' && usingTemporalVideo
                   ? settings.selected_video_model_id
                   : settings.selected_model_id,
+              // Kandinsky ImageSR's creativity is saved with the model, at every level.
+              ...(chosenPhotoModel
+                ? { params: { [CREATIVITY_PARAM]: creativityOf(settings.primary_params) } }
+                : {}),
               // Restore's model is its last fix.
               ...(restoring && imageFixes.length
                 ? {
@@ -5654,6 +5739,8 @@
     hasNothingToRun,
     nothingToRunReason,
     temporalUnavailableReason,
+    chosenPhotoModel,
+    photoModelReason,
     fixPlanSupported,
     downloads,
     flashVideo,
@@ -6170,7 +6257,7 @@
             on:click={() => start()}
             >{settings.task === 'video'
               ? 'Start selected video'
-              : settings.task === 'denoise'
+              : settings.task === 'denoise' || startVerb === 'restore'
                 ? 'Restore selected'
                 : settings.task === 'edit'
                   ? 'Edit selected'
@@ -6221,6 +6308,7 @@
     tryOnLabel={selectedMedia?.kind === 'video' ? 'Try on this frame' : 'Try on this photo'}
     tryOnPhotoOpen={Boolean(patchMedia)}
     useVideoForJob={useVideoModelForJob}
+    usePhotoForJob={usePhotoModelForJob}
     rememberFix={rememberFixModel}
     forgetFix={forgetFixModel}
     {useEditModel}

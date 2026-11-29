@@ -32,6 +32,15 @@
   import { STEPS } from './lib/steps';
   import { chooseFixModel, fixQuality, rememberedFixModel } from './lib/fixStages';
   import { formatBytes } from './lib/format';
+  import {
+    GENERATIVE_BLURB,
+    GENERATIVE_HEAD,
+    GENERATIVE_TIP,
+    listedPhotoModels,
+    photoModelLicences,
+    photoModelRequirement,
+    photoModelUnavailable,
+  } from './lib/photoBundles';
   import FileName from './FileName.svelte';
   import ModelExample from './ModelExample.svelte';
   import { exampleCaption, exampleChoice } from './lib/examples';
@@ -44,6 +53,7 @@
     SEVERAL_FRAMES_TIP,
     videoAvailability,
     videoEngineName,
+    videoModelShortName,
     videoModelSummary,
     videoModelsForJob,
   } from './lib/videoEngines';
@@ -112,6 +122,8 @@
   export let tryOnLabel = 'Try on this photo';
   export let tryOnPhotoOpen = true;
   export let useVideoForJob: (model: CatalogVideoModel) => void = () => {};
+  /** Kandinsky ImageSR (a photo bundle) for this job. */
+  export let usePhotoForJob: (model: CatalogVideoModel) => void = () => {};
   /** Remember a model for one problem (a fix chip, or Same size with a chip on). */
   export let rememberFix: (model: CatalogModel, fix: Exclude<FixKind, 'faces'>) => void;
   export let forgetFix: (fix: Exclude<FixKind, 'faces'>) => void;
@@ -136,7 +148,7 @@
   let renamingPath = '';
   let customName = '';
   export let openCustomEdit: () => void = () => {};
-  export let openLicense: (modelId: string) => Promise<void>;
+  export let openLicense: (modelId: string, part?: string) => Promise<void>;
   export let openSource: (modelId: string) => Promise<void>;
   export let modelDirectoryMissing = false;
   export let chooseModelFolder: () => Promise<void> = async () => undefined;
@@ -169,19 +181,26 @@
   let selectedId = context.select
     ? context.select
     : context.slot === 'primary' &&
-        context.task === 'video' &&
-        context.videoTask !== 'denoise' &&
-        settings.selected_video_model_id !== 'frame_by_frame'
-      ? settings.selected_video_model_id
-      : context.fix === undefined
-        ? ''
-        : context.slot === 'fix'
-          ? (settings.fix_stages.find((selection) => selection.fix === context.fix)?.model_id ?? '')
-          : context.slot === 'primary' &&
-              (context.task === 'denoise' ||
-                (context.task === 'video' && context.videoTask === 'denoise'))
-            ? settings.selected_model_id
-            : '';
+        settings.task === 'upscale' &&
+        (snapshot.catalog.photo_models ?? []).some(
+          (model) => model.model_id === settings.selected_model_id,
+        )
+      ? settings.selected_model_id
+      : context.slot === 'primary' &&
+          context.task === 'video' &&
+          context.videoTask !== 'denoise' &&
+          settings.selected_video_model_id !== 'frame_by_frame'
+        ? settings.selected_video_model_id
+        : context.fix === undefined
+          ? ''
+          : context.slot === 'fix'
+            ? (settings.fix_stages.find((selection) => selection.fix === context.fix)?.model_id ??
+              '')
+            : context.slot === 'primary' &&
+                (context.task === 'denoise' ||
+                  (context.task === 'video' && context.videoTask === 'denoise'))
+              ? settings.selected_model_id
+              : '';
   let listEl: HTMLElement | undefined;
   onMount(() => {
     listEl?.querySelector('.row.selected')?.scrollIntoView?.({ block: 'center' });
@@ -212,6 +231,26 @@
     context.slot === 'primary'
       ? videoModelsForJob(snapshot.catalog, context.task, context.videoTask)
       : [];
+  // Kandinsky ImageSR (Labs): rows while the engine lists its feature, and in Photo and Same
+  // size jobs of the primary slot; an installed variant is under Installed whatever the engine says.
+  $: photoBundles = snapshot.catalog.photo_models ?? [];
+  $: listedBundles =
+    context.slot === 'primary' || context.slot === 'browse'
+      ? listedPhotoModels(snapshot.catalog, context.task, snapshot.engine?.features ?? [])
+      : [];
+  $: jobBundles = context.slot === 'primary' ? listedBundles : [];
+  $: photoUnavailable = Object.fromEntries(
+    photoBundles.map((model) => [
+      model.model_id,
+      photoModelUnavailable(model, snapshot.engine, snapshot.capabilities, settings.device_id),
+    ]),
+  );
+  $: chosenPhotoId =
+    settings.task === 'upscale' &&
+    photoBundles.some((model) => model.model_id === settings.selected_model_id)
+      ? settings.selected_model_id
+      : '';
+  $: installedPhotoModels = photoBundles.filter((model) => model.installed);
   $: audioModels = snapshot.catalog.audio_models ?? [];
   $: editModels = snapshot.edit.models;
   // The speed add-ons (Quick's Lightning file) list with their model while the engine can use them.
@@ -342,18 +381,19 @@
           {
             id: 'job' as GroupId,
             label: 'For this job',
-            count: jobModels.length + jobVideoModels.length,
+            count: jobModels.length + jobVideoModels.length + jobBundles.length,
           },
         ]
       : []),
     {
       id: 'photos' as GroupId,
       label: 'Upscale photos',
-      count: models.filter(
-        (model) =>
-          isUpscaler(model) &&
-          (model.purposes.includes('photo') || model.purposes.includes('general')),
-      ).length,
+      count:
+        models.filter(
+          (model) =>
+            isUpscaler(model) &&
+            (model.purposes.includes('photo') || model.purposes.includes('general')),
+        ).length + listedBundles.length,
     },
     {
       id: 'illustration' as GroupId,
@@ -391,6 +431,7 @@
         models.filter((model) => model.installed).length +
         installedStepModels.length +
         installedVideoModels.length +
+        installedPhotoModels.length +
         installedInterpolationModels.length +
         installedAudioModels.length +
         installedEditModels.length,
@@ -432,6 +473,7 @@
       .reduce((total, model) => total + model.size_bytes, 0) +
     installedStepModels.reduce((total, model) => total + model.size_bytes, 0) +
     installedVideoModels.reduce((total, model) => total + model.total_size_bytes, 0) +
+    installedPhotoModels.reduce((total, model) => total + model.total_size_bytes, 0) +
     installedInterpolationModels.reduce((total, model) => total + model.total_size_bytes, 0) +
     installedAudioModels.reduce((total, model) => total + model.total_size_bytes, 0) +
     installedEditModels.reduce((total, model) => total + model.total_size_bytes, 0);
@@ -451,8 +493,11 @@
     (group === 'audio' ? audioModels[0] : undefined);
   $: selectedInterpolation = interpolationModels.find((model) => model.model_id === selectedId);
   $: selectedVideo =
-    videoModels.find((model) => model.model_id === selectedId) ??
+    [...videoModels, ...photoBundles].find((model) => model.model_id === selectedId) ??
     (group === 'video' && !selectedInterpolation ? videoModels[0] : undefined);
+  $: selectedIsBundle = Boolean(
+    selectedVideo && photoBundles.some((model) => model.model_id === selectedVideo?.model_id),
+  );
   $: selectedOwn =
     group === 'own'
       ? (ownModels.find((model) => model.path === selectedOwnPath) ??
@@ -544,6 +589,16 @@
   }
 
   function selectByModelId(modelId: string): void {
+    if (photoBundles.some((item) => item.model_id === modelId)) {
+      group = jobBundles.some((item) => item.model_id === modelId)
+        ? 'job'
+        : listedBundles.some((item) => item.model_id === modelId)
+          ? 'photos'
+          : 'installed';
+      selectedId = modelId;
+      termsAccepted = false;
+      return;
+    }
     if (
       videoModels.some((item) => item.model_id === modelId) ||
       interpolationModels.some((item) => item.model_id === modelId)
@@ -854,10 +909,15 @@
         {#snippet videoRow(model: CatalogVideoModel)}
           {@const dl = downloadMap.get(model.model_id)}
           {@const dlError = downloadErrors[model.model_id]}
-          {@const chosen =
-            context.task === 'video' &&
-            !restoring &&
-            settings.selected_video_model_id === model.model_id}
+          {@const bundle = photoBundles.some((item) => item.model_id === model.model_id)}
+          {@const unavailable = bundle
+            ? photoUnavailable[model.model_id]
+            : videoUnavailable[model.model_id]}
+          {@const chosen = bundle
+            ? chosenPhotoId === model.model_id
+            : context.task === 'video' &&
+              !restoring &&
+              settings.selected_video_model_id === model.model_id}
           <button
             class="row"
             type="button"
@@ -869,10 +929,10 @@
               <div class="name">{model.name}</div>
               <div class="role">{videoModelSummary(model)}</div>
               <div class="pills">
-                <span class="pill labs">Labs</span><span class="pill">{model.license_name}</span
-                >{#if chosen}<span class="pill quick">Chosen</span
-                  >{/if}{#if videoUnavailable[model.model_id]}<span class="pill bad"
-                    >{videoUnavailable[model.model_id]?.tag}</span
+                <span class="pill labs">Labs</span><span class="pill"
+                  >{bundle ? photoModelLicences(model) : model.license_name}</span
+                >{#if chosen}<span class="pill quick">Chosen</span>{/if}{#if unavailable}<span
+                    class="pill bad">{unavailable.tag}</span
                   >{/if}
               </div>
             </div>
@@ -1319,6 +1379,17 @@
               </button>
             {/each}
           {/if}
+          {#if (group === 'job' ? jobBundles : group === 'photos' ? listedBundles : []).length}
+            <div class="list-head">
+              <div class="label-with-tip">
+                {GENERATIVE_HEAD}<HelpTip label="Generative" text={GENERATIVE_TIP} />
+              </div>
+              <span>{GENERATIVE_BLURB}</span>
+            </div>
+            {#each group === 'job' ? jobBundles : listedBundles as model (model.model_id)}
+              {@render videoRow(model)}
+            {/each}
+          {/if}
           {#if group === 'job' && jobVideoModels.length}
             <div class="list-head">
               <div class="label-with-tip">
@@ -1334,6 +1405,27 @@
             {/each}
           {/if}
           {#if group === 'installed'}
+            {#each installedPhotoModels as model (model.model_id)}
+              <div
+                class="row installed-row"
+                class:selected={selectedVideo?.model_id === model.model_id}
+              >
+                <button class="row-select" type="button" on:click={() => selectRow(model)}>
+                  <div class="name">{videoModelShortName(model)}</div>
+                  <div class="role">{videoModelSummary(model)}</div>
+                </button>
+                <div class="right">
+                  <b>{formatBytes(model.total_size_bytes)}</b><span class="ok">Verified</span>
+                </div>
+                <button
+                  class="button compact ghost danger"
+                  type="button"
+                  disabled={busy}
+                  aria-label={`Remove ${model.name}`}
+                  on:click={() => void remove(model)}>Remove</button
+                >
+              </div>
+            {/each}
             {#each installedVideoModels as model (model.model_id)}
               <div
                 class="row installed-row"
@@ -1427,7 +1519,7 @@
               </div>
             {/each}
           {/if}
-          {#if !rows.length && !(group === 'job' && jobVideoModels.length) && !(group === 'installed' && (installedVideoModels.length || installedInterpolationModels.length || installedAudioModels.length || installedEditModels.length))}
+          {#if !rows.length && !(group === 'job' && (jobVideoModels.length || jobBundles.length)) && !(group === 'photos' && listedBundles.length) && !(group === 'installed' && (installedVideoModels.length || installedPhotoModels.length || installedInterpolationModels.length || installedAudioModels.length || installedEditModels.length))}
             <p class="library-empty">
               Nothing verified is listed here yet. Import your own file, or suggest a model on the
               project page.
@@ -1520,40 +1612,110 @@
         {#if selectedVideo && group !== 'own'}
           <div>
             <h3>{selectedVideo.name}</h3>
-            <div class="role">{selectedVideo.author} · {selectedVideo.license_name}</div>
+            <div class="role">
+              {selectedVideo.author} · {selectedIsBundle
+                ? `${selectedVideo.files.length} files`
+                : selectedVideo.license_name}
+            </div>
           </div>
           <p class="model-description">{selectedVideo.description}</p>
-          <dl class="facts">
-            <div>
-              <dt>Download</dt>
-              <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
-            </div>
-            <div>
-              <dt>Memory</dt>
-              <dd>{selectedVideo.min_unified_memory_gb} GB unified</dd>
-            </div>
-            <div>
-              <dt>Engine</dt>
-              <dd>{videoEngineName(selectedVideo.engine_kind)}</dd>
-            </div>
-            <div>
-              <dt>Works on</dt>
-              <dd>{selectedVideo.temporal_window} frames at once</dd>
-            </div>
-          </dl>
-          {#if videoUnavailable[selectedVideo.model_id]}
-            <div class="fit">
-              <i aria-hidden="true" class="warn"></i>{videoUnavailable[selectedVideo.model_id]
-                ?.reason}
-            </div>
+          {#if selectedIsBundle}
+            <dl class="facts">
+              <div>
+                <dt>Download</dt>
+                <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
+              </div>
+              <div>
+                <dt>Needs</dt>
+                <dd>{photoModelRequirement(selectedVideo, settings.device_id)}</dd>
+              </div>
+              <div>
+                <dt>Scale</dt>
+                <dd>
+                  {(selectedVideo.scales ?? [])
+                    .map((scale) => (scale === 1 ? 'Same size' : `${scale}×`))
+                    .join(', ')}
+                </dd>
+              </div>
+              <div>
+                <dt>Creativity</dt>
+                <dd>Three stops</dd>
+              </div>
+            </dl>
+            {#if photoUnavailable[selectedVideo.model_id]}
+              <div class="fit">
+                <i aria-hidden="true" class="warn"></i>{photoUnavailable[selectedVideo.model_id]
+                  ?.reason}
+              </div>
+            {/if}
+          {:else}
+            <dl class="facts">
+              <div>
+                <dt>Download</dt>
+                <dd>{formatBytes(selectedVideo.total_size_bytes)}</dd>
+              </div>
+              <div>
+                <dt>Memory</dt>
+                <dd>{selectedVideo.min_unified_memory_gb} GB unified</dd>
+              </div>
+              <div>
+                <dt>Engine</dt>
+                <dd>{videoEngineName(selectedVideo.engine_kind)}</dd>
+              </div>
+              <div>
+                <dt>Works on</dt>
+                <dd>{selectedVideo.temporal_window} frames at once</dd>
+              </div>
+            </dl>
+            {#if videoUnavailable[selectedVideo.model_id]}
+              <div class="fit">
+                <i aria-hidden="true" class="warn"></i>{videoUnavailable[selectedVideo.model_id]
+                  ?.reason}
+              </div>
+            {/if}
           {/if}
           <dl class="kv">
-            {@render licenseAndSource(
-              selectedVideo.model_id,
-              selectedVideo.license_name,
-              selectedVideo.author,
-              selectedVideo.source_url,
-            )}
+            {#if selectedIsBundle && selectedVideo.licenses?.length}
+              {#each selectedVideo.licenses as part (part.part)}
+                <div>
+                  <dt>
+                    {part.part === 'vae'
+                      ? 'VAE'
+                      : part.part.charAt(0).toUpperCase() + part.part.slice(1)}
+                  </dt>
+                  <dd class="source-value">
+                    <button
+                      class="link-button"
+                      type="button"
+                      title={part.url}
+                      on:click={() => void openLicense(selectedVideo.model_id, part.part)}
+                      >{part.license_name} · {part.holder} ↗</button
+                    >
+                  </dd>
+                </div>
+              {/each}
+              <div>
+                <dt>Source</dt>
+                <dd class="source-value">
+                  <button
+                    class="link-button"
+                    type="button"
+                    title={selectedVideo.source_url}
+                    aria-label={`${selectedVideo.author} · model source`}
+                    on:click={() => void openSource(selectedVideo.model_id)}
+                    >{selectedVideo.author}<span class="source-link">{' · model source ↗'}</span
+                    ></button
+                  >
+                </dd>
+              </div>
+            {:else}
+              {@render licenseAndSource(
+                selectedVideo.model_id,
+                selectedVideo.license_name,
+                selectedVideo.author,
+                selectedVideo.source_url,
+              )}
+            {/if}
             {#if selectedVideo.files.length === 1}
               <div>
                 <dt>File</dt>
@@ -1582,7 +1744,16 @@
             {:else}
               <div class="installed-badge">✓ Installed · integrity checked before use</div>
             {/if}
-            {#if context.slot === 'primary' && context.task === 'video' && !restoring}
+            {#if selectedIsBundle}
+              {#if context.slot === 'primary' && (context.task === 'upscale' || context.task === 'denoise') && jobBundles.some((item) => item.model_id === selectedVideo?.model_id)}
+                <button
+                  class="button"
+                  type="button"
+                  disabled={busy || Boolean(photoUnavailable[selectedVideo.model_id])}
+                  on:click={() => usePhotoForJob(selectedVideo)}>Use for this job</button
+                >
+              {/if}
+            {:else if context.slot === 'primary' && context.task === 'video' && !restoring}
               <button
                 class="button"
                 type="button"

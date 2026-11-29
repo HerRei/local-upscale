@@ -2,9 +2,16 @@ import { customModels, defaultCustomModelName } from './customModels';
 import { editFamilyLabel, editSpeedAddon, editStepsFor, editVariantName } from './editing';
 import { outputSummary } from './enhancePanel';
 import { fixStageKind, FIX_ROW_LABELS } from './fixStages';
+import { CREATIVITY_DEFAULT } from './photoBundles';
 import { displayName, fixesOf, pendingDownloads, resolvePlan, type PlanStage } from './plan';
 import { planLine, slowMotionName } from './planLine';
-import { editRecipeLine, isRestoreRecipe, recipeFixStages, recipeSettingsPatch } from './recipes';
+import {
+  editRecipeLine,
+  isRestoreRecipe,
+  recipeCreativity,
+  recipeFixStages,
+  recipeSettingsPatch,
+} from './recipes';
 import type { Workflow } from './workflows';
 import type {
   AppSnapshot,
@@ -57,7 +64,12 @@ export interface MenuRowsOptions {
 }
 
 type CatalogSubset = Pick<AppSnapshot['catalog'], 'models'> &
-  Partial<Pick<AppSnapshot['catalog'], 'video_models' | 'interpolation_models' | 'audio_models'>>;
+  Partial<
+    Pick<
+      AppSnapshot['catalog'],
+      'video_models' | 'interpolation_models' | 'audio_models' | 'photo_models'
+    >
+  >;
 
 function fitsMediaKind(isVideo: boolean, mediaKind?: MediaKind): boolean {
   if (!mediaKind || mediaKind === 'unknown') return true;
@@ -83,12 +95,9 @@ function makePlanStage(
 }
 
 /** Plan-line summary shown beneath a recipe name in the menu and library. */
-export function recipePlanLine(
-  recipe: Recipe,
-  catalog: Pick<AppSnapshot['catalog'], 'models'>,
-): string {
+export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
   if (recipe.task === 'edit') return editRecipeLine(recipe);
-  const restoring = isRestoreRecipe(recipe);
+  const restoring = isRestoreRecipe(recipe, catalog);
   const isVideo = recipe.task === 'video';
   const temporalVideo =
     isVideo && Boolean(recipe.video_model_id) && recipe.video_model_id !== 'frame_by_frame';
@@ -99,6 +108,7 @@ export function recipePlanLine(
     video_models: [],
     interpolation_models: [],
     audio_models: [],
+    photo_models: catalog.photo_models ?? [],
   };
 
   const stages: PlanStage[] = [];
@@ -148,7 +158,14 @@ export function recipePlanLine(
     const kind = isVideo ? 'video' : 'upscale';
     const label =
       isVideo && recipe.video_target_resolution ? 'Upscale' : `Upscale ×${recipe.output_scale}`;
-    stages.push(makePlanStage(kind, 'primary', label));
+    const bundle = isVideo
+      ? undefined
+      : catalog.photo_models?.find((entry) => entry.model_id === recipe.model_id);
+    stages.push(
+      bundle
+        ? { ...makePlanStage(kind, 'primary', label), photoModel: bundle }
+        : makePlanStage(kind, 'primary', label),
+    );
   }
 
   if (
@@ -186,6 +203,7 @@ export function recipePlanLine(
       video_interpolation: recipe.video_interpolation || 'off',
       video_slow_motion: slow,
       fix_stages: fixStages,
+      primary_params: { creativity: recipeCreativity(recipe) ?? CREATIVITY_DEFAULT },
     },
     isVideo ? { kind: 'video' } : { kind: 'image' },
   );
@@ -306,7 +324,9 @@ function catalogModelNames(catalog: CatalogSubset, modelIds: readonly string[]):
       names.push(displayName(image));
       continue;
     }
-    const video = catalog.video_models?.find((entry) => entry.model_id === id);
+    const video = [...(catalog.video_models ?? []), ...(catalog.photo_models ?? [])].find(
+      (entry) => entry.model_id === id,
+    );
     if (video) {
       names.push(videoModelShortName(video));
       continue;
@@ -477,7 +497,7 @@ function recipeStagesForDetail(
 ): { previewSettings: UiSettings; stages: PlanStage[] } {
   const patch = recipeSettingsPatch(recipe, snapshot, settings);
   const previewSettings: UiSettings = { ...settings, ...patch };
-  const restoring = isRestoreRecipe(recipe);
+  const restoring = isRestoreRecipe(recipe, snapshot.catalog);
   if (restoring && previewSettings.fix_stages.length === 0 && !recipe.stages?.length) {
     if (recipe.fixes?.length) {
       const fixes = recipe.fixes.filter((fix): fix is Exclude<FixKind, 'faces'> => fix !== 'faces');

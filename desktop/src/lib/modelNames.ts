@@ -11,7 +11,9 @@ export function modelDisplayName(
   const image = snapshot.catalog.models.find((item) => item.model_id === modelId);
   if (image) return displayName(image);
 
-  const video = snapshot.catalog.video_models.find((item) => item.model_id === modelId);
+  const video = [...snapshot.catalog.video_models, ...(snapshot.catalog.photo_models ?? [])].find(
+    (item) => item.model_id === modelId,
+  );
   if (video) return videoModelShortName(video);
 
   const extra = [
@@ -45,6 +47,7 @@ export function modelDownloadSize(
 
   const multi = [
     ...snapshot.catalog.video_models,
+    ...(snapshot.catalog.photo_models ?? []),
     ...(snapshot.catalog.interpolation_models ?? []),
     ...(snapshot.catalog.audio_models ?? []),
     ...snapshot.edit.models,

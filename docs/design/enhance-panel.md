@@ -75,7 +75,7 @@ them are complete without them.
 | `Auto` switch, hints (`· looks compressed`, `2 found`) | No detector. "Nothing ticks itself" (size-decides.md:46) holds. | Absent. The Fix head has room on the right. |
 | `More ▾` in Content (Scan, Tape, Film, Anime) | `content` is `photo` or `illustration` (`types.ts:60`, `:382`). | Two segments. |
 | `Scan` row | Flagged frames are deinterlaced silently; 50 fps from fields is engine work. | Built as a native select between Content and the Fix head, see `docs/design/scan-and-background.md`. |
-| `Detail: Faithful ▾` | No creative upscaler in the catalog. | Absent; Quality's row keeps the space. |
+| `Detail: Faithful ▾` | The one creative upscaler (Kandinsky ImageSR 2.0, Labs) belongs to its own model line, not to every job. | Absent as a Quality select; its Creativity line (Faithful, Balanced, Creative) shows only while that model is chosen, see `docs/design/kandinsky-imagesr.md`. |
 | `Backgr.` row | No background removal (#189). | Built as `Keep` / `Remove`, see `docs/design/scan-and-background.md`. |
 | `…` in Size, `long edge 4000 px` | `output_scale` is a whole number from 1 to 4; only SeedVR2 and FlashVSR take a pixel target (`App.svelte:5345-5372`). | Four segments. |
 | `ISO 3200`, `PAL DV` in the head | `MediaItem` carries size, frames, rate, duration and HDR (`types.ts:166-185`); no EXIF, no codec. | Size and file type for photos; size, rate and duration for videos. |
@@ -1039,7 +1039,7 @@ Where the tool waves put their parts. None of this is built now.
 | Hints and `Auto` | a detector feature exists | hint text right of an unticked row in `--accent-text`; the switch right of the Fix head, off by default. Auto never ticks Creative, Text or Colour. |
 | `Scan` | the engine lists `video_deinterlace` and the file says `tff`, `bff` or `unknown` (not Content: there is no Tape; see `docs/design/scan-and-background.md`) | a row with a native select under Content. |
 | `More ▾` in Content | `content` has more than two values for the media | third segment; a chosen domain takes its place. |
-| `Detail` | the catalog has a creative upscaler | a select right of the Quality segments, 120 px. |
+| `Detail` | a generative model has left Labs | a select right of the Quality segments, 120 px; see `docs/design/kandinsky-imagesr.md`, "Later". |
 | `Backgr.` | a background step exists | last row of Result, `Keep` / `Remove` (`Colour ▾` waits; see `docs/design/scan-and-background.md`). |
 | `…` in Size | the host takes a long-edge target for photos | fifth segment; the label `Same` is already short for it. |
 | Mixed batch | the host takes per-file plans | the checkbox's `indeterminate` state with `14 of 30` as the value, a click on it opens `For all 30: On / Off`; the plan line reads `3 different plans`. |

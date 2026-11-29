@@ -8,7 +8,10 @@ export type StepNameSettings = Pick<UiSettings, 'output_scale'> &
       UiSettings,
       'task' | 'video_target_resolution' | 'video_interpolation' | 'video_slow_motion'
     >
-  >;
+  > & {
+    /** The upscale step is a photo bundle (Kandinsky ImageSR) run at the same size. */
+    enhance?: boolean;
+  };
 
 export interface PlanMark {
   name: string;
@@ -44,6 +47,7 @@ export function stepName(
     if (step.kind === 'video' && settings.video_target_resolution) {
       return `Upscale to ${settings.video_target_resolution} px`;
     }
+    if (settings.enhance && settings.output_scale === 1) return 'Enhance';
     return settings.output_scale > 0 ? `Upscale ${settings.output_scale}×` : 'Upscale';
   }
   if (step.kind === 'restore') return 'Fix';
@@ -160,12 +164,20 @@ export function resultStepChips(
     const id = isLast ? jobId : `${jobId}#${index}`;
     const name = stepName(step, settings, false);
     const scale = jobScale && jobScale > 0 ? jobScale : settings.output_scale;
-    const label = isLast && step.kind === 'upscale' ? (scale > 0 ? `${scale}×` : 'Upscale') : name;
+    const enhanced = Boolean(settings.enhance) && step.kind === 'upscale' && scale === 1;
+    const label = enhanced
+      ? 'Enhance'
+      : isLast && step.kind === 'upscale'
+        ? scale > 0
+          ? `${scale}×`
+          : 'Upscale'
+        : name;
     const skipped = step.state === 'skipped';
     const disabled = skipped || (!isLast && !step.kept);
     let title: string | undefined = step.note;
     if (!skipped) {
-      if (isLast) title = 'The finished result';
+      if (enhanced && isLast) title = 'The picture after it was redrawn at its own size';
+      else if (isLast) title = 'The finished result';
       else if (!step.kept) title = "This step's picture could not be kept.";
       else if (step.kind === 'remove_background') {
         title = 'The picture with the background removed';

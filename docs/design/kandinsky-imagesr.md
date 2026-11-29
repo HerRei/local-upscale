@@ -650,3 +650,30 @@ Each has a default the spec builds.
    the counts in every existing library screenshot.
 5. **The Start label at Same size.** `Restore selected` (built), the name of every photo job
    at Same size; or `Enhance selected`, the model's word.
+
+## As built
+
+The window follows the tables above, with these changes the owner approved or the measured facts
+required.
+
+- **Creativity has three stops, not a slider.** `Faithful` 0, `Balanced` 4 (the start) and
+  `Creative` 8 (open question 1, the second option). The line shows the stop's name; the popover
+  is a three-way choice like a fix's strength, 250 px wide. The engine still accepts 0 to 8: a
+  recipe that holds another whole number shows it as the number and keeps it. No slider means
+  `keepPopoverThroughDrag` stays in `FixList.svelte`, and the plan line says `Upscale 4× (Creative)`
+  or `(creativity 6)`, never a number for a stop.
+- **The note speaks of faces, lettering and the stops from what was measured.** At 4× the model
+  redraws faces at every stop, so they are not the real people, and at Creative they look older;
+  clear lettering stays exact and at Creative damaged lettering can turn into other letters
+  ("903-A" became "9035A"). The catalog descriptions, the popover and the changelog say so. The
+  spec's "does not invent text" and "with faces stay at 4 or below" are gone.
+- **Times are printed where they were measured:** the Q8 description gives about 27 to 28 seconds
+  per tile on an M1 Pro with 16 GB, about 1 minute for a 1 MP photo at the same size, 3 minutes at
+  2× and 13 minutes at 4×. BF16 carries what it needs and no time.
+- **No CPU.** Both variants are `gpu_only`, so there is no CPU line: the tag is `Not on the CPU`,
+  the Needs fact `Not on the CPU`. DirectML, Intel and OpenVINO devices read `Not on this device`.
+- **Library details** list the licence of each part as a link of its own (`open_model_license`
+  takes the part), and `Creativity` reads `Three stops`.
+- **The patch's `4×` chip and key** now include `primary_params` (`patchRequestKey`), so a new
+  stop is a new request.
+

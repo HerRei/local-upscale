@@ -276,3 +276,33 @@ describe('planLine, Reflections', () => {
     ).toEqual(['Dust & scratches', 'Reflections', 'Low light']);
   });
 });
+
+describe('planLine, Kandinsky ImageSR', () => {
+  const bundle = { model_id: 'kandinsky_imagesr_2_q8', name: 'Kandinsky ImageSR 2.0 Q8 — Labs' };
+  const kandinsky = stage({ photoModel: bundle as never });
+  const line = (output_scale: number, primary_params?: Record<string, number>, amounts = true) =>
+    planLine([kandinsky], { ...baseSettings, output_scale, primary_params }, photo, { amounts });
+
+  it('names the upscale by its size, the same size Enhance, and a level other than Balanced', () => {
+    expect(line(4)).toEqual(['Upscale 4×']);
+    expect(line(4, { creativity: 4 })).toEqual(['Upscale 4×']);
+    expect(line(4, { creativity: 8 })).toEqual(['Upscale 4× (Creative)']);
+    expect(line(1)).toEqual(['Enhance']);
+    expect(line(1, { creativity: 0 })).toEqual(['Enhance (Faithful)']);
+    expect(line(2, { creativity: 6 })).toEqual(['Upscale 2× (creativity 6)']);
+  });
+
+  it('adds no bracket without amounts, nor for an image model with a stale creativity', () => {
+    expect(line(4, { creativity: 8 }, false)).toEqual(['Upscale 4×']);
+    expect(
+      planLine([stage({})], { ...baseSettings, primary_params: { creativity: 8 } }, photo),
+    ).toEqual(['Upscale 4×']);
+    expect(
+      planLine(
+        [stage({})],
+        { ...baseSettings, output_scale: 1, primary_params: { creativity: 8 } },
+        photo,
+      ),
+    ).toEqual(['Upscale 1×']);
+  });
+});

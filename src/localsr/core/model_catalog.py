@@ -1287,13 +1287,16 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         description=(
             "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
             "enlarged 2× or 4×. It adds fine detail of its own (single hairs, skin, fabric), which "
-            "is made up to fit the photo and not recovered from it. Creativity, from 0 to 8 and 4 "
-            "at first, sets how much: with faces stay at 4 or below, at 8 it adds wrinkles that "
-            "are not there. Clear lettering stays as it is; at 8 it can turn damaged lettering "
-            "into other letters. It works in tiles of 1024 pixels of the "
-            "result and is much slower than the other upscalers. For photos, not for video. "
-            "Q8 weights: about half the memory of BF16. Measured on an M1 Pro Mac: about "
-            "13 minutes for a 1 MP photo at 4×."
+            "is made up to fit the photo and not recovered from it. Creativity has three stops, "
+            "Faithful, Balanced (the default) and Creative. At 4× the model redraws faces at "
+            "every creativity, so they are not the real people, and at Creative they look older. "
+            "Clear lettering stays exact; at Creative, damaged lettering can turn into other "
+            'letters (in one test "903-A" became "9035A"). It works in tiles of 1024 pixels '
+            "of the result and is much slower than the other upscalers. Not on the CPU, DirectML, "
+            "Intel or OpenVINO devices, and not for video. "
+            "Q8 weights, 4.4 GB: it needs a Mac with 16 GB of memory or a graphics card with "
+            "10 GB. Measured on an M1 Pro with 16 GB: about 27 to 28 seconds per tile, so about "
+            "1 minute for a 1 MP photo at the same size, 3 minutes at 2× and 13 minutes at 4×."
         ),
         summary="One-step diffusion for photos, Q8",
         family="kandinsky_imagesr_2",
@@ -1334,12 +1337,15 @@ PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
         description=(
             "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
             "enlarged 2× or 4×. It adds fine detail of its own (single hairs, skin, fabric), which "
-            "is made up to fit the photo and not recovered from it. Creativity, from 0 to 8 and 4 "
-            "at first, sets how much: with faces stay at 4 or below, at 8 it adds wrinkles that "
-            "are not there. Clear lettering stays as it is; at 8 it can turn damaged lettering "
-            "into other letters. It works in tiles of 1024 pixels of the "
-            "result and is much slower than the other upscalers. For photos, not for video. "
-            "The release's BF16 weights: twice the download and more memory than Q8."
+            "is made up to fit the photo and not recovered from it. Creativity has three stops, "
+            "Faithful, Balanced (the default) and Creative. At 4× the model redraws faces at "
+            "every creativity, so they are not the real people, and at Creative they look older. "
+            "Clear lettering stays exact; at Creative, damaged lettering can turn into other "
+            'letters (in one test "903-A" became "9035A"). It works in tiles of 1024 pixels '
+            "of the result and is much slower than the other upscalers. Not on the CPU, DirectML, "
+            "Intel or OpenVINO devices, and not for video. "
+            "The release's BF16 weights, 8.1 GB: twice the download of Q8, and it needs a Mac "
+            "with 24 GB of memory or a graphics card with 16 GB."
         ),
         summary="One-step diffusion for photos, BF16",
         family="kandinsky_imagesr_2",

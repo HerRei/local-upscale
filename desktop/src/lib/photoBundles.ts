@@ -4,6 +4,7 @@ import type {
   CatalogVideoModel,
   EngineInfo,
   TaskKind,
+  UiSettings,
 } from './types';
 
 /**
@@ -35,6 +36,19 @@ export interface PhotoBundleUnavailable {
   reason: string;
   tag: string;
 }
+
+/** The three places the window offers on the 0 to 8 scale; the engine accepts every whole level. */
+export const CREATIVITY_STOPS: readonly { value: number; label: string; title: string }[] = [
+  { value: 0, label: 'Faithful', title: 'Stays closest to the photo' },
+  { value: CREATIVITY_DEFAULT, label: 'Balanced', title: 'The release default' },
+  { value: CREATIVITY_MAX, label: 'Creative', title: 'Adds the most detail of its own' },
+];
+
+/** The list head of the library and its tip: what a generative model does to a photo. */
+export const GENERATIVE_HEAD = 'Generative · Labs';
+export const GENERATIVE_BLURB = 'add detail of their own · much slower';
+export const GENERATIVE_TIP =
+  'Generative: the model draws the picture anew from the photo and adds fine detail of its own: single hairs, skin, fabric. The detail is made up to fit the photo, not recovered from it, so the result is less true to the original than the models above give. Faces are redrawn too and are not the real people. Much slower, and it needs several GB of memory. Not on the CPU. Still experimental (Labs).';
 
 /** Photo bundles offered as upscale models: photos in Upscale only. */
 export function photoModelsForJob(
@@ -112,4 +126,68 @@ export function photoModelUnavailable(
     reason: `${name} runs on Apple, NVIDIA and AMD graphics or on the CPU. Choose one of those devices, or another model.`,
     tag: 'Not on this device',
   };
+}
+
+/** `Balanced`, `Faithful`, `Creative`; a level between the stops is its number. */
+export function creativityLabel(value: number): string {
+  return CREATIVITY_STOPS.find((stop) => stop.value === value)?.label ?? String(value);
+}
+
+/** What the plan line adds in brackets: '' at the default, else `Faithful`, `Creative` or
+ * `creativity 6` for a level a recipe brought between the stops. */
+export function creativityNote(primaryParams: Record<string, number> | undefined): string {
+  const value = creativityOf(primaryParams);
+  if (value === CREATIVITY_DEFAULT) return '';
+  return CREATIVITY_STOPS.some((stop) => stop.value === value)
+    ? creativityLabel(value)
+    : `creativity ${value}`;
+}
+
+/** What a photo bundle needs on `deviceId`: `needs 10 GB of GPU memory`, `needs 16 GB of
+ * memory` on a Mac, `not on the CPU`, `not on this device` elsewhere. */
+export function photoModelNeeds(model: PhotoBundle, deviceId: string): string {
+  if (deviceId === 'mps') return `needs ${model.min_unified_memory_gb} GB of memory`;
+  if (/^cuda(?::\d+)?$/.test(deviceId)) return `needs ${model.min_vram_gb} GB of GPU memory`;
+  return deviceId === 'cpu' && model.gpu_only ? 'not on the CPU' : 'not on this device';
+}
+
+/** The need on `deviceId` as the library's Needs line prints it: `10 GB GPU memory`,
+ * `16 GB memory`, `Not on the CPU`. */
+export function photoModelRequirement(model: PhotoBundle, deviceId: string): string {
+  if (deviceId === 'mps') return `${model.min_unified_memory_gb} GB memory`;
+  if (/^cuda(?::\d+)?$/.test(deviceId)) return `${model.min_vram_gb} GB GPU memory`;
+  return deviceId === 'cpu' && model.gpu_only ? 'Not on the CPU' : 'Not on this device';
+}
+
+/** `MIT · Apache-2.0`: the licences of the parts, each once; `license_name` without parts. */
+export function photoModelLicences(
+  model: Pick<CatalogVideoModel, 'licenses' | 'license_name'>,
+): string {
+  const names = (model.licenses ?? []).map((part) => part.license_name);
+  const unique = names.filter((name, index) => names.indexOf(name) === index);
+  return unique.length > 0 ? unique.join(' · ') : model.license_name;
+}
+
+/** Bundles listed for choosing: photo jobs (Upscale, and Same size which is Restore) while the
+ * engine lists the feature. An engine without it lists none. */
+export function listedPhotoModels(
+  catalog: Pick<CatalogManifest, 'photo_models'>,
+  task: TaskKind | '',
+  features: readonly string[],
+): CatalogVideoModel[] {
+  if (!features.includes(PHOTO_BUNDLE_FEATURE)) return [];
+  return task === 'upscale' || task === 'denoise' ? (catalog.photo_models ?? []) : [];
+}
+
+/** Whether the upscale step of a job with these settings is a photo bundle run at the same
+ * size, which the window calls Enhance. */
+export function enhancesAtSameSize(
+  catalog: Pick<CatalogManifest, 'photo_models'>,
+  settings: Pick<UiSettings, 'task' | 'selected_model_id' | 'output_scale'>,
+): boolean {
+  return (
+    settings.task === 'upscale' &&
+    settings.output_scale === 1 &&
+    Boolean(catalog.photo_models?.some((model) => model.model_id === settings.selected_model_id))
+  );
 }

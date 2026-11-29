@@ -525,3 +525,28 @@ describe('Edit recipes, rules', () => {
     ]);
   });
 });
+
+describe('recipePlanLine with Kandinsky ImageSR', () => {
+  const { catalog } = demoSnapshot();
+  const kandinsky = (output_scale: number, creativity?: number) =>
+    makeRecipe('k', {
+      model_id: 'kandinsky_imagesr_2_q8',
+      output_scale,
+      quality: 'custom',
+      stages: [
+        {
+          kind: 'upscale',
+          model_id: 'kandinsky_imagesr_2_q8',
+          ...(creativity === undefined ? {} : { params: { creativity } }),
+        },
+      ],
+    });
+
+  it('names the upscale by its size, Enhance at 1× and a level other than Balanced', () => {
+    expect(recipePlanLine(kandinsky(4), catalog)).toBe('Upscale 4×');
+    expect(recipePlanLine(kandinsky(4, 4), catalog)).toBe('Upscale 4×');
+    expect(recipePlanLine(kandinsky(4, 8), catalog)).toBe('Upscale 4× (Creative)');
+    expect(recipePlanLine(kandinsky(1), catalog)).toBe('Enhance');
+    expect(recipePlanLine(kandinsky(1, 6), catalog)).toBe('Enhance (creativity 6)');
+  });
+});

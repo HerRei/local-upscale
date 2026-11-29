@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
-import { recipeFixStages, recipeMatches, recipeSettingsPatch, sameFixStages } from './recipes';
+import {
+  isRestoreRecipe,
+  recipeFixStages,
+  recipeMatches,
+  recipeSettingsPatch,
+  sameFixStages,
+} from './recipes';
 import type { Recipe, UiSettings } from './types';
 
 describe('recipeFixStages and recipeMatches', () => {
@@ -287,5 +293,94 @@ describe('Edit recipes, rules', () => {
     };
     expect(recipeMatches(enhance, settings, snapshot.catalog)).toBe(true);
     expect(recipeMatches(enhance, settings, snapshot.catalog, 'Remove the date stamp')).toBe(true);
+  });
+});
+
+describe('recipes with Kandinsky ImageSR', () => {
+  const snapshot = demoSnapshot();
+  const recipe = (output_scale: number, creativity?: number): Recipe => ({
+    id: 'k',
+    name: 'Lively',
+    task: 'upscale',
+    quality: 'custom',
+    model_id: 'kandinsky_imagesr_2_q8',
+    output_scale,
+    tile_size: 256,
+    halo: 8,
+    precision: 'fp16',
+    safe_memory: false,
+    fixes: [],
+    stages: [
+      {
+        kind: 'upscale',
+        model_id: 'kandinsky_imagesr_2_q8',
+        ...(creativity === undefined ? {} : { params: { creativity } }),
+      },
+    ],
+  });
+  const current = (primary_params?: Record<string, number>, output_scale = 4): UiSettings => ({
+    ...snapshot.settings,
+    task: 'upscale',
+    quality: 'custom',
+    selected_model_id: 'kandinsky_imagesr_2_q8',
+    output_scale,
+    tile_size: 256,
+    halo: 8,
+    precision: 'fp16',
+    safe_memory: false,
+    enable_face_model: false,
+    fixes: [],
+    fix_stages: [],
+    primary_params,
+  });
+
+  it('is no restore recipe at 1×, as an image model there is', () => {
+    expect(isRestoreRecipe(recipe(1), snapshot.catalog)).toBe(false);
+    expect(isRestoreRecipe({ ...recipe(1), model_id: 'span_photo_x4' }, snapshot.catalog)).toBe(
+      true,
+    );
+    expect(isRestoreRecipe(recipe(1))).toBe(true);
+  });
+
+  it('applies its creativity into primary_params and leaves the other keys', () => {
+    const patch = recipeSettingsPatch(recipe(1, 8), snapshot, current({ other: 1 }));
+    expect(patch).toMatchObject({
+      task: 'upscale',
+      output_scale: 1,
+      selected_model_id: 'kandinsky_imagesr_2_q8',
+      primary_params: { other: 1, creativity: 8 },
+    });
+    expect(recipeSettingsPatch(recipe(4), snapshot, current({ creativity: 2 }))).not.toHaveProperty(
+      'primary_params',
+    );
+    // Not a whole number from 0 to 8: ignored.
+    for (const bad of [9, 2.5, -1]) {
+      expect(recipeSettingsPatch(recipe(4, bad), snapshot, current())).not.toHaveProperty(
+        'primary_params',
+      );
+    }
+  });
+
+  it('loses its tick at another creativity and has it back at the saved one', () => {
+    expect(recipeMatches(recipe(4, 4), current({ creativity: 4 }), snapshot.catalog)).toBe(true);
+    expect(recipeMatches(recipe(4, 4), current({ creativity: 6 }), snapshot.catalog)).toBe(false);
+    expect(recipeMatches(recipe(4, 6), current({ creativity: 6 }), snapshot.catalog)).toBe(true);
+    expect(recipeMatches(recipe(4), current(), snapshot.catalog)).toBe(true);
+    expect(recipeMatches(recipe(1, 0), current({ creativity: 0 }, 1), snapshot.catalog)).toBe(true);
+  });
+
+  it('ignores primary_params for a recipe of an image model', () => {
+    const image: Recipe = {
+      ...recipe(4),
+      model_id: 'span_photo_x4',
+      stages: [{ kind: 'upscale', model_id: 'span_photo_x4' }],
+    };
+    expect(
+      recipeMatches(
+        image,
+        { ...current({ creativity: 8 }), selected_model_id: 'span_photo_x4' },
+        snapshot.catalog,
+      ),
+    ).toBe(true);
   });
 });

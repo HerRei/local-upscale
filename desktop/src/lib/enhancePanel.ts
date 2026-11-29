@@ -212,6 +212,9 @@ export interface EnhancePanelView {
   hasNothingToRun: boolean;
   nothingToRunReason: string;
   temporalUnavailableReason: string;
+  /** The photo bundle chosen in Upscale (Kandinsky ImageSR) and why it cannot run here ('' when it can). */
+  chosenPhotoModel: CatalogVideoModel | undefined;
+  photoModelReason: string;
   fixPlanSupported: boolean;
   downloads: PendingDownloads;
   flashVideo: boolean;
@@ -249,7 +252,7 @@ export interface EnhancePanelActions {
   radioGroupKeydown: (event: KeyboardEvent) => void;
   toggleFix: (fix: FixKind) => void;
   /** Turns the preview patch on with this fix's (or step's) chip pressed. */
-  seeFixOnPhoto: (fix: FixKind | 'lowlight' | 'dereflect') => void;
+  seeFixOnPhoto: (fix: FixKind | 'lowlight' | 'dereflect' | 'upscale') => void;
   /**
    * A step's parameters while a slider moves, or null when it is let go. A state of the
    * window, not a setting: the patch follows it and nothing is saved.

@@ -10,6 +10,8 @@ import {
   firstRun,
   glass,
   glassMid,
+  kandinsky,
+  kandinskyMid,
   qwenMac16,
   ready,
   scratched,
@@ -218,6 +220,31 @@ test.describe('screens @visual', () => {
     await expect(sizes.getByRole('radio', { name: 'Large' })).toBeDisabled();
     await expect(page.locator('.foot-plan')).toHaveText(/^Reflections/);
     await shoot(page, 'panel-reflections-sizes');
+  });
+
+  test('plan with Kandinsky ImageSR chosen and not downloaded', async ({ page }) => {
+    await openApp(page, kandinsky);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await expect(page.getByText('Kandinsky ImageSR 2.0 Q8 · Labs')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Creativity options, Balanced' })).toBeVisible();
+    await expect(page.locator('.foot-cost')).toContainText('4.4 GB to download');
+    // At 1024 × 700 the new line is under the fold of the scrolling body.
+    await page.locator('.creativity-row').scrollIntoViewIfNeeded();
+    await shoot(page, 'panel-kandinsky');
+  });
+
+  test('Kandinsky ImageSR, the Creativity popover on the Balanced stop', async ({ page }) => {
+    await openApp(page, {
+      ...kandinsky,
+      installed: [...(kandinsky.installed ?? []), 'kandinsky_imagesr_2_q8'],
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.creativity-row').scrollIntoViewIfNeeded();
+    await page.getByRole('button', { name: 'Creativity options, Balanced' }).click();
+    await expect(page.getByRole('radio', { name: 'Balanced' })).toBeChecked();
+    await shoot(page, 'panel-kandinsky-creativity');
   });
 
   test('Outputs tab with two ticked results', async ({ page }) => {
@@ -455,6 +482,28 @@ test.describe('screens @visual', () => {
     await expect(library.getByRole('heading', { name: 'WindowSeat · Q4' })).toBeVisible();
     await library.getByRole('button', { name: /^Large\s*Q4/ }).scrollIntoViewIfNeeded();
     await shoot(page, 'library-reflections');
+  });
+
+  test('Model library, Kandinsky ImageSR with Q8 chosen and BF16 too big for the card', async ({
+    page,
+  }) => {
+    await openApp(page, kandinskyMid);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await expect(library.getByText('Generative · Labs')).toBeVisible();
+    const q8 = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ });
+    await expect(q8).toContainText('Chosen');
+    await expect(q8).toHaveAttribute('aria-pressed', 'true');
+    await expect(
+      library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 BF16/ }),
+    ).toContainText('Needs 16 GB');
+    await expect(
+      library.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
+    ).toBeVisible();
+    await library.getByText('Generative · Labs').scrollIntoViewIfNeeded();
+    await shoot(page, 'library-kandinsky');
   });
 
   test('Recipes library with the list and a recipe', async ({ page }) => {

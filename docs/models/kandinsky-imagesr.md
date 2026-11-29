@@ -5,7 +5,8 @@ on 24 November 2026 and its code published on 25 November; the weights LocalSR p
 baked modulation, and the Q8_0 GGUF) were published on 28 November 2026. One
 transformer serves three modes: **×1** enhances a photo at its own size, **×2** and **×4**
 upscale it. A **Creativity** level from 0 to 8 says how far the model may move from the photo:
-0 stays closest, 8 invents the most detail; 4 is the release default. It is Labs: new, slow, and
+0 stays closest, 8 invents the most detail; 4 is the release default. The window offers three
+stops, Faithful (0), Balanced (4) and Creative (8); a recipe may hold any whole level. It is Labs: new, slow, and
 measured on one Mac so far.
 
 ## Files

@@ -3,7 +3,14 @@ import { demoSnapshot } from './demo';
 import {
   CREATIVITY_DEFAULT,
   PHOTO_BUNDLE_FEATURE,
+  creativityLabel,
+  creativityNote,
   creativityOf,
+  enhancesAtSameSize,
+  listedPhotoModels,
+  photoModelLicences,
+  photoModelNeeds,
+  photoModelRequirement,
   photoModelUnavailable,
   photoModelsForJob,
 } from './photoBundles';
@@ -93,5 +100,67 @@ describe('photo bundles', () => {
         'Not on this device',
       );
     }
+  });
+});
+
+describe('Kandinsky ImageSR names', () => {
+  it('writes creativity as a stop name, or as its number between the stops, and nothing at the default', () => {
+    expect(creativityNote(undefined)).toBe('');
+    expect(creativityNote({})).toBe('');
+    expect(creativityNote({ creativity: 4 })).toBe('');
+    expect(creativityNote({ creativity: 0 })).toBe('Faithful');
+    expect(creativityNote({ creativity: 8 })).toBe('Creative');
+    expect(creativityNote({ creativity: 6 })).toBe('creativity 6');
+    expect(creativityNote({ creativity: 12 })).toBe('');
+    expect([0, 4, 8, 5].map(creativityLabel)).toEqual(['Faithful', 'Balanced', 'Creative', '5']);
+  });
+
+  it('says what a variant needs on the device', () => {
+    expect(photoModelNeeds(q8, 'cuda:0')).toBe('needs 10 GB of GPU memory');
+    expect(photoModelNeeds(bf16, 'cuda:0')).toBe('needs 16 GB of GPU memory');
+    expect(photoModelNeeds(q8, 'mps')).toBe('needs 16 GB of memory');
+    expect(photoModelNeeds(bf16, 'mps')).toBe('needs 24 GB of memory');
+    expect(photoModelNeeds(q8, 'cpu')).toBe('not on the CPU');
+    expect(photoModelNeeds(q8, 'directml:0')).toBe('not on this device');
+    expect(photoModelRequirement(q8, 'cuda:0')).toBe('10 GB GPU memory');
+    expect(photoModelRequirement(q8, 'mps')).toBe('16 GB memory');
+    expect(photoModelRequirement(q8, 'cpu')).toBe('Not on the CPU');
+  });
+
+  it('joins the licences of the parts, each once, and falls back to the model licence', () => {
+    expect(photoModelLicences(q8)).toBe('MIT · Apache-2.0');
+    expect(photoModelLicences({ license_name: 'MIT', licenses: [] })).toBe('MIT');
+    expect(
+      photoModelLicences({
+        license_name: 'X',
+        licenses: [
+          { part: 'a', license_name: 'MIT', holder: '', url: '' },
+          { part: 'b', license_name: 'MIT', holder: '', url: '' },
+        ],
+      }),
+    ).toBe('MIT');
+  });
+
+  it('lists both variants for Upscale and Same size with the feature, and none otherwise', () => {
+    const features = [PHOTO_BUNDLE_FEATURE];
+    expect(listedPhotoModels(catalog, 'upscale', features).map((model) => model.model_id)).toEqual([
+      'kandinsky_imagesr_2_q8',
+      'kandinsky_imagesr_2_bf16',
+    ]);
+    expect(listedPhotoModels(catalog, 'denoise', features)).toHaveLength(2);
+    expect(listedPhotoModels(catalog, 'upscale', ['image'])).toEqual([]);
+    expect(listedPhotoModels(catalog, 'video', features)).toEqual([]);
+    expect(listedPhotoModels(catalog, 'edit', features)).toEqual([]);
+    expect(listedPhotoModels(catalog, '', features)).toEqual([]);
+  });
+
+  it('calls an upscale step at 1× Enhance only for a photo bundle', () => {
+    const settings = { task: 'upscale' as const, selected_model_id: q8.model_id, output_scale: 1 };
+    expect(enhancesAtSameSize(catalog, settings)).toBe(true);
+    expect(enhancesAtSameSize(catalog, { ...settings, output_scale: 2 })).toBe(false);
+    expect(enhancesAtSameSize(catalog, { ...settings, task: 'denoise' })).toBe(false);
+    expect(enhancesAtSameSize(catalog, { ...settings, selected_model_id: 'span_photo_x4' })).toBe(
+      false,
+    );
   });
 });
