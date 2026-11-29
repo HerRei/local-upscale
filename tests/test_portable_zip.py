@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
 import sys
@@ -124,9 +125,10 @@ def test_a_linux_zip_keeps_the_appimage_executable(tmp_path) -> None:
     with zipfile.ZipFile(archive) as source:
         info = source.getinfo(shape["app"])
     assert stat.S_IMODE(info.external_attr >> 16) & 0o111
-    unpacked = tmp_path / "unpacked"
-    portable.unpack(archive, unpacked)
-    assert (unpacked / shape["app"]).stat().st_mode & 0o111
+    if os.name != "nt":  # Windows file systems keep no executable bit
+        unpacked = tmp_path / "unpacked"
+        portable.unpack(archive, unpacked)
+        assert (unpacked / shape["app"]).stat().st_mode & 0o111
 
 
 @pytest.mark.parametrize(

@@ -192,8 +192,15 @@ def zip_folder(folder: Path, archive: Path, platform: str) -> None:
             if path.is_symlink():
                 raise SystemExit(f"a portable zip holds no links: {path}")
             name = PurePosixPath(folder.name, *path.relative_to(folder).parts).as_posix()
-            # zipfile streams the file and stores its mode, so the AppImage stays executable.
-            output.write(path, name)
+            if path.is_file() and name.endswith(".AppImage"):
+                # The AppImage must unpack executable whatever system builds the zip.
+                info = zipfile.ZipInfo.from_file(path, name)
+                info.external_attr = (stat.S_IFREG | 0o755) << UNIX_MODE_SHIFT
+                info.compress_type = zipfile.ZIP_DEFLATED
+                with path.open("rb") as source, output.open(info, "w", force_zip64=True) as target:
+                    shutil.copyfileobj(source, target, 1024 * 1024)
+            else:
+                output.write(path, name)
 
 
 def check(archive: Path) -> dict:
