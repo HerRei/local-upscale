@@ -77,7 +77,7 @@ REVISIONS = {
 # train runs it with --require-beta-ready), so no release ships without it.
 LOCALSR_MODELS_REPO = "HerRei/localsr-models"
 UNSET_REVISION = "revision-not-set"
-LOCALSR_MODELS_REVISION = UNSET_REVISION
+LOCALSR_MODELS_REVISION = "66f60902b537126451d65be9210cdbaf12131bf4"
 WINDOWSEAT_FOLDER = "windowseat"
 # The upstream revisions the files were made from.
 WINDOWSEAT_SOURCES = {

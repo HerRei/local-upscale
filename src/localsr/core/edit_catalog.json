@@ -457,7 +457,7 @@
         "filename": "windowseat-2509-Q4_K_M-mix.gguf",
         "size_bytes": 13217361824,
         "sha256": "3f46d2562e7cc6cdd18f68d79ffd03a52d3a1237b9d691eb5210bbf784f622bc",
-        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat-2509-Q4_K_M-mix.gguf"
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/66f60902b537126451d65be9210cdbaf12131bf4/windowseat/windowseat-2509-Q4_K_M-mix.gguf"
       },
       {
         "role": "vae",
@@ -471,7 +471,7 @@
         "filename": "windowseat_prompt_embeds.sdcond",
         "size_bytes": 4845592,
         "sha256": "0f6d8ac1e6c26a5da3563173280ccf1b31f9e51a8f09b76f05e2bfdd29745e5b",
-        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat_prompt_embeds.sdcond"
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/66f60902b537126451d65be9210cdbaf12131bf4/windowseat/windowseat_prompt_embeds.sdcond"
       }
     ],
     "default_steps": 1,
@@ -499,7 +499,7 @@
         "filename": "windowseat-2509-Q3_K-mix-imat.gguf",
         "size_bytes": 9947672032,
         "sha256": "f5e6f026a226ad77d1316b7fef0683a5dee94ccb034ac81f26e9e69328d43c68",
-        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat-2509-Q3_K-mix-imat.gguf"
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/66f60902b537126451d65be9210cdbaf12131bf4/windowseat/windowseat-2509-Q3_K-mix-imat.gguf"
       },
       {
         "role": "vae",
@@ -513,7 +513,7 @@
         "filename": "windowseat_prompt_embeds.sdcond",
         "size_bytes": 4845592,
         "sha256": "0f6d8ac1e6c26a5da3563173280ccf1b31f9e51a8f09b76f05e2bfdd29745e5b",
-        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat_prompt_embeds.sdcond"
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/66f60902b537126451d65be9210cdbaf12131bf4/windowseat/windowseat_prompt_embeds.sdcond"
       }
     ],
     "default_steps": 1,
@@ -542,7 +542,7 @@
         "filename": "windowseat-2509-Q2_K-mix-imat.gguf",
         "size_bytes": 7682452576,
         "sha256": "6d039a753bbe5c5056e6de4da36e567082cd6f2b0b5404c2fc0fbe7042e42dff",
-        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat-2509-Q2_K-mix-imat.gguf"
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/66f60902b537126451d65be9210cdbaf12131bf4/windowseat/windowseat-2509-Q2_K-mix-imat.gguf"
       },
       {
         "role": "vae",
@@ -556,7 +556,7 @@
         "filename": "windowseat_prompt_embeds.sdcond",
         "size_bytes": 4845592,
         "sha256": "0f6d8ac1e6c26a5da3563173280ccf1b31f9e51a8f09b76f05e2bfdd29745e5b",
-        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat_prompt_embeds.sdcond"
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/66f60902b537126451d65be9210cdbaf12131bf4/windowseat/windowseat_prompt_embeds.sdcond"
       }
     ],
     "default_steps": 1,
