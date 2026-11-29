@@ -128,6 +128,8 @@ export type EditPlacement = 'auto' | 'gpu' | 'cpu';
 
 export interface StartEditInput {
   media_id: string;
+  /** The photos of a batch, edited one after another in this order; absent is `[media_id]`. */
+  media_ids?: string[];
   model_id: string;
   prompt: string;
   runtime_path: string;
@@ -323,6 +325,19 @@ export interface Recipe {
   video_slow_motion?: boolean;
   video_clean_audio?: boolean;
   video_audio_model?: string;
+  // An Edit recipe (`task: 'edit'`) stores what decides the picture; the fields above then
+  // carry neutral values and are not read.
+  /** The instruction, 1 to 4000 characters, trimmed. */
+  edit_prompt?: string;
+  /** The exact editing bundle, or `__custom__`. */
+  edit_model_id?: string;
+  /** Only when the model had the Quality row. */
+  edit_speed?: EditSpeed;
+  /** The saved number; 0 is the model's own. */
+  edit_steps?: number;
+  /** The saved size, not the one this computer allows. */
+  edit_max_dimension?: number;
+  edit_seed?: number;
 }
 
 /** AV1/VP9/FFV1 are bundled and royalty-free; H.264/HEVC use the user's own FFmpeg. */

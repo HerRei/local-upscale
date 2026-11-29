@@ -225,6 +225,8 @@ export interface EnhancePanelView {
   patchLink: 'photo' | 'example' | '';
   /** Measured run time of what Start would process; null until there is an honest number. */
   startSeconds: number | null;
+  /** How many edits the time is for; shown on the cost line for an Edit batch (more than one). */
+  costCount: number;
   /** The open photo's marks and the queue's, for the Dust & scratches row. */
   repairFacts: MediaFacts;
 }

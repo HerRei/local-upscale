@@ -154,6 +154,10 @@ pub struct EditSetup {
 #[derive(Clone, Deserialize)]
 pub struct StartEditInput {
     pub media_id: String,
+    /// The photos of a batch, edited one after another in this order with the same request.
+    /// Absent or empty means `[media_id]`.
+    #[serde(default)]
+    pub media_ids: Vec<String>,
     pub model_id: String,
     pub prompt: String,
     pub runtime_path: String,
@@ -174,6 +178,22 @@ pub struct StartEditInput {
     /// `full` (the default) or `lightning`.
     #[serde(default = "default_edit_speed")]
     pub speed: String,
+}
+
+impl StartEditInput {
+    /// The photos this request edits, in list order and each once: `media_ids`, or
+    /// `media_id` alone when the list is absent or empty.
+    pub fn photo_ids(&self) -> Vec<String> {
+        if self.media_ids.is_empty() {
+            return vec![self.media_id.clone()];
+        }
+        let mut seen = std::collections::HashSet::new();
+        self.media_ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .cloned()
+            .collect()
+    }
 }
 
 fn default_edit_placement() -> String {
@@ -1230,6 +1250,7 @@ mod tests {
         model.terms_acceptance_required = true;
         let mut input = StartEditInput {
             media_id: "image".into(),
+            media_ids: Vec::new(),
             model_id: model.model_id.clone(),
             prompt: "Replace the background.".into(),
             runtime_path: "sd-cli".into(),

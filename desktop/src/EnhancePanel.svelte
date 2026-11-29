@@ -172,6 +172,7 @@
     interpolationSupported,
     patchLink,
     startSeconds,
+    costCount,
     repairFacts,
   } = view);
 
@@ -353,6 +354,13 @@
     .filter(Boolean)
     .join(' ');
   $: costTime = startSeconds === null ? null : formatEta(startSeconds);
+  // An Edit is saved with its instruction and model; Enhance needs only a task.
+  $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
+  $: canSave =
+    Boolean(settings.task) &&
+    (settings.task !== 'edit' || (editInstructionReady && Boolean(editModel)));
+  $: saveHint =
+    settings.task === 'edit' && !editInstructionReady ? 'Write what to change first.' : '';
   $: planSteps = planLine(plan, settings, selectedMedia);
   $: activeJobMediaId = snapshot.runtime.active_job_id
     ? (snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id)?.media_id ?? '')
@@ -494,7 +502,8 @@
           recent={settings.recipe_recent ?? []}
           {activeRecipeIds}
           selectedMediaKind={selectedMedia?.kind}
-          canSave={Boolean(settings.task) && settings.task !== 'edit'}
+          {canSave}
+          {saveHint}
           bind:recipeName
           bind:recipeEditorOpen
           {openRecipeEditor}
@@ -1294,7 +1303,9 @@
         </Popover>
       {/if}{#if costBytes > 0 || costTime}
         <div class="foot-line foot-cost">
-          {#if costTime}<span class="foot-cost-time">about {costTime}</span>{/if}
+          {#if costTime}<span class="foot-cost-time"
+              >about {costTime}{costCount > 1 ? ` for ${costCount} edits` : ''}</span
+            >{/if}
           {#if costBytes > 0}
             <span class="foot-cost-download"
               >{formatBytes(costBytes)} to download<HelpTip

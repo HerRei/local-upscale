@@ -324,6 +324,26 @@ pub struct Recipe {
     pub video_clean_audio: bool,
     #[serde(default)]
     pub video_audio_model: String,
+    // An Edit recipe (`task: "edit"`): the settings that decide the picture, named as the
+    // settings they come from. Left out of the file for every other recipe, so an older
+    // LocalSR reads the file as before; the fields above carry neutral values for it.
+    /// The instruction, 1 to 4000 characters, trimmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_prompt: Option<String>,
+    /// The exact editing bundle, or `__custom__` for your own files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_model_id: Option<String>,
+    /// `full` or `lightning`; only when the model had the Quality row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_speed: Option<String>,
+    /// The saved number; 0 is the model's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_steps: Option<u32>,
+    /// The saved size, not the one a computer allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_max_dimension: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_seed: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]

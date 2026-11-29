@@ -177,8 +177,11 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   while other apps hold the memory. The larger Qwen sizes need 24 GB or more.
   Quick (Lightning, 4 steps) is about nine times faster than Best (40 steps) and follows
   the instruction less reliably when it removes an object or replaces a background.
-  Edits are limited to 512, 768 or 1024 px on the longest side, one image at a
-  time, and the result is a new PNG.
+  Edits are limited to 512, 768 or 1024 px on the longest side, and the result is a
+  new PNG. A batch edits its photos one after another and loads the model again for
+  each one; its time is known before it starts only once two edits of every photo size
+  in it were measured, so a folder of mixed shapes often shows no time until it runs.
+  Photos cannot be added to a running Edit batch.
 - The editing models are separate downloads of 5 to 26 GB. Qwen Image 2.1 is
   not offered for download because its license allows research and evaluation
   only, though you can supply your own local files for Qwen Image Edit 2511,

@@ -709,6 +709,7 @@ describe('Edit task', () => {
     await user.click(start);
     expect(api.startEdit).toHaveBeenCalledWith({
       media_id: 'photo',
+      media_ids: ['photo'],
       model_id: 'qwen_edit_2511_q3_k_s',
       prompt: 'Make the sky dramatic',
       runtime_path: '/engine/edit/sd-cli',
@@ -1254,7 +1255,11 @@ describe('Edit quality', () => {
     const snapshot = qualitySnapshot(16, ['model', 'file']);
     snapshot.settings.edit_speed = 'lightning';
     snapshot.settings.edit_seed = 7777;
-    await mountWith(snapshot);
+    const user = await mountWith(snapshot);
+    // No instruction, no time: Start could not run yet.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(footCost()?.trim() ?? '').not.toContain('about');
+    await user.type(screen.getByLabelText('What to change'), 'Warmer light');
     await waitFor(() => expect(footCost()?.trim()).toBe('about 2:20'), { timeout: 4000 });
     // A timer left by an earlier test may also have asked; this app asked for this one.
     expect(api.estimateEdit.mock.calls.map(([input]) => input)).toContainEqual(
@@ -2465,16 +2470,15 @@ describe('LocalSR desktop interface', () => {
     );
   }, 20_000);
 
-  it('offers no recipe saving for Edit, which recipes cannot hold', async () => {
+  it('offers Edit recipe saving only once there is an instruction', async () => {
     const snapshot = readySnapshot([image('first', true)]);
     snapshot.settings = { ...snapshot.settings, task: 'edit' };
     const user = await mountWith(snapshot);
 
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
-    expect(
-      (screen.getByRole('button', { name: 'Save current as recipe…' }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
+    const save = screen.getByRole('button', { name: 'Save current as recipe…' });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    expect(save.getAttribute('title')).toBe('Write what to change first.');
   }, 20_000);
 
   it('lights up a saved recipe while its settings are applied', async () => {
@@ -2544,6 +2548,158 @@ describe('LocalSR desktop interface', () => {
       expect.objectContaining({ id: 'phone', name: 'Phone photos', output_scale: 2 }),
     );
   }, 20_000);
+
+  describe('Edit recipes', () => {
+    const instruction =
+      'Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.';
+    const colourise = (overrides: Partial<Recipe> = {}): Recipe => ({
+      id: 'colourise',
+      name: 'Colourise prints',
+      task: 'edit',
+      model_id: '',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp32',
+      safe_memory: false,
+      output_format: 'png',
+      edit_prompt: instruction,
+      edit_model_id: 'qwen_edit_2511_q2_k',
+      edit_speed: 'lightning',
+      edit_steps: 0,
+      edit_max_dimension: 512,
+      edit_seed: 42,
+      ...overrides,
+    });
+    const editHost = (recipes: Recipe[] = []) => {
+      const snapshot = qualitySnapshot(16, ['model', 'file']);
+      snapshot.settings.edit_speed = 'lightning';
+      snapshot.settings.edit_seed = 9;
+      snapshot.settings.edit_steps = 0;
+      snapshot.recipes = recipes;
+      return snapshot;
+    };
+    const field = () => screen.getByLabelText('What to change') as HTMLTextAreaElement;
+    const menuRow = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name}`) });
+    const openMenu = (user: ReturnType<typeof userEvent.setup>) =>
+      user.click(screen.getByRole('button', { name: 'Recipes' }));
+    const applyFromMenu = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+      await openMenu(user);
+      await user.click(menuRow(name));
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Recipes' })).toBeNull());
+    };
+
+    it('saves the instruction and the six settings, and the row is active', async () => {
+      const snapshot = editHost();
+      const user = await mountWith(snapshot);
+      api.saveRecipe.mockImplementationOnce(async (recipe: Recipe) => {
+        api.refreshSnapshot.mockResolvedValue({
+          ...structuredClone(snapshot),
+          recipes: [recipe],
+        });
+      });
+      await user.type(field(), `  ${instruction}`);
+      await openMenu(user);
+      await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
+      await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Colourise prints');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
+      const saved = api.saveRecipe.mock.calls[0][0] as Recipe;
+      expect(saved).toMatchObject({
+        name: 'Colourise prints',
+        task: 'edit',
+        model_id: '',
+        precision: 'fp32',
+        tile_size: 256,
+        edit_prompt: instruction,
+        edit_model_id: 'qwen_edit_2511_q2_k',
+        edit_speed: 'lightning',
+        edit_steps: 0,
+        edit_max_dimension: 512,
+        edit_seed: 9,
+      });
+      for (const key of [
+        'edit_text_encoder',
+        'edit_vae',
+        'edit_vram_limit_mb',
+        'edit_allow_any_size',
+        'output_directory',
+        'device_id',
+      ]) {
+        expect(saved).not.toHaveProperty(key);
+      }
+      await waitFor(() => expect(api.refreshSnapshot).toHaveBeenCalled());
+      // The menu stays open after Save.
+      if (!screen.queryByRole('group', { name: 'Recipes' })) await openMenu(user);
+      const row = await screen.findByRole('button', { name: /^Colourise prints/ });
+      expect(row.getAttribute('aria-pressed')).toBe('true');
+      expect(row.textContent).toContain('Edit · Add natural colour to this black-and-white photo…');
+    }, 20_000);
+
+    it('switches from Upscale & restore to Edit, fills the field and saves the settings once', async () => {
+      const snapshot = editHost([colourise()]);
+      snapshot.settings.task = 'upscale';
+      const user = await mountWith(snapshot);
+      api.saveSettings.mockClear();
+      await applyFromMenu(user, 'Colourise prints');
+      await waitFor(() => expect(field().value).toBe(instruction));
+      expect(api.saveSettings).toHaveBeenCalledTimes(1);
+      expect(api.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          task: 'edit',
+          edit_model_id: 'qwen_edit_2511_q2_k',
+          edit_speed: 'lightning',
+          edit_steps: 0,
+          edit_max_dimension: 512,
+          edit_seed: 42,
+          recipe_recent: ['colourise'],
+        }),
+      );
+      await openMenu(user);
+      expect(menuRow('Colourise prints').getAttribute('aria-pressed')).toBe('true');
+    }, 20_000);
+
+    it('replaces typed text so that undo in the field brings it back', async () => {
+      const user = await mountWith(editHost([colourise({ edit_prompt: 'Remove [the stamp].' })]));
+      await user.type(field(), 'My own words');
+      await applyFromMenu(user, 'Colourise prints');
+      // The brackets are the user's words, not a slot.
+      expect(field().value).toBe('Remove [the stamp].');
+      expect(field().selectionStart).toBe(field().selectionEnd);
+      await user.keyboard('{Control>}z{/Control}');
+      expect(field().value).toBe('My own words');
+    }, 20_000);
+
+    it('offers Update after the seed changes and saves it under the same id', async () => {
+      const user = await mountWith(editHost([colourise()]));
+      await applyFromMenu(user, 'Colourise prints');
+      await user.click(screen.getByRole('button', { name: /Advanced.*Size, steps, seed/ }));
+      await fireEvent.change(screen.getByLabelText('Seed'), { target: { value: '43' } });
+      await openMenu(user);
+      await user.click(screen.getByRole('button', { name: 'Update “Colourise prints”' }));
+      await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
+      expect(api.saveRecipe).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'colourise',
+          name: 'Colourise prints',
+          task: 'edit',
+          edit_prompt: instruction,
+          edit_seed: 43,
+        }),
+      );
+    }, 20_000);
+
+    it('keeps the model when the catalog no longer has the bundle, and sets the instruction', async () => {
+      const user = await mountWith(editHost([colourise({ edit_model_id: 'qwen_edit_2509_q4' })]));
+      api.saveSettings.mockClear();
+      await applyFromMenu(user, 'Colourise prints');
+      await waitFor(() => expect(field().value).toBe(instruction));
+      expect(api.saveSettings).toHaveBeenCalledTimes(1);
+      expect(api.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ edit_model_id: 'qwen_edit_2511_q2_k', edit_seed: 42 }),
+      );
+    }, 20_000);
+  });
 
   it('exposes image recipes, hardware controls, and installed face companions', async () => {
     const user = await mountWith(readySnapshot());
@@ -3900,15 +4056,212 @@ describe('LocalSR desktop interface', () => {
       );
     });
 
-    it('keeps Edit to one primary button that explains why', async () => {
-      const snapshot = editSnapshot(32);
-      snapshot.media = [image('photo', true), image('other')];
-      snapshot.settings.task = 'edit';
-      await mountWith(snapshot);
-      expect(startButtons().map((b) => b.textContent?.trim())).toEqual(['Edit selected']);
-      expect(startButtons()[0].getAttribute('title')).toBe(
-        'Edit processes only “photo.png”; batches are not supported yet.',
-      );
+    describe('Edit batch', () => {
+      const batch = (media: MediaItem[], installed: ('model' | 'file')[] = ['model', 'file']) => {
+        const snapshot = qualitySnapshot(16, installed);
+        snapshot.settings.edit_speed = 'lightning';
+        snapshot.media = media;
+        return snapshot;
+      };
+      const two = () => [image('photo', true), image('other')];
+      const typeInstruction = (user: ReturnType<typeof userEvent.setup>) =>
+        user.type(screen.getByLabelText('What to change'), 'Add natural colour');
+      const footCost = () =>
+        document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+      it('offers Only this one and Edit all 2, the second primary and last', async () => {
+        const user = await mountWith(batch(two()));
+        await typeInstruction(user);
+        expect(startButtons().map((b) => b.textContent?.trim())).toEqual([
+          'Only this one',
+          'Edit all 2',
+        ]);
+        expect(startButtons()[0].classList).not.toContain('primary');
+        expect(startButtons()[1].classList).toContain('primary');
+        expect(startButtons()[1].getAttribute('title')).toBe(
+          'Edits 2 photos one after another, each with this instruction and seed 42.',
+        );
+      });
+
+      it('sends one start_edit with every photo for Edit all and remembers the scope', async () => {
+        const snapshot = batch(two());
+        snapshot.settings.batch_mode = false;
+        const user = await mountWith(snapshot);
+        await typeInstruction(user);
+        await user.click(screen.getByRole('button', { name: 'Edit all 2' }));
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+        expect(api.startEdit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            media_ids: ['photo', 'other'],
+            prompt: 'Add natural colour',
+            seed: 42,
+          }),
+        );
+        expect(api.saveSettings).toHaveBeenCalledWith(
+          expect.objectContaining({ batch_mode: true }),
+        );
+        expect(api.startJobs).not.toHaveBeenCalled();
+      });
+
+      it('sends only the open photo for Only this one', async () => {
+        const snapshot = batch(two());
+        snapshot.settings.batch_mode = true;
+        const user = await mountWith(snapshot);
+        await typeInstruction(user);
+        await user.click(screen.getByRole('button', { name: 'Only this one' }));
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+        expect(api.startEdit).toHaveBeenCalledWith(
+          expect.objectContaining({ media_id: 'photo', media_ids: ['photo'] }),
+        );
+      });
+
+      it('disables both buttons until there is an instruction', async () => {
+        await mountWith(batch(two()));
+        const [one, all] = startButtons();
+        expect([one.textContent?.trim(), all.textContent?.trim()]).toEqual([
+          'Only this one',
+          'Edit all 2',
+        ]);
+        for (const button of [one, all]) {
+          expect(button.disabled).toBe(true);
+          expect(button.getAttribute('title')).toBe('Write what to change first.');
+        }
+      });
+
+      it('downloads the Lightning file first when it is missing', async () => {
+        const user = await mountWith(batch(two(), ['model']));
+        await typeInstruction(user);
+        const [one, all] = startButtons();
+        expect(one.getAttribute('title')).toBe('Downloads 850 MB first.');
+        expect(all.textContent?.trim()).toBe('Download 850 MB, then edit all 2');
+        await user.click(all);
+        await waitFor(() =>
+          expect(api.downloadModel).toHaveBeenCalledWith('qwen_edit_2511_lightning_4step', false),
+        );
+      });
+
+      it('counts only the photos when videos are in the list', async () => {
+        const user = await mountWith(batch([image('photo', true), video('clip'), image('other')]));
+        await typeInstruction(user);
+        const all = screen.getByRole('button', { name: 'Edit all 2' });
+        expect(all.getAttribute('title')).toBe(
+          '2 image items can be queued with this setup; select the other media type to configure it separately.',
+        );
+      });
+
+      it('puts the count on the cost line for a batch, and not after Only this one', async () => {
+        api.estimateEdit.mockImplementation(
+          async (input: StartEditInput) => 140 * (input.media_ids?.length ?? 1),
+        );
+        const snapshot = batch(two());
+        snapshot.settings.batch_mode = true;
+        const user = await mountWith(snapshot);
+        // The host keeps what the window saved.
+        api.refreshSnapshot.mockImplementation(async () => ({
+          ...structuredClone(snapshot),
+          settings: structuredClone(api.saveSettings.mock.lastCall?.[0] ?? snapshot.settings),
+        }));
+        await typeInstruction(user);
+        await waitFor(() => expect(footCost()).toBe('about 4:40 for 2 edits'), { timeout: 4000 });
+        expect(api.estimateEdit).toHaveBeenCalledWith(
+          expect.objectContaining({ media_ids: ['photo', 'other'] }),
+        );
+        await user.click(screen.getByRole('button', { name: 'Only this one' }));
+        await waitFor(() => expect(footCost()).toBe('about 2:20'), { timeout: 4000 });
+      });
+
+      it('offers no start and nothing to add while a queue of edits runs', async () => {
+        const running = (media: string, status: JobRecord['status']): JobRecord => ({
+          id: `job-${media}`,
+          media_id: media,
+          media_name: `${media}.png`,
+          media_kind: 'image',
+          status,
+          progress: 0,
+          output_path: '',
+          error: '',
+          created_at: 1,
+        });
+        const snapshot = batch([image('photo', true), image('other'), image('third')]);
+        snapshot.settings.batch_mode = true;
+        snapshot.runtime.active_job_id = 'job-photo';
+        snapshot.jobs = [running('photo', 'running'), running('other', 'queued')];
+        await mountWith(snapshot);
+        expect(startButtons()).toEqual([]);
+        expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy();
+        const add = screen.queryByRole('button', { name: /^Add .* to queue$/ });
+        expect(add === null || (add as HTMLButtonElement).disabled).toBe(true);
+      });
+
+      it('after a stop, edits the other 3 of 5 with the same settings until something changes', async () => {
+        const photos = [1, 2, 3, 4, 5].map((n) => image(`p${n}`, n === 1));
+        const snapshot = batch(photos);
+        snapshot.settings.batch_mode = true;
+        const ended = (n: number, status: JobRecord['status']): JobRecord => ({
+          id: `edit-${n}`,
+          media_id: `p${n}`,
+          media_name: `p${n}.png`,
+          media_kind: 'image',
+          status,
+          progress: status === 'completed' ? 100 : 0,
+          output_path: status === 'completed' ? `/out/p${n}_localsr_edit_0000000${n}.png` : '',
+          error: '',
+          created_at: n,
+          model_id: 'qwen_edit_2511_q2_k',
+        });
+        const user = await mountWith(snapshot);
+        await typeInstruction(user);
+        // The batch ran two edits, then Cancel queue stopped it.
+        const stopped = structuredClone(snapshot);
+        stopped.jobs = [
+          ended(1, 'completed'),
+          ended(2, 'completed'),
+          ended(3, 'cancelled'),
+          ended(4, 'cancelled'),
+          ended(5, 'cancelled'),
+        ];
+        api.refreshSnapshot.mockResolvedValue(structuredClone(stopped));
+        await user.click(screen.getByRole('button', { name: 'Edit all 5' }));
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+        const rest = await screen.findByRole('button', { name: 'Edit the other 3' });
+        expect(startButtons().map((b) => b.textContent?.trim())).toEqual([
+          'Only this one',
+          'Edit all 5',
+          'Edit the other 3',
+        ]);
+        expect(rest.classList).toContain('primary');
+        expect(startButtons()[1].classList).not.toContain('primary');
+        expect(rest.getAttribute('title')).toBe(
+          'Edits the 3 photos of the last batch that have no result yet, with this instruction and seed 42.',
+        );
+        await user.click(rest);
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(2));
+        expect(api.startEdit).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            media_ids: ['p3', 'p4', 'p5'],
+            prompt: 'Add natural colour',
+            seed: 42,
+          }),
+        );
+        // Another seed is another batch: the offer goes.
+        await screen.findByRole('button', { name: 'Edit the other 3' });
+        await user.click(screen.getByRole('button', { name: /Advanced.*Size, steps, seed/ }));
+        const seed = screen.getByLabelText('Seed') as HTMLInputElement;
+        await fireEvent.change(seed, { target: { value: '43' } });
+        await waitFor(() =>
+          expect(screen.queryByRole('button', { name: 'Edit the other 3' })).toBeNull(),
+        );
+        await fireEvent.change(seed, { target: { value: '42' } });
+        await screen.findByRole('button', { name: 'Edit the other 3' });
+        // So does a changed list.
+        const shorter = structuredClone(stopped);
+        shorter.media = shorter.media.filter((media) => media.id !== 'p5');
+        api.refreshSnapshot.mockResolvedValue(shorter);
+        (api.listenForStateChange.mock.calls[0][0] as () => void)();
+        await waitFor(() =>
+          expect(screen.queryByRole('button', { name: /^Edit the other/ })).toBeNull(),
+        );
+      });
     });
 
     it('puts the scope after the download note and the note in the tooltip of Only this one', async () => {

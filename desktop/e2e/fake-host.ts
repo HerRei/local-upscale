@@ -18,6 +18,11 @@ export interface Scenario {
    * steps, size and device were made (the host's rule of two measured runs); else none.
    */
   estimateEditSeconds?: number;
+  /**
+   * With `estimateEditSeconds`: this computer measured two edits of every size before, so the
+   * estimate is known before the first `start_edit`. Either way a batch is the sum of its photos.
+   */
+  editMeasured?: boolean;
   task?: string;
   /** Number of photos in the queue; the first one is selected. */
   photos?: number;
@@ -130,7 +135,11 @@ export interface Scenario {
   running?: boolean;
   /** A video is running while photos and their saved outputs remain browsable. */
   runningVideo?: boolean;
-  /** With `running`: the state of each photo (1-based) instead of "first runs, rest wait". */
+  /**
+   * With `running`: the state of each photo (1-based) instead of "first runs, rest wait".
+   * Without it: the state of each photo of the first `start_edit`, in the order it names
+   * them; a later `start_edit` runs its first photo and queues the rest.
+   */
   rows?: Record<number, { status: string; progress?: number; elapsed_seconds?: number }>;
   /** With `running`: only the first n photos have jobs; the others are new input. */
   jobPhotos?: number;
@@ -230,6 +239,7 @@ function hostScript(scenario: Scenario): void {
   });
   let snapshot: Json | null = null;
   let compareGeneration = 0;
+  let editRuns = 0;
   const idlePatch = (): Json => ({
     state: 'idle',
     media_id: '',
@@ -1171,14 +1181,75 @@ function hostScript(scenario: Scenario): void {
           );
         };
         const runs = calls.filter((call) => call.command === 'start_edit' && same(call));
-        return runs.length >= 2 ? (scenario.estimateEditSeconds ?? null) : null;
+        const photos = (args.input as Json).media_ids?.length || 1;
+        return (scenario.editMeasured || runs.length >= 2) && scenario.estimateEditSeconds
+          ? scenario.estimateEditSeconds * photos
+          : null;
+      }
+      case 'start_edit': {
+        // One job per photo, in the order the window sends them, as the host queues them.
+        if (scenario.running || !scenario.rows) return null;
+        const input = args.input as Json;
+        const ids: string[] = input.media_ids?.length ? input.media_ids : [input.media_id];
+        const first = calls.filter((call) => call.command === 'start_edit').length === 1;
+        const rows = first ? scenario.rows : { 1: { status: 'running', progress: 1 } };
+        const run = ++editRuns;
+        const list: Json[] = snapshot.media;
+        const jobs = ids.map((id, index) => {
+          const row = rows[index + 1];
+          const status = row?.status ?? 'queued';
+          const media = list.find((item: Json) => item.id === id);
+          return {
+            id: `job-edit-${run}-${index + 1}`,
+            media_id: id,
+            media_name: media?.name ?? id,
+            media_kind: 'image',
+            status,
+            progress: row?.progress ?? (status === 'completed' ? 100 : 0),
+            elapsed_seconds: row?.elapsed_seconds ?? 0,
+            output_path:
+              status === 'completed'
+                ? `/Users/test/Desktop/${String(media?.name ?? id).replace(/\.\w+$/, '')}_localsr_edit_0000000${index + 1}.png`
+                : '',
+            error: '',
+            model_id: input.model_id,
+            model_label: 'Qwen Image Edit 2511',
+            created_at: 1794170000 + run,
+            // Two measured edits of this size give each one its typical time.
+            ...(scenario.editMeasured && scenario.estimateEditSeconds
+              ? {
+                  work_key: `edit:${input.model_id}:${input.speed}:${input.steps}:512x320`,
+                  work_units: 1,
+                  seconds_per_unit: scenario.estimateEditSeconds,
+                }
+              : {}),
+          };
+        });
+        // The host lists the newest job first, and the jobs of one Start share its time.
+        snapshot.jobs = [...jobs.reverse(), ...snapshot.jobs];
+        const running = jobs.find((job) => job.status === 'running');
+        const share = (running?.progress ?? 0) / 100;
+        const seconds = scenario.editMeasured ? (scenario.estimateEditSeconds ?? 0) : 0;
+        Object.assign(snapshot.runtime, {
+          active_job_id: running?.id ?? '',
+          status_title: running ? 'Editing' : 'Complete',
+          status_detail: '',
+          progress: running?.progress ?? 0,
+          elapsed_seconds: Math.round(seconds * share),
+          estimated_remaining_seconds: Math.round(seconds * (1 - share)),
+        });
+        emit('state-changed', null);
+        return null;
       }
       case 'save_recipe': {
         const recipe = structuredClone(args.recipe);
         const trimmedName = String(recipe?.name ?? '')
           .trim()
           .slice(0, 60);
-        if (!trimmedName || !['upscale', 'denoise', 'video'].includes(String(recipe?.task ?? ''))) {
+        if (
+          !trimmedName ||
+          !['upscale', 'denoise', 'video', 'edit'].includes(String(recipe?.task ?? ''))
+        ) {
           throw 'recipe name or task is invalid';
         }
         recipe.name = trimmedName;
@@ -1636,6 +1707,18 @@ function hostScript(scenario: Scenario): void {
         for (const job of snapshot.jobs) {
           if (job.status === 'queued') job.status = 'cancelled';
           else if (job.id === snapshot.runtime.active_job_id) job.status = 'cancelling';
+        }
+        // A stopped edit has no finished part to save: the engine ends it at once.
+        if (String(snapshot.runtime.active_job_id).startsWith('job-edit-')) {
+          for (const job of snapshot.jobs)
+            if (job.status === 'cancelling') job.status = 'cancelled';
+          Object.assign(snapshot.runtime, {
+            active_job_id: '',
+            status_title: 'Cancelled',
+            progress: 0,
+          });
+          emit('state-changed', null);
+          return null;
         }
         if (snapshot.runtime.active_job_id) snapshot.runtime.status_title = 'Cancelling';
         emit('state-changed', null);

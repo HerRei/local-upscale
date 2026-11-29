@@ -124,7 +124,7 @@
         <div>
           <label for="edit-seed">Seed</label><HelpTip
             label="Seed"
-            text="The number the model's random choices start from. Try another one to get a different version of the same edit."
+            text="The number the model's random choices start from. Try another one to get a different version of the same edit. A batch uses this seed for every photo."
           /><input
             id="edit-seed"
             type="number"

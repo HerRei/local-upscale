@@ -161,38 +161,109 @@ pub(crate) fn start_edit_checked(
         lock(&state.engine)?.as_ref(),
     )?;
     let runtime = edit_runtime(state, &input.runtime_path)?;
-    let media = lock(&state.database)?
-        .get_media(&input.media_id)?
-        .ok_or_else(|| AppError::Validation("Choose an image to edit.".into()))?;
-    state.grants.check_media_input(Path::new(&media.path))?;
-    if media.kind != "image" || media.probe_status != "ready" || !Path::new(&media.path).is_file() {
-        return Err(AppError::Validation(
-            "Wait for a valid image preview before editing.".into(),
-        ));
-    }
+    // Every photo is checked before anything is queued: one that cannot run refuses the batch.
+    let photos = edit_photos(state, &input.photo_ids())?;
     let directory = prepare_output_directory(state, &input.output_directory)?;
-    let id = Uuid::new_v4().to_string();
-    let stem = Path::new(&media.path)
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let output = directory.join(format!("{stem}_localsr_edit_{}.png", &id[..8]));
-    let request = build_edit_request(
-        &id,
-        &media.path,
-        &output,
-        &model,
-        bundle_dir,
-        &runtime,
-        &input,
-        custom_files,
-        edit_vram_limit_mb,
-        edit_allow_any_size,
-        lightning_lora.as_deref(),
-    );
-    lock(&state.database)?.insert_job(&id, &media.id, &serde_json::to_string(&request)?)?;
+    let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
+    // One job per photo in list order, each with its own id and output name, in one
+    // transaction: all of them are queued or none.
+    lock(&state.database)?.admit_jobs(&photo_ids, |_reserved| {
+        photos
+            .iter()
+            .map(|media| -> AppResult<NewJob> {
+                let id = Uuid::new_v4().to_string();
+                let stem = Path::new(&media.path)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let output = directory.join(format!("{stem}_localsr_edit_{}.png", &id[..8]));
+                let request = build_edit_request(
+                    &id,
+                    &media.path,
+                    &output,
+                    &model,
+                    bundle_dir.clone(),
+                    &runtime,
+                    &input,
+                    custom_files.clone(),
+                    edit_vram_limit_mb,
+                    edit_allow_any_size,
+                    lightning_lora.as_deref(),
+                );
+                Ok(NewJob {
+                    id,
+                    media_id: media.id.clone(),
+                    request_json: serde_json::to_string(&request)?,
+                    ui_json: String::new(),
+                })
+            })
+            .collect()
+    })?;
     crate::stay_awake::sync(state);
     Ok(())
+}
+
+/// The photos an edit runs on, each checked as Start checks the items of a batch (with its
+/// texts): media the user added, a photo, its preview ready, the file still there, and not
+/// already running or queued.
+fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::MediaItem>> {
+    if ids.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation("invalid batch size".into()));
+    }
+    let database = lock(&state.database)?;
+    let inflight: HashSet<String> = database
+        .list_jobs()?
+        .into_iter()
+        .filter(|job| {
+            matches!(
+                job.status.as_str(),
+                "queued" | "starting" | "running" | "cancelling"
+            )
+        })
+        .map(|job| job.media_id)
+        .collect();
+    let mut photos = Vec::with_capacity(ids.len());
+    for id in ids {
+        if inflight.contains(id) {
+            return Err(AppError::Validation(
+                "one or more selected items are already running or queued".into(),
+            ));
+        }
+        let media = database
+            .get_media(id)?
+            .ok_or_else(|| AppError::Validation("a selected media item no longer exists".into()))?;
+        state.grants.check_media_input(Path::new(&media.path))?;
+        if media.probe_status == "failed" {
+            return Err(AppError::Validation(format!(
+                "{} could not be opened: {}",
+                media.name, media.error
+            )));
+        }
+        if media.probe_status != "ready" {
+            return Err(AppError::Validation(format!(
+                "the preview for {} is still being prepared",
+                media.name
+            )));
+        }
+        if !Path::new(&media.path).is_file() {
+            return Err(AppError::Validation(format!(
+                "{} is no longer available",
+                media.name
+            )));
+        }
+        if media.kind != "image" {
+            return Err(AppError::Validation(
+                "the chosen task does not match one or more media items".into(),
+            ));
+        }
+        photos.push(media);
+    }
+    if photos.is_empty() {
+        return Err(AppError::Validation(
+            "choose at least one media item".into(),
+        ));
+    }
+    Ok(photos)
 }
 
 /// The run time of the edit Start would queue now, for the cost line, from earlier
@@ -225,14 +296,23 @@ pub(crate) fn estimate_edit_checked(
     // Start downloads what is missing first; the estimate is for the edit after that.
     model.installed = true;
     crate::editing::validate(input, &model).map_err(AppError::Validation)?;
-    let Some(media) = lock(&state.database)?.get_media(&input.media_id)? else {
-        return Ok(None);
-    };
-    if media.kind != "image" || media.probe_status != "ready" {
-        return Ok(None);
+    let ids = input.photo_ids();
+    if ids.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation("invalid batch size".into()));
+    }
+    let database = lock(&state.database)?;
+    let mut photos = Vec::with_capacity(ids.len());
+    for id in &ids {
+        match database.get_media(id)? {
+            Some(media) if media.kind == "image" && media.probe_status == "ready" => {
+                photos.push(media);
+            }
+            _ => return Ok(None),
+        }
     }
     // The work profile reads only the model, speed, steps, device and size; the placeholders
-    // never run.
+    // never run. Each photo's size is its own work: a batch is the sum, under the rule of a
+    // photo batch (`estimate_requests_seconds`).
     let request = build_edit_request(
         "estimate",
         "",
@@ -246,7 +326,12 @@ pub(crate) fn estimate_edit_checked(
         false,
         None,
     );
-    lock(&state.database)?.estimate_request_seconds(&serde_json::to_string(&request)?, &media)
+    let request = serde_json::to_string(&request)?;
+    let items: Vec<(String, &crate::types::MediaItem)> = photos
+        .iter()
+        .map(|media| (request.clone(), media))
+        .collect();
+    database.estimate_requests_seconds(&items)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1222,6 +1307,17 @@ fn rebuild_presets_menu(state: &AppState, app: &AppHandle) -> AppResult<()> {
 pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
     recipe.name = recipe.name.trim().chars().take(60).collect();
+    if recipe.task == "edit" && !recipe.name.is_empty() {
+        let recipe = edit_recipe_checked(recipe)?;
+        return store_recipe(state, recipe);
+    }
+    // The Edit fields belong to an Edit recipe only.
+    recipe.edit_prompt = None;
+    recipe.edit_model_id = None;
+    recipe.edit_speed = None;
+    recipe.edit_steps = None;
+    recipe.edit_max_dimension = None;
+    recipe.edit_seed = None;
     if recipe.name.is_empty()
         || !matches!(recipe.task.as_str(), "upscale" | "denoise" | "video")
         || !matches!(recipe.video_task.as_str(), "" | "upscale" | "denoise")
@@ -1275,6 +1371,79 @@ pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppRe
             .check_model_file(Path::new(&recipe.custom_model_path))?;
     }
     store_recipe(state, recipe)
+}
+
+/// An Edit recipe as it is stored: the instruction checked as an edit's (`editing::validate`),
+/// a model id, the Quality only as `full` or `lightning`, and Steps, size and Seed as the
+/// settings of the same names are checked. The fields every recipe has carry neutral values,
+/// which an older LocalSR reads as a photo recipe and this one never reads for an edit.
+fn edit_recipe_checked(recipe: Recipe) -> AppResult<Recipe> {
+    let prompt = recipe.edit_prompt.as_deref().unwrap_or_default().trim();
+    if prompt.is_empty() || prompt.chars().count() > 4000 || prompt.contains('\0') {
+        return Err(AppError::Validation(
+            "Describe the edit in 1–4000 characters.".into(),
+        ));
+    }
+    let prompt = prompt.to_owned();
+    if recipe
+        .edit_model_id
+        .as_deref()
+        .is_none_or(|id| id.is_empty() || id.len() > 64)
+    {
+        return Err(AppError::Validation("Choose an editing model.".into()));
+    }
+    if recipe
+        .edit_speed
+        .as_deref()
+        .is_some_and(|speed| speed.parse::<crate::protocol::EditSpeed>().is_err())
+    {
+        return Err(AppError::Validation("unknown edit quality".into()));
+    }
+    let steps = crate::steps::registry();
+    let (Some(size), Some(step_count), Some(seed)) = (
+        recipe.edit_max_dimension,
+        recipe.edit_steps,
+        recipe.edit_seed,
+    ) else {
+        return Err(AppError::Validation(
+            "unsupported edit size, step count, seed or model".into(),
+        ));
+    };
+    if !steps.param_has_int_choice("edit", "max_dimension", size)
+        || !steps.param_ui_int_in_range("edit", "steps", step_count)
+        || !steps.param_int_in_range("edit", "seed", seed)
+    {
+        return Err(AppError::Validation(
+            "unsupported edit size, step count, seed or model".into(),
+        ));
+    }
+    // Every other field a recipe has is at the value a new install has. LocalSR 0.6 and earlier
+    // apply these fields when the recipe is chosen there and save them as settings, which their
+    // `validate_settings` checks: with these values that save passes, and the recipe only
+    // switches to Edit. Precision is FP32 because their check refuses the newer default, `auto`.
+    // Nothing here names a file, so the recipe needs no permission either.
+    let defaults = UiSettings::default();
+    let neutral: Recipe = serde_json::from_value(json!({
+        "id": recipe.id,
+        "name": recipe.name,
+        "task": "edit",
+        "model_id": "",
+        "output_scale": defaults.output_scale,
+        "tile_size": defaults.tile_size,
+        "halo": defaults.halo,
+        "precision": "fp32",
+        "safe_memory": defaults.safe_memory,
+        "output_format": defaults.output_format,
+    }))?;
+    Ok(Recipe {
+        edit_prompt: Some(prompt),
+        edit_model_id: recipe.edit_model_id,
+        edit_speed: recipe.edit_speed,
+        edit_steps: recipe.edit_steps,
+        edit_max_dimension: recipe.edit_max_dimension,
+        edit_seed: recipe.edit_seed,
+        ..neutral
+    })
 }
 
 /// Add or replace a recipe and write it; a failed write leaves the recipes as they were.
@@ -7149,7 +7318,7 @@ pub fn open_model_license(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[tauri::command]
 pub fn list_crash_reports(
