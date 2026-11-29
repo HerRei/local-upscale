@@ -15,6 +15,27 @@ export const upscale: Scenario = {
 /** The upscale plan with a ready worker, so Try others… is available. */
 export const ready: Scenario = { ...upscale, worker: 'ready' };
 
+/**
+ * A Mac whose engine has measured RealPLKSR NomosWebPhoto only: its time is measured, HAT-S and
+ * HAT-L are estimated from it by the catalog's weights, and the others have none. The weights
+ * are fixture values, not measurements.
+ */
+export const photoTimes: Scenario = {
+  ...ready,
+  modelSpeeds: {
+    speeds: [
+      {
+        model_id: 'realplksr_nomoswebphoto_x4',
+        unit: 'megapixel',
+        seconds: 1.5,
+        backend: 'mps',
+        updated: 1,
+      },
+    ],
+  },
+  relativeTime: { realplksr_nomoswebphoto_x4: 1.5, hat_s_x4: 3, hat_l_x4_imagenet: 6 },
+};
+
 /** A ready engine that can remove backgrounds; BiRefNet is not downloaded. */
 export const cutout: Scenario = {
   ...ready,
@@ -262,6 +283,9 @@ export const qwenMac16: Scenario = {
   installed: [],
   concurrentDownloads: true,
 };
+
+/** A 36 GB Mac: five of Qwen's six sizes fit, and only Full detail (Q8_0, 48 GB) does not. */
+export const qwenMac36: Scenario = { ...qwenMac16, memoryGb: 36 };
 
 /** A 16 GB graphics card with Qwen Q4_K_M and the Lightning file installed. */
 export const qwenCard: Scenario = {

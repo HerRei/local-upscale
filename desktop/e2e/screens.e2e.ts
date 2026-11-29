@@ -10,7 +10,9 @@ import {
   firstRun,
   glass,
   glassMid,
+  photoTimes,
   qwenMac16,
+  qwenMac36,
   ready,
   scratched,
   scratchedModel,
@@ -429,6 +431,49 @@ test.describe('screens @visual', () => {
     await library.getByRole('button', { name: 'About this picture' }).click();
     await page.mouse.move(0, 0);
     await shoot(page, 'library-example-sizes');
+  });
+
+  test('library photo times: measured, estimate and none, HAT-S with its sizes', async ({
+    page,
+  }) => {
+    await openApp(page, photoTimes);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Upscale photos/ }).click();
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await expect(library.getByRole('radio', { name: 'Large' })).toBeVisible();
+    await library
+      .getByRole('list', { name: 'Sizes of this model' })
+      .evaluate((list) => list.scrollIntoView({ block: 'center' }));
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-photo-times');
+  });
+
+  test('library with no speeds: empty cells and an empty head', async ({ page }) => {
+    await openApp(page, ready);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Upscale photos/ }).click();
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await expect(library.getByText('No time yet', { exact: true })).toBeVisible();
+    await library
+      .getByRole('list', { name: 'Sizes of this model' })
+      .evaluate((list) => list.scrollIntoView({ block: 'center' }));
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-no-times');
+  });
+
+  test('library edit sizes: Qwen Balanced with the picture and six sizes', async ({ page }) => {
+    await openApp(page, qwenMac36);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
+    await library.getByRole('button', { name: /^Balanced\s*Q4_K_M/ }).click();
+    await library
+      .getByRole('list', { name: 'Sizes of this model' })
+      .evaluate((list) => list.scrollIntoView({ block: 'center' }));
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-edit-sizes');
   });
 
   test('Edit Expert settings on Windows CUDA', async ({ page }) => {

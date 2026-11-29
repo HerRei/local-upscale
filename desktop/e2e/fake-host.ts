@@ -178,6 +178,17 @@ export interface Scenario {
   systemAccent?: { light: string; dark: string };
   /** Pre-set edit.runtime_path so Edit plans can start without picking the runtime interactively. */
   editRuntime?: string;
+  /**
+   * What `model_speeds` answers: the speeds the engine measured (`model_id`, `unit`, `seconds`,
+   * `backend`, `updated`) and the typical time of finished video, interpolation and edit jobs.
+   * Without it the engine has measured nothing.
+   */
+  modelSpeeds?: { speeds?: Json[]; runs?: Json[] };
+  /**
+   * The catalog's `relative_time` by model id: the demo catalog has none measured yet, and an
+   * estimate needs it.
+   */
+  relativeTime?: Record<string, number>;
   /** Dust & scratches painted on photo n: the strokes the host keeps, kept per media in the page. */
   marks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
 }
@@ -657,6 +668,11 @@ function hostScript(scenario: Scenario): void {
       ].find((m: Json) => m.model_id === id);
       if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
       model.installed = true;
+    }
+    for (const [id, weight] of Object.entries(scenario.relativeTime ?? {})) {
+      const model = s.catalog.models.find((m: Json) => m.model_id === id);
+      if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
+      model.relative_time = weight;
     }
     s.media = Array.from({ length: scenario.photos ?? 0 }, (_, i) => photo(i + 1));
     if (scenario.running && scenario.selected)
@@ -1693,6 +1709,11 @@ function hostScript(scenario: Scenario): void {
           scenario.diagnosticSummary ??
           JSON.stringify({ platform: 'macos', app_version: '0.4.0-beta' }, null, 2)
         );
+      case 'model_speeds':
+        return {
+          speeds: scenario.modelSpeeds?.speeds ?? [],
+          runs: scenario.modelSpeeds?.runs ?? [],
+        };
       case 'open_bug_report':
       case 'open_update_discover':
       case 'reveal_data_folder':

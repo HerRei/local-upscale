@@ -136,6 +136,18 @@
   for a picture (SeedVR2, the editing models, Reflections) show a size's picture where one
   exists, and none otherwise. The recommended workflows show theirs on their card. The
   sources are credited in THIRD_PARTY_NOTICES.md.
+- **Ratings that say what a model takes on your computer.** The Model library no longer shows
+  Quality and Speed dots. A row says what the model is for, how long one job takes here, and
+  whether it fits: a time such as `≈ 25 s`, with `measured here` when it comes from your own
+  jobs or the Benchmark, and `estimate` when LocalSR scaled it from another model's speed on
+  the same device. The list head names the job (a 1 MP photo enlarged by the model's own
+  scale, a 12 MP photo for a fix, or the open photo when you came from a job). Video and Edit
+  rows show the typical time of your own finished jobs per frame or per edit, after two. A
+  model nothing was measured for has an empty cell, and its details say how a time appears.
+  The details open on Time here with the memory need against what your computer has, a line
+  saying where the time comes from, and, for a model that comes in several sizes (HAT, LocalSR
+  Photo, SeedVR2-3B, the Qwen and FLUX edit sizes), Sizes of this model: name, download, time
+  and fit side by side, one click to switch.
 - **Prompt examples for Edit.** With FLUX.2 klein 4B and Qwen Image Edit 2511, Examples
   beside What to change offers the prompts that passed our tests on them; today that is
   Colour. Choosing one replaces your text, and ⌘Z brings it back.
