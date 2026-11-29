@@ -136,6 +136,36 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   strongly compressed JPEG. The preview patch analyses the photo as it was opened, so with Dust
   & scratches painted it can differ slightly from the result where a large bright mark was
   removed. The model was not tried on drawings.
+- **Reflections** (WindowSeat) is Labs, for photos only, and runs on Mac and Linux, in the
+  editing runtime LocalSR builds with its own change to stable-diffusion.cpp; the Windows
+  editions use upstream's prebuilt runtime and do not offer it yet. On a graphics card it needs
+  16 GB of memory for Large, 12 GB for Medium and 8 GB for Small; on an 8 GB card part of Small
+  streams from system memory and is slower, and with less than 4 GB free on the card the job is
+  refused. It was measured on one card (a 16 GB RX 9060 XT): about 11 to 12 seconds per tile.
+  On a Mac it was measured on a 16 GB M1 Pro: Small runs on a Mac with 16 GB when about 10 GB
+  are free (7.5 GB for the runtime and LocalSR's 2 GB reserve for other apps), Medium needs a
+  Mac with 24 GB, and Large has not been measured on a Mac and is not offered there. A tile takes
+  about 2 minutes 40 seconds on that Mac, most of it the VAE, which runs on the CPU there (on the
+  GPU one tile took about ten minutes). The photo is worked on in the authors' tiles, squares of
+  its short edge with at most four along each side, each seen by the model at 768 px: most
+  photos take two tiles. The model's result is enlarged again for a photo larger than 768 px
+  on its short edge (a 12 MP photo of 4000 × 3000 is seen at about a quarter of its size), so
+  LocalSR takes the photo's own pixels, minus the layer the model removed, wherever the model
+  changed the picture by less than 3 levels, and the model's enlarged result where it changed it
+  by more than 8: on five test photos (1 to 12 MP) the fine detail kept in the unchanged areas
+  rose from 24 to 91 percent of the original's (the model's result alone) to 77 to 101 percent,
+  and its correlation with the original's from 0.37 to 0.78 to 0.80 to 0.92. Inside the areas
+  where a reflection was removed the model's 768 px result is used, so they stay softer: 21 to
+  70 percent of the original's fine detail on the same photos. The whole photo's brightness
+  changes a little (between 2 levels brighter and 15 levels darker on those photos, mostly
+  under 6; darker where a bright reflection was removed), and the Qwen VAE softens fine detail
+  inside the changed areas. A tile seam
+  was seen once. A photo of a reflection itself, in a mirror or on water, is left mostly as it
+  is, and a photo without a reflection still costs its tiles. Small misses part of strong reflections. Every tile starts the runtime and loads the
+  model again; after the first tile the system's file cache holds it. The preview patch runs the
+  whole tiles under its square and waits for Update preview under Automatic. WindowSeat was
+  trained, according to its paper, on the authors' rendered scenes together with photos from
+  COCO and academic reflection-removal datasets, whose terms LocalSR has not re-checked.
 
 ## Image editing
 

@@ -2,7 +2,13 @@
   import HelpTip from './HelpTip.svelte';
   import RunSettings from './RunSettings.svelte';
   import { customModels } from './lib/customModels';
-  import { EDIT_FIT_LABELS, editFamilyLabel, editVariantName } from './lib/editing';
+  import {
+    DEREFLECT_FAMILY,
+    dereflectModels,
+    dereflectSizeFit,
+    dereflectSizeName,
+  } from './lib/dereflect';
+  import { EDIT_FIT_LABELS, editDevice, editFamilyLabel, editVariantName } from './lib/editing';
   import type { EnhancePanelActions } from './lib/enhancePanel';
   import { UNSTABLE_FIX_MODELS } from './lib/fixStages';
   import type { PlanState } from './lib/jobPlanClient';
@@ -54,6 +60,23 @@
   export let moveFix: EnhancePanelActions['moveFix'];
   export let refreshCapabilities: EnhancePanelActions['refreshCapabilities'];
 
+  $: reflectionSizes = dereflectModels(snapshot.edit);
+  /** Reflections' note: its size and Labs, with the fit label when the size is heavy for this computer. */
+  function reflectionNote(model: NonNullable<PlanStage['editModel']>): string {
+    const fit = dereflectSizeFit(
+      model,
+      snapshot.capabilities,
+      editDevice(snapshot.capabilities, settings),
+    );
+    return [
+      dereflectSizeName(model, reflectionSizes),
+      'Labs',
+      fit === 'heavy' || fit === 'too_heavy' ? EDIT_FIT_LABELS[fit] : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+
   $: scanSelected = scanChoice(settings);
   $: scanNote =
     scanOptions(selectedMedia?.field_order, selectedMedia?.fps ?? 0, scanSelected).find(
@@ -98,63 +121,68 @@
               ? stage.interpolationModel.name.split(' — ')[0]
               : stage.audioModel
                 ? stage.audioModel.name.split(' — ')[0]
-                : stage.editModel
-                  ? editFamilyLabel(stage.editModel.family)
-                  : stage.missing
-                    ? 'No model for this fix'
-                    : stage.custom !== undefined
-                      ? (customModels(settings).find(
-                          (model) => model.path === settings.custom_model_path,
-                        )?.name ?? 'Checkpoint')
-                      : ''}
+                : stage.kind === 'dereflect' && stage.editModel
+                  ? DEREFLECT_FAMILY.label
+                  : stage.editModel
+                    ? editFamilyLabel(stage.editModel.family)
+                    : stage.missing
+                      ? 'No model for this fix'
+                      : stage.custom !== undefined
+                        ? (customModels(settings).find(
+                            (model) => model.path === settings.custom_model_path,
+                          )?.name ?? 'Checkpoint')
+                        : ''}
     <!-- Licenses live in the model library; only exceptions show here. -->
-    {@const modelMeta = stage.editModel
-      ? `${editVariantName(stage.editModel)}${
-          editFit !== 'unknown' && editFit !== 'runs' ? ` · ${EDIT_FIT_LABELS[editFit]}` : ''
-        }`
-      : stage.model
-        ? [
-            stage.kind === 'lowlight'
-              ? lowLightPercent(
-                  lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')),
-                )
-              : '',
-            stage.remembered ? 'Your pick' : '',
-            stage.model.support_tier === 'labs' ? 'Labs' : '',
-            stage.model.commercial_use_allowed === false ? 'Non-commercial' : '',
-            ['heavy', 'too_heavy'].includes(
-              shownFit(stage.model, activeDevice, snapshot.capabilities.devices),
-            )
-              ? FIT_LABELS[shownFit(stage.model, activeDevice, snapshot.capabilities.devices)]
-              : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')
-        : stage.videoModel
-          ? 'Labs · several frames at once'
-          : stage.interpolationModel
+    {@const modelMeta =
+      stage.kind === 'dereflect' && stage.editModel
+        ? reflectionNote(stage.editModel)
+        : stage.editModel
+          ? `${editVariantName(stage.editModel)}${
+              editFit !== 'unknown' && editFit !== 'runs' ? ` · ${EDIT_FIT_LABELS[editFit]}` : ''
+            }`
+          : stage.model
             ? [
-                slowMotionName(settings)
-                  ? `${settings.video_interpolation === 'x4' ? 4 : 2}× slower`
-                  : settings.video_interpolation && settings.video_interpolation !== 'off'
-                    ? frameRateChange(settings.video_interpolation, baseFps)
-                    : '',
-                settings.video_interpolation_order === 'before_upscale'
-                  ? 'before upscaling'
-                  : 'after upscaling',
-                'Labs',
+                stage.kind === 'lowlight'
+                  ? lowLightPercent(
+                      lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')),
+                    )
+                  : '',
+                stage.remembered ? 'Your pick' : '',
+                stage.model.support_tier === 'labs' ? 'Labs' : '',
+                stage.model.commercial_use_allowed === false ? 'Non-commercial' : '',
+                ['heavy', 'too_heavy'].includes(
+                  shownFit(stage.model, activeDevice, snapshot.capabilities.devices),
+                )
+                  ? FIT_LABELS[shownFit(stage.model, activeDevice, snapshot.capabilities.devices)]
+                  : '',
               ]
                 .filter(Boolean)
                 .join(' · ')
-            : stage.audioModel
-              ? stage.audioModel.summary || 'Audio cleanup'
-              : stage.kind === 'deinterlace'
-                ? scanNote
-                : stage.kind === 'stabilise'
-                  ? smoothingNote(
-                      smoothingOf(settings.step_stages?.find((s) => s.step === 'stabilise')),
-                    )
-                  : ''}
+            : stage.videoModel
+              ? 'Labs · several frames at once'
+              : stage.interpolationModel
+                ? [
+                    slowMotionName(settings)
+                      ? `${settings.video_interpolation === 'x4' ? 4 : 2}× slower`
+                      : settings.video_interpolation && settings.video_interpolation !== 'off'
+                        ? frameRateChange(settings.video_interpolation, baseFps)
+                        : '',
+                    settings.video_interpolation_order === 'before_upscale'
+                      ? 'before upscaling'
+                      : 'after upscaling',
+                    'Labs',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : stage.audioModel
+                  ? stage.audioModel.summary || 'Audio cleanup'
+                  : stage.kind === 'deinterlace'
+                    ? scanNote
+                    : stage.kind === 'stabilise'
+                      ? smoothingNote(
+                          smoothingOf(settings.step_stages?.find((s) => s.step === 'stabilise')),
+                        )
+                      : ''}
     <!-- The marks are what the user did; the model is a detail, said on the note line. -->
     {@const meta =
       stage.kind === 'repair' ? (stage.model ? displayName(stage.model) : '') : modelMeta}

@@ -3989,7 +3989,8 @@
       snapshot.catalog.interpolation_models?.find((item) => item.model_id === modelId) ??
       snapshot.catalog.audio_models?.find((item) => item.model_id === modelId) ??
       snapshot.edit.models.find((item) => item.model_id === modelId) ??
-      snapshot.edit.addons?.find((item) => item.model_id === modelId)
+      snapshot.edit.addons?.find((item) => item.model_id === modelId) ??
+      snapshot.edit.step_models?.find((item) => item.model_id === modelId)
     );
   }
 
@@ -4057,7 +4058,13 @@
     startingJob ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
   $: patchPlan = patchPlanEntries(plan, settings);
-  $: patchMissingStage = plan.find((stage) => stage.model && !stage.installed && stage.canDownload);
+  // A step's own bundle (Reflections' size) is the missing model of its chip too.
+  $: patchMissingStage = plan.find(
+    (stage) =>
+      (stage.model || (stage.role === 'step' && stage.editModel)) &&
+      !stage.installed &&
+      stage.canDownload,
+  );
   $: patchDownloadSize =
     patchMissingStage && patchMissingStage.sizeBytes > 0
       ? formatBytes(patchMissingStage.sizeBytes)
@@ -4313,7 +4320,7 @@
   }
 
   async function downloadPatchModel(): Promise<void> {
-    const target = patchMissingStage?.model;
+    const target = patchMissingStage?.model ?? patchMissingStage?.editModel;
     if (!target) return;
     patchForceNext = true;
     await runDownload(target);
@@ -4430,7 +4437,7 @@
     cropGuide = fraction;
   }
 
-  function seeFixOnPhoto(fix: FixKind | 'lowlight'): void {
+  function seeFixOnPhoto(fix: FixKind | 'lowlight' | 'dereflect'): void {
     page = 'preview';
     previewPane?.showPatchStep(fix);
   }
@@ -4544,9 +4551,11 @@
   }
 
   function isEditModelId(modelId: string): boolean {
-    return [...snapshot.edit.models, ...(snapshot.edit.addons ?? [])].some(
-      (model) => model.model_id === modelId,
-    );
+    return [
+      ...snapshot.edit.models,
+      ...(snapshot.edit.addons ?? []),
+      ...(snapshot.edit.step_models ?? []),
+    ].some((model) => model.model_id === modelId);
   }
 
   function openAnyLicense(modelId: string): Promise<void> {

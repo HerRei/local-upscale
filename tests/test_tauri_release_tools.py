@@ -1363,6 +1363,7 @@ def test_engine_identity_survives_app_releases_but_tracks_engine_inputs(
         "src/localsr/__init__.py",
         # Scripts the worker build runs choose the native executables it bundles.
         "scripts/build_edit_runtime.py",
+        "packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch",
         "scripts/build_media_helper.py",
         "scripts/thin_macho_binaries.py",
         "scripts/build_source_bundle.py",

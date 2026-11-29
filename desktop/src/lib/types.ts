@@ -76,14 +76,20 @@ export type EditSpeed = 'full' | 'lightning';
 /** An editing bundle, or with `kind` a speed add-on of its family (`EditSetup.addons`). */
 export interface EditModel {
   model_id: string;
-  /** Set on a speed add-on only; an add-on is never a model to edit with. */
-  kind?: 'speed_addon';
+  /**
+   * Set on a speed add-on and on a pipeline step's model (Reflections' sizes); neither is a
+   * model to edit with.
+   */
+  kind?: 'speed_addon' | 'step_model';
   /** The speed an add-on gives. */
   speed?: EditSpeed;
+  /** A step model's task: the `model_task` of the step it serves (`dereflect`). */
+  task?: string;
   name: string;
   family: string;
   quantization: string;
   files: ModelFile[];
+  /** 0 on a step model that has not been measured on a Mac: it does not run there. */
   min_unified_memory_gb: number;
   min_vram_gb: number;
   default_steps: number;
@@ -112,6 +118,8 @@ export interface EditSetup {
   models: EditModel[];
   /** Speed add-ons (the Lightning LoRA) with their install state; absent from older hosts. */
   addons?: EditModel[];
+  /** The bundles pipeline steps run (Reflections), with their install state; absent from older hosts. */
+  step_models?: EditModel[];
   runtime_path: string;
   custom_model?: EditModel | null;
 }

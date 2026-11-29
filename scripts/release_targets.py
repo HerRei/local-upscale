@@ -147,6 +147,8 @@ def engine_id(entry: dict, commit: str, *, root: Path = ROOT) -> str:
         root / "scripts/build_tauri_preview.py",
         # Scripts the worker build runs; they pick the native executables it bundles.
         root / "scripts/build_edit_runtime.py",
+        # The editing runtime's source patch (and the media runtime's).
+        root / "packaging/patches",
         root / "scripts/build_media_helper.py",
         root / "scripts/build_source_bundle.py",
         root / "scripts/thin_macho_binaries.py",

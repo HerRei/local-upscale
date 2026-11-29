@@ -70,6 +70,60 @@ describe('jobPlanClient', () => {
     vi.restoreAllMocks();
   });
 
+  it('plans a Reflections entry with its size from the snapshot, in the app and for the host', () => {
+    const snapshot = demoSnapshot();
+    snapshot.engine = {
+      ...snapshot.engine!,
+      features: [...(snapshot.engine?.features ?? []), 'image_dereflect'],
+    };
+    const settings = {
+      ...snapshot.settings,
+      task: 'upscale' as const,
+      output_scale: 4,
+      fix_stages: [],
+      step_stages: [{ step: 'dereflect', model_id: 'windowseat_q3' }],
+    };
+    const stages = planLocally(snapshot, settings, { face_enabled: false });
+    expect(stages[0]).toMatchObject({
+      kind: 'dereflect',
+      role: 'step',
+      edit_model_id: 'windowseat_q3',
+      can_download: true,
+    });
+    expect(planKey(snapshot, settings)).not.toBe(
+      planKey(
+        {
+          ...snapshot,
+          edit: {
+            ...snapshot.edit,
+            step_models: snapshot.edit.step_models!.map((model) => ({ ...model, installed: true })),
+          },
+        },
+        settings,
+      ),
+    );
+  });
+
+  it('hydrates a Reflections stage from the step models, not the editing bundles', () => {
+    const snapshot = demoSnapshot();
+    const size = snapshot.edit.step_models![1];
+    const stage = hydrateStage(
+      {
+        kind: 'dereflect',
+        role: 'step',
+        label: 'Reflections',
+        edit_model_id: size.model_id,
+        installed: false,
+        can_download: true,
+        needs_file: false,
+        size_bytes: size.total_size_bytes,
+      },
+      snapshot,
+    );
+    expect(stage.editModel).toBe(size);
+    expect(stage.sizeBytes).toBe(size.total_size_bytes);
+  });
+
   it('hydrates each stage kind from the snapshot while keeping host availability flags', () => {
     const snapshot = demoSnapshot();
     snapshot.edit.custom_model = customEditModel(false);

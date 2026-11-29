@@ -102,6 +102,9 @@ fn keep_runnable_step_stages(settings: &mut UiSettings, catalog: &CatalogManifes
         let model_known = match stage.chosen_model() {
             None => true,
             Some(_) if !step.needs_model => false,
+            Some(id) if step.native_bundle => {
+                crate::editing::is_step_model(step.model_task.as_deref().unwrap_or_default(), id)
+            }
             Some(_) => crate::job_plan::step_stage_model(catalog, step, stage).is_some(),
         };
         model_known && seen.insert(stage.step.clone())
@@ -828,6 +831,31 @@ mod tests {
                 serde_json::json!([{"step": "grain", "params": {"strength": 40}}])
             );
         });
+    }
+
+    #[test]
+    fn a_reflections_entry_keeps_a_size_of_the_editing_catalog() {
+        use crate::types::StepStageSelection;
+
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        for (model_id, kept) in [
+            ("windowseat_q3", true),
+            // Low light's model, a Qwen edit bundle and the Lightning add-on are not its sizes.
+            ("cidnet_lowlight", false),
+            ("qwen_edit_2511_q2_k", false),
+            ("qwen_edit_2511_lightning_4step", false),
+        ] {
+            let mut settings = UiSettings {
+                step_stages: vec![StepStageSelection {
+                    step: "dereflect".into(),
+                    model_id: Some(model_id.into()),
+                    ..StepStageSelection::default()
+                }],
+                ..UiSettings::default()
+            };
+            keep_runnable_step_stages(&mut settings, &catalog);
+            assert_eq!(settings.step_stages.len(), usize::from(kept), "{model_id}");
+        }
     }
 
     #[test]

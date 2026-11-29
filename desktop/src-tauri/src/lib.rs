@@ -8,6 +8,7 @@ mod commands;
 mod compare;
 mod crash_reports;
 mod database;
+mod dereflect;
 mod disk_room;
 mod distribution;
 mod downloads;

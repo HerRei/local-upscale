@@ -93,6 +93,7 @@ function stageStepName(
   if (stage.kind === 'deinterlace') return deinterlaceName(scanChoice(settings), fps);
   if (stage.kind === 'stabilise') return 'Stabilise';
   if (stage.kind === 'repair') return 'Dust & scratches';
+  if (stage.kind === 'dereflect') return 'Reflections';
   if (stage.kind === 'lowlight') {
     return amounts
       ? lowLightName(lowLightStrength(settings.step_stages?.find((s) => s.step === 'lowlight')))

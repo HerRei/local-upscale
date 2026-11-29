@@ -281,6 +281,21 @@ describe('jobSteps', () => {
     expect(chips[0].title).toBe('The picture after it was brightened');
   });
 
+  it('names the dereflect step Reflections and titles its chip', () => {
+    expect(stepName(step({ kind: 'dereflect' }), settings)).toBe('Reflections');
+    const lastSteps: LastSteps = {
+      job_id: 'job-7',
+      media_id: 'photo-1',
+      steps: [
+        step({ kind: 'dereflect', state: 'done', kept: true }),
+        step({ kind: 'upscale', model_id: 'span_photo_x4', state: 'done', kept: false }),
+      ],
+    };
+    const chips = resultStepChips(lastSteps, 'job-7', settings, 2);
+    expect(chips.map((chip) => chip.label)).toEqual(['Reflections', '2×']);
+    expect(chips[0].title).toBe('The picture with the reflections removed');
+  });
+
   it('names the repair step Dust & scratches and titles its chip', () => {
     expect(stepName(step({ kind: 'repair' }), settings)).toBe('Dust & scratches');
     const lastSteps: LastSteps = {

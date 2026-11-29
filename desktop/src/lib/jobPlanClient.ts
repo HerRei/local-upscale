@@ -88,7 +88,9 @@ export function hydrateStage(stage: HostPlanStage, snapshot: AppSnapshot): PlanS
                 })()
               : stage.kind === 'edit_addon'
                 ? find(snapshot.edit.addons, stage.edit_model_id, 'edit add-on')
-                : find(snapshot.edit.models, stage.edit_model_id, 'edit'),
+                : stage.role === 'step'
+                  ? find(snapshot.edit.step_models, stage.edit_model_id, 'step')
+                  : find(snapshot.edit.models, stage.edit_model_id, 'edit'),
         }
       : {}),
     ...(stage.custom !== undefined ? { custom: stage.custom } : {}),
@@ -132,6 +134,7 @@ function resolveOptions(snapshot: AppSnapshot, settings: UiSettings, options: Pl
     hasAudio: options.has_audio === null ? undefined : options.has_audio,
     maskedSteps: options.masked_steps ?? [],
     features: snapshot.engine?.features ?? [],
+    stepModels: snapshot.edit.step_models ?? [],
   };
 }
 
@@ -176,6 +179,7 @@ export function planKey(
       audio: installedIds(snapshot.catalog.audio_models),
       edit: installedIds(snapshot.edit.models),
       editAddons: installedIds(snapshot.edit.addons),
+      stepModels: installedIds(snapshot.edit.step_models),
       quick: (snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE),
       editCustom: snapshot.edit.custom_model
         ? [snapshot.edit.custom_model.installed, snapshot.edit.custom_model.total_size_bytes]

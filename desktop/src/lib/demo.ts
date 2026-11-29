@@ -15,8 +15,9 @@ for (const model of [
   model.installed = false;
 }
 
-// One catalog file lists the bundles and their speed add-ons; the host splits them into
-// `edit.models` and `edit.addons` (`catalog_in` and `addons_in` in src-tauri/src/editing.rs).
+// One catalog file lists the bundles, their speed add-ons and the steps' models; the host splits
+// them into `edit.models`, `edit.addons` and `edit.step_models` (`catalog_in`, `addons_in` and
+// `step_models_in` in src-tauri/src/editing.rs).
 const editEntries: EditModel[] = (rawEditModels as unknown as EditModel[]).map((model) => ({
   ...model,
   min_unified_memory_gb: model.min_unified_memory_gb ?? 0,
@@ -26,6 +27,7 @@ const editEntries: EditModel[] = (rawEditModels as unknown as EditModel[]).map((
 }));
 const editModels = editEntries.filter((model) => !model.kind);
 const editAddons = editEntries.filter((model) => model.kind === 'speed_addon');
+const editStepModels = editEntries.filter((model) => model.kind === 'step_model');
 
 export function demoSnapshot(): AppSnapshot {
   return {
@@ -162,6 +164,7 @@ export function demoSnapshot(): AppSnapshot {
     edit: {
       models: structuredClone(editModels),
       addons: structuredClone(editAddons),
+      step_models: structuredClone(editStepModels),
       runtime_path: '',
       custom_model: null,
     },

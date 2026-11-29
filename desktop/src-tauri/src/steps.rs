@@ -156,6 +156,10 @@ pub struct StepDefinition {
     /// The step sets the image's alpha, so the job's output format must keep one.
     #[serde(default)]
     pub output_alpha: bool,
+    /// The step's models are bundles of the editing catalog (kind `step_model`, `task` its
+    /// `model_task`) that the native editing runtime runs; a stage sends the bundle's folder.
+    #[serde(default)]
+    pub native_bundle: bool,
     #[serde(default)]
     pub parameters: Vec<StepParameter>,
 }
@@ -689,7 +693,7 @@ mod tests {
         ] {
             assert!(reg.step_stage(id).is_none(), "{id} is not a step stage");
         }
-        assert_eq!(reg.limits().max_step_stages, 6);
+        assert_eq!(reg.limits().max_step_stages, 7);
         assert!(reg
             .steps
             .iter()

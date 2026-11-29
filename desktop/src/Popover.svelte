@@ -69,9 +69,11 @@
     }
 
     let clip = { top: 0, bottom: window.innerHeight };
+    let scroller: HTMLElement | undefined;
     for (let node = surfaceEl.parentElement; node; node = node.parentElement) {
       if (getComputedStyle(node).overflowY !== 'visible') {
         clip = node.getBoundingClientRect();
+        scroller = node;
         break;
       }
     }
@@ -82,13 +84,35 @@
     if (box.bottom > clip.bottom) {
       if (roomAbove >= box.height) {
         above = true;
+      } else if (scroller) {
+        // A scrolling panel scrolls to the surface (below) rather than cutting it short,
+        // unless it is taller than the panel's visible part.
+        const visible = Math.floor(clip.bottom - clip.top - 16);
+        if (box.height > visible) maxHeight = Math.max(80, visible);
       } else if (roomAbove > roomBelow) {
         above = true;
         maxHeight = Math.max(80, Math.floor(roomAbove));
       } else {
         maxHeight = Math.max(80, Math.floor(roomBelow));
       }
+      await tick();
     }
+    if (scroller) revealIn(scroller);
+  }
+
+  /**
+   * A surface that opens near the foot of a scrolling panel scrolls it just enough to show
+   * the whole surface (an instant jump, so reduced motion needs no special case); one taller
+   * than the panel is aligned at its top. A surface that already fits moves nothing.
+   */
+  function revealIn(scroller: HTMLElement): void {
+    if (!surfaceEl) return;
+    const view = scroller.getBoundingClientRect();
+    const box = surfaceEl.getBoundingClientRect();
+    let delta = 0;
+    if (box.height > view.height || box.top < view.top) delta = box.top - view.top;
+    else if (box.bottom > view.bottom) delta = Math.ceil(box.bottom - view.bottom) + 8;
+    if (Math.abs(delta) >= 1) scroller.scrollTop += delta;
   }
 
   async function handleTriggerClick(event: MouseEvent): Promise<void> {

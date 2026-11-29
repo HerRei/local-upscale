@@ -64,6 +64,7 @@ export function stepName(
   if (step.kind === 'deinterlace') return 'Deinterlace';
   if (step.kind === 'stabilise') return 'Stabilise';
   if (step.kind === 'repair') return 'Dust & scratches';
+  if (step.kind === 'dereflect') return 'Reflections';
   if (step.kind === 'lowlight') return 'Low light';
   return (
     step.label ??
@@ -170,6 +171,8 @@ export function resultStepChips(
         title = 'The picture with the background removed';
       } else if (step.kind === 'repair') {
         title = 'The picture after the marks were repaired';
+      } else if (step.kind === 'dereflect') {
+        title = 'The picture with the reflections removed';
       } else if (step.kind === 'lowlight') {
         title = 'The picture after it was brightened';
       } else title = `The picture after the ${name} fix`;

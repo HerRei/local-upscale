@@ -793,6 +793,9 @@ fn image_batch_key(message: &Value, policy: BatchPolicy) -> Option<Value> {
         || stages.is_some_and(|stages| {
             stages.len() != 1
                 || stages[0]["kind"] == "face_restore"
+                // Reflections takes most of the graphics memory in the editing runtime: each
+                // photo with it is a job of its own.
+                || stages[0]["step"] == "dereflect"
                 || stages[0].get("params").is_some_and(|v| !v.is_null())
                 || stages[0].get("mask_path").is_some_and(|v| !v.is_null())
                 || stages[0]["model_path"].as_str().is_none_or(str::is_empty)
