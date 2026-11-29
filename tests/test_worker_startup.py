@@ -160,10 +160,10 @@ def test_the_import_check_imports_them_all_through_the_worker_entry_point():
         check=False,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
-    from localsr.worker.server import DEFERRED_IMPORTS
+    from localsr.worker.server import DEFERRED_IMPORTS, MODEL_IMPORTS
 
     report = json.loads(completed.stdout.strip().splitlines()[-1])
-    assert report == {"checked": len(DEFERRED_IMPORTS), "failed": {}}
+    assert report == {"checked": len(DEFERRED_IMPORTS) + len(MODEL_IMPORTS), "failed": {}}
 
 
 def test_the_import_check_names_every_module_that_is_missing(capsys):

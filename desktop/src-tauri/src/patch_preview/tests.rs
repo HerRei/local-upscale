@@ -12,6 +12,7 @@ use crate::{
 const NOISE: &str = "scunet_color_real_psnr";
 const JPEG: &str = "fbcnn_color";
 const UPSCALER: &str = "hat_s_x4";
+const KANDINSKY: &str = "kandinsky_imagesr_2_q8";
 
 struct Harness {
     _directory: tempfile::TempDir,
@@ -824,6 +825,144 @@ fn moving_the_square_after_the_analysis_is_estimated_as_a_new_mix_until_it_is_re
         (patch.state.as_str(), patch.estimate_seconds),
         ("stale", 11.0)
     );
+}
+
+fn with_kandinsky(harness: &Harness, installed: bool) -> StartBatchInput {
+    let path = harness._directory.path().join("kandinsky_imagesr_2");
+    std::fs::create_dir_all(&path).unwrap();
+    for model in &mut lock(&harness.state.catalog).unwrap().photo_models {
+        if model.model_id == KANDINSKY {
+            model.installed = installed;
+            model.installed_path = installed.then(|| path.to_string_lossy().into_owned());
+        }
+    }
+    lock(&harness.state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("image_kandinsky_sr".into());
+    let mut input = input();
+    input.model_id = KANDINSKY.into();
+    input.output_scale = 2;
+    input.primary_params = Some(serde_json::Map::from_iter([(
+        "creativity".into(),
+        json!(6),
+    )]));
+    input
+}
+
+#[test]
+fn an_untimed_photo_bundle_waits_for_a_click() {
+    let harness = Harness::new();
+    let input = with_kandinsky(&harness, true);
+    // Untimed: waits for `Update preview`, with no time on the button, though the fix is quick.
+    harness
+        .state
+        .database
+        .lock()
+        .unwrap()
+        .record_patch_seconds(NOISE, "cpu", 1.0)
+        .unwrap();
+    request_checked(&harness.state, harness.ask("a", input.clone())).unwrap();
+    let patch = harness.patch("a");
+    assert_eq!(patch.state, "stale");
+    assert_eq!(patch.estimate_seconds, 0.0);
+    assert!(harness.messages().is_empty());
+    // The button runs it; the stage carries the creativity and the bundle directory.
+    let mut ask = harness.ask("a", input.clone());
+    ask.force = true;
+    request_checked(&harness.state, ask).unwrap();
+    let sent = harness.messages();
+    let stages = sent[0]["data"]["stages"].as_array().unwrap();
+    let primary = stages
+        .iter()
+        .find(|stage| stage["role"] == "primary")
+        .unwrap();
+    assert_eq!(primary["model_id"], KANDINSKY);
+    assert_eq!(primary["params"], json!({"creativity": 6}));
+    // `Always update by itself` runs it untimed.
+    harness.mode("live");
+    request_checked(&harness.state, harness.ask("a", input.clone())).unwrap();
+    assert_eq!(harness.patch("a").state, "running");
+    // Timed at 3 s: the 5 s rule decides, as for every step; at 30 s it waits with its time.
+    let harness_b = Harness::new();
+    let input_b = with_kandinsky(&harness_b, true);
+    {
+        let database = lock(&harness_b.state.database).unwrap();
+        database.record_patch_seconds(NOISE, "cpu", 1.0).unwrap();
+        database
+            .record_patch_seconds(&timing_key(KANDINSKY, 2), "cpu", 3.0)
+            .unwrap();
+    }
+    request_checked(&harness_b.state, harness_b.ask("a", input_b.clone())).unwrap();
+    assert_eq!(harness_b.patch("a").state, "running");
+    let harness_c = Harness::new();
+    let input_c = with_kandinsky(&harness_c, true);
+    {
+        let database = lock(&harness_c.state.database).unwrap();
+        database.record_patch_seconds(NOISE, "cpu", 1.0).unwrap();
+        database
+            .record_patch_seconds(&timing_key(KANDINSKY, 2), "cpu", 30.0)
+            .unwrap();
+    }
+    request_checked(&harness_c.state, harness_c.ask("a", input_c)).unwrap();
+    assert_eq!(harness_c.patch("a").state, "stale");
+    assert_eq!(harness_c.patch("a").estimate_seconds, 31.0);
+}
+
+#[test]
+fn a_photo_bundle_is_timed_per_mode_and_a_new_creativity_runs_it_again() {
+    assert_eq!(timing_key(KANDINSKY, 1), format!("{KANDINSKY}@x1"));
+    assert_eq!(timing_key(KANDINSKY, 3), format!("{KANDINSKY}@x4"));
+    assert_eq!(timing_key(UPSCALER, 2), UPSCALER);
+    let harness = Harness::new();
+    let mut input = with_kandinsky(&harness, true);
+    {
+        let database = lock(&harness.state.database).unwrap();
+        database.record_patch_seconds(NOISE, "cpu", 0.5).unwrap();
+        // 2 s for its one tile at x2, 8 s for its four at x4.
+        database
+            .record_patch_seconds(&timing_key(KANDINSKY, 2), "cpu", 2.0)
+            .unwrap();
+        database
+            .record_patch_seconds(&timing_key(KANDINSKY, 4), "cpu", 8.0)
+            .unwrap();
+    }
+    request_checked(&harness.state, harness.ask("a", input.clone())).unwrap();
+    assert_eq!(harness.patch("a").state, "running");
+    // Its answer is kept under its mode, and the engine's cached answers are not times.
+    harness.stage_done("a", 0, true, 0.1);
+    harness.stage_done("a", 1, false, 4.0);
+    assert_eq!(
+        lock(&harness.state.database)
+            .unwrap()
+            .patch_seconds(&timing_key(KANDINSKY, 2), "cpu")
+            .unwrap(),
+        Some(3.0)
+    );
+    // Another creativity is another picture: estimated again, not as a free mix.
+    input.primary_params = Some(serde_json::Map::from_iter([(
+        "creativity".into(),
+        json!(2),
+    )]));
+    input.output_scale = 4;
+    request_checked(&harness.state, harness.ask("a", input)).unwrap();
+    let patch = harness.patch("a");
+    assert_eq!(patch.state, "stale");
+    assert_eq!(patch.estimate_seconds, 8.5);
+}
+
+#[test]
+fn a_missing_kandinsky_stops_the_patch_before_it() {
+    let harness = Harness::new();
+    harness.mode("live");
+    let input = with_kandinsky(&harness, false);
+    request_checked(&harness.state, harness.ask("a", input)).unwrap();
+    let patch = harness.patch("a");
+    assert_eq!(patch.steps.last().unwrap().state, "missing");
+    let sent = harness.messages();
+    assert_eq!(sent[0]["data"]["stages"].as_array().unwrap().len(), 1);
 }
 
 #[test]

@@ -166,6 +166,28 @@ export interface CatalogVideoModel {
   total_size_bytes: number;
   installed: boolean;
   installed_path?: string;
+  /** Photo bundles: the factors the model runs at natively (Kandinsky ImageSR: 1, 2, 4). */
+  scales?: number[];
+  /** Photo bundles: the `upscale` step parameters its stage takes (`creativity`). */
+  parameters?: string[];
+  /** Photo bundles: Q8_0 weights, about half the memory of the BF16 ones. */
+  quantized?: boolean;
+  /** Photo bundles: too slow on the CPU to offer there (measured); the engine refuses it. */
+  gpu_only?: boolean;
+  /** Photo bundles: the peak the engine admits a job from on Apple GPUs (measured). */
+  peak_memory_bytes?: number;
+  /** Photo bundles: the free graphics memory the engine needs on CUDA and ROCm. */
+  peak_vram_bytes?: number;
+  /** The licence of each part of a bundle whose parts have different ones. */
+  licenses?: ComponentLicense[];
+}
+
+/** The licence of one part of a bundle (Kandinsky ImageSR: MIT transformer, Apache-2.0 VAE). */
+export interface ComponentLicense {
+  part: string;
+  license_name: string;
+  holder: string;
+  url: string;
 }
 
 export interface CatalogManifest {
@@ -177,6 +199,9 @@ export interface CatalogManifest {
   interpolation_models: CatalogVideoModel[];
   /** Optional speech audio denoising stages. */
   audio_models?: CatalogVideoModel[];
+  /** Photo models that come as several files (Kandinsky ImageSR 2.0, Labs): a photo job's main
+   * model in Upscale, at 1× too. */
+  photo_models?: CatalogVideoModel[];
 }
 
 export interface MediaItem {
@@ -370,6 +395,12 @@ export interface UiSettings {
   selected_video_model_id: string;
   fix_stages: FixStageSelection[];
   step_stages?: StepStageSelection[];
+  /**
+   * Parameters of the main model's stage that its model declares (a photo bundle's
+   * `parameters`: Kandinsky ImageSR's `creativity`, 0 to 8, default 4). Kept while another
+   * model is chosen; only a model that declares them gets them.
+   */
+  primary_params?: Record<string, number>;
   custom_model_path: string;
   custom_models?: { path: string; name: string }[];
   trusted_checkpoint_sha256?: string[];
@@ -851,6 +882,8 @@ export interface StartBatchInput {
   video_model_id: string;
   fix_stages: FixStageSelection[];
   step_stages?: StepStageSelection[];
+  /** The main model's stage parameters in Upscale (`UiSettings.primary_params`). */
+  primary_params?: Record<string, number>;
   custom_model_path: string;
   output_directory: string;
   output_format: string;

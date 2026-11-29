@@ -10,6 +10,7 @@ for (const model of [
   ...catalog.video_models,
   ...catalog.interpolation_models,
   ...(catalog.audio_models ?? []),
+  ...(catalog.photo_models ?? []),
 ]) {
   model.total_size_bytes = model.files.reduce((total, file) => total + file.size_bytes, 0);
   model.installed = false;

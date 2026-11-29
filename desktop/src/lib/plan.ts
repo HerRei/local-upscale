@@ -179,6 +179,8 @@ export interface PlanStage {
   videoModel?: CatalogVideoModel;
   interpolationModel?: CatalogVideoModel;
   audioModel?: CatalogVideoModel;
+  /** The main model when it is a photo bundle (Kandinsky ImageSR). */
+  photoModel?: CatalogVideoModel;
   editModel?: EditModel;
   custom?: string;
   installed: boolean;
@@ -457,6 +459,19 @@ export function resolvePlan(
       needsFile: !settings.custom_model_path,
       sizeBytes: 0,
     });
+  } else if (!restoring && photoModel(snapshot, settings.selected_model_id)) {
+    // Kandinsky ImageSR: the bundle's row, downloaded with all its files.
+    const bundle = photoModel(snapshot, settings.selected_model_id)!;
+    stages.push({
+      kind: 'upscale',
+      role: 'primary',
+      label: `Upscale ×${settings.output_scale}`,
+      photoModel: bundle,
+      installed: bundle.installed,
+      canDownload: !bundle.installed && bundle.automated_download_allowed,
+      needsFile: !bundle.installed && !bundle.automated_download_allowed,
+      sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
+    });
   } else {
     const primary = byId(settings.selected_model_id);
     const restoreLabel = chip
@@ -541,6 +556,20 @@ export function resolvePlan(
     });
   }
   return stages;
+}
+
+/** The photo bundle (Kandinsky ImageSR) named `modelId`, or undefined for any other model. */
+export function photoModel(
+  snapshot: Pick<AppSnapshot, 'catalog'>,
+  modelId: string,
+): CatalogVideoModel | undefined {
+  return snapshot.catalog.photo_models?.find((model) => model.model_id === modelId);
+}
+
+/** Whether a photo bundle has a mode of its own at the same size (Kandinsky ImageSR's x1), so
+ * Upscale at 1× still runs it. Mirrors `photo_model_runs_at_1x` in catalog.rs. */
+export function photoModelRunsAt1x(model: CatalogVideoModel | undefined): boolean {
+  return Boolean(model?.scales?.includes(1));
 }
 
 /** Slow motion counts only as 2x or 4x added frames on the frame-by-frame engine; the engine
@@ -632,6 +661,7 @@ export function pendingDownloads(
       stage.videoModel ??
       stage.interpolationModel ??
       stage.audioModel ??
+      stage.photoModel ??
       stage.editModel
     )?.model_id;
     if (!stage.canDownload || !id || id in left) return false;

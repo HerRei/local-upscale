@@ -58,6 +58,21 @@ Each `StepDefinition` in `STEPS` declares:
 5. A job may consist of step stages alone: Restore with nothing picked, or Upscale at 1x, runs them without a main model.
 6. `lowlight` (Low light, Labs, task `lowlight`, model `cidnet_lowlight`) is such a step: phase `cleanup`, order 4, after `repair` and before `remove_background`, so it runs before the fixes. Its parameter `lowlight_strength` (0 to 1, default 0.5) is applied after the model's one analysis of the photo (`core/lowlight.py`), so the preview patch keeps the analysis per photo and analysis size and answers a new strength with `cached: true`; the host leaves the parameter out of the patch's step base (`step_base`) and of the timing key (`work_profile`). A queued job is sent with the model path installed at dispatch (`refresh_step_models`, which covers every step stage that names a catalog model). A result of Low light alone at Same size ends in `_brightened`.
 
+## Main-model parameters: Kandinsky ImageSR's creativity
+
+The `upscale` step declares `creativity` (0 to 8, default 4), the one parameter of the main
+model's stage, and only a photo bundle that lists it in its `parameters` (Kandinsky ImageSR 2.0,
+Labs, catalog `photo_models`) takes it. The window keeps it in `UiSettings.primary_params`; both
+planners copy it into `StartBatchInput.primary_params` in Upscale only (`build_start_input`,
+`buildStartInput`); at start the host keeps the parameters the chosen model declares
+(`keep_declared_primary_params`), so a saved value never reaches another upscaler, and sends them
+as the main stage's `params`. The engine refuses `creativity` on any other main model. A photo
+bundle runs at 1× in Upscale too (its x1 mode: `runs_at_1x` in `pipeline.py`,
+`photo_model_runs_at_1x` in `catalog.rs`), runs only on engines that list `image_kandinsky_sr`,
+and is sent with the bundle directory installed at dispatch (`refresh_photo_bundle`). The timing
+key leaves `creativity`, the tile size and the halo out and counts the model's own 1024 px tiles
+(`work_profile`): creativity picks the timestep of the one step, not the work.
+
 ## Adding a Video Step
 
 1. Add or update the `StepDefinition` in `src/localsr/core/steps.py` with `"video"` in `media` (and `phase`, `order`, `needs_model`, `required_feature`, and any `StepParameter` entries), then run `.venv/bin/python scripts/export_desktop_steps.py` to keep `desktop/src-tauri/resources/steps.json` in sync.

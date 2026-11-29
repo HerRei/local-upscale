@@ -144,13 +144,10 @@ impl DownloadEnv {
     }
 }
 
-/// A multi-file bundle by id: a video engine or a frame-interpolation model.
+/// A multi-file bundle by id: a video engine, a frame-interpolation or audio model, or a
+/// photo bundle (Kandinsky ImageSR).
 fn bundle_model(catalog: &CatalogManifest, model_id: &str) -> Option<CatalogVideoModel> {
-    catalog
-        .video_models
-        .iter()
-        .chain(catalog.interpolation_models.iter())
-        .chain(catalog.audio_models.iter())
+    crate::catalog::bundles(catalog)
         .find(|model| model.model_id == model_id)
         .cloned()
 }
@@ -1685,6 +1682,33 @@ mod tests {
             .validate_policy(false)
             .is_ok());
         assert!(bundle_model(&manifest, "span_photo_x4").is_none());
+    }
+
+    #[test]
+    fn kandinsky_downloads_as_a_verified_bundle_that_shares_its_vae() {
+        let manifest: crate::types::CatalogManifest =
+            serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
+        let q8 = bundle_model(&manifest, "kandinsky_imagesr_2_q8").unwrap();
+        let bf16 = bundle_model(&manifest, "kandinsky_imagesr_2_bf16").unwrap();
+        for model in [&q8, &bf16] {
+            assert_eq!(model.engine_kind, "kandinsky_sr");
+            assert_eq!(model.family, "kandinsky_imagesr_2");
+            assert!(model.automated_download_allowed);
+            assert!(!model.terms_acceptance_required);
+            for file in &model.files {
+                assert!(
+                    validate_artifact_metadata(&file.download_url, file.size_bytes, &file.sha256)
+                        .is_ok(),
+                    "{}",
+                    file.filename
+                );
+            }
+            assert!(DownloadTarget::Video(Box::new(model.clone()))
+                .validate_policy(false)
+                .is_ok());
+        }
+        assert_eq!(q8.files[1].filename, bf16.files[1].filename);
+        assert_ne!(q8.files[0].filename, bf16.files[0].filename);
     }
 
     #[test]

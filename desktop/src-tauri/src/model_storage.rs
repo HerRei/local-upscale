@@ -357,12 +357,7 @@ fn collect_entries(
             }
         }
 
-        for bundle in catalog
-            .video_models
-            .iter()
-            .chain(&catalog.interpolation_models)
-            .chain(&catalog.audio_models)
-        {
+        for bundle in crate::catalog::bundles(&catalog) {
             let family = safe_model_filename(&bundle.family)?;
             for file in &bundle.files {
                 let filename = safe_model_filename(&file.filename)?;
@@ -1093,6 +1088,7 @@ mod tests {
             }];
             catalog.video_models.clear();
             catalog.audio_models.clear();
+            catalog.photo_models.clear();
         }
 
         fs::write(state.paths.model_root.join("test_img.pth"), &img_bytes).unwrap();

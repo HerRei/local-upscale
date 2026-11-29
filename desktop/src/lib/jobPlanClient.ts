@@ -32,6 +32,7 @@ export function toHostStage(stage: PlanStage): HostPlanStage {
       : {}),
     ...(stage.audioModel ? { audio_model_id: stage.audioModel.model_id } : {}),
     ...(stage.editModel ? { edit_model_id: stage.editModel.model_id } : {}),
+    ...(stage.photoModel ? { photo_model_id: stage.photoModel.model_id } : {}),
     ...(stage.custom !== undefined ? { custom: stage.custom } : {}),
     installed: stage.installed,
     can_download: stage.canDownload,
@@ -90,6 +91,9 @@ export function hydrateStage(stage: HostPlanStage, snapshot: AppSnapshot): PlanS
                 ? find(snapshot.edit.addons, stage.edit_model_id, 'edit add-on')
                 : find(snapshot.edit.models, stage.edit_model_id, 'edit'),
         }
+      : {}),
+    ...(stage.photo_model_id !== undefined
+      ? { photoModel: find(snapshot.catalog.photo_models, stage.photo_model_id, 'photo') }
       : {}),
     ...(stage.custom !== undefined ? { custom: stage.custom } : {}),
     installed: stage.installed,
@@ -174,6 +178,7 @@ export function planKey(
       video: installedIds(snapshot.catalog.video_models),
       interpolation: installedIds(snapshot.catalog.interpolation_models),
       audio: installedIds(snapshot.catalog.audio_models),
+      photo: installedIds(snapshot.catalog.photo_models),
       edit: installedIds(snapshot.edit.models),
       editAddons: installedIds(snapshot.edit.addons),
       quick: (snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE),

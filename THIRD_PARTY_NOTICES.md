@@ -95,6 +95,12 @@ own terms; this file is a distribution notice, not a replacement for their licen
   optional download pinned by size and SHA-256 from Fediory/HVI-CIDNet-Generalization on Hugging
   Face, not included in installers, and run through Spandrel's HVI-CIDNet architecture. Source:
   https://github.com/Fediory/HVI-CIDNet.
+- **Kandinsky ImageSR 2.0** (Labs photo model): pipeline and baked transformer code adapted
+  from kandinsky-image-sr 1.1.1, MIT, copyright 2026 kandinskylab and 2026 gen-ai-team, vendored
+  in `src/localsr/image_models/kandinsky_sr` with its `LICENSE` and `NOTICE.md`; it builds on the
+  Kandinsky 5 blocks of Diffusers (Apache-2.0). The transformer weights (MIT, Kandinsky Lab) and
+  the FLUX.1-schnell VAE (Apache-2.0, Black Forest Labs) are optional downloads pinned by size
+  and SHA-256, not included in installers. Source: https://github.com/kandinskylab/kandinsky-image-sr.
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
   `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external.
 - **FlashVSR video integration (Labs)**: an MLX port of the FlashVSR v1.1 Tiny pipeline

@@ -67,6 +67,14 @@ datas = spandrel_datas + [
         "localsr/image_models/pulse",
     ),
     (
+        str(SOURCE / "localsr" / "image_models" / "kandinsky_sr" / "NOTICE.md"),
+        "localsr/image_models/kandinsky_sr",
+    ),
+    (
+        str(SOURCE / "localsr" / "image_models" / "kandinsky_sr" / "LICENSE"),
+        "localsr/image_models/kandinsky_sr",
+    ),
+    (
         str(SOURCE / "localsr" / "video_models" / "rife" / "NOTICE.md"),
         "localsr/video_models/rife",
     ),
@@ -181,6 +189,13 @@ hiddenimports = sorted(
         + mlx_hidden
         + collect_submodules("spandrel")
         + [
+            # Kandinsky ImageSR (Labs) builds its model from Diffusers' Kandinsky 5 blocks and
+            # FLUX VAE and reads its Q8_0 transformer with gguf; the engine imports them inside
+            # functions, which the analysis also follows, so they are listed to stay explicit.
+            "diffusers.models.autoencoders.autoencoder_kl",
+            "diffusers.models.transformers.transformer_kandinsky",
+            "gguf",
+            "localsr.image_models.kandinsky_sr",
             "PIL._tkinter_finder",
             "av",
             "cv2",

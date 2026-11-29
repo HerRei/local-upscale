@@ -27,6 +27,12 @@ LICENSE_URLS: dict[str, str] = {
     "CC BY-NC-SA 4.0": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
     "MIT": "https://opensource.org/license/mit",
     "MIT OR Apache-2.0": "https://opensource.org/license/mit",
+    # Kandinsky ImageSR 2.0: the transformer and pipeline are MIT, its FLUX.1-schnell VAE
+    # Apache-2.0. The pinned model card's License section states both.
+    "MIT AND Apache-2.0": (
+        "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/blob/"
+        "7b97cf49816622f60b1b5282dab0e1d24b553171/README.md#license"
+    ),
 }
 
 
@@ -1261,6 +1267,177 @@ AUDIO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
 )
 AUDIO_CATALOG_BY_ID = {model.model_id: model for model in AUDIO_MODEL_CATALOG}
 DEFAULT_AUDIO_MODEL_ID = "deepfilternet3"
+
+
+@dataclass(frozen=True)
+class ComponentLicense:
+    """The licence of one part of a bundle, for the library's attribution line."""
+
+    part: str
+    license_name: str
+    holder: str
+    url: str
+
+
+@dataclass(frozen=True)
+class CatalogPhotoModel(CatalogVideoModel):
+    """A photo model that comes as several files and runs on its own engine code.
+
+    It installs like a video bundle (its own directory, pinned files, SHA-256 checks) but is
+    a photo job's main model: ``scales`` are the factors it runs at natively, ``parameters``
+    the step parameters its stage may carry. ``min_unified_memory_gb`` and ``min_vram_gb``
+    say where it can run; the engine admits a job from ``peak_memory_bytes`` (Apple GPUs,
+    measured) and ``peak_vram_bytes`` (CUDA and ROCm, the release's numbers plus margin).
+    """
+
+    scales: tuple[int, ...] = ()
+    parameters: tuple[str, ...] = ()
+    quantized: bool = False
+    # Too slow on the CPU to offer there (measured); the engine refuses it and the window hides it.
+    gpu_only: bool = False
+    peak_memory_bytes: int = 0
+    peak_vram_bytes: int = 0
+    licenses: tuple[ComponentLicense, ...] = ()
+
+
+# Kandinsky ImageSR 2.0 (Labs). Immutable revision-pinned URLs: the BF16 bundle at
+# kandinskylab/Kandinsky-ImageSR-2.0@7b97cf49816622f60b1b5282dab0e1d24b553171 and the Q8_0
+# transformer at kandinskylab/Kandinsky-ImageSR-2.0-GGUF@c81ed13a3095b61319473e1c32ae620e0a68db9d.
+# Sizes and SHA-256 digests are the HuggingFace LFS metadata of those revisions, checked against
+# the downloaded bytes. Both repositories ship the same FLUX.1-schnell VAE; the bundles share
+# that one file. The small configuration files are built into the engine
+# (localsr/image_models/kandinsky_sr), so only the weights are downloaded.
+_KANDINSKY_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0/resolve/"
+    "7b97cf49816622f60b1b5282dab0e1d24b553171"
+)
+_KANDINSKY_GGUF_BASE = (
+    "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/resolve/"
+    "c81ed13a3095b61319473e1c32ae620e0a68db9d"
+)
+_KANDINSKY_VAE = ModelFile(
+    role="vae",
+    filename="flux1_schnell_vae.safetensors",
+    size_bytes=167_666_902,
+    sha256="f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3",
+    download_url=f"{_KANDINSKY_BASE}/vae/diffusion_pytorch_model.safetensors?download=true",
+)
+_KANDINSKY_LICENSES = (
+    ComponentLicense(
+        part="transformer",
+        license_name="MIT",
+        holder="Kandinsky Lab",
+        url=(
+            "https://huggingface.co/kandinskylab/Kandinsky-ImageSR-2.0-GGUF/blob/"
+            "c81ed13a3095b61319473e1c32ae620e0a68db9d/LICENSE"
+        ),
+    ),
+    ComponentLicense(
+        part="vae",
+        license_name="Apache-2.0",
+        holder="Black Forest Labs (FLUX.1-schnell)",
+        url="https://huggingface.co/black-forest-labs/FLUX.1-schnell",
+    ),
+)
+_GIB = 1024**3
+
+PHOTO_MODEL_CATALOG: tuple[CatalogPhotoModel, ...] = (
+    CatalogPhotoModel(
+        model_id="kandinsky_imagesr_2_q8",
+        name="Kandinsky ImageSR 2.0 Q8 — Labs",
+        description=(
+            "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
+            "enlarged 2× or 4×. It adds fine detail of its own (single hairs, skin, fabric), which "
+            "is made up to fit the photo and not recovered from it. Creativity, from 0 to 8 and 4 "
+            "at first, sets how much: with faces stay at 4 or below, at 8 it adds wrinkles that "
+            "are not there. Clear lettering stays as it is; at 8 it can turn damaged lettering "
+            "into other letters. It works in tiles of 1024 pixels of the "
+            "result and is much slower than the other upscalers. For photos, not for video. "
+            "Q8 weights: about half the memory of BF16. Measured on an M1 Pro Mac: about "
+            "13 minutes for a 1 MP photo at 4×."
+        ),
+        summary="One-step diffusion for photos, Q8",
+        family="kandinsky_imagesr_2",
+        engine_kind="kandinsky_sr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="Kandinsky-ImageSR-2.0-x1-Q8_0.gguf",
+                size_bytes=4_243_504_000,
+                sha256="4e56a9da4e37f0114283d2a62bdcf240a7047a3e2252d9fd73568b8f4aff5ac7",
+                download_url=(
+                    f"{_KANDINSKY_GGUF_BASE}/Kandinsky-ImageSR-2.0-x1-Q8_0.gguf?download=true"
+                ),
+            ),
+            _KANDINSKY_VAE,
+        ),
+        license_name="MIT AND Apache-2.0",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-image-sr",
+        min_unified_memory_gb=16,
+        min_vram_gb=10,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        parameters=("creativity",),
+        quantized=True,
+        gpu_only=True,
+        # Measured on an M1 Pro (16 GB): the process footprint peaked at 11.4 GB at x2.
+        peak_memory_bytes=int(11.5 * _GIB),
+        peak_vram_bytes=int(8.0 * _GIB),
+        licenses=_KANDINSKY_LICENSES,
+    ),
+    CatalogPhotoModel(
+        model_id="kandinsky_imagesr_2_bf16",
+        name="Kandinsky ImageSR 2.0 BF16 — Labs",
+        description=(
+            "Redraws a photo in one step, without a prompt: at the same size with more detail, or "
+            "enlarged 2× or 4×. It adds fine detail of its own (single hairs, skin, fabric), which "
+            "is made up to fit the photo and not recovered from it. Creativity, from 0 to 8 and 4 "
+            "at first, sets how much: with faces stay at 4 or below, at 8 it adds wrinkles that "
+            "are not there. Clear lettering stays as it is; at 8 it can turn damaged lettering "
+            "into other letters. It works in tiles of 1024 pixels of the "
+            "result and is much slower than the other upscalers. For photos, not for video. "
+            "The release's BF16 weights: twice the download and more memory than Q8."
+        ),
+        summary="One-step diffusion for photos, BF16",
+        family="kandinsky_imagesr_2",
+        engine_kind="kandinsky_sr",
+        files=(
+            ModelFile(
+                role="transformer",
+                filename="kandinsky_imagesr_2_transformer_bf16.safetensors",
+                size_bytes=7_929_931_224,
+                sha256="ec04f8d456b197bb0281d0ea7bb263f096d4ba3899233fa5c2ff8aceea8796af",
+                download_url=(
+                    f"{_KANDINSKY_BASE}/transformer/diffusion_pytorch_model.safetensors"
+                    "?download=true"
+                ),
+            ),
+            _KANDINSKY_VAE,
+        ),
+        license_name="MIT AND Apache-2.0",
+        author="Kandinsky Lab",
+        source_url="https://github.com/kandinskylab/kandinsky-image-sr",
+        min_unified_memory_gb=24,
+        min_vram_gb=16,
+        temporal_window=0,
+        temporal_overlap=0,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+        scales=(1, 2, 4),
+        parameters=("creativity",),
+        quantized=False,
+        gpu_only=True,
+        # Not measured: the Q8 peak plus the 3.4 GiB the BF16 weights take more.
+        peak_memory_bytes=int(15.0 * _GIB),
+        peak_vram_bytes=int(11.5 * _GIB),
+        licenses=_KANDINSKY_LICENSES,
+    ),
+)
+PHOTO_CATALOG_BY_ID = {model.model_id: model for model in PHOTO_MODEL_CATALOG}
 
 
 class ModelStore:

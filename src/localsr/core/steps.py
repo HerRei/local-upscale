@@ -221,6 +221,10 @@ STEPS: tuple[StepDefinition, ...] = (
                 maximum=8,
                 nullable=True,
             ),
+            # Kandinsky ImageSR 2.0 (Labs, engine feature `image_kandinsky_sr`): how far its
+            # one step may move from the photo, 0 faithful to 8 inventive; 4 is the release
+            # default. The engine refuses it on any other upscaler.
+            StepParameter(name="creativity", kind="int", default=4, minimum=0, maximum=8),
         ),
     ),
     StepDefinition(

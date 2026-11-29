@@ -235,6 +235,7 @@ export interface HostPlanStage {
   interpolation_model_id?: string;
   audio_model_id?: string;
   edit_model_id?: string;
+  photo_model_id?: string;
   custom?: string;
   installed: boolean;
   can_download: boolean;

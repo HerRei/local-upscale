@@ -136,6 +136,19 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   strongly compressed JPEG. The preview patch analyses the photo as it was opened, so with Dust
   & scratches painted it can differ slightly from the result where a large bright mark was
   removed. The model was not tried on drawings.
+- **Kandinsky ImageSR 2.0** is Labs, for photos only, and has been measured on one machine (an
+  M1 Pro with 16 GB). It redraws the photo: the fine detail it adds (hair, skin, fabric, brick)
+  is made up to fit the photo, more of it at higher Creativity. Lettering too small to read
+  turned into letter-like marks at 4 and 8, and at 8 a damaged sign's "903-A" became "9035A";
+  clear lettering stayed as it was. At 8 small faces in a crowd got features of their own. It
+  works in fixed 1024-pixel tiles of the result, each about half a
+  minute on the M1 Pro (a 1 MP photo: about 1 minute at 1×, 3 minutes at 2×, 14 minutes at 4×),
+  and with the Q8 weights it used up to about 12 GB of the Mac's memory, so other programs may
+  be swapped out meanwhile. At 4× every Creativity, 0 included, drew whole faces from a few
+  blurred pixels; at 8 they got deeper lines. It is not offered on the CPU, nor on DirectML, Intel or OpenVINO
+  devices. The memory limits for NVIDIA and AMD cards come from the release's own measurements
+  and were not measured by LocalSR. The preview patch runs the model on the square with its own
+  tiles, so at a tile edge it can differ slightly from the saved photo.
 
 ## Image editing
 

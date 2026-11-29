@@ -59,7 +59,7 @@ def test_the_bundle_is_installed_only_with_the_exact_bytes(tmp_path):
 
 def test_the_desktop_catalog_lists_interpolation_models_separately():
     manifest = exporter.build_manifest()
-    assert manifest["schema_version"] == 3
+    assert manifest["schema_version"] == 4
     (entry,) = manifest["interpolation_models"]
     assert entry["model_id"] == "rife_4_26"
     assert entry["engine_id"] == "localsr.video.rife"

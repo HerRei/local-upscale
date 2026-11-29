@@ -56,6 +56,8 @@ pub struct SlotBook {
     ran_from: usize,
     /// Low light's analysis the run uses (`analysis_key`); empty without Low light.
     analysis: String,
+    /// The scale the slot's square is made at: a photo bundle's time is kept per mode.
+    output_scale: u32,
 }
 
 #[derive(Default)]
@@ -304,6 +306,24 @@ fn apply_replace(input: &mut StartBatchInput, replace: &PatchReplace) {
 
 /// Whether a request for `mode` runs now: Some(true) runs, Some(false) waits for a click
 /// and None is refused. `estimate` is the predicted seconds of the steps that would run.
+/// Under what a step's patch time is kept: the model, and for a photo bundle (Kandinsky
+/// ImageSR) also its mode, x1, x2 or x4: its square is one tile at x1 and x2 and four at x4.
+fn timing_key(model_id: &str, output_scale: u32) -> String {
+    match crate::catalog::photo_bundle_scales(model_id) {
+        Some(scales) => {
+            let factor = if output_scale <= 1 && scales.contains(&1) {
+                1
+            } else if output_scale <= 2 {
+                2
+            } else {
+                4
+            };
+            format!("{model_id}@x{factor}")
+        }
+        None => model_id.to_owned(),
+    }
+}
+
 fn runs_by_itself(mode: &str, force: bool, estimate: f64) -> Option<bool> {
     match mode {
         "off" => None,
@@ -536,19 +556,37 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                 0.0
             } else {
                 database
-                    .patch_seconds(&step.model_id, &device)?
+                    .patch_seconds(&timing_key(&step.model_id, output_scale), &device)?
                     .unwrap_or(0.0)
             };
         }
         seconds
     };
+    // A photo bundle (Kandinsky ImageSR) loads 4 to 8 GB and takes tens of seconds a tile: an
+    // unknown time would count 0, so under Automatic its first look on this device waits for
+    // `Update preview`, with no time on the button. Once timed, the rule of every step decides.
+    let untimed_bundle = {
+        let database = lock(&state.database)?;
+        let mut untimed = false;
+        for step in template.iter().take(runnable).skip(shown + mixed) {
+            if crate::catalog::photo_bundle_scales(&step.model_id).is_some()
+                && database
+                    .patch_seconds(&timing_key(&step.model_id, output_scale), &device)?
+                    .is_none()
+            {
+                untimed = true;
+            }
+        }
+        untimed
+    };
+    let estimate = if untimed_bundle { 0.0 } else { estimate };
     let mut wait = match runs_by_itself(&mode, ask.force, estimate) {
         None => {
             return Err(AppError::Validation(
                 "The preview patch is turned off in Settings.".into(),
             ))
         }
-        Some(runs) => !runs,
+        Some(runs) => !runs || (untimed_bundle && mode == "auto" && !ask.force),
     };
     // Under Automatic, steps that are too slow to run by themselves do not hold back the
     // fix whose strength changed: the request is cut after the last step that costs nothing
@@ -638,6 +676,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         slot_book.device = device;
         slot_book.ran_from = shown;
         slot_book.analysis = analysis;
+        slot_book.output_scale = output_scale;
         slot_book.patch_id = if run { patch_id } else { String::new() };
         stale
     };
@@ -751,14 +790,23 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
             // A Low light step the engine worked out (not one of the steps before `ran_from`,
             // which it answers from its cache): it keeps the photo's analysis now.
             let analysis = (index >= slot_book.ran_from).then(|| slot_book.analysis.clone());
-            (step, slot_book.device.clone(), analysis)
+            (
+                step,
+                slot_book.device.clone(),
+                analysis,
+                slot_book.output_scale,
+            )
         })
     };
-    let Some((Some((model_id, lowlight)), device, analysis)) = known else {
+    let Some((Some((model_id, lowlight)), device, analysis, output_scale)) = known else {
         return Ok(());
     };
     if !cached {
-        lock(&state.database)?.record_patch_seconds(&model_id, &device, elapsed)?;
+        lock(&state.database)?.record_patch_seconds(
+            &timing_key(&model_id, output_scale),
+            &device,
+            elapsed,
+        )?;
     }
     if let (true, Some(analysis)) = (lowlight, analysis) {
         let mut book = lock(&state.patch)?;

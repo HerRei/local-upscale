@@ -50,6 +50,7 @@ pub fn load(paths: &AppPaths) -> (UiSettings, Vec<Recipe>) {
             video_models: Vec::new(),
             interpolation_models: Vec::new(),
             audio_models: Vec::new(),
+            photo_models: Vec::new(),
         });
         keep_runnable_step_stages(&mut document.ui, &catalog);
         keep_valid_recipe_lists(&mut document.ui);
@@ -854,6 +855,28 @@ mod tests {
         save(&paths, &changed, &recipes).unwrap();
         let (loaded, _) = load(&paths);
         assert_eq!(loaded.output_scale, 2);
+    }
+
+    #[test]
+    fn kandinsky_at_one_times_stays_an_upscale_with_its_creativity() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let settings = UiSettings {
+            task: "upscale".into(),
+            selected_model_id: "kandinsky_imagesr_2_q8".into(),
+            output_scale: 1,
+            primary_params: Some(serde_json::Map::from_iter([(
+                "creativity".into(),
+                serde_json::json!(0),
+            )])),
+            ..UiSettings::default()
+        };
+        save(&paths, &settings, &[]).unwrap();
+        let (loaded, _) = load(&paths);
+        assert_eq!(loaded.task, "upscale");
+        assert_eq!(loaded.output_scale, 1);
+        assert_eq!(loaded.selected_model_id, "kandinsky_imagesr_2_q8");
+        assert_eq!(loaded.primary_params, settings.primary_params);
     }
 
     #[test]

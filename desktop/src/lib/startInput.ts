@@ -101,6 +101,12 @@ export function buildStartInput(
     fix_stages: usingTemporalVideo ? [] : imageFixes,
     // Omitted when empty, as the host writes it, so older start inputs stay the same.
     ...(stepStages.length > 0 ? { step_stages: stepStages } : {}),
+    // Upscale only; the host keeps the ones the model declares (Kandinsky ImageSR's creativity).
+    ...(settings.task === 'upscale' &&
+    settings.primary_params &&
+    Object.keys(settings.primary_params).length > 0
+      ? { primary_params: { ...settings.primary_params } }
+      : {}),
     custom_model_path: settings.custom_model_path,
     output_directory: settings.output_directory,
     output_format: outputFormatKeepingAlpha(stepStages, settings.output_format, options.steps),

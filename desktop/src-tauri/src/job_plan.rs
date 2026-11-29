@@ -63,6 +63,9 @@ pub struct PlanStage {
     pub audio_model_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_model_id: Option<String>,
+    /// The main model when it is a photo bundle (Kandinsky ImageSR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_model_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<String>,
     pub installed: bool,
@@ -385,6 +388,7 @@ fn step_stage_row(
         interpolation_model_id: None,
         audio_model_id: None,
         edit_model_id: None,
+        photo_model_id: None,
         custom: None,
         installed: true,
         can_download: false,
@@ -406,6 +410,7 @@ fn missing_stage(kind: &str, role: &str, label: &str, fix: Option<&str>) -> Plan
         interpolation_model_id: None,
         audio_model_id: None,
         edit_model_id: None,
+        photo_model_id: None,
         custom: None,
         installed: false,
         can_download: false,
@@ -445,6 +450,7 @@ fn stage_for(
         interpolation_model_id: None,
         audio_model_id: None,
         edit_model_id: None,
+        photo_model_id: None,
         custom: None,
         installed: model.installed,
         can_download: !model.installed && model.automated_download_allowed,
@@ -475,6 +481,7 @@ pub fn resolve_plan(
                 interpolation_model_id: None,
                 audio_model_id: None,
                 edit_model_id: Some(model.model_id.clone()),
+                photo_model_id: None,
                 custom: None,
                 installed: model.installed,
                 can_download: !model.installed && model.automated_download_allowed,
@@ -503,6 +510,7 @@ pub fn resolve_plan(
                     interpolation_model_id: None,
                     audio_model_id: None,
                     edit_model_id: Some(addon.model_id.clone()),
+                    photo_model_id: None,
                     custom: None,
                     installed: addon.installed,
                     can_download: !addon.installed && addon.automated_download_allowed,
@@ -599,6 +607,7 @@ pub fn resolve_plan(
             interpolation_model_id: None,
             audio_model_id: None,
             edit_model_id: None,
+            photo_model_id: None,
             custom: None,
             installed: video.installed,
             can_download: !video.installed && video.automated_download_allowed,
@@ -627,11 +636,40 @@ pub fn resolve_plan(
             interpolation_model_id: None,
             audio_model_id: None,
             edit_model_id: None,
+            photo_model_id: None,
             custom: Some(settings.custom_model_path.clone()),
             installed: custom_set,
             can_download: false,
             needs_file: !custom_set,
             size_bytes: 0,
+        });
+    } else if let (false, Some(bundle)) = (
+        restoring,
+        crate::catalog::photo_model(catalog, &settings.selected_model_id),
+    ) {
+        // Kandinsky ImageSR: the bundle's row, downloaded with all its files.
+        stages.push(PlanStage {
+            kind: "upscale".into(),
+            role: "primary".into(),
+            fix: None,
+            remembered: None,
+            missing: None,
+            label: format!("Upscale ×{}", settings.output_scale),
+            model_id: None,
+            video_model_id: None,
+            interpolation_model_id: None,
+            audio_model_id: None,
+            edit_model_id: None,
+            photo_model_id: Some(bundle.model_id.clone()),
+            custom: None,
+            installed: bundle.installed,
+            can_download: !bundle.installed && bundle.automated_download_allowed,
+            needs_file: !bundle.installed && !bundle.automated_download_allowed,
+            size_bytes: if bundle.installed {
+                0
+            } else {
+                bundle.total_size_bytes
+            },
         });
     } else {
         let primary = by_id(&settings.selected_model_id);
@@ -702,6 +740,7 @@ pub fn resolve_plan(
             interpolation_model_id: None,
             audio_model_id: None,
             edit_model_id: None,
+            photo_model_id: None,
             custom: None,
             installed: true,
             can_download: false,
@@ -732,6 +771,7 @@ pub fn resolve_plan(
                 interpolation_model_id: Some(interpolation.model_id.clone()),
                 audio_model_id: None,
                 edit_model_id: None,
+                photo_model_id: None,
                 custom: None,
                 installed: interpolation.installed,
                 can_download: !interpolation.installed && interpolation.automated_download_allowed,
@@ -783,6 +823,7 @@ pub fn resolve_plan(
                     interpolation_model_id: None,
                     audio_model_id: Some(audio.model_id.clone()),
                     edit_model_id: None,
+                    photo_model_id: None,
                     custom: None,
                     installed: audio.installed,
                     can_download: !audio.installed && audio.automated_download_allowed,
@@ -854,6 +895,16 @@ pub fn build_start_input(
         },
         output_format: output_format_keeping_alpha(steps, &step_stages, &settings.output_format),
         step_stages,
+        // Upscale only: the host checks at start that the model declares them (Kandinsky
+        // ImageSR's creativity).
+        primary_params: if settings.task == "upscale" {
+            settings
+                .primary_params
+                .clone()
+                .filter(|params| !params.is_empty())
+        } else {
+            None
+        },
         custom_model_path: settings.custom_model_path.clone(),
         output_directory: settings.output_directory.clone(),
         output_scale: settings.output_scale,
@@ -1010,12 +1061,7 @@ mod tests {
             for model in &mut catalog.models {
                 model.installed = installed.contains(model.model_id.as_str());
             }
-            for model in catalog
-                .video_models
-                .iter_mut()
-                .chain(catalog.interpolation_models.iter_mut())
-                .chain(catalog.audio_models.iter_mut())
-            {
+            for model in crate::catalog::bundles_mut(&mut catalog) {
                 model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
                 model.installed = installed.contains(model.model_id.as_str());
             }
@@ -1155,6 +1201,7 @@ mod tests {
                 interpolation_model_id: None,
                 audio_model_id: None,
                 edit_model_id: None,
+                photo_model_id: None,
                 custom: None,
                 installed: true,
                 can_download: false,
@@ -1810,6 +1857,7 @@ mod tests {
                 interpolation_model_id: None,
                 audio_model_id: None,
                 edit_model_id: None,
+                photo_model_id: None,
                 custom: None,
                 installed: true,
                 can_download: false,

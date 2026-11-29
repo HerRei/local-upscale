@@ -15,6 +15,8 @@ import {
   libraryModelsForTask,
   modelsForTask,
   pendingDownloads,
+  photoModel,
+  photoModelRunsAt1x,
   presetDownload,
   resolvePlan,
   stepStagesReady,
@@ -128,6 +130,78 @@ describe('Low light in the plan', () => {
     expect(plan[0].kind).toBe('lowlight');
     expect(plan[0].installed).toBe(true);
     expect(stepStagesReady(plan)).toBe(true);
+  });
+});
+
+describe('Kandinsky ImageSR in the plan', () => {
+  function kandinskySnapshot(installed: boolean) {
+    const snapshot = structuredClone(demoSnapshot());
+    for (const model of snapshot.catalog.photo_models ?? []) model.installed = installed;
+    return snapshot;
+  }
+  const settingsFor = (
+    snapshot: ReturnType<typeof demoSnapshot>,
+    patch: Partial<UiSettings> = {},
+  ): UiSettings => ({
+    ...snapshot.settings,
+    task: 'upscale',
+    selected_model_id: 'kandinsky_imagesr_2_q8',
+    output_scale: 2,
+    fixes: [],
+    fix_stages: [],
+    ...patch,
+  });
+  const options = { faceEnabled: false, usingTemporalVideo: false };
+
+  it('lists both variants as photo bundles that run at the same size too', () => {
+    const snapshot = kandinskySnapshot(false);
+    const q8 = photoModel(snapshot, 'kandinsky_imagesr_2_q8')!;
+    expect(q8.scales).toEqual([1, 2, 4]);
+    expect(q8.parameters).toEqual(['creativity']);
+    expect(q8.licenses?.map((part) => part.license_name)).toEqual(['MIT', 'Apache-2.0']);
+    expect(photoModelRunsAt1x(q8)).toBe(true);
+    expect(photoModel(snapshot, 'span_photo_x4')).toBeUndefined();
+    expect(photoModelRunsAt1x(undefined)).toBe(false);
+  });
+
+  it('plans the bundle as the main row and downloads all of its files', () => {
+    const snapshot = kandinskySnapshot(false);
+    const plan = resolvePlan(snapshot, settingsFor(snapshot), options);
+    expect(plan).toHaveLength(1);
+    expect(plan[0]).toEqual(
+      expect.objectContaining({ kind: 'upscale', role: 'primary', label: 'Upscale ×2' }),
+    );
+    expect(plan[0].photoModel?.model_id).toBe('kandinsky_imagesr_2_q8');
+    expect(plan[0].sizeBytes).toBe(4_243_504_000 + 167_666_902);
+    expect(pendingDownloads(plan).left).toEqual({
+      kandinsky_imagesr_2_q8: 4_243_504_000 + 167_666_902,
+    });
+  });
+
+  it('is ready once installed, also at 1×', () => {
+    const snapshot = kandinskySnapshot(true);
+    const plan = resolvePlan(snapshot, settingsFor(snapshot, { output_scale: 1 }), options);
+    expect(plan[0]).toEqual(
+      expect.objectContaining({ label: 'Upscale ×1', installed: true, sizeBytes: 0 }),
+    );
+    expect(pendingDownloads(plan).stages).toEqual([]);
+  });
+
+  it('sends its creativity in Upscale only', () => {
+    const snapshot = kandinskySnapshot(true);
+    const start = (patch: Partial<UiSettings>) =>
+      buildStartInput(settingsFor(snapshot, patch), {
+        mediaIds: ['m'],
+        task: (patch.task ?? 'upscale') as 'upscale',
+        batchMode: false,
+        hasAudio: true,
+      });
+    expect(start({ primary_params: { creativity: 6 } }).primary_params).toEqual({ creativity: 6 });
+    expect(start({}).primary_params).toBeUndefined();
+    expect(start({ primary_params: {} }).primary_params).toBeUndefined();
+    expect(
+      start({ task: 'denoise', primary_params: { creativity: 6 } }).primary_params,
+    ).toBeUndefined();
   });
 });
 

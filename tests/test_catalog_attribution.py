@@ -11,6 +11,7 @@ from localsr.core.model_catalog import (
     FACE_DETECTOR_MODEL,
     INTERPOLATION_MODEL_CATALOG,
     MODEL_CATALOG,
+    PHOTO_MODEL_CATALOG,
     VIDEO_MODEL_CATALOG,
 )
 
@@ -33,7 +34,12 @@ def test_every_python_catalog_model_has_author_source_and_license() -> None:
         else:
             assert model.license_url == "", model.model_id
 
-    for model in (*VIDEO_MODEL_CATALOG, *INTERPOLATION_MODEL_CATALOG, *AUDIO_MODEL_CATALOG):
+    for model in (
+        *VIDEO_MODEL_CATALOG,
+        *INTERPOLATION_MODEL_CATALOG,
+        *AUDIO_MODEL_CATALOG,
+        *PHOTO_MODEL_CATALOG,
+    ):
         assert model.author.strip(), model.model_id
         assert model.source_url.startswith("https://"), model.model_id
         assert model.license_name.strip(), model.model_id
@@ -49,7 +55,13 @@ def test_desktop_catalog_export_carries_attribution_fields_for_all_kinds() -> No
     )
     assert shipped == manifest
 
-    for section in ("models", "video_models", "interpolation_models", "audio_models"):
+    for section in (
+        "models",
+        "video_models",
+        "interpolation_models",
+        "audio_models",
+        "photo_models",
+    ):
         entries = manifest[section]
         assert entries, f"{section} must not be empty"
         for entry in entries:
