@@ -720,7 +720,7 @@ def runtime(request, monkeypatch) -> str:
     decoder for H.264, HEVC, ProRes or AAC. PyPI's PyAV, which CI installs, decodes them
     all, so without this CI never takes the shipped route (bug hunt 11-28)."""
     if request.param == "no decoders":
-        from localsr.core import external_ffmpeg, media_codecs, video_audio, video_io
+        from localsr.core import media_codecs, video_audio, video_io
 
         installed = media_codecs.stream_decodable
 
@@ -730,7 +730,7 @@ def runtime(request, monkeypatch) -> str:
                 and stream.codec_context.codec.canonical_name not in SHIPPED_UNDECODABLE
             )
 
-        for module in (media_codecs, video_audio, video_io, external_ffmpeg):
+        for module in (media_codecs, video_audio, video_io, system_codecs):
             monkeypatch.setattr(module, "stream_decodable", decodable)
         open_container = av.open
 
@@ -938,7 +938,7 @@ def test_a_stopped_system_export_job_reports_its_kept_part(
     assert result.kept_frames == system_decoded_frames(result.output_path, bridge, tmp_path)
     assert 0 < result.kept_frames < 10
     with av.open(result.output_path) as kept:
-        assert result.kept_seconds == pytest.approx(kept.duration / 1_000_000)
+        assert result.kept_seconds == pytest.approx(stream_seconds(kept.streams.video[0]))
         assert stream_seconds(kept.streams.audio[0]) == pytest.approx(
             stream_seconds(kept.streams.video[0]), abs=0.03
         )
@@ -1480,3 +1480,255 @@ def test_temporal_jobs_read_a_system_decoded_source_as_it_decodes(tmp_path, brid
     assert outputs["stream"] == outputs["copy"]
     assert len(outputs["stream"][0]) == 10 and outputs["stream"][1]
     assert not list(tmp_path.glob("localsr-media-*"))
+
+
+# The source's audio follows the route an export takes (bug hunt 11-29): it is copied
+# where the file that route remuxes it into takes it unchanged, and converted first, as
+# 0.6.3 did, where that file refuses it or the system encoder decodes it.
+VFR_TIMES_MS = (0, 40, 80, 120, 480, 840, 1200, 1560, 1920, 2280)
+ROUTES = {
+    # name: (video codec, the converter the export uses, stream_to_system, keep_partial)
+    "bundled": ("av1", None, False, True),
+    # A whole clip as the worker runs it: the soundtrack is remuxed into the file.
+    "stream": ("hevc", "system", True, True),
+    # The same with keep_partial off, as an API caller may run it: the helper takes PCM.
+    "stream-cli": ("hevc", "system", True, False),
+    # Trimmed, HDR and odd-size exports on a Mac: the system encoder decodes the master.
+    "master-system": ("hevc", "system", False, True),
+    # H.264/HEVC on Windows and Linux: the user's FFmpeg reads the Matroska master.
+    "master-user": ("h264", "user", False, True),
+}
+
+
+def route_bridge(request, kind: str | None) -> MediaBridge | None:
+    if kind == "system":
+        return MediaBridge(system=request.getfixturevalue("helper"))
+    if kind == "user":
+        from localsr.core.external_ffmpeg import load_external_ffmpeg
+
+        binary = shutil.which("ffmpeg")
+        if not binary:
+            pytest.skip("needs a user-installed ffmpeg")
+        return MediaBridge(user=load_external_ffmpeg(binary))
+    return None
+
+
+def tone_source(tmp_path: Path, audio: str) -> Path:
+    """A VP9 clip with ``aac-mp4`` (AAC in MP4, which Matroska refuses by its MP4 tag),
+    ``aac-mkv`` (AAC in Matroska, which the system codecs cannot read) or ``aac+opus`` (a
+    44.1 kHz AAC main track, then a 48 kHz Opus track). LocalSR's runtime decodes no AAC."""
+    from test_video_timing import ffmpeg
+
+    video = make_vfr(tmp_path / "video.mp4")
+    tone = aac_tone(tmp_path / "tone.mp4")
+    source = tmp_path / ("source.mkv" if audio == "aac-mkv" else "source.mp4")
+    if audio == "aac+opus":
+        second = ["-f", "lavfi", "-i", "sine=frequency=300:duration=3:sample_rate=48000"]
+        ffmpeg(
+            "-i", video, "-i", tone, *second, "-map", "0:v", "-map", "1:a", "-map", "2:a",
+            "-c:v", "copy", "-c:a:0", "copy", "-c:a:1", "libopus", "-shortest", source,
+        )  # fmt: skip
+    else:
+        ffmpeg("-i", video, "-i", tone, "-map", "0:v", "-map", "1:a", "-c", "copy", source)
+    return source
+
+
+def audio_tracks(path) -> list[tuple[str, int]]:
+    """Codec and rate of each audio track, read by FFprobe: PyAV reports neither for AAC
+    on LocalSR's runtime."""
+    import json
+
+    binary = shutil.which("ffprobe")
+    if not binary:
+        pytest.skip("needs ffprobe to inspect the export's audio")
+    result = subprocess.run(
+        [binary, "-v", "error", "-select_streams", "a", "-show_entries"]
+        + ["stream=codec_name,sample_rate", "-of", "json", str(path)],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    streams = json.loads(result.stdout)["streams"]
+    return [(stream["codec_name"], int(stream["sample_rate"])) for stream in streams]
+
+
+def aac_decodable(source: Path) -> bool:
+    from localsr.core import media_codecs
+
+    with av.open(str(source)) as original:
+        return media_codecs.stream_decodable(original.streams.audio[0])
+
+
+def route_export(request, tmp_path, route, container, source, warnings) -> str:
+    import threading
+
+    codec, kind, streamed, keep = ROUTES[route]
+    frames = source_frames(source)
+    return encode_video(
+        iter(frames),
+        str(tmp_path / f"output.{container}"),
+        fps=25,
+        width=frames[0].rgb.shape[1],
+        height=frames[0].rgb.shape[0],
+        video_codec=codec,
+        container_format=container,
+        external_ffmpeg=route_bridge(request, kind),
+        stream_to_system=streamed,
+        audio_source=str(source),
+        cancel_event=threading.Event(),
+        keep_partial=(lambda: False) if keep else False,
+        warning_callback=warnings.append,
+    )
+
+
+def warned_no_sound(warnings) -> bool:
+    return any("will have no sound" in warning for warning in warnings)
+
+
+@pytest.mark.parametrize(
+    ("route", "container"),
+    [("bundled", "mp4"), ("bundled", "mkv"), ("stream", "mp4"), ("stream", "mov")]
+    + [("stream-cli", "mp4"), ("master-system", "mp4"), ("master-system", "mov")]
+    + [("master-user", "mp4"), ("master-user", "mkv")],
+)
+@pytest.mark.parametrize("audio", ["aac-mp4", "aac-mkv"])
+def test_plan_matches_route(request, tmp_path, runtime, audio, route, container):
+    source = tone_source(tmp_path, audio)
+    warnings: list[str] = []
+    output = route_export(request, tmp_path, route, container, source, warnings)
+    # Only a track no program of the route can keep is left out: without a converter,
+    # Matroska refuses AAC by its MP4 tag, and the system codecs cannot read Matroska.
+    lost = not aac_decodable(source) and (
+        (route == "bundled" and audio == "aac-mp4" and container == "mkv")
+        or (route in {"stream-cli", "master-system"} and audio == "aac-mkv")
+    )
+    tracks = audio_tracks(output)
+    if lost:
+        assert tracks == [] and warned_no_sound(warnings)
+    else:
+        assert [rate for _, rate in tracks] == [44100], tracks
+        assert not warned_no_sound(warnings)
+
+
+@pytest.mark.parametrize(("kind", "trimmed"), [("user", False), ("system", True)])
+def test_master_route_keeps_copyable_audio(request, tmp_path, runtime, kind, trimmed):
+    """AAC that MP4 takes unchanged, through the lossless Matroska master, which refuses it
+    by its MP4 tag: every H.264/HEVC export with the user's FFmpeg, and a Mac's trimmed, HDR
+    and odd-size ones. It is converted first instead of left out of the master."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    source = tone_source(tmp_path, "aac-mp4")
+    warnings: list[str] = []
+    result = run_video_job(
+        VideoJobConfig(
+            str(source),
+            "test",
+            str(tmp_path / "output.mp4"),
+            SimpleNamespace(scale=1),
+            "cpu",
+            "fp32",
+            64,
+            4,
+            False,
+            container="mp4",
+            video_codec="hevc",
+            external_ffmpeg=route_bridge(request, kind),
+            temporary_directory=str(tmp_path),
+            start_frame=1 if trimmed else None,
+            end_frame=8 if trimmed else None,
+        ),
+        IdentityEngine(),
+        threading.Event(),
+        warning_callback=warnings.append,
+    )
+    assert [rate for _, rate in audio_tracks(result.output_path)] == [44100]
+    assert not warned_no_sound(warnings)
+    assert sorted(path.name for path in tmp_path.iterdir()) == sorted(
+        ["output.mp4", "source.mp4", "tone.mp4", "video.mp4"]
+    )
+
+
+@pytest.mark.parametrize("tracks", [["aac"], ["aac", "flac"]])
+def test_system_master_audio_without_decoder(tmp_path, runtime, tracks):
+    """The system encoder takes the master's first track LocalSR can decode, and no
+    soundtrack when there is none, instead of failing at the end of an export on a track
+    without a codec context (AAC in Matroska, which the system codecs cannot convert)."""
+    import wave
+
+    from test_video_timing import ffmpeg
+
+    flac = make_tone(tmp_path / "flac.mkv")
+    master = tmp_path / "master.mkv"
+    inputs = ["-i", make_vfr(tmp_path / "video.mp4"), "-i", aac_tone(tmp_path / "tone.mp4")]
+    if tracks == ["aac", "flac"]:
+        inputs += ["-i", flac]
+    maps = [part for index in range(len(tracks) + 1) for part in ("-map", str(index))]
+    ffmpeg(*inputs, *maps, "-c", "copy", master)
+    decodable = aac_decodable(master)
+    wav = SystemCodecs._master_audio(master, tmp_path / "audio.wav", None)
+    if decodable:
+        expected = 44100
+    elif tracks == ["aac", "flac"]:
+        expected = 48000
+    else:
+        assert wav is None
+        return
+    assert wav is not None
+    with wave.open(str(wav)) as written:
+        assert written.getframerate() == expected and written.getnframes() > 0
+
+
+@pytest.mark.parametrize("route", ["bundled", "stream", "master-system", "master-user"])
+def test_track_order_preserved(request, tmp_path, runtime, route):
+    """The main soundtrack stays first, and stays, when a later track is one the route
+    copies: it was dropped and the second track became the only one."""
+    source = tone_source(tmp_path, "aac+opus")
+    warnings: list[str] = []
+    output = route_export(request, tmp_path, route, "mp4", source, warnings)
+    rates = [rate for _, rate in audio_tracks(output)]
+    # The system encoder writes one soundtrack: the first.
+    assert rates == ([44100] if route == "master-system" else [44100, 48000])
+
+
+@pytest.mark.parametrize("container", ["mkv", "mp4"])
+def test_kept_seconds_is_video_length(tmp_path, runtime, container):
+    """A stopped export reports how much picture it kept. Audio copied without a decoder
+    ends inside the packet the video ends in, which can make the file itself longer."""
+    import threading
+    from types import SimpleNamespace
+
+    from test_video_timing import IdentityEngine
+
+    from localsr.core.video_pipeline import VideoJobConfig, run_video_job
+
+    source = tone_source(tmp_path, "aac-mkv")
+    stop = threading.Event()
+    result = run_video_job(
+        VideoJobConfig(
+            str(source),
+            "test",
+            str(tmp_path / f"output.{container}"),
+            SimpleNamespace(scale=1),
+            "cpu",
+            "fp32",
+            64,
+            4,
+            False,
+            container=container,
+            video_codec="av1",
+            temporary_directory=str(tmp_path),
+        ),
+        IdentityEngine(),
+        stop,
+        frame_completed_cb=lambda index, total, preview: index == 2 and stop.set(),
+        keep_partial=lambda: True,
+    )
+    assert result.partial and 0 < result.kept_frames < len(VFR_TIMES_MS)
+    # Each frame lasts until the next one starts.
+    assert result.kept_seconds == pytest.approx(VFR_TIMES_MS[result.kept_frames] / 1000, abs=0.002)
+    assert audio_tracks(result.output_path)

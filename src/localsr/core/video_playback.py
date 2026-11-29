@@ -20,10 +20,10 @@ import numpy as np
 from PIL import Image
 
 from .media_bridge import decodable_source, load_media_bridge
+from .media_codecs import audio_stream_usable
 from .video_audio import add_opus_stream, opus_packets
 from .video_io import (
     TimedVideoFrame,
-    _audio_stream_usable,
     decode_timed_frames,
     encode_video,
     probe_video,
@@ -310,7 +310,7 @@ def _extract_audio_webm(
 ) -> bool:
     with av.open(str(source), options={"protocol_whitelist": "file"}) as container:
         audio_stream = next(
-            (s for s in container.streams if s.type == "audio" and _audio_stream_usable(s, "webm")),
+            (s for s in container.streams if s.type == "audio" and audio_stream_usable(s, "webm")),
             None,
         )
         if audio_stream is None:
