@@ -1,0 +1,275 @@
+{
+  "schema": 1,
+  "output": {
+    "width": 624,
+    "height": 390,
+    "quality": {"detail": 88, "whole": 82},
+    "budget_bytes": 8000000,
+    "max_file_bytes": 200000
+  },
+  "recipes": [
+    {
+      "id": "lettering-upscale",
+      "match": {"model_id": ["bhi_dat2_real_x4"]},
+      "kind": "upscale",
+      "source": "plaque-jacobins",
+      "prepare": [{"op": "resize", "width": 400}],
+      "focus": [0.47, 0.475],
+      "job": {"type": "upscale"},
+      "alt": "Example: a street sign enlarged {scale} times by {name}, before and after"
+    },
+    {
+      "id": "web-photo-upscale",
+      "match": {"model_id": ["realwebphoto_v4_dat2_x4"]},
+      "kind": "upscale",
+      "source": "clothes-line",
+      "prepare": [
+        {"op": "resize", "width": 1000},
+        {"op": "noise", "sigma": 5, "seed": 7},
+        {"op": "jpeg", "quality": 55}
+      ],
+      "focus": [0.43, 0.585],
+      "job": {"type": "upscale"},
+      "alt": "Example: a noisy, compressed photo enlarged {scale} times by {name}, before and after"
+    },
+    {
+      "id": "kandinsky-imagesr",
+      "match": {"model_id_prefix": "kandinsky"},
+      "kind": "upscale",
+      "status": "heavy",
+      "reason": "Kandinsky ImageSR is a diffusion upscaler (a 4 GB GGUF at Q8_0) for a large GPU; its catalog entry is not merged yet and names no scale, so this recipe matches it by its id and names the scale it runs at.",
+      "source": "clothes-line",
+      "before_name": "photo-upscale",
+      "scale": 4,
+      "prepare": [{"op": "resize", "width": 1000}],
+      "focus": [0.43, 0.585],
+      "job": {"type": "upscale"},
+      "alt": "Example: a photo enlarged {scale} times by {name}, before and after"
+    },
+    {
+      "id": "photo-upscale",
+      "match": {"catalog": "models", "stage": "upscale", "content": "photo"},
+      "kind": "upscale",
+      "source": "clothes-line",
+      "prepare": [{"op": "resize", "width": 1000}],
+      "focus": [0.43, 0.585],
+      "job": {"type": "upscale"},
+      "alt": "Example: a photo enlarged {scale} times by {name}, before and after"
+    },
+    {
+      "id": "art-upscale",
+      "match": {"catalog": "models", "stage": "upscale", "content": "illustration"},
+      "kind": "upscale",
+      "source": "lil-monty",
+      "prepare": [{"op": "flatten", "colour": [255, 255, 255]}, {"op": "resize", "width": 300}],
+      "focus": [0.6, 0.22],
+      "job": {"type": "upscale"},
+      "alt": "Example: line art enlarged {scale} times by {name}, before and after"
+    },
+    {
+      "id": "face",
+      "match": {"catalog": "models", "stage": "face_restore"},
+      "kind": "face",
+      "status": "no-example",
+      "reason": "No example while LocalSR does not distribute the weights (bring your own checkpoint; the catalog URLs answer 404): decision of 2026-11-29. The recipe stays for a face model whose weights LocalSR ships; its source is a portrait of 1863, no living person.",
+      "source": "lincoln-gardner-1863",
+      "prepare": [{"op": "resize", "width": 200}],
+      "focus": [0.48, 0.4],
+      "job": {"type": "face", "fidelity": 0.7},
+      "alt": "Example: a small face enlarged 4 times with {name} for the face, before and after"
+    },
+    {
+      "id": "noise",
+      "match": {"catalog": "models", "fixes": "noise"},
+      "kind": "fix",
+      "source": "strawberries-iso12800",
+      "prepare": [{"op": "resize", "width": 2736}],
+      "focus": [0.3, 0.37],
+      "job": {"type": "restore", "fix": "noise"},
+      "alt": "Example: a noisy photo before and after the Noise fix with {name}"
+    },
+    {
+      "id": "jpeg",
+      "match": {"catalog": "models", "fixes": "jpeg"},
+      "kind": "fix",
+      "source": "plaque-jacobins",
+      "prepare": [{"op": "resize", "width": 1000}, {"op": "jpeg", "quality": 20}],
+      "focus": [0.47, 0.47],
+      "job": {"type": "restore", "fix": "jpeg"},
+      "alt": "Example: a heavily compressed JPEG before and after the JPEG fix with {name}"
+    },
+    {
+      "id": "blur",
+      "match": {"catalog": "models", "fixes": "blur"},
+      "kind": "fix",
+      "source": "plaque-bourdonnais",
+      "prepare": [{"op": "resize", "width": 1300}],
+      "focus": [0.5, 0.5],
+      "job": {"type": "restore", "fix": "blur"},
+      "notes": ["the camera shake is in the source photo"],
+      "alt": "Example: a photo with camera shake before and after the Blur fix with {name}"
+    },
+    {
+      "id": "colour",
+      "match": {"catalog": "models", "fixes": "colour"},
+      "kind": "fix",
+      "source": "michigan-avenue-1940",
+      "prepare": [{"op": "crop", "box": [80, 230, 4140, 2740]}, {"op": "resize", "width": 1300}, {"op": "grey"}],
+      "focus": [0.45, 0.42],
+      "context": "whole",
+      "views": ["detail", "whole"],
+      "job": {"type": "restore", "fix": "colour"},
+      "alt": "Example: a black-and-white photo before and after the Colour fix with {name}"
+    },
+    {
+      "id": "background",
+      "match": {"catalog": "models", "purposes": "background"},
+      "kind": "step",
+      "source": "squirrel-quebec",
+      "prepare": [{"op": "resize", "width": 1264}],
+      "focus": [0.36, 0.38],
+      "context": "whole",
+      "views": ["detail", "whole"],
+      "job": {"type": "step", "step": "remove_background"},
+      "alt": "Example: a photo before and after Remove background with {name}; the removed background is transparent"
+    },
+    {
+      "id": "dust-and-scratches",
+      "match": {"catalog": "models", "purposes": "inpaint"},
+      "kind": "step",
+      "source": "fairfax-street-york",
+      "prepare": [
+        {"op": "resize", "width": 1147},
+        {
+          "op": "marks",
+          "seed": 11,
+          "area": [0.6, 0.34, 0.86, 0.64],
+          "scratches": 3,
+          "scratch_width": [12, 20],
+          "blots": 3,
+          "blot_radius": [9, 16],
+          "grow": 3
+        }
+      ],
+      "focus": [0.73, 0.49],
+      "context": "whole",
+      "views": ["detail"],
+      "job": {"type": "step", "step": "repair"},
+      "alt": "Example: a photo with painted-over marks before and after Dust & scratches with {name}"
+    },
+    {
+      "id": "low-light",
+      "match": {"catalog": "models", "purposes": "lowlight"},
+      "kind": "step",
+      "source": "reading-mail-at-night",
+      "prepare": [{"op": "resize", "width": 1224}],
+      "focus": [0.5, 0.45],
+      "context": "whole",
+      "views": ["detail", "whole"],
+      "job": {"type": "step", "step": "lowlight", "params": {"lowlight_strength": 0.5}},
+      "alt": "Example: a dark photo before and after Low light with {name}"
+    },
+    {
+      "id": "video-upscale",
+      "match": {"catalog": "video_models"},
+      "kind": "video",
+      "status": "heavy",
+      "reason": "Video diffusion models: SeedVR2 needs 16 GB of GPU memory or more (FP8 needs CUDA or ROCm); FlashVSR needs 16 GB of unified or 12 GB of GPU memory and hours on a laptop.",
+      "source": "braga-street-video",
+      "clip": {"first_frame": 254, "frames": 13, "step": 1},
+      "prepare": [{"op": "resize", "width": 480, "height": 270}],
+      "focus": [0.3, 0.5],
+      "job": {"type": "video", "output_scale": 4, "target_resolution": 1080},
+      "alt": "Example: a video frame enlarged 4 times by {name}, before and after"
+    },
+    {
+      "id": "frame-interpolation",
+      "match": {"catalog": "interpolation_models"},
+      "kind": "interpolate",
+      "source": "braga-street-video",
+      "clip": {"first_frame": 240, "frames": 4, "step": 4, "pair": 1},
+      "prepare": [{"op": "resize", "width": 960, "height": 540}],
+      "focus": [0.3, 0.5],
+      "job": {"type": "interpolate", "interpolation": "x2", "carrier_model": "span_photo_x4"},
+      "notes": ["every 4th frame of the clip taken by us, 15 fps"],
+      "alt": "Example: two video frames laid over each other, and the frame {name} made between them"
+    },
+    {
+      "id": "audio",
+      "match": {"catalog": "audio_models"},
+      "status": "no-picture",
+      "reason": "An audio model changes the sound, not the picture: its example would be a short before-and-after sound clip, which the library does not show yet."
+    },
+    {
+      "id": "edit-speed",
+      "match": {"catalog": "edit", "kind": "speed_addon"},
+      "kind": "edit",
+      "status": "heavy",
+      "before_name": "edit",
+      "reason": "Runs with its family's editing model in the native editing runtime (sd-cli): Qwen Image Edit 2511 needs 16 GB of GPU memory or 32 GB of unified memory for Q4_K_M.",
+      "source": "michigan-avenue-1940",
+      "prepare": [{"op": "crop", "box": [80, 230, 4140, 2588]}, {"op": "resize", "width": 1024}, {"op": "grey"}],
+      "views": ["whole"],
+      "job": {
+        "type": "edit",
+        "base_model": "qwen_edit_2511_q4_k_m",
+        "prompt_title": "Colour",
+        "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+        "max_dimension": 768,
+        "seed": 42
+      },
+      "alt": "Example: a black-and-white photo before and after the Colour edit prompt with {name}"
+    },
+    {
+      "id": "reflections",
+      "match": {"catalog": "edit", "kind": "step_model", "task": "dereflect"},
+      "kind": "step",
+      "status": "heavy",
+      "reason": "WindowSeat runs tile by tile in the engine's own editing runtime (build it first with scripts/build_edit_runtime.py) and needs 16 GB of GPU memory; a 10-13 GB download.",
+      "source": "shop-window-reflection",
+      "prepare": [{"op": "resize", "width": 1224}],
+      "focus": [0.8, 0.6],
+      "context": "whole",
+      "views": ["detail", "whole"],
+      "job": {"type": "step", "step": "dereflect"},
+      "alt": "Example: a photo through a shop window before and after Reflections with {name}"
+    },
+    {
+      "id": "edit-borrowed",
+      "match": {"model_id": ["qwen_edit_2511_q5_k_m", "qwen_edit_2511_q6_k", "qwen_edit_2511_q8_0"]},
+      "kind": "edit",
+      "status": "borrows",
+      "reason": "Needs 32 to 48 GB of unified or 20 to 24 GB of GPU memory, more than our machines hold: the library shows a family member's example and names it (decision of 2026-11-29).",
+      "source": "michigan-avenue-1940",
+      "before_name": "edit",
+      "prepare": [{"op": "crop", "box": [80, 230, 4140, 2588]}, {"op": "resize", "width": 1024}, {"op": "grey"}],
+      "views": ["whole"],
+      "job": {
+        "type": "edit",
+        "prompt_title": "Colour",
+        "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+        "max_dimension": 768,
+        "seed": 42
+      },
+      "alt": "Example: a black-and-white photo before and after the Colour edit prompt with {name}"
+    },
+    {
+      "id": "edit",
+      "match": {"catalog": "edit", "kind": "edit_model"},
+      "kind": "edit",
+      "status": "heavy",
+      "reason": "Editing models run in the native editing runtime (sd-cli) and need 16 to 48 GB of memory and 4 to 21 GB of downloads.",
+      "source": "michigan-avenue-1940",
+      "prepare": [{"op": "crop", "box": [80, 230, 4140, 2588]}, {"op": "resize", "width": 1024}, {"op": "grey"}],
+      "views": ["whole"],
+      "job": {
+        "type": "edit",
+        "prompt_title": "Colour",
+        "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+        "max_dimension": 768,
+        "seed": 42
+      },
+      "alt": "Example: a black-and-white photo before and after the Colour edit prompt with {name}"
+    }
+  ]
+}

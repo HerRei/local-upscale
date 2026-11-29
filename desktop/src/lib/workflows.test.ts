@@ -78,10 +78,10 @@ describe('workflows', () => {
       'Web image (JPEG)',
     ]);
     expect(WORKFLOWS.map((workflow) => workflow.example)).toEqual([
-      'photo-quick',
-      'noise',
-      'art-quick',
-      'jpeg',
+      'localsr_quick_x4_v1',
+      'denoise_realplksr_1x',
+      'realesrgan_x4plus_anime_6b',
+      'fbcnn_color',
     ]);
     expect(WORKFLOWS[0].detail_extra).toBe(
       "Black and white? Tick Colour afterwards. The colours are the model's guess.",

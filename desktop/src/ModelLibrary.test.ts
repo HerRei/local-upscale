@@ -357,21 +357,45 @@ describe('Lightning', () => {
 
 describe('Examples', () => {
   const dir = join(process.cwd(), 'src/assets/examples');
+  const budget = JSON.parse(
+    readFileSync(join(process.cwd(), '../scripts/model_examples/recipes.json'), 'utf8'),
+  ).output.budget_bytes as number;
 
-  it('has every file, stays under 1,000,000 bytes, and names catalog models', () => {
-    const snapshot = demoSnapshot();
-    let total = 0;
-    for (const example of EXAMPLES) {
-      for (const file of [example.before, example.after]) {
-        total += statSync(join(dir, file)).size;
-      }
-      expect(snapshot.catalog.models.some((m) => m.model_id === example.model_id)).toBe(true);
+  /** Runs `body` with the model's own example left out of the manifest. */
+  function withoutExample(modelId: string, body: () => void) {
+    const index = EXAMPLES.findIndex((example) => example.model_id === modelId);
+    const [own] = index >= 0 ? EXAMPLES.splice(index, 1) : [];
+    try {
+      body();
+    } finally {
+      if (own) EXAMPLES.splice(index, 0, own);
     }
-    const files = new Set(EXAMPLES.flatMap((example) => [example.before, example.after]));
-    expect(files.size).toBe(14);
-    expect(total).toBeLessThanOrEqual(1_000_000);
+  }
+
+  it('has every file, stays within the budget, and names catalog models', () => {
+    const snapshot = demoSnapshot();
+    const ids = new Set(
+      [
+        ...snapshot.catalog.models,
+        ...snapshot.catalog.video_models,
+        ...snapshot.catalog.interpolation_models,
+        ...snapshot.edit.models,
+        ...(snapshot.edit.addons ?? []),
+      ].map((model) => model.model_id),
+    );
+    const files = new Set(
+      EXAMPLES.flatMap((example) => [
+        example.before,
+        example.after,
+        ...(example.whole ? [example.whole.before, example.whole.after] : []),
+      ]),
+    );
+    let total = 0;
+    for (const file of files) total += statSync(join(dir, file)).size;
+    for (const example of EXAMPLES) expect(ids.has(example.model_id)).toBe(true);
+    expect(total).toBeLessThanOrEqual(budget);
     for (const fix of ['noise', 'jpeg', 'blur', 'colour'] as const) {
-      expect(EXAMPLES.filter((example) => example.fix === fix)).toHaveLength(1);
+      expect(EXAMPLES.some((example) => example.fix === fix)).toBe(true);
     }
   });
 
@@ -394,17 +418,28 @@ describe('Examples', () => {
     ).not.toBe(after);
   });
 
-  it("shows the fix's example with the second caption for another fix model", () => {
-    renderLibrary(undefined, { select: 'nafnet_sidd_width64' });
-    const detail = screen.getByLabelText('Model details');
-    expect(
-      within(detail).getByText('Example of the Noise fix, made with RealPLKSR Denoise'),
-    ).toBeTruthy();
+  it("shows the fix's example with the second caption for a fix model without its own", () => {
+    withoutExample('nafnet_sidd_width64', () => {
+      renderLibrary(undefined, { select: 'nafnet_sidd_width64' });
+      const detail = screen.getByLabelText('Model details');
+      expect(
+        within(detail).getByText('Example of the Noise fix, made with RealPLKSR Denoise'),
+      ).toBeTruthy();
+    });
   });
 
   it('shows no picture for an upscaler without one', () => {
+    withoutExample('swinir_m_real_x4_gan', () => {
+      renderLibrary(undefined, { select: 'swinir_m_real_x4_gan' });
+      expect(within(screen.getByLabelText('Model details')).queryByRole('img')).toBeNull();
+    });
+  });
+
+  it("shows an upscaler's own example with its scale", () => {
     renderLibrary(undefined, { select: 'swinir_m_real_x4_gan' });
-    expect(within(screen.getByLabelText('Model details')).queryByRole('img')).toBeNull();
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('Example · 4×')).toBeTruthy();
+    expect(within(detail).getByRole('img', { name: /enlarged 4 times/ })).toBeTruthy();
   });
 
   it('lets a fifth fact span both columns', () => {

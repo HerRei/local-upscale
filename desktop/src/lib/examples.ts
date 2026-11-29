@@ -1,18 +1,51 @@
 import manifest from '../assets/examples/examples.json';
 import { displayName, fixesOf } from './plan';
-import { FIX_LABELS } from './steps';
+import { FIX_LABELS, STEPS } from './steps';
 import type { CatalogModel, FixKind } from './types';
 
-export interface ModelExampleEntry {
-  id: string;
-  kind: 'fix' | 'upscale';
-  fix?: Exclude<FixKind, 'faces'>;
-  model_id: string;
+/**
+ * What an example shows (scripts/make_model_examples.py writes them): an upscaler, a fix, a
+ * face model with its upscaler, a step's model, a video model, frame interpolation or an
+ * editing model.
+ */
+export type ExampleKind = 'upscale' | 'fix' | 'face' | 'step' | 'video' | 'interpolate' | 'edit';
+
+/** A before and after of the same size. */
+export interface ExamplePair {
   before: string;
   after: string;
+  width: number;
+  height: number;
+}
+
+export interface ModelExampleEntry extends ExamplePair {
+  id: string;
+  kind: ExampleKind;
+  fix?: Exclude<FixKind, 'faces'>;
+  /** The step a step model's example ran: `remove_background`, `repair`, `lowlight`, ... */
+  step?: string;
+  model_id: string;
+  /** `detail`: a part of the result at 1:1; `whole`: the whole picture, reduced. */
+  view: 'detail' | 'whole';
+  /** The part shown, in pixels of the source picture. */
+  crop: { x: number; y: number; width: number; height: number };
+  /** The whole picture, reduced, for kinds where it shows the change. */
+  whole?: ExamplePair;
   alt: string;
-  source: { title: string; author: string; url: string; licence: string };
-  made: { app: string; settings: string };
+  source: { id: string; title: string; author: string; url: string; licence: string };
+  made: {
+    app: string;
+    /** The job in the plan line's words. */
+    settings: string;
+    /** What was done to the source and for display, one entry each. */
+    notes: string[];
+    /** Edit examples: the prompt's title and text, and the edit model the job ran with. */
+    prompt_title?: string;
+    prompt?: string;
+    base_model_id?: string;
+    device: string;
+    seconds: number;
+  };
 }
 
 export const EXAMPLES = manifest as ModelExampleEntry[];
@@ -56,15 +89,33 @@ export function exampleChoice(model: CatalogModel): ExampleChoice | undefined {
   return undefined;
 }
 
+/** What an example is of, in a word or two: `Noise`, `4×`, `Faces`, `Remove background`. */
+function exampleLabel(example: ModelExampleEntry, models: CatalogModel[]): string {
+  switch (example.kind) {
+    case 'upscale': {
+      const scale = models.find((model) => model.model_id === example.model_id)?.native_scale;
+      return `${scale ?? 4}×`;
+    }
+    case 'fix':
+      return FIX_LABELS[example.fix as FixKind];
+    case 'face':
+      return FIX_LABELS.faces;
+    case 'step':
+      return STEPS.find((step) => step.id === example.step)?.label ?? 'Step';
+    case 'video':
+      return 'one video frame';
+    case 'interpolate':
+      return 'Frame interpolation';
+    case 'edit':
+      return `\u201c${example.made.prompt_title ?? 'Edit'}\u201d prompt`;
+  }
+}
+
 /** `Example · Noise`, `Example · 4×`, or the borrowed form naming the model that made it. */
 export function exampleCaption(choice: ExampleChoice, models: CatalogModel[]): string {
   const { example, borrowed } = choice;
-  if (example.kind === 'upscale') {
-    const scale = models.find((model) => model.model_id === example.model_id)?.native_scale ?? 4;
-    return `Example · ${scale}\u00d7`;
-  }
-  const label = FIX_LABELS[example.fix as FixKind];
-  if (!borrowed) return `Example \u00b7 ${label}`;
+  const label = exampleLabel(example, models);
+  if (!borrowed) return `Example · ${label}`;
   const maker = models.find((model) => model.model_id === example.model_id);
   return `Example of the ${label} fix, made with ${maker ? displayName(maker) : example.model_id}`;
 }

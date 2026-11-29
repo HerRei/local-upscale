@@ -12,7 +12,7 @@
       "quality": "quick",
       "fixes": [],
       "output_scale": 2,
-      "example": "photo-quick"
+      "example": "localsr_quick_x4_v1"
     },
     {
       "id": "workflow.low-light",
@@ -24,7 +24,7 @@
       "quality": "quick",
       "fixes": ["noise"],
       "output_scale": 1,
-      "example": "noise",
+      "example": "denoise_realplksr_1x",
       "detail_extra": "Too dark as well? Tick Low light (Labs) afterwards."
     },
     {
@@ -37,7 +37,7 @@
       "quality": "quick",
       "fixes": [],
       "output_scale": 4,
-      "example": "art-quick"
+      "example": "realesrgan_x4plus_anime_6b"
     },
     {
       "id": "workflow.web-jpeg",
@@ -49,7 +49,7 @@
       "quality": "quick",
       "fixes": ["jpeg"],
       "output_scale": 2,
-      "example": "jpeg"
+      "example": "fbcnn_color"
     }
   ]
 }
