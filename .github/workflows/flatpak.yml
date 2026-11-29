@@ -2,10 +2,14 @@ name: Flatpak build and lint
 
 # Builds the Flatpak (packaging/flatpak/) and runs flatpak-builder-lint on the manifest,
 # the AppStream metadata and the built repo, the checks Flathub's reviewers run. It
-# publishes nothing: no Flathub repository, no release, no pull request. Run it by hand
-# on a branch. The bundle is only kept as a workflow artifact when asked for.
+# publishes nothing: no Flathub repository, no release, no pull request. It runs when the
+# Flatpak files change, or by hand. The bundle is only kept as a workflow artifact when asked for.
 
 on:
+  push:
+    paths:
+      - packaging/flatpak/**
+      - .github/workflows/flatpak.yml
   workflow_dispatch:
     inputs:
       upload_bundle:
@@ -51,7 +55,7 @@ jobs:
           build-dir: flatpak-build
           repo-dir: flatpak-repo
           cache: false
-          upload-artifact: ${{ inputs.upload_bundle }}
+          upload-artifact: ${{ inputs.upload_bundle == true }}
 
       - name: The engine is in place
         run: |
