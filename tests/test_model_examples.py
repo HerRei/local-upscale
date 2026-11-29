@@ -33,6 +33,14 @@ def test_the_check_of_the_shipped_examples_passes() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_the_third_party_notices_credit_every_example_source() -> None:
+    notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for source in examples.load_sources().values():
+        assert source["title"] in notices, source["id"]
+        assert source["author"] in notices, source["id"]
+        assert source["page"] in notices, source["id"]
+
+
 def test_every_catalog_model_fits_a_recipe_with_a_known_source() -> None:
     recipes = examples.load_recipes()
     sources = examples.load_sources()

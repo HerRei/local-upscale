@@ -34,7 +34,15 @@
   import { formatBytes } from './lib/format';
   import FileName from './FileName.svelte';
   import ModelExample from './ModelExample.svelte';
-  import { exampleCaption, exampleChoice } from './lib/examples';
+  import {
+    exampleCaption,
+    exampleChoice,
+    examplePartner,
+    subjectOfCatalog,
+    subjectOfEdit,
+    subjectOfVideo,
+    type ExampleSubject,
+  } from './lib/examples';
   import HelpTip from './HelpTip.svelte';
   import { modal } from './lib/modal';
   import { fitLine, runsOnAccelerator } from './lib/neuralEngine';
@@ -138,6 +146,8 @@
   export let openCustomEdit: () => void = () => {};
   export let openLicense: (modelId: string) => Promise<void>;
   export let openSource: (modelId: string) => Promise<void>;
+  /** Opens the page of an example picture's source; rejects with the reason when it cannot. */
+  export let openExampleSource: (sourceId: string) => Promise<void> = async () => undefined;
   export let modelDirectoryMissing = false;
   export let chooseModelFolder: () => Promise<void> = async () => undefined;
   export let resetModelFolder: () => Promise<void> = async () => undefined;
@@ -235,6 +245,16 @@
   );
   $: customEdit = snapshot.edit.custom_model ?? undefined;
   $: interpolationModels = snapshot.catalog.interpolation_models ?? [];
+  // Every model that can have an example picture, for borrowing one from a size of the same
+  // design and for the switch's third segment.
+  $: examplePool = [
+    ...snapshot.catalog.models.map(subjectOfCatalog),
+    ...videoModels.map(subjectOfVideo),
+    ...interpolationModels.map(subjectOfVideo),
+    ...editModels.map(subjectOfEdit),
+    ...(snapshot.edit.addons ?? []).map(subjectOfEdit),
+    ...reflectionSizes.map(subjectOfEdit),
+  ];
   $: downloadMap = new Map(downloads.map((item) => [item.model_id, item]));
   $: failedEntries = Object.entries(downloadErrors).filter(
     ([id, message]) => Boolean(message) && !downloadMap.has(id),
@@ -1437,6 +1457,17 @@
       </section>
 
       <aside class="detail" aria-label="Model details">
+        {#snippet exampleOf(subject: ExampleSubject)}
+          {@const choice = exampleChoice(subject, examplePool)}
+          {#if choice}
+            <ModelExample
+              example={choice.example}
+              caption={exampleCaption(choice, models)}
+              partner={choice.borrowed ? undefined : examplePartner(subject, examplePool)}
+              openSource={openExampleSource}
+            />
+          {/if}
+        {/snippet}
         {#snippet licenseAndSource(
           modelId: string,
           licenseName: string,
@@ -1522,6 +1553,7 @@
             <h3>{selectedVideo.name}</h3>
             <div class="role">{selectedVideo.author} · {selectedVideo.license_name}</div>
           </div>
+          {@render exampleOf(subjectOfVideo(selectedVideo))}
           <p class="model-description">{selectedVideo.description}</p>
           <dl class="facts">
             <div>
@@ -1598,6 +1630,7 @@
               {selectedInterpolation.author} · {selectedInterpolation.license_name}
             </div>
           </div>
+          {@render exampleOf(subjectOfVideo(selectedInterpolation))}
           <p class="model-description">{selectedInterpolation.description}</p>
           <dl class="facts">
             <div>
@@ -1743,6 +1776,7 @@
             </div>
             {#if isReflection}<div class="pills"><span class="pill labs">Labs</span></div>{/if}
           </div>
+          {#if !isCustomEdit}{@render exampleOf(subjectOfEdit(selectedEdit))}{/if}
           <p class="model-description">
             {#if isReflection}
               Removes reflections from photos taken through glass, for the Reflections fix.
@@ -1934,10 +1968,7 @@
                 <span class="pill labs">Labs</span>
               </div>{/if}
           </div>
-          {@const choice = exampleChoice(selected)}
-          {#if choice}
-            <ModelExample example={choice.example} caption={exampleCaption(choice, models)} />
-          {/if}
+          {@render exampleOf(subjectOfCatalog(selected))}
           <p class="model-description">{selected.description}</p>
           <dl class="facts">
             {#if !selectedStep}

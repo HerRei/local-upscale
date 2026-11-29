@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import RecipesLibrary from './RecipesLibrary.svelte';
 import { demoSnapshot } from './lib/demo';
 import { togglePin } from './lib/recipeList';
+import { WORKFLOWS } from './lib/workflows';
 import type { AppSnapshot, MediaItem, Recipe } from './lib/types';
 
 afterEach(cleanup);
@@ -32,6 +33,7 @@ function mountLibrary(
     selectedMediaKind?: MediaItem['kind'];
     activeRecipeIds?: Set<string>;
     busy?: boolean;
+    workflows?: typeof WORKFLOWS;
   } = {},
 ) {
   const snapshot = demoSnapshot();
@@ -71,6 +73,7 @@ function mountLibrary(
       activeRecipeIds: options.activeRecipeIds ?? new Set<string>(),
       selectedMediaKind: options.selectedMediaKind ?? 'image',
       busy: options.busy ?? false,
+      workflows: options.workflows ?? [],
       close,
       applyRecipe,
       togglePinRecipe,
@@ -335,6 +338,27 @@ describe('Recipes library', () => {
     await user.click(screen.getByRole('button', { name: 'Delete' }));
     expect(deleteRecipe).toHaveBeenCalledWith('r1');
     expect(screen.queryByRole('button', { name: /^Phone photos/ })).toBeNull();
+  });
+});
+
+describe('Recipes library, workflow cards', () => {
+  it('shows each recommended workflow its example, with the source behind About this picture', async () => {
+    const user = userEvent.setup();
+    mountLibrary(undefined, { workflows: WORKFLOWS });
+    await user.click(screen.getByRole('button', { name: /^Recommended/ }));
+    for (const workflow of WORKFLOWS) {
+      await user.click(
+        screen
+          .getAllByRole('button')
+          .find((button) => button.textContent?.startsWith(workflow.name))!,
+      );
+      const detail = screen.getByLabelText('Recipe details');
+      expect(within(detail).getByRole('img', { name: /Example: / })).toBeTruthy();
+      expect(within(detail).getByRole('radiogroup', { name: 'Example picture' })).toBeTruthy();
+      // A card passes no partner: two segments.
+      expect(within(detail).getAllByRole('radio')).toHaveLength(2);
+      expect(within(detail).getByRole('button', { name: 'About this picture' })).toBeTruthy();
+    }
   });
 });
 

@@ -6234,6 +6234,7 @@
     openCustomEdit={() => (customEditOpen = true)}
     openLicense={openAnyLicense}
     openSource={openAnySource}
+    openExampleSource={api.openExampleSource}
   />
 {/if}
 
@@ -6247,6 +6248,7 @@
     initialGroup={recipesLibraryGroup}
     busy={settingsLocked}
     close={closeRecipesLibrary}
+    openExampleSource={api.openExampleSource}
     {applyRecipe}
     {applyWorkflow}
     {togglePinRecipe}

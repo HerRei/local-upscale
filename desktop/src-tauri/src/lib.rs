@@ -267,6 +267,7 @@ pub fn run() {
             commands::bootstrap,
             commands::get_snapshot,
             commands::open_model_license,
+            commands::open_example_source,
             commands::take_launch_intents,
             commands::scan_media_folder,
             commands::add_media,

@@ -375,6 +375,62 @@ test.describe('screens @visual', () => {
     await shoot(page, 'library-downloads');
   });
 
+  test('library example: DDColor, the whole photo, with About this picture open', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    await library.getByRole('button', { name: /^DDColor/ }).click();
+    await expect(library.getByRole('radio', { name: 'Whole' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await library.getByRole('button', { name: 'About this picture' }).click();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-example-whole');
+  });
+
+  test('library example: the cut-out of BiRefNet on the checkered background', async ({ page }) => {
+    await openApp(page, {
+      ...cutout,
+      installed: [...(cutout.installed ?? []), 'birefnet_general'],
+    });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Installed/ }).click();
+    await library.getByRole('button', { name: /^BiRefNet/ }).click();
+    await expect(library.locator('.example-frame.checker')).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-example-cutout');
+  });
+
+  test('library example: a video model shows one frame', async ({ page }) => {
+    await openApp(page, ready);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Video/ }).click();
+    await library.getByRole('button', { name: /^FlashVSR/ }).click();
+    await expect(library.getByText('Example · one video frame')).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-video-example');
+  });
+
+  test('library example: HAT-S flipped to HAT-L, with the source behind About this picture', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Upscale photos/ }).click();
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await library.getByRole('radio', { name: 'Large' }).click();
+    await library.getByRole('button', { name: 'About this picture' }).click();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'library-example-sizes');
+  });
+
   test('Edit Expert settings on Windows CUDA', async ({ page }) => {
     await openApp(page, {
       devices: 'cuda',

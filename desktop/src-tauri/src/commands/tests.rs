@@ -9413,3 +9413,28 @@ fn a_portable_copy_opens_the_download_page_at_its_section() {
         "https://localsr.com/download/#portable"
     );
 }
+
+#[test]
+fn an_example_source_opens_the_page_pinned_for_its_id() {
+    assert_eq!(
+        example_source_page("clothes-line").unwrap(),
+        "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg"
+    );
+    assert!(example_source_page("cartoon-elephant")
+        .unwrap()
+        .starts_with("https://commons.wikimedia.org/wiki/File:"));
+    assert!(example_source_page("https://example.com").is_err());
+    assert!(example_source_page("").is_err());
+}
+
+#[test]
+fn every_pinned_example_source_has_an_https_page() {
+    let sources: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../scripts/model_examples/sources.json"
+    ))
+    .unwrap();
+    for source in sources["sources"].as_array().unwrap() {
+        let id = source["id"].as_str().unwrap();
+        assert!(example_source_page(id).is_ok(), "{id}");
+    }
+}

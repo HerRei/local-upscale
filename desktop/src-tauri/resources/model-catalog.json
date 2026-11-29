@@ -32,7 +32,8 @@
       "support_tier": "supported",
       "temporal_overlap": 0,
       "temporal_window": 0,
-      "terms_acceptance_required": false
+      "terms_acceptance_required": false,
+      "variant": ""
     },
     {
       "attribution_required": true,
@@ -66,7 +67,8 @@
       "support_tier": "supported",
       "temporal_overlap": 0,
       "temporal_window": 0,
-      "terms_acceptance_required": false
+      "terms_acceptance_required": false,
+      "variant": ""
     }
   ],
   "catalog_revision": "867e7c0ad519aba5d36b5bb4ef4a4a91781914c4",
@@ -103,7 +105,8 @@
       "support_tier": "labs",
       "temporal_overlap": 1,
       "temporal_window": 2,
-      "terms_acceptance_required": false
+      "terms_acceptance_required": false,
+      "variant": ""
     }
   ],
   "models": [
@@ -121,6 +124,7 @@
       "display_name": "HAT-S \u00d74",
       "download_url": "https://huggingface.co/jaideepsingh/upscale_models/resolve/867e7c0ad519aba5d36b5bb4ef4a4a91781914c4/HAT/HAT-S_SRx4.pth?download=true",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "hat",
       "filename": "HAT-S_SRx4.pth",
       "fixes": [],
       "license_name": "Apache-2.0",
@@ -149,6 +153,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.65,
+      "variant": "Small",
       "vram_estimate_mb": 2000
     },
     {
@@ -165,6 +170,7 @@
       "display_name": "HAT-L \u00d74 ImageNet",
       "download_url": "https://huggingface.co/jaideepsingh/upscale_models/resolve/867e7c0ad519aba5d36b5bb4ef4a4a91781914c4/HAT/HAT-L_SRx4_ImageNet-pretrain.pth?download=true",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "hat",
       "filename": "HAT-L_SRx4_ImageNet-pretrain.pth",
       "fixes": [],
       "license_name": "Apache-2.0",
@@ -193,6 +199,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.8,
+      "variant": "Large",
       "vram_estimate_mb": 6000
     },
     {
@@ -209,6 +216,7 @@
       "display_name": "RealPLKSR Denoise",
       "download_url": "https://github.com/Phhofm/models/releases/download/1xDeNoise_realplksr_otf/1xDeNoise_realplksr_otf.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "1xDeNoise_realplksr_otf.pth",
       "fixes": [
         "noise"
@@ -239,6 +247,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.25,
+      "variant": "",
       "vram_estimate_mb": 1000
     },
     {
@@ -255,6 +264,7 @@
       "display_name": "NAFNet SIDD Width64",
       "download_url": "https://huggingface.co/spaces/chuxiaojie/NAFNet/resolve/5964ed4955416df99210106b708e4a2df9e9eca0/NAFNet-SIDD-width64.pth?download=true",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "NAFNet-SIDD-width64.pth",
       "fixes": [
         "noise"
@@ -285,6 +295,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.25,
+      "variant": "",
       "vram_estimate_mb": 4000
     },
     {
@@ -301,6 +312,7 @@
       "display_name": "ESRGAN \u00d74 HFA2k",
       "download_url": "https://github.com/Phhofm/models/releases/download/4xHFA2k/4xHFA2k.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "4xHFA2k.pth",
       "fixes": [],
       "license_name": "CC BY 4.0",
@@ -329,6 +341,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.0,
+      "variant": "",
       "vram_estimate_mb": 1800
     },
     {
@@ -345,6 +358,7 @@
       "display_name": "RealPLKSR \u00d74 HFA2k",
       "download_url": "https://github.com/Phhofm/models/releases/download/4xHFA2k_ludvae_realplksr_dysample/4xHFA2k_ludvae_realplksr_dysample.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "4xHFA2k_ludvae_realplksr_dysample.pth",
       "fixes": [],
       "license_name": "CC BY 4.0",
@@ -373,6 +387,7 @@
       "support_tier": "labs",
       "terms_acceptance_required": false,
       "time_factor": 0.85,
+      "variant": "",
       "vram_estimate_mb": 800
     },
     {
@@ -389,6 +404,7 @@
       "display_name": "LocalSR Photo S",
       "download_url": "https://github.com/HerRei/localsr-models/releases/download/v1/4xLocalSRPhoto_PULSE-64x8.safetensors",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "localsr_photo",
       "filename": "4xLocalSRPhoto_PULSE-64x8.safetensors",
       "fixes": [],
       "license_name": "CC BY 4.0",
@@ -416,6 +432,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.35,
+      "variant": "Small",
       "vram_estimate_mb": 500
     },
     {
@@ -432,6 +449,7 @@
       "display_name": "LocalSR Photo M",
       "download_url": "https://github.com/HerRei/localsr-models/releases/download/v1/4xLocalSRPhoto_PULSE-96x12.safetensors",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "localsr_photo",
       "filename": "4xLocalSRPhoto_PULSE-96x12.safetensors",
       "fixes": [],
       "license_name": "CC BY 4.0",
@@ -459,6 +477,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.55,
+      "variant": "Medium",
       "vram_estimate_mb": 700
     },
     {
@@ -475,6 +494,7 @@
       "display_name": "SPAN \u00d74 NomosUni",
       "download_url": "https://github.com/Phhofm/models/releases/download/4xNomosUni_span_multijpg/4xNomosUni_span_multijpg.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "4xNomosUni_span_multijpg.pth",
       "fixes": [],
       "license_name": "CC BY 4.0",
@@ -503,6 +523,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.96,
+      "variant": "",
       "vram_estimate_mb": 500
     },
     {
@@ -519,6 +540,7 @@
       "display_name": "RealPLKSR \u00d74 NomosWebPhoto",
       "download_url": "https://github.com/Phhofm/models/releases/download/4xNomosWebPhoto_RealPLKSR/4xNomosWebPhoto_RealPLKSR.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "4xNomosWebPhoto_RealPLKSR.pth",
       "fixes": [],
       "license_name": "CC BY 4.0",
@@ -547,6 +569,7 @@
       "support_tier": "labs",
       "terms_acceptance_required": false,
       "time_factor": 0.7,
+      "variant": "",
       "vram_estimate_mb": 1200
     },
     {
@@ -563,6 +586,7 @@
       "display_name": "Real-ESRGAN \u00d72",
       "download_url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "RealESRGAN_x2plus.pth",
       "fixes": [],
       "license_name": "BSD-3-Clause",
@@ -591,6 +615,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.0,
+      "variant": "",
       "vram_estimate_mb": 1800
     },
     {
@@ -607,6 +632,7 @@
       "display_name": "FBCNN Color",
       "download_url": "https://github.com/jiaxi-jiang/FBCNN/releases/download/v1.0/fbcnn_color.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "fbcnn_color.pth",
       "fixes": [
         "jpeg"
@@ -637,6 +663,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.15,
+      "variant": "",
       "vram_estimate_mb": 2500
     },
     {
@@ -653,6 +680,7 @@
       "display_name": "NAFNet GoPro Deblur",
       "download_url": "https://huggingface.co/mikestealth/nafnet-models/resolve/9526c38b626f6e8ca0c02e4a282859ac84d240a2/NAFNet-GoPro-width64.pth?download=true",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "NAFNet-GoPro-width64.pth",
       "fixes": [
         "blur"
@@ -684,6 +712,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.65,
+      "variant": "",
       "vram_estimate_mb": 1500
     },
     {
@@ -700,6 +729,7 @@
       "display_name": "Real-ESRGAN \u00d74",
       "download_url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "RealESRGAN_x4plus.pth",
       "fixes": [],
       "license_name": "BSD-3-Clause",
@@ -728,6 +758,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.0,
+      "variant": "",
       "vram_estimate_mb": 1800
     },
     {
@@ -744,6 +775,7 @@
       "display_name": "Real-ESRGAN \u00d74 Anime",
       "download_url": "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.2.4/RealESRGAN_x4plus_anime_6B.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "RealESRGAN_x4plus_anime_6B.pth",
       "fixes": [],
       "license_name": "BSD-3-Clause",
@@ -772,6 +804,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.45,
+      "variant": "",
       "vram_estimate_mb": 900
     },
     {
@@ -788,6 +821,7 @@
       "display_name": "SwinIR \u00d74 Real",
       "download_url": "https://github.com/JingyunLiang/SwinIR/releases/download/v0.0/003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x4_GAN.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x4_GAN.pth",
       "fixes": [],
       "license_name": "Apache-2.0",
@@ -816,6 +850,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.3,
+      "variant": "",
       "vram_estimate_mb": 2500
     },
     {
@@ -832,6 +867,7 @@
       "display_name": "SCUNet Color",
       "download_url": "https://github.com/cszn/KAIR/releases/download/v1.0/scunet_color_real_psnr.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "scunet_color_real_psnr.pth",
       "fixes": [
         "noise"
@@ -862,6 +898,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.8,
+      "variant": "",
       "vram_estimate_mb": 1500
     },
     {
@@ -878,6 +915,7 @@
       "display_name": "DAT2 \u00d74 BHI Real",
       "download_url": "https://github.com/Phhofm/models/releases/download/4xBHI_dat2_real/4xBHI_dat2_real.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "4xBHI_dat2_real.pth",
       "fixes": [],
       "license_name": "CC BY 4.0",
@@ -905,6 +943,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.9,
+      "variant": "",
       "vram_estimate_mb": 4000
     },
     {
@@ -921,6 +960,7 @@
       "display_name": "DAT2 \u00d74 RealWebPhoto v4",
       "download_url": "https://github.com/Phhofm/models/releases/download/4xRealWebPhoto_v4_dat2/4xRealWebPhoto_v4_dat2.pth",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "4xRealWebPhoto_v4_dat2.pth",
       "fixes": [],
       "license_name": "CC BY 4.0",
@@ -948,6 +988,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.9,
+      "variant": "",
       "vram_estimate_mb": 4000
     },
     {
@@ -964,6 +1005,7 @@
       "display_name": "DDColor",
       "download_url": "https://huggingface.co/piddnad/ddcolor_modelscope/resolve/060f67494e31883a4b13cb27f889f3154847ada4/pytorch_model.bin?download=true",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "ddcolor_modelscope.pth",
       "fixes": [
         "colour"
@@ -994,6 +1036,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 0.75,
+      "variant": "",
       "vram_estimate_mb": 2000
     },
     {
@@ -1008,6 +1051,7 @@
       "display_name": "BiRefNet",
       "download_url": "https://huggingface.co/ZhengPeng7/BiRefNet/resolve/e2bf8e4460fc8fa32bba5ea4d94b3233d367b0e4/model.safetensors",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "birefnet_general.safetensors",
       "fixes": [],
       "license_name": "MIT",
@@ -1035,6 +1079,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.0,
+      "variant": "",
       "vram_estimate_mb": 0
     },
     {
@@ -1049,6 +1094,7 @@
       "display_name": "MI-GAN",
       "download_url": "https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan_pipeline_v2.onnx",
       "engine_id": "localsr.onnx",
+      "family": "",
       "filename": "migan_pipeline_v2.onnx",
       "fixes": [],
       "license_name": "MIT",
@@ -1076,6 +1122,7 @@
       "support_tier": "supported",
       "terms_acceptance_required": false,
       "time_factor": 1.0,
+      "variant": "",
       "vram_estimate_mb": 0
     },
     {
@@ -1090,6 +1137,7 @@
       "display_name": "HVI-CIDNet",
       "download_url": "https://huggingface.co/Fediory/HVI-CIDNet-Generalization/resolve/51481ef2546f870060c43eb6d6525399f5b3d2d3/model.safetensors",
       "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
       "filename": "cidnet_lowlight.safetensors",
       "fixes": [],
       "license_name": "MIT",
@@ -1117,6 +1165,7 @@
       "support_tier": "labs",
       "terms_acceptance_required": false,
       "time_factor": 1.0,
+      "variant": "",
       "vram_estimate_mb": 7450
     }
   ],
@@ -1161,7 +1210,8 @@
       "support_tier": "labs",
       "temporal_overlap": 2,
       "temporal_window": 9,
-      "terms_acceptance_required": false
+      "terms_acceptance_required": false,
+      "variant": "Full detail"
     },
     {
       "attribution_required": true,
@@ -1202,7 +1252,8 @@
       "support_tier": "labs",
       "temporal_overlap": 2,
       "temporal_window": 9,
-      "terms_acceptance_required": false
+      "terms_acceptance_required": false,
+      "variant": "Compact"
     },
     {
       "attribution_required": true,
@@ -1250,7 +1301,8 @@
       "support_tier": "labs",
       "temporal_overlap": 8,
       "temporal_window": 37,
-      "terms_acceptance_required": false
+      "terms_acceptance_required": false,
+      "variant": ""
     }
   ]
 }

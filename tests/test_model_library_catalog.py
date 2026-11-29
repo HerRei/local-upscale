@@ -130,3 +130,27 @@ def test_face_purpose_never_selects_an_unclear_rights_checkpoint() -> None:
     selected = select_model_for_preset(MODEL_CATALOG, PresetMode.QUICK_UPSCALE, purpose="face")
     assert selected.commercial_use_status == "allowed"
     assert ModelPurpose.FACE not in selected.purposes
+
+
+def test_models_that_are_sizes_of_one_design_share_a_family_and_name_their_size() -> None:
+    from localsr.core.model_catalog import MODEL_CATALOG, VIDEO_MODEL_CATALOG
+
+    for catalog in (MODEL_CATALOG, VIDEO_MODEL_CATALOG):
+        families: dict[str, list[str]] = {}
+        for model in catalog:
+            if model.family:
+                families.setdefault(model.family, []).append(model.model_id)
+        for family, members in families.items():
+            sized = [m for m in catalog if m.family == family]
+            if len(members) >= 2:
+                assert all(m.variant for m in sized), family
+                assert len({m.variant for m in sized}) == len(sized), family
+            else:
+                # A family of one has no sizes to name.
+                assert not any(m.variant for m in sized if m.model_id == members[0]), family
+    by_id = {m.model_id: m for m in MODEL_CATALOG}
+    assert (by_id["hat_s_x4"].family, by_id["hat_s_x4"].variant) == ("hat", "Small")
+    assert (by_id["hat_l_x4_imagenet"].family, by_id["hat_l_x4_imagenet"].variant) == (
+        "hat",
+        "Large",
+    )

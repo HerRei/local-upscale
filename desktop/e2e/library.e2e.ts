@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { empty, glass, upscale, withEdits, withOutputs } from './fixtures';
+import { empty, glass, ready, upscale, withEdits, withOutputs } from './fixtures';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
 
 const mediaTabs = (page: Page) => page.getByRole('tablist', { name: 'Media' });
@@ -505,5 +505,130 @@ test.describe('the WindowSeat sizes', () => {
       (el) => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1,
     );
     expect(fits).toBe(true);
+  });
+});
+
+test.describe('Model library examples', () => {
+  const openLibrary = async (page: Page, group: RegExp) => {
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: group }).click();
+    return library;
+  };
+
+  test('the example frame stays where it is when the next size is selected', async ({ page }) => {
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Upscale photos/);
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    const frame = library.locator('.example-frame');
+    await expect(frame).toBeVisible();
+    const small = await frame.boundingBox();
+    await library.getByRole('button', { name: /^HAT-L ×4 ImageNet/ }).click();
+    await expect(library.getByRole('heading', { name: 'HAT-L ×4' })).toBeVisible();
+    const large = await frame.boundingBox();
+    expect(large).toEqual(small);
+    // Three segments: the model's own picture and the other size, in place.
+    const switchGroup = library.getByRole('radiogroup', { name: 'Example picture' });
+    await expect(switchGroup.getByRole('radio')).toHaveText(['Before', 'Large', 'Small']);
+    await switchGroup.getByRole('radio', { name: 'Small' }).click();
+    await expect(frame.locator('img')).toHaveAttribute('src', /hat-s-x4-after/);
+    expect(await frame.boundingBox()).toEqual(small);
+  });
+
+  test('DDColor flips between Whole and Detail and Before holds in both', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Fix noise, blur, JPEG, colour/);
+    await library.getByRole('button', { name: /^DDColor/ }).click();
+    const picture = library.locator('.example-frame img');
+    await expect(picture).toHaveAttribute('src', /ddcolor-modelscope-whole-after/);
+    const views = library.getByRole('radiogroup', { name: 'View' });
+    await views.getByRole('radio', { name: 'Detail' }).click();
+    await expect(picture).toHaveAttribute('src', /ddcolor-modelscope-after/);
+    // Press and hold shows Before, in the detail and in the whole picture.
+    const box = (await library.locator('.example-frame').boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(picture).toHaveAttribute('src', /colour-before/);
+    await page.mouse.up();
+    await views.getByRole('radio', { name: 'Whole' }).click();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(picture).toHaveAttribute('src', /colour-whole-before/);
+    await page.mouse.up();
+    // Nothing in the details pane is cut at 1024 × 700: it scrolls, never clips sideways.
+    const aside = library.getByLabel('Model details');
+    const overflow = await aside.evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+    await library.getByRole('button', { name: 'About this picture' }).click();
+    const about = library.getByRole('button', { name: 'Source ↗' });
+    await about.scrollIntoViewIfNeeded();
+    await expect(about).toBeInViewport();
+    expect(await aside.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+  });
+
+  test('Source ↗ asks the host to open the page of the picture’s source by its id', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Upscale photos/);
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await library.getByRole('button', { name: 'About this picture' }).click();
+    await expect(library.getByText('Mateusz Konieczny · CC0-1.0')).toBeVisible();
+    await library.getByRole('button', { name: 'Source ↗' }).click();
+    const calls = await hostCalls(page, 'open_example_source');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toEqual({ sourceId: 'clothes-line' });
+  });
+
+  test('Tab reaches the switch, About this picture and Source ↗ in that order', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Upscale photos/);
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await library.getByRole('button', { name: 'About this picture' }).click();
+    const group = library.getByRole('radiogroup', { name: 'Example picture' });
+    await group.getByRole('radio', { name: 'Small' }).focus();
+    const order: string[] = [];
+    for (let step = 0; step < 2; step += 1) {
+      await page.keyboard.press('Tab');
+      order.push(
+        await page.evaluate(() => (document.activeElement as HTMLElement).textContent ?? ''),
+      );
+    }
+    expect(order).toEqual(['About this picture', 'Source ↗']);
+    // Left and Right move through the three segments and stop at the ends.
+    await group.getByRole('radio', { name: 'Small' }).focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(group.getByRole('radio', { name: 'Large' })).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(group.getByRole('radio', { name: 'Large' })).toBeFocused();
+    await expect(group.getByRole('radio', { name: 'Large' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+  });
+
+  test('a model without a picture, an edit model and an audio model show none and nothing broken', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Video/);
+    await library.getByRole('button', { name: /^SeedVR2-3B — Labs/ }).click();
+    await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
+    await expect(library.locator('.example-frame')).toHaveCount(0);
+    await expect(library.getByRole('button', { name: 'About this picture' })).toHaveCount(0);
+    await library.getByRole('button', { name: /^FlashVSR/ }).click();
+    await expect(library.locator('.example-frame img')).toHaveAttribute(
+      'src',
+      /flashvsr-v11-after/,
+    );
+    // No broken image anywhere in the library.
+    const broken = await library.evaluate(
+      (root) =>
+        [...root.querySelectorAll('img')].filter((img) => img.complete && !img.naturalWidth).length,
+    );
+    expect(broken).toBe(0);
   });
 });

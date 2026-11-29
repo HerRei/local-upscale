@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ModelLibrary from './ModelLibrary.svelte';
 import { demoSnapshot } from './lib/demo';
-import { EXAMPLES } from './lib/examples';
+import { EXAMPLES, type ModelExampleEntry } from './lib/examples';
 import type { AppSnapshot, ContentKind, Quality, TaskKind } from './lib/types';
 
 afterEach(cleanup);
@@ -26,6 +26,7 @@ function renderLibrary(
   customize?.(snapshot);
   const openLicense = vi.fn(async () => {});
   const openSource = vi.fn(async () => {});
+  const openExampleSource = vi.fn(async () => {});
   render(ModelLibrary, {
     props: {
       snapshot,
@@ -51,9 +52,10 @@ function renderLibrary(
       chooseCustom: vi.fn(async () => {}),
       openLicense,
       openSource,
+      openExampleSource,
     },
   });
-  return { openLicense, openSource, snapshot };
+  return { openLicense, openSource, openExampleSource, snapshot };
 }
 
 describe('ModelLibrary details attribution and licensing across all model kinds', () => {
@@ -641,6 +643,269 @@ describe('Examples', () => {
     const detail = screen.getByLabelText('Model details');
     expect(within(detail).getByText('Example · 4×')).toBeTruthy();
     expect(within(detail).getByRole('img', { name: /enlarged 4 times/ })).toBeTruthy();
+  });
+
+  /** Runs `body` with extra entries in the manifest (a heavy model's example is not made yet). */
+  function withExamples(extra: ModelExampleEntry[], body: () => void) {
+    EXAMPLES.push(...extra);
+    try {
+      body();
+    } finally {
+      EXAMPLES.splice(EXAMPLES.length - extra.length, extra.length);
+    }
+  }
+  const editExample = (modelId: string, patch: Partial<ModelExampleEntry> = {}) => {
+    const base = EXAMPLES.find((example) => example.model_id === 'ddcolor_modelscope')!;
+    return {
+      ...base,
+      id: modelId,
+      model_id: modelId,
+      kind: 'edit',
+      fix: undefined,
+      view: 'whole',
+      whole: undefined,
+      before: 'colour-whole-before.webp',
+      after: 'ddcolor-modelscope-whole-after.webp',
+      alt: `Example: an edit by ${modelId}`,
+      made: {
+        ...base.made,
+        notes: [],
+        prompt_title: 'Colour',
+        prompt: 'Colourise this photo.',
+      },
+      ...patch,
+    } as ModelExampleEntry;
+  };
+
+  it('gives every model of the demo catalog a picture, a borrowed one, or none for a reason', () => {
+    const snapshot = demoSnapshot();
+    const without = [
+      ...snapshot.catalog.models,
+      ...snapshot.catalog.video_models,
+      ...snapshot.catalog.interpolation_models,
+    ]
+      .filter((model) => !EXAMPLES.some((example) => example.model_id === model.model_id))
+      .map((model) => model.model_id);
+    // Made on a large GPU (recipe status heavy); `make_model_examples.py --list` names them.
+    expect(without.sort()).toEqual(['seedvr2_3b', 'seedvr2_3b_fp8']);
+  });
+
+  it('flips HAT-S between its own picture and HAT-Large with a third segment', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, { select: 'hat_s_x4' });
+    const detail = screen.getByLabelText('Model details');
+    const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
+    expect(
+      within(group)
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent),
+    ).toEqual(['Before', 'Small', 'Large']);
+    const small = within(detail).getByRole('img').getAttribute('src');
+    await user.click(within(group).getByRole('radio', { name: 'Large' }));
+    const large = within(detail).getByRole('img').getAttribute('src');
+    expect(large).not.toBe(small);
+    expect(large).toContain('hat-l-x4-imagenet-after');
+    await user.click(within(group).getByRole('radio', { name: 'Before' }));
+    expect(within(detail).getByRole('img').getAttribute('src')).toContain(
+      'photo-upscale-x4-before',
+    );
+  });
+
+  it('moves through three segments with the arrow keys and stops at the ends', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, { select: 'hat_s_x4' });
+    const group = within(screen.getByLabelText('Model details')).getByRole('radiogroup', {
+      name: 'Example picture',
+    });
+    const radios = within(group).getAllByRole('radio');
+    radios[1].focus();
+    await user.keyboard('{ArrowRight}');
+    expect(radios[2].getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(radios[2]);
+    await user.keyboard('{ArrowRight}');
+    expect(radios[2].getAttribute('aria-checked')).toBe('true');
+    await user.keyboard('{ArrowLeft}{ArrowLeft}{ArrowLeft}');
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    expect(radios[0].tabIndex).toBe(0);
+    expect(radios[1].tabIndex).toBe(-1);
+  });
+
+  it('keeps the chosen segment on a neighbouring row and falls back when it has no partner', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, { select: 'hat_s_x4' });
+    const detail = screen.getByLabelText('Model details');
+    await user.click(within(detail).getByRole('radio', { name: 'Large' }));
+    await user.click(screen.getByRole('button', { name: /HAT-L ×4/ }));
+    // HAT-L shows its own picture (second segment); the third flips to Small.
+    expect(
+      within(detail)
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent),
+    ).toEqual(['Before', 'Large', 'Small']);
+    await user.click(screen.getByRole('button', { name: /^SwinIR/ }));
+    const radios = within(detail).getAllByRole('radio');
+    expect(radios.map((radio) => radio.textContent)).toEqual(['Before', 'After']);
+    expect(radios[1].getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('opens a model with a whole view on it, and Detail swaps both pictures', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, { select: 'ddcolor_modelscope' });
+    const detail = screen.getByLabelText('Model details');
+    const views = within(detail).getByRole('radiogroup', { name: 'View' });
+    expect(within(views).getByRole('radio', { name: 'Whole' }).getAttribute('aria-checked')).toBe(
+      'true',
+    );
+    const whole = within(detail).getByRole('img').getAttribute('src');
+    expect(whole).toContain('ddcolor-modelscope-whole-after');
+    expect(within(detail).getByRole('img').classList.contains('whole')).toBe(true);
+    await user.click(within(views).getByRole('radio', { name: 'Detail' }));
+    expect(within(detail).getByRole('img').getAttribute('src')).toContain(
+      'ddcolor-modelscope-after',
+    );
+    expect(within(detail).getByRole('img').classList.contains('whole')).toBe(false);
+    await user.click(within(detail).getByRole('radio', { name: 'Before' }));
+    expect(within(detail).getByRole('img').getAttribute('src')).toContain('colour-before');
+    await user.click(within(views).getByRole('radio', { name: 'Whole' }));
+    expect(within(detail).getByRole('img').getAttribute('src')).toContain('colour-whole-before');
+    // A model with no whole view has no view switch.
+    await user.click(screen.getByRole('button', { name: /HAT-S ×4/ }));
+    expect(within(detail).queryByRole('radiogroup', { name: 'View' })).toBeNull();
+  });
+
+  it('puts a cut-out on the checkered background', async () => {
+    renderLibrary(undefined, { select: 'birefnet_general' });
+    const detail = screen.getByLabelText('Model details');
+    const frame = within(detail).getByRole('img').parentElement!;
+    expect(frame.classList.contains('checker')).toBe(true);
+    await userEvent.setup().click(within(detail).getByRole('radio', { name: 'Before' }));
+    expect(frame.classList.contains('checker')).toBe(false);
+  });
+
+  it('tells where a picture comes from behind About this picture', async () => {
+    const user = userEvent.setup();
+    const { openExampleSource } = renderLibrary(undefined, { select: 'hat_s_x4' });
+    const detail = screen.getByLabelText('Model details');
+    const button = within(detail).getByRole('button', { name: 'About this picture' });
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(within(detail).queryByText('Made with')).toBeNull();
+    await user.click(button);
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(within(detail).getByText('Clothes line in use, Nowa Huta')).toBeTruthy();
+    expect(within(detail).getByText(/Mateusz Konieczny · CC0-1.0/)).toBeTruthy();
+    expect(within(detail).getByText('LocalSR 0.7.0 · 4× · HAT-S ×4')).toBeTruthy();
+    expect(
+      within(detail).getByText(/reduced to 1000 × 750 px by us; before enlarged/),
+    ).toBeTruthy();
+    // jsdom reports one device pixel per CSS pixel: the 1× wording.
+    expect(within(detail).getByText('the middle of a detail at full size')).toBeTruthy();
+    expect(within(detail).getByText(/other models use this picture/)).toBeTruthy();
+    expect(
+      within(detail).getByText(
+        'Nothing was retouched, and no result was picked from several tries.',
+      ),
+    ).toBeTruthy();
+    expect(within(detail).queryByText('Prompt')).toBeNull();
+    await user.click(within(detail).getByRole('button', { name: 'Source ↗' }));
+    expect(openExampleSource).toHaveBeenCalledWith('clothes-line');
+  });
+
+  it('words a detail by the display and a whole picture as reduced', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('devicePixelRatio', 2);
+    try {
+      renderLibrary(undefined, { select: 'ddcolor_modelscope' });
+      const detail = screen.getByLabelText('Model details');
+      await user.click(within(detail).getByRole('button', { name: 'About this picture' }));
+      expect(within(detail).getByText('the whole picture, reduced')).toBeTruthy();
+      await user.click(within(detail).getByRole('radio', { name: 'Detail' }));
+      expect(within(detail).getByText('a detail, one picture pixel per screen pixel')).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('says so when the source page cannot be opened', async () => {
+    const user = userEvent.setup();
+    const { openExampleSource } = renderLibrary(undefined, { select: 'hat_s_x4' });
+    openExampleSource.mockRejectedValueOnce(new Error('no browser'));
+    const detail = screen.getByLabelText('Model details');
+    await user.click(within(detail).getByRole('button', { name: 'About this picture' }));
+    await user.click(within(detail).getByRole('button', { name: 'Source ↗' }));
+    expect((await within(detail).findByRole('status')).textContent).toBe(
+      'The page could not be opened: no browser',
+    );
+  });
+
+  it('shows the example of a video model and of frame interpolation, and none for SeedVR2', () => {
+    const picture = (id: string) => {
+      cleanup();
+      renderLibrary(undefined, { select: id });
+      return screen.getByLabelText('Model details');
+    };
+    let detail = picture('flashvsr_v11');
+    expect(within(detail).getByText('Example · one video frame')).toBeTruthy();
+    expect(within(detail).getByRole('img')).toBeTruthy();
+    detail = picture('rife_4_26');
+    expect(within(detail).getByText('Example · Frame interpolation')).toBeTruthy();
+    expect(within(detail).getByRole('img')).toBeTruthy();
+    for (const id of ['seedvr2_3b', 'seedvr2_3b_fp8']) {
+      detail = picture(id);
+      expect(within(detail).queryByRole('img')).toBeNull();
+      expect(within(detail).queryByRole('radiogroup', { name: 'Example picture' })).toBeNull();
+    }
+  });
+
+  it('shows no picture for an audio model and none for an edit model without one', () => {
+    for (const id of ['qwen_edit_2511_q4_k_m', 'deepfilternet3']) {
+      cleanup();
+      renderLibrary(undefined, { select: id });
+      const detail = screen.getByLabelText('Model details');
+      expect(within(detail).getByRole('heading', { level: 3 })).toBeTruthy();
+      expect(within(detail).queryByRole('img')).toBeNull();
+    }
+  });
+
+  it('shows an edit model its picture with the prompt, and a size without one the nearest size', () => {
+    withExamples([editExample('qwen_edit_2511_q4_k_m')], () => {
+      renderLibrary(undefined, { select: 'qwen_edit_2511_q4_k_m' });
+      const detail = screen.getByLabelText('Model details');
+      expect(within(detail).getByText('Example · “Colour” prompt')).toBeTruthy();
+      expect(
+        within(detail).getByRole('img', { name: /an edit by qwen_edit_2511_q4_k_m/ }),
+      ).toBeTruthy();
+      cleanup();
+      renderLibrary(undefined, { select: 'qwen_edit_2511_q5_k_m' });
+      expect(
+        within(screen.getByLabelText('Model details')).getByText(
+          'Example made with Balanced · Q4_K_M',
+        ),
+      ).toBeTruthy();
+    });
+  });
+
+  it('shows Prompt for an edit picture only, and flips Lightning against its model', async () => {
+    const user = userEvent.setup();
+    const full = editExample('qwen_edit_2511_q4_k_m');
+    const lightning = editExample('qwen_edit_2511_lightning_4step', {
+      made: { ...full.made, base_model_id: 'qwen_edit_2511_q4_k_m' },
+    });
+    EXAMPLES.push(full, lightning);
+    try {
+      renderLibrary(undefined, { select: 'qwen_edit_2511_lightning_4step' });
+      const detail = screen.getByLabelText('Model details');
+      const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
+      expect(
+        within(group)
+          .getAllByRole('radio')
+          .map((radio) => radio.textContent),
+      ).toEqual(['Before', '4 steps', '40 steps']);
+      await user.click(within(detail).getByRole('button', { name: 'About this picture' }));
+      expect(within(detail).getByText('Colourise this photo.')).toBeTruthy();
+      expect(within(detail).getByText('Prompt')).toBeTruthy();
+    } finally {
+      EXAMPLES.splice(EXAMPLES.length - 2, 2);
+    }
   });
 
   it('lets a fifth fact span both columns', () => {

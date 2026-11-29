@@ -5,8 +5,10 @@
  * and focus returns to where it was when the dialog goes away. Of several open dialogs only the
  * newest answers the keys.
  */
+// A radio group has one tab stop (the checked radio, the others are tabindex -1; the arrow keys
+// move inside it), so the radios that are not the stop are left out.
 const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], button:not([disabled]):not([role="radio"][tabindex="-1"]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const open: HTMLElement[] = [];
 

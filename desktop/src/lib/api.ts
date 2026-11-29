@@ -555,6 +555,11 @@ export async function openModelSource(modelId: string): Promise<void> {
   if (isTauri()) await invoke('open_model_license', { modelId, source: true });
 }
 
+/** Opens the page of the source of an example picture; the host knows the pages by id. */
+export async function openExampleSource(sourceId: string): Promise<void> {
+  if (isTauri()) await invoke('open_example_source', { sourceId });
+}
+
 export interface UpdateStatus {
   configured: boolean;
   managed_by_store: boolean;

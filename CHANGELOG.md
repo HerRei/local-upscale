@@ -125,10 +125,17 @@
   with the models your Quality choice picks, and starts nothing. Pin one to keep it in
   the menu, or Duplicate it to My recipes. The empty start screen links to them with "or
   start from a workflow…".
-- **Example pictures in the Model library.** The fix models and the photo and
-  illustration upscalers show a before and after picture, made with the model itself
-  from a CC0 or public-domain source; Before and After switch between them. The
-  recommended workflows show theirs on their card.
+- **Example pictures in the Model library.** Every model that runs on a Mac, and the video
+  and frame interpolation models, show a before and after picture, made with the model itself
+  from a CC0 or public-domain source. Before and After switch between them (hold the picture
+  for Before). A model that comes in several sizes, such as HAT-S and HAT-L or LocalSR Photo S
+  and M, gets a third button that flips to the other size on the same picture. Colour, Low
+  light and Remove background also show the whole photo, with Whole and Detail; a cut-out lies
+  on the checkered background. About this picture names the source, author and licence, the
+  settings, and what we did to the picture; Source opens its page. The models still waiting
+  for a picture (SeedVR2, the editing models, Reflections) show a size's picture where one
+  exists, and none otherwise. The recommended workflows show theirs on their card. The
+  sources are credited in THIRD_PARTY_NOTICES.md.
 - **Prompt examples for Edit.** With FLUX.2 klein 4B and Qwen Image Edit 2511, Examples
   beside What to change offers the prompts that passed our tests on them; today that is
   Colour. Choosing one replaces your text, and ⌘Z brings it back.

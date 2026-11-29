@@ -7340,6 +7340,35 @@ pub fn open_model_license(
     Ok(())
 }
 
+/// The page of the source of an example picture, by the id the example manifest names. The
+/// ids and pages are those pinned in `scripts/model_examples/sources.json`; the window never
+/// sends a URL.
+fn example_source_page(source_id: &str) -> AppResult<String> {
+    let sources: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scripts/model_examples/sources.json"))
+            .map_err(|_| AppError::Validation("The example sources are unreadable".into()))?;
+    let page = sources["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|source| source["id"] == source_id)
+        .and_then(|source| source["page"].as_str())
+        .ok_or_else(|| AppError::Validation("Unknown example source".into()))?;
+    if !page.starts_with("https://") {
+        return Err(AppError::Validation(
+            "No HTTPS link is available for this source".into(),
+        ));
+    }
+    Ok(page.to_string())
+}
+
+/// Opens the page of an example picture's source.
+#[tauri::command]
+pub fn open_example_source(source_id: String) -> AppResult<()> {
+    open::that(example_source_page(&source_id)?)?;
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests;
 

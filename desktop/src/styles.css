@@ -3896,15 +3896,37 @@ select {
     object-fit: none;
   }
 }
+/* A whole picture is fitted, never cropped, at every pixel density. */
+.example-frame img.whole {
+  object-fit: contain;
+}
+/* A cut-out lies on the viewer's checkered background. */
+.example-frame.checker {
+  background-color: var(--stage);
+  background-image:
+    linear-gradient(45deg, var(--well-checker) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--well-checker) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--well-checker) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--well-checker) 75%);
+  background-size: 24px 24px;
+  background-position:
+    0 0,
+    0 12px,
+    12px -12px,
+    -12px 0;
+}
 .example-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 6px 10px;
 }
 .example-switch {
   flex-shrink: 0;
-  grid-template-columns: auto auto;
+  grid-auto-columns: auto;
+  grid-auto-flow: column;
+  grid-template-columns: none;
 }
 .example-switch button {
   min-height: 26px;
@@ -3914,7 +3936,39 @@ select {
   min-width: 0;
   color: var(--secondary);
   font-size: calc(11px * var(--ui-scale));
-  text-align: right;
+}
+.example-about {
+  min-height: 24px;
+  font-size: calc(11px * var(--ui-scale));
+}
+.example-provenance {
+  display: grid;
+  gap: 6px;
+  width: 312px;
+  max-width: 100%;
+}
+.kv.example-kv div {
+  grid-template-columns: 76px minmax(0, 1fr);
+}
+.kv.example-kv dd {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.kv.example-kv dd .link-button {
+  display: inline;
+}
+.example-provenance .link-button {
+  min-height: 24px;
+}
+.example-source {
+  display: block;
+  color: var(--secondary);
+}
+.example-honest {
+  margin: 0;
+  color: var(--secondary);
+  font-size: calc(11px * var(--ui-scale));
 }
 
 /* Model library: quality state, content, fix chips, plan card */

@@ -49,6 +49,11 @@ pub struct CatalogModel {
     // False: the library offers it, but no preset picks it on its own.
     #[serde(default = "preset_eligible_default")]
     pub preset_eligible: bool,
+    /// Models that are sizes of one design share a family; `variant` names the size.
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub variant: String,
     pub automated_download_allowed: bool,
     pub redistribution_allowed: bool,
     pub attribution_required: bool,
@@ -105,6 +110,9 @@ pub struct CatalogVideoModel {
     pub temporal_overlap: u32,
     #[serde(default)]
     pub summary: String,
+    /// The size in plain words when the family has several members.
+    #[serde(default)]
+    pub variant: String,
     /// The library's dots for video models; 0 where a model is not rated.
     #[serde(default)]
     pub quality_tier: u32,
