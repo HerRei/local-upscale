@@ -1449,6 +1449,10 @@ pub struct AppSnapshot {
     pub linux_menu_available: bool,
     #[serde(default)]
     pub engines: EngineManagerSnapshot,
+    /// A portable copy: its data folder beside the app, the folder's name and the free
+    /// space on its drive. Null for an installed copy.
+    #[serde(default)]
+    pub portable: Option<crate::portable_copy::PortableInfo>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

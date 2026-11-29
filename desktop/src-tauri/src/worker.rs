@@ -36,9 +36,10 @@ fn helper_override_path(value: &std::ffi::OsStr, host_directory: &Path) -> PathB
     }
 }
 
-/// The environment of an engine process: helper paths from LocalSR's own environment, and
-/// never the general permission to load pickle-based checkpoints, which a job grants only
-/// through an approved checkpoint.
+/// The environment of an engine process: helper paths from LocalSR's own environment, the
+/// cache folders of a portable copy, and never the general permission to load pickle-based
+/// checkpoints, which a job grants only through an approved checkpoint. Every engine
+/// process LocalSR starts (the worker, its codec helper, handshakes) gets it here.
 pub(crate) fn set_helper_overrides(command: &mut Command) -> std::io::Result<()> {
     command.env_remove("LOCALSR_ALLOW_UNVERIFIED_CHECKPOINTS");
     for name in ["LOCALSR_MEDIA_HELPER", "LOCALSR_EXTERNAL_FFMPEG"] {
@@ -46,6 +47,11 @@ pub(crate) fn set_helper_overrides(command: &mut Command) -> std::io::Result<()>
             let path = helper_override_path(&value, &env::current_dir()?);
             command.env(name, path);
         }
+    }
+    let user_set = |name: &str| env::var_os(name).is_some_and(|value| !value.is_empty());
+    let copy = crate::portable_copy::current();
+    for (name, folder) in crate::portable_copy::engine_environment(copy, user_set) {
+        command.env(name, folder);
     }
     Ok(())
 }

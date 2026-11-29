@@ -124,6 +124,15 @@ for each platform:
   own menu entry and downloads the CUDA or ROCm engine inside the app. It reports
   new versions; install the new .deb with apt the same way.
 
+From v0.7.0-beta each Windows edition, the Linux CPU AppImage and the Mac app also come as a
+**portable zip** (`LocalSR-v<version>-<edition>-portable.zip`) that runs from its own
+folder, also from a USB stick formatted as exFAT or NTFS. The file `LocalSR-portable.txt`
+beside the app makes LocalSR keep its settings, queue, models, engines and caches in the
+folder `LocalSR-Data` beside it instead of your user account. A portable copy does not
+update itself: unpack the new zip and move `LocalSR-Data` into it. The Windows CUDA zip
+downloads or imports its engine, which is too large for one download.
+[Known limitations](KNOWN_LIMITATIONS.md#portable-copies-from-v070-beta).
+
 The CUDA edition needs an NVIDIA RTX 20 series or newer and driver 580 or
 newer. On Windows, older NVIDIA cards can use DirectML.
 

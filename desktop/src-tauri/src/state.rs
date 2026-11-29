@@ -279,8 +279,10 @@ impl AppState {
             custom_model: crate::editing::custom_edit_model(&settings.custom_edit_model),
         };
         let gpu_download_notice = self.gpu_download_notice(&settings, &capabilities);
-        let linux_menu_offer =
-            crate::integrations::offer_linux_menu(settings.linux_menu_prompt_dismissed);
+        // A portable copy does not offer to add itself to this account's menu; the
+        // switch in Settings still can.
+        let linux_menu_offer = !self.paths.is_portable_copy()
+            && crate::integrations::offer_linux_menu(settings.linux_menu_prompt_dismissed);
         let linux_menu_installed = crate::integrations::linux_menu_installed();
         let linux_menu_available =
             crate::integrations::running_in_appimage() || linux_menu_installed;
@@ -310,6 +312,7 @@ impl AppState {
             linux_menu_installed,
             linux_menu_available,
             engines,
+            portable: self.paths.portable_copy.as_ref().map(|copy| copy.info()),
         })
     }
 
@@ -473,6 +476,35 @@ mod tests {
         std::fs::create_dir_all(&paths.next_root).unwrap();
         std::fs::write(&paths.database, content).unwrap();
         paths
+    }
+
+    #[test]
+    fn the_snapshot_names_a_portable_copys_data_folder_and_is_null_for_an_installed_one() {
+        let installed = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(AppPaths::under(installed.path())).unwrap();
+        let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+        assert!(snapshot["portable"].is_null());
+        let folder = tempfile::tempdir().unwrap();
+        let paths = AppPaths::portable_under(folder.path());
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let snapshot = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+        let data = folder.path().join(crate::portable_copy::DATA_FOLDER);
+        assert_eq!(
+            snapshot["portable"]["data_directory"],
+            data.to_string_lossy().as_ref()
+        );
+        assert_eq!(snapshot["portable"]["folder_name"], "LocalSR-Data");
+        assert!(snapshot["portable"]["free_bytes"].as_u64().is_some());
+        assert_eq!(
+            snapshot["default_model_directory"],
+            data.join("models").to_string_lossy().as_ref()
+        );
+        // Everything the profile wrote at start is inside the data folder.
+        let outside: Vec<_> = std::fs::read_dir(folder.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(outside.len(), 2, "{outside:?}");
     }
 
     #[test]

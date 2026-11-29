@@ -222,8 +222,11 @@ def test_updater_file_names_follow_the_published_package_names() -> None:
         "engine_files": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-files.json",
         "payload_backend": "CUDA",
         "worker": "localsr-worker.exe",
+        # Not an updater file: a portable copy only reports new versions.
+        "portable_zip": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64-portable.zip",
     }
     rocm = release_targets.update_files(release_targets.target("linux-x86_64-rocm"), "1.2.3-beta")
+    assert "portable_zip" not in rocm
     assert rocm["update_package"] == "LocalSR-v1.2.3-beta-Linux-ROCm-x86_64.AppImage"
     assert rocm["payload_backend"] == "ROCM"
     assert rocm["worker"] == "localsr-worker"

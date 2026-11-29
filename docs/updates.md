@@ -68,7 +68,10 @@ How the verified package is installed depends on the edition:
   systemd user-service restart path as a normal update. A copy that does not
   run from its AppImage (no `APPIMAGE`, or the host outside `APPDIR`) refuses the
   update, and the AppImage's folder must be writable.
-- **Portable Linux host** (`portable` kind): see [Feed format](#feed-format).
+- **Portable Linux host** (`portable` kind): see [Feed format](#feed-format). This update
+  kind is unrelated to the portable copies below.
+- **Portable copy** (a `-portable.zip`, or any direct build with `LocalSR-portable.txt`
+  beside the app): never replaces itself. See [Portable copies](#portable-copies).
 - **Debian package** (`deb` kind): apt owns the files under `/usr`, so the app never
   downloads or installs an app update (`download_update` and `install_update` refuse).
   It has no feed entry: a check reads and verifies the signed `native` entry of the
@@ -78,6 +81,30 @@ How the verified package is installed depends on the edition:
   engine entries the same way and install into the app-data folder. The launch check,
   the count (`t=linux-x86_64-cpu-deb`) and the Help menu switches work as for an
   AppImage; the AppImage's applications-menu offer does not appear.
+
+### Portable copies
+
+A copy that finds the marker file `LocalSR-portable.txt` beside the app (beside
+`LocalSR.exe`, the AppImage file, or `LocalSR.app`; `desktop/src-tauri/src/portable_copy.rs`)
+keeps every file of its profile in `LocalSR-Data` beside the app. It is a state found at
+start, not an update kind: its build identity, platform key and feed entry are those of its
+edition (`windows-x86_64-cpu-native` and so on), and there are no feed entries for the zips.
+
+The check reads and verifies the edition's signed `native` entry like an installed copy and
+reports a newer version with stage `available`, size 0 and the message *This is a portable
+copy of LocalSR. Download the new zip from the download page and move the folder
+LocalSR-Data into it.* (`portable: true` in the status). `download_update` and
+`install_update` refuse with the same message: the Windows installer would install a second
+copy elsewhere, and a half-replaced folder on a stick has no installer to repair it. The
+download button opens `https://localsr.com/download/#portable`. The launch check, the
+channel, *Skip this version* and the count work as for an installed copy; the count names
+the edition (`t=windows-x86_64-cpu-native`). Engine downloads and imports are no app update:
+they install into `LocalSR-Data/next/engines` as anywhere. The first start of a new version
+on a moved data folder backs up the profile, as every version change does
+(`update_storage::before_version`).
+
+To update by hand, unpack the new zip, quit LocalSR, and move `LocalSR-Data` from the old
+folder into the new one. Store editions and the .deb are never portable.
 
 ### Anonymous update-check count
 
@@ -103,7 +130,7 @@ means rebuilding the Rust host.
 | `LOCALSR_UPDATE_FEED` | HTTPS directory containing `stable.json` and `beta.json` |
 | `LOCALSR_UPDATE_BACKEND` | The package's engine: `cpu`, `cuda`, `rocm`, `directml`, `mps` |
 | `LOCALSR_ENGINE_ID` | Immutable identity of the bundled engine build |
-| `LOCALSR_UPDATE_KIND` | `native` for Tauri updater artifacts, `portable` for the unpacked Linux host, `deb` for the Debian package (updated by apt) |
+| `LOCALSR_UPDATE_KIND` | `native` for Tauri updater artifacts, `portable` for the unpacked Linux host, `deb` for the Debian package (updated by apt). A portable copy (zip) keeps its edition's `native`. |
 
 Each release target in `ci/tauri-targets.json` names its update `backend` and
 `kind`. The Windows and Linux workflows set the variables with

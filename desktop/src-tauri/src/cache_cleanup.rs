@@ -2,7 +2,6 @@ use crate::{
     error::{AppError, AppResult},
     state::{lock, AppState},
 };
-use directories::BaseDirs;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -152,12 +151,6 @@ fn clean_entries(
     Ok(())
 }
 
-fn cache_base() -> AppResult<PathBuf> {
-    let dirs =
-        BaseDirs::new().ok_or_else(|| AppError::Config("home directory unavailable".into()))?;
-    Ok(dirs.cache_dir().to_path_buf())
-}
-
 fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResult<u64> {
     let _scheduler = lock(&state.scheduler)?;
     let runtime = lock(&state.runtime)?;
@@ -185,8 +178,9 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
     Ok(remaining)
 }
 
+/// The account's cache folder, or the portable data folder's (`AppPaths::cache_base`).
 pub(crate) fn cleanup_at_start(state: &AppState) -> AppResult<()> {
-    cleanup_at_start_in(state, &[cache_base()?])
+    cleanup_at_start_in(state, std::slice::from_ref(&state.paths.cache_base))
 }
 
 fn cleanup_at_start_in(state: &AppState, bases: &[PathBuf]) -> AppResult<()> {
@@ -197,8 +191,8 @@ fn cleanup_at_start_in(state: &AppState, bases: &[PathBuf]) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn cache_size() -> AppResult<u64> {
-    Ok(entries(&cache_base()?)?
+pub fn cache_size(state: State<'_, std::sync::Arc<AppState>>) -> AppResult<u64> {
+    Ok(entries(&state.paths.cache_base)?
         .iter()
         .map(|entry| entry.size)
         .sum())
@@ -206,7 +200,7 @@ pub fn cache_size() -> AppResult<u64> {
 
 #[tauri::command]
 pub fn clear_cache(state: State<'_, std::sync::Arc<AppState>>) -> AppResult<u64> {
-    guarded_cleanup(&state, &[cache_base()?], true)
+    guarded_cleanup(&state, std::slice::from_ref(&state.paths.cache_base), true)
 }
 
 #[cfg(test)]

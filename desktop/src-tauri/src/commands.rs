@@ -4616,10 +4616,31 @@ pub fn open_user_guide() -> AppResult<()> {
 /// ci/public-beta-release.json publishes the same address.
 pub(crate) const DOWNLOAD_PAGE_URL: &str = "https://localsr.com/download/";
 
+/// The download page, at its portable section for a portable copy.
+pub(crate) fn download_page_for(paths: &crate::paths::AppPaths) -> &'static str {
+    if paths.is_portable_copy() {
+        crate::portable_copy::DOWNLOAD_PAGE_URL
+    } else {
+        DOWNLOAD_PAGE_URL
+    }
+}
+
 #[tauri::command]
-pub fn open_download_page() -> AppResult<()> {
-    open::that_detached(DOWNLOAD_PAGE_URL)
+pub fn open_download_page(state: State<'_, Arc<AppState>>) -> AppResult<()> {
+    open::that_detached(download_page_for(&state.paths))
         .map_err(|error| AppError::Config(format!("could not open the download page: {error}")))
+}
+
+/// Show a portable copy's data folder in the system's file manager. Not locked while a job
+/// runs: it changes nothing.
+#[tauri::command]
+pub fn reveal_data_folder(state: State<'_, Arc<AppState>>) -> AppResult<()> {
+    let data = state
+        .paths
+        .portable_data()
+        .ok_or_else(|| AppError::Validation("This copy of LocalSR is not portable.".into()))?;
+    open::that_detached(data)
+        .map_err(|error| AppError::Config(format!("could not show the data folder: {error}")))
 }
 
 pub(crate) const CUSTOM_MODEL_TUTORIAL_URL: &str = "https://localsr.com/help/#custom-model";

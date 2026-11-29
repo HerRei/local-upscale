@@ -431,6 +431,12 @@ fn check_summed_disk_space_locked(
         .values()
         .filter(|entry| entry.status == DownloadPhase::Downloading)
         .flat_map(|entry| entry.planned_files.iter());
+    if let Some(refusal) = extra_files
+        .iter()
+        .find_map(|file| crate::disk_room::fat_refusal(check_dir, file.expected_size))
+    {
+        return Err(AppError::Download(refusal.into()));
+    }
     let mut unique: HashMap<&Path, &PlannedFile> = HashMap::new();
     for file in running_files.chain(extra_files.iter()) {
         unique.entry(file.destination.as_path()).or_insert(file);
@@ -2729,6 +2735,38 @@ mod tests {
             too_tight
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_file_over_4_gb_is_refused_on_a_fat32_drive_before_the_download_starts() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = |size: u64| PlannedFile {
+            destination: directory.path().join("edit.gguf"),
+            partial: directory.path().join("edit.gguf.part"),
+            expected_size: size,
+        };
+        let env = DownloadEnv {
+            allow_local_http: true,
+            available_space_override: Some(u64::MAX / 2),
+            retry_clock: None,
+        };
+        let check = |size: u64| {
+            check_summed_disk_space_locked(&HashMap::new(), &[file(size)], directory.path(), env)
+        };
+        crate::disk_room::set_test_fat(true);
+        let refused = check(12_000_000_000).unwrap_err().to_string();
+        let small = check(crate::disk_room::FAT32_FILE_LIMIT);
+        crate::disk_room::set_test_fat(false);
+        assert!(
+            refused.contains(
+                "This drive is formatted as FAT32 and cannot hold a file over 4 GB. Format it \
+                 as exFAT, or choose a model folder on another drive under Settings › Storage."
+            ),
+            "{refused}"
+        );
+        assert!(small.is_ok());
+        // exFAT, NTFS and the others hold it.
+        assert!(check(12_000_000_000).is_ok());
     }
 
     #[test]

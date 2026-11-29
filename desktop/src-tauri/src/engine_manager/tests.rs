@@ -3278,3 +3278,36 @@ fn a_verify_request_leaves_an_engine_without_a_list_as_it_is() {
     assert!(meta.verified_install);
     assert!(paths.next_root.join("active-engine.txt").exists());
 }
+
+#[test]
+fn an_engine_in_a_moved_portable_folder_is_checked_again_against_its_signed_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppPaths::portable_under(folder.path());
+    let id = "gpu";
+    write_replacement_fixture(&paths.next_root, id, b"engine");
+    // The folder on another computer, at another path; nothing of the check travels but
+    // the signed list in the engine's folder.
+    let elsewhere = tempfile::tempdir().unwrap();
+    crate::portable_copy::copy_tree(folder.path(), elsewhere.path());
+    let moved = AppPaths::portable_under(elsewhere.path());
+    fs::write(moved.next_root.join("active-engine.txt"), id).unwrap();
+    let meta = read_engine_meta(&moved.next_root, id).unwrap();
+    assert!(updates::full_verify_engine_files(&moved.next_root, id, &meta).is_ok());
+    // The start hashes its code against the list before it uses the engine.
+    let start = |paths: &AppPaths| {
+        updates::verified_worker_engine_choice(paths, None, &mut std::collections::HashSet::new())
+            .0
+            .and_then(|(_, installed)| installed)
+    };
+    assert_eq!(start(&moved), Some(id.to_owned()));
+    // A changed engine file of the same size fails the list's digest there.
+    let worker = moved
+        .next_root
+        .join("engines")
+        .join(id)
+        .join("engine")
+        .join(worker_executable_name());
+    fs::write(&worker, b"enginf").unwrap();
+    assert!(updates::full_verify_engine_files(&moved.next_root, id, &meta).is_err());
+    assert_eq!(start(&moved), None);
+}

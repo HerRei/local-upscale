@@ -75,6 +75,14 @@ def targets() -> list[dict]:
     for entry in entries:
         if not _valid_update(entry):
             raise ValueError(f"{entry['id']} has no valid update identity (backend, kind)")
+        # A portable zip (scripts/make_portable_zip.py) holds an edition that updates itself
+        # when installed; it is no update kind of its own and has no feed entry: a portable
+        # copy reads its edition's `native` entry and only reports new versions. The update
+        # kind `portable` (the unpacked Linux host) is another thing.
+        if "portable_zip" in entry and (
+            entry["portable_zip"] is not True or entry["update"]["kind"] != "native"
+        ):
+            raise ValueError(f"{entry['id']}: only a native edition has a portable zip (true)")
     by_id = {entry["id"]: entry for entry in entries}
     for entry in entries:
         _check_system_package(entry, by_id)
@@ -233,6 +241,8 @@ def update_files(entry: dict, release_version: str) -> dict[str, str]:
         "engine_files": f"{stem}.engine-files.json",
         "payload_backend": entry["update"]["backend"].upper(),
         "worker": "localsr-worker.exe" if entry["platform"] == "windows" else "localsr-worker",
+        # The portable zip of the edition, when it has one; not an updater file.
+        **({"portable_zip": f"{stem}-portable.zip"} if entry.get("portable_zip") else {}),
     }
 
 
@@ -291,14 +301,51 @@ def download_table(release_version: str) -> str:
         + file_list
         + "its `.engine.tar.gz.part-*` files and their `.sig` signature files into one folder, "
         + "then open **Advanced -> Engine -> Change… -> Import engine from file…** "
-        + "and choose the `*.engine-payload.json` file.\n\n"
-        + "### What are all the other files?\n\n"
+        + "and choose the `*.engine-payload.json` file.\n"
+        + portable_section(entries, release_version)
+        + "\n### What are all the other files?\n\n"
         + engine_files
         + "- `*.app.tar.gz` and `*.sig`: update files and their signatures, which the app "
         + "checks before it installs an update.\n"
         + "- `*.sha256` and `SHA256SUMS`: checksums to check a download by hand.\n"
         + "- `*source-and-notices.tar.gz`: the source code and licence notices for each "
         + "package.\n"
+    )
+
+
+def portable_section(entries: dict[str, dict], release_version: str) -> str:
+    """The portable zips of the release text, in the download page's order. Releases
+    before 0.7.0 have none."""
+    core = re.match(r"(\d+)\.(\d+)\.(\d+)", release_version)
+    if core is None or tuple(map(int, core.groups())) < (0, 7, 0):
+        return ""
+    rows = [
+        ("Windows", "windows-x86_64-cpu", "downloads the engine for your graphics card"),
+        ("Windows, AMD or Intel graphics", "windows-x86_64-directml", "the engine is inside"),
+        (
+            "Windows, NVIDIA",
+            "windows-x86_64-cuda",
+            "downloads the CUDA engine, or imports the `.engine.tar.gz.part-*` files above",
+        ),
+        ("Linux", "linux-x86_64-cpu", "downloads the CUDA or ROCm engine"),
+        ("Mac (M1 or newer)", "macos-arm64-mps", "the engine is inside"),
+    ]
+    listed = [
+        (computer, update_files(entries[target_id], release_version).get("portable_zip"), note)
+        for computer, target_id, note in rows
+        if target_id in entries
+    ]
+    listed = [row for row in listed if row[1]]
+    if not listed:
+        return ""
+    return (
+        "\n## Portable version\n\n"
+        + "A zip that runs from its own folder, also from a USB stick (exFAT or NTFS). LocalSR "
+        + "keeps its settings, queue, models and engines in the folder `LocalSR-Data` beside "
+        + "the app. It does not update itself: unpack the new zip and move `LocalSR-Data` into "
+        + "it.\n\n"
+        + "| Computer | Download | Engine |\n|---|---|---|\n"
+        + "".join(f"| {computer} | `{name}` | {note} |\n" for computer, name, note in listed)
     )
 
 
@@ -326,6 +373,11 @@ def artifact_entries(release_version: str) -> list[dict]:
             "signing": target["signing"],
             "update_target": platform_key(target),
             **({"external_engine": True} if target.get("external_engine") else {}),
+            **(
+                {"portable_zip": update_files(target, release_version)["portable_zip"]}
+                if target.get("portable_zip")
+                else {}
+            ),
         }
         for target in targets()
     ]

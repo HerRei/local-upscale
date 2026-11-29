@@ -10,6 +10,17 @@
 //! - Linux: an item in the Secret Service (the desktop keyring) when one runs; a file in
 //!   the profile folder, readable only by the user, when none does.
 //! - Development builds on macOS: the file, so that each rebuild can read it.
+//!
+//! A portable data folder (`portable`) moves between computers and accounts and can be
+//! prepared by someone else:
+//! - macOS and Linux with a keyring: the same Keychain item or keyring item of this
+//!   account as an installed LocalSR; nothing of it is in the folder.
+//! - Windows: the DPAPI file in the folder, which only the account that made it can open.
+//!   One that cannot be opened here (another account or computer made it) is set aside as
+//!   `checkpoint-approvals.key.unreadable` and a new key is made.
+//! - Without a keyring (and in macOS development builds) there is no key: a plain key in
+//!   the folder would let whoever prepared it seal approvals. Approvals then last until
+//!   LocalSR quits.
 use std::path::Path;
 
 pub(super) enum Loaded {
@@ -37,26 +48,27 @@ fn commitment(key: &[u8; 32]) -> String {
         .collect()
 }
 
+/// The key of the profile in `next_root`; `portable` when that is a portable data folder.
 #[cfg(test)]
-pub(super) fn load_or_create(next_root: &Path) -> Result<Loaded, String> {
+pub(super) fn load_or_create(next_root: &Path, _portable: bool) -> Result<Loaded, String> {
     test_store::load_or_create(next_root)
 }
 
 #[cfg(all(not(test), target_os = "macos", not(debug_assertions)))]
-pub(super) fn load_or_create(_next_root: &Path) -> Result<Loaded, String> {
+pub(super) fn load_or_create(_next_root: &Path, _portable: bool) -> Result<Loaded, String> {
     keychain::load_or_create(&keychain::login()?)
 }
 
 #[cfg(all(not(test), windows))]
-pub(super) fn load_or_create(next_root: &Path) -> Result<Loaded, String> {
-    file::load_or_create(next_root, dpapi::protect, dpapi::unprotect)
+pub(super) fn load_or_create(next_root: &Path, portable: bool) -> Result<Loaded, String> {
+    file::load_or_create(next_root, dpapi::protect, dpapi::unprotect, portable)
 }
 
 #[cfg(all(not(test), target_os = "linux"))]
-pub(super) fn load_or_create(next_root: &Path) -> Result<Loaded, String> {
+pub(super) fn load_or_create(next_root: &Path, portable: bool) -> Result<Loaded, String> {
     match secret_service::load_or_create() {
         Ok(Some(loaded)) => Ok(loaded),
-        Ok(None) => file::load_or_create(next_root, plain, plain),
+        Ok(None) => plain_file(next_root, portable),
         Err(error) => Err(error),
     }
 }
@@ -67,12 +79,30 @@ pub(super) fn load_or_create(next_root: &Path) -> Result<Loaded, String> {
     not(target_os = "linux"),
     any(not(target_os = "macos"), debug_assertions)
 ))]
-pub(super) fn load_or_create(next_root: &Path) -> Result<Loaded, String> {
-    file::load_or_create(next_root, plain, plain)
+pub(super) fn load_or_create(next_root: &Path, portable: bool) -> Result<Loaded, String> {
+    plain_file(next_root, portable)
 }
 
-#[cfg(all(not(test), not(windows)))]
-#[cfg_attr(all(target_os = "macos", not(debug_assertions)), allow(dead_code))]
+/// The key in a plain file in the profile folder, readable only by the user. Never in a
+/// portable data folder, which travels and can come from someone else.
+#[cfg_attr(
+    any(windows, all(target_os = "macos", not(debug_assertions))),
+    allow(dead_code)
+)]
+fn plain_file(next_root: &Path, portable: bool) -> Result<Loaded, String> {
+    if portable {
+        return Err(
+            "no keyring keeps the key of a portable folder; approvals last until LocalSR quits"
+                .into(),
+        );
+    }
+    file::load_or_create(next_root, plain, plain, false)
+}
+
+#[cfg_attr(
+    any(windows, all(target_os = "macos", not(debug_assertions))),
+    allow(dead_code)
+)]
 fn plain(bytes: &[u8]) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
@@ -85,28 +115,40 @@ mod file {
     use super::{random_key, Loaded};
     use std::{fs, io::Write, path::Path};
 
-    const KEY_FILE: &str = "checkpoint-approvals.key";
+    pub(super) const KEY_FILE: &str = "checkpoint-approvals.key";
+    pub(super) const SET_ASIDE_FILE: &str = "checkpoint-approvals.key.unreadable";
 
     /// The key in the profile folder, stored as `seal` makes it and read back through
     /// `open`. A file is never replaced: one that cannot be read leaves the key unavailable.
+    /// In a portable folder (`portable`) one that cannot be read here was made by another
+    /// account or computer: it is set aside and a new key is made.
     pub(super) fn load_or_create(
         next_root: &Path,
         seal: fn(&[u8]) -> Result<Vec<u8>, String>,
         open: fn(&[u8]) -> Result<Vec<u8>, String>,
+        portable: bool,
     ) -> Result<Loaded, String> {
         let path = next_root.join(KEY_FILE);
-        match fs::symlink_metadata(&path) {
+        let unreadable = match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.file_type().is_file() && metadata.len() <= 64 * 1024 => {
                 let stored = fs::read(&path).map_err(|error| error.to_string())?;
-                let key = open(&stored)?;
-                return key
-                    .try_into()
-                    .map(Loaded::Existing)
-                    .map_err(|_| "the approval key file is damaged".to_owned());
+                match open(&stored).and_then(|key| {
+                    key.try_into()
+                        .map_err(|_| "the approval key file is damaged".to_owned())
+                }) {
+                    Ok(key) => return Ok(Loaded::Existing(key)),
+                    Err(error) => Some(error),
+                }
             }
-            Ok(_) => return Err("the approval key file is not a plain file".into()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => Some("the approval key file is not a plain file".to_owned()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.to_string()),
+        };
+        if let Some(error) = unreadable {
+            if !portable {
+                return Err(error);
+            }
+            fs::rename(&path, next_root.join(SET_ASIDE_FILE)).map_err(|error| error.to_string())?;
         }
         let key = random_key()?;
         let stored = seal(&key)?;
@@ -799,5 +841,64 @@ pub(crate) mod test_store {
             .lock()
             .unwrap()
             .retain(|(root, _)| root != next_root);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{file, plain_file, Loaded};
+    use std::fs;
+
+    fn seal(bytes: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(bytes.iter().map(|byte| byte ^ 0x5a).collect())
+    }
+
+    fn open_here(bytes: &[u8]) -> Result<Vec<u8>, String> {
+        seal(bytes)
+    }
+
+    /// DPAPI on another computer or account: the blob does not open.
+    fn open_elsewhere(_: &[u8]) -> Result<Vec<u8>, String> {
+        Err("Windows data protection failed: the key is not valid here".into())
+    }
+
+    fn created(loaded: Loaded) -> [u8; 32] {
+        match loaded {
+            Loaded::Created(key) => key,
+            Loaded::Existing(_) => panic!("an existing key"),
+        }
+    }
+
+    #[test]
+    fn a_key_file_from_another_account_is_set_aside_only_in_a_portable_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let first = created(file::load_or_create(root.path(), seal, open_here, true).unwrap());
+        match file::load_or_create(root.path(), seal, open_here, true).unwrap() {
+            Loaded::Existing(key) => assert_eq!(key, first),
+            Loaded::Created(_) => panic!("a second key"),
+        }
+        let stored = fs::read(root.path().join(file::KEY_FILE)).unwrap();
+        // In the account's profile the file stays as it is and there is no key.
+        assert!(file::load_or_create(root.path(), seal, open_elsewhere, false).is_err());
+        assert_eq!(fs::read(root.path().join(file::KEY_FILE)).unwrap(), stored);
+        assert!(!root.path().join(file::SET_ASIDE_FILE).exists());
+        // In a portable folder it is set aside and a new key is made.
+        let second =
+            created(file::load_or_create(root.path(), seal, open_elsewhere, true).unwrap());
+        assert_ne!(second, first);
+        assert_eq!(
+            fs::read(root.path().join(file::SET_ASIDE_FILE)).unwrap(),
+            stored
+        );
+        assert!(root.path().join(file::KEY_FILE).is_file());
+    }
+
+    #[test]
+    fn a_portable_folder_never_gets_a_plain_key_file() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(plain_file(root.path(), true).is_err());
+        assert!(!root.path().join(file::KEY_FILE).exists());
+        created(plain_file(root.path(), false).unwrap());
+        assert!(root.path().join(file::KEY_FILE).is_file());
     }
 }

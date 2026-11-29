@@ -8544,3 +8544,16 @@ mod lowlight {
         );
     }
 }
+
+#[test]
+fn a_portable_copy_opens_the_download_page_at_its_section() {
+    let directory = tempfile::tempdir().unwrap();
+    assert_eq!(
+        download_page_for(&AppPaths::under(directory.path())),
+        "https://localsr.com/download/"
+    );
+    assert_eq!(
+        download_page_for(&AppPaths::portable_under(directory.path())),
+        "https://localsr.com/download/#portable"
+    );
+}
