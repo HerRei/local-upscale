@@ -53,6 +53,7 @@ pub fn load(paths: &AppPaths) -> (UiSettings, Vec<Recipe>) {
         });
         keep_runnable_step_stages(&mut document.ui, &catalog);
         keep_valid_recipe_lists(&mut document.ui);
+        for_portable_folders(paths, &mut document.ui, crate::portable_copy::resolved_path);
         return (document.ui, document.recipes);
     }
 
@@ -301,9 +302,11 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
         return Err(AppError::Config("Settings need recovery. The original file has been preserved; open Check for Updates… and press Recover settings before saving changes.".into()));
     }
     fs::create_dir_all(&paths.next_root)?;
+    let mut ui = settings.clone();
+    for_portable_folders(paths, &mut ui, crate::portable_copy::stored_path);
     let document = SettingsDocument {
         schema_version: SCHEMA_VERSION as u32,
-        ui: settings.clone(),
+        ui,
         recipes: recipes.to_vec(),
     };
     let bytes = serde_json::to_vec_pretty(&document)?;
@@ -311,6 +314,26 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
     fs::write(&temporary, bytes)?;
     replace_settings_file(&temporary, &paths.settings)?;
     Ok(())
+}
+
+/// The settings in memory name folders in full. In a portable copy the file keeps the Save
+/// to folder and the model folder relative to the data folder when they are inside the
+/// portable folder, so they move with it (`portable_copy::stored_path`); `convert` turns one
+/// way or the other.
+fn for_portable_folders(
+    paths: &AppPaths,
+    settings: &mut UiSettings,
+    convert: fn(&crate::portable_copy::PortableCopy, &str) -> String,
+) {
+    let Some(copy) = paths.portable_copy.as_ref() else {
+        return;
+    };
+    for folder in [
+        &mut settings.output_directory,
+        &mut settings.model_directory,
+    ] {
+        *folder = convert(copy, folder);
+    }
 }
 
 pub fn is_future_schema(paths: &AppPaths) -> bool {

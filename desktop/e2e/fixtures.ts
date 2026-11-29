@@ -258,3 +258,18 @@ export const qwenCard: Scenario = {
   settings: { edit_model_id: 'qwen_edit_2511_q4_k_m', edit_max_dimension: 512 },
   installed: ['qwen_edit_2511_q4_k_m', 'qwen_edit_2511_lightning_4step'],
 };
+
+/**
+ * A Windows portable copy on a USB stick: its data folder beside the app with 41 GB free, and
+ * a new version the copy only reports.
+ */
+export const portableStick: Scenario = {
+  ...windows,
+  portable: {
+    dataDirectory: 'E:\\LocalSR\\LocalSR-Data',
+    folderName: 'LocalSR-Data',
+    freeBytes: 41_000_000_000,
+  },
+  target: 'windows-x86_64-cpu-native',
+  update: '0.7.1-beta',
+};

@@ -103,6 +103,31 @@ they install into `LocalSR-Data/next/engines` as anywhere. The first start of a 
 on a moved data folder backs up the profile, as every version change does
 (`update_storage::before_version`).
 
+A downloaded graphics engine belongs to the version that downloaded it; an in-app update
+brings the matching one along. A portable copy notes, at the first start of a new version
+on a data folder another version used (`update_storage::from_other_version`), the kind of
+the active downloaded graphics engine (`cuda`, `rocm`, `directml`) in
+`LocalSR-Data/next/engine-after-move.txt`, unless it is the engine this build was made for
+(`engine_manager::note_engine_after_move`). The snapshot reports it as
+`engines.offer_after_move`, and the window offers this version's engine of that kind with
+the first start's card until the catalog's engine of that kind is installed: *Your NVIDIA
+engine came with an earlier version of LocalSR. Download the one for this version.* An
+install or import of that kind, or *Not now*, ends the offer. Meanwhile the old engine runs
+where this version can (same worker protocol, files that match its signed list); one it
+cannot run leaves the copy on its bundled engine, or without one in the CUDA zip.
+
+The Windows CUDA zip carries no engine. Its first start shows *No engine yet* in the status
+bar instead of the missing-engine error (`worker::start_failure`), and the engine card
+offers the edition's own engine (*This copy has no engine yet. Download the NVIDIA engine,
+or import its files under Settings › Performance › Engine.*).
+
+The settings file keeps a model folder or Save to folder inside the portable folder
+relative to `LocalSR-Data` (`models`, `../Results`; `portable_copy::stored_path`), so the
+copy finds them on another drive letter or mount; other paths stay in full. A Save to folder
+that is not on this computer (neither it nor its parent exists) gives way to the default
+folder until LocalSR quits, with a message at start; the file keeps the chosen folder until
+the user chooses another one (`portable_copy::OutputFallback`).
+
 To update by hand, unpack the new zip, quit LocalSR, and move `LocalSR-Data` from the old
 folder into the new one. Store editions and the .deb are never portable.
 

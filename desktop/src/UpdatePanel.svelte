@@ -5,6 +5,8 @@
   import { modal } from './lib/modal';
   import { updateDialogOpen, updateError, updateState } from './lib/updates';
   export let processing = false;
+  /** A portable copy's data folder name, from the snapshot; the paragraph names it. */
+  export let portableFolder = '';
   let channel = 'beta';
   let working = false;
   let recoveryConfirmed = false;
@@ -89,10 +91,19 @@
           first launch of a new version.
         </p>
       {:else}
-        <p>
-          Settings, recipes and downloaded models are kept. LocalSR backs up your profile before
-          installation.
-        </p>
+        {#if status.portable}
+          <p>
+            This is a portable copy, so LocalSR does not replace it by itself. To update: download
+            the new zip, unpack it, quit LocalSR, and move the folder {portableFolder} from this folder
+            into the new one. Your settings, recipes, queue, models and engines are in {portableFolder}.
+            LocalSR backs up your profile on the first launch of the new version.
+          </p>
+        {:else}
+          <p>
+            Settings, recipes and downloaded models are kept. LocalSR backs up your profile before
+            installation.
+          </p>
+        {/if}
         <label for="update-channel">Release channel</label>
         <select
           id="update-channel"
@@ -102,7 +113,9 @@
           ><option value="stable">Stable</option><option value="beta">Beta</option></select
         >
       {/if}
-      {#if status.target}<p class="detail">Installed build: {status.target}</p>{/if}
+      {#if status.target}<p class="detail">
+          Installed build: {status.target}{status.portable ? ' · portable copy' : ''}
+        </p>{/if}
       <p class="detail">
         This software uses libraries from the FFmpeg project under the LGPLv2.1. LocalSR does not
         own FFmpeg. Corresponding source, build instructions and third-party notices are published
@@ -158,7 +171,7 @@
             disabled={processing || inProgress || status.settings_recovery}
             on:click={() => run(api.installUpdate)}>Install and restart</button
           >
-        {:else if status.stage === 'available' && status.managed_by_package_manager}<button
+        {:else if status.stage === 'available' && (status.managed_by_package_manager || status.portable)}<button
             class="button primary"
             on:click={() => run(api.openDownloadPage)}>Open download page</button
           >

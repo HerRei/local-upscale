@@ -1419,6 +1419,11 @@ pub struct EngineManagerSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_error: Option<String>,
     pub download: EngineDownloadStatus,
+    /// The graphics engine a portable copy's data folder brought from another version of
+    /// LocalSR: the window offers this version's engine of that kind until it is installed
+    /// or the offer is turned down (`engine_manager::note_engine_after_move`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_after_move: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

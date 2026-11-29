@@ -221,12 +221,22 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   opens nothing of the other. On Linux, where an AppImage runs from a new place each time,
   a portable copy has its own single-instance name, so it and an installed copy can run
   side by side, each with its own data.
-- The Windows CUDA zip holds no engine (over GitHub's 2 GB per file): the copy downloads
-  the CUDA engine into `LocalSR-Data`, or imports the release's engine files. The Linux
-  zip is the CPU AppImage, which downloads the CUDA or ROCm engine.
-- Paths you choose (a model folder, the output folder, an external FFmpeg) are stored as
-  full paths. When the stick gets another drive letter, choose them again; the default
-  model folder inside `LocalSR-Data` follows the copy.
+- The Windows CUDA zip holds no engine (over GitHub's 2 GB per file): on its first start
+  the status bar says *No engine yet*, and the window offers to download the CUDA engine
+  into `LocalSR-Data`; Settings > Performance > Engine > Change… imports the release's
+  engine files instead. The Linux zip is the CPU AppImage, which downloads the CUDA or
+  ROCm engine.
+- A graphics engine you downloaded belongs to its version. After you move `LocalSR-Data`
+  into a new version's zip, the copy keeps using it where the new version can run it and
+  offers to download the engine of the new version (*Download* or *Not now*); an in-app
+  update would have brought it along. Until you take it, an engine the new version cannot
+  run leaves the copy on the engine in its zip (the processor's; none in the CUDA zip).
+- A model folder or Save to folder you choose inside the portable folder is stored
+  relative to `LocalSR-Data`, so it moves with the copy (another drive letter, another
+  mount). A folder outside it, and an external FFmpeg or your own model files, are stored
+  as full paths. When the Save to folder is not on this computer, results go to the
+  Desktop until LocalSR quits and a message at start says so; the setting keeps your
+  folder for a computer that has it, until you choose another one.
 - A file over 4 GB cannot go on a FAT32 drive: such a model download is refused before it
   starts. Use exFAT or NTFS.
 

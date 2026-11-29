@@ -102,6 +102,7 @@ def test_the_cuda_zip_holds_the_app_without_its_engine_and_says_where_it_comes_f
     with zipfile.ZipFile(archive) as source:
         readme = source.read(f"{shape['top_folder']}/README-portable.txt").decode()
     assert "carries no engine" in readme and "Import engine from" in readme
+    assert "Settings > Performance > Engine > Change..." in readme
 
 
 def linux_build(tmp_path: Path, script: str) -> Path:

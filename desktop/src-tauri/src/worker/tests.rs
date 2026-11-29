@@ -5068,3 +5068,32 @@ fn a_cancelled_or_failed_job_keeps_no_step_files_and_start_up_empties_the_folder
     let state = AppState::from_paths(paths).unwrap();
     assert!(!state.paths.work_root.join("steps").exists());
 }
+
+#[test]
+fn a_portable_copy_without_any_engine_waits_for_one_instead_of_failing() {
+    let missing = AppError::Worker(NO_ENGINE.into());
+    let (worker, title, detail) = start_failure(true, "cuda", &missing);
+    assert_eq!((worker, title), ("unavailable", "No engine yet"));
+    assert_eq!(
+        detail,
+        "This portable copy carries no engine: the NVIDIA CUDA engine is larger than one \
+         download may be. Download it, or import its files under Settings › Performance › \
+         Engine."
+    );
+    assert!(!detail.contains("missing its bundled inference engine"));
+    // An installed copy without its engine is broken, and says so.
+    assert_eq!(
+        start_failure(false, "cuda", &missing),
+        ("failed", "Engine unavailable", NO_ENGINE.to_owned())
+    );
+    // Any other failure of a portable copy is the error it is.
+    let refused = AppError::Worker("could not start the bundled inference engine".into());
+    assert_eq!(
+        start_failure(true, "cuda", &refused),
+        (
+            "failed",
+            "Engine unavailable",
+            "could not start the bundled inference engine".to_owned()
+        )
+    );
+}

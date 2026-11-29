@@ -156,6 +156,19 @@
   start; an engine whose files differ shows Needs reinstall. An engine installed by an
   earlier version gets its list the next time LocalSR checks for updates. Approvals of
   your own model files are sealed with a key kept in the system's key store.
+- **Portable version (#200).** Each Windows edition, the Linux AppImage and the Mac app
+  also come as a zip that runs from its own folder, also from a USB stick. The file
+  `LocalSR-portable.txt` beside the app makes LocalSR keep its settings, recipes, queue,
+  models, engines, logs and caches in the folder `LocalSR-Data` beside it. Settings >
+  Storage shows that folder first, with Reveal and the free space on its drive. A portable
+  copy does not update itself: the update notice and Check for Updates… say how to move
+  `LocalSR-Data` into the new zip and open the download page. A model folder or Save to
+  folder inside the portable folder moves with it; a Save to folder that is not on this
+  computer gives way to the Desktop until LocalSR quits. After the move, a graphics engine
+  downloaded by the earlier version is offered again in this version's form. The Windows
+  CUDA zip carries no engine and offers to download or import it on its first start. A
+  copy that cannot write to its folder, or a `LocalSR.exe` started from inside the zip,
+  says so before any window opens.
 - **Fixes.** Comparing videos keeps both sides on the same frame (#176). A result shown
   without its result list is no longer labelled Original. The hardware line shows no
   memory meter when there is no reading. Models can be chosen while Start waits for a

@@ -21,7 +21,7 @@
 use std::{
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::OnceLock,
 };
 
@@ -104,7 +104,7 @@ fn detect_here() -> Option<PortableCopy> {
         return None;
     }
     let executable = std::env::current_exe().ok()?;
-    let executable = fs::canonicalize(&executable).unwrap_or(executable);
+    let executable = plain_path(fs::canonicalize(&executable).unwrap_or(executable));
     #[cfg(target_os = "linux")]
     let appimage = crate::updates::running_appimage(
         std::env::var_os("APPIMAGE").map(PathBuf::from),
@@ -130,6 +130,24 @@ fn detect_here() -> Option<PortableCopy> {
             None
         }
     }
+}
+
+/// A path without the verbatim prefix `\\?\` that `canonicalize` adds on Windows to a drive
+/// path, so the data folder reads `E:\LocalSR\LocalSR-Data` in the window and compares with
+/// the folders the user chooses. Other paths, and paths on other systems, stay as they are.
+fn plain_path(path: PathBuf) -> PathBuf {
+    plain_path_on(cfg!(windows), path)
+}
+
+fn plain_path_on(windows: bool, path: PathBuf) -> PathBuf {
+    if windows {
+        if let Some(rest) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+            if rest.as_bytes().get(1) == Some(&b':') {
+                return PathBuf::from(rest);
+            }
+        }
+    }
+    path
 }
 
 /// Where a translocated bundle really is: Ok(None) when it is not translocated,
@@ -227,6 +245,134 @@ pub(crate) fn engine_environment(
         }
     }
     variables
+}
+
+/// How the settings file keeps a folder the user chose (the Save to folder, the model
+/// folder): one inside the portable folder, the folder of the app with the marker and the
+/// data folder, relative to the data folder with `/` between its parts, so that the copy
+/// finds it again when the stick is another drive letter or the folder is copied
+/// elsewhere. Any other path is kept as it is, in full.
+pub(crate) fn stored_path(copy: &PortableCopy, path: &str) -> String {
+    let full = Path::new(path);
+    if !full.is_absolute() {
+        return path.to_owned();
+    }
+    let full = lexical(full);
+    let parts = |rest: &Path| {
+        rest.components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    if let Ok(rest) = full.strip_prefix(&copy.data) {
+        let parts = parts(rest);
+        return if parts.is_empty() {
+            ".".into()
+        } else {
+            parts.join("/")
+        };
+    }
+    if let Ok(rest) = full.strip_prefix(copy.app_folder()) {
+        return std::iter::once("..".to_owned())
+            .chain(parts(rest))
+            .collect::<Vec<_>>()
+            .join("/");
+    }
+    path.to_owned()
+}
+
+/// The full path on this computer of a folder the settings file keeps (`stored_path`): a
+/// relative one lies in the portable folder, wherever it is now.
+pub(crate) fn resolved_path(copy: &PortableCopy, stored: &str) -> String {
+    let relative = !stored.is_empty()
+        && Path::new(stored)
+            .components()
+            .all(|part| !matches!(part, Component::Prefix(_) | Component::RootDir));
+    if !relative {
+        return stored.to_owned();
+    }
+    let mut full = copy.data.clone();
+    for part in stored.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                full.pop();
+            }
+            name => full.push(name),
+        }
+    }
+    full.to_string_lossy().into_owned()
+}
+
+/// `path` with `.` left out and `..` taken back, without asking the file system.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// A Save to folder that is not on this computer: neither it nor the folder it would be
+/// made in exists (another drive letter, another user's Desktop, an unplugged drive). A
+/// folder LocalSR makes on the first save, such as `LocalSR Results` beside the photos,
+/// has its parent.
+pub(crate) fn output_folder_missing(path: &str) -> bool {
+    let path = Path::new(path);
+    !path.as_os_str().is_empty()
+        && path.is_absolute()
+        && !path.is_dir()
+        && !path.parent().is_some_and(Path::is_dir)
+}
+
+/// A portable copy's Save to folder that is not on this computer: results go to the
+/// default folder for this session, and the settings file keeps the chosen folder for the
+/// next start on a computer that has it, until the user chooses another one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OutputFallback {
+    /// The folder the settings name, in full.
+    pub stored: String,
+    /// The default folder used instead.
+    pub session: String,
+}
+
+impl OutputFallback {
+    /// The fallback for `settings` in a portable copy, which it puts in place.
+    pub(crate) fn apply(
+        copy: Option<&PortableCopy>,
+        settings: &mut crate::types::UiSettings,
+        default_output: &Path,
+    ) -> Option<Self> {
+        copy?;
+        if !output_folder_missing(&settings.output_directory) {
+            return None;
+        }
+        let session = default_output.to_string_lossy().into_owned();
+        let stored = std::mem::replace(&mut settings.output_directory, session.clone());
+        Some(Self { stored, session })
+    }
+
+    /// The start-up notice, in the words of the missing model folder note.
+    pub(crate) fn notice(&self) -> String {
+        format!(
+            "Save to folder not found: {}. Until LocalSR quits, results are saved to {}. \
+             Reconnect the drive or choose another folder.",
+            self.stored, self.session
+        )
+    }
+
+    /// The settings as the file keeps them: the chosen folder while the default stands in
+    /// for it.
+    pub(crate) fn restore(&self, settings: &mut crate::types::UiSettings) {
+        if settings.output_directory == self.session {
+            settings.output_directory = self.stored.clone();
+        }
+    }
 }
 
 /// The host's message for a new version in a portable copy, and its refusal to download or
@@ -712,6 +858,164 @@ mod tests {
             Some(stick),
             single_instance_name(id, Some(&copy("/media/b/LocalSR-Data")))
         );
+    }
+
+    #[test]
+    fn the_data_folder_has_no_verbatim_prefix_on_windows() {
+        assert_eq!(
+            plain_path_on(true, PathBuf::from(r"\\?\E:\LocalSR\LocalSR.exe")),
+            PathBuf::from(r"E:\LocalSR\LocalSR.exe")
+        );
+        // A share keeps its prefix: without it the path would name another place.
+        assert_eq!(
+            plain_path_on(true, PathBuf::from(r"\\?\UNC\nas\share\LocalSR.exe")),
+            PathBuf::from(r"\\?\UNC\nas\share\LocalSR.exe")
+        );
+        assert_eq!(
+            plain_path_on(false, PathBuf::from(r"\\?\E:\x")),
+            PathBuf::from(r"\\?\E:\x")
+        );
+        let here = PathBuf::from("/Volumes/Stick/LocalSR/LocalSR");
+        assert_eq!(plain_path(here.clone()), here);
+    }
+
+    #[test]
+    fn folders_in_the_portable_folder_are_kept_relative_to_the_data_folder() {
+        let copy = PortableCopy {
+            data: PathBuf::from("/media/stick/LocalSR/LocalSR-Data"),
+            read_only: None,
+        };
+        let stored = |path: &str| stored_path(&copy, path);
+        assert_eq!(stored("/media/stick/LocalSR/LocalSR-Data/models"), "models");
+        assert_eq!(
+            stored("/media/stick/LocalSR/LocalSR-Data/models/big ones"),
+            "models/big ones"
+        );
+        assert_eq!(stored("/media/stick/LocalSR/LocalSR-Data"), ".");
+        assert_eq!(stored("/media/stick/LocalSR/Results"), "../Results");
+        assert_eq!(
+            stored("/media/stick/LocalSR/LocalSR-Data/../Results/./2026"),
+            "../Results/2026"
+        );
+        assert_eq!(stored("/media/stick/LocalSR"), "..");
+        // Outside the portable folder a path stays in full, also on the same drive.
+        for outside in [
+            "/media/stick/Photos/out",
+            "/media/stick/LocalSR-old/Results",
+            "/home/anna/Desktop",
+            "",
+        ] {
+            assert_eq!(stored(outside), outside);
+        }
+
+        // The folder copied elsewhere finds them there; full paths stay as they were.
+        let moved = PortableCopy {
+            data: PathBuf::from("/Volumes/OTHER/Copy/LocalSR-Data"),
+            read_only: None,
+        };
+        for (stored, full) in [
+            ("models", "/Volumes/OTHER/Copy/LocalSR-Data/models"),
+            (
+                "models/big ones",
+                "/Volumes/OTHER/Copy/LocalSR-Data/models/big ones",
+            ),
+            (".", "/Volumes/OTHER/Copy/LocalSR-Data"),
+            ("../Results", "/Volumes/OTHER/Copy/Results"),
+            (r"..\Results\2026", "/Volumes/OTHER/Copy/Results/2026"),
+            ("..", "/Volumes/OTHER/Copy"),
+            ("/media/stick/Photos/out", "/media/stick/Photos/out"),
+            ("", ""),
+        ] {
+            assert_eq!(
+                Path::new(&resolved_path(&moved, stored)),
+                Path::new(full),
+                "{stored}"
+            );
+        }
+        for path in [
+            "/media/stick/LocalSR/LocalSR-Data/models",
+            "/media/stick/LocalSR/Results",
+            "/media/stick/Photos/out",
+        ] {
+            assert_eq!(resolved_path(&copy, &stored(path)), path);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_stick_with_another_drive_letter_keeps_its_folders_on_windows() {
+        let copy = PortableCopy {
+            data: PathBuf::from(r"E:\LocalSR\LocalSR-Data"),
+            read_only: None,
+        };
+        assert_eq!(
+            stored_path(&copy, r"E:\LocalSR\LocalSR-Data\models"),
+            "models"
+        );
+        assert_eq!(stored_path(&copy, r"E:\LocalSR\Results"), "../Results");
+        assert_eq!(stored_path(&copy, r"D:\Photos"), r"D:\Photos");
+        let moved = PortableCopy {
+            data: PathBuf::from(r"F:\LocalSR\LocalSR-Data"),
+            read_only: None,
+        };
+        assert_eq!(resolved_path(&moved, "../Results"), r"F:\LocalSR\Results");
+        assert_eq!(
+            resolved_path(&moved, "models"),
+            r"F:\LocalSR\LocalSR-Data\models"
+        );
+        assert_eq!(resolved_path(&moved, r"D:\Photos"), r"D:\Photos");
+    }
+
+    #[test]
+    fn a_save_to_folder_is_missing_when_neither_it_nor_its_parent_is_here() {
+        let folder = tempfile::tempdir().unwrap();
+        let here = folder.path().to_string_lossy().into_owned();
+        assert!(!output_folder_missing(&here));
+        // Made on the first save beside the photos.
+        let beside = folder.path().join("LocalSR Results");
+        assert!(!output_folder_missing(&beside.to_string_lossy()));
+        let gone = folder.path().join("Anna").join("Desktop");
+        assert!(output_folder_missing(&gone.to_string_lossy()));
+        assert!(!output_folder_missing(""));
+
+        let mut settings = crate::types::UiSettings {
+            output_directory: gone.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let copy = PortableCopy {
+            data: folder.path().join(DATA_FOLDER),
+            read_only: None,
+        };
+        let desktop = folder.path().join("Desktop");
+        // An installed copy keeps its folder: a job then says what is wrong.
+        assert_eq!(OutputFallback::apply(None, &mut settings, &desktop), None);
+        assert_eq!(settings.output_directory, gone.to_string_lossy());
+        let fallback = OutputFallback::apply(Some(&copy), &mut settings, &desktop).unwrap();
+        assert_eq!(settings.output_directory, desktop.to_string_lossy());
+        assert_eq!(
+            fallback.notice(),
+            format!(
+                "Save to folder not found: {}. Until LocalSR quits, results are saved to {}. \
+                 Reconnect the drive or choose another folder.",
+                gone.display(),
+                desktop.display()
+            )
+        );
+        let mut saved = settings.clone();
+        fallback.restore(&mut saved);
+        assert_eq!(saved.output_directory, gone.to_string_lossy());
+        saved.output_directory = "/chosen".into();
+        fallback.restore(&mut saved);
+        assert_eq!(saved.output_directory, "/chosen");
+        let mut present = crate::types::UiSettings {
+            output_directory: here.clone(),
+            ..Default::default()
+        };
+        assert_eq!(
+            OutputFallback::apply(Some(&copy), &mut present, &desktop),
+            None
+        );
+        assert_eq!(present.output_directory, here);
     }
 
     #[test]

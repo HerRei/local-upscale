@@ -3218,9 +3218,7 @@ fn resolve_worker_command(state: &AppState, app: &AppHandle) -> AppResult<Worker
     }
 
     #[cfg(not(debug_assertions))]
-    return Err(AppError::Worker(
-        "the packaged application is missing its bundled inference engine".into(),
-    ));
+    return Err(AppError::Worker(NO_ENGINE.into()));
 
     #[cfg(debug_assertions)]
     {
@@ -3349,6 +3347,45 @@ fn set_worker_failure(state: &AppState, app: &AppHandle, detail: String) {
     }
     crate::stay_awake::sync(state);
     emit_state_changed(app);
+}
+
+/// A start that found neither a bundled nor an installed engine.
+pub(crate) const NO_ENGINE: &str =
+    "the packaged application is missing its bundled inference engine";
+
+/// The status bar after the engine could not start when LocalSR opened: the worker state,
+/// the title and the detail. A portable copy without any engine is the Windows CUDA zip,
+/// whose engine is larger than one download may be: it waits for its engine, which the
+/// window offers to download and the Engine dialog imports, and is not broken.
+pub(crate) fn start_failure(
+    portable: bool,
+    backend: &str,
+    error: &AppError,
+) -> (&'static str, &'static str, String) {
+    match error {
+        AppError::Worker(message) if portable && message == NO_ENGINE => (
+            "unavailable",
+            "No engine yet",
+            format!(
+                "This portable copy carries no engine: the {} engine is larger than one \
+                 download may be. Download it, or import its files under Settings › \
+                 Performance › Engine.",
+                backend_name(backend)
+            ),
+        ),
+        other => ("failed", "Engine unavailable", other.to_string()),
+    }
+}
+
+/// The name of an engine kind as the window writes it (`engineDisplayName`).
+fn backend_name(backend: &str) -> &'static str {
+    match backend {
+        "cuda" => "NVIDIA CUDA",
+        "rocm" => "AMD ROCm",
+        "directml" => "DirectML",
+        "mps" => "Apple Silicon (MPS)",
+        _ => "CPU",
+    }
 }
 
 /// The restart limit is reached: the failure stays, and the user may try again.

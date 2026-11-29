@@ -278,6 +278,10 @@ const api = vi.hoisted(() => ({
   listenForStateChange: vi.fn(async (_callback: () => void) => () => undefined),
   listenForNativeMenu: vi.fn(async (_handler: (action: string) => void) => () => undefined),
   listenForLaunchIntent: vi.fn(async (_handler: () => void) => () => undefined),
+  listenForSecondCopy: vi.fn(
+    async (_handler: (copy: { other_path: string; own_path: string }) => void) => () => undefined,
+  ),
+  revealDataFolder: vi.fn(async () => undefined),
   listenForFileDrops: vi.fn(
     async (_handlers: { hover: (active: boolean) => void; drop: (paths: string[]) => void }) =>
       () =>
@@ -8955,6 +8959,46 @@ describe('Model folder and Windows CPU GPU download notice', () => {
   });
 });
 
+describe('portable copy', () => {
+  it('says which copy this window is when another copy is started from another place', async () => {
+    let secondCopy: ((copy: { other_path: string; own_path: string }) => void) | undefined;
+    api.listenForSecondCopy.mockImplementationOnce(async (handler) => {
+      secondCopy = handler;
+      return () => undefined;
+    });
+    await mountWith(readySnapshot([image('photo', true)]));
+    await waitFor(() => expect(secondCopy).toBeDefined());
+    secondCopy!({ other_path: 'C:\\Program Files\\LocalSR', own_path: 'E:\\LocalSR' });
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Only one LocalSR can run at a time',
+    });
+    expect(dialog.textContent).toContain(
+      'You started another copy from C:\\Program Files\\LocalSR. This window belongs to the copy in E:\\LocalSR, which has its own settings and models. Quit it to use the other one.',
+    );
+  });
+
+  it('shows the data folder in Settings and reveals it through the host', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.portable = {
+      data_directory: '/Volumes/Stick/LocalSR/LocalSR-Data',
+      folder_name: 'LocalSR-Data',
+      free_bytes: 41_000_000_000,
+    };
+    const user = await mountWith(snapshot);
+    await chooseMenuItem('app.settings');
+    const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
+    const refreshes = api.refreshSnapshot.mock.calls.length;
+    await user.click(within(settingsDialog).getByRole('tab', { name: 'Storage' }));
+    // The free space is read again when Storage opens.
+    await waitFor(() => expect(api.refreshSnapshot.mock.calls.length).toBeGreaterThan(refreshes));
+    expect(within(settingsDialog).getByText('41.0 GB free on this drive')).toBeTruthy();
+    await user.click(
+      within(settingsDialog).getByRole('button', { name: /^Show the data folder in / }),
+    );
+    expect(api.revealDataFolder).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Engine manager UI and recommendation card', () => {
   function windowsCpuSnapshot(): AppSnapshot {
     const snapshot = readySnapshot([image('photo', true)]);
@@ -8997,6 +9041,52 @@ describe('Engine manager UI and recommendation card', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Engine' });
     expect(within(dialog).getByText('NVIDIA CUDA')).toBeTruthy();
     expect(within(dialog).getByText('Recommended')).toBeTruthy();
+  });
+
+  it("offers a moved portable folder this version's engine and takes Not now for it", async () => {
+    const snapshot = windowsCpuSnapshot();
+    snapshot.settings.gpu_download_notice_dismissed = true;
+    snapshot.engines!.installed.push({
+      id: 'windows-x86_64-cuda-old',
+      backend: 'cuda',
+      bundled: false,
+      active: true,
+      path: '/LocalSR-Data/next/engines/windows-x86_64-cuda-old',
+    });
+    snapshot.engines!.offer_after_move = 'cuda';
+    const user = await mountWith(snapshot);
+    const cardText =
+      'Your NVIDIA engine came with an earlier version of LocalSR. Download the one for this version (4.6 GB).';
+    const card = (await screen.findByText(cardText)).closest(
+      '.engine-recommendation-card',
+    ) as HTMLElement;
+    await user.click(within(card).getByRole('button', { name: 'Download' }));
+    expect(api.installEngine).toHaveBeenCalledWith('cuda');
+    await user.click(within(card).getByRole('button', { name: 'Not now' }));
+    await waitFor(() => expect(api.dismissGpuDownloadNotice).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(cardText)).toBeNull();
+  });
+
+  it('guides a copy without any engine to download or import its own', async () => {
+    const snapshot = windowsCpuSnapshot();
+    snapshot.engines!.bundled_backend = 'cuda';
+    snapshot.engines!.active_backend = 'cuda';
+    snapshot.engines!.installed = [];
+    const user = await mountWith(snapshot);
+    const card = (
+      await screen.findByText(
+        'This copy has no engine yet. Download the NVIDIA engine (4.6 GB), or import its files under Settings › Performance › Engine.',
+      )
+    ).closest('.engine-recommendation-card') as HTMLElement;
+    await user.click(within(card).getByRole('button', { name: 'Download' }));
+    expect(api.installEngine).toHaveBeenCalledWith('cuda');
+    // The Engine dialog names the copy's engine and imports one from files.
+    await chooseMenuItem('app.settings');
+    const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
+    await user.click(within(settingsDialog).getByRole('tab', { name: 'Performance' }));
+    await user.click(within(settingsDialog).getByRole('button', { name: 'Change…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Engine' });
+    expect(within(dialog).getByRole('button', { name: 'Import engine from file…' })).toBeTruthy();
   });
 
   it('hides the engine recommendation card while the update notice is visible', async () => {

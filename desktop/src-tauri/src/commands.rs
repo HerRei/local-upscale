@@ -940,6 +940,8 @@ pub fn dismiss_gpu_download_notice(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
 ) -> AppResult<()> {
+    // The same Not now turns down the offer of a moved portable folder's engine.
+    crate::engine_manager::end_engine_after_move(&state.paths.next_root, None);
     persist_host_flag(
         &state,
         &app,

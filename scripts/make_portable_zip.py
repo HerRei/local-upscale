@@ -83,8 +83,8 @@ README_PLATFORM = {
 README_NO_ENGINE = """
 This edition carries no engine: the NVIDIA CUDA engine is larger than one download may
 be. LocalSR downloads it into the data folder, or imports the engine files of the same
-release that you put in one folder (Advanced > Engine > Change... > Import engine from
-file...).
+release that you put in one folder (Settings > Performance > Engine > Change... >
+Import engine from file...).
 """
 
 

@@ -218,10 +218,15 @@ pub fn run() {
                 }
                 if let Err(error) = worker::start_worker(startup_state.clone(), startup_app.clone())
                 {
+                    let (worker, title, detail) = worker::start_failure(
+                        startup_state.paths.is_portable_copy(),
+                        &updates::UpdateConfig::load().backend,
+                        &error,
+                    );
                     if let Ok(mut runtime) = startup_state.runtime.lock() {
-                        runtime.worker = "failed".into();
-                        runtime.status_title = "Engine unavailable".into();
-                        runtime.status_detail = error.to_string();
+                        runtime.worker = worker.into();
+                        runtime.status_title = title.into();
+                        runtime.status_detail = detail;
                     }
                     crate::state::emit_state_changed(&startup_app);
                 }

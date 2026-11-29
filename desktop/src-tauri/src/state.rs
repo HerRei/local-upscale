@@ -130,6 +130,9 @@ pub struct AppState {
     pub stay_awake: crate::stay_awake::StayAwake,
     /// What the host knows about each preview patch slot beyond the snapshot.
     pub patch: Mutex<crate::patch_preview::PatchBook>,
+    /// A portable copy's Save to folder that is not on this computer: the default folder
+    /// stands in for it until LocalSR quits, and the settings file keeps it.
+    output_fallback: Option<crate::portable_copy::OutputFallback>,
 }
 
 impl AppState {
@@ -139,15 +142,23 @@ impl AppState {
 
     pub(crate) fn from_paths(paths: AppPaths) -> AppResult<Self> {
         let mut notices = Vec::new();
+        let version = crate::distribution::profile_version();
+        // A portable copy's data folder moved into the zip of another version.
+        let moved =
+            paths.is_portable_copy() && crate::update_storage::from_other_version(&paths, &version);
         // The safety copy is a convenience: a full disk or a damaged queue must not keep
         // the app from starting. No update step depends on it.
-        if let Err(error) =
-            crate::update_storage::before_version(&paths, &crate::distribution::profile_version())
-        {
+        if let Err(error) = crate::update_storage::before_version(&paths, &version) {
             eprintln!("LocalSR could not copy its data before the new version: {error}");
             notices.push(format!(
                 "LocalSR could not make its safety copy of your settings and queue ({error})."
             ));
+        }
+        if moved {
+            crate::engine_manager::note_engine_after_move(
+                &paths,
+                &crate::updates::UpdateConfig::load(),
+            );
         }
         // Step pictures belong to the run that made them; a crash may have left some.
         crate::step_results::empty_at_start(&paths.work_root);
@@ -174,7 +185,13 @@ impl AppState {
         if settings::is_future_schema(&paths) {
             notices.push("Your settings come from a newer LocalSR. This version uses defaults and will not save settings changes.".into());
         }
-        let (settings, recipes) = settings::load(&paths);
+        let (mut settings, recipes) = settings::load(&paths);
+        let output_fallback = crate::portable_copy::OutputFallback::apply(
+            paths.portable_copy.as_ref(),
+            &mut settings,
+            &paths.default_output,
+        );
+        notices.extend(output_fallback.as_ref().map(|fallback| fallback.notice()));
         crate::checkpoint_approvals::prepare_at_start(&paths, &settings.trusted_checkpoint_sha256);
         let model_root = effective_model_root(&paths, &settings);
         let catalog = load_catalog_in(&model_root)?;
@@ -223,6 +240,7 @@ impl AppState {
             run_low_priority: Mutex::new(None),
             stay_awake: crate::stay_awake::StayAwake::default(),
             patch: Mutex::new(crate::patch_preview::PatchBook::default()),
+            output_fallback,
         })
     }
 
@@ -381,7 +399,10 @@ impl AppState {
 
     /// Write the settings as they are now. The caller holds `settings_io`.
     pub fn write_settings(&self) -> AppResult<()> {
-        let ui = lock(&self.settings)?.clone();
+        let mut ui = lock(&self.settings)?.clone();
+        if let Some(fallback) = &self.output_fallback {
+            fallback.restore(&mut ui);
+        }
         let recipes = lock(&self.recipes)?.clone();
         settings::save(&self.paths, &ui, &recipes)
     }
@@ -505,6 +526,107 @@ mod tests {
             .map(|entry| entry.unwrap().file_name())
             .collect();
         assert_eq!(outside.len(), 2, "{outside:?}");
+    }
+
+    #[test]
+    fn a_portable_copy_finds_its_chosen_folders_after_the_folder_moved() {
+        let folder = tempfile::tempdir().unwrap();
+        let paths = AppPaths::portable_under(folder.path());
+        let data = folder.path().join(crate::portable_copy::DATA_FOLDER);
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(folder.path().join("Results")).unwrap();
+        std::fs::create_dir_all(data.join("big models")).unwrap();
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        {
+            let mut settings = state.settings.lock().unwrap();
+            settings.output_directory = folder.path().join("Results").to_string_lossy().into();
+            settings.model_directory = data.join("big models").to_string_lossy().into();
+        }
+        state.persist_settings().unwrap();
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&paths.settings).unwrap()).unwrap();
+        assert_eq!(file["ui"]["output_directory"], "../Results");
+        assert_eq!(file["ui"]["model_directory"], "big models");
+        // A folder outside the portable folder is kept in full.
+        state.settings.lock().unwrap().output_directory = outside.path().to_string_lossy().into();
+        state.persist_settings().unwrap();
+        let file: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&paths.settings).unwrap()).unwrap();
+        assert_eq!(
+            file["ui"]["output_directory"],
+            outside.path().to_string_lossy().as_ref()
+        );
+        state.settings.lock().unwrap().output_directory =
+            folder.path().join("Results").to_string_lossy().into();
+        state.persist_settings().unwrap();
+        drop(state);
+
+        // On another drive letter or mount: the same folders, where the copy is now.
+        let elsewhere = tempfile::tempdir().unwrap();
+        crate::portable_copy::copy_tree(folder.path(), elsewhere.path());
+        let moved = AppPaths::portable_under(elsewhere.path());
+        let state = AppState::from_paths(moved.clone()).unwrap();
+        let settings = state.settings.lock().unwrap().clone();
+        assert_eq!(
+            Path::new(&settings.output_directory),
+            elsewhere.path().join("Results")
+        );
+        let models = elsewhere
+            .path()
+            .join(crate::portable_copy::DATA_FOLDER)
+            .join("big models");
+        assert_eq!(Path::new(&settings.model_directory), models);
+        assert_eq!(state.model_root(), models);
+        assert!(!state.model_root_missing());
+        assert!(state.take_startup_notices().is_empty());
+    }
+
+    #[test]
+    fn a_save_to_folder_not_on_this_computer_gives_way_to_the_default_until_quit() {
+        let folder = tempfile::tempdir().unwrap();
+        let paths = AppPaths::portable_under(folder.path());
+        let gone = folder.path().join("Users").join("anna").join("Desktop");
+        let saved = UiSettings {
+            output_directory: gone.to_string_lossy().into(),
+            ..Default::default()
+        };
+        settings::save(&paths, &saved, &[]).unwrap();
+        let state = AppState::from_paths(paths.clone()).unwrap();
+        let default = paths.default_output.to_string_lossy().into_owned();
+        assert_eq!(state.settings.lock().unwrap().output_directory, default);
+        assert_eq!(
+            state.take_startup_notices(),
+            vec![format!(
+                "Save to folder not found: {}. Until LocalSR quits, results are saved to {default}. \
+                 Reconnect the drive or choose another folder.",
+                gone.display()
+            )]
+        );
+        // Saving another setting keeps the chosen folder for a computer that has it.
+        state.settings.lock().unwrap().low_priority = true;
+        state.persist_settings().unwrap();
+        let (on_disk, _) = settings::load(&paths);
+        assert!(on_disk.low_priority);
+        assert_eq!(Path::new(&on_disk.output_directory), gone);
+        // Choosing another folder replaces it.
+        let chosen = tempfile::tempdir().unwrap();
+        state.settings.lock().unwrap().output_directory = chosen.path().to_string_lossy().into();
+        state.persist_settings().unwrap();
+        assert_eq!(
+            Path::new(&settings::load(&paths).0.output_directory),
+            chosen.path()
+        );
+
+        // An installed copy keeps its folder as it is.
+        let installed = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(installed.path());
+        settings::save(&paths, &saved, &[]).unwrap();
+        let state = AppState::from_paths(paths).unwrap();
+        assert_eq!(
+            Path::new(&state.settings.lock().unwrap().output_directory),
+            gone
+        );
+        assert!(state.take_startup_notices().is_empty());
     }
 
     #[test]
