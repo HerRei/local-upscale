@@ -656,3 +656,17 @@ def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:
         build.ROOT / "packaging/windows/engine-payload.nsh"
     )
     assert bundle["resources"][payload.as_posix()] == "engine-payload.json"
+
+
+def test_terminal_libraries_stay_with_the_host(tmp_path: Path) -> None:
+    # #203: a bundled ncurses older than the host's Mesa stack breaks Mesa and WebKit.
+    for name in ("libncursesw.so.6", "libncurses.so.6", "libtinfo.so.6"):
+        assert name in build.HOST_PROVIDED_LIBRARIES
+    appdir = tmp_path / "App Dir"
+    libs = appdir / "usr/lib/x86_64-linux-gnu"
+    libs.mkdir(parents=True)
+    for name in ("libncursesw.so.6", "libtinfo.so.6", "libkeep.so"):
+        (libs / name).write_text("library")
+    removed = build.remove_host_provided_libraries(appdir)
+    assert sorted(path.name for path in removed) == ["libncursesw.so.6", "libtinfo.so.6"]
+    assert (libs / "libkeep.so").exists()

@@ -110,6 +110,15 @@ LINUXDEPLOY_HOST_GRAPHICS_LIBRARIES = (
     "libwayland-egl.so.1",
     "libwayland-server.so.0",
 )
+# Mesa's libgallium loads libLLVM, which loads libedit, which loads ncurses. In the AppImage
+# those resolve from the bundle first, and a bundled ncurses older than the host's Mesa stack
+# expects fails with "undefined symbol: _nc_tiparm"; Mesa cannot start and WebKit aborts (#203).
+# Every supported desktop distro ships these, so they always come from the host.
+LINUXDEPLOY_HOST_TERMINAL_LIBRARIES = (
+    "libncursesw.so.6",
+    "libncurses.so.6",
+    "libtinfo.so.6",
+)
 LINUXDEPLOY_PRIVATE_LIBRARY_ALIASES = {
     "libMIOpen.so.1": "libMIOpen.so",
     "libamd_comgr.so.3": "libamd_comgr.so",
@@ -139,6 +148,13 @@ LINUXDEPLOY_PRIVATE_LIBRARY_ALIASES = {
     "libroctracer64.so.4": "libroctracer64.so",
     "libroctx64.so.4": "libroctx64.so",
 }
+# Every library linuxdeploy must leave to the host; verify_appimage_host_libraries.py checks the
+# finished AppImage for them.
+HOST_PROVIDED_LIBRARIES = (
+    *LINUXDEPLOY_DRIVER_LIBRARIES,
+    *LINUXDEPLOY_HOST_GRAPHICS_LIBRARIES,
+    *LINUXDEPLOY_HOST_TERMINAL_LIBRARIES,
+)
 
 
 def run(command: list[str], *, cwd: Path = ROOT, env: dict[str, str] | None = None) -> None:
@@ -343,7 +359,7 @@ def _wrap_linuxdeploy_for_appimage() -> Path | None:
     if compiler is None:
         raise SystemExit("cannot wrap linuxdeploy because no C compiler is available")
 
-    excludes = [*LINUXDEPLOY_DRIVER_LIBRARIES, *LINUXDEPLOY_HOST_GRAPHICS_LIBRARIES]
+    excludes = [*HOST_PROVIDED_LIBRARIES]
     exclude_arguments = "".join(
         f"  next[out++] = {json.dumps('--exclude-library=' + name)};\n" for name in excludes
     )
@@ -554,7 +570,7 @@ def remove_host_provided_libraries(appdir: Path) -> list[Path]:
     resolution, which would shadow the user's NVIDIA driver, and Wayland libraries
     that make WebKit abort on newer desktops.
     """
-    names = {*LINUXDEPLOY_DRIVER_LIBRARIES, *LINUXDEPLOY_HOST_GRAPHICS_LIBRARIES}
+    names = set(HOST_PROVIDED_LIBRARIES)
     removed: list[Path] = []
     for library_dir in (appdir / "usr" / "lib", appdir / "usr" / "lib" / "x86_64-linux-gnu"):
         if not library_dir.is_dir():

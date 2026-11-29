@@ -153,14 +153,109 @@ pub fn run() {
         engine_payload::recover_beside(&executable);
     }
 
-    let initial_intent = parsed.intent;
-    let smoke_test = parsed.smoke_test;
+    let application = build_with_fallback(|hand_off| {
+        build_application(parsed.intent.clone(), parsed.smoke_test, hand_off)
+    })
+    .expect("failed to build LocalSR");
+
+    application.run(|app, event| {
+        if matches!(&event, tauri::RunEvent::Exit) {
+            let state = app.state::<Arc<AppState>>();
+            let _ = step_results::release(&state);
+            let _ = step_results::drop_run(&state);
+            worker::shutdown(&state);
+            // Keep the process alive until the supervisor has removed the job's scratch.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while state.worker.pid.load(std::sync::atomic::Ordering::SeqCst) != 0
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            #[cfg(target_os = "linux")]
+            if let Ok(mut server) = state.media_server.lock() {
+                server.take();
+            };
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            let files = urls
+                .iter()
+                .filter_map(|url| url.to_file_path().ok())
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            if !files.is_empty() {
+                enqueue_launch_intent(
+                    app,
+                    LaunchIntent {
+                        files,
+                        ..LaunchIntent::default()
+                    },
+                );
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = &event {
+            focus_main_window(app);
+        }
+    });
+}
+
+/// Tell the user once about what start-up had to work around.
+fn show_startup_notices(app: &tauri::AppHandle, state: &AppState) {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+    let mut notices = state.take_startup_notices();
+    notices.extend(engine_manager::engine_waiting_notice(
+        state,
+        &updates::UpdateConfig::load(),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+    ));
+    if notices.is_empty() {
+        return;
+    }
+    app.dialog()
+        .message(notices.join("\n\n"))
+        .title("LocalSR")
+        .kind(MessageDialogKind::Warning)
+        .show(|_| {});
+}
+
+fn run_immediate_action(action: ImmediateAction) -> Option<i32> {
+    let result = match action {
+        ImmediateAction::Run => return None,
+        ImmediateAction::InstallIntegrations => integrations::install(),
+        ImmediateAction::UninstallIntegrations => integrations::uninstall(),
+    };
+    match result {
+        Ok(status) => {
+            println!("{}", status.summary);
+            Some(0)
+        }
+        Err(error) => {
+            eprintln!("{error}");
+            Some(1)
+        }
+    }
+}
+
+/// The app, built once. `hand_off` registers the single-instance plugin.
+fn build_application(
+    initial_intent: LaunchIntent,
+    smoke_test: bool,
+    hand_off: bool,
+) -> tauri::Result<tauri::App> {
     let context = app_context();
-    let application = tauri::Builder::default()
-        // This plugin must be registered first. A second file-manager launch
-        // is folded into the existing queue instead of starting a competing
-        // worker and SQLite connection.
-        .plugin(single_instance(&context.config().identifier))
+    let builder = tauri::Builder::default();
+    // This plugin must be registered first. A second file-manager launch
+    // is folded into the existing queue instead of starting a competing
+    // worker and SQLite connection.
+    let builder = if hand_off {
+        builder.plugin(single_instance(&context.config().identifier))
+    } else {
+        builder
+    };
+    builder
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -351,86 +446,18 @@ pub fn run() {
             commands::uninstall_integrations,
         ])
         .build(context)
-        .expect("failed to build LocalSR");
-
-    application.run(|app, event| {
-        if matches!(&event, tauri::RunEvent::Exit) {
-            let state = app.state::<Arc<AppState>>();
-            let _ = step_results::release(&state);
-            let _ = step_results::drop_run(&state);
-            worker::shutdown(&state);
-            // Keep the process alive until the supervisor has removed the job's scratch.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while state.worker.pid.load(std::sync::atomic::Ordering::SeqCst) != 0
-                && std::time::Instant::now() < deadline
-            {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            #[cfg(target_os = "linux")]
-            if let Ok(mut server) = state.media_server.lock() {
-                server.take();
-            };
-        }
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Opened { urls } = &event {
-            let files = urls
-                .iter()
-                .filter_map(|url| url.to_file_path().ok())
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect::<Vec<_>>();
-            if !files.is_empty() {
-                enqueue_launch_intent(
-                    app,
-                    LaunchIntent {
-                        files,
-                        ..LaunchIntent::default()
-                    },
-                );
-            }
-        }
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = &event {
-            focus_main_window(app);
-        }
-    });
 }
 
-/// Tell the user once about what start-up had to work around.
-fn show_startup_notices(app: &tauri::AppHandle, state: &AppState) {
-    use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
-
-    let mut notices = state.take_startup_notices();
-    notices.extend(engine_manager::engine_waiting_notice(
-        state,
-        &updates::UpdateConfig::load(),
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-    ));
-    if notices.is_empty() {
-        return;
-    }
-    app.dialog()
-        .message(notices.join("\n\n"))
-        .title("LocalSR")
-        .kind(MessageDialogKind::Warning)
-        .show(|_| {});
-}
-
-fn run_immediate_action(action: ImmediateAction) -> Option<i32> {
-    let result = match action {
-        ImmediateAction::Run => return None,
-        ImmediateAction::InstallIntegrations => integrations::install(),
-        ImmediateAction::UninstallIntegrations => integrations::uninstall(),
-    };
-    match result {
-        Ok(status) => {
-            println!("{}", status.summary);
-            Some(0)
+/// Build with the hand-off to a running instance, and without it when the plugin cannot reach
+/// the registered instance (it died or hangs, e.g. D-Bus `NoReply` after a crashed first start,
+/// #203): log that and start as a normal instance instead of failing. Any other error stays one.
+fn build_with_fallback<T>(mut build: impl FnMut(bool) -> tauri::Result<T>) -> tauri::Result<T> {
+    match build(true) {
+        Err(tauri::Error::PluginInitialization(plugin, reason)) if plugin == "single-instance" => {
+            eprintln!("LocalSR could not reach the running instance ({reason}); starting alone");
+            build(false)
         }
-        Err(error) => {
-            eprintln!("{error}");
-            Some(1)
-        }
+        result => result,
     }
 }
 
@@ -637,6 +664,55 @@ fn smoke_terminal_exit_code(worker_status: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plugin_error(plugin: &str) -> tauri::Error {
+        tauri::Error::PluginInitialization(plugin.into(), "NoReply".into())
+    }
+
+    #[test]
+    fn a_plugin_that_cannot_reach_the_running_instance_does_not_stop_the_start() {
+        let mut attempts = Vec::new();
+        let result = build_with_fallback(|hand_off| {
+            attempts.push(hand_off);
+            if hand_off {
+                Err(plugin_error("single-instance"))
+            } else {
+                Ok("alone")
+            }
+        });
+        assert_eq!(result.unwrap(), "alone");
+        assert_eq!(attempts, [true, false]);
+    }
+
+    #[test]
+    fn a_working_hand_off_builds_once() {
+        let mut attempts = 0;
+        let result = build_with_fallback(|hand_off| {
+            attempts += 1;
+            assert!(hand_off);
+            Ok(())
+        });
+        assert!(result.is_ok());
+        assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn other_build_errors_are_not_retried() {
+        let mut attempts = 0;
+        let result: tauri::Result<()> = build_with_fallback(|_| {
+            attempts += 1;
+            Err(plugin_error("dialog"))
+        });
+        assert!(result.is_err());
+        assert_eq!(attempts, 1);
+        let mut alone_attempts = 0;
+        let failed: tauri::Result<()> = build_with_fallback(|_| {
+            alone_attempts += 1;
+            Err(plugin_error("single-instance"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(alone_attempts, 2);
+    }
 
     #[test]
     fn forwarded_single_instance_arguments_skip_the_executable() {
