@@ -954,6 +954,38 @@ test('Reflections: a size that does not fit is passed over', async ({ page }) =>
   await expect(size(page, 'Medium')).toBeChecked();
 });
 
+test('Reflections: a popover opened near the foot of the panel scrolls until it clears the footer', async ({
+  page,
+}) => {
+  await openApp(page, glassMid);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await reflections(page).check();
+  // The download state: the footer carries the cost line, which makes it taller.
+  await expect(page.locator('.foot-cost')).toContainText('10.2 GB to download');
+  await reflectionsValue(page).click();
+  const link = page.getByRole('button', { name: 'See it on this photo' });
+  await expect(link).toBeVisible();
+  await expect
+    .poll(async () => {
+      const foot = (await page.locator('.panel-foot').boundingBox())!;
+      const box = (await link.boundingBox())!;
+      return box.y + box.height <= foot.y;
+    })
+    .toBe(true);
+  const box = (await link.boundingBox())!;
+  const onTop = await page.evaluate(
+    ([x, y]) => document.elementFromPoint(x, y)?.textContent?.trim(),
+    [box.x + box.width / 2, box.y + box.height / 2],
+  );
+  expect(onTop).toBe('See it on this photo');
+  // The whole popover is in the scroll area, not only its last line.
+  const pop = (await page.locator('.pop').boundingBox())!;
+  const scroll = (await page.locator('.inspector-scroll').boundingBox())!;
+  expect(pop.y).toBeGreaterThanOrEqual(scroll.y);
+  expect(pop.y + pop.height).toBeLessThanOrEqual(scroll.y + scroll.height);
+});
+
 for (const scale of [100, 125]) {
   test(`Reflections: nothing is cut at interface_scale ${scale} and the popover is inside the window`, async ({
     page,
