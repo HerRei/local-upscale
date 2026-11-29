@@ -301,6 +301,23 @@ def unpack(archive: Path, destination: Path) -> None:
                 (destination / info.filename).chmod(stat.S_IMODE(mode))
 
 
+def same_folder(reported: str, expected: Path) -> bool:
+    """Whether the host's folder is `expected`, however Windows spells either one.
+
+    The host may report a verbatim path (\\\\?\\C:\\...), and a temporary folder may carry an
+    8.3 short name (RUNNER~1); both resolve to the same long, case-folded path.
+    """
+    if not reported:
+        return False
+    for prefix in ("\\\\?\\UNC\\", "\\\\?\\"):
+        if reported.startswith(prefix):
+            reported = ("\\\\" if "UNC" in prefix else "") + reported[len(prefix) :]
+            break
+    left = os.path.normcase(os.path.realpath(reported))
+    right = os.path.normcase(os.path.realpath(expected))
+    return left == right
+
+
 def smoke(archive: Path, report: Path, *, engine_expected: bool, timeout: float) -> dict:
     shape = check(archive)
     with tempfile.TemporaryDirectory(prefix="localsr-portable-smoke-") as temporary:
@@ -331,7 +348,7 @@ def smoke(archive: Path, report: Path, *, engine_expected: bool, timeout: float)
         failures = []
         if not data.is_dir():
             failures.append(f"{DATA_FOLDER} did not appear beside the app")
-        if Path(portable.get("data_directory", "")).resolve() != data.resolve():
+        if not same_folder(portable.get("data_directory", ""), data):
             failures.append(f"the host did not report {data} as its data folder: {portable}")
         if engine_expected and (result.returncode != 0 or host.get("worker") != "ready"):
             failures.append(f"the engine did not start (exit {result.returncode})")

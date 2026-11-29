@@ -200,3 +200,13 @@ def test_the_smoke_test_fails_when_the_copy_writes_to_the_account(tmp_path, monk
             engine_expected=False,
             timeout=60,
         )
+
+
+def test_the_smoke_check_matches_the_data_folder_however_it_is_spelled(tmp_path) -> None:
+    data = tmp_path / "LocalSR-Data"
+    data.mkdir()
+    assert portable.same_folder(str(data), data)
+    assert portable.same_folder("\\\\?\\" + str(data), data)
+    assert portable.same_folder(str(tmp_path / "." / "LocalSR-Data"), data)
+    assert not portable.same_folder("", data)
+    assert not portable.same_folder(str(tmp_path / "other"), data)
