@@ -3219,7 +3219,7 @@ describe('LocalSR desktop interface', () => {
     await chooseMenuItem('view.models');
     const library = await screen.findByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /Video \(Labs\)/ }));
-    expect(within(library).getByText('3 models')).toBeTruthy();
+    expect(within(library).getByText('4 models')).toBeTruthy();
     expect(within(library).queryByText('SeedVR2 engines')).toBeNull();
     const row = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
     expect(within(row).getByText('Needs 16 GB')).toBeTruthy();
