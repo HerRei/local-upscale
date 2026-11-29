@@ -148,11 +148,18 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   about 2 minutes 40 seconds on that Mac, most of it the VAE, which runs on the CPU there (on the
   GPU one tile took about ten minutes). The photo is worked on in the authors' tiles, squares of
   its short edge with at most four along each side, each seen by the model at 768 px: most
-  photos take two tiles, and a photo larger than 768 px on its short edge comes out softer,
-  because the model sees it reduced (a 12 MP photo of 4000 × 3000 at about a quarter of its
-  size) and its result is enlarged again. The whole photo's brightness changes a little (6 to 8
-  levels brighter on the prototype's synthetic test photos; darker where a bright reflection
-  was removed), and the Qwen VAE softens fine detail (about 4 dB on those photos). A tile seam
+  photos take two tiles. The model's result is enlarged again for a photo larger than 768 px
+  on its short edge (a 12 MP photo of 4000 × 3000 is seen at about a quarter of its size), so
+  LocalSR takes the photo's own pixels, minus the layer the model removed, wherever the model
+  changed the picture by less than 3 levels, and the model's enlarged result where it changed it
+  by more than 8: on five test photos (1 to 12 MP) the fine detail kept in the unchanged areas
+  rose from 24 to 91 percent of the original's (the model's result alone) to 77 to 101 percent,
+  and its correlation with the original's from 0.37 to 0.78 to 0.80 to 0.92. Inside the areas
+  where a reflection was removed the model's 768 px result is used, so they stay softer: 21 to
+  70 percent of the original's fine detail on the same photos. The whole photo's brightness
+  changes a little (between 2 levels brighter and 15 levels darker on those photos, mostly
+  under 6; darker where a bright reflection was removed), and the Qwen VAE softens fine detail
+  inside the changed areas. A tile seam
   was seen once. A photo of a reflection itself, in a mirror or on water, is left mostly as it
   is, and a photo without a reflection still costs its tiles. Small misses part of strong reflections. Every tile starts the runtime and loads the
   model again; after the first tile the system's file cache holds it. The preview patch runs the

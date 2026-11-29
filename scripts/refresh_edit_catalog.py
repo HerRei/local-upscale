@@ -73,7 +73,8 @@ REVISIONS = {
 # Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised by LocalSR, with the authors' text
 # embedding as a conditioning file (core/dereflect.py). The one revision every file of the
 # folder `windowseat/` is fetched at: the commit of the upload. Until it is set the catalog's
-# URLs name UNSET_REVISION and tests/test_dereflect.py fails, so no release ships without it.
+# URLs name UNSET_REVISION and scripts/check_beta_readiness.py reports a BLOCKING item (the release
+# train runs it with --require-beta-ready), so no release ships without it.
 LOCALSR_MODELS_REPO = "HerRei/localsr-models"
 UNSET_REVISION = "revision-not-set"
 LOCALSR_MODELS_REVISION = UNSET_REVISION

@@ -801,8 +801,10 @@ class PatchRunner:
         outputs: dict[int, np.ndarray] = {}
         todo: list[tuple[int, np.ndarray]] = []
         keys: dict[int, tuple] = {}
+        inputs: dict[int, np.ndarray] = {}
         for index in dereflect.tiles_touching(grid, region):
             tile = dereflect.tile_input(work, grid.tiles[index])
+            inputs[index] = tile
             keys[index] = (identity, frame, *model, index, hashlib.sha1(tile).hexdigest())
             found = self.cache.dereflect.get(keys[index])
             if found is None:
@@ -827,7 +829,15 @@ class PatchRunner:
                     self.cache.dereflect, keys[index], output, _DEREFLECT_TILES_KEPT
                 )
         results = {
-            index: dereflect.tile_result(output, grid.side) for index, output in outputs.items()
+            index: dereflect.tile_carry(
+                work[
+                    grid.tiles[index][1] : grid.tiles[index][3],
+                    grid.tiles[index][0] : grid.tiles[index][2],
+                ],
+                inputs[index],
+                output,
+            )
+            for index, output in outputs.items()
         }
         blended = dereflect.blend(grid, results, region)
         crop = dereflect.resize(blended, right - left, bottom - top)

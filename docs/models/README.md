@@ -118,10 +118,14 @@ depth, colour profile, metadata and transparency. Measured on a 16 GB RX 9060 XT
 seconds per tile with every size; on a 16 GB M1 Pro about 2 minutes 40 seconds per tile, most of
 it the VAE on the CPU.
 
-Most photos take two tiles. A photo larger than 768 px on its short edge is seen by the model at
-a reduced size and comes out softer (a 12 MP photo at about a quarter of its size). The
-brightness changes a little and the Qwen VAE softens fine detail. A photo of a reflection itself
-(a mirror, water) is left mostly as it is. Mac and Linux only for now; Windows follows when its
+Most photos take two tiles. The model sees each tile at 768 px (a 12 MP photo at about a quarter
+of its size). LocalSR carries its result back to full size per pixel: where the model changed the
+picture by less than 3 levels it takes the photo's own pixels minus the layer the model removed,
+where it changed it by more than 8 the model's enlarged result, and a smooth mix between. Detail
+outside the reflections is kept (on five test photos 77 to 101 percent of the original's fine
+detail there, against 24 to 91 percent for the model's result alone); inside the areas where a
+reflection was removed the model's 768 px result is used, so they can be softer (21 to 70 percent).
+The brightness changes a little, by up to about 15 levels darker on those photos (mostly under 6). A photo of a reflection itself (a mirror, water) is left mostly as it is. Mac and Linux only for now; Windows follows when its
 editing runtime has LocalSR's change. Photos only.
 
 ## Author credit and checkpoint terms
