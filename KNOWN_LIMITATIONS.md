@@ -149,6 +149,36 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   devices. The memory limits for NVIDIA and AMD cards come from the release's own measurements
   and were not measured by LocalSR. The preview patch runs the model on the square with its own
   tiles, so at a tile edge it can differ slightly from the saved photo.
+- **Reflections** (WindowSeat) is Labs, for photos only, and runs on Mac and Linux, in the
+  editing runtime LocalSR builds with its own change to stable-diffusion.cpp; the Windows
+  editions use upstream's prebuilt runtime and do not offer it yet. On a graphics card it needs
+  16 GB of memory for Large, 12 GB for Medium and 8 GB for Small; on an 8 GB card part of Small
+  streams from system memory and is slower, and with less than 4 GB free on the card the job is
+  refused. It was measured on one card (a 16 GB RX 9060 XT): about 11 to 12 seconds per tile.
+  On a Mac it was measured on a 16 GB M1 Pro: Small runs on a Mac with 16 GB when about 10 GB
+  are free (7.5 GB for the runtime and LocalSR's 2 GB reserve for other apps), Medium needs a
+  Mac with 24 GB, and Large has not been measured on a Mac and is not offered there. A tile takes
+  about 2 minutes 40 seconds on that Mac, most of it the VAE, which runs on the CPU there (on the
+  GPU one tile took about ten minutes). The photo is worked on in the authors' tiles, squares of
+  its short edge with at most four along each side, each seen by the model at 768 px: most
+  photos take two tiles. The model's result is enlarged again for a photo larger than 768 px
+  on its short edge (a 12 MP photo of 4000 × 3000 is seen at about a quarter of its size), so
+  LocalSR takes the photo's own pixels, minus the layer the model removed, wherever the model
+  changed the picture by less than 3 levels, and the model's enlarged result where it changed it
+  by more than 8: on five test photos (1 to 12 MP) the fine detail kept in the unchanged areas
+  rose from 24 to 91 percent of the original's (the model's result alone) to 77 to 101 percent,
+  and its correlation with the original's from 0.37 to 0.78 to 0.80 to 0.92. Inside the areas
+  where a reflection was removed the model's 768 px result is used, so they stay softer: 21 to
+  70 percent of the original's fine detail on the same photos. The whole photo's brightness
+  changes a little (between 2 levels brighter and 15 levels darker on those photos, mostly
+  under 6; darker where a bright reflection was removed), and the Qwen VAE softens fine detail
+  inside the changed areas. A tile seam
+  was seen once. A photo of a reflection itself, in a mirror or on water, is left mostly as it
+  is, and a photo without a reflection still costs its tiles. Small misses part of strong reflections. Every tile starts the runtime and loads the
+  model again; after the first tile the system's file cache holds it. The preview patch runs the
+  whole tiles under its square and waits for Update preview under Automatic. WindowSeat was
+  trained, according to its paper, on the authors' rendered scenes together with photos from
+  COCO and academic reflection-removal datasets, whose terms LocalSR has not re-checked.
 
 ## Image editing
 
@@ -167,8 +197,11 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   while other apps hold the memory. The larger Qwen sizes need 24 GB or more.
   Quick (Lightning, 4 steps) is about nine times faster than Best (40 steps) and follows
   the instruction less reliably when it removes an object or replaces a background.
-  Edits are limited to 512, 768 or 1024 px on the longest side, one image at a
-  time, and the result is a new PNG.
+  Edits are limited to 512, 768 or 1024 px on the longest side, and the result is a
+  new PNG. A batch edits its photos one after another and loads the model again for
+  each one; its time is known before it starts only once two edits of every photo size
+  in it were measured, so a folder of mixed shapes often shows no time until it runs.
+  Photos cannot be added to a running Edit batch.
 - The editing models are separate downloads of 5 to 26 GB. Qwen Image 2.1 is
   not offered for download because its license allows research and evaluation
   only, though you can supply your own local files for Qwen Image Edit 2511,
@@ -198,5 +231,59 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
 - Uninstalling the Store edition can delete its data folder, including settings
   and recipes. Back it up first; downloaded models live in the shared
   `LocalSR/models` folder and survive.
+
+### Portable copies (from v0.7.0-beta)
+
+- A portable copy (the `-portable.zip` downloads, or any copy with the file
+  `LocalSR-portable.txt` beside the app) never updates itself. It reports a new version
+  and opens the download page: unpack the new zip, quit LocalSR, and move `LocalSR-Data`
+  into the new folder.
+- It does not start from a folder it cannot write to (a read-only stick or share, a CD,
+  a zip opened in place): a message says so, and nothing is written. There is no
+  "run without saving" mode: the engines live in the same `next` folder as the queue and
+  the settings, so reading them from the read-only folder while writing elsewhere would
+  need every engine path split from the profile.
+- Model approvals of your own `.pth`, `.pt` and `.ckpt` files are asked again on another
+  computer or account: their key stays with the account (the macOS Keychain, Windows
+  DPAPI, the Linux keyring), never in the folder. On Linux without a keyring, approvals in
+  a portable copy last until LocalSR quits. Approvals in the settings of a folder that
+  someone hands you are always asked again.
+- LocalSR's own files stay in the folder; the system and the graphics driver keep caches
+  of their own. On macOS the window's web data stays in
+  `~/Library/WebKit/com.localsr.desktop.next` (WKWebView's data folder cannot be moved;
+  it holds only the welcome note's "seen" flag), macOS keeps its own preferences and
+  window state for the app, and Core ML keeps compiled models in
+  `~/Library/Caches/localsr-worker`. Windows' and the GPU drivers' shader caches stay
+  where the system keeps them.
+- macOS runs a downloaded app that was not moved in Finder from a random read-only place
+  (App Translocation). LocalSR asks macOS where the original is and keeps its data beside
+  that; if macOS cannot say, the copy runs as an ordinary one with its data in the
+  account. The first start from Downloads can ask for access to the Downloads folder.
+- Windows relies on the WebView2 runtime that Windows 10 and 11 include; a zip cannot
+  install it as the installer does. Starting `LocalSR.exe` from inside the zip without
+  unpacking it shows a message instead.
+- One LocalSR runs at a time. On Windows and macOS a second start of another copy (a
+  portable and an installed one, or two portable ones) brings the running one forward and
+  opens nothing of the other. On Linux, where an AppImage runs from a new place each time,
+  a portable copy has its own single-instance name, so it and an installed copy can run
+  side by side, each with its own data.
+- The Windows CUDA zip holds no engine (over GitHub's 2 GB per file): on its first start
+  the status bar says *No engine yet*, and the window offers to download the CUDA engine
+  into `LocalSR-Data`; Settings > Performance > Engine > Change… imports the release's
+  engine files instead. The Linux zip is the CPU AppImage, which downloads the CUDA or
+  ROCm engine.
+- A graphics engine you downloaded belongs to its version. After you move `LocalSR-Data`
+  into a new version's zip, the copy keeps using it where the new version can run it and
+  offers to download the engine of the new version (*Download* or *Not now*); an in-app
+  update would have brought it along. Until you take it, an engine the new version cannot
+  run leaves the copy on the engine in its zip (the processor's; none in the CUDA zip).
+- A model folder or Save to folder you choose inside the portable folder is stored
+  relative to `LocalSR-Data`, so it moves with the copy (another drive letter, another
+  mount). A folder outside it, and an external FFmpeg or your own model files, are stored
+  as full paths. When the Save to folder is not on this computer, results go to the
+  Desktop until LocalSR quits and a message at start says so; the setting keeps your
+  folder for a computer that has it, until you choose another one.
+- A file over 4 GB cannot go on a FAT32 drive: such a model download is refused before it
+  starts. Use exFAT or NTFS.
 
 - Stopping an H.264 or HEVC export that uses an FFV1 master discards the unfinished output. The streamed macOS system encoder can keep a partial file.

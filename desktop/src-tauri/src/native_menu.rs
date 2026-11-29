@@ -313,6 +313,18 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
     ]
 }
 
+/// The About panel's credits (macOS), with the portable copy's line first in one.
+fn about_credits(portable_copy: bool) -> String {
+    let notice = "This software uses libraries from the FFmpeg project under the LGPLv2.1. \
+                  LocalSR does not own FFmpeg. Corresponding source and third-party notices \
+                  are published with each download.";
+    if portable_copy {
+        format!("{}\n\n{notice}", crate::portable_copy::about_line())
+    } else {
+        notice.into()
+    }
+}
+
 fn build_menu<R: Runtime, M: Manager<R>>(
     manager: &M,
     recipes: &[Recipe],
@@ -337,12 +349,7 @@ fn build_menu<R: Runtime, M: Manager<R>>(
                 }
                 LayoutEntry::Separator => builder.separator(),
                 LayoutEntry::About => builder.about(Some(tauri::menu::AboutMetadata {
-                    credits: Some(
-                        "This software uses libraries from the FFmpeg project under the LGPLv2.1. \
-                         LocalSR does not own FFmpeg. Corresponding source and third-party notices \
-                         are published with each download."
-                            .into(),
-                    ),
+                    credits: Some(about_credits(crate::portable_copy::current().is_some())),
                     ..Default::default()
                 })),
                 LayoutEntry::Services => builder.services(),
@@ -402,6 +409,18 @@ pub fn dispatch(app: &AppHandle, id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_portable_copy_says_where_its_data_is_first_in_the_about_panel() {
+        let installed = super::about_credits(false);
+        assert!(installed.starts_with("This software uses libraries from the FFmpeg project"));
+        assert_eq!(
+            super::about_credits(true),
+            format!(
+                "Portable copy. Its data is in the folder LocalSR-Data beside the app.\n\n{installed}"
+            )
+        );
+    }
+
     use super::*;
 
     fn collect_menu_ids(submenus: &[SubmenuLayout]) -> Vec<String> {
@@ -557,6 +576,27 @@ mod tests {
         unpinned.extend([LayoutEntry::Separator, browse_recipes()]);
         assert_eq!(presets(&recipes, &[]), unpinned);
         assert_eq!(presets(&[], &[]), unpinned);
+    }
+
+    #[test]
+    fn a_pinned_edit_recipe_is_listed_by_its_name() {
+        let edit: Recipe = serde_json::from_value(serde_json::json!({
+            "id": "e", "name": "Colourise prints", "task": "edit", "model_id": "",
+            "output_scale": 1, "tile_size": 0, "halo": 0, "precision": "", "safe_memory": false,
+            "edit_prompt": "Add natural colour", "edit_model_id": "qwen_edit_2511_q2_k",
+            "edit_steps": 0, "edit_max_dimension": 512, "edit_seed": 42
+        }))
+        .unwrap();
+        let recipes = [recipe("a", "Phone photos"), edit];
+        let mut expected = quick_and_best();
+        expected.extend([
+            LayoutEntry::Separator,
+            entry("preset.recipe.e", "Colourise prints", Some("CmdOrCtrl+3")),
+            entry("preset.recipe.a", "Phone photos", Some("CmdOrCtrl+4")),
+            LayoutEntry::Separator,
+            browse_recipes(),
+        ]);
+        assert_eq!(presets(&recipes, &["e", "a"]), expected);
     }
 
     #[test]

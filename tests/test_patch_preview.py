@@ -1002,3 +1002,105 @@ def test_switching_the_patch_off_drops_the_lowlight_analyses(harness, reduced_an
     assert harness.engine.active_model is None
     harness.server._release_patch_colour()
     assert len(harness.server.patch_cache.lowlight) == 0
+
+
+# ---------------------------------------------------------------- Reflections
+
+
+def _glass(harness: Harness) -> None:
+    """A 1500 x 900 photo with structure everywhere: two tiles of 900 px overlap at 600-900."""
+    rng = np.random.default_rng(7)
+    pixels = rng.integers(0, 256, (900, 1500, 3), dtype=np.uint8)
+    harness.image = str(harness.tmp / "glass.png")
+    Image.fromarray(pixels).save(harness.image)
+
+
+def _dereflect_job(harness: Harness, output: Path) -> np.ndarray:
+    harness.server._run_job(
+        "glass-job",
+        {
+            "job_id": "glass-job",
+            "image_path": harness.image,
+            "model_path": "",
+            "output_path": str(output),
+            "scratch_directory": str(harness.tmp / "scratch"),
+            "output_format": "png",
+            "device": "mps",
+            "precision": "fp32",
+            "tile_size": 256,
+            "halo": 16,
+            "jpeg_quality": 95,
+            "preserve_metadata": False,
+            "safe_memory": True,
+            "output_scale": 1,
+            "preview_enabled": False,
+            "neural_engine": False,
+            "stages": [_dereflect_stage(harness)],
+        },
+    )
+    with Image.open(output) as saved:
+        return np.asarray(saved.convert("RGB")).astype(np.int16)
+
+
+def _dereflect_stage(harness: Harness) -> dict:
+    return {
+        "kind": "dereflect",
+        "step": "dereflect",
+        "model_id": "windowseat_q2",
+        "model_path": str(harness.tmp / "windowseat-reflection"),
+    }
+
+
+@pytest.fixture
+def glass(monkeypatch, harness):
+    """The fake runtime of test_dereflect, which darkens the bright half of every pixel value."""
+    from test_dereflect import _Tiles, install_stub_runtime
+
+    install_stub_runtime(monkeypatch, harness.tmp)
+
+    from localsr.core import image_edit
+
+    tiles = _Tiles(lambda tile: np.where(tile > 128, tile - 40, tile).astype(np.uint8))
+    monkeypatch.setattr(image_edit.subprocess, "Popen", tiles)
+    _glass(harness)
+    (harness.tmp / "scratch").mkdir(exist_ok=True)
+    return tiles
+
+
+@pytest.mark.parametrize("x", [40, 640])
+def test_the_dereflect_square_equals_the_job(harness, glass, x):
+    """Also on the overlap of two tiles, where the square needs both."""
+    job = _dereflect_job(harness, harness.tmp / f"glass-{x}.png")
+    started = len(glass.commands)
+    messages = harness.run(
+        [_dereflect_stage(harness)],
+        device="mps",
+        region={"x": x, "y": 300, "width": 192, "height": 192},
+    )
+    assert _types(messages)[-1] == "patch_completed"
+    square = _png(_done(messages)[0]).astype(np.int16)
+    assert square.shape == (192, 192, 3)
+    assert np.abs(square - job[300:492, x : x + 192]).max() <= 2
+    # The square's padded box touches one tile at x=40 and both at x=640.
+    assert len(glass.commands) - started == (1 if x == 40 else 2)
+
+
+def test_moving_the_square_inside_a_tile_runs_nothing(harness, glass):
+    stage = _dereflect_stage(harness)
+    first = harness.run(
+        [stage], device="mps", region={"x": 40, "y": 30, "width": 192, "height": 192}
+    )
+    assert [m["data"]["cached"] for m in _done(first)] == [False]
+    assert len(glass.commands) == 1
+    moved = harness.run(
+        [stage], device="mps", region={"x": 300, "y": 400, "width": 192, "height": 192}
+    )
+    assert [m["data"]["cached"] for m in _done(moved)] == [True]
+    assert len(glass.commands) == 1
+    # Onto the overlap: only the second tile runs.
+    harness.run([stage], device="mps", region={"x": 640, "y": 400, "width": 192, "height": 192})
+    assert len(glass.commands) == 2
+    # A job lets go of the kept tiles: a new square in the first tile runs it again.
+    harness.server._release_lowlight_analyses()
+    harness.run([stage], device="mps", region={"x": 200, "y": 200, "width": 192, "height": 192})
+    assert len(glass.commands) == 3

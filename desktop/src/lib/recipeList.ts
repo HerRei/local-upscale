@@ -1,12 +1,14 @@
 import { customModels, defaultCustomModelName } from './customModels';
+import { editFamilyLabel, editSpeedAddon, editStepsFor, editVariantName } from './editing';
 import { outputSummary } from './enhancePanel';
 import { fixStageKind, FIX_ROW_LABELS } from './fixStages';
 import { displayName, fixesOf, pendingDownloads, resolvePlan, type PlanStage } from './plan';
 import { planLine, slowMotionName } from './planLine';
-import { isRestoreRecipe, recipeFixStages, recipeSettingsPatch } from './recipes';
+import { editRecipeLine, isRestoreRecipe, recipeFixStages, recipeSettingsPatch } from './recipes';
 import type { Workflow } from './workflows';
 import type {
   AppSnapshot,
+  EditModel,
   FixKind,
   FixStageSelection,
   MediaKind,
@@ -85,6 +87,7 @@ export function recipePlanLine(
   recipe: Recipe,
   catalog: Pick<AppSnapshot['catalog'], 'models'>,
 ): string {
+  if (recipe.task === 'edit') return editRecipeLine(recipe);
   const restoring = isRestoreRecipe(recipe);
   const isVideo = recipe.task === 'video';
   const temporalVideo =
@@ -320,18 +323,38 @@ function isRecipeItem(item: Recipe | WorkflowEntry): item is Recipe {
   return 'task' in item;
 }
 
-/** Match recipes or workflows where every typed word appears in name, plan line, or models. */
+/** The edit model's name in the library: `Qwen Image Edit 2511 · Compact`. */
+function editModelLabel(model: EditModel): string {
+  return model.model_id === '__custom__'
+    ? 'Your own edit model'
+    : `${editFamilyLabel(model.family)} · ${editVariantName(model)}`;
+}
+
+/**
+ * Match recipes or workflows where every typed word appears in name, plan line, or models. An
+ * Edit recipe matches its whole instruction and its model's names (`editModels`).
+ */
 export function searchRecipes<T extends Recipe | WorkflowEntry>(
   items: readonly T[],
   query: string,
   catalog: CatalogSubset,
+  editModels: readonly EditModel[] = [],
 ): T[] {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   if (words.length === 0) return [...items];
 
   return items.filter((item) => {
     let text: string;
-    if (isRecipeItem(item)) {
+    if (isRecipeItem(item) && item.task === 'edit') {
+      const model = editModels.find((entry) => entry.model_id === item.edit_model_id);
+      text = [
+        item.name,
+        item.edit_prompt ?? '',
+        ...(model ? [model.name, editModelLabel(model)] : []),
+      ]
+        .join(' ')
+        .toLowerCase();
+    } else if (isRecipeItem(item)) {
       const ids = new Set<string>();
       for (const stage of item.stages ?? []) {
         if (stage.model_id) ids.add(stage.model_id);
@@ -522,12 +545,66 @@ function stageModelLabel(stage: PlanStage, previewSettings: UiSettings): string 
   return '';
 }
 
+interface EditRecipeStep {
+  model: EditModel | undefined;
+  addon: EditModel | undefined;
+  step: RecipeDetailStep;
+}
+
+/**
+ * The one step of an Edit recipe: its bundle from `snapshot.edit` and, in Quick, the Lightning
+ * add-on, with what is still to download.
+ */
+function editRecipeStep(recipe: Recipe, snapshot: AppSnapshot): EditRecipeStep {
+  const custom = recipe.edit_model_id === '__custom__';
+  const model = custom
+    ? (snapshot.edit.custom_model ?? undefined)
+    : snapshot.edit.models.find((entry) => entry.model_id === recipe.edit_model_id);
+  const addon =
+    recipe.edit_speed === 'lightning'
+      ? editSpeedAddon(model, snapshot.edit.addons, snapshot.engine?.features ?? [])
+      : undefined;
+  const missing = (entry: EditModel | undefined): number =>
+    entry && !entry.installed
+      ? entry.total_size_bytes || entry.files.reduce((total, file) => total + file.size_bytes, 0)
+      : 0;
+  return {
+    model,
+    addon,
+    step: {
+      name: 'Edit',
+      modelName: custom
+        ? 'Your own edit model'
+        : model
+          ? editModelLabel(model)
+          : 'No longer listed',
+      downloadBytes: custom ? 0 : missing(model) + missing(addon),
+      needsFile: custom && !model?.installed,
+    },
+  };
+}
+
+/** `512 px · 4 steps · Seed 42`: the saved size, the steps that will run, the seed. */
+function editRecipeRun(recipe: Recipe, model: EditModel | undefined, addon?: EditModel): string {
+  const steps = model
+    ? editStepsFor({ edit_steps: recipe.edit_steps ?? 0 }, model, recipe.edit_speed ?? null, addon)
+    : recipe.edit_steps || 0;
+  return [
+    recipe.edit_max_dimension ? `${recipe.edit_max_dimension} px` : '',
+    steps ? `${steps} step${steps === 1 ? '' : 's'}` : '',
+    recipe.edit_seed !== undefined ? `Seed ${recipe.edit_seed}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
 /** Total missing downloadable model bytes for a saved recipe. */
 export function recipeMissingBytes(
   recipe: Recipe,
   snapshot: AppSnapshot,
   settings: UiSettings,
 ): number {
+  if (recipe.task === 'edit') return editRecipeStep(recipe, snapshot).step.downloadBytes;
   const { stages } = recipeStagesForDetail(recipe, snapshot, settings);
   return pendingDownloads(stages).bytes;
 }
@@ -538,6 +615,18 @@ export function recipeDetails(
   snapshot: AppSnapshot,
   settings: UiSettings,
 ): RecipeDetails {
+  if (recipe.task === 'edit') {
+    const { model, addon, step } = editRecipeStep(recipe, snapshot);
+    return {
+      steps: [step],
+      // An edit writes a PNG beside the others in Save to; a recipe does not choose it.
+      output: '',
+      quality:
+        recipe.edit_speed === 'lightning' ? 'Quick' : recipe.edit_speed === 'full' ? 'Best' : '',
+      run: editRecipeRun(recipe, model, addon),
+      downloadBytes: step.downloadBytes,
+    };
+  }
   const { previewSettings, stages } = recipeStagesForDetail(recipe, snapshot, settings);
   const names = planLine(
     stages,

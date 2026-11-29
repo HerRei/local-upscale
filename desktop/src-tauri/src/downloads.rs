@@ -428,6 +428,12 @@ fn check_summed_disk_space_locked(
         .values()
         .filter(|entry| entry.status == DownloadPhase::Downloading)
         .flat_map(|entry| entry.planned_files.iter());
+    if let Some(refusal) = extra_files
+        .iter()
+        .find_map(|file| crate::disk_room::fat_refusal(check_dir, file.expected_size))
+    {
+        return Err(AppError::Download(refusal.into()));
+    }
     let mut unique: HashMap<&Path, &PlannedFile> = HashMap::new();
     for file in running_files.chain(extra_files.iter()) {
         unique.entry(file.destination.as_path()).or_insert(file);
@@ -1712,7 +1718,7 @@ mod tests {
     }
 
     #[test]
-    fn declared_cc_by_downloads_do_not_unlock_unresolved_face_weights() {
+    fn declared_cc_by_downloads_are_policy_valid_and_no_weights_have_unresolved_rights() {
         let manifest: crate::types::CatalogManifest =
             serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
         for id in ["realplksr_hfa2k_anime_x4", "realplksr_nomoswebphoto_x4"] {
@@ -1729,12 +1735,14 @@ mod tests {
                 .validate_policy(false)
                 .is_ok());
         }
-        for id in ["hat_s_x4_face", "hat_l_x4_face"] {
-            let model = manifest.models.iter().find(|m| m.model_id == id).unwrap();
-            assert_eq!(model.commercial_use_allowed, None);
-            assert!(DownloadTarget::Image(Box::new(model.clone()))
-                .validate_policy(true)
-                .is_err());
+        // No checkpoint with unresolved rights ships in the catalog.
+        for model in &manifest.models {
+            assert!(
+                model.commercial_use_allowed.is_some(),
+                "{} has unresolved rights",
+                model.model_id
+            );
+            assert!(!model.model_id.ends_with("_face"), "{}", model.model_id);
         }
     }
 
@@ -2753,6 +2761,38 @@ mod tests {
             too_tight
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_file_over_4_gb_is_refused_on_a_fat32_drive_before_the_download_starts() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = |size: u64| PlannedFile {
+            destination: directory.path().join("edit.gguf"),
+            partial: directory.path().join("edit.gguf.part"),
+            expected_size: size,
+        };
+        let env = DownloadEnv {
+            allow_local_http: true,
+            available_space_override: Some(u64::MAX / 2),
+            retry_clock: None,
+        };
+        let check = |size: u64| {
+            check_summed_disk_space_locked(&HashMap::new(), &[file(size)], directory.path(), env)
+        };
+        crate::disk_room::set_test_fat(true);
+        let refused = check(12_000_000_000).unwrap_err().to_string();
+        let small = check(crate::disk_room::FAT32_FILE_LIMIT);
+        crate::disk_room::set_test_fat(false);
+        assert!(
+            refused.contains(
+                "This drive is formatted as FAT32 and cannot hold a file over 4 GB. Format it \
+                 as exFAT, or choose a model folder on another drive under Settings › Storage."
+            ),
+            "{refused}"
+        );
+        assert!(small.is_ok());
+        // exFAT, NTFS and the others hold it.
+        assert!(check(12_000_000_000).is_ok());
     }
 
     #[test]

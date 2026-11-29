@@ -278,6 +278,10 @@ const api = vi.hoisted(() => ({
   listenForStateChange: vi.fn(async (_callback: () => void) => () => undefined),
   listenForNativeMenu: vi.fn(async (_handler: (action: string) => void) => () => undefined),
   listenForLaunchIntent: vi.fn(async (_handler: () => void) => () => undefined),
+  listenForSecondCopy: vi.fn(
+    async (_handler: (copy: { other_path: string; own_path: string }) => void) => () => undefined,
+  ),
+  revealDataFolder: vi.fn(async () => undefined),
   listenForFileDrops: vi.fn(
     async (_handlers: { hover: (active: boolean) => void; drop: (paths: string[]) => void }) =>
       () =>
@@ -347,6 +351,7 @@ vi.mock('./lib/jobPlanClient', async (importOriginal) => {
       hasAudio: options.has_audio === null ? undefined : options.has_audio,
       maskedSteps: options.masked_steps ?? [],
       features: snapshot.engine?.features ?? [],
+      stepModels: snapshot.edit.step_models ?? [],
     });
   };
   planFetch.defaultImpl = defaultFetchPlan;
@@ -708,6 +713,7 @@ describe('Edit task', () => {
     await user.click(start);
     expect(api.startEdit).toHaveBeenCalledWith({
       media_id: 'photo',
+      media_ids: ['photo'],
       model_id: 'qwen_edit_2511_q3_k_s',
       prompt: 'Make the sky dramatic',
       runtime_path: '/engine/edit/sd-cli',
@@ -1253,7 +1259,11 @@ describe('Edit quality', () => {
     const snapshot = qualitySnapshot(16, ['model', 'file']);
     snapshot.settings.edit_speed = 'lightning';
     snapshot.settings.edit_seed = 7777;
-    await mountWith(snapshot);
+    const user = await mountWith(snapshot);
+    // No instruction, no time: Start could not run yet.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(footCost()?.trim() ?? '').not.toContain('about');
+    await user.type(screen.getByLabelText('What to change'), 'Warmer light');
     await waitFor(() => expect(footCost()?.trim()).toBe('about 2:20'), { timeout: 4000 });
     // A timer left by an earlier test may also have asked; this app asked for this one.
     expect(api.estimateEdit.mock.calls.map(([input]) => input)).toContainEqual(
@@ -2464,16 +2474,15 @@ describe('LocalSR desktop interface', () => {
     );
   }, 20_000);
 
-  it('offers no recipe saving for Edit, which recipes cannot hold', async () => {
+  it('offers Edit recipe saving only once there is an instruction', async () => {
     const snapshot = readySnapshot([image('first', true)]);
     snapshot.settings = { ...snapshot.settings, task: 'edit' };
     const user = await mountWith(snapshot);
 
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
-    expect(
-      (screen.getByRole('button', { name: 'Save current as recipe…' }) as HTMLButtonElement)
-        .disabled,
-    ).toBe(true);
+    const save = screen.getByRole('button', { name: 'Save current as recipe…' });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    expect(save.getAttribute('title')).toBe('Write what to change first.');
   }, 20_000);
 
   it('lights up a saved recipe while its settings are applied', async () => {
@@ -2543,6 +2552,158 @@ describe('LocalSR desktop interface', () => {
       expect.objectContaining({ id: 'phone', name: 'Phone photos', output_scale: 2 }),
     );
   }, 20_000);
+
+  describe('Edit recipes', () => {
+    const instruction =
+      'Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.';
+    const colourise = (overrides: Partial<Recipe> = {}): Recipe => ({
+      id: 'colourise',
+      name: 'Colourise prints',
+      task: 'edit',
+      model_id: '',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp32',
+      safe_memory: false,
+      output_format: 'png',
+      edit_prompt: instruction,
+      edit_model_id: 'qwen_edit_2511_q2_k',
+      edit_speed: 'lightning',
+      edit_steps: 0,
+      edit_max_dimension: 512,
+      edit_seed: 42,
+      ...overrides,
+    });
+    const editHost = (recipes: Recipe[] = []) => {
+      const snapshot = qualitySnapshot(16, ['model', 'file']);
+      snapshot.settings.edit_speed = 'lightning';
+      snapshot.settings.edit_seed = 9;
+      snapshot.settings.edit_steps = 0;
+      snapshot.recipes = recipes;
+      return snapshot;
+    };
+    const field = () => screen.getByLabelText('What to change') as HTMLTextAreaElement;
+    const menuRow = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name}`) });
+    const openMenu = (user: ReturnType<typeof userEvent.setup>) =>
+      user.click(screen.getByRole('button', { name: 'Recipes' }));
+    const applyFromMenu = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+      await openMenu(user);
+      await user.click(menuRow(name));
+      await waitFor(() => expect(screen.queryByRole('group', { name: 'Recipes' })).toBeNull());
+    };
+
+    it('saves the instruction and the six settings, and the row is active', async () => {
+      const snapshot = editHost();
+      const user = await mountWith(snapshot);
+      api.saveRecipe.mockImplementationOnce(async (recipe: Recipe) => {
+        api.refreshSnapshot.mockResolvedValue({
+          ...structuredClone(snapshot),
+          recipes: [recipe],
+        });
+      });
+      await user.type(field(), `  ${instruction}`);
+      await openMenu(user);
+      await user.click(screen.getByRole('button', { name: 'Save current as recipe…' }));
+      await user.type(screen.getByRole('textbox', { name: 'Recipe name' }), 'Colourise prints');
+      await user.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
+      const saved = api.saveRecipe.mock.calls[0][0] as Recipe;
+      expect(saved).toMatchObject({
+        name: 'Colourise prints',
+        task: 'edit',
+        model_id: '',
+        precision: 'fp32',
+        tile_size: 256,
+        edit_prompt: instruction,
+        edit_model_id: 'qwen_edit_2511_q2_k',
+        edit_speed: 'lightning',
+        edit_steps: 0,
+        edit_max_dimension: 512,
+        edit_seed: 9,
+      });
+      for (const key of [
+        'edit_text_encoder',
+        'edit_vae',
+        'edit_vram_limit_mb',
+        'edit_allow_any_size',
+        'output_directory',
+        'device_id',
+      ]) {
+        expect(saved).not.toHaveProperty(key);
+      }
+      await waitFor(() => expect(api.refreshSnapshot).toHaveBeenCalled());
+      // The menu stays open after Save.
+      if (!screen.queryByRole('group', { name: 'Recipes' })) await openMenu(user);
+      const row = await screen.findByRole('button', { name: /^Colourise prints/ });
+      expect(row.getAttribute('aria-pressed')).toBe('true');
+      expect(row.textContent).toContain('Edit · Add natural colour to this black-and-white photo…');
+    }, 20_000);
+
+    it('switches from Upscale & restore to Edit, fills the field and saves the settings once', async () => {
+      const snapshot = editHost([colourise()]);
+      snapshot.settings.task = 'upscale';
+      const user = await mountWith(snapshot);
+      api.saveSettings.mockClear();
+      await applyFromMenu(user, 'Colourise prints');
+      await waitFor(() => expect(field().value).toBe(instruction));
+      expect(api.saveSettings).toHaveBeenCalledTimes(1);
+      expect(api.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({
+          task: 'edit',
+          edit_model_id: 'qwen_edit_2511_q2_k',
+          edit_speed: 'lightning',
+          edit_steps: 0,
+          edit_max_dimension: 512,
+          edit_seed: 42,
+          recipe_recent: ['colourise'],
+        }),
+      );
+      await openMenu(user);
+      expect(menuRow('Colourise prints').getAttribute('aria-pressed')).toBe('true');
+    }, 20_000);
+
+    it('replaces typed text so that undo in the field brings it back', async () => {
+      const user = await mountWith(editHost([colourise({ edit_prompt: 'Remove [the stamp].' })]));
+      await user.type(field(), 'My own words');
+      await applyFromMenu(user, 'Colourise prints');
+      // The brackets are the user's words, not a slot.
+      expect(field().value).toBe('Remove [the stamp].');
+      expect(field().selectionStart).toBe(field().selectionEnd);
+      await user.keyboard('{Control>}z{/Control}');
+      expect(field().value).toBe('My own words');
+    }, 20_000);
+
+    it('offers Update after the seed changes and saves it under the same id', async () => {
+      const user = await mountWith(editHost([colourise()]));
+      await applyFromMenu(user, 'Colourise prints');
+      await user.click(screen.getByRole('button', { name: /Advanced.*Size, steps, seed/ }));
+      await fireEvent.change(screen.getByLabelText('Seed'), { target: { value: '43' } });
+      await openMenu(user);
+      await user.click(screen.getByRole('button', { name: 'Update “Colourise prints”' }));
+      await waitFor(() => expect(api.saveRecipe).toHaveBeenCalledTimes(1));
+      expect(api.saveRecipe).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'colourise',
+          name: 'Colourise prints',
+          task: 'edit',
+          edit_prompt: instruction,
+          edit_seed: 43,
+        }),
+      );
+    }, 20_000);
+
+    it('keeps the model when the catalog no longer has the bundle, and sets the instruction', async () => {
+      const user = await mountWith(editHost([colourise({ edit_model_id: 'qwen_edit_2509_q4' })]));
+      api.saveSettings.mockClear();
+      await applyFromMenu(user, 'Colourise prints');
+      await waitFor(() => expect(field().value).toBe(instruction));
+      expect(api.saveSettings).toHaveBeenCalledTimes(1);
+      expect(api.saveSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ edit_model_id: 'qwen_edit_2511_q2_k', edit_seed: 42 }),
+      );
+    }, 20_000);
+  });
 
   it('exposes image recipes, hardware controls, and installed face companions', async () => {
     const user = await mountWith(readySnapshot());
@@ -3899,15 +4060,212 @@ describe('LocalSR desktop interface', () => {
       );
     });
 
-    it('keeps Edit to one primary button that explains why', async () => {
-      const snapshot = editSnapshot(32);
-      snapshot.media = [image('photo', true), image('other')];
-      snapshot.settings.task = 'edit';
-      await mountWith(snapshot);
-      expect(startButtons().map((b) => b.textContent?.trim())).toEqual(['Edit selected']);
-      expect(startButtons()[0].getAttribute('title')).toBe(
-        'Edit processes only “photo.png”; batches are not supported yet.',
-      );
+    describe('Edit batch', () => {
+      const batch = (media: MediaItem[], installed: ('model' | 'file')[] = ['model', 'file']) => {
+        const snapshot = qualitySnapshot(16, installed);
+        snapshot.settings.edit_speed = 'lightning';
+        snapshot.media = media;
+        return snapshot;
+      };
+      const two = () => [image('photo', true), image('other')];
+      const typeInstruction = (user: ReturnType<typeof userEvent.setup>) =>
+        user.type(screen.getByLabelText('What to change'), 'Add natural colour');
+      const footCost = () =>
+        document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+      it('offers Only this one and Edit all 2, the second primary and last', async () => {
+        const user = await mountWith(batch(two()));
+        await typeInstruction(user);
+        expect(startButtons().map((b) => b.textContent?.trim())).toEqual([
+          'Only this one',
+          'Edit all 2',
+        ]);
+        expect(startButtons()[0].classList).not.toContain('primary');
+        expect(startButtons()[1].classList).toContain('primary');
+        expect(startButtons()[1].getAttribute('title')).toBe(
+          'Edits 2 photos one after another, each with this instruction and seed 42.',
+        );
+      });
+
+      it('sends one start_edit with every photo for Edit all and remembers the scope', async () => {
+        const snapshot = batch(two());
+        snapshot.settings.batch_mode = false;
+        const user = await mountWith(snapshot);
+        await typeInstruction(user);
+        await user.click(screen.getByRole('button', { name: 'Edit all 2' }));
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+        expect(api.startEdit).toHaveBeenCalledWith(
+          expect.objectContaining({
+            media_ids: ['photo', 'other'],
+            prompt: 'Add natural colour',
+            seed: 42,
+          }),
+        );
+        expect(api.saveSettings).toHaveBeenCalledWith(
+          expect.objectContaining({ batch_mode: true }),
+        );
+        expect(api.startJobs).not.toHaveBeenCalled();
+      });
+
+      it('sends only the open photo for Only this one', async () => {
+        const snapshot = batch(two());
+        snapshot.settings.batch_mode = true;
+        const user = await mountWith(snapshot);
+        await typeInstruction(user);
+        await user.click(screen.getByRole('button', { name: 'Only this one' }));
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+        expect(api.startEdit).toHaveBeenCalledWith(
+          expect.objectContaining({ media_id: 'photo', media_ids: ['photo'] }),
+        );
+      });
+
+      it('disables both buttons until there is an instruction', async () => {
+        await mountWith(batch(two()));
+        const [one, all] = startButtons();
+        expect([one.textContent?.trim(), all.textContent?.trim()]).toEqual([
+          'Only this one',
+          'Edit all 2',
+        ]);
+        for (const button of [one, all]) {
+          expect(button.disabled).toBe(true);
+          expect(button.getAttribute('title')).toBe('Write what to change first.');
+        }
+      });
+
+      it('downloads the Lightning file first when it is missing', async () => {
+        const user = await mountWith(batch(two(), ['model']));
+        await typeInstruction(user);
+        const [one, all] = startButtons();
+        expect(one.getAttribute('title')).toBe('Downloads 850 MB first.');
+        expect(all.textContent?.trim()).toBe('Download 850 MB, then edit all 2');
+        await user.click(all);
+        await waitFor(() =>
+          expect(api.downloadModel).toHaveBeenCalledWith('qwen_edit_2511_lightning_4step', false),
+        );
+      });
+
+      it('counts only the photos when videos are in the list', async () => {
+        const user = await mountWith(batch([image('photo', true), video('clip'), image('other')]));
+        await typeInstruction(user);
+        const all = screen.getByRole('button', { name: 'Edit all 2' });
+        expect(all.getAttribute('title')).toBe(
+          '2 image items can be queued with this setup; select the other media type to configure it separately.',
+        );
+      });
+
+      it('puts the count on the cost line for a batch, and not after Only this one', async () => {
+        api.estimateEdit.mockImplementation(
+          async (input: StartEditInput) => 140 * (input.media_ids?.length ?? 1),
+        );
+        const snapshot = batch(two());
+        snapshot.settings.batch_mode = true;
+        const user = await mountWith(snapshot);
+        // The host keeps what the window saved.
+        api.refreshSnapshot.mockImplementation(async () => ({
+          ...structuredClone(snapshot),
+          settings: structuredClone(api.saveSettings.mock.lastCall?.[0] ?? snapshot.settings),
+        }));
+        await typeInstruction(user);
+        await waitFor(() => expect(footCost()).toBe('about 4:40 for 2 edits'), { timeout: 4000 });
+        expect(api.estimateEdit).toHaveBeenCalledWith(
+          expect.objectContaining({ media_ids: ['photo', 'other'] }),
+        );
+        await user.click(screen.getByRole('button', { name: 'Only this one' }));
+        await waitFor(() => expect(footCost()).toBe('about 2:20'), { timeout: 4000 });
+      });
+
+      it('offers no start and nothing to add while a queue of edits runs', async () => {
+        const running = (media: string, status: JobRecord['status']): JobRecord => ({
+          id: `job-${media}`,
+          media_id: media,
+          media_name: `${media}.png`,
+          media_kind: 'image',
+          status,
+          progress: 0,
+          output_path: '',
+          error: '',
+          created_at: 1,
+        });
+        const snapshot = batch([image('photo', true), image('other'), image('third')]);
+        snapshot.settings.batch_mode = true;
+        snapshot.runtime.active_job_id = 'job-photo';
+        snapshot.jobs = [running('photo', 'running'), running('other', 'queued')];
+        await mountWith(snapshot);
+        expect(startButtons()).toEqual([]);
+        expect(screen.getByRole('button', { name: 'Cancel queue' })).toBeTruthy();
+        const add = screen.queryByRole('button', { name: /^Add .* to queue$/ });
+        expect(add === null || (add as HTMLButtonElement).disabled).toBe(true);
+      });
+
+      it('after a stop, edits the other 3 of 5 with the same settings until something changes', async () => {
+        const photos = [1, 2, 3, 4, 5].map((n) => image(`p${n}`, n === 1));
+        const snapshot = batch(photos);
+        snapshot.settings.batch_mode = true;
+        const ended = (n: number, status: JobRecord['status']): JobRecord => ({
+          id: `edit-${n}`,
+          media_id: `p${n}`,
+          media_name: `p${n}.png`,
+          media_kind: 'image',
+          status,
+          progress: status === 'completed' ? 100 : 0,
+          output_path: status === 'completed' ? `/out/p${n}_localsr_edit_0000000${n}.png` : '',
+          error: '',
+          created_at: n,
+          model_id: 'qwen_edit_2511_q2_k',
+        });
+        const user = await mountWith(snapshot);
+        await typeInstruction(user);
+        // The batch ran two edits, then Cancel queue stopped it.
+        const stopped = structuredClone(snapshot);
+        stopped.jobs = [
+          ended(1, 'completed'),
+          ended(2, 'completed'),
+          ended(3, 'cancelled'),
+          ended(4, 'cancelled'),
+          ended(5, 'cancelled'),
+        ];
+        api.refreshSnapshot.mockResolvedValue(structuredClone(stopped));
+        await user.click(screen.getByRole('button', { name: 'Edit all 5' }));
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1));
+        const rest = await screen.findByRole('button', { name: 'Edit the other 3' });
+        expect(startButtons().map((b) => b.textContent?.trim())).toEqual([
+          'Only this one',
+          'Edit all 5',
+          'Edit the other 3',
+        ]);
+        expect(rest.classList).toContain('primary');
+        expect(startButtons()[1].classList).not.toContain('primary');
+        expect(rest.getAttribute('title')).toBe(
+          'Edits the 3 photos of the last batch that have no result yet, with this instruction and seed 42.',
+        );
+        await user.click(rest);
+        await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(2));
+        expect(api.startEdit).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            media_ids: ['p3', 'p4', 'p5'],
+            prompt: 'Add natural colour',
+            seed: 42,
+          }),
+        );
+        // Another seed is another batch: the offer goes.
+        await screen.findByRole('button', { name: 'Edit the other 3' });
+        await user.click(screen.getByRole('button', { name: /Advanced.*Size, steps, seed/ }));
+        const seed = screen.getByLabelText('Seed') as HTMLInputElement;
+        await fireEvent.change(seed, { target: { value: '43' } });
+        await waitFor(() =>
+          expect(screen.queryByRole('button', { name: 'Edit the other 3' })).toBeNull(),
+        );
+        await fireEvent.change(seed, { target: { value: '42' } });
+        await screen.findByRole('button', { name: 'Edit the other 3' });
+        // So does a changed list.
+        const shorter = structuredClone(stopped);
+        shorter.media = shorter.media.filter((media) => media.id !== 'p5');
+        api.refreshSnapshot.mockResolvedValue(shorter);
+        (api.listenForStateChange.mock.calls[0][0] as () => void)();
+        await waitFor(() =>
+          expect(screen.queryByRole('button', { name: /^Edit the other/ })).toBeNull(),
+        );
+      });
     });
 
     it('puts the scope after the download note and the note in the tooltip of Only this one', async () => {
@@ -8955,6 +9313,46 @@ describe('Model folder and Windows CPU GPU download notice', () => {
   });
 });
 
+describe('portable copy', () => {
+  it('says which copy this window is when another copy is started from another place', async () => {
+    let secondCopy: ((copy: { other_path: string; own_path: string }) => void) | undefined;
+    api.listenForSecondCopy.mockImplementationOnce(async (handler) => {
+      secondCopy = handler;
+      return () => undefined;
+    });
+    await mountWith(readySnapshot([image('photo', true)]));
+    await waitFor(() => expect(secondCopy).toBeDefined());
+    secondCopy!({ other_path: 'C:\\Program Files\\LocalSR', own_path: 'E:\\LocalSR' });
+    const dialog = await screen.findByRole('dialog', {
+      name: 'Only one LocalSR can run at a time',
+    });
+    expect(dialog.textContent).toContain(
+      'You started another copy from C:\\Program Files\\LocalSR. This window belongs to the copy in E:\\LocalSR, which has its own settings and models. Quit it to use the other one.',
+    );
+  });
+
+  it('shows the data folder in Settings and reveals it through the host', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.portable = {
+      data_directory: '/Volumes/Stick/LocalSR/LocalSR-Data',
+      folder_name: 'LocalSR-Data',
+      free_bytes: 41_000_000_000,
+    };
+    const user = await mountWith(snapshot);
+    await chooseMenuItem('app.settings');
+    const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
+    const refreshes = api.refreshSnapshot.mock.calls.length;
+    await user.click(within(settingsDialog).getByRole('tab', { name: 'Storage' }));
+    // The free space is read again when Storage opens.
+    await waitFor(() => expect(api.refreshSnapshot.mock.calls.length).toBeGreaterThan(refreshes));
+    expect(within(settingsDialog).getByText('41.0 GB free on this drive')).toBeTruthy();
+    await user.click(
+      within(settingsDialog).getByRole('button', { name: /^Show the data folder in / }),
+    );
+    expect(api.revealDataFolder).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Engine manager UI and recommendation card', () => {
   function windowsCpuSnapshot(): AppSnapshot {
     const snapshot = readySnapshot([image('photo', true)]);
@@ -8997,6 +9395,52 @@ describe('Engine manager UI and recommendation card', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Engine' });
     expect(within(dialog).getByText('NVIDIA CUDA')).toBeTruthy();
     expect(within(dialog).getByText('Recommended')).toBeTruthy();
+  });
+
+  it("offers a moved portable folder this version's engine and takes Not now for it", async () => {
+    const snapshot = windowsCpuSnapshot();
+    snapshot.settings.gpu_download_notice_dismissed = true;
+    snapshot.engines!.installed.push({
+      id: 'windows-x86_64-cuda-old',
+      backend: 'cuda',
+      bundled: false,
+      active: true,
+      path: '/LocalSR-Data/next/engines/windows-x86_64-cuda-old',
+    });
+    snapshot.engines!.offer_after_move = 'cuda';
+    const user = await mountWith(snapshot);
+    const cardText =
+      'Your NVIDIA engine came with an earlier version of LocalSR. Download the one for this version (4.6 GB).';
+    const card = (await screen.findByText(cardText)).closest(
+      '.engine-recommendation-card',
+    ) as HTMLElement;
+    await user.click(within(card).getByRole('button', { name: 'Download' }));
+    expect(api.installEngine).toHaveBeenCalledWith('cuda');
+    await user.click(within(card).getByRole('button', { name: 'Not now' }));
+    await waitFor(() => expect(api.dismissGpuDownloadNotice).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(cardText)).toBeNull();
+  });
+
+  it('guides a copy without any engine to download or import its own', async () => {
+    const snapshot = windowsCpuSnapshot();
+    snapshot.engines!.bundled_backend = 'cuda';
+    snapshot.engines!.active_backend = 'cuda';
+    snapshot.engines!.installed = [];
+    const user = await mountWith(snapshot);
+    const card = (
+      await screen.findByText(
+        'This copy has no engine yet. Download the NVIDIA engine (4.6 GB), or import its files under Settings › Performance › Engine.',
+      )
+    ).closest('.engine-recommendation-card') as HTMLElement;
+    await user.click(within(card).getByRole('button', { name: 'Download' }));
+    expect(api.installEngine).toHaveBeenCalledWith('cuda');
+    // The Engine dialog names the copy's engine and imports one from files.
+    await chooseMenuItem('app.settings');
+    const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
+    await user.click(within(settingsDialog).getByRole('tab', { name: 'Performance' }));
+    await user.click(within(settingsDialog).getByRole('button', { name: 'Change…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Engine' });
+    expect(within(dialog).getByRole('button', { name: 'Import engine from file…' })).toBeTruthy();
   });
 
   it('hides the engine recommendation card while the update notice is visible', async () => {
@@ -14041,6 +14485,402 @@ describe('Low light', () => {
       await user.click(screen.getByRole('button', { name: 'See it on this photo' }));
       await waitFor(() =>
         expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', true),
+      );
+    });
+  });
+});
+
+describe('Reflections', () => {
+  const GIB = 1024 ** 3;
+  const stored = (model = 'windowseat_q3') => ({ step: 'dereflect', model_id: model });
+  /**
+   * A photo at 4× on an engine that lists Reflections, on a card of `memory` GiB. The sizes
+   * named in `installed` are on the disk.
+   */
+  function glassSnapshot(memory = 16, installed: string[] = []): AppSnapshot {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.engine!.features.push('image_dereflect', 'stage_params_and_masks');
+    const cpu = snapshot.capabilities.devices.find((entry) => entry.type === 'cpu')!;
+    snapshot.capabilities.devices = [
+      {
+        ...cpu,
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'GeForce RTX',
+        total_memory: memory * GIB,
+        free_memory: (memory - 1) * GIB,
+        is_integrated: false,
+      },
+      cpu,
+    ];
+    snapshot.settings.device_id = 'cuda:0';
+    for (const model of snapshot.edit.step_models!) {
+      model.installed = installed.includes(model.model_id);
+    }
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 4,
+      output_format: 'jpg',
+      output_directory: '/Users/test/Desktop',
+    });
+    return snapshot;
+  }
+  /** `glassSnapshot` on a Mac of `memory` GiB. */
+  function glassMac(memory: number): AppSnapshot {
+    const snapshot = glassSnapshot(16);
+    const cpu = snapshot.capabilities.devices.find((entry) => entry.type === 'cpu')!;
+    snapshot.capabilities.devices = [
+      { ...snapshot.capabilities.devices[0], id: 'mps', type: 'mps', total_memory: memory * GIB },
+      cpu,
+    ];
+    snapshot.capabilities.system_ram_total = memory * GIB;
+    snapshot.settings.device_id = 'mps';
+    return snapshot;
+  }
+  const fixGroup = () => screen.getByRole('group', { name: 'Fix' });
+  const foot = () => document.querySelector('.panel-foot') as HTMLElement;
+  const box = () =>
+    screen.queryByRole('checkbox', { name: 'Reflections' }) as HTMLInputElement | null;
+  const rowOf = () => box()!.closest('.fix-row') as HTMLElement;
+  const value = () => within(rowOf()).queryByRole('button', { name: /^Reflections options/ });
+  const sizeGroup = () => screen.getByRole('radiogroup', { name: 'Model size' });
+  const size = (name: string) =>
+    within(sizeGroup()).getByRole('radio', { name }) as HTMLButtonElement;
+  const lastSteps = () =>
+    (api.saveSettings.mock.lastCall?.[0] as UiSettings | undefined)?.step_stages;
+  const TITLE =
+    'Removes reflections from a photo taken through glass: a shop window, a car window, a museum case, a picture frame.';
+
+  it('is the second checkbox of the group Fix after Dust & scratches, unticked, with Labs and the tip', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.engine!.features.push('image_repair');
+    const user = await mountWith(snapshot);
+    const boxes = within(fixGroup()).getAllByRole('checkbox');
+    expect(boxes[0]).toBe(screen.getByRole('checkbox', { name: 'Dust & scratches' }));
+    expect(boxes[1]).toBe(box());
+    expect(box()!.checked).toBe(false);
+    expect(within(rowOf()).getByText('Labs')).toBeTruthy();
+    expect(rowOf().getAttribute('title')).toBe(TITLE);
+    await user.click(screen.getByRole('button', { name: 'About Fix' }));
+    const tip = screen.getByRole('tooltip').textContent!;
+    expect(tip).toContain(
+      ' Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes, and the brightness of the photo can change a little. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. The Small size may remove strong reflections only partly.',
+    );
+    expect(tip).toContain(
+      ' Measured on a 16 GB graphics card: about 12 seconds for each part of the photo; most photos take two parts.',
+    );
+    expect(tip).not.toMatch(/2900|softer|12 tiles|16 parts/);
+  });
+
+  it('is not there for a video, without the feature or the sizes, or in Edit', async () => {
+    const clip = glassSnapshot();
+    clip.media = [video('clip', true)];
+    clip.settings.task = 'video';
+    await mountWith(clip);
+    expect(box()).toBeNull();
+    cleanup();
+
+    const noFeature = glassSnapshot();
+    noFeature.engine!.features = noFeature.engine!.features.filter(
+      (feature) => feature !== 'image_dereflect',
+    );
+    await mountWith(noFeature);
+    expect(box()).toBeNull();
+    cleanup();
+
+    const noSizes = glassSnapshot();
+    delete noSizes.edit.step_models;
+    await mountWith(noSizes);
+    expect(box()).toBeNull();
+    cleanup();
+
+    const edit = glassSnapshot();
+    edit.settings.task = 'edit';
+    await mountWith(edit);
+    expect(box()).toBeNull();
+  });
+
+  it('ticking on a 16 GB card stores Medium, shows 10.2 GB and names the plan line', async () => {
+    const user = await mountWith(glassSnapshot());
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q3')]));
+    expect(value()!.textContent?.trim()).toBe('WindowSeat · 10.2 GB');
+    expect(value()!.getAttribute('title')).toBe('WindowSeat · Medium · 10.2 GB');
+    expect(value()!.getAttribute('aria-label')).toBe('Reflections options, WindowSeat · 10.2 GB');
+    expect(await within(foot()).findByText('Reflections → Upscale 4×')).toBeTruthy();
+  });
+
+  it('ticking with the largest installed size that fits stores that size and asks for nothing', async () => {
+    const user = await mountWith(glassSnapshot(16, ['windowseat_q2']));
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q2')]));
+    expect(value()!.textContent?.trim()).toBe('WindowSeat');
+    expect(within(foot()).queryByText(/to download/)).toBeNull();
+    cleanup();
+    const both = await mountWith(glassSnapshot(16, ['windowseat_q2', 'windowseat_q4']));
+    await both.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q4')]));
+  });
+
+  it('a missing size asks for its download on the cost line, Start and the row title', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.settings.step_stages = [stored()];
+    await mountWith(snapshot);
+    expect(await within(foot()).findByText('10.2 GB to download')).toBeTruthy();
+    expect(
+      await screen.findByRole('button', { name: 'Download 10.2 GB, then upscale' }),
+    ).toBeTruthy();
+    expect(rowOf().getAttribute('title')).toBe(`${TITLE.slice(0, -1)} · 10.2 GB download`);
+  });
+
+  it('the popover has the model, the three sizes, the facts line and the note', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.settings.step_stages = [stored('windowseat_q4')];
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    const popover = screen.getByRole('group', { name: 'Reflections options' });
+    expect(within(popover).getByText('Reflections')).toBeTruthy();
+    expect(within(popover).getByText('WindowSeat')).toBeTruthy();
+    expect(
+      within(sizeGroup())
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent),
+    ).toEqual(['Small', 'Medium', 'Large']);
+    expect(size('Large').getAttribute('aria-checked')).toBe('true');
+    expect(size('Small').getAttribute('title')).toBe(
+      '7.9 GB download · needs 8 GB of GPU memory · may remove strong reflections only partly',
+    );
+    expect(size('Medium').getAttribute('title')).toBe(
+      '10.2 GB download · needs 12 GB of GPU memory',
+    );
+    expect(size('Large').getAttribute('title')).toBe(
+      '13.5 GB download · needs 16 GB of GPU memory',
+    );
+    const text = popover.textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('Labs · 13.5 GB download · needs 16 GB of GPU memory');
+    expect(text).toContain(
+      'Removes what the glass reflects: you, the room, buildings behind you. The brightness of the photo can change a little.',
+    );
+    expect(text).not.toMatch(/softer/);
+  });
+
+  it('pressing Small stores it, follows on the value and the cost line, keeps the popover open and downloads nothing', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.settings.step_stages = [stored('windowseat_q4')];
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    await user.click(size('Small'));
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q2')]));
+    expect(value()!.textContent?.trim()).toBe('WindowSeat · 7.9 GB');
+    expect(await within(foot()).findByText('7.9 GB to download')).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Reflections options' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Reflections options' }).textContent).toContain(
+      'Small may remove strong reflections only partly.',
+    );
+    expect(api.downloadModel).not.toHaveBeenCalled();
+  });
+
+  it('a 12 GiB card ticks Medium and has Large disabled with its title', async () => {
+    const user = await mountWith(glassSnapshot(12));
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q3')]));
+    await user.click(value()!);
+    expect(size('Medium').getAttribute('aria-checked')).toBe('true');
+    expect(size('Large').disabled).toBe(true);
+    expect(size('Large').getAttribute('title')).toBe('Needs 16 GB of GPU memory.');
+    expect(size('Small').disabled).toBe(false);
+  });
+
+  it('a 6 GiB card has the row disabled with its reason, and the tip says so', async () => {
+    const user = await mountWith(glassSnapshot(6));
+    expect(box()!.disabled).toBe(true);
+    expect(rowOf().classList.contains('disabled')).toBe(true);
+    expect(rowOf().getAttribute('title')).toBe(
+      'Not available on this device: Reflections needs a graphics card with 8 GB of memory.',
+    );
+    await user.click(screen.getByRole('button', { name: 'About Fix' }));
+    const tip = screen.getByRole('tooltip').textContent!;
+    expect(tip).toContain(
+      ' It is not available on this device: it needs a graphics card with 8 GB of memory.',
+    );
+    expect(tip).not.toContain('Measured on a 16 GB graphics card');
+  });
+
+  it('a stored size on a 6 GiB card stays ticked and enabled; the value does not open', async () => {
+    const snapshot = glassSnapshot(6);
+    snapshot.settings.step_stages = [stored('windowseat_q2')];
+    await mountWith(snapshot);
+    expect(box()!.checked).toBe(true);
+    expect(box()!.disabled).toBe(false);
+    expect(value()!.hasAttribute('disabled')).toBe(true);
+    expect(rowOf().getAttribute('title')).toBe(
+      'Not available on this device: Reflections needs a graphics card with 8 GB of memory.',
+    );
+  });
+
+  it('a stored size that is too heavy opens with it checked and asks for a smaller one', async () => {
+    const snapshot = glassSnapshot(12);
+    snapshot.settings.step_stages = [stored('windowseat_q4')];
+    const user = await mountWith(snapshot);
+    expect(rowOf().getAttribute('title')).toBe(
+      'Large needs 16 GB of GPU memory. Choose a smaller size.',
+    );
+    await user.click(value()!);
+    expect(size('Large').getAttribute('aria-checked')).toBe('true');
+    expect(size('Large').disabled).toBe(false);
+    expect(screen.getByRole('group', { name: 'Reflections options' }).textContent).toContain(
+      'Too heavy for this computer',
+    );
+  });
+
+  it('a stored size without the feature is ticked and its title says to update', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.engine!.features = snapshot.engine!.features.filter(
+      (feature) => feature !== 'image_dereflect',
+    );
+    snapshot.settings.step_stages = [stored()];
+    await mountWith(snapshot);
+    expect(box()!.checked).toBe(true);
+    expect(rowOf().getAttribute('title')).toBe(
+      'This engine cannot remove reflections. Update LocalSR.',
+    );
+    expect(value()!.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('unticking forgets the size, ticking again takes the default again', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.settings.step_stages = [stored('windowseat_q4')];
+    const user = await mountWith(snapshot);
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([]));
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q3')]));
+  });
+
+  it('leaves a stored repair, Low light and background alone and plans them in order', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q3']);
+    snapshot.engine!.features.push('image_repair', 'image_lowlight', 'image_background_removal');
+    snapshot.catalog.models.find((model) => model.model_id === 'cidnet_lowlight')!.installed = true;
+    snapshot.media = [{ ...image('photo', true), repair_marks: 2, repair_rev: 1 }];
+    const repair = { step: 'repair' };
+    const low = {
+      step: 'lowlight',
+      model_id: 'cidnet_lowlight',
+      params: { lowlight_strength: 0.5 },
+    };
+    const background = { step: 'remove_background', model_id: 'birefnet_general' };
+    snapshot.settings.step_stages = [background, low, repair];
+    const user = await mountWith(snapshot);
+    await user.click(box()!);
+    await waitFor(() =>
+      expect(lastSteps()).toEqual([background, low, repair, stored('windowseat_q3')]),
+    );
+    expect(
+      await within(foot()).findByText(
+        'Dust & scratches → Reflections → Low light → Background → Upscale 4×',
+      ),
+    ).toBeTruthy();
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([background, low, repair]));
+  });
+
+  it('runs alone at Same size without Nothing to run', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q3']);
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    expect(await within(foot()).findByText('Reflections')).toBeTruthy();
+    expect(within(foot()).queryByText('Nothing to run')).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: 'Restore selected' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it('is locked while a job runs', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q3']);
+    snapshot.settings.step_stages = [stored()];
+    snapshot.runtime.active_job_id = 'job-1';
+    await mountWith(snapshot);
+    expect(box()!.matches(':disabled')).toBe(true);
+    expect(value()!.matches(':disabled')).toBe(true);
+  });
+
+  it('the Plan sheet names WindowSeat, the size and Labs, with no arrows and no Change…', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q4']);
+    snapshot.settings.step_stages = [stored('windowseat_q4')];
+    const user = await mountWith(snapshot);
+    const sheet = await openPlanSheet(user);
+    const row = within(sheet)
+      .getAllByRole('listitem')
+      .find((item) => item.textContent?.includes('WindowSeat'))!;
+    expect(within(row).getByText('Reflections')).toBeTruthy();
+    expect(row.textContent).toContain('Large · Labs');
+    expect(within(row).queryByRole('button')).toBeNull();
+  });
+
+  it('a recipe or a workflow leaves the row as it is', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q3']);
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+    await user.click(within(dialog).getByRole('button', { name: /^Low-light phone photo/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Use workflow' }));
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ recipe_recent: ['workflow.low-light'] }),
+      ),
+    );
+    expect(lastSteps()).toEqual([stored()]);
+    expect(box()!.checked).toBe(true);
+  });
+
+  it('See it on this photo turns the patch on', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q3']);
+    snapshot.engine!.features.push('patch_preview');
+    snapshot.settings.preview_patch_shown = false;
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    await user.click(screen.getByRole('button', { name: 'See it on this photo' }));
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', true),
+    );
+  });
+
+  describe('on a Mac', () => {
+    it('a 16 GB Mac ticks Small, with Medium and Large disabled and the Mac wording', async () => {
+      const user = await mountWith(glassMac(16));
+      expect(box()!.disabled).toBe(false);
+      await user.click(box()!);
+      await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q2')]));
+      await user.click(value()!);
+      expect(size('Small').getAttribute('aria-checked')).toBe('true');
+      expect(size('Medium').disabled).toBe(true);
+      expect(size('Medium').getAttribute('title')).toBe('Needs a Mac with 24 GB of memory.');
+      // Large is not offered on a Mac at all.
+      expect(size('Large').disabled).toBe(true);
+      expect(size('Large').getAttribute('title')).toBe('Not offered on a Mac.');
+      expect(size('Small').getAttribute('title')).toContain('needs 16 GB of memory');
+      expect(screen.getByRole('group', { name: 'Reflections options' }).textContent).toContain(
+        'needs 16 GB of memory',
+      );
+    });
+
+    it('a 24 GB Mac ticks Medium', async () => {
+      const user = await mountWith(glassMac(24));
+      await user.click(box()!);
+      await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q3')]));
+    });
+
+    it('an 8 GB Mac has the row disabled with the Mac wording', async () => {
+      await mountWith(glassMac(8));
+      expect(box()!.disabled).toBe(true);
+      expect(rowOf().getAttribute('title')).toBe(
+        'Not available on this Mac: Reflections needs 16 GB of memory.',
       );
     });
   });

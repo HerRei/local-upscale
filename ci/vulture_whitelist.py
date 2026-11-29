@@ -197,3 +197,4 @@ PatchRequest
 # Diffusers' AutoencoderKL reads these when its tiling is on (Kandinsky ImageSR's VAE fallback).
 tile_sample_min_size
 tile_latent_min_size
+_.compress_type  # zipfile reads ZipInfo.compress_type when it writes the entry

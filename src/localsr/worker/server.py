@@ -235,6 +235,11 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     for feature in REQUIRED_STEP_FEATURES + (DEV_STEP_FEATURES if dev_steps_enabled() else ()):
         if feature not in features:
             features.append(feature)
+    # Reflections runs WindowSeat in the engine's own editing runtime, built with LocalSR's patch.
+    from localsr.core.dereflect import FEATURE, feature_available
+
+    if feature_available():
+        features.append(FEATURE)
     # A repair stage may name the catalog's inpainting model (MI-GAN) for its wide marks.
     from localsr.core.repair import has_onnxruntime
 
@@ -739,10 +744,12 @@ class WorkerServer:
         os._exit(DEVICE_LOST_EXIT_CODE)
 
     def _release_lowlight_analyses(self) -> None:
-        """Drop Low light's analyses of whole photos that the preview patches kept (about 110 MB
-        each at 12 MP): a job or the idle release wants the memory."""
+        """Drop Low light's analyses of whole photos (about 110 MB each at 12 MP) and
+        Reflections' tiles that the preview patches kept: a job or the idle release wants the
+        memory."""
         if self.patch_cache is not None:
             self.patch_cache.lowlight.clear()
+            self.patch_cache.dereflect.clear()
 
     def _release_patch_colour(self) -> None:
         """Drop the Colour model the preview patches kept loaded and Low light's analyses of
@@ -2641,6 +2648,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.benchmark_v2",
     "localsr.core.benchmark_v3",
     "localsr.core.child_processes",
+    "localsr.core.dereflect",
     "localsr.core.hardware",
     "localsr.core.hdr",
     "localsr.core.image_edit",

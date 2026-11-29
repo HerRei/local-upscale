@@ -42,7 +42,8 @@ def test_catalog_lists_the_lora_as_an_add_on_and_never_as_an_edit_model():
     assert addon["kind"] == "speed_addon" and addon["speed"] == "lightning"
     assert addon["model_id"] not in {m["model_id"] for m in image_edit.edit_catalog()}
     assert all("kind" not in m for m in image_edit.edit_catalog())
-    assert len(image_edit.edit_catalog()) == len(raw) - 1
+    # The Lightning add-on and Reflections' three sizes are no models to edit with.
+    assert len(image_edit.edit_catalog()) == len(raw) - 1 - len(image_edit.step_models("dereflect"))
     (lora,) = addon["files"]
     assert lora == {
         "role": "lora",

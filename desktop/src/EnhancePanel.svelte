@@ -11,6 +11,7 @@
   import RecipesMenu from './RecipesMenu.svelte';
   import VideoMemory from './VideoMemory.svelte';
   import { customModels } from './lib/customModels';
+  import { DEREFLECT_FAMILY } from './lib/dereflect';
   import {
     EDIT_FIT_LABELS,
     editExpert,
@@ -171,6 +172,7 @@
     interpolationSupported,
     patchLink,
     startSeconds,
+    costCount,
     repairFacts,
   } = view);
 
@@ -270,6 +272,7 @@
     if (stage.videoModel) return videoModelShortName(stage.videoModel);
     if (stage.interpolationModel) return stage.interpolationModel.name.split(' — ')[0];
     if (stage.audioModel) return stage.audioModel.name.split(' — ')[0];
+    if (stage.kind === 'dereflect') return DEREFLECT_FAMILY.label;
     if (stage.editModel) return editFamilyLabel(stage.editModel.family);
     if (stage.missing) return 'No model for this fix';
     if (stage.custom !== undefined) {
@@ -351,6 +354,13 @@
     .filter(Boolean)
     .join(' ');
   $: costTime = startSeconds === null ? null : formatEta(startSeconds);
+  // An Edit is saved with its instruction and model; Enhance needs only a task.
+  $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
+  $: canSave =
+    Boolean(settings.task) &&
+    (settings.task !== 'edit' || (editInstructionReady && Boolean(editModel)));
+  $: saveHint =
+    settings.task === 'edit' && !editInstructionReady ? 'Write what to change first.' : '';
   $: planSteps = planLine(plan, settings, selectedMedia);
   $: activeJobMediaId = snapshot.runtime.active_job_id
     ? (snapshot.jobs.find((job) => job.id === snapshot.runtime.active_job_id)?.media_id ?? '')
@@ -492,7 +502,8 @@
           recent={settings.recipe_recent ?? []}
           {activeRecipeIds}
           selectedMediaKind={selectedMedia?.kind}
-          canSave={Boolean(settings.task) && settings.task !== 'edit'}
+          {canSave}
+          {saveHint}
           bind:recipeName
           bind:recipeEditorOpen
           {openRecipeEditor}
@@ -700,6 +711,8 @@
                 {settingsLocked}
                 {activeDevice}
                 devices={snapshot.capabilities.devices}
+                capabilities={snapshot.capabilities}
+                stepModels={snapshot.edit.step_models ?? []}
                 {openLibrary}
                 {toggleFix}
                 {seeFixOnPhoto}
@@ -1290,7 +1303,9 @@
         </Popover>
       {/if}{#if costBytes > 0 || costTime}
         <div class="foot-line foot-cost">
-          {#if costTime}<span class="foot-cost-time">about {costTime}</span>{/if}
+          {#if costTime}<span class="foot-cost-time"
+              >about {costTime}{costCount > 1 ? ` for ${costCount} edits` : ''}</span
+            >{/if}
           {#if costBytes > 0}
             <span class="foot-cost-download"
               >{formatBytes(costBytes)} to download<HelpTip

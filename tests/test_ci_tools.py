@@ -74,7 +74,11 @@ def test_readiness_cli_passes_the_beta_policy_and_keeps_signing_open(require_rea
     if require_ready:
         command.append("--require-beta-ready")
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
-    assert result.returncode == 0, result.stdout + result.stderr
+    # The one blocker outside the register is the hosted Reflections files' revision.
+    pinned = not beta_readiness.hosted_file_blockers(ROOT)
+    assert result.returncode == (0 if pinned or not require_ready else 1), (
+        result.stdout + result.stderr
+    )
     assert f"register valid for v{VERSION}: 0 blocking" in result.stdout
     # Signing and the Store stay listed, as an open decision that does not block a beta.
     assert "Optional windows-signing-and-store: decision-required" in result.stdout
@@ -142,6 +146,28 @@ def test_beta_readiness_register_is_valid_and_honest():
     assert not next(gate for gate in data["gates"] if gate["id"] == "hdr-and-temporal-quality")[
         "blocking"
     ]
+
+
+def _readiness_root(tmp_path, revision: str) -> Path:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir(parents=True)
+    source = (ROOT / "scripts" / "refresh_edit_catalog.py").read_text(encoding="utf-8")
+    lines = [
+        f'LOCALSR_MODELS_REVISION = "{revision}"'
+        if line.startswith("LOCALSR_MODELS_REVISION =")
+        else line
+        for line in source.splitlines()
+    ]
+    (scripts / "refresh_edit_catalog.py").write_text("\n".join(lines), encoding="utf-8")
+    return tmp_path
+
+
+def test_release_readiness_blocks_while_the_hosted_files_have_no_revision(tmp_path):
+    unset = _readiness_root(tmp_path / "unset", "revision-not-set")
+    blockers = beta_readiness.hosted_file_blockers(unset)
+    assert len(blockers) == 1 and blockers[0].startswith("hosted-windowseat-files:")
+    pinned = _readiness_root(tmp_path / "pinned", "0123456789abcdef0123456789abcdef01234567")
+    assert beta_readiness.hosted_file_blockers(pinned) == []
 
 
 def test_optional_labs_do_not_block_an_otherwise_ready_release(tmp_path):

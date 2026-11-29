@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { HostPlanStage } from './api';
 import { demoSnapshot } from './demo';
+import { FACE_TEST_MODEL_ID, faceTestModel } from './faceTestModel';
 import { toHostStage } from './jobPlanClient';
 import { withListedDevice } from './neuralEngine';
 import { resolvePlan } from './plan';
@@ -113,13 +114,20 @@ function makeCase(
   },
 ): ParityCase {
   const shared = demoSnapshot();
-  const extraModels = spec.extraModels?.map((model) => structuredClone(model));
-  const snapshot = extraModels
-    ? {
-        ...shared,
-        catalog: { ...shared.catalog, models: [...shared.catalog.models, ...extraModels] },
-      }
-    : shared;
+  const faceModelId = spec.faceModelId ?? null;
+  const extraModels = [
+    ...(spec.extraModels ?? []).map((model) => structuredClone(model)),
+    ...(faceModelId === FACE_TEST_MODEL_ID || spec.installedIds?.includes(FACE_TEST_MODEL_ID)
+      ? [faceTestModel(shared.catalog.models.find((model) => model.model_id === 'span_photo_x4')!)]
+      : []),
+  ];
+  const snapshot =
+    extraModels.length > 0
+      ? {
+          ...shared,
+          catalog: { ...shared.catalog, models: [...shared.catalog.models, ...extraModels] },
+        }
+      : shared;
   const steps = spec.extraSteps ? [...STEPS, ...spec.extraSteps] : undefined;
   const installedIds = [...new Set(spec.installedIds ?? [])].sort();
   const installedSet = new Set(installedIds);
@@ -135,7 +143,11 @@ function makeCase(
   ]) {
     model.installed = installedSet.has(model.model_id);
   }
-  for (const model of [...snapshot.edit.models, ...(snapshot.edit.addons ?? [])]) {
+  for (const model of [
+    ...snapshot.edit.models,
+    ...(snapshot.edit.addons ?? []),
+    ...(snapshot.edit.step_models ?? []),
+  ]) {
     model.installed = installedSet.has(model.model_id);
   }
 
@@ -146,7 +158,6 @@ function makeCase(
   };
   const effectiveSettings = withListedDevice(settings, capabilities);
 
-  const faceModelId = spec.faceModelId ?? null;
   const faceEnabled = spec.faceEnabled ?? false;
   const usingTemporalVideo = spec.usingTemporalVideo ?? false;
   const selectedVideoModelId = spec.selectedVideoModelId ?? null;
@@ -178,6 +189,7 @@ function makeCase(
     hasAudio: hasAudio === null ? undefined : hasAudio,
     maskedSteps,
     features,
+    stepModels: snapshot.edit.step_models ?? [],
     steps,
   });
 
@@ -198,7 +210,7 @@ function makeCase(
     id,
     installed_ids: installedIds,
     ...(spec.extraSteps ? { extra_steps: spec.extraSteps } : {}),
-    ...(extraModels ? { extra_models: extraModels } : {}),
+    ...(extraModels.length > 0 ? { extra_models: extraModels } : {}),
     capabilities,
     settings,
     options: {
@@ -245,7 +257,7 @@ function buildCorpus(): ParityCase[] {
       for (const fix of ALL_FIXES) {
         for (const faceEnabled of [false, true]) {
           const fixModelId = DEFAULT_FIX_MODELS[fix];
-          const installedIds = faceEnabled ? [selectedModelId, 'hat_l_x4_face'] : [fixModelId];
+          const installedIds = faceEnabled ? [selectedModelId, FACE_TEST_MODEL_ID] : [fixModelId];
           push(`upscale-${quality}-${content}-${fix}-face_${faceEnabled}`, {
             settingsPatch: {
               task: 'upscale',
@@ -259,7 +271,7 @@ function buildCorpus(): ParityCase[] {
             },
             installedIds,
             faceEnabled,
-            faceModelId: faceEnabled ? 'hat_l_x4_face' : 'hat_s_x4_face',
+            faceModelId: faceEnabled ? FACE_TEST_MODEL_ID : FACE_TEST_MODEL_ID,
           });
         }
       }
@@ -297,7 +309,7 @@ function buildCorpus(): ParityCase[] {
           },
           installedIds: pinFirst ? [primaryId, firstModel] : [secondModel],
           faceEnabled: true,
-          faceModelId: 'hat_l_x4_face',
+          faceModelId: FACE_TEST_MODEL_ID,
         });
       }
     }
@@ -399,9 +411,9 @@ function buildCorpus(): ParityCase[] {
               device_id: 'cuda:0', // unlisted in ['cpu', 'mps'] -> falls back to cpu
             },
             deviceIds: ['cpu', 'mps'],
-            installedIds: faceInstalled ? ['hat_l_x4_face'] : [],
+            installedIds: faceInstalled ? [FACE_TEST_MODEL_ID] : [],
             faceEnabled,
-            faceModelId: 'hat_l_x4_face',
+            faceModelId: FACE_TEST_MODEL_ID,
             batchMode: true,
             mediaIds: ['m1', 'm2'],
             recipeName: 'Custom upscale',
@@ -558,7 +570,7 @@ function buildCorpus(): ParityCase[] {
                 selectedVideoModelId: videoModelId,
                 hasAudio,
                 faceEnabled: true,
-                faceModelId: 'hat_l_x4_face',
+                faceModelId: FACE_TEST_MODEL_ID,
               },
             );
           }
@@ -625,7 +637,7 @@ function buildCorpus(): ParityCase[] {
         installedIds: installed && editModelId ? [editModelId] : [],
         editModelId,
         faceEnabled: true,
-        faceModelId: 'hat_l_x4_face',
+        faceModelId: FACE_TEST_MODEL_ID,
       });
     }
   }
@@ -691,7 +703,7 @@ function buildCorpus(): ParityCase[] {
         fixes: ['noise', 'faces'],
         step_stages: [maskedGrain],
       },
-      { faceEnabled: true, faceModelId: 'hat_l_x4_face' },
+      { faceEnabled: true, faceModelId: FACE_TEST_MODEL_ID },
     ],
     [
       'upscale-unknown-step',
@@ -872,7 +884,7 @@ function buildCorpus(): ParityCase[] {
         fixes: ['faces'],
         step_stages: [{ step: 'test_key' }, tone],
       },
-      { faceEnabled: true, faceModelId: 'hat_l_x4_face' },
+      { faceEnabled: true, faceModelId: FACE_TEST_MODEL_ID },
     ],
     ['tone-only-no-alpha', { output_format: 'jpg', step_stages: [tone] }],
     [
@@ -1106,7 +1118,71 @@ function buildCorpus(): ParityCase[] {
     });
   }
 
-  // 14. Kandinsky ImageSR (Labs), a photo bundle: its row downloads all its files; Upscale runs
+  // 14. Reflections (Labs) runs a bundle of the editing catalog: its row carries the size the
+  // entry names as `editModel`, with the bundle's bytes while it is missing; it runs after Dust &
+  // scratches and before Low light, the background and the fixes; an id the catalog lacks waits.
+  const dereflect = { step: 'dereflect', model_id: 'windowseat_q3' };
+  const dereflectCases: [string, Partial<UiSettings>, string[], string[]][] = [
+    ['missing', { task: 'upscale', step_stages: [dereflect] }, [], []],
+    ['installed', { task: 'upscale', step_stages: [dereflect] }, [], ['windowseat_q3']],
+    [
+      'another-size-installed',
+      { task: 'upscale', step_stages: [{ step: 'dereflect', model_id: 'windowseat_q4' }] },
+      [],
+      ['windowseat_q2'],
+    ],
+    [
+      'with-repair-lowlight-and-background',
+      {
+        task: 'upscale',
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        fixes: ['noise'],
+        step_stages: [
+          { step: 'remove_background', model_id: 'birefnet_general' },
+          lowlight,
+          dereflect,
+          repair,
+        ],
+      },
+      ['repair'],
+      ['windowseat_q3', 'cidnet_lowlight'],
+    ],
+    [
+      'restore-alone',
+      {
+        task: 'denoise',
+        selected_model_id: '',
+        output_scale: 1,
+        fix_stages: [],
+        fixes: [],
+        step_stages: [dereflect],
+      },
+      [],
+      ['windowseat_q3'],
+    ],
+    [
+      'unknown-size',
+      { task: 'upscale', step_stages: [{ step: 'dereflect', model_id: 'cidnet_lowlight' }] },
+      [],
+      ['cidnet_lowlight'],
+    ],
+    [
+      'video',
+      { task: 'video', selected_video_model_id: 'frame_by_frame', step_stages: [dereflect] },
+      [],
+      ['windowseat_q3'],
+    ],
+  ];
+  for (const [tag, patch, maskedSteps, installed] of dereflectCases) {
+    push(`dereflect-${tag}`, {
+      maskedSteps,
+      features: ['image_dereflect', 'image_lowlight', 'image_repair'],
+      settingsPatch: { selected_model_id: 'span_photo_x4', output_scale: 4, ...patch },
+      installedIds: ['span_photo_x4', 'denoise_realplksr_1x', 'birefnet_general', ...installed],
+    });
+  }
+
+  // 15. Kandinsky ImageSR (Labs), a photo bundle: its row downloads all its files; Upscale runs
   // it at every scale up to 4×, 1× included; its creativity rides the start input in Upscale
   // and nowhere else; before a fix and with Faces asked for, its row is the same.
   for (const model of ['kandinsky_imagesr_2_q8', 'kandinsky_imagesr_2_bf16']) {
@@ -1215,6 +1291,7 @@ describe('job_plan parity corpus', () => {
         'grain',
         'remove_background',
         'repair',
+        'dereflect',
         'lowlight',
         'deinterlace',
         'stabilise',
@@ -1303,6 +1380,46 @@ describe('job_plan parity corpus', () => {
     expect(
       lowlightPlans.get('installed')!.expected_start_input.step_stages!.map((s) => s.params),
     ).toEqual([{ lowlight_strength: 0.8 }]);
+    const dereflectPlans = new Map(
+      cases
+        .filter((c) => c.id.includes('-dereflect-'))
+        .map((c) => [c.id.replace(/^case-\d+-dereflect-/, ''), c]),
+    );
+    const dereflectPlan = (tag: string) => dereflectPlans.get(tag)!.expected_plan;
+    // The bundle's three files: the Q3 mix, the Qwen VAE and the conditioning file.
+    expect(dereflectPlan('missing')[0]).toEqual(
+      expect.objectContaining({
+        kind: 'dereflect',
+        role: 'step',
+        label: 'Reflections',
+        edit_model_id: 'windowseat_q3',
+        installed: false,
+        can_download: true,
+        size_bytes: 9_947_672_032 + 253_806_246 + 4_845_592,
+      }),
+    );
+    expect(dereflectPlan('installed')[0]).toEqual(
+      expect.objectContaining({ kind: 'dereflect', installed: true, size_bytes: 0 }),
+    );
+    expect(dereflectPlan('another-size-installed')[0]).toEqual(
+      expect.objectContaining({ edit_model_id: 'windowseat_q4', installed: false }),
+    );
+    expect(dereflectPlan('with-repair-lowlight-and-background').map((s) => s.kind)).toEqual([
+      'repair',
+      'dereflect',
+      'lowlight',
+      'remove_background',
+      'restore',
+      'upscale',
+    ]);
+    expect(dereflectPlan('restore-alone').map((s) => s.kind)).toEqual(['dereflect']);
+    expect(dereflectPlan('unknown-size')[0]).toEqual(
+      expect.objectContaining({ kind: 'dereflect', missing: true, installed: false }),
+    );
+    expect(dereflectPlan('video').map((s) => s.kind)).not.toContain('dereflect');
+    expect(dereflectPlans.get('installed')!.expected_start_input.step_stages).toEqual([
+      { step: 'dereflect', model_id: 'windowseat_q3' },
+    ]);
     const modelStepRows = cases.flatMap((c) =>
       c.expected_plan.filter((s) => s.role === 'step' && s.kind.startsWith('test_')),
     );

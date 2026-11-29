@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { openApp } from './app';
 import { emit } from './fake-host';
-import { ready } from './fixtures';
+import { glass, ready } from './fixtures';
 
 const report = (remaining: number, elapsed: number) => ({
   type: 'progress',
@@ -42,5 +42,49 @@ test.describe('the remaining time while a queue runs', () => {
     await expect(queue).toContainText('Current item: ≈ 1:40');
     await page.clock.runFor(60_000);
     await expect(queue).toContainText('Current item: ≈ 40 s');
+  });
+});
+
+test.describe('a job with Reflections', () => {
+  test('shows its step and its tiles with the time left', async ({ page }) => {
+    await openApp(page, {
+      ...glass,
+      running: true,
+      installed: ['windowseat_q3'],
+      settings: {
+        ...glass.settings,
+        output_scale: 4,
+        step_stages: [{ step: 'dereflect', model_id: 'windowseat_q3' }],
+      },
+      jobSteps: [
+        { kind: 'dereflect', model_id: 'windowseat_q3', state: 'waiting' },
+        { kind: 'upscale', model_id: 'localsr_quick_x4_v1', state: 'waiting' },
+      ],
+    });
+    await emit(page, 'worker-message', {
+      type: 'stage_started',
+      data: {
+        job_id: 'job-photo-1',
+        stage_index: 0,
+        stage_count: 2,
+        step: 'dereflect',
+        model_id: 'windowseat_q3',
+      },
+    });
+    await expect(page.locator('.status-copy strong')).toContainText('Step 1 of 2 · Reflections');
+    await expect(page.locator('.status-detail')).toContainText('Preparing WindowSeat · Q3.');
+    await emit(page, 'worker-message', {
+      type: 'progress',
+      data: {
+        job_id: 'job-photo-1',
+        percentage: 25,
+        completed_tiles: 1,
+        total_tiles: 2,
+        elapsed_seconds: 14,
+        estimated_remaining_seconds: 12,
+      },
+    });
+    await expect(page.locator('.status-detail')).toContainText(/1 of 2 tiles · ETA ≈ \d+ s/);
+    await expect(page.locator('.step-label')).toHaveText('Step 1 of 2 · Reflections');
   });
 });

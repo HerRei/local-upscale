@@ -137,6 +137,56 @@ it('offers a .deb install the download page, never a download inside the app', a
   expect(api.downloadUpdate).not.toHaveBeenCalled();
 });
 
+const portableParagraph =
+  'This is a portable copy, so LocalSR does not replace it by itself. To update: download the new zip, unpack it, quit LocalSR, and move the folder LocalSR-Data from this folder into the new one. Your settings, recipes, queue, models and engines are in LocalSR-Data. LocalSR backs up your profile on the first launch of the new version.';
+const portableStatus = {
+  configured: true,
+  managed_by_store: false,
+  managed_by_package_manager: false,
+  portable: true,
+  channel: 'beta',
+  target: 'windows-x86_64-cpu-native',
+  stage: 'available',
+  version: '0.7.1-beta',
+  notes: 'Portable notes',
+  size: 0,
+  downloaded: 0,
+  message:
+    'This is a portable copy of LocalSR. Download the new zip from the download page and move the folder LocalSR-Data into it.',
+  settings_recovery: false,
+};
+
+it('tells a portable copy how to update by hand and opens the download page', async () => {
+  api.updateStatus.mockResolvedValue(portableStatus);
+  const user = userEvent.setup();
+  render(UpdatePanel, { portableFolder: 'LocalSR-Data' });
+  expect(await screen.findByText(portableParagraph)).toBeTruthy();
+  expect(
+    screen.getByText('Installed build: windows-x86_64-cpu-native · portable copy'),
+  ).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'Release channel' })).toBeTruthy();
+  expect(screen.queryByText(/LocalSR backs up your profile before installation/)).toBeNull();
+  expect(screen.queryByRole('button', { name: /Download update/ })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Install and restart' })).toBeNull();
+  await user.click(screen.getByRole('button', { name: 'Open download page' }));
+  await waitFor(() => expect(api.openDownloadPage).toHaveBeenCalledTimes(1));
+  expect(api.downloadUpdate).not.toHaveBeenCalled();
+});
+
+it('shows the portable paragraph and Check for updates before a version is found', async () => {
+  api.updateStatus.mockResolvedValue({
+    ...portableStatus,
+    stage: 'idle',
+    version: '',
+    notes: '',
+    message: '',
+  });
+  render(UpdatePanel, { portableFolder: 'LocalSR-Data' });
+  expect(await screen.findByText(portableParagraph)).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Check for updates' })).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Open download page' })).toBeNull();
+});
+
 it('shows size and time left while an update downloads without MB downloaded', async () => {
   onTestFinished(() => {
     vi.useRealTimers();

@@ -69,18 +69,64 @@ export function isGpuBackend(backend: string): boolean {
   return backend === 'cuda' || backend === 'rocm' || backend === 'directml';
 }
 
+/**
+ * The engine card's offer. First, a portable copy whose data folder came from another
+ * version: this version's engine of the kind the folder brought (`offer_after_move`), as an
+ * in-app update would have brought it. Then a copy with no engine at all, the Windows CUDA
+ * zip on its first start: its own engine. Then the first start's offer of the graphics card's
+ * engine. Not now ends each of them.
+ */
 export function recommendedEngineOffer(
   engines: EngineManagerSnapshot | undefined,
   settings: UiSettings,
 ): EngineOffer | null {
   if (!engines || !engines.supported || engines.managed_by_store) return null;
-  if (settings.privacy_choice_made === false || settings.gpu_download_notice_dismissed) return null;
+  if (settings.privacy_choice_made === false) return null;
+  const moved = engines.offer_after_move ?? '';
+  if (
+    isGpuBackend(moved) &&
+    !engines.catalog.some((entry) => entry.backend === moved && entry.installed)
+  ) {
+    return engineOffer(
+      engines,
+      moved,
+      ({ shortName, sizeSuffix }) =>
+        `Your ${shortName} engine came with an earlier version of LocalSR. Download the one for this version${sizeSuffix}.`,
+    );
+  }
+  if (settings.gpu_download_notice_dismissed) return null;
+  if (
+    isGpuBackend(engines.bundled_backend) &&
+    !engines.installed.some((item) => !item.needs_reinstall)
+  ) {
+    return engineOffer(
+      engines,
+      engines.bundled_backend,
+      ({ shortName, sizeSuffix }) =>
+        `This copy has no engine yet. Download the ${shortName} engine${sizeSuffix}, or import its files under Settings › Performance › Engine.`,
+    );
+  }
   const backend = engines.recommendation.backend;
   if (!isGpuBackend(backend)) return null;
   if (engines.installed.some((item) => item.backend === backend)) return null;
+  return engineOffer(
+    engines,
+    backend,
+    ({ adapterName, shortName, sizeSuffix }) =>
+      `Your ${adapterName} can run LocalSR much faster with the ${shortName} engine${sizeSuffix}.`,
+  );
+}
+
+function engineOffer(
+  engines: EngineManagerSnapshot,
+  backend: string,
+  message: (names: { adapterName: string; shortName: string; sizeSuffix: string }) => string,
+): EngineOffer | null {
   const catalogEntry = engines.catalog.find((entry) => entry.backend === backend);
   if (!engines.configured && !catalogEntry) return null;
-  const adapterName = engines.recommendation.adapter_name?.trim() || 'graphics card';
+  const adapterName =
+    (engines.recommendation.backend === backend && engines.recommendation.adapter_name?.trim()) ||
+    'graphics card';
   const shortName = engineShortName(backend);
   const sizeText = catalogEntry && catalogEntry.size > 0 ? formatBytes(catalogEntry.size) : '';
   const sizeSuffix = sizeText ? ` (${sizeText})` : '';
@@ -89,7 +135,7 @@ export function recommendedEngineOffer(
     adapterName,
     shortName,
     sizeText,
-    message: `Your ${adapterName} can run LocalSR much faster with the ${shortName} engine${sizeSuffix}.`,
+    message: message({ adapterName, shortName, sizeSuffix }),
   };
 }
 

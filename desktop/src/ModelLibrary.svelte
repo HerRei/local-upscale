@@ -2,6 +2,19 @@
   import { onMount } from 'svelte';
   import { customModels } from './lib/customModels';
   import { downloadFailureText, progressBytes, type DownloadFailure } from './lib/downloadProgress';
+  import {
+    DEREFLECT_FAMILY,
+    DEREFLECT_FEATURE,
+    DEREFLECT_STEP,
+    dereflectChosen,
+    dereflectDownload,
+    dereflectMissing,
+    dereflectModels,
+    dereflectNeeds,
+    dereflectSizeFit,
+    dereflectSizeName,
+    dereflectTech,
+  } from './lib/dereflect';
   import { keptTrialSettings, trialIncompatibility, trialTime } from './lib/modelTrials';
   import { modelDisplayName } from './lib/modelNames';
   import {
@@ -211,6 +224,15 @@
       : editModels.find((model) => model.model_id === settings.edit_model_id);
   $: chosenAddon = editSpeedAddon(chosenEdit, editAddons, snapshot.engine?.features ?? []);
   $: quickApplies = editSpeed(settings, chosenEdit, chosenAddon) === 'lightning';
+  // Reflections' three sizes list as a family under the fix models while the engine has the step.
+  $: reflectionSizes = dereflectModels(snapshot.edit);
+  $: reflectionShown = (snapshot.engine?.features ?? []).includes(DEREFLECT_FEATURE)
+    ? reflectionSizes
+    : [];
+  $: reflectionChosen = dereflectChosen(
+    reflectionSizes,
+    (settings.step_stages ?? []).find((selection) => selection.step === DEREFLECT_STEP),
+  );
   $: customEdit = snapshot.edit.custom_model ?? undefined;
   $: interpolationModels = snapshot.catalog.interpolation_models ?? [];
   $: downloadMap = new Map(downloads.map((item) => [item.model_id, item]));
@@ -232,9 +254,11 @@
   $: installedInterpolationModels = interpolationModels.filter((model) => model.installed);
   $: installedAudioModels = audioModels.filter((model) => model.installed);
   // Installed stays removable whatever the engine lists: the file is on the disk either way.
-  $: installedEditModels = [...editModels, ...(snapshot.edit.addons ?? [])].filter(
-    (model) => model.installed,
-  );
+  $: installedEditModels = [
+    ...editModels,
+    ...(snapshot.edit.addons ?? []),
+    ...reflectionSizes,
+  ].filter((model) => model.installed);
   $: ownModels = customModels(settings);
   // Variants that cannot run here stay out of the way until asked for.
   $: onMac = editGpu?.id === 'mps';
@@ -343,8 +367,9 @@
     {
       id: 'fix' as GroupId,
       label: 'Fix noise, blur, JPEG, colour',
-      count: models.filter((model) => model.native_scale === 1 && !model.purposes.includes('face'))
-        .length,
+      count:
+        models.filter((model) => model.native_scale === 1 && !model.purposes.includes('face'))
+          .length + reflectionShown.length,
     },
     {
       id: 'video' as GroupId,
@@ -414,6 +439,7 @@
     (selectedId === '__custom__' ? customEdit : undefined) ??
     editModels.find((model) => model.model_id === selectedId) ??
     (snapshot.edit.addons ?? []).find((model) => model.model_id === selectedId) ??
+    reflectionSizes.find((model) => model.model_id === selectedId) ??
     (group === 'edit'
       ? ((settings.edit_model_id === '__custom__' ? customEdit : undefined) ??
         editModels.find((model) => model.model_id === settings.edit_model_id) ??
@@ -530,6 +556,12 @@
     if (modelId === '__custom__' && customEdit) {
       group = 'edit';
       selectedId = '__custom__';
+      termsAccepted = false;
+      return;
+    }
+    if (reflectionSizes.some((item) => item.model_id === modelId)) {
+      group = reflectionShown.length ? 'fix' : 'installed';
+      selectedId = modelId;
       termsAccepted = false;
       return;
     }
@@ -1248,6 +1280,45 @@
               </button>
             {/if}
           {/each}
+          {#if group === 'fix' && reflectionShown.length}
+            <div class="list-head">
+              {DEREFLECT_FAMILY.label}<span>{DEREFLECT_FAMILY.summary}</span>
+            </div>
+            {#each reflectionShown as model (model.model_id)}
+              {@const dl = downloadMap.get(model.model_id)}
+              {@const dlError = downloadErrors[model.model_id]}
+              <button
+                class="row"
+                type="button"
+                class:selected={selectedEdit?.model_id === model.model_id}
+                aria-pressed={selectedEdit?.model_id === model.model_id}
+                on:click={() => selectRow(model)}
+              >
+                <div>
+                  <div class="name">
+                    {dereflectSizeName(model, reflectionSizes)}<small class="tech"
+                      >{dereflectTech(model)}</small
+                    >
+                  </div>
+                  <div class="role">
+                    {dereflectSizeFit(model, snapshot.capabilities, editGpu) === 'too_heavy'
+                      ? dereflectMissing(model, editGpu)
+                      : dereflectNeeds(model, editGpu).replace(/^n/, 'N')} · Labs
+                  </div>
+                  {#if reflectionChosen?.model_id === model.model_id}
+                    <div class="pills"><span class="pill quick">Chosen</span></div>
+                  {/if}
+                </div>
+                <div class="right">
+                  <b>{dereflectDownload(model)}</b>{#if dl}<span
+                      class:downloading={dl.status === 'downloading'}
+                      >{dl.status === 'queued' ? 'Waiting' : 'Downloading'}</span
+                    >{:else if dlError}<span class="error">Failed</span
+                    >{:else if model.installed}<span class="ok">Installed</span>{/if}
+                </div>
+              </button>
+            {/each}
+          {/if}
           {#if group === 'job' && jobVideoModels.length}
             <div class="list-head">
               <div class="label-with-tip">
@@ -1332,11 +1403,15 @@
                 class:selected={selectedEdit?.model_id === model.model_id}
               >
                 <button class="row-select" type="button" on:click={() => selectRow(model)}>
-                  <div class="name">{model.kind ? editAddonName(model) : model.name}</div>
+                  <div class="name">
+                    {model.kind === 'speed_addon' ? editAddonName(model) : model.name}
+                  </div>
                   <div class="role">
-                    {model.kind
-                      ? 'Edit with a prompt · add-on for Quick'
-                      : `Edit with a prompt · ${model.files.length} components`}
+                    {model.kind === 'step_model'
+                      ? `Removes reflections · ${model.files.length} files`
+                      : model.kind
+                        ? 'Edit with a prompt · add-on for Quick'
+                        : `Edit with a prompt · ${model.files.length} components`}
                   </div>
                 </button>
                 <div class="right">
@@ -1646,9 +1721,12 @@
             {/if}
           </div>
         {:else if selectedEdit && group !== 'own'}
-          {@const fit = editFit(selectedEdit)}
+          {@const isReflection = selectedEdit.kind === 'step_model'}
+          {@const fit = isReflection
+            ? dereflectSizeFit(selectedEdit, snapshot.capabilities, editGpu)
+            : editFit(selectedEdit)}
           {@const isCustomEdit = selectedEdit.model_id === '__custom__'}
-          {@const isAddon = Boolean(selectedEdit.kind)}
+          {@const isAddon = selectedEdit.kind === 'speed_addon'}
           <div>
             <h3>
               {isCustomEdit
@@ -1658,13 +1736,20 @@
                   : selectedEdit.name}
             </h3>
             <div class="role">
-              {#if isAddon}{editFamilyLabel(selectedEdit.family)} · add-on{:else}{editFamilyLabel(
+              {#if isReflection}Removes reflections · {selectedEdit.files.length} files{:else if isAddon}{editFamilyLabel(
                   selectedEdit.family,
-                )} · {selectedEdit.files.length} components{/if}
+                )} · add-on{:else}{editFamilyLabel(selectedEdit.family)} · {selectedEdit.files
+                  .length} components{/if}
             </div>
+            {#if isReflection}<div class="pills"><span class="pill labs">Labs</span></div>{/if}
           </div>
           <p class="model-description">
-            {#if isAddon}
+            {#if isReflection}
+              Removes reflections from photos taken through glass, for the Reflections fix.
+              WindowSeat is an add-on by its authors for Qwen Image Edit 2509; LocalSR merged the
+              two and made three sizes of the result. It works without a prompt. Small may remove
+              strong reflections only partly.
+            {:else if isAddon}
               Lets {editFamilyLabel(selectedEdit.family)} finish an edit in {selectedEdit.default_steps}
               steps in place of 40. Edit uses it when Quality is Quick. One file serves every size of
               the model.
@@ -1691,14 +1776,16 @@
                 <dt>Needs</dt>
                 <dd>
                   {onMac
-                    ? `${selectedEdit.min_unified_memory_gb} GB memory`
+                    ? selectedEdit.min_unified_memory_gb
+                      ? `${selectedEdit.min_unified_memory_gb} GB memory`
+                      : 'Not on a Mac'
                     : `${selectedEdit.min_vram_gb} GB GPU memory`}
                 </dd>
               </div>
-              <div>
-                <dt>Largest edit here</dt>
-                <dd>{editLimit} px</dd>
-              </div>
+              {#if !isReflection}<div>
+                  <dt>Largest edit here</dt>
+                  <dd>{editLimit} px</dd>
+                </div>{/if}
             {/if}
           </dl>
           {#if fit !== 'unknown' && !isAddon}
@@ -1745,10 +1832,12 @@
                   {#if isAddon}LoRA · safetensors · {selectedEdit.files.length} file{selectedEdit
                       .files.length === 1
                       ? ''
-                      : 's'}{:else}GGUF {selectedEdit.quantization} · {selectedEdit.files.length} files{/if}
+                      : 's'}{:else if isReflection}GGUF {dereflectTech(selectedEdit)} · {selectedEdit
+                      .files.length} files{:else}GGUF {selectedEdit.quantization} · {selectedEdit
+                      .files.length} files{/if}
                 </dd>
               </div>
-              {#if !isAddon}<div>
+              {#if !isAddon && !isReflection}<div>
                   <dt>Runtime</dt>
                   <dd>stable-diffusion.cpp · {editRuntimeLabel(editGpu)}</dd>
                 </div>{/if}
@@ -1805,7 +1894,7 @@
               {:else}
                 <div class="installed-badge">✓ Installed · integrity checked before use</div>
               {/if}
-              {#if !isAddon && (context.slot === 'edit' || context.task === 'edit')}
+              {#if !isAddon && !isReflection && (context.slot === 'edit' || context.task === 'edit')}
                 <button
                   class="button"
                   type="button"
@@ -1824,6 +1913,13 @@
                   <p class="inline-warning">
                     Quick uses this file. Removing it means downloading {formatBytes(
                       selectedEdit.total_size_bytes,
+                    )} again.
+                  </p>
+                {/if}
+                {#if isReflection && reflectionChosen?.model_id === selectedEdit.model_id}
+                  <p class="inline-warning">
+                    Reflections uses this model. Removing it means downloading {dereflectDownload(
+                      selectedEdit,
                     )} again.
                   </p>
                 {/if}

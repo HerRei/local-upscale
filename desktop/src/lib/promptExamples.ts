@@ -75,10 +75,15 @@ export function splitSlot(prompt: string): { text: string; slot: [number, number
 
 /**
  * Replaces the field's whole text through its own editing, so the WebView's undo holds the old
- * text, and selects the [slot] words.
+ * text, and selects the [slot] words. With `slots: false` the text is taken literally (a recipe's
+ * instruction, in which a `[word]` the user typed is not a slot) and the caret goes to its end.
  */
-export function insertPrompt(textarea: HTMLTextAreaElement, prompt: string): InsertedPrompt {
-  const { text, slot } = splitSlot(prompt);
+export function insertPrompt(
+  textarea: HTMLTextAreaElement,
+  prompt: string,
+  { slots = true }: { slots?: boolean } = {},
+): InsertedPrompt {
+  const { text, slot } = slots ? splitSlot(prompt) : { text: prompt, slot: null };
   textarea.focus();
   textarea.select();
   let undoable = false;
@@ -95,6 +100,24 @@ export function insertPrompt(textarea: HTMLTextAreaElement, prompt: string): Ins
   if (slot) textarea.setSelectionRange(slot[0], slot[1]);
   else textarea.setSelectionRange(text.length, text.length);
   return { text, slot, undoable };
+}
+
+/**
+ * Where the browser's own editing refused (`insertPrompt` returned `undoable: false`), the
+ * WebView has no undo step for the replaced text; this one ⌘Z or Ctrl+Z gives it back.
+ */
+export function keepForUndo(field: HTMLTextAreaElement, old: string): void {
+  const restore = (event: KeyboardEvent): void => {
+    if (['Control', 'Meta', 'Shift', 'Alt'].includes(event.key)) return;
+    const isUndo = (event.metaKey || event.ctrlKey) && !event.shiftKey && event.key === 'z';
+    if (isUndo) {
+      event.preventDefault();
+      field.value = old;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    field.removeEventListener('keydown', restore);
+  };
+  field.addEventListener('keydown', restore);
 }
 
 export function isExampleText(value: string): boolean {

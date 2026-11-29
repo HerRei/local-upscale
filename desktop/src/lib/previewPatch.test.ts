@@ -244,6 +244,46 @@ describe('Patch, Dust & scratches model', () => {
   });
 });
 
+describe('Patch, Reflections', () => {
+  const snapshot = demoSnapshot();
+  const settings = {
+    ...snapshot.settings,
+    task: 'upscale' as const,
+    selected_model_id: 'span_photo_x4',
+    output_scale: 4,
+    fix_stages: [],
+    step_stages: [{ step: 'dereflect', model_id: 'windowseat_q4' }],
+  };
+  const entries = patchPlanEntries(
+    resolvePlan(snapshot, settings, {
+      faceEnabled: false,
+      usingTemporalVideo: false,
+      stepModels: snapshot.edit.step_models,
+    }),
+    settings,
+  );
+
+  it('is a chip named Reflections with WindowSeat, and a missing size gives the download chip', () => {
+    expect(entries.map((entry) => entry.name)).toEqual(['Reflections', '4×']);
+    expect(entries[0].modelName).toBe('WindowSeat');
+    const chips = patchChips(
+      state([step({ kind: 'dereflect', model_id: 'windowseat_q4', state: 'missing' }), step({})]),
+      entries,
+    );
+    expect(chips[1].label).toBe('↓ Reflections');
+    expect(chips[1].title).toBe('WindowSeat is not downloaded.');
+    expect(chips[2].state).toBe('waiting');
+    const done = patchChips(
+      state([
+        step({ kind: 'dereflect', model_id: 'windowseat_q4', state: 'done', seconds: 12 }),
+        step({}),
+      ]),
+      entries,
+    );
+    expect(done[1].title).toBe('After Reflections · 12 s');
+  });
+});
+
 describe('Patch, Low light', () => {
   const snapshot = demoSnapshot();
   const settings = {

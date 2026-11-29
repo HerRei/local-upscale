@@ -178,11 +178,23 @@ jobs:
             --update-target "${{ matrix.id }}" --commit "$GITHUB_SHA"
           python scripts/verify_tauri_release_package.py "$ARTIFACT" \
             --platform linux --architecture x86_64 --report "/mnt/lsr/out/$NAME.architecture.json"
+          # The portable zip (#200), for the CPU AppImage only: it downloads the CUDA or ROCm
+          # engine into its own folder, and those AppImages are over GitHub's 2 GB per file.
+          # The smoke test runs the unpacked copy and fails if it writes to the account's
+          # LocalSR folders.
+          if [ "${{ matrix.backend }}" = CPU ]; then
+            python scripts/make_portable_zip.py build --target "${{ matrix.id }}" \
+              --appimage "$ARTIFACT" --out /mnt/lsr/out
+            PORTABLE="/mnt/lsr/out/${NAME%.AppImage}-portable.zip"
+            python scripts/make_portable_zip.py smoke "$PORTABLE" --report "$PORTABLE.smoke.json"
+          fi
           mkdir -p /mnt/lsr/extract
           (cd /mnt/lsr/extract && "$ARTIFACT" --appimage-extract > /dev/null)
           # What AppImageHub tests: the glibc every ELF file needs, and a window without network.
           python scripts/verify_appimage_libc.py /mnt/lsr/extract/squashfs-root --appimage "$ARTIFACT" \
             --report "/mnt/lsr/out/$NAME.libc.json"
+          # The host's graphics stack loads ncurses and Wayland from the system, not the bundle (#203).
+          python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
@@ -328,6 +340,7 @@ jobs:
         run: |
           shopt -s nullglob
           files=(assets/*.AppImage assets/*.AppImage.part-* assets/*.AppImage.sha256 \
+            assets/*-portable.zip assets/*-portable.zip.sha256 \
             assets/*.deb assets/*.deb.sha256 \
             assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
             assets/*-source-and-notices.tar.gz)

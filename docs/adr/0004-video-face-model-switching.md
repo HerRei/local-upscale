@@ -16,6 +16,10 @@ implemented, but independent rights for the exact checkpoint/training data are n
 checkpoint is no longer a trusted automatic download; the app accepts only a hash-matching
 user-supplied copy and makes no commercial-use claim.
 
+Amended for 0.7.0: both checkpoints were removed from the catalog because their rights remain
+unverified. The compositing code stays for a licence-clean face model that will come back through a
+new path; until then no catalog entry carries `pair_with` and the Faces option is absent.
+
 ## Context
 
 The frame-by-frame video pipeline (`src/localsr/core/video_pipeline.py`)

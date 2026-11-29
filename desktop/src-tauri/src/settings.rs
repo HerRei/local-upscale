@@ -54,6 +54,7 @@ pub fn load(paths: &AppPaths) -> (UiSettings, Vec<Recipe>) {
         });
         keep_runnable_step_stages(&mut document.ui, &catalog);
         keep_valid_recipe_lists(&mut document.ui);
+        for_portable_folders(paths, &mut document.ui, crate::portable_copy::resolved_path);
         return (document.ui, document.recipes);
     }
 
@@ -102,6 +103,9 @@ fn keep_runnable_step_stages(settings: &mut UiSettings, catalog: &CatalogManifes
         let model_known = match stage.chosen_model() {
             None => true,
             Some(_) if !step.needs_model => false,
+            Some(id) if step.native_bundle => {
+                crate::editing::is_step_model(step.model_task.as_deref().unwrap_or_default(), id)
+            }
             Some(_) => crate::job_plan::step_stage_model(catalog, step, stage).is_some(),
         };
         model_known && seen.insert(stage.step.clone())
@@ -302,9 +306,11 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
         return Err(AppError::Config("Settings need recovery. The original file has been preserved; open Check for Updates… and press Recover settings before saving changes.".into()));
     }
     fs::create_dir_all(&paths.next_root)?;
+    let mut ui = settings.clone();
+    for_portable_folders(paths, &mut ui, crate::portable_copy::stored_path);
     let document = SettingsDocument {
         schema_version: SCHEMA_VERSION as u32,
-        ui: settings.clone(),
+        ui,
         recipes: recipes.to_vec(),
     };
     let bytes = serde_json::to_vec_pretty(&document)?;
@@ -312,6 +318,26 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
     fs::write(&temporary, bytes)?;
     replace_settings_file(&temporary, &paths.settings)?;
     Ok(())
+}
+
+/// The settings in memory name folders in full. In a portable copy the file keeps the Save
+/// to folder and the model folder relative to the data folder when they are inside the
+/// portable folder, so they move with it (`portable_copy::stored_path`); `convert` turns one
+/// way or the other.
+fn for_portable_folders(
+    paths: &AppPaths,
+    settings: &mut UiSettings,
+    convert: fn(&crate::portable_copy::PortableCopy, &str) -> String,
+) {
+    let Some(copy) = paths.portable_copy.as_ref() else {
+        return;
+    };
+    for folder in [
+        &mut settings.output_directory,
+        &mut settings.model_directory,
+    ] {
+        *folder = convert(copy, folder);
+    }
 }
 
 pub fn is_future_schema(paths: &AppPaths) -> bool {
@@ -806,6 +832,31 @@ mod tests {
                 serde_json::json!([{"step": "grain", "params": {"strength": 40}}])
             );
         });
+    }
+
+    #[test]
+    fn a_reflections_entry_keeps_a_size_of_the_editing_catalog() {
+        use crate::types::StepStageSelection;
+
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        for (model_id, kept) in [
+            ("windowseat_q3", true),
+            // Low light's model, a Qwen edit bundle and the Lightning add-on are not its sizes.
+            ("cidnet_lowlight", false),
+            ("qwen_edit_2511_q2_k", false),
+            ("qwen_edit_2511_lightning_4step", false),
+        ] {
+            let mut settings = UiSettings {
+                step_stages: vec![StepStageSelection {
+                    step: "dereflect".into(),
+                    model_id: Some(model_id.into()),
+                    ..StepStageSelection::default()
+                }],
+                ..UiSettings::default()
+            };
+            keep_runnable_step_stages(&mut settings, &catalog);
+            assert_eq!(settings.step_stages.len(), usize::from(kept), "{model_id}");
+        }
     }
 
     #[test]

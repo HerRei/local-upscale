@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
+import re
+import sys
 import tomllib
 from pathlib import Path
 
@@ -23,6 +26,32 @@ UNRESOLVED_STATUSES = ALLOWED_STATUSES - {"automated-pass", "manual-pass"}
 
 def blocks_release(gate: dict) -> bool:
     return gate["blocking"] and gate["status"] in UNRESOLVED_STATUSES
+
+
+def hosted_file_blockers(root: Path = ROOT) -> list[str]:
+    """Release blockers that live in the code, not in the register: the Reflections files
+    (WindowSeat) are fetched at LOCALSR_MODELS_REVISION, which names the commit of their upload
+    to HerRei/localsr-models; while it is unset the catalog's URLs point nowhere."""
+    path = root / "scripts" / "refresh_edit_catalog.py"
+    spec = importlib.util.spec_from_file_location("_readiness_refresh_edit_catalog", path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"cannot load {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    original = sys.path[:]
+    try:
+        sys.path.insert(0, str(path.parent))
+        spec.loader.exec_module(module)
+    finally:
+        sys.path[:] = original
+        sys.modules.pop(spec.name, None)
+    if re.fullmatch(r"[0-9a-f]{40}", str(module.LOCALSR_MODELS_REVISION)):
+        return []
+    return [
+        "hosted-windowseat-files: LOCALSR_MODELS_REVISION in scripts/refresh_edit_catalog.py is "
+        "unset. Set it to the commit of HerRei/localsr-models that holds windowseat/, then run "
+        "the script."
+    ]
 
 
 def validate(path: Path, root: Path = ROOT) -> dict[str, object]:
@@ -91,7 +120,10 @@ def main() -> int:
         print(f"- {gate['id']}: {gate['status']} — {gate['next_action']}")
     for gate in optional:
         print(f"- Optional {gate['id']}: {gate['status']} — {gate['summary']}")
-    return 1 if args.require_beta_ready and unresolved else 0
+    hosted = hosted_file_blockers()
+    for item in hosted:
+        print(f"- BLOCKING {item}")
+    return 1 if args.require_beta_ready and (unresolved or hosted) else 0
 
 
 if __name__ == "__main__":

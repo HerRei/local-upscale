@@ -220,3 +220,43 @@ fn only_the_keychain_opened_by_its_path_is_searched_and_written() {
         keychain::existing_path(&own.0).unwrap()
     );
 }
+
+#[test]
+fn a_portable_copy_never_seals_the_approvals_its_folder_arrives_with() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppPaths::portable_under(folder.path());
+    let digest = "a".repeat(64);
+    // A folder handed over with an approval in its settings and no seals file: in an
+    // installed copy that is a profile from before seals, sealed once; here it is asked.
+    prepare_at_start(&paths, std::slice::from_ref(&digest));
+    assert!(!sealed(&paths, &digest));
+    assert!(read_seals(&paths).is_none());
+    record(&paths, &digest, true).unwrap();
+    assert!(sealed(&paths, &digest));
+}
+
+#[test]
+fn approvals_of_a_portable_copy_are_asked_again_on_another_computer() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppPaths::portable_under(folder.path());
+    let digest = "a".repeat(64);
+    record(&paths, &digest, true).unwrap();
+    assert!(sealed(&paths, &digest));
+    // Another computer or account: the folder's files arrive, the key does not (the test
+    // store keeps one key per profile folder, as the Keychain or DPAPI keep it per account).
+    let elsewhere = tempfile::tempdir().unwrap();
+    crate::portable_copy::copy_tree(folder.path(), elsewhere.path());
+    let moved = AppPaths::portable_under(elsewhere.path());
+    assert_eq!(
+        read_seals(&moved).unwrap().seals,
+        read_seals(&paths).unwrap().seals
+    );
+    assert!(!sealed(&moved, &digest));
+    // Approved again there, it is sealed with that computer's key; the old seal is gone.
+    record(&moved, &digest, true).unwrap();
+    assert!(sealed(&moved, &digest));
+    assert_ne!(
+        read_seals(&moved).unwrap().seals,
+        read_seals(&paths).unwrap().seals
+    );
+}

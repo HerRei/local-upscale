@@ -18,6 +18,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -53,6 +54,9 @@ _GEOMETRIES_KEPT = 256
 # Low light's analyses of whole photos (about 110 MB each at 12 MP): the open photo and the one
 # before it.
 _LOWLIGHT_ANALYSES_KEPT = 2
+# Reflections' finished 768 px tiles (1.7 MB each), so a square moved inside a tile runs
+# nothing: twice the 16 tiles of the largest grid.
+_DEREFLECT_TILES_KEPT = 32
 LOWLIGHT_STEP = "lowlight"
 
 FACE_NOTE = "Face restoration is not shown in the preview patch."
@@ -153,6 +157,8 @@ class PatchCache:
         # Low light's analysis of the whole photo per file, model, device and the analysis size
         # it was made at.
         self.lowlight: OrderedDict[tuple, Any] = OrderedDict()
+        # Reflections' results per file, model, tile and the tile's pixels (the job's own tiles).
+        self.dereflect: OrderedDict[tuple, np.ndarray] = OrderedDict()
         # The Colour model a patch left loaded in the engine, so the next photo does not load
         # it again. The engine owns the weights; jobs, the idle release and memory pressure
         # release them there, and this only says which model the patches keep.
@@ -163,6 +169,7 @@ class PatchCache:
         self.geometries.clear()
         self.planes.clear()
         self.lowlight.clear()
+        self.dereflect.clear()
         self.bytes = 0
 
     def get(self, key: tuple) -> _Done | None:
@@ -578,6 +585,10 @@ class PatchRunner:
         # Before the checkpoint is inspected: Dust & scratches runs its own model (ONNX).
         if step is not None and step.requires_mask and chip.mask_path:
             return self._run_masked(position, chip, job, working, scale, geometry, started_at)
+        if step is not None and step.native_bundle:
+            result, reused = self._dereflect(chip, working, geometry, job, source)
+            done = self._finish(result, scale, geometry, time.monotonic() - started_at)
+            return replace(done, reused=reused)
         # A bundle (Kandinsky ImageSR) is no single checkpoint; the job's runner checks it.
         bundle = photo_model(chip.model_id) is not None
         info = (
@@ -761,6 +772,82 @@ class PatchRunner:
         return np.ascontiguousarray(
             np.rint(coloured * 255.0).clip(0, 255).astype(np.uint8).transpose(2, 0, 1)
         )
+
+    def _dereflect(
+        self,
+        chip: PipelineStage,
+        working: np.ndarray,
+        geometry: _Geometry,
+        job: Mapping[str, Any],
+        source: tuple[tuple, int, str],
+    ) -> tuple[np.ndarray, bool]:
+        """Reflections on the square as the job makes it there: the job's tiles over the whole
+        photo (with the steps before it on the square), the ones the padded square touches run
+        whole and blended as in the job. Finished tiles are kept per file, model, tile and the
+        tile's pixels, so a square moved inside them runs nothing; True when none ran."""
+        import hashlib
+
+        from localsr.core import dereflect
+
+        identity, frame, path = source
+        picture = self._load(path, frame).tensor.permute(1, 2, 0).numpy().astype(np.float32)
+        left, top, right, bottom = geometry.box
+        picture[top:bottom, left:right] = working.transpose(1, 2, 0).astype(np.float32) / 255.0
+        grid = dereflect.tile_grid(geometry.width, geometry.height)
+        sx, sy = grid.width / geometry.width, grid.height / geometry.height
+        region = (
+            int(left * sx),
+            int(top * sy),
+            min(grid.width, -(-right * grid.width // geometry.width)),
+            min(grid.height, -(-bottom * grid.height // geometry.height)),
+        )
+        work = dereflect.working_picture(picture, grid)
+        model = (chip.model_id, _model_identity(chip.model_path))
+        outputs: dict[int, np.ndarray] = {}
+        todo: list[tuple[int, np.ndarray]] = []
+        keys: dict[int, tuple] = {}
+        inputs: dict[int, np.ndarray] = {}
+        for index in dereflect.tiles_touching(grid, region):
+            tile = dereflect.tile_input(work, grid.tiles[index])
+            inputs[index] = tile
+            keys[index] = (identity, frame, *model, index, hashlib.sha1(tile).hexdigest())
+            found = self.cache.dereflect.get(keys[index])
+            if found is None:
+                todo.append((index, tile))
+            else:
+                self.cache.dereflect.move_to_end(keys[index])
+                outputs[index] = found
+        if todo:
+            scratch = Path(str(job["output_temporary_directory"]))
+            scratch.mkdir(parents=True, exist_ok=True)
+            ran, _ = dereflect.run_tiles(
+                chip.model_id,
+                Path(chip.model_path),
+                str(job["device"]),
+                self.cancel_event,
+                todo,
+                scratch=str(scratch),
+            )
+            for index, output in ran.items():
+                outputs[index] = output
+                self.cache.remember(
+                    self.cache.dereflect, keys[index], output, _DEREFLECT_TILES_KEPT
+                )
+        results = {
+            index: dereflect.tile_carry(
+                work[
+                    grid.tiles[index][1] : grid.tiles[index][3],
+                    grid.tiles[index][0] : grid.tiles[index][2],
+                ],
+                inputs[index],
+                output,
+            )
+            for index, output in outputs.items()
+        }
+        blended = dereflect.blend(grid, results, region)
+        crop = dereflect.resize(blended, right - left, bottom - top)
+        pixels = np.rint(np.clip(crop, 0.0, 1.0) * 255.0).astype(np.uint8)
+        return np.ascontiguousarray(pixels.transpose(2, 0, 1)), not todo
 
     def _lowlight(
         self,
