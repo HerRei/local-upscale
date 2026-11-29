@@ -159,10 +159,13 @@ Application licensing does not replace a model author's terms.
 
 ## Video and Labs
 
-The frame-by-frame engine uses compatible image upscalers. **SeedVR2 3B FP16 and
-FP8** are separate, optional Labs downloads for supported engines. They export
-SDR and can require substantial RAM, GPU memory and time. A smaller FP8 file does
-not guarantee that a high-resolution clip fits in memory.
+The frame-by-frame engine uses compatible image upscalers. **SeedVR2 3B FP16, FP8 and
+Q4** are separate, optional Labs downloads for supported engines (Q4 is the
+smallest, 2.0 GB, and needs the least memory). They export SDR and can require
+substantial RAM, GPU memory and time. A smaller file does not guarantee that a
+high-resolution clip fits in memory. On AMD graphics cards (ROCm) the
+first run at a new size compiles GPU kernels for several minutes (a photo took 673 seconds
+the first time and 34 seconds after, on an RX 9060 XT); later runs are fast.
 
 Optional frame interpolation uses **RIFE 4.26**, a separate approximately 25 MB
 download, with the frame-by-frame engine. Its code and weights are MIT licensed;

@@ -69,6 +69,16 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
 - Memory use depends on the model, the output size and the clip. 16 GB of GPU
   memory does not guarantee that a SeedVR2 job fits; the FP8 download is smaller,
   but the working memory is not. Try a short clip at a modest output size first.
+  The Q4 size (2.0 GB) needs the least: in our tests (a 5-frame 1080p clip, VAE tile 128) it
+  gave the same result as Full detail, with a peak of 6.6 GiB on a 16 GB M1 Pro (about
+  59 seconds per frame) and, on a 16 GB RX 9060 XT with the app's low-memory plan, about 22
+  seconds per new frame, 5.6 GiB of graphics memory and 6.6 GiB of system memory (Full detail
+  15.4 GiB, FP8 9.1 GiB of system memory at the same graphics memory). Those are single
+  measurements of one clip length and output size, not a guarantee for yours.
+- On AMD graphics cards (ROCm) the first SeedVR2 run at a new size compiles GPU kernels, which
+  takes several minutes: a SeedVR2 photo took 673 seconds the first time and 34 seconds after,
+  on a 16 GB RX 9060 XT. Later runs at that size are fast, so do not cancel a job that looks
+  stuck at its start.
 - A source image, RAW photo or video frame may have at most 178,956,970 pixels
   (about 179 megapixels). The limit also applies to the RAW sensor size and video decoding. Larger inputs are refused before pixel conversion. The output has 16
   times as many pixels at ×4, so a source far below that limit can already be too large
@@ -155,7 +165,9 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   editions use upstream's prebuilt runtime and do not offer it yet. On a graphics card it needs
   16 GB of memory for Large, 12 GB for Medium and 8 GB for Small; on an 8 GB card part of Small
   streams from system memory and is slower, and with less than 4 GB free on the card the job is
-  refused. It was measured on one card (a 16 GB RX 9060 XT): about 11 to 12 seconds per tile.
+  refused. It was measured on one card (a 16 GB RX 9060 XT, Linux, Vulkan): 11 to 15 seconds
+  per tile, so 25 to 34 seconds for a photo of two tiles, with a peak of 7.8 GiB of graphics
+  memory for Small, 9.9 GiB for Medium and 12.9 GiB for Large.
   On a Mac it was measured on a 16 GB M1 Pro: Small runs on a Mac with 16 GB when about 10 GB
   are free (7.5 GB for the runtime and LocalSR's 2 GB reserve for other apps), Medium needs a
   Mac with 24 GB, and Large has not been measured on a Mac and is not offered there. A tile takes

@@ -132,6 +132,7 @@ where = ["src"]
 "localsr.video_models.seedvr2" = [
     "*.safetensors",
     "*.md",
+    "configs_1_4b/*.yaml",
     "configs_3b/*.yaml",
     "configs_7b/*.yaml",
     "src/models/video_vae_v3/*.yaml",

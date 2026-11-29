@@ -152,6 +152,35 @@ def test_seedvr2_catalog_bundles_are_pinned_and_complete():
         assert model.temporal_window % 4 == 1  # SeedVR2's 4n+1 clip rule
 
 
+def test_seedvr2_q4_gguf_bundle_is_pinned_and_shares_the_family_folder():
+    from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
+
+    q4 = VIDEO_CATALOG_BY_ID["seedvr2_3b_q4"]
+    fp16 = VIDEO_CATALOG_BY_ID["seedvr2_3b"]
+    assert q4.family == fp16.family == VIDEO_CATALOG_BY_ID["seedvr2_3b_fp8"].family
+    assert q4.variant == "Light"
+    assert q4.engine_kind == "seedvr2"
+    dit = next(file for file in q4.files if file.role == "dit")
+    assert dit.filename == "seedvr2_ema_3b-Q4_K_M.gguf"
+    assert dit.size_bytes == 1_995_344_224
+    assert dit.sha256 == "e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e"
+    assert "/AInVFX/SeedVR2_comfyUI/resolve/d815ba1097e3bb6afb121f961545782ae0bbdaa8/" in (
+        dit.download_url
+    )
+    assert dit.download_url.split("/")[-1].split("?")[0] == dit.filename
+    # The VAE is the one file of the family, so one download serves all three members.
+    assert next(f for f in q4.files if f.role == "vae") == next(
+        f for f in fp16.files if f.role == "vae"
+    )
+    assert q4.total_size_bytes < VIDEO_CATALOG_BY_ID["seedvr2_3b_fp8"].total_size_bytes
+    assert q4.license_name == "Apache-2.0"
+    assert q4.license_url
+    for credit in ("ByteDance Seed", "cmeka", "AInVFX"):
+        assert credit in q4.author
+    assert (q4.min_unified_memory_gb, q4.min_vram_gb) == (16, 8)
+    assert q4.temporal_window % 4 == 1
+
+
 def test_flashvsr_catalog_bundle_is_pinned_and_complete():
     from localsr.core.model_catalog import VIDEO_CATALOG_BY_ID
 

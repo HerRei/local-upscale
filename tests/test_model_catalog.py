@@ -308,6 +308,8 @@ def test_video_model_catalog_tiers():
     flash = VIDEO_CATALOG_BY_ID["flashvsr_v11"]
     assert (seed_fp16.quality_tier, seed_fp16.speed_tier) == (4, 0)
     assert (seed_fp8.quality_tier, seed_fp8.speed_tier) == (4, 0)
+    seed_q4 = VIDEO_CATALOG_BY_ID["seedvr2_3b_q4"]
+    assert (seed_q4.quality_tier, seed_q4.speed_tier) == (4, 0)
     assert (flash.quality_tier, flash.speed_tier) == (3, 1)
 
     slowest_image_speed = min(model.speed_tier for model in MODEL_CATALOG)

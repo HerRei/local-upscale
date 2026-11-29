@@ -352,6 +352,23 @@ Spandrel 0.4.2 (MIT) loads most own checkpoints. Two newer architectures by Phil
 The architecture code licence says nothing about a checkpoint's terms: each checkpoint's
 author sets those.
 
+## Video restoration (Labs)
+
+### SeedVR2-3B FP16, FP8 and Q4 (`seedvr2_3b`, `seedvr2_3b_fp8`, `seedvr2_3b_q4`)
+
+- Model: SeedVR2 by ByteDance Seed ([ByteDance-Seed/SeedVR2-3B](https://huggingface.co/ByteDance-Seed/SeedVR2-3B)),
+  Apache-2.0. The FP16 and FP8 checkpoints and the VAE are
+  [numz/SeedVR2_comfyUI](https://huggingface.co/numz/SeedVR2_comfyUI) at commit
+  `09ced71023636e9bc8cdf9cdecfb2625d1e691e8`.
+- Q4 (`seedvr2_ema_3b-Q4_K_M.gguf`): a GGUF quantisation by cmeka
+  ([cmeka/SeedVR2-GGUF](https://huggingface.co/cmeka/SeedVR2-GGUF), Apache-2.0), downloaded from
+  [AInVFX/SeedVR2_comfyUI](https://huggingface.co/AInVFX/SeedVR2_comfyUI) at commit
+  `d815ba1097e3bb6afb121f961545782ae0bbdaa8`, whose card states "The code and model weights are
+  released under the Apache 2.0 License". Size: `1,995,344,224` bytes; SHA-256:
+  `e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e`.
+- The three sizes share one VAE (`ema_vae_fp16.safetensors`) in one folder, so it is downloaded once.
+  Every file is checked by size and SHA-256 before it is used; the weights are not part of the installers.
+
 ## Frame interpolation
 
 ### RIFE 4.26 (`rife_4_26`)

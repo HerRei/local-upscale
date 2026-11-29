@@ -715,9 +715,12 @@ def _create_new_runner(
              category="runner", force=True)
     
     debug.start_timer("config_load")
-    config_path = os.path.join(script_directory, 
-                              './configs_7b' if "7b" in dit_model else './configs_3b', 
-                              'main.yaml')
+    # Modified for LocalSR: the 6-block 1.4B distillation of the 7B has its own config.
+    if "1.4b" in dit_model.lower():
+        config_folder = './configs_1_4b'
+    else:
+        config_folder = './configs_7b' if "7b" in dit_model else './configs_3b'
+    config_path = os.path.join(script_directory, config_folder, 'main.yaml')
     config = load_config(config_path)
     debug.end_timer("config_load", "Config loading")
     

@@ -982,6 +982,11 @@ class CatalogVideoModel:
 _SEEDVR2_BASE = (
     "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/09ced71023636e9bc8cdf9cdecfb2625d1e691e8"
 )
+# The Q4_K_M GGUF is the AInVFX mirror of cmeka/SeedVR2-GGUF at commit
+# d815ba1097e3bb6afb121f961545782ae0bbdaa8; size and SHA-256 are its LFS metadata.
+_SEEDVR2_GGUF_BASE = (
+    "https://huggingface.co/AInVFX/SeedVR2_comfyUI/resolve/d815ba1097e3bb6afb121f961545782ae0bbdaa8"
+)
 _SEEDVR2_VAE = ModelFile(
     role="vae",
     filename="ema_vae_fp16.safetensors",
@@ -1063,6 +1068,39 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         source_url="https://github.com/numz/ComfyUI-SeedVR2_VideoUpscaler",
         min_unified_memory_gb=24,
         min_vram_gb=12,
+        temporal_window=9,
+        temporal_overlap=2,
+        quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+    ),
+    CatalogVideoModel(
+        model_id="seedvr2_3b_q4",
+        variant="Light",
+        name="SeedVR2-3B Q4 — Labs",
+        description=(
+            "Experimental 3B Q4 video restoration for powerful hardware. Supports "
+            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the smallest download (2.0 GB) "
+            "and needs the least memory of the three, and gave the same result as Full "
+            "detail in our tests. Video jobs can still take hours or days, and working "
+            "memory depends on output size, clip length and offloading. SDR output only."
+        ),
+        family="seedvr2_3b",
+        engine_kind="seedvr2",
+        files=(
+            ModelFile(
+                role="dit",
+                filename="seedvr2_ema_3b-Q4_K_M.gguf",
+                size_bytes=1_995_344_224,
+                sha256=("e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e"),
+                download_url=(f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_3b-Q4_K_M.gguf?download=true"),
+            ),
+            _SEEDVR2_VAE,
+        ),
+        license_name="Apache-2.0",
+        author="ByteDance Seed · cmeka · AInVFX",
+        source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+        min_unified_memory_gb=16,
+        min_vram_gb=8,
         temporal_window=9,
         temporal_overlap=2,
         quality_tier=QualityTier.ULTRA,
