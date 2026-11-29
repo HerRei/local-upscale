@@ -127,6 +127,13 @@ export interface Scenario {
   privacyPending?: boolean;
   /** An update the feed offers; without it the feed is not configured. */
   update?: string;
+  /** The installed build the update status names (`target`); none by default. */
+  target?: string;
+  /**
+   * A portable copy: its data folder beside the app, the folder's name and the free space on
+   * its drive. The snapshot's `portable` and the update status's `portable: true`.
+   */
+  portable?: { dataDirectory: string; folderName: string; freeBytes: number | null };
   diagnosticSummary?: string;
   crashReports?: { id: string; report: { message: string; os: string; [key: string]: unknown } }[];
   /** The outputs also appear as finished jobs, so Reveal and Open are offered for the selected photo. */
@@ -674,6 +681,16 @@ function hostScript(scenario: Scenario): void {
       /* sessionStorage unavailable */
     }
     s.recipes = structuredClone(scenario.recipes ?? []);
+    if (scenario.portable) {
+      const { dataDirectory, folderName, freeBytes } = scenario.portable;
+      s.portable = {
+        data_directory: dataDirectory,
+        folder_name: folderName,
+        free_bytes: freeBytes,
+      };
+      // The default model folder is inside the data folder.
+      s.default_model_directory = `${dataDirectory}${dataDirectory.includes('\\') ? '\\' : '/'}models`;
+    }
     if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
     s.runtime.worker = scenario.worker ?? 'unavailable';
     if (scenario.running) {
@@ -1093,6 +1110,26 @@ function hostScript(scenario: Scenario): void {
   }
 
   let crashReports = structuredClone(scenario.crashReports ?? []);
+  // A portable copy only reports a new version, as the .deb does: nothing to download.
+  const updateStatus = (): Json => ({
+    configured: Boolean(scenario.update),
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    portable: Boolean(scenario.portable),
+    channel: 'beta',
+    target: scenario.target ?? '',
+    stage: scenario.update ? 'available' : 'idle',
+    version: scenario.update ?? '',
+    notes: scenario.update && scenario.portable ? 'Faster previews and fixes for long videos.' : '',
+    skipped_version: snapshot?.settings.skipped_update_version ?? '',
+    size: scenario.update && !scenario.portable ? 58 * 1024 ** 2 : 0,
+    downloaded: 0,
+    message:
+      scenario.update && scenario.portable
+        ? `This is a portable copy of LocalSR. Download the new zip from the download page and move the folder ${scenario.portable.folderName} into it.`
+        : '',
+    settings_recovery: false,
+  });
   async function handle(command: string, args: Json): Promise<unknown> {
     snapshot ??= await build();
     switch (command) {
@@ -1622,40 +1659,21 @@ function hostScript(scenario: Scenario): void {
         );
       case 'open_bug_report':
       case 'open_update_discover':
+      case 'reveal_data_folder':
         return null;
       case 'skip_update':
         snapshot.settings.skipped_update_version = scenario.update;
         return {
+          ...updateStatus(),
           configured: true,
-          managed_by_store: false,
-          channel: 'beta',
-          target: '',
           stage: 'available',
           version: scenario.update,
-          notes: '',
           skipped_version: scenario.update,
-          size: 58 * 1024 ** 2,
-          downloaded: 0,
-          message: '',
-          settings_recovery: false,
         };
       case 'update_status':
       case 'check_update':
       case 'check_update_at_launch':
-        return {
-          configured: Boolean(scenario.update),
-          managed_by_store: false,
-          channel: 'beta',
-          target: '',
-          stage: scenario.update ? 'available' : 'idle',
-          version: scenario.update ?? '',
-          notes: '',
-          skipped_version: snapshot.settings.skipped_update_version ?? '',
-          size: scenario.update ? 58 * 1024 ** 2 : 0,
-          downloaded: 0,
-          message: '',
-          settings_recovery: false,
-        };
+        return updateStatus();
       case 'retry_engine':
         Object.assign(snapshot.runtime, {
           worker: 'starting',

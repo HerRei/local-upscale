@@ -199,6 +199,107 @@ pub fn set_test_volume(volume: Option<Volume>) {
     VOLUME.with(|cell| cell.set(volume));
 }
 
+/// The largest file FAT32 can hold: 4 GiB less one byte.
+pub const FAT32_FILE_LIMIT: u64 = u32::MAX as u64;
+pub const FAT32_REFUSAL: &str = "This drive is formatted as FAT32 and cannot hold a file over \
+    4 GB. Format it as exFAT, or choose a model folder on another drive under Settings › Storage.";
+
+#[cfg(test)]
+std::thread_local! {
+    static FAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub fn set_test_fat(fat: bool) {
+    FAT.with(|cell| cell.set(fat));
+}
+
+/// The refusal of a file of `size` bytes in `folder` when its drive is FAT (a USB stick of a
+/// portable copy, most often): the download would fail at 4 GB. A drive whose file system
+/// cannot be read is not refused.
+pub fn fat_refusal(folder: &Path, size: u64) -> Option<&'static str> {
+    (size > FAT32_FILE_LIMIT && is_fat(existing(folder))).then_some(FAT32_REFUSAL)
+}
+
+#[cfg(test)]
+fn is_fat(_: &Path) -> bool {
+    FAT.with(|cell| cell.get())
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
+fn is_fat(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: statfs fills the zeroed struct for a NUL-terminated path; the type name is a
+    // NUL-terminated array inside it.
+    unsafe {
+        let mut info: libc::statfs = std::mem::zeroed();
+        libc::statfs(name.as_ptr(), &mut info) == 0
+            && std::ffi::CStr::from_ptr(info.f_fstypename.as_ptr()).to_bytes() == b"msdos"
+    }
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+fn is_fat(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    const MSDOS_SUPER_MAGIC: i64 = 0x4d44;
+    let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: statfs fills the zeroed struct for a NUL-terminated path.
+    unsafe {
+        let mut info: libc::statfs = std::mem::zeroed();
+        libc::statfs(name.as_ptr(), &mut info) == 0 && info.f_type as i64 == MSDOS_SUPER_MAGIC
+    }
+}
+
+#[cfg(all(not(test), windows))]
+fn is_fat(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetVolumePathNameW(file: *const u16, volume: *mut u16, length: u32) -> i32;
+        fn GetVolumeInformationW(
+            root: *const u16,
+            name: *mut u16,
+            name_size: u32,
+            serial: *mut u32,
+            component: *mut u32,
+            flags: *mut u32,
+            file_system: *mut u16,
+            file_system_size: u32,
+        ) -> i32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut root = vec![0u16; wide.len().max(261)];
+    let mut file_system = [0u16; 32];
+    let null = std::ptr::null_mut();
+    // SAFETY: NUL-terminated input, and output buffers with their true lengths.
+    let read = unsafe {
+        GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) != 0
+            && GetVolumeInformationW(
+                root.as_ptr(),
+                null,
+                0,
+                null.cast(),
+                null.cast(),
+                null.cast(),
+                file_system.as_mut_ptr(),
+                file_system.len() as u32,
+            ) != 0
+    };
+    let end = file_system.iter().position(|&unit| unit == 0).unwrap_or(0);
+    // FAT and FAT32; exFAT holds large files.
+    read && String::from_utf16_lossy(&file_system[..end]).starts_with("FAT")
+}
+
+#[cfg(all(not(test), not(any(target_os = "macos", target_os = "linux", windows))))]
+fn is_fat(_: &Path) -> bool {
+    false
+}
+
 /// The nearest folder at or above `folder` that exists: an output folder may be made later.
 fn existing(folder: &Path) -> &Path {
     let mut path = folder;

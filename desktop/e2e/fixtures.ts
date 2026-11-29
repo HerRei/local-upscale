@@ -336,3 +336,18 @@ export const editRecipes: Scenario = {
   ],
   settings: { ...editBatch.settings, batch_mode: false, recipe_pins: ['colourise', 'phone'] },
 };
+
+/**
+ * A Windows portable copy on a USB stick: its data folder beside the app with 41 GB free, and
+ * a new version the copy only reports.
+ */
+export const portableStick: Scenario = {
+  ...windows,
+  portable: {
+    dataDirectory: 'E:\\LocalSR\\LocalSR-Data',
+    folderName: 'LocalSR-Data',
+    freeBytes: 41_000_000_000,
+  },
+  target: 'windows-x86_64-cpu-native',
+  update: '0.7.1-beta',
+};

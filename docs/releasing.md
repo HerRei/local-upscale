@@ -98,8 +98,8 @@ After the build:
 Public installers, source bundles and updater files use
 `https://github.com/HerRei/local-upscale/releases/download/v<version>/`.
 
-1. Create the **draft** GitHub release, then attach the DMG, update archive and
-   its signature, engine payload and parts, source bundle, `.sha256` files and
+1. Create the **draft** GitHub release, then attach the DMG, the portable zip, update
+   archive and its signature, engine payload and parts, source bundle, `.sha256` files and
    `SHA256SUMS`. Add the Windows and Linux entries and attach their packages and
    signatures ([Windows and Linux updates](#windows-and-linux-updates)).
 2. Download the draft release's files and verify them with
@@ -107,6 +107,7 @@ Public installers, source bundles and updater files use
    as described below before publishing.
 3. Publish the release. Install the previous version on each platform and confirm
    that the update downloads, installs and relaunches on the new version.
+   Then check the portable zips by hand ([Portable zips](#portable-zips)).
 4. Copy `build/release-<version>/beta.json` to the website's `updates/beta.json`,
    update `release.json` and run `localsr/tools/sync_release.py` and
    `validate_site.py`, then publish. GitHub Pages caches the feed for ten minutes.
@@ -181,6 +182,37 @@ installs it with `sudo apt-get install`, starts the installed host headless, rem
 it with `sudo apt-get remove` and fails if a file it installed is left. The .deb and
 its checksum are attached with the AppImages; it is never split, it has no updater
 file or engine package, and the feed has no entry for it.
+
+### Portable zips
+
+Every edition with `"portable_zip": true` in `ci/tauri-targets.json` (Windows CPU, DirectML
+and CUDA, Linux CPU, macOS) also gets `<package stem>-portable.zip`, built by
+`scripts/make_portable_zip.py` in the same job as its package: one top folder with the app,
+`LocalSR-portable.txt` (the marker that makes the copy portable) and `README-portable.txt`.
+On Windows that is `LocalSR.exe` with the installer's resources (`engine/`, `LICENSE`,
+`THIRD_PARTY_NOTICES.md`); the CUDA zip holds no engine, which is over GitHub's 2 GB per
+file, and that copy downloads or imports its engine into `LocalSR-Data`. On Linux it is
+the CPU AppImage (the CUDA and ROCm AppImages are over the limit; the CPU copy downloads
+their engines). On macOS it is the stapled `LocalSR.app`, zipped with `ditto` and
+notarized by `release_macos_beta.sh`. Each zip gets its `.sha256`; it is no updater file
+and has no feed entry or updater signature, because a portable copy never replaces
+itself ([Updates](updates.md#portable-copies)). `make_portable_zip.py smoke` unpacks the
+zip, runs `--headless-smoke-test` from it and fails unless `LocalSR-Data` appears beside
+the app and nothing changes in the account's LocalSR folders.
+
+By hand, on release day, with the published files:
+
+1. macOS: download the portable zip in Safari, open it with Archive Utility in Downloads,
+   and open LocalSR there without moving it (macOS runs it translocated). Confirm that
+   `LocalSR-Data` appears beside `LocalSR.app` in Downloads, the About panel's first line
+   says `Portable copy`, and nothing in `~/Library/Application Support/LocalSR` changes
+   (`ls -lR` before and after).
+2. Windows: unpack the CPU zip on a USB stick, start `LocalSR.exe`, and confirm
+   `LocalSR-Data` beside it and no change in `%LOCALAPPDATA%\LocalSR`. Start `LocalSR.exe`
+   from inside the zip without unpacking: `Unpack the zip first` appears.
+3. Linux: unpack the CPU zip, start the AppImage, and confirm `LocalSR-Data` beside it.
+4. On each: make the folder read-only (`chmod -R a-w`, or the stick's switch) and start
+   it: `LocalSR cannot write to its folder` appears, and nothing is written anywhere.
 
 ### Targets
 

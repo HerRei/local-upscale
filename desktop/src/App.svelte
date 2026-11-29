@@ -2020,6 +2020,16 @@
           subscribe(() => api.listenForLaunchIntent(() => void consumeLaunchIntents())),
           subscribe(() => api.listenForModelMove((progress) => (modelMoveProgress = progress))),
           subscribe(() => api.listenForEngineStatus(handleEngineStatus)),
+          // A second start of another copy (a portable and an installed one) only brings this
+          // window forward; it says which copy this window is.
+          subscribe(() =>
+            api.listenForSecondCopy((copy) =>
+              showModal(
+                'Only one LocalSR can run at a time',
+                `You started another copy from ${copy.other_path}. This window belongs to the copy in ${copy.own_path}, which has its own settings and models. Quit it to use the other one.`,
+              ),
+            ),
+          ),
           subscribe(() =>
             startUpdateWatcher(checkUpdatesAtLaunch, () => {
               if (
@@ -3738,6 +3748,8 @@
       ...snapshot,
       settings: { ...snapshot.settings, gpu_download_notice_dismissed: true },
       gpu_download_notice: null,
+      // Not now also turns down the engine a moved portable folder is offered.
+      engines: snapshot.engines && { ...snapshot.engines, offer_after_move: null },
     };
     if (api.isTauri()) {
       await api
@@ -5674,6 +5686,7 @@
 
   <UpdatePanel
     processing={settingsLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
+    portableFolder={snapshot.portable?.folder_name ?? ''}
   />
   <WelcomeNotice
     anonymousUpdateCount={settings.anonymous_update_count ?? false}
@@ -5684,6 +5697,7 @@
     <UpdateNotice
       bind:visible={updateNoticeVisible}
       processing={settingsLocked || inflightMediaIds.size > 0 || Boolean(activeDownload)}
+      portableFolder={snapshot.portable?.folder_name ?? ''}
     />
     {#if !updateNoticeVisible}
       {#if engineOffer}
@@ -6255,12 +6269,15 @@
     linuxMenuOffer={Boolean(snapshot.linux_menu_offer)}
     linuxMenuInstalled={Boolean(snapshot.linux_menu_installed)}
     {linuxMenuBusy}
+    portable={snapshot.portable ?? null}
     setPreference={(name, value) => void setPreference(name, value)}
     updateSettings={updateDefaults}
     {chooseModelFolder}
     {resetModelFolder}
     clearCache={askClearCache}
     loadCacheSize={() => void loadCacheSize()}
+    loadDataFolder={() => void refresh()}
+    revealDataFolder={() => attempt('Could not show the data folder', () => api.revealDataFolder())}
     refreshCapabilities={async () => {
       try {
         await api.refreshCapabilities();

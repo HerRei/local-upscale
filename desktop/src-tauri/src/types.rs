@@ -1439,6 +1439,11 @@ pub struct EngineManagerSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_error: Option<String>,
     pub download: EngineDownloadStatus,
+    /// The graphics engine a portable copy's data folder brought from another version of
+    /// LocalSR: the window offers this version's engine of that kind until it is installed
+    /// or the offer is turned down (`engine_manager::note_engine_after_move`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_after_move: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1469,6 +1474,10 @@ pub struct AppSnapshot {
     pub linux_menu_available: bool,
     #[serde(default)]
     pub engines: EngineManagerSnapshot,
+    /// A portable copy: its data folder beside the app, the folder's name and the free
+    /// space on its drive. Null for an installed copy.
+    #[serde(default)]
+    pub portable: Option<crate::portable_copy::PortableInfo>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

@@ -114,19 +114,30 @@ pub fn installed_by_package_manager() -> bool {
 }
 
 /// Downloading and installing an app update replaces the installed files, which apt owns
-/// for the .deb.
-fn require_self_update(config: &UpdateConfig) -> AppResult<()> {
+/// for the .deb, and which a portable copy keeps beside its data folder.
+fn require_self_update(config: &UpdateConfig, portable: bool) -> AppResult<()> {
     if config.installed_by_package_manager() {
         return Err(invalid(PACKAGE_MANAGER_UPDATES));
+    }
+    // A portable copy (`portable_copy.rs`) never replaces itself: the Windows installer
+    // would install a second copy elsewhere, and a half-replaced folder on a stick has no
+    // installer to repair it. The new zip comes from the download page.
+    if portable {
+        return Err(invalid(crate::portable_copy::update_message()));
     }
     Ok(())
 }
 
-/// A newer signed release, for a build that apt updates: nothing to download in the app.
-fn show_package_manager_update(status: &mut UpdateStatus) {
+/// A newer signed release, for a build that apt updates or a portable copy: nothing to
+/// download in the app. apt's message wins for a .deb, which is never portable.
+fn show_report_only_update(status: &mut UpdateStatus, deb: bool) {
     status.stage = "available".into();
     status.size = 0;
-    status.message = PACKAGE_MANAGER_UPDATES.into();
+    status.message = if deb {
+        PACKAGE_MANAGER_UPDATES.into()
+    } else {
+        crate::portable_copy::update_message()
+    };
 }
 
 /// The compiled update identity, for the installed-package smoke report: release CI
@@ -254,6 +265,9 @@ pub struct UpdateStatus {
     pub managed_by_store: bool,
     /// The .deb: apt installs updates, the app only reports them.
     pub managed_by_package_manager: bool,
+    /// A portable copy: the app only reports updates, and the new portable .zip comes from
+    /// the download page.
+    pub portable: bool,
     pub channel: String,
     pub target: String,
     pub stage: String,
@@ -509,6 +523,7 @@ pub(crate) fn channel(state: &AppState) -> String {
 }
 fn attach_status_metadata(state: &AppState, status: &mut UpdateStatus) {
     status.managed_by_package_manager = installed_by_package_manager();
+    status.portable = state.paths.is_portable_copy();
     if let Ok(settings) = state.settings.lock() {
         status.skipped_version = settings.skipped_update_version.clone();
     }
@@ -538,6 +553,7 @@ pub fn update_status(state: State<'_, Arc<AppState>>) -> AppResult<UpdateStatus>
     let mut status = lock(&state.updates.status)?.clone();
     status.configured = config.enabled();
     status.managed_by_package_manager = config.installed_by_package_manager();
+    status.portable = state.paths.is_portable_copy();
     status.skipped_version = lock(&state.settings)?.skipped_update_version.clone();
     status.settings_recovery = crate::settings::needs_recovery(&state.paths);
     if status.channel.is_empty() {
@@ -689,6 +705,7 @@ pub async fn check_update(
         stage: "checking".into(),
         ..Default::default()
     };
+    let portable = state.paths.is_portable_copy();
     publish(&state, &app, &mut status);
     let result = async {
         let builder = app
@@ -741,9 +758,10 @@ pub async fn check_update(
                 &installed_version,
                 &contract,
             )?;
-            if installed.installed_by_package_manager() {
-                // apt installs it: report the signed release, keep the engine catalog
-                // current, and keep nothing to download or install.
+            if installed.installed_by_package_manager() || portable {
+                // apt installs it, or the user replaces the portable app: report the signed
+                // release, keep the engine catalog current, and keep nothing to download
+                // or install.
                 catalog_read = crate::engine_manager::update_catalog_from_feed(
                     &state,
                     &update.raw_json,
@@ -754,7 +772,9 @@ pub async fn check_update(
                 status.version = update.version.clone();
                 status.notes = update.body.clone().unwrap_or_default();
                 status.discover_url = discover_url_for(&update.raw_json, &update.version);
-                show_package_manager_update(&mut status);
+                status.managed_by_package_manager = installed.installed_by_package_manager();
+                status.portable = portable;
+                show_report_only_update(&mut status, installed.installed_by_package_manager());
                 return update_storage::write_atomic(
                     &state.paths.next_root.join("update-channel.json"),
                     channel.as_bytes(),
@@ -1219,7 +1239,7 @@ async fn download_application(
 #[tauri::command]
 pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
-    require_self_update(&UpdateConfig::load())?;
+    require_self_update(&UpdateConfig::load(), state.paths.is_portable_copy())?;
     if state.engines.busy.load(Ordering::SeqCst) {
         return Err(invalid("An engine installation is already running"));
     }
@@ -2477,7 +2497,7 @@ pub(crate) fn active_engine_for_host(
 #[tauri::command]
 pub async fn install_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
-    require_self_update(&UpdateConfig::load())?;
+    require_self_update(&UpdateConfig::load(), state.paths.is_portable_copy())?;
     if state.engines.busy.load(Ordering::SeqCst) {
         return Err(invalid("An engine installation is already running"));
     }
@@ -3576,7 +3596,7 @@ fn relaunch(restored: &Path) -> bool {
 /// The AppImage file this process runs from: $APPIMAGE, when this executable really
 /// lives inside the image's mount ($APPDIR). Anything else is no AppImage to replace.
 #[cfg(any(target_os = "linux", test))]
-fn running_appimage(
+pub(crate) fn running_appimage(
     appimage: Option<PathBuf>,
     appdir: Option<PathBuf>,
     executable: &Path,

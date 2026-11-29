@@ -3,6 +3,7 @@
   "targets": [
     {
       "id": "macos-arm64-mps",
+      "portable_zip": true,
       "platform": "macos",
       "architecture": "arm64",
       "backend": "MPS",
@@ -16,6 +17,7 @@
     },
     {
       "id": "windows-x86_64-cuda",
+      "portable_zip": true,
       "platform": "windows",
       "architecture": "x86_64",
       "backend": "CUDA",
@@ -31,6 +33,7 @@
     },
     {
       "id": "windows-x86_64-cpu",
+      "portable_zip": true,
       "platform": "windows",
       "architecture": "x86_64",
       "backend": "CPU",
@@ -45,6 +48,7 @@
     },
     {
       "id": "windows-x86_64-directml",
+      "portable_zip": true,
       "platform": "windows",
       "architecture": "x86_64",
       "backend": "DirectML",
@@ -59,6 +63,7 @@
     },
     {
       "id": "linux-x86_64-cpu",
+      "portable_zip": true,
       "platform": "linux",
       "architecture": "x86_64",
       "backend": "CPU",

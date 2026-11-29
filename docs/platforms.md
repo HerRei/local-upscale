@@ -185,6 +185,11 @@ Linux builds, LocalSR offers the detected GPU engine after the first-launch setu
 screen and keeps engine switching, download, removal and offline file import in
 **Settings → Performance → Engine → Change…**.
 
+A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
+keeps its engines in `LocalSR-Data`. The Windows CUDA zip carries no engine: it offers the
+CUDA engine on its first start, or imports the release's engine files. After `LocalSR-Data`
+moves into a newer zip, the copy offers that version's form of the graphics engine it had.
+
 ## Memory guidance
 
 | Model | Memory while running (catalog estimate) |

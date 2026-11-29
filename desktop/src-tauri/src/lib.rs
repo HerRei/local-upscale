@@ -30,6 +30,7 @@ mod output_names;
 mod patch_preview;
 mod paths;
 mod pipe_lines;
+mod portable_copy;
 mod preview_cache;
 mod process_priority;
 mod process_tree;
@@ -66,6 +67,19 @@ use tauri::{Emitter, Manager};
 
 pub(crate) fn compiled_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
+}
+
+/// The compiled context, with Tauri's own app folders in a portable copy's data folder: on
+/// Windows and Linux they hold the window's web data (WebView2's and WebKitGTK's profile).
+/// WKWebView keeps its data in the account's Library whatever the folders are.
+fn app_context() -> tauri::Context<tauri::Wry> {
+    let mut context = compiled_context();
+    if let Some(copy) = portable_copy::current().filter(|copy| copy.writable()) {
+        context.config_mut().app.app_directories_override = Some(
+            tauri::utils::config::AppDirectoriesOverride::Root(copy.webview_root()),
+        );
+    }
+    context
 }
 
 #[doc(hidden)]
@@ -117,6 +131,12 @@ pub fn run() {
         return;
     }
 
+    // A portable copy that cannot write beside itself, or an executable started from inside
+    // its zip, ends here with a system message, before anything is written.
+    if let Some(exit_code) = portable_copy::stop_at_start() {
+        std::process::exit(exit_code);
+    }
+
     crash_reports::install_hook();
     if let Ok(paths) = paths::AppPaths::discover() {
         let enabled = settings::load(&paths).0.crash_reports;
@@ -135,16 +155,12 @@ pub fn run() {
 
     let initial_intent = parsed.intent;
     let smoke_test = parsed.smoke_test;
+    let context = app_context();
     let application = tauri::Builder::default()
         // This plugin must be registered first. A second file-manager launch
         // is folded into the existing queue instead of starting a competing
         // worker and SQLite connection.
-        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
-            let parsed = parse_forwarded_arguments(argv, &cwd);
-            if parsed.action == ImmediateAction::Run {
-                enqueue_launch_intent(app, parsed.intent);
-            }
-        }))
+        .plugin(single_instance(&context.config().identifier))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -202,10 +218,15 @@ pub fn run() {
                 }
                 if let Err(error) = worker::start_worker(startup_state.clone(), startup_app.clone())
                 {
+                    let (worker, title, detail) = worker::start_failure(
+                        startup_state.paths.is_portable_copy(),
+                        &updates::UpdateConfig::load().backend,
+                        &error,
+                    );
                     if let Ok(mut runtime) = startup_state.runtime.lock() {
-                        runtime.worker = "failed".into();
-                        runtime.status_title = "Engine unavailable".into();
-                        runtime.status_detail = error.to_string();
+                        runtime.worker = worker.into();
+                        runtime.status_title = title.into();
+                        runtime.status_detail = detail;
                     }
                     crate::state::emit_state_changed(&startup_app);
                 }
@@ -310,6 +331,7 @@ pub fn run() {
             commands::open_result,
             commands::open_user_guide,
             commands::open_download_page,
+            commands::reveal_data_folder,
             commands::open_custom_model_tutorial,
             commands::open_privacy_page,
             commands::reveal_result,
@@ -328,7 +350,7 @@ pub fn run() {
             commands::install_integrations,
             commands::uninstall_integrations,
         ])
-        .build(compiled_context())
+        .build(context)
         .expect("failed to build LocalSR");
 
     application.run(|app, event| {
@@ -410,6 +432,62 @@ fn run_immediate_action(action: ImmediateAction) -> Option<i32> {
             Some(1)
         }
     }
+}
+
+/// One running LocalSR at a time. A second start of this copy hands its files to it. A start
+/// of another copy (another folder, a portable and an installed copy) never does: on Windows
+/// and macOS this copy names the other in a `second-copy` event, and on Linux, where an
+/// AppImage's path says nothing, a portable copy has a single-instance name of its own.
+fn single_instance(identifier: &str) -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    let builder = tauri_plugin_single_instance::Builder::new().callback(|app, argv, cwd| {
+        #[cfg(not(target_os = "linux"))]
+        if let Some(other) = env::current_exe()
+            .ok()
+            .and_then(|own| portable_copy::other_copy(&argv, Path::new(&cwd), &own))
+        {
+            report_second_copy(app, &other);
+            return;
+        }
+        let parsed = parse_forwarded_arguments(argv, &cwd);
+        if parsed.action == ImmediateAction::Run {
+            enqueue_launch_intent(app, parsed.intent);
+        }
+    });
+    #[cfg(target_os = "linux")]
+    let builder = match portable_copy::single_instance_name(identifier, portable_copy::current()) {
+        Some(name) => builder.dbus_id(name),
+        None => builder,
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = identifier;
+    builder.build()
+}
+
+/// What the window shows when another copy was started: both copies' folders.
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, serde::Serialize)]
+struct SecondCopy {
+    other_path: String,
+    own_path: String,
+}
+
+#[cfg(not(target_os = "linux"))]
+fn report_second_copy(app: &tauri::AppHandle, other: &Path) {
+    let own = portable_copy::current()
+        .map(|copy| copy.app_folder().to_path_buf())
+        .or_else(|| {
+            let exe = env::current_exe().ok()?;
+            portable_copy::app_folder(env::consts::OS, &exe, None, |_| Ok(None)).ok()
+        })
+        .unwrap_or_default();
+    let _ = app.emit(
+        "second-copy",
+        SecondCopy {
+            other_path: other.to_string_lossy().into_owned(),
+            own_path: own.to_string_lossy().into_owned(),
+        },
+    );
+    focus_main_window(app);
 }
 
 fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str) -> ParsedLaunch {

@@ -2506,6 +2506,7 @@ dependencies = [
  "open",
  "proptest",
  "reqwest",
+ "rfd",
  "ring",
  "rusqlite",
  "security-framework-sys",

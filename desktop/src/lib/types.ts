@@ -827,6 +827,11 @@ export interface EngineManagerSnapshot {
   catalog: EngineCatalogEntry[];
   catalog_error?: string | null;
   download: EngineDownloadStatus;
+  /**
+   * The kind of graphics engine a portable copy's data folder brought from another version:
+   * this version's engine of that kind is offered until it is installed or turned down.
+   */
+  offer_after_move?: string | null;
 }
 
 export interface AppSnapshot {
@@ -849,6 +854,16 @@ export interface AppSnapshot {
   linux_menu_installed?: boolean;
   linux_menu_available?: boolean;
   engines?: EngineManagerSnapshot;
+  /** A portable copy: its data folder beside the app. Null or absent for an installed copy. */
+  portable?: PortableInfo | null;
+}
+
+/** What the window shows of a portable copy; the host gives the folder's real path and name. */
+export interface PortableInfo {
+  data_directory: string;
+  folder_name: string;
+  /** Free space on the data folder's drive; null when the host cannot read it. */
+  free_bytes: number | null;
 }
 
 export interface WorkerEnvelope {

@@ -189,4 +189,58 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   and recipes. Back it up first; downloaded models live in the shared
   `LocalSR/models` folder and survive.
 
+### Portable copies (from v0.7.0-beta)
+
+- A portable copy (the `-portable.zip` downloads, or any copy with the file
+  `LocalSR-portable.txt` beside the app) never updates itself. It reports a new version
+  and opens the download page: unpack the new zip, quit LocalSR, and move `LocalSR-Data`
+  into the new folder.
+- It does not start from a folder it cannot write to (a read-only stick or share, a CD,
+  a zip opened in place): a message says so, and nothing is written. There is no
+  "run without saving" mode: the engines live in the same `next` folder as the queue and
+  the settings, so reading them from the read-only folder while writing elsewhere would
+  need every engine path split from the profile.
+- Model approvals of your own `.pth`, `.pt` and `.ckpt` files are asked again on another
+  computer or account: their key stays with the account (the macOS Keychain, Windows
+  DPAPI, the Linux keyring), never in the folder. On Linux without a keyring, approvals in
+  a portable copy last until LocalSR quits. Approvals in the settings of a folder that
+  someone hands you are always asked again.
+- LocalSR's own files stay in the folder; the system and the graphics driver keep caches
+  of their own. On macOS the window's web data stays in
+  `~/Library/WebKit/com.localsr.desktop.next` (WKWebView's data folder cannot be moved;
+  it holds only the welcome note's "seen" flag), macOS keeps its own preferences and
+  window state for the app, and Core ML keeps compiled models in
+  `~/Library/Caches/localsr-worker`. Windows' and the GPU drivers' shader caches stay
+  where the system keeps them.
+- macOS runs a downloaded app that was not moved in Finder from a random read-only place
+  (App Translocation). LocalSR asks macOS where the original is and keeps its data beside
+  that; if macOS cannot say, the copy runs as an ordinary one with its data in the
+  account. The first start from Downloads can ask for access to the Downloads folder.
+- Windows relies on the WebView2 runtime that Windows 10 and 11 include; a zip cannot
+  install it as the installer does. Starting `LocalSR.exe` from inside the zip without
+  unpacking it shows a message instead.
+- One LocalSR runs at a time. On Windows and macOS a second start of another copy (a
+  portable and an installed one, or two portable ones) brings the running one forward and
+  opens nothing of the other. On Linux, where an AppImage runs from a new place each time,
+  a portable copy has its own single-instance name, so it and an installed copy can run
+  side by side, each with its own data.
+- The Windows CUDA zip holds no engine (over GitHub's 2 GB per file): on its first start
+  the status bar says *No engine yet*, and the window offers to download the CUDA engine
+  into `LocalSR-Data`; Settings > Performance > Engine > Change… imports the release's
+  engine files instead. The Linux zip is the CPU AppImage, which downloads the CUDA or
+  ROCm engine.
+- A graphics engine you downloaded belongs to its version. After you move `LocalSR-Data`
+  into a new version's zip, the copy keeps using it where the new version can run it and
+  offers to download the engine of the new version (*Download* or *Not now*); an in-app
+  update would have brought it along. Until you take it, an engine the new version cannot
+  run leaves the copy on the engine in its zip (the processor's; none in the CUDA zip).
+- A model folder or Save to folder you choose inside the portable folder is stored
+  relative to `LocalSR-Data`, so it moves with the copy (another drive letter, another
+  mount). A folder outside it, and an external FFmpeg or your own model files, are stored
+  as full paths. When the Save to folder is not on this computer, results go to the
+  Desktop until LocalSR quits and a message at start says so; the setting keeps your
+  folder for a computer that has it, until you choose another one.
+- A file over 4 GB cannot go on a FAT32 drive: such a model download is refused before it
+  starts. Use exFAT or NTFS.
+
 - Stopping an H.264 or HEVC export that uses an FFV1 master discards the unfinished output. The streamed macOS system encoder can keep a partial file.
