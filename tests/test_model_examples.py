@@ -275,6 +275,8 @@ def test_measure_reads_the_newest_speed_of_the_model_from_the_speed_table(tmp_pa
         ),
         encoding="utf-8",
     )
-    assert examples.measured_speed(table, "span_photo_x4") == 0.25
-    assert examples.measured_speed(table, "hat_s_x4") is None
-    assert examples.measured_speed(tmp_path / "missing.json", "span_photo_x4") is None
+    newest = examples.measured_entry(table, "span_photo_x4")
+    assert newest is not None
+    assert (newest["seconds"], newest["backend"]) == (0.25, "mps")
+    assert examples.measured_entry(table, "hat_s_x4") is None
+    assert examples.measured_entry(tmp_path / "missing.json", "span_photo_x4") is None
