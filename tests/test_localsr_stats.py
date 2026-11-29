@@ -222,3 +222,85 @@ def test_github_downloads_add_only_growth_to_the_daily_totals(tmp_path):
     summary = stats.summary(store.db, stats.day_of(NOW))
     assert summary["totals"]["downloads"] == 9
     assert {row["file"]: row["group"] for row in summary["downloads"]}[assets[0][0]] == "Installers"
+
+
+def test_button_clicks_count_without_a_page_view(tmp_path):
+    store = stats.Store(tmp_path / "s.db")
+    assert store.record(entry("/hit?e=download-macos&w=/download/"), NOW)
+    assert store.record(entry("/hit?e=download-macos&w=/download/"), NOW)
+    assert store.record(entry("/hit?e=store-ios&w=/", ip="198.51.100.2"), NOW)
+    counts = daily(store)
+    assert counts[("event", "download-macos /download/")] == (1, 2)
+    assert counts[("event", "store-ios /")] == (1, 1)
+    assert ("visitor", "") not in counts and not any(kind == "view" for kind, _ in counts)
+
+
+def test_bad_clicks_are_ignored(tmp_path):
+    store = stats.Store(tmp_path / "s.db")
+    for uri in (
+        "/hit?e=Download-Mac&w=/",          # capitals
+        "/hit?e=download macos&w=/",        # space
+        "/hit?e=" + "x" * 41 + "&w=/",      # too long
+        "/hit?e=download-macos&w=download", # page without slash
+        "/hit?e=download-macos",            # no page
+        "/hit?e=download-macos&w=/%0a",     # control character
+    ):
+        assert not store.record(entry(uri), NOW), uri
+    assert not store.record(entry("/hit?e=github&w=/", agent="curl/8.0"), NOW)
+    assert daily(store) == {}
+
+
+def test_device_and_campaign_ride_on_the_page_view(tmp_path):
+    store = stats.Store(tmp_path / "s.db")
+    assert store.record(entry("/hit?p=/&r=&d=phone&c=Reddit"), NOW)
+    assert store.record(entry("/hit?p=/download/&d=phone&c=reddit"), NOW)
+    assert store.record(entry("/hit?p=/&d=desktop", ip="198.51.100.2"), NOW)
+    assert store.record(entry("/hit?p=/&d=fridge&c=no%20spaces", ip="198.51.100.3"), NOW)
+    counts = daily(store)
+    assert counts[("device", "phone")] == (1, 2)
+    assert counts[("device", "desktop")] == (1, 1)
+    assert ("device", "fridge") not in counts
+    assert counts[("campaign", "reddit")] == (1, 2)
+    assert not any(kind == "campaign" and key != "reddit" for kind, key in counts)
+    assert counts[("view", "/")] == (3, 3)
+
+
+def test_old_page_views_count_as_before(tmp_path):
+    store = stats.Store(tmp_path / "s.db")
+    assert store.record(entry("/hit?p=/localsr/&r=news.ycombinator.com"), NOW)
+    assert daily(store) == {
+        ("visitor", ""): (1, 1),
+        ("view", "/localsr/"): (1, 1),
+        ("referrer", "news.ycombinator.com"): (1, 1),
+    }
+
+
+def test_own_domain_is_not_a_referrer(tmp_path):
+    store = stats.Store(tmp_path / "s.db")
+    assert store.record(entry("/hit?p=/&r=localsr.com"), NOW)
+    assert store.record(entry("/hit?p=/&r=www.localsr.com"), NOW)
+    assert not any(kind == "referrer" for kind, _ in daily(store))
+
+
+def test_summary_and_page_show_clicks_devices_and_campaigns(tmp_path):
+    store = stats.Store(tmp_path / "s.db")
+    store.record(entry("/hit?p=/&d=phone&c=reddit"), NOW)
+    store.record(entry("/hit?e=store-android&w=/"), NOW)
+    store.record(entry("/hit?e=store-android&w=/"), NOW)
+    data = stats.summary(store.db, stats.day_of(NOW))
+    assert data["totals"]["clicks"] == 2
+    assert data["daily"][-1]["clicks"] == 2
+    assert data["clicks"] == [("store-android /", 2, 1)]
+    assert data["devices"] == [("phone", 1)]
+    assert data["campaigns"] == [("reddit", 1)]
+    page = stats.render(data, NOW)
+    assert "store-android /" in page and "Devices, last 30 days" in page and "reddit" in page
+
+
+def test_click_keys_are_capped_per_day(tmp_path, monkeypatch):
+    monkeypatch.setattr(stats, "MAX_KEYS_PER_DAY", 2)
+    store = stats.Store(tmp_path / "s.db")
+    for name in ("a", "b", "c", "d"):
+        assert store.record(entry(f"/hit?e={name}&w=/"), NOW)
+    keys = {key for kind, key in daily(store) if kind == "event"}
+    assert keys == {"a /", "b /", stats.OVERFLOW_KEY}
