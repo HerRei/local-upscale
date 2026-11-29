@@ -369,6 +369,24 @@ author sets those.
 - The three sizes share one VAE (`ema_vae_fp16.safetensors`) in one folder, so it is downloaded once.
   Every file is checked by size and SHA-256 before it is used; the weights are not part of the installers.
 
+### SeedVR2-7B Q4 and 7B Sharp Q4 (`seedvr2_7b_q4`, `seedvr2_7b_sharp_q4`)
+
+- Model: SeedVR2 7B by ByteDance Seed ([ByteDance-Seed/SeedVR2-7B](https://huggingface.co/ByteDance-Seed/SeedVR2-7B),
+  Apache-2.0, which publishes both the 7B and the 7B Sharp checkpoint). The Q4_K_M GGUF quantisations
+  are by cmeka ([cmeka/SeedVR2-GGUF](https://huggingface.co/cmeka/SeedVR2-GGUF), Apache-2.0),
+  downloaded from [AInVFX/SeedVR2_comfyUI](https://huggingface.co/AInVFX/SeedVR2_comfyUI) at commit
+  `d815ba1097e3bb6afb121f961545782ae0bbdaa8`, the same repository and commit as the 3B Q4 and
+  with the same Apache-2.0 statement on its card.
+- 7B Q4 (`seedvr2_ema_7b-Q4_K_M.gguf`): `4,758,306,592` bytes; SHA-256:
+  `db9cb2ad90ebd40d2e8c29da2b3fc6fd03ba87cd58cbadceccca13ad27162789`.
+- 7B Sharp Q4 (`seedvr2_ema_7b_sharp-Q4_K_M.gguf`): `4,758,306,592` bytes; SHA-256:
+  `7aed800ac4eb8e0d18569a954c0ff35f5a1caa3ed5d920e66cc31405f75b6e69`.
+- Size and SHA-256 are the Hugging Face LFS metadata of that commit. Both models use the 3B's
+  VAE (`ema_vae_fp16.safetensors`, [numz/SeedVR2_comfyUI](https://huggingface.co/numz/SeedVR2_comfyUI)
+  at `09ced71023636e9bc8cdf9cdecfb2625d1e691e8`); the two 7B models are a family of their own,
+  so their folder holds a second copy of it. Every file is checked by size and SHA-256 before it is
+  used; the weights are not part of the installers.
+
 ## Frame interpolation
 
 ### RIFE 4.26 (`rife_4_26`)

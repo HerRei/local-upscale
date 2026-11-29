@@ -864,7 +864,13 @@ describe('Examples', () => {
       .filter((model) => !EXAMPLES.some((example) => example.model_id === model.model_id))
       .map((model) => model.model_id);
     // Made on a large GPU (recipe status heavy); `make_model_examples.py --list` names them.
-    expect(without.sort()).toEqual(['seedvr2_3b', 'seedvr2_3b_fp8', 'seedvr2_3b_q4']);
+    expect(without.sort()).toEqual([
+      'seedvr2_3b',
+      'seedvr2_3b_fp8',
+      'seedvr2_3b_q4',
+      'seedvr2_7b_q4',
+      'seedvr2_7b_sharp_q4',
+    ]);
   });
 
   it('flips HAT-S between its own picture and HAT-Large with a third segment', async () => {
@@ -1028,7 +1034,13 @@ describe('Examples', () => {
     detail = picture('rife_4_26');
     expect(within(detail).getByText('Example · Frame interpolation')).toBeTruthy();
     expect(within(detail).getByRole('img')).toBeTruthy();
-    for (const id of ['seedvr2_3b', 'seedvr2_3b_fp8', 'seedvr2_3b_q4']) {
+    for (const id of [
+      'seedvr2_3b',
+      'seedvr2_3b_fp8',
+      'seedvr2_3b_q4',
+      'seedvr2_7b_q4',
+      'seedvr2_7b_sharp_q4',
+    ]) {
       detail = picture(id);
       expect(within(detail).queryByRole('img')).toBeNull();
       expect(within(detail).queryByRole('radiogroup', { name: 'Example picture' })).toBeNull();
@@ -1698,6 +1710,28 @@ describe('Sizes', () => {
       'Full detail',
     ]);
     expect(lines.map((line) => line.getAttribute('aria-current'))).toEqual([null, null, 'true']);
+  });
+
+  it('lists SeedVR2-7B Q4 beside its Sharp size, apart from the 3B sizes', async () => {
+    const user = userEvent.setup();
+    renderLibrary(timedMac);
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    await user.click(
+      within(screen.getByLabelText('Models')).getByRole('button', { name: /^SeedVR2-7B Q4 — / }),
+    );
+    expect(within(detail()).getByRole('heading', { name: 'SeedVR2-7B Q4 — Labs' })).toBeTruthy();
+    const lines = within(
+      within(detail()).getByRole('list', { name: 'Sizes of this model' }),
+    ).getAllByRole('button');
+    expect(lines.map((line) => line.querySelector('.size-variant')?.textContent)).toEqual([
+      'Balanced',
+      'High detail',
+    ]);
+    expect(lines.map((line) => line.querySelector('.size-tag')?.textContent)).toEqual([
+      'SeedVR2-7B Q4',
+      'SeedVR2-7B Sharp Q4',
+    ]);
+    expect(lines.map((line) => line.getAttribute('aria-current'))).toEqual(['true', null]);
   });
 
   it('shows no heading for a model without a family', () => {

@@ -152,3 +152,50 @@ def test_bundle_without_model_id_finds_gguf_and_distilled_checkpoints(tmp_path, 
     (tmp_path / "ema_vae_fp16.safetensors").write_bytes(b"vae")
     (tmp_path / filename).write_bytes(b"dit")
     assert adapter._select_dit(tmp_path) == filename
+
+
+def test_every_seedvr2_catalog_checkpoint_selects_the_config_of_its_size(monkeypatch):
+    """The 7B GGUFs of the catalog build the 36-block 7B model, the 3B files the 3B one."""
+    from localsr.core.model_catalog import VIDEO_MODEL_CATALOG
+
+    _model_loader, debug = _vendor()
+    from localsr.video_models.seedvr2.vendor.core import model_configuration
+
+    loaded = []
+    monkeypatch.setattr(
+        model_configuration, "load_config", lambda path: loaded.append(path) or object()
+    )
+    monkeypatch.setattr(
+        model_configuration,
+        "VideoDiffusionInfer",
+        lambda config, _debug: SimpleNamespace(config=config),
+    )
+    monkeypatch.setattr(model_configuration.OmegaConf, "set_readonly", lambda *args: None)
+    chosen = {}
+    for model in VIDEO_MODEL_CATALOG:
+        if model.engine_kind != "seedvr2":
+            continue
+        dit = next(file.filename for file in model.files if file.role == "dit")
+        model_configuration._create_new_runner(dit, "ema_vae_fp16.safetensors", "", debug)
+        chosen[model.model_id] = os.path.normpath(loaded[-1]).split(os.sep)[-2]
+    assert chosen == {
+        "seedvr2_3b": "configs_3b",
+        "seedvr2_3b_fp8": "configs_3b",
+        "seedvr2_3b_q4": "configs_3b",
+        "seedvr2_7b_q4": "configs_7b",
+        "seedvr2_7b_sharp_q4": "configs_7b",
+    }
+
+
+def test_7b_config_builds_the_36_block_model_the_gguf_files_hold():
+    _vendor()
+    teacher = _meta_dit("configs_7b")
+    assert len(teacher.blocks) == 36
+
+
+def test_bundle_with_both_7b_gguf_files_does_not_guess_between_them(tmp_path):
+    """The engine is given the catalog's file name; only an unnamed bundle falls back."""
+    (tmp_path / "ema_vae_fp16.safetensors").write_bytes(b"vae")
+    for filename in ("seedvr2_ema_7b-Q4_K_M.gguf", "seedvr2_ema_7b_sharp-Q4_K_M.gguf"):
+        (tmp_path / filename).write_bytes(b"dit")
+    assert adapter._select_dit(tmp_path) == "seedvr2_ema_7b-Q4_K_M.gguf"

@@ -102,9 +102,10 @@ own terms; this file is a distribution notice, not a replacement for their licen
   the FLUX.1-schnell VAE (Apache-2.0, Black Forest Labs) are optional downloads pinned by size
   and SHA-256, not included in installers. Source: https://github.com/kandinskylab/kandinsky-image-sr.
 - **SeedVR2 video integration** — vendored adapter code is covered by the included
-  `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external. The SeedVR2-3B weights (Apache-2.0, ByteDance Seed; FP16 and FP8
-  from numz/SeedVR2_comfyUI, the Q4 GGUF quantisation by cmeka via AInVFX/SeedVR2_comfyUI) are
-  optional, checksum-pinned downloads and are not included in installers.
+  `src/localsr/video_models/seedvr2/NOTICE.md` and `vendor/LICENSE`; model bundles remain external. The SeedVR2 weights (Apache-2.0, ByteDance Seed; the 3B FP16 and FP8
+  from numz/SeedVR2_comfyUI, the 3B, 7B and 7B Sharp Q4 GGUF quantisations by cmeka via
+  AInVFX/SeedVR2_comfyUI) are optional, checksum-pinned downloads and are not included in
+  installers.
 - **FlashVSR video integration (Labs)**: an MLX port of the FlashVSR v1.1 Tiny pipeline
   (Apache-2.0, OpenImagingLab/FlashVSR, built on DiffSynth-Studio and Wan2.1, both Apache-2.0),
   with the TCDecoder from TAEHV (MIT, copyright 2025 Ollin Boer Bohan) and attention code

@@ -982,7 +982,7 @@ class CatalogVideoModel:
 _SEEDVR2_BASE = (
     "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/09ced71023636e9bc8cdf9cdecfb2625d1e691e8"
 )
-# The Q4_K_M GGUF is the AInVFX mirror of cmeka/SeedVR2-GGUF at commit
+# The Q4_K_M GGUFs (3B, 7B, 7B Sharp) are the AInVFX mirror of cmeka/SeedVR2-GGUF at commit
 # d815ba1097e3bb6afb121f961545782ae0bbdaa8; size and SHA-256 are its LFS metadata.
 _SEEDVR2_GGUF_BASE = (
     "https://huggingface.co/AInVFX/SeedVR2_comfyUI/resolve/d815ba1097e3bb6afb121f961545782ae0bbdaa8"
@@ -1104,6 +1104,78 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         temporal_window=9,
         temporal_overlap=2,
         quality_tier=QualityTier.ULTRA,
+        speed_tier=0,
+    ),
+    # The two 7B models are one family of their own (its folder holds the 7B files; the VAE
+    # is the 3B family's VAE again, a second 0.5 GB copy for people who use both).
+    # TODO(7b-measure): min_unified_memory_gb and min_vram_gb below are provisional until
+    # tonight's measurements are in (tests/test_video_engine_scaffolding.py flags this).
+    CatalogVideoModel(
+        model_id="seedvr2_7b_q4",
+        variant="Balanced",
+        name="SeedVR2-7B Q4 — Labs",
+        description=(
+            "Experimental 7B Q4 video restoration for powerful hardware. Supports "
+            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the larger SeedVR2 model in a "
+            "4.8 GB download, and needs more system memory than the 3B Q4. Video jobs can "
+            "take hours or days, and working memory depends on output size, clip length "
+            "and offloading. SDR output only."
+        ),
+        family="seedvr2_7b",
+        engine_kind="seedvr2",
+        files=(
+            ModelFile(
+                role="dit",
+                filename="seedvr2_ema_7b-Q4_K_M.gguf",
+                size_bytes=4_758_306_592,
+                sha256=("db9cb2ad90ebd40d2e8c29da2b3fc6fd03ba87cd58cbadceccca13ad27162789"),
+                download_url=(f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_7b-Q4_K_M.gguf?download=true"),
+            ),
+            _SEEDVR2_VAE,
+        ),
+        license_name="Apache-2.0",
+        author="ByteDance Seed · cmeka · AInVFX",
+        source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+        min_unified_memory_gb=24,  # TODO(7b-measure): placeholder
+        min_vram_gb=8,  # TODO(7b-measure): placeholder, 8 GiB cap held on an RX 9060 XT
+        temporal_window=9,
+        temporal_overlap=2,
+        quality_tier=QualityTier.ULTRA,  # TODO(7b-measure): rate after the comparison
+        speed_tier=0,
+    ),
+    CatalogVideoModel(
+        model_id="seedvr2_7b_sharp_q4",
+        variant="High detail",
+        name="SeedVR2-7B Sharp Q4 — Labs",
+        description=(
+            "Experimental 7B Sharp Q4 video restoration for powerful hardware. Supports "
+            "NVIDIA CUDA, AMD ROCm and Apple Metal. It is ByteDance's crisper variant of "
+            "the 7B model, the same 4.8 GB download and memory need as 7B Q4. Video jobs "
+            "can take hours or days, and working memory depends on output size, clip "
+            "length and offloading. SDR output only."
+        ),
+        family="seedvr2_7b",
+        engine_kind="seedvr2",
+        files=(
+            ModelFile(
+                role="dit",
+                filename="seedvr2_ema_7b_sharp-Q4_K_M.gguf",
+                size_bytes=4_758_306_592,
+                sha256=("7aed800ac4eb8e0d18569a954c0ff35f5a1caa3ed5d920e66cc31405f75b6e69"),
+                download_url=(
+                    f"{_SEEDVR2_GGUF_BASE}/seedvr2_ema_7b_sharp-Q4_K_M.gguf?download=true"
+                ),
+            ),
+            _SEEDVR2_VAE,
+        ),
+        license_name="Apache-2.0",
+        author="ByteDance Seed · cmeka · AInVFX",
+        source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+        min_unified_memory_gb=24,  # TODO(7b-measure): placeholder
+        min_vram_gb=8,  # TODO(7b-measure): placeholder, 8 GiB cap held on an RX 9060 XT
+        temporal_window=9,
+        temporal_overlap=2,
+        quality_tier=QualityTier.ULTRA,  # TODO(7b-measure): rate after the comparison
         speed_tier=0,
     ),
     CatalogVideoModel(
