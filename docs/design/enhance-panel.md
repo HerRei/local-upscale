@@ -70,7 +70,7 @@ them are complete without them.
 
 | On the board | Why not now | In this build |
 | --- | --- | --- |
-| Rows Faces, Exposure, Stabilise, Scratches & dust | No such step runs. `face_restore` exists in the registry (`steps.json:377`) but the UI sends `enable_face_model: false` (`startInput.ts:111`) and `plan.e2e.ts` asserts "Faces is not offered". | Not listed. A row appears when its step is in `steps.json` and the engine lists the step's `required_feature`. (Stabilise is built: `tools-wave.md`, section 2; Dust & scratches, section 3.) |
+| Rows Faces, Exposure, Stabilise, Scratches & dust | No such step runs. `face_restore` exists in the registry (`steps.json:377`) but the UI sends `enable_face_model: false` (`startInput.ts:111`) and `plan.e2e.ts` asserts "Faces is not offered". | Not listed. A row appears when its step is in `steps.json` and the engine lists the step's `required_feature`. (Stabilise is built: `tools-wave.md`, section 2; Dust & scratches, section 3; Exposure became `Low light`: `low-light.md`.) |
 | `Natural ▾`, `Crop to fit ▾` | No parameters on Colour. | The model name is the value. (`Medium ▾` is built for Blur, JPEG artifacts and Noise: `tools-wave.md`, section 1.) |
 | `Auto` switch, hints (`· looks compressed`, `2 found`) | No detector. "Nothing ticks itself" (size-decides.md:46) holds. | Absent. The Fix head has room on the right. |
 | `More ▾` in Content (Scan, Tape, Film, Anime) | `content` is `photo` or `illustration` (`types.ts:60`, `:382`). | Two segments. |
@@ -1033,7 +1033,7 @@ Where the tool waves put their parts. None of this is built now.
 
 | Part | Appears when | Where and how |
 | --- | --- | --- |
-| A new fix (Faces, Exposure, Stabilise, Scratches & dust, Text) | its step is in `steps.json` with `is_fix_stage` or is named in `SETTING_ROWS`, and the engine lists its feature | a Fix row at its phase and order. Add its `title` and, when it is not common, nothing else. |
+| A new fix (Faces, Exposure (built as `Low light`, `low-light.md`), Stabilise, Scratches & dust, Text) | its step is in `steps.json` with `is_fix_stage` or is named in `SETTING_ROWS`, and the engine lists its feature | a Fix row at its phase and order. Add its `title` and, when it is not common, nothing else. |
 | A value such as `Medium ▾` | the step declares a `choice` parameter | the row's value is that choice; the popover shows it as a segmented row above `Model`. Built for fix strength (`tools-wave.md`, section 1). |
 | `Labs` | the step's model is `support_tier: 'labs'`, or the step is in `LABS_ROWS` | the tag. |
 | Hints and `Auto` | a detector feature exists | hint text right of an unticked row in `--accent-text`; the switch right of the Fix head, off by default. Auto never ticks Creative, Text or Colour. |

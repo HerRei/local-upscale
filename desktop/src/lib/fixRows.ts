@@ -1,8 +1,14 @@
 import { customModels } from './customModels';
 import { formatBytes } from './format';
-import { displayName, type PlanStage } from './plan';
+import { displayName, fitFor, servesStep, type PlanStage } from './plan';
 import { PHASES, STEPS, type StepDefinition } from './steps';
-import type { CatalogModel, ModelDownloadStatus, UiSettings } from './types';
+import type {
+  CatalogModel,
+  DeviceInfo,
+  ModelDownloadStatus,
+  StepStageSelection,
+  UiSettings,
+} from './types';
 
 export interface RowChoice {
   /** The parameter it writes and the radiogroup's accessible name. */
@@ -11,6 +17,16 @@ export interface RowChoice {
   options: readonly { value: number | string; label: string; title: string }[];
   /** The value of an entry that does not name the parameter. */
   fallback: number | string;
+}
+
+/** A row whose value is an amount: its popover shows a slider. Percent on screen, 0..1 stored. */
+export interface RowAmount {
+  param: typeof LOWLIGHT_PARAM;
+  name: 'Strength';
+  min: 10;
+  max: 100;
+  step: 5;
+  fallback: number;
 }
 
 export interface FixRow {
@@ -25,6 +41,8 @@ export interface FixRow {
   choice?: RowChoice;
   /** The row's value opens painting in the viewer, not a popover. */
   paints?: boolean;
+  /** The row's value is this amount; its popover shows a slider. */
+  amount?: RowAmount;
 }
 
 export const STRENGTH_FEATURE = 'fix_strength';
@@ -75,10 +93,62 @@ export function choiceShown(
 }
 
 /** Steps whose Fix row is ticked by an entry in `settings.step_stages`. */
-export const STEP_ROWS = new Set<string>(['stabilise', 'repair']);
+export const STEP_ROWS = new Set<string>(['stabilise', 'repair', 'lowlight']);
 
 export const STABILISE_STEP = 'stabilise';
 export const REPAIR_STEP = 'repair';
+export const LOWLIGHT_STEP = 'lowlight';
+export const LOWLIGHT_FEATURE = 'image_lowlight';
+export const LOWLIGHT_PARAM = 'lowlight_strength';
+export const LOWLIGHT_DEFAULT = 0.5;
+
+/** The catalog model that serves the Low light step (purpose `lowlight`). */
+export function lowLightModel(models: readonly CatalogModel[]): CatalogModel | undefined {
+  const step = STEPS.find((candidate) => candidate.id === LOWLIGHT_STEP);
+  return step ? models.find((model) => servesStep(model, step)) : undefined;
+}
+
+/** The entry's strength: `params.lowlight_strength` when that is a number from 0 to 1, else 0.5. */
+export function lowLightStrength(entry: { params?: Record<string, unknown> } | undefined): number {
+  const value = entry?.params?.[LOWLIGHT_PARAM];
+  return typeof value === 'number' && value >= 0 && value <= 1 ? value : LOWLIGHT_DEFAULT;
+}
+
+/** The entry to store; the model and the parameter are always written. */
+export function lowLightStage(model: CatalogModel, strength: number): StepStageSelection {
+  return {
+    step: LOWLIGHT_STEP,
+    model_id: model.model_id,
+    params: { [LOWLIGHT_PARAM]: strength },
+  };
+}
+
+/** `50%`. */
+export function lowLightPercent(strength: number): string {
+  return `${Math.round(strength * 100)}%`;
+}
+
+/** `Low light`, or `Low light (80%)` when the strength is more than 0.005 from 0.5. */
+export function lowLightName(strength: number): string {
+  return Math.abs(strength - LOWLIGHT_DEFAULT) > 0.005
+    ? `Low light (${lowLightPercent(strength)})`
+    : 'Low light';
+}
+
+/** False only when the catalog's memory need is above the device's total (`fitFor`). */
+export function lowLightFits(
+  model: CatalogModel | undefined,
+  device: DeviceInfo | undefined,
+): boolean {
+  return !model || fitFor(model, device) !== 'too_heavy';
+}
+
+/** What the window says of the model's memory need: `about 7.8 GB`. */
+export function lowLightMemory(model: CatalogModel | undefined): string {
+  return model?.vram_estimate_mb
+    ? `about ${formatBytes(model.vram_estimate_mb * 1024 * 1024)}`
+    : 'a lot';
+}
 export type Smoothing = 'light' | 'medium' | 'strong';
 
 /** The crop is the engine's (`SMOOTHING` levels in stabilise.py): a fraction of each edge. */
@@ -148,9 +218,17 @@ export const SETTING_ROWS: Record<string, keyof UiSettings> = {
   deflicker: 'deflicker',
 };
 
-export const LABS_ROWS = new Set<string>(['deflicker', 'stabilise']);
+export const LABS_ROWS = new Set<string>(['deflicker', 'stabilise', 'lowlight']);
 
-const COMMON_ROWS = new Set<string>(['blur', 'jpeg', 'noise', 'deflicker', 'stabilise', 'repair']);
+const COMMON_ROWS = new Set<string>([
+  'blur',
+  'jpeg',
+  'noise',
+  'deflicker',
+  'stabilise',
+  'repair',
+  'lowlight',
+]);
 
 interface RowCopy {
   label: string;
@@ -197,6 +275,12 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
         title: modelled
           ? 'Repairs marks that you paint over: dust, scratches, spots, stains.'
           : 'Repairs small marks that you paint over: dust, scratches, spots.',
+      };
+    case 'lowlight':
+      return {
+        label: 'Low light',
+        title:
+          'Brightens photos taken in too little light. A photo that is already bright changes little.',
       };
     case 'deflicker':
       return {
@@ -254,7 +338,9 @@ export function fixRows(
         isFixListStep(step) &&
         step.media.includes(media) &&
         (!step.required_feature ||
-          features.includes(step.required_feature) ||
+          (features.includes(step.required_feature) &&
+            // A step that needs a model is offered only when the catalog has one.
+            (!step.needs_model || !STEP_ROWS.has(step.id) || modelled.includes(step.id))) ||
           (STEP_ROWS.has(step.id) && stored.includes(step.id))),
     )
     .sort(
@@ -276,6 +362,18 @@ export function fixRows(
         tag: LABS_ROWS.has(step.id) ? 'Labs' : '',
         common: COMMON_ROWS.has(step.id),
         ...(step.id === REPAIR_STEP ? { paints: true } : {}),
+        ...(step.id === LOWLIGHT_STEP
+          ? {
+              amount: {
+                param: LOWLIGHT_PARAM,
+                name: 'Strength' as const,
+                min: 10 as const,
+                max: 100 as const,
+                step: 5 as const,
+                fallback: LOWLIGHT_DEFAULT,
+              },
+            }
+          : {}),
         ...(step.id === STABILISE_STEP
           ? {
               choice: {

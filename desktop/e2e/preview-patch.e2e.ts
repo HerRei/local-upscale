@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
-import { ready, scratchedModel, video } from './fixtures';
+import { dim, ready, scratchedModel, video } from './fixtures';
 
 // The preview patch (section 3 of docs/design/previews-and-recipes.md) against the fake host:
 // the Preview button, the request the app sends, the tab with its chips, moving it, the states
@@ -41,7 +41,12 @@ type Request = {
   region: Region;
   force: boolean;
   replace: { slot: string; fix: string; model_id: string } | null;
-  input: { fix_stages: { fix: string; model_id: string }[]; output_scale: number };
+  input: {
+    fix_stages: { fix: string; model_id: string }[];
+    step_stages: { step: string; model_id?: string; params?: Record<string, unknown> }[];
+    output_scale: number;
+  };
+  stageLimit?: number | null;
 };
 
 const requests = async (page: Page, slot = 'a') =>
@@ -517,5 +522,74 @@ test.describe('preview patch', () => {
     );
     await expect.poll(async () => (await requests(page)).length).toBe(1);
     expect((await requests(page))[0]).toMatchObject({ slot: 'a' });
+  });
+});
+
+const HVI = 'cidnet_lowlight';
+const lowStage = (strength: number) => ({
+  step: 'lowlight',
+  model_id: HVI,
+  params: { lowlight_strength: strength },
+});
+
+test.describe('preview patch, Low light', () => {
+  test('Low light is a chip after Original, and a missing model offers its download', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...dim,
+      settings: { ...dim.settings, output_scale: 4, step_stages: [lowStage(0.5)] },
+      patch: { missing: 0 },
+    });
+    await turnOn(page);
+    await expect(chips(page).getByRole('button')).toHaveText(['Original', /^↓\s*Low light$/, '4×']);
+    await expect(chips(page).getByRole('button', { name: 'Low light' })).toHaveAttribute(
+      'title',
+      'HVI-CIDNet is not downloaded.',
+    );
+    await expect(
+      patchTab(page).getByRole('button', { name: 'Download 8 MB and preview' }),
+    ).toBeVisible();
+  });
+
+  test('the patch follows the strength slider', async ({ page }) => {
+    await openApp(page, {
+      ...dim,
+      installed: [...(dim.installed ?? []), HVI],
+      settings: { ...dim.settings, output_scale: 4, step_stages: [lowStage(0.5)] },
+    });
+    await turnOn(page);
+    await expect(chips(page).getByRole('button')).toHaveText(['Original', 'Low light', '4×']);
+    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const first = await frame(page).locator('img').getAttribute('src');
+    const before = (await hostCalls(page, 'save_settings')).length;
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: /^Low light options/ }).click();
+    const slider = page.getByRole('slider', { name: 'Strength' });
+    await slider.evaluate((input: HTMLInputElement) => {
+      input.value = '80';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    // Within a moment the patch asks for the brightening alone, with the new strength.
+    await expect
+      .poll(async () => (await requests(page)).filter((r) => r.stageLimit === 1).length)
+      .toBe(1);
+    const drag = (await requests(page)).find((r) => r.stageLimit === 1)!;
+    expect(drag.input.step_stages).toEqual([lowStage(0.8)]);
+    // Nothing is saved while it moves.
+    expect((await hostCalls(page, 'save_settings')).length).toBe(before);
+    await showPane(page, 'preview');
+    await expect(chips(page).getByRole('button', { name: 'Low light' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(frame(page).locator('img')).not.toHaveAttribute('src', first!);
+    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
   });
 });

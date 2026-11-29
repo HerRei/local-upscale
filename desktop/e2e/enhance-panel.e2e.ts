@@ -3,6 +3,8 @@ import { contrastOnPage, openApp, showPane } from './app';
 import { hostCalls } from './fake-host';
 import {
   cutout,
+  dim,
+  dimSmall,
   ready,
   scratched,
   scratchedModel,
@@ -721,4 +723,150 @@ test('Dust & scratches: the ring is as wide as the brush at the current zoom', a
   await page.keyboard.press('Escape');
   await expect(bar(page)).toHaveCount(0);
   await expect(ring).toHaveCount(0);
+});
+
+const lowLight = (page: Page) => fix(page, 'Low light');
+const lowLightValue = (page: Page) => value(page, 'Low light');
+const strengthSlider = (page: Page) => page.getByRole('slider', { name: 'Strength' });
+const HVI = 'cidnet_lowlight';
+const dimInstalled = { ...dim, installed: [...(dim.installed ?? []), HVI] };
+
+test('Low light: ticking fills the plan and the cost and moves no other row', async ({ page }) => {
+  await openApp(page, dim);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const top = (locator: Locator) =>
+    locator.evaluate(
+      (el) =>
+        el.getBoundingClientRect().y -
+        el.closest('.inspector-scroll')!.getBoundingClientRect().y +
+        el.closest('.inspector-scroll')!.scrollTop,
+    );
+  const rows = page.locator('.fix-row');
+  const tops = async () => Promise.all((await rows.all()).map(top));
+  const result = page.locator('section[aria-label="Result"]');
+  const before = { rows: await tops(), result: await top(result) };
+  await expect(lowLight(page)).not.toBeChecked();
+  await lowLight(page).check();
+  await expect(lowLightValue(page)).toHaveText('50% · 8 MB');
+  await expect(page.locator('.foot-plan')).toHaveText(/^Low light/);
+  await expect(page.locator('.foot-cost')).toContainText('8 MB to download');
+  await expect(page.getByRole('button', { name: 'Download 8 MB, then upscale' })).toBeVisible();
+  const after = await tops();
+  expect(after).toHaveLength(before.rows.length);
+  after.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
+  expect(Math.abs((await top(result)) - before.result)).toBeLessThanOrEqual(0.5);
+});
+
+test('Low light: the arrow keys change the strength by 5 and the value follows', async ({
+  page,
+}) => {
+  await openApp(page, dimInstalled);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await lowLight(page).check();
+  await expect(lowLightValue(page)).toHaveText('50%');
+  await lowLightValue(page).focus();
+  await page.keyboard.press('Enter');
+  const slider = strengthSlider(page);
+  await expect(slider).toBeFocused();
+  const head = page.locator('.pop .range-head b');
+  await expect(head).toHaveText('50%');
+  await page.keyboard.press('ArrowRight');
+  await expect(head).toHaveText('55%');
+  await expect(lowLightValue(page)).toHaveText('55%');
+  await expect(slider).toHaveAttribute('aria-valuetext', '55 %');
+  await expect(page.locator('.foot-plan')).toContainText('Low light (55%)');
+  await page.keyboard.press('Home');
+  await expect(head).toHaveText('10%');
+  await expect(lowLightValue(page)).toHaveText('10%');
+  await page.keyboard.press('End');
+  await expect(head).toHaveText('100%');
+  await expect(lowLightValue(page)).toHaveText('100%');
+  await page.keyboard.press('ArrowLeft');
+  await expect(lowLightValue(page)).toHaveText('95%');
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(saved.settings.step_stages).toEqual([
+    { step: 'lowlight', model_id: HVI, params: { lowlight_strength: 0.95 } },
+  ]);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.pop')).toHaveCount(0);
+  await expect(lowLightValue(page)).toBeFocused();
+});
+
+test('Low light: a release outside the popover still writes the setting and keeps it open', async ({
+  page,
+}) => {
+  await openApp(page, dimInstalled);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await lowLight(page).check();
+  await lowLightValue(page).click();
+  const slider = strengthSlider(page);
+  const box = (await slider.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2);
+  // Let go far outside the popover.
+  await page.mouse.move(box.x + box.width * 0.8, box.y + 260);
+  await page.mouse.up();
+  await expect(page.locator('.pop')).toHaveCount(1);
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: { params: { lowlight_strength: number } }[] };
+  };
+  expect(saved.settings.step_stages[0].params.lowlight_strength).toBeGreaterThan(0.6);
+  await expect(lowLightValue(page)).not.toHaveText('50%');
+});
+
+test('Low light: nothing is cut at 1024 × 700 and the popover is inside the window', async ({
+  page,
+}) => {
+  await openApp(page, dim);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await lowLight(page).check();
+  await expect(lowLightValue(page)).toHaveText('50% · 8 MB');
+  const row = lowLight(page).locator('../..');
+  const cut = await row
+    .locator('.fix-name, .fix-tag, .fix-value-text')
+    .evaluateAll((els) =>
+      els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+    );
+  expect(cut).toEqual([]);
+  await lowLightValue(page).click();
+  const pop = (await page.locator('.pop').boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(pop.x).toBeGreaterThanOrEqual(0);
+  expect(pop.y).toBeGreaterThanOrEqual(0);
+  expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+  expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+  const inner = await page
+    .locator('.pop .range-head, .pop .fix-pop-model, .pop .fix-pop-note')
+    .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+  expect(inner).toBe(0);
+});
+
+test('Low light: a device with too little memory has the row disabled with its reason', async ({
+  page,
+}) => {
+  await openApp(page, dimSmall);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(lowLight(page)).toBeDisabled();
+  await expect(lowLight(page).locator('../..')).toHaveAttribute(
+    'title',
+    'Not available on this device: Low light needs about 7.8 GB of memory.',
+  );
+  await page.getByRole('button', { name: 'About Fix' }).hover();
+  await expect(page.getByRole('tooltip')).toContainText(
+    'It is not available on this device: it needs about 7.8 GB of memory.',
+  );
+});
+
+test('Low light: a video has no row', async ({ page }) => {
+  await openApp(page, { ...video, features: [...(video.features ?? []), 'image_lowlight'] });
+  await showPane(page, 'enhance');
+  await expect(lowLight(page)).toHaveCount(0);
 });

@@ -86,6 +86,7 @@ describe('workflows', () => {
     expect(WORKFLOWS[0].detail_extra).toBe(
       "Black and white? Tick Colour afterwards. The colours are the model's guess.",
     );
+    expect(WORKFLOWS[1].detail_extra).toBe('Too dark as well? Tick Low light (Labs) afterwards.');
     expect(WORKFLOWS[3].for).toBe('For small, blocky pictures saved from websites or chats.');
     expect(WORKFLOWS[0].note).toBe(
       'Enlarges and sharpens, and smooths film grain. Scratches and dust stay unless you tick Dust & scratches and paint over them. Colours are not changed.',
@@ -134,6 +135,14 @@ describe('workflows', () => {
       'safe_memory',
     ] as const)
       expect(key in patch, key).toBe(false);
+  });
+
+  it('the Low-light phone photo workflow ticks no step and sets no Low light row', () => {
+    const { snapshot, settings } = start();
+    const lowLight = WORKFLOWS.find((entry) => entry.id === 'workflow.low-light')!;
+    const patch = workflowSettings(lowLight, snapshot, settings);
+    expect('step_stages' in patch).toBe(false);
+    expect(patch.fix_stages?.map((stage) => stage.fix)).toEqual(['noise']);
   });
 
   it('respects remembered fix models and a better Quick model', () => {

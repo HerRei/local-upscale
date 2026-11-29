@@ -88,6 +88,7 @@
     radioGroupKeydown,
     toggleFix,
     seeFixOnPhoto,
+    previewStepParams,
     showCropGuide,
     paintRepair,
     setSize,
@@ -701,6 +702,7 @@
                 {openLibrary}
                 {toggleFix}
                 {seeFixOnPhoto}
+                {previewStepParams}
                 {showCropGuide}
                 mediaFacts={repairFacts}
                 repairDownload={downloads.stages.some((stage) => stage.kind === 'repair')}

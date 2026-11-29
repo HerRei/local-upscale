@@ -17,6 +17,7 @@ import {
   pendingDownloads,
   presetDownload,
   resolvePlan,
+  stepStagesReady,
   skipsUpscaleModel,
   supportsHdrPreservation,
 } from './plan';
@@ -55,6 +56,78 @@ describe('step models', () => {
     }
     expect(ids(modelsForTask(snapshot, 'denoise'))).toContain('fbcnn_color');
     expect(choosePresetModel(snapshot, 'denoise', 'best')?.model_id).not.toBe('migan');
+  });
+});
+
+describe('Low light in the plan', () => {
+  const lowStep = {
+    step: 'lowlight',
+    model_id: 'cidnet_lowlight',
+    params: { lowlight_strength: 0.5 },
+  };
+  function lowSnapshot(installed: boolean) {
+    // The demo's catalog objects are shared: work on a copy.
+    const snapshot = structuredClone(demoSnapshot());
+    snapshot.catalog.models.forEach((model) => (model.installed = true));
+    snapshot.catalog.models.find((model) => model.model_id === 'cidnet_lowlight')!.installed =
+      installed;
+    return snapshot;
+  }
+  const settingsWith = (
+    snapshot: ReturnType<typeof demoSnapshot>,
+    steps: UiSettings['step_stages'],
+  ): UiSettings => ({
+    ...snapshot.settings,
+    task: 'upscale',
+    selected_model_id: 'span_photo_x4',
+    output_scale: 4,
+    fix_stages: [],
+    step_stages: steps,
+  });
+  const options = { faceEnabled: false, usingTemporalVideo: false, maskedSteps: ['repair'] };
+
+  it('is a step model: in no choice and no Restore candidate list', () => {
+    const snapshot = lowSnapshot(true);
+    const model = snapshot.catalog.models.find((entry) => entry.model_id === 'cidnet_lowlight')!;
+    expect(isStepModel(model)).toBe(true);
+    const ids = (models: { model_id: string }[]) => models.map((entry) => entry.model_id);
+    for (const task of ['denoise', 'upscale'] as const) {
+      expect(ids(modelsForTask(snapshot, task))).not.toContain('cidnet_lowlight');
+      expect(ids(libraryModelsForTask(snapshot.catalog.models, task, 'photo'))).not.toContain(
+        'cidnet_lowlight',
+      );
+    }
+  });
+
+  it('puts the stage after repair and before the background, with the model and its bytes', () => {
+    const snapshot = lowSnapshot(false);
+    const settings = settingsWith(snapshot, [
+      { step: 'remove_background', model_id: 'birefnet_general' },
+      lowStep,
+      { step: 'repair' },
+    ]);
+    const plan = resolvePlan(snapshot, settings, options);
+    expect(plan.slice(0, 3).map((stage) => stage.kind)).toEqual([
+      'repair',
+      'lowlight',
+      'remove_background',
+    ]);
+    const low = plan[1];
+    expect(low.role).toBe('step');
+    expect(low.model?.model_id).toBe('cidnet_lowlight');
+    expect(low.installed).toBe(false);
+    expect(low.sizeBytes).toBe(7_920_332);
+    expect(stepStagesReady(plan)).toBe(false);
+    expect(pendingDownloads(plan).stages.map((stage) => stage.kind)).toContain('lowlight');
+    expect(pendingDownloads(plan).left.cidnet_lowlight).toBe(7_920_332);
+  });
+
+  it('is ready once installed and counts no download', () => {
+    const snapshot = lowSnapshot(true);
+    const plan = resolvePlan(snapshot, settingsWith(snapshot, [lowStep]), options);
+    expect(plan[0].kind).toBe('lowlight');
+    expect(plan[0].installed).toBe(true);
+    expect(stepStagesReady(plan)).toBe(true);
   });
 });
 

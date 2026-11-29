@@ -266,6 +266,21 @@ describe('jobSteps', () => {
     expect(stepName(step({ kind: 'stabilise' }), settings)).toBe('Stabilise');
   });
 
+  it('names the lowlight step Low light and titles its chip', () => {
+    expect(stepName(step({ kind: 'lowlight' }), settings)).toBe('Low light');
+    const lastSteps: LastSteps = {
+      job_id: 'job-9',
+      media_id: 'photo-1',
+      steps: [
+        step({ kind: 'lowlight', state: 'done', kept: true }),
+        step({ kind: 'upscale', model_id: 'span_photo_x4', state: 'done', kept: false }),
+      ],
+    };
+    const chips = resultStepChips(lastSteps, 'job-9', settings, 2);
+    expect(chips.map((chip) => chip.label)).toEqual(['Low light', '2×']);
+    expect(chips[0].title).toBe('The picture after it was brightened');
+  });
+
   it('names the repair step Dust & scratches and titles its chip', () => {
     expect(stepName(step({ kind: 'repair' }), settings)).toBe('Dust & scratches');
     const lastSteps: LastSteps = {

@@ -29,8 +29,8 @@ Measured on 2026-11-29 (given to this spec, not run again for it), M1 Pro:
 | --- | --- |
 | Model | HVI-CIDNet, MIT, 7.9 MB |
 | How it runs | once on a copy of about 1.9 MP; a guided filter carries brightness and colour to full size; no seams |
-| A 12 MP photo | about 1.2 s |
-| Graphics memory | about 7 GB; 5.4 GB with the lighter analysis (1333 px), used on Macs under 16 GB and on GPUs with little memory |
+| A 12 MP photo | about 1.2 s on the M1 Pro's graphics; about 7 s on the CPU (DirectML, OpenVINO and NPU devices run it there) |
+| Graphics memory | about 7.5 GB in all (the catalog estimate, `vram_estimate_mb` 7450, prints as 7.8 GB); the lighter analysis (1333 px) saves little of it. A Mac with 16 GB runs it, an 8 GB Mac does not |
 | 100 % | a night scene looks lit by day: mean brightness 46 to 190 |
 | 50 % | night stays night: 46 to 99; a photo that is already lit gets about 13 % brighter |
 | A new strength | about 0.2 s, the model does not run again |
@@ -174,7 +174,7 @@ device of the run (`activeDevice`, `App.svelte:1708`).
 | Ready | value `50%`; the popover opens | nothing; the patch chip fills in |
 | Download failed or offline | value `50% · 8 MB` | the failure line of any download, with its retry; Start waits for the model |
 | Model removed under `Installed` while ticked | as "not downloaded" | |
-| Not available on this device, not ticked | checkbox disabled, row dimmed (`.fix-row.disabled`), row `title` `Not available on this device: Low light needs about 5.4 GB of memory.` | |
+| Not available on this device, not ticked | checkbox disabled, row dimmed (`.fix-row.disabled`), row `title` `Not available on this device: Low light needs about 7.8 GB of memory.` | |
 | Not available on this device, stored | the row stays ticked and can be unticked; the value reads the strength and does not open; the same `title` | Start is not blocked: the engine tries, and a job that runs out of memory ends with the engine's memory message, as any job does |
 | Engine lacks the feature, stored | ticked, can be unticked; the value does not open; row `title` `This engine cannot brighten dark photos. Update LocalSR.` | the host refuses the start: `This engine cannot run Low light. Update LocalSR.` (`validate_step_stages_engine`, `commands.rs:5358`) |
 | Locked (`settingsLocked`) | disabled with the body's `fieldset`; the value stays readable and does not open | |
@@ -182,10 +182,11 @@ device of the run (`activeDevice`, `App.svelte:1708`).
 | Same size, nothing else ticked | | plan line `Low light`; no `Nothing to run`; Start `Restore selected`; the file ends in `_brightened` |
 
 "Not available on this device" is `fitFor(model, device) === 'too_heavy'` (`plan.ts:133`): the
-catalog's `vram_estimate_mb` for `cidnet_lowlight`, which is the lighter analysis's need, is
-above the device's `total_memory`. A device without a memory reading counts as able. On a Mac
-the total is the unified memory, so every Mac with 8 GB or more has the row; a graphics card
-with 4 GB has it disabled. The number in the `title` is `formatBytes(vram_estimate_mb × 1024²)`.
+catalog's `vram_estimate_mb` for `cidnet_lowlight` (7450, the measured total need) is above
+the device's `total_memory`. A device without a memory reading counts as able. On a Mac the
+total is what the engine reports for the Apple GPU, so a Mac with 16 GB has the row and an 8 GB
+Mac has it disabled; a graphics card with 4 GB has it disabled. The number in the `title` is
+`formatBytes(vram_estimate_mb × 1024²)`, `7.8 GB`.
 
 ## Order
 
@@ -211,11 +212,11 @@ fixed.
 | --- | --- |
 | Row | `Low light`, tag `Labs` |
 | Row `title` | `Brightens photos taken in too little light. A photo that is already bright changes little.` and, while the model is missing, the final stop replaced by ` · 8 MB download` (as `rowTitle` does for Dust & scratches, `FixList.svelte:122-124`) |
-| Row `title`, not available | `Not available on this device: Low light needs about 5.4 GB of memory.` |
+| Row `title`, not available | `Not available on this device: Low light needs about 7.8 GB of memory.` |
 | Row `title`, engine without the feature | `This engine cannot brighten dark photos. Update LocalSR.` |
 | Row value | `50%` · `50% · 8 MB` while the model is missing (`formatBytes(model.size_bytes)`) |
 | Value `title` | `50% · HVI-CIDNet`, and ` · 8 MB` while missing |
-| Value, accessible name | `Low light options` (the popover's `label`, as every row) |
+| Value, accessible name | `Low light options, 50%` (the popover's `label`, then the visible value, so the name holds the text on screen; the popover group is `Low light options`) |
 | Popover head | `Low light` |
 | Slider | label `Strength`, value `50%` at the right of the head |
 | Popover, model line | `Model` `HVI-CIDNet` |
@@ -223,7 +224,7 @@ fixed.
 | Popover, second note | `At 100 % a night scene looks lit by day. Grain in the dark parts gets a little stronger: tick Noise if it shows.` |
 | Popover link | `See it on this photo`, when a photo is open and the preview patch is on offer |
 | Fix tip, photo, row offered, added before the Dust & scratches sentence | ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.` |
-| Fix tip, added when not available | ` It is not available on this device: it needs about 5.4 GB of memory.` |
+| Fix tip, added when not available | ` It is not available on this device: it needs about 7.8 GB of memory.` |
 | Plan line | `Low light` at 50 % · `Low light (80%)` |
 | Plan line, accessible name | `Plan: Low light (80%), Noise, Upscale 2×` |
 | Plan sheet row | stage `Low light`, name `HVI-CIDNet`, note line `50% · Labs` |
@@ -234,11 +235,11 @@ fixed.
 | Patch chip | `Low light`; done `title` `After Low light · 1.1 s`; missing `↓ Low light`, `title` `HVI-CIDNet is not downloaded.` |
 | Patch button, model missing | `Download 8 MB and preview` |
 | Library, `Installed` group | name `HVI-CIDNet`, role `Brightens dark photos in Low light`; the `Labs` pill in its details |
-| Library details (the catalog's `description`) | `Brightens photos taken in too little light, for the Low light fix. It looks at a reduced copy of the whole photo and carries brightness and colour back to full size. Needs about 7 GB of graphics memory, or 5.4 GB on devices with less.` |
+| Library details (the catalog's `description`) | `Brightens photos taken in too little light, for the Low light fix. It looks at a reduced copy of the whole photo and carries brightness and colour back to full size. Needs about 7.8 GB of graphics memory; on a Mac, 16 GB of memory or more.` |
 | Library, under Remove while the row is ticked | `Low light uses this model. Removing it means downloading 8 MB again.` (the existing line, `ModelLibrary.svelte:2009-2013`) |
 | Workflow card `Low-light phone photo`, new last line | `Too dark as well? Tick Low light (Labs) afterwards.` |
 | File name, alone at Same size | `IMG_2041_brightened.jpg` |
-| `CHANGELOG.md`, 0.7.0 | `**Brighten dark photos (Labs).** A photo gets a Low light row in the Fix list, after Dust & scratches. Tick it for a photo taken in too little light: it is brightened before the other fixes and the upscale, with HVI-CIDNet (8 MB, downloaded with the first start that uses it). The row's value is the strength, 50 % at first; click it for a slider from 10 to 100 %. At 50 % a night photo stays a night photo, at 100 % it looks lit by day, and a photo that is already bright changes little. The preview patch has a Low light chip and follows the slider. Brightening brings out some grain: tick Noise if it shows. It needs about 5.4 GB of graphics memory and is not offered on a device with less. Not for video, and not saved in recipes.` |
+| `CHANGELOG.md`, 0.7.0 | `**Brighten dark photos (Labs).** A photo gets a Low light row in the Fix list, after Dust & scratches. Tick it for a photo taken in too little light: it is brightened before the other fixes and the upscale, with HVI-CIDNet (8 MB, downloaded with the first start that uses it). The row's value is the strength, 50 % at first; click it for a slider from 10 to 100 %. At 50 % a night photo stays a night photo, at 100 % it looks lit by day, and a photo that is already bright changes little. The preview patch has a Low light chip and follows the slider. Brightening brings out some grain: tick Noise if it shows. It needs about 7.8 GB of graphics memory (a Mac with 16 GB) and is not offered on a device with less. Not for video, and not saved in recipes.` |
 
 Amounts read `50%` as a value and `50 %` in a sentence, as fix strength has them (`55%`,
 `40 % of the fix`). Sizes are what `formatBytes` prints for the catalog's bytes; 7.9 MB prints
@@ -335,7 +336,9 @@ is not asked again.
 - `syncPatch` (`App.svelte:4119`) sends such a request without the 400 ms wait, at most once
   every 100 ms, the last one always. It sends only when the slot already shows a finished
   `lowlight` step for this photo and position (`snapshot.runtime.patches`), that is, when the
-  photo has been analysed. Before that the drag changes the numbers only.
+  photo has been analysed. Before that the drag changes the numbers only. A request also waits
+  until the one before it is answered (the stage is `done` again): the host takes a stage that
+  is still running for one to run again and would hold the patch back as stale.
 - The host treats the request as it treats a changed fix strength: the step is mixed from the
   engine's cache, counts 0 seconds and runs under `Automatic` and `Always update by itself`
   (`patch_preview.rs:419-458`). Under `Update when I click` the frame goes dashed and nothing
@@ -652,12 +655,14 @@ upscale`; the job starts when the fake download ends).
   the repaired photo. At 1.9 MP a hairline is gone either way; a wide bright stain can make
   the square differ a little from the job.
 - **"Not available" is the window's estimate** from one catalog number against the device's
-  total memory. Free memory is not looked at; an 8 GB Mac with other apps open can still run
-  out.
+  total memory. Free memory is not looked at; a Mac with 16 GB and other apps open can still
+  run out.
 - **One strength for a queue.** Photos that are already bright change little by design, but
   each still costs its analysis, and a queue with Low light runs one photo at a time.
 - **A drag that leaves the popover.** The pointer may be released outside it. The popover
-  must stay open and the release must still write the setting; check in LL3 on WebKit.
+  must stay open and the release must still write the setting. Built: WebKit reports the click
+  on a common ancestor and the popover closed, so `FixList` keeps the first click after a
+  slider drag from reaching it (`keepPopoverThroughDrag`); e2e `a release outside the popover`.
 - **Drawings.** The row shows with Content `Illustration`; the model was not tried on them.
 - **50 % is not named on the plan line.** A recipe or a screenshot of the plan line alone
   does not say which strength ran unless it differs from 50 %.

@@ -688,6 +688,9 @@ little crisper and looks more painted.
 Colourising is not part of Old scan. Its detail ends with one more grey line:
 `Black and white? Tick Colour afterwards. The colours are the model's guess.`
 
+Low-light phone photo stays denoise only. Its detail ends with one grey line that points to the
+Labs row `Low light` (`low-light.md`): `Too dark as well? Tick Low light (Labs) afterwards.`
+
 ### The card (the library's detail pane for a workflow)
 
 ```

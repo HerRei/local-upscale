@@ -13566,6 +13566,382 @@ describe('Stabilise', () => {
   });
 });
 
+describe('Low light', () => {
+  const stored = (strength = 0.5) => ({
+    step: 'lowlight',
+    model_id: 'cidnet_lowlight',
+    params: { lowlight_strength: strength },
+  });
+  /** A photo at 4× on an engine that lists Low light; HVI-CIDNet is on disk or not. */
+  function dimSnapshot(installed = false): AppSnapshot {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.engine!.features.push('image_lowlight', 'stage_params_and_masks');
+    snapshot.catalog.models.find((model) => model.model_id === 'cidnet_lowlight')!.installed =
+      installed;
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 4,
+      output_format: 'jpg',
+      output_directory: '/Users/test/Desktop',
+    });
+    return snapshot;
+  }
+  const fixGroup = () => screen.getByRole('group', { name: 'Fix' });
+  const foot = () => document.querySelector('.panel-foot') as HTMLElement;
+  const box = () =>
+    screen.queryByRole('checkbox', { name: 'Low light' }) as HTMLInputElement | null;
+  const rowOf = () => box()!.closest('.fix-row') as HTMLElement;
+  const value = () => within(rowOf()).queryByRole('button', { name: /^Low light options/ });
+  const slider = () => screen.getByRole('slider', { name: 'Strength' }) as HTMLInputElement;
+  const lastSteps = () =>
+    (api.saveSettings.mock.lastCall?.[0] as UiSettings | undefined)?.step_stages;
+  const TITLE =
+    'Brightens photos taken in too little light. A photo that is already bright changes little.';
+
+  it('is the second checkbox of the group Fix after Dust & scratches, unticked, with Labs and the tip', async () => {
+    const snapshot = dimSnapshot();
+    snapshot.engine!.features.push('image_repair');
+    const user = await mountWith(snapshot);
+    const boxes = within(fixGroup()).getAllByRole('checkbox');
+    expect(boxes[0]).toBe(screen.getByRole('checkbox', { name: 'Dust & scratches' }));
+    expect(boxes[1]).toBe(box());
+    expect(box()!.checked).toBe(false);
+    expect(within(rowOf()).getByText('Labs')).toBeTruthy();
+    expect(rowOf().getAttribute('title')).toBe(TITLE);
+    await user.click(screen.getByRole('button', { name: 'About Fix' }));
+    expect(screen.getByRole('tooltip').textContent).toContain(
+      ' Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little. Dust & scratches repairs only',
+    );
+  });
+
+  it('is not there for a video, without the feature or the catalog model, or in Edit', async () => {
+    const clip = dimSnapshot();
+    clip.media = [video('clip', true)];
+    clip.settings.task = 'video';
+    await mountWith(clip);
+    expect(box()).toBeNull();
+    cleanup();
+
+    const noFeature = dimSnapshot();
+    noFeature.engine!.features = noFeature.engine!.features.filter(
+      (feature) => feature !== 'image_lowlight',
+    );
+    await mountWith(noFeature);
+    expect(box()).toBeNull();
+    cleanup();
+
+    const noModel = dimSnapshot();
+    // The demo's catalog object is shared: replace it, do not edit it.
+    noModel.catalog = {
+      ...noModel.catalog,
+      models: noModel.catalog.models.filter((model) => model.model_id !== 'cidnet_lowlight'),
+    };
+    await mountWith(noModel);
+    expect(box()).toBeNull();
+    cleanup();
+
+    const edit = dimSnapshot();
+    edit.settings.task = 'edit';
+    await mountWith(edit);
+    expect(box()).toBeNull();
+  });
+
+  it('ticking stores 50 %, shows 50% · 8 MB and names the plan line', async () => {
+    const user = await mountWith(dimSnapshot());
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored(0.5)]));
+    expect(value()!.textContent?.trim()).toBe('50% · 8 MB');
+    expect(value()!.getAttribute('title')).toBe('50% · HVI-CIDNet · 8 MB');
+    expect(await within(foot()).findByText('Low light → Upscale 4×')).toBeTruthy();
+  });
+
+  it('a missing model asks for 8 MB on the cost line, Start and the row title', async () => {
+    const snapshot = dimSnapshot();
+    snapshot.settings.step_stages = [stored()];
+    await mountWith(snapshot);
+    expect(await within(foot()).findByText('8 MB to download')).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'Download 8 MB, then upscale' })).toBeTruthy();
+    expect(rowOf().getAttribute('title')).toBe(`${TITLE.slice(0, -1)} · 8 MB download`);
+  });
+
+  it('an installed model: value 50% and a popover with the slider, the model and the notes', async () => {
+    const snapshot = dimSnapshot(true);
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    expect(value()!.textContent?.trim()).toBe('50%');
+    expect(within(foot()).queryByText(/to download/)).toBeNull();
+    await user.click(value()!);
+    const popover = screen.getByRole('group', { name: 'Low light options' });
+    expect(within(popover).getByText('Low light')).toBeTruthy();
+    expect(slider().value).toBe('50');
+    expect([slider().min, slider().max, slider().step]).toEqual(['10', '100', '5']);
+    expect(within(popover).getByText('HVI-CIDNet')).toBeTruthy();
+    expect(within(popover).getByText('Labs')).toBeTruthy();
+    expect(popover.textContent?.replace(/\s+/g, ' ')).toContain(
+      'At 100 % a night scene looks lit by day. Grain in the dark parts gets a little stronger: tick Noise if it shows.',
+    );
+  });
+
+  it('the slider writes on change, keeps the popover open and names the plan line', async () => {
+    const snapshot = dimSnapshot(true);
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    await fireEvent.input(slider(), { target: { value: '80' } });
+    await fireEvent.change(slider(), { target: { value: '80' } });
+    await waitFor(() => expect(lastSteps()).toEqual([stored(0.8)]));
+    expect(value()!.textContent?.trim()).toBe('80%');
+    expect(screen.getByRole('group', { name: 'Low light options' })).toBeTruthy();
+    expect(await within(foot()).findByText('Low light (80%) → Upscale 4×')).toBeTruthy();
+  });
+
+  it('an input without a change shows the draft and saves nothing', async () => {
+    const snapshot = dimSnapshot(true);
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    api.saveSettings.mockClear();
+    await fireEvent.input(slider(), { target: { value: '70' } });
+    expect(value()!.textContent?.trim()).toBe('70%');
+    expect(screen.getByRole('group', { name: 'Low light options' }).textContent).toContain('70%');
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    // Closing the popover lets the draft go.
+    await user.keyboard('{Escape}');
+    expect(value()!.textContent?.trim()).toBe('50%');
+  });
+
+  it('unticking forgets the strength, ticking again starts at 50 %', async () => {
+    const snapshot = dimSnapshot(true);
+    snapshot.settings.step_stages = [stored(0.8)];
+    const user = await mountWith(snapshot);
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([]));
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored(0.5)]));
+  });
+
+  it('leaves a stored repair and background alone and plans Dust & scratches → Low light → Background', async () => {
+    const snapshot = dimSnapshot(true);
+    snapshot.engine!.features.push('image_repair', 'image_background_removal');
+    snapshot.media = [{ ...image('photo', true), repair_marks: 2, repair_rev: 1 }];
+    const repair = { step: 'repair' };
+    const background = { step: 'remove_background', model_id: 'birefnet_general' };
+    snapshot.settings.step_stages = [repair, background];
+    const user = await mountWith(snapshot);
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([repair, background, stored()]));
+    expect(
+      await within(foot()).findByText('Dust & scratches → Low light → Background → Upscale 4×'),
+    ).toBeTruthy();
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([repair, background]));
+  });
+
+  it('runs alone at Same size without Nothing to run', async () => {
+    const snapshot = dimSnapshot(true);
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    expect(await within(foot()).findByText('Low light')).toBeTruthy();
+    expect(within(foot()).queryByText('Nothing to run')).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: 'Restore selected' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  describe('where it cannot run', () => {
+    const REASON = 'Not available on this device: Low light needs about 7.8 GB of memory.';
+    const small = (snapshot: AppSnapshot): AppSnapshot => {
+      snapshot.capabilities.devices[0].total_memory = 4 * 1024 ** 3;
+      return snapshot;
+    };
+
+    it('a 4 GiB device has the row disabled with its reason and the tip says so', async () => {
+      const user = await mountWith(small(dimSnapshot(true)));
+      expect(box()!.disabled).toBe(true);
+      expect(rowOf().classList.contains('disabled')).toBe(true);
+      expect(rowOf().getAttribute('title')).toBe(REASON);
+      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      expect(screen.getByRole('tooltip').textContent).toContain(
+        ' It is not available on this device: it needs about 7.8 GB of memory.',
+      );
+    });
+
+    it('a stored step on a 4 GiB device stays ticked and enabled; the value does not open', async () => {
+      const snapshot = small(dimSnapshot(true));
+      snapshot.settings.step_stages = [stored()];
+      await mountWith(snapshot);
+      expect(box()!.checked).toBe(true);
+      expect(box()!.disabled).toBe(false);
+      expect(value()!.hasAttribute('disabled')).toBe(true);
+      expect(value()!.textContent?.trim()).toBe('50%');
+      expect(rowOf().getAttribute('title')).toBe(REASON);
+    });
+
+    it('a stored step without the feature is ticked and its title says to update', async () => {
+      const snapshot = dimSnapshot(true);
+      snapshot.engine!.features = snapshot.engine!.features.filter(
+        (feature) => feature !== 'image_lowlight',
+      );
+      snapshot.settings.step_stages = [stored(0.8)];
+      await mountWith(snapshot);
+      expect(box()!.checked).toBe(true);
+      expect(rowOf().getAttribute('title')).toBe(
+        'This engine cannot brighten dark photos. Update LocalSR.',
+      );
+      expect(value()!.hasAttribute('disabled')).toBe(true);
+      expect(value()!.textContent?.trim()).toBe('80%');
+    });
+
+    it('is locked while a job runs', async () => {
+      const snapshot = dimSnapshot(true);
+      snapshot.settings.step_stages = [stored()];
+      snapshot.runtime.active_job_id = 'job-1';
+      await mountWith(snapshot);
+      expect(box()!.matches(':disabled')).toBe(true);
+      expect(value()!.matches(':disabled')).toBe(true);
+    });
+  });
+
+  it('the Plan sheet names the model, the strength and Labs, with no arrows and no Change…', async () => {
+    const snapshot = dimSnapshot(true);
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    const sheet = await openPlanSheet(user);
+    const row = within(sheet)
+      .getAllByRole('listitem')
+      .find((item) => item.textContent?.includes('HVI-CIDNet'))!;
+    expect(within(row).getByText('Low light')).toBeTruthy();
+    expect(row.textContent).toContain('50% · Labs');
+    expect(within(row).queryByRole('button')).toBeNull();
+  });
+
+  it('a recipe or a workflow leaves the row as it is', async () => {
+    const snapshot = dimSnapshot(true);
+    snapshot.settings.step_stages = [stored(0.8)];
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+    await user.click(within(dialog).getByRole('button', { name: /^Low-light phone photo/ }));
+    expect(
+      within(dialog).getByText('Too dark as well? Tick Low light (Labs) afterwards.'),
+    ).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: 'Use workflow' }));
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ recipe_recent: ['workflow.low-light'] }),
+      ),
+    );
+    expect(lastSteps()).toEqual([stored(0.8)]);
+    expect(box()!.checked).toBe(true);
+  });
+
+  describe('follows the slider', () => {
+    // The photo is 640 × 480: the patch is cut at (128, 48).
+    function patchSnapshot(lowlight: 'done' | 'waiting'): AppSnapshot {
+      const snapshot = dimSnapshot(true);
+      snapshot.engine!.features.push('patch_preview');
+      snapshot.settings.preview_patch_shown = true;
+      snapshot.settings.step_stages = [stored()];
+      const step = (kind: string, state: 'done' | 'waiting') => ({
+        kind,
+        fix: '',
+        model_id: '',
+        state,
+        url: '',
+        width: 384,
+        height: 384,
+        seconds: 0,
+        note: '',
+      });
+      const state = {
+        state: 'ready' as const,
+        media_id: 'photo',
+        region: { x: 128, y: 48, width: 384, height: 384 },
+        estimate_seconds: 0,
+        error: '',
+        steps: [step('lowlight', lowlight), step('upscale', lowlight)],
+      };
+      snapshot.runtime.patches = { a: state, b: { ...state, steps: [], media_id: '' } };
+      return snapshot;
+    }
+    const sent = () => api.requestPatchPreview.mock.calls.map(([request]) => request);
+    const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    it('input at 70 asks within 100 ms with the strength and stageLimit 1, and saves nothing', async () => {
+      const user = await mountWith(patchSnapshot('done'));
+      await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+      api.requestPatchPreview.mockClear();
+      await user.click(value()!);
+      api.saveSettings.mockClear();
+      await fireEvent.input(slider(), { target: { value: '70' } });
+      await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1), {
+        timeout: 150,
+      });
+      const request = sent()[0];
+      expect(request.stageLimit).toBe(1);
+      expect((request.input as StartBatchInput).step_stages).toEqual([stored(0.7)]);
+      expect(api.saveSettings).not.toHaveBeenCalled();
+    });
+
+    it('sends at most one request every 100 ms and the last one always', async () => {
+      const user = await mountWith(patchSnapshot('done'));
+      await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+      api.requestPatchPreview.mockClear();
+      await user.click(value()!);
+      for (const next of ['55', '60', '65', '70', '75']) {
+        await fireEvent.input(slider(), { target: { value: next } });
+      }
+      await pause(300);
+      const strengths = sent().map((request) => {
+        const input = request?.input as StartBatchInput | undefined;
+        return input?.step_stages?.[0]?.params?.lowlight_strength;
+      });
+      expect(strengths.length).toBeLessThanOrEqual(3);
+      expect(strengths.at(-1)).toBe(0.75);
+    });
+
+    it('asks for nothing on input while the photo is not analysed yet', async () => {
+      const user = await mountWith(patchSnapshot('waiting'));
+      await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+      api.requestPatchPreview.mockClear();
+      await user.click(value()!);
+      await fireEvent.input(slider(), { target: { value: '70' } });
+      await pause(250);
+      expect(api.requestPatchPreview).not.toHaveBeenCalled();
+      expect(value()!.textContent?.trim()).toBe('70%');
+    });
+
+    it('on change the setting is saved and the next request has no stageLimit', async () => {
+      const user = await mountWith(patchSnapshot('done'));
+      await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+      await user.click(value()!);
+      await fireEvent.input(slider(), { target: { value: '70' } });
+      await waitFor(() => expect(sent().some((request) => request.stageLimit === 1)).toBe(true));
+      api.requestPatchPreview.mockClear();
+      await fireEvent.change(slider(), { target: { value: '70' } });
+      await waitFor(() => expect(lastSteps()).toEqual([stored(0.7)]));
+      await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled(), { timeout: 2000 });
+      expect(sent().at(-1)!.stageLimit ?? null).toBeNull();
+      expect((sent().at(-1)!.input as StartBatchInput).step_stages).toEqual([stored(0.7)]);
+    });
+
+    it('See it on this photo turns the patch on with the Low light chip pressed', async () => {
+      const snapshot = patchSnapshot('done');
+      snapshot.settings.preview_patch_shown = false;
+      const user = await mountWith(snapshot);
+      await user.click(value()!);
+      await user.click(screen.getByRole('button', { name: 'See it on this photo' }));
+      await waitFor(() =>
+        expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', true),
+      );
+    });
+  });
+});
+
 describe('Dust & scratches', () => {
   /** Photos with these marks, the first one open, at 2× with nothing ticked. */
   function scratchedSnapshot(marks: number[] = [0], listed = true): AppSnapshot {

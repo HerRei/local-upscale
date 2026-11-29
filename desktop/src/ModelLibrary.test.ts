@@ -490,6 +490,56 @@ describe('Step models', () => {
     expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
   });
 
+  it('lists HVI-CIDNet under Installed with its role and the Labs pill, in no other group', async () => {
+    const user = userEvent.setup();
+    const { snapshot } = renderLibrary((value) =>
+      install(value, ['cidnet_lowlight', 'fbcnn_color']),
+    );
+    expect(rail(/^Installed/)).toMatch(/^Installed2 · /);
+    for (const group of [/^Fix noise, blur, JPEG, colour/, /^Upscale photos/, /^Illustration/]) {
+      await user.click(screen.getByRole('button', { name: group }));
+      expect(screen.queryByRole('button', { name: /^HVI-CIDNet/ })).toBeNull();
+    }
+    const fixModels = snapshot.catalog.models.filter(
+      (model) =>
+        model.native_scale === 1 &&
+        !model.purposes.includes('face') &&
+        !model.purposes.some((purpose) => ['background', 'inpaint', 'lowlight'].includes(purpose)),
+    );
+    expect(rail(/^Fix noise, blur, JPEG, colour/)).toBe(
+      `Fix noise, blur, JPEG, colour${fixModels.length}`,
+    );
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    await user.click(
+      screen.getByRole('button', { name: /^HVI-CIDNet\s*Brightens dark photos in Low light/ }),
+    );
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('Labs')).toBeTruthy();
+    expect(within(detail).getByText('8 MB')).toBeTruthy();
+    for (const absent of ['Scale', 'Speed', 'Memory while running', 'Architecture']) {
+      expect(within(detail).queryByText(absent)).toBeNull();
+    }
+    expect(within(detail).queryByRole('button', { name: /Use for/ })).toBeNull();
+    expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
+  });
+
+  it('does not list HVI-CIDNet while it is not installed', async () => {
+    const user = userEvent.setup();
+    renderLibrary((value) => install(value, ['fbcnn_color']));
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    expect(screen.queryByRole('button', { name: /^HVI-CIDNet/ })).toBeNull();
+  });
+
+  it('warns about the download while Low light is ticked', async () => {
+    const user = userEvent.setup();
+    const line = 'Low light uses this model. Removing it means downloading 8 MB again.';
+    cleanup();
+    renderLibrary((value) => install(value, ['cidnet_lowlight'], ['lowlight']));
+    await user.click(screen.getByRole('button', { name: /^Installed/ }));
+    await user.click(screen.getByRole('button', { name: /^HVI-CIDNet\s*Brightens dark photos/ }));
+    expect(within(screen.getByLabelText('Model details')).getByText(line)).toBeTruthy();
+  });
+
   it('warns about the download while the row that uses the model is ticked', async () => {
     const user = userEvent.setup();
     const line = 'Dust & scratches uses this model. Removing it means downloading 28 MB again.';

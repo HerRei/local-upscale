@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastOnPage, openApp, showPane } from './app';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
-import { qwenMac16, ready, scratchedModel, upscale, withOutputs } from './fixtures';
+import { dim, qwenMac16, ready, scratchedModel, upscale, withOutputs } from './fixtures';
 
 const EDIT_SCENARIO = {
   ...upscale,
@@ -138,6 +138,27 @@ test.describe('downloads', () => {
     const start = (await hostCalls(page, 'start_jobs'))[0];
     expect((start.args as { input: { step_stages: unknown[] } }).input.step_stages).toEqual([
       { step: 'repair' },
+    ]);
+    await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
+  });
+
+  test('Start with the Low light model missing downloads it first, then starts the job', async ({
+    page,
+  }) => {
+    await openApp(page, { ...dim, concurrentDownloads: true });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await fix(page, 'Low light').check();
+    await expect(page.locator('.foot-cost')).toContainText('8 MB to download');
+    await page.getByRole('button', { name: 'Download 8 MB, then upscale' }).click();
+    await expect(page.locator('.status-copy strong')).toContainText('Downloading HVI-CIDNet');
+    expect(await hostCalls(page, 'start_jobs')).toHaveLength(0);
+    await progressDownload(page, 'cidnet_lowlight', 60);
+    await finishDownload(page, 'cidnet_lowlight');
+    await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(1);
+    const start = (await hostCalls(page, 'start_jobs'))[0];
+    expect((start.args as { input: { step_stages: unknown[] } }).input.step_stages).toEqual([
+      { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.5 } },
     ]);
     await expect(page.getByRole('button', { name: /^Download / })).toHaveCount(0);
   });

@@ -44,6 +44,18 @@
   preview patch shows the repair on its region, and Start shows how long it will take.
   A mark across a face, lettering or other fine detail can still come out wrong. Marks
   are not saved in recipes.
+- **Brighten dark photos (Labs).** A photo gets a Low light row in the Fix list, after
+  Dust & scratches. Tick it for a photo taken in too little light: it is brightened
+  before the background, the other fixes and the upscale, with HVI-CIDNet (8 MB,
+  downloaded with the first start that uses it), which looks at the whole photo once and
+  carries brightness and colour to every pixel without tiles. The row's value is the
+  strength, 50 % at first; click it for a slider from 10 to 100 %. At 50 % a night photo
+  stays a night photo, at 100 % it looks lit by day, and a photo that is already bright
+  changes little. The preview patch has a Low light chip and follows the slider without
+  running the model again. Brightening brings out some grain: tick Noise if it shows. It
+  needs about 7.8 GB of graphics memory (a Mac with 16 GB) and is not offered on a
+  device with less; on the CPU a 12 MP photo takes about 7 s. Not for video, and not
+  saved in recipes.
 - **Fix strength.** A ticked Blur, JPEG artifacts (Compression on a video) or Noise row
   now shows how strongly its fix is applied: Full, Medium or Light. Click the value to
   choose. Light and Medium mix the fixed picture with the picture before the fix, so

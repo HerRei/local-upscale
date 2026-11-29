@@ -2229,6 +2229,9 @@ input:focus-visible {
 .fix-pop-model strong {
   font-weight: 500;
 }
+.pop .range-row {
+  margin-bottom: 8px;
+}
 .fix-pop-note {
   margin: 6px 0 0;
   color: var(--secondary);

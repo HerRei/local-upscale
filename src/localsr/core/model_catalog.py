@@ -912,8 +912,7 @@ MODEL_CATALOG = (
         description=(
             "Brightens photos taken in too little light, for the Low light fix. It looks at a "
             "reduced copy of the whole photo and carries brightness and colour back to full "
-            "size. Needs about 6 GB of graphics memory, or 5 GB on devices with less; on a Mac, "
-            "16 GB of memory or more."
+            "size. Needs about 7.8 GB of graphics memory; on a Mac, 16 GB of memory or more."
         ),
         size_bytes=7_920_332,
         sha256="2291407125e809cc9c0614cc2d010d21d309a66eb3da33e1ee2386a68fa05894",
