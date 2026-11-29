@@ -268,11 +268,11 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="denoise_realplksr_1x",
-        role="Fast photo denoising",
+        role="Photo denoising",
         stage="restore",
         name="RealPLKSR Denoise — Slim",
         filename="1xDeNoise_realplksr_otf.pth",
-        description="A very fast, lightweight denoising model trained on Nomosv2 to rapidly clean up noisy photos.",
+        description="A lightweight denoising model trained on Nomosv2 to clean up noisy photos.",
         size_bytes=29_559_554,
         sha256="f4774fbe13ceaa9df390343c2baaa980061458ef27292fa6aca6740d87608a8e",
         download_url="https://github.com/Phhofm/models/releases/download/1xDeNoise_realplksr_otf/1xDeNoise_realplksr_otf.pth",

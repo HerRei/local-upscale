@@ -893,7 +893,7 @@ def image_job(
         "jpeg_quality": 98,
         "preserve_metadata": False,
         "safe_memory": False,
-        "neural_engine": True,
+        "neural_engine": NEURAL_ENGINE,
         "preview_enabled": False,
         "preview_max_fps": 2.0,
         "preview_max_dimension": 320,
@@ -1556,23 +1556,78 @@ def print_list(listed: list[Listed], model_dirs: list[Path]) -> None:
 
 
 MEASURE_REFERENCE = "realesrgan_x4plus"
+# --neural-engine off sends neural_engine false, so a Core ML model runs through PyTorch.
+NEURAL_ENGINE = True
+LOAD_LIMIT = 4.0
 
 
-def measured_speed(table: Path, model_id: str) -> float | None:
-    """The speed table's seconds per megapixel of output for one model, the newest entry."""
+def cpu_idle() -> float:
+    """The share of CPU time the machine spent idle over the last second (top's second
+    sample); 0 when it cannot be read."""
+    try:
+        text = subprocess.run(
+            ["/usr/bin/top", "-l", "2", "-n", "0", "-s", "1"], capture_output=True, text=True
+        ).stdout
+        line = [row for row in text.splitlines() if row.startswith("CPU usage")][-1]
+        return float(line.split(",")[-1].split("%")[0])
+    except (OSError, IndexError, ValueError):
+        return 0.0
+
+
+def quiet_load() -> float:
+    """Wait until the 1-minute load average is below LOAD_LIMIT twice in a row (30 s apart)
+    and no other make_model_examples.py --measure runs; returns the load that let it go."""
+    clear = 0
+    while True:
+        load = os.getloadavg()[0]
+        others = subprocess.run(
+            ["/bin/ps", "-Ao", "pid,command"], capture_output=True, text=True
+        ).stdout.splitlines()
+        busy = any(
+            "make_model_examples.py" in line
+            and "--measure" in line
+            and f" {os.getpid()} " not in f" {line} "
+            for line in others
+        )
+        # On a Mac the load average also counts idle daemon threads: 4 to 6 with 70 % of
+        # the CPU idle is a quiet machine, so a load under 6 with 65 % idle passes as well.
+        quiet = load < LOAD_LIMIT or (load < 6.0 and cpu_idle() >= 65.0)
+        clear = clear + 1 if quiet and not busy else 0
+        if clear >= 2:
+            return load
+        print(
+            f"    waiting: load {load:.1f}{' and another measuring process' if busy else ''}",
+            flush=True,
+        )
+        time.sleep(30)
+
+
+def measured_entry(table: Path, model_id: str) -> dict[str, Any] | None:
+    """The newest speed-table entry of one model (its backend, request and seconds)."""
     try:
         entries = load_json(table).get("entries", {}).values()
     except (OSError, ValueError, AttributeError):
         return None
     found = [entry for entry in entries if entry.get("subject") == model_id]
-    return float(max(found, key=lambda entry: entry["updated"])["seconds"]) if found else None
+    return max(found, key=lambda entry: entry["updated"]) if found else None
 
 
-def measure(chosen: list[Listed], base: Run, sources: dict[str, Any]) -> int:
-    """Run each tiled model once on its recipe's whole prepared picture and print the seconds
-    per megapixel the worker's speed table learned, and the ratio to Real-ESRGAN ×4. A fresh
-    table per run, so every value is one measurement. Writes no file but its work folder.
+def measure(
+    chosen: list[Listed],
+    base: Run,
+    sources: dict[str, Any],
+    repeat: int = 1,
+    gate: bool = False,
+    json_out: Path | None = None,
+) -> int:
+    """Run each tiled model on its recipe's whole prepared picture ``repeat`` times and print
+    the seconds per megapixel the worker's speed table learned, the backend it ran on and the
+    ratio to Real-ESRGAN ×4 (the median of its runs). A fresh table per run, so every value is
+    one measurement. With ``gate`` each run waits for a quiet machine (``quiet_load``). Writes
+    no file but its work folder, and ``json_out`` (one JSON line per run) if given.
     ``base`` is the reference model's run; each model's run is made from it."""
+    import statistics
+
     recipes = load_recipes()
     tiled = [
         item
@@ -1585,11 +1640,14 @@ def measure(chosen: list[Listed], base: Run, sources: dict[str, Any]) -> int:
     reference = base.catalog[MEASURE_REFERENCE]
     tiled = [reference] + [item for item in tiled if item is not reference]
     table = base.work / "caches" / "speeds-measure.json"
-    table.unlink(missing_ok=True)
     worker = Worker(base.work, base.model_dirs[0], speed_table=table)
-    speeds: dict[str, float] = {}
+    medians: dict[str, float] = {}
     try:
-        print(f"{'model':34} {'MP out':>7} {'s/MP':>8} {'ratio':>6}", flush=True)
+        print(
+            f"{'model':30} {'backend':12} {'run':>3} {'MP out':>7} {'s/MP':>8} "
+            f"{'load':>11} {'ratio':>6}",
+            flush=True,
+        )
         for item in tiled:
             recipe = recipe_for(item, recipes)
             assert recipe is not None
@@ -1598,24 +1656,69 @@ def measure(chosen: list[Listed], base: Run, sources: dict[str, Any]) -> int:
             folder.mkdir(parents=True, exist_ok=True)
             picture = make_input(recipe, source_path(sources[recipe["source"]], base.work))
             picture.image.save(folder / "input.png")
-            (folder / "output.png").unlink(missing_ok=True)
-            try:
-                scale = run_image(run, folder / "input.png", folder / "output.png", None)
-            except ExampleError as error:
-                print(f"{item.model_id:34} failed: {error}", flush=True)
+            speeds: list[float] = []
+            backend = ""
+            for number in range(1, repeat + 1):
+                entry = None
+                failed = False
+                # A run that learned no speed (the engine restarted it at a smaller tile
+                # size, say) is made again, up to three times.
+                for _attempt in range(3):
+                    before = quiet_load() if gate else os.getloadavg()[0]
+                    table.unlink(missing_ok=True)
+                    (folder / "output.png").unlink(missing_ok=True)
+                    try:
+                        scale = run_image(run, folder / "input.png", folder / "output.png", None)
+                    except ExampleError as error:
+                        print(f"{item.model_id:30} failed: {error}", flush=True)
+                        failed = True
+                        break
+                    after = os.getloadavg()[0]
+                    megapixels = picture.image.width * picture.image.height * scale * scale / 1e6
+                    entry = measured_entry(table, item.model_id)
+                    if entry is not None:
+                        break
+                    print(f"{item.model_id:30} {megapixels:7.1f} no speed learned", flush=True)
+                if failed or entry is None:
+                    break
+                backend = entry["backend"]
+                speeds.append(float(entry["seconds"]))
+                print(
+                    f"{item.model_id:30} {backend:12} {number:3} {megapixels:7.1f} "
+                    f"{entry['seconds']:8.3f} {before:5.1f}>{after:5.1f}",
+                    flush=True,
+                )
+                if json_out is not None:
+                    with json_out.open("a", encoding="utf-8") as handle:
+                        handle.write(
+                            json.dumps(
+                                {
+                                    "model_id": item.model_id,
+                                    "backend": backend,
+                                    "neural_engine": NEURAL_ENGINE,
+                                    "run": number,
+                                    "megapixels": megapixels,
+                                    "seconds_per_mp": entry["seconds"],
+                                    "load_before": before,
+                                    "load_after": after,
+                                }
+                            )
+                            + "\n"
+                        )
+            if not speeds:
                 continue
-            megapixels = picture.image.width * picture.image.height * scale * scale / 1e6
-            speed = measured_speed(table, item.model_id)
-            if speed is None:
-                print(f"{item.model_id:34} {megapixels:7.1f} no speed learned", flush=True)
-                continue
-            speeds[item.model_id] = speed
-            reference_speed = speeds.get(MEASURE_REFERENCE)
-            ratio = f"{speed / reference_speed:6.2f}" if reference_speed else "     -"
-            print(f"{item.model_id:34} {megapixels:7.1f} {speed:8.3f} {ratio}", flush=True)
+            median = statistics.median(speeds)
+            medians[item.model_id] = median
+            reference_median = medians.get(MEASURE_REFERENCE)
+            ratio = f"{median / reference_median:6.2f}" if reference_median else "     -"
+            print(
+                f"{item.model_id:30} {backend:12} median {median:8.3f} "
+                f"(min {min(speeds):.3f}, max {max(speeds):.3f}) ratio {ratio}",
+                flush=True,
+            )
     finally:
         worker.close()
-    return 0 if speeds else 1
+    return 0 if medians else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1630,6 +1733,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="print seconds per megapixel of each tiled model (for relative_time)",
     )
+    parser.add_argument("--repeat", type=int, default=1, help="--measure: runs per model")
+    parser.add_argument(
+        "--wait-quiet",
+        action="store_true",
+        help="--measure: before each run wait for a 1-minute load below 4 twice in a row",
+    )
+    parser.add_argument(
+        "--neural-engine",
+        choices=("on", "off"),
+        default="on",
+        help="--measure: off sends neural_engine false, so Core ML models run on PyTorch",
+    )
+    parser.add_argument("--json-out", type=Path, help="--measure: one JSON line per run")
     parser.add_argument("--only", default="", help="model or recipe ids, comma separated")
     parser.add_argument(
         "--models-dir",
@@ -1685,7 +1801,9 @@ def main(argv: list[str] | None = None) -> int:
             args.timeout,
             "",
         )
-        return measure(chosen, base, sources)
+        global NEURAL_ENGINE
+        NEURAL_ENGINE = args.neural_engine == "on"
+        return measure(chosen, base, sources, args.repeat, args.wait_quiet, args.json_out)
     worker: Worker | None = None
     failed: list[str] = []
     try:
