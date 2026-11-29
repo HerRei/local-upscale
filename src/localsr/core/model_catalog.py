@@ -101,6 +101,13 @@ class CatalogModel:
     # False keeps a checkpoint out of the Quick and Best presets: the library offers it,
     # and a user can pin it, but no preset picks it on its own (a slow specialist).
     preset_eligible: bool = True
+    # Models that are sizes of one design share a family; `variant` names the size in plain
+    # words ("Small", "Large"), so the library can offer the sizes side by side.
+    family: str = ""
+    variant: str = ""
+    # Seconds per megapixel of output relative to Real-ESRGAN x4 (1.0), measured by us; 0
+    # means not measured, and the model gets no estimated time in the library.
+    relative_time: float = 0.0
 
     @property
     def stage_kind(self) -> str:
@@ -213,6 +220,8 @@ FACE_DETECTOR_MODEL = CatalogModel(
 MODEL_CATALOG = (
     CatalogModel(
         model_id="hat_s_x4",
+        family="hat",
+        variant="Small",
         role="Lighter HAT for laptops and small GPUs",
         stage="upscale",
         name="HAT-S ×4 — Slim",
@@ -232,39 +241,11 @@ MODEL_CATALOG = (
         time_factor=0.65,
         speed_factor=0.65,
         vram_estimate_mb=2000,
-        pair_with="hat_s_x4_face",
-    ),
-    CatalogModel(
-        model_id="hat_s_x4_face",
-        role="Face companion for HAT-S; bring your own checkpoint",
-        stage="face_restore",
-        name="HAT-S ×4 Face — Restoration",
-        filename="base_95k_interp_a0p1.pth",
-        description=(
-            "Face-specialized HAT-S checkpoint with unresolved training-data/weight rights. "
-            "LocalSR can verify a user-supplied copy but does not auto-download it."
-        ),
-        size_bytes=40_484_805,
-        sha256="92277daf002214307bea6f1e06b4fa745acdb7690728a0a9a619076e7bc8d7f2",
-        download_url="https://github.com/HerRei/HAT/releases/download/v1.0.0-face-interp/base_95k_interp_a0p1.pth",
-        architecture="HAT",
-        native_scale=4,
-        purposes=(ModelPurpose.FACE, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.HIGH,
-        speed_tier=SpeedTier.MEDIUM,
-        recommended_halo=16,
-        source_url="https://github.com/HerRei/HAT",
-        license_name="Checkpoint rights unverified",
-        author="HerRei / XPixel Group",
-        memory_factor=0.65,
-        time_factor=0.65,
-        speed_factor=0.65,
-        vram_estimate_mb=2000,
-        pair_with="hat_s_x4",
-        commercial_use_status="unclear",
     ),
     CatalogModel(
         model_id="hat_l_x4_imagenet",
+        family="hat",
+        variant="Large",
         role="Highest fidelity on clean sources; slow",
         stage="upscale",
         name="HAT-L ×4 ImageNet — Large",
@@ -284,37 +265,6 @@ MODEL_CATALOG = (
         time_factor=1.8,
         speed_factor=0.30,
         vram_estimate_mb=6000,
-        pair_with="hat_l_x4_face",
-    ),
-    CatalogModel(
-        model_id="hat_l_x4_face",
-        role="Face companion for HAT-L; bring your own checkpoint",
-        stage="face_restore",
-        name="HAT-L ×4 Face — Restoration",
-        filename="hat_l_x4_face_task4.pth",
-        description=(
-            "Face-specialized HAT-L checkpoint blended for enhanced facial restoration while "
-            "preserving clean-image fidelity. LocalSR can verify a user-supplied copy but does "
-            "not auto-download it."
-        ),
-        size_bytes=165_676_233,
-        sha256="8a5548208310fcc7195abd4e1cf17ed87faaf3e5c38e2edeb63a45ac5b9c2af4",
-        download_url="https://github.com/HerRei/HAT/releases/download/v1.0.1-hat-l-face/hat_l_x4_face_task4.pth",
-        architecture="HAT",
-        native_scale=4,
-        purposes=(ModelPurpose.FACE, ModelPurpose.PHOTO),
-        quality_tier=QualityTier.MAXIMUM,
-        speed_tier=SpeedTier.SLOW,
-        recommended_halo=16,
-        source_url="https://github.com/HerRei/HAT",
-        license_name="Checkpoint rights unverified",
-        author="HerRei / XPixel Group",
-        memory_factor=1.8,
-        time_factor=1.8,
-        speed_factor=0.30,
-        vram_estimate_mb=6000,
-        pair_with="hat_l_x4_imagenet",
-        commercial_use_status="unclear",
     ),
     CatalogModel(
         model_id="denoise_realplksr_1x",
@@ -433,6 +383,8 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="localsr_quick_x4_v1",
+        family="localsr_photo",
+        variant="Small",
         role="Fast everyday photos; Neural Engine and tiny download",
         stage="upscale",
         name="LocalSR Photo S",
@@ -464,6 +416,8 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="localsr_best_x4_v1",
+        family="localsr_photo",
+        variant="Medium",
         role="Detailed photos and soft camera shots; Neural Engine",
         stage="upscale",
         name="LocalSR Photo M",
@@ -1004,6 +958,8 @@ class CatalogVideoModel:
     # Speed 0 is slower than any frame-by-frame model. Quality 0 means not rated.
     quality_tier: int = 0
     speed_tier: int = 0
+    # The size in plain words when the family has several members ("Full detail", "Compact").
+    variant: str = ""
 
     @property
     def total_size_bytes(self) -> int:
@@ -1042,6 +998,7 @@ _FLASHVSR_BASE = (
 VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     CatalogVideoModel(
         model_id="seedvr2_3b",
+        variant="Full detail",
         name="SeedVR2-3B — Labs",
         description=(
             "Experimental 3B FP16 video restoration for powerful hardware. Supports "
@@ -1073,6 +1030,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     CatalogVideoModel(
         model_id="seedvr2_3b_fp8",
+        variant="Compact",
         name="SeedVR2-3B FP8 — Labs",
         description=(
             "Experimental 3B FP8 video restoration for powerful NVIDIA CUDA or AMD ROCm GPUs. "

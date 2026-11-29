@@ -6,10 +6,17 @@
 //! seals live in `checkpoint-approvals.json` beside the settings. A digest counts as
 //! approved only while it is in the settings and its seal verifies; one without a valid
 //! seal is asked about again, and nothing is deleted.
+//!
+//! A portable data folder travels to other computers and accounts and can come from
+//! someone else, so its profile follows stricter rules: its approvals are never sealed
+//! at start (a folder handed over with approvals in its settings has them asked again),
+//! and its key is never one that travels with it (see `key_store`). A seal made on
+//! another computer or account does not verify with this one's key: those approvals are
+//! asked again.
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{LazyLock, Mutex},
 };
 
@@ -41,11 +48,13 @@ static SESSION: LazyLock<Mutex<HashSet<(PathBuf, String)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
 /// The key and whether this call made it, the first time the profile needed one.
-fn key(next_root: &Path) -> Option<([u8; 32], bool)> {
+fn key(paths: &AppPaths) -> Option<([u8; 32], bool)> {
+    let next_root = paths.next_root.as_path();
     if let Some(key) = KEYS.lock().ok()?.get(next_root) {
         return Some((*key, false));
     }
-    let (key, created) = match key_store::load_or_create(next_root) {
+    let portable = paths.portable_data().is_some();
+    let (key, created) = match key_store::load_or_create(next_root, portable) {
         Ok(key_store::Loaded::Existing(key)) => (key, false),
         Ok(key_store::Loaded::Created(key)) => (key, true),
         Err(error) => {
@@ -126,7 +135,7 @@ pub(crate) fn sealed(paths: &AppPaths, digest: &str) -> bool {
     else {
         return false;
     };
-    key(&paths.next_root)
+    key(paths)
         .is_some_and(|(key, _)| ring::hmac::verify(&hmac_key(&key), &message(digest), &tag).is_ok())
 }
 
@@ -144,7 +153,7 @@ pub(crate) fn record(paths: &AppPaths, digest: &str, allow: bool) -> AppResult<(
         }
         return Ok(());
     }
-    let Some((key, created)) = key(&paths.next_root) else {
+    let Some((key, created)) = key(paths) else {
         // Kept for this session only; LocalSR asks again after a restart.
         SESSION
             .lock()
@@ -166,11 +175,15 @@ pub(crate) fn record(paths: &AppPaths, digest: &str, allow: bool) -> AppResult<(
 /// existed, so they are sealed with it. A later start that finds no seals file but the
 /// key in place seals nothing: the file is written empty and those approvals are asked
 /// again. Without a key (a locked keychain) nothing changes until a later start.
+///
+/// A portable profile has no approvals from before seals (portable mode is newer), and
+/// one it holds may have been put there by whoever prepared the folder: it is left
+/// unsealed, so each approval is asked again, and no key is made at start.
 pub(crate) fn prepare_at_start(paths: &AppPaths, digests: &[String]) {
-    if read_seals(paths).is_some() {
+    if paths.portable_data().is_some() || read_seals(paths).is_some() {
         return;
     }
-    let Some((key, created)) = key(&paths.next_root) else {
+    let Some((key, created)) = key(paths) else {
         return;
     };
     let seals = if created {

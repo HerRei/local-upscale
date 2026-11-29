@@ -17,6 +17,7 @@
     { "$ref": "#/$defs/benchmarkRequest" },
     { "$ref": "#/$defs/cancelRequest" },
     { "$ref": "#/$defs/setLowPriorityRequest" },
+    { "$ref": "#/$defs/modelSpeedsRequest" },
     { "$ref": "#/$defs/workerReady" },
     { "$ref": "#/$defs/engineInfo" },
     { "$ref": "#/$defs/workerResponse" }
@@ -138,6 +139,27 @@
               "required": ["low_priority"],
               "properties": {
                 "low_priority": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "modelSpeedsRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "model_speeds_request" },
+            "data": {
+              "type": "object",
+              "required": ["request_id", "device", "precision", "neural_engine"],
+              "properties": {
+                "request_id": { "type": "integer", "minimum": 1 },
+                "device": { "type": "string", "minLength": 1 },
+                "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
+                "neural_engine": { "type": "boolean" }
               },
               "additionalProperties": false
             }
@@ -514,6 +536,7 @@
                 "capabilities_info",
                 "preview_ready",
                 "preview_failed",
+                "model_speeds",
                 "region_ready",
                 "region_failed",
                 "patch_started",

@@ -29,6 +29,10 @@ export function modelDisplayName(
   const addon = snapshot.edit.addons?.find((item) => item.model_id === modelId);
   if (addon) return editAddonName(addon);
 
+  // A size of a pipeline step's model keeps its catalog name: `WindowSeat · Q4`.
+  const stepModel = snapshot.edit.step_models?.find((item) => item.model_id === modelId);
+  if (stepModel) return stepModel.name;
+
   return 'a model';
 }
 
@@ -45,6 +49,7 @@ export function modelDownloadSize(
     ...(snapshot.catalog.audio_models ?? []),
     ...snapshot.edit.models,
     ...(snapshot.edit.addons ?? []),
+    ...(snapshot.edit.step_models ?? []),
   ].find((item) => item.model_id === modelId);
   return multi?.total_size_bytes ?? 0;
 }

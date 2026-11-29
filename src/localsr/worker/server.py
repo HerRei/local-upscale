@@ -66,6 +66,7 @@ from localsr.protocol.messages import (
     MediaInfo,
     MediaProbeFailed,
     MediaProbeProgress,
+    ModelSpeeds,
     PatchCancelled,
     PatchFailed,
     ProtocolError,
@@ -83,6 +84,7 @@ from localsr.worker.request_validation import (
     usable_job_id,
     validate_edit_job,
     validate_image_job,
+    validate_model_speeds_request,
     validate_patch_request,
     validate_probe,
     validate_video_job,
@@ -235,6 +237,11 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     for feature in REQUIRED_STEP_FEATURES + (DEV_STEP_FEATURES if dev_steps_enabled() else ()):
         if feature not in features:
             features.append(feature)
+    # Reflections runs WindowSeat in the engine's own editing runtime, built with LocalSR's patch.
+    from localsr.core.dereflect import FEATURE, feature_available
+
+    if feature_available():
+        features.append(FEATURE)
     # A repair stage may name the catalog's inpainting model (MI-GAN) for its wide marks.
     from localsr.core.repair import has_onnxruntime
 
@@ -243,6 +250,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("compare_regions")
     features.append("preview_regions")
     features.append("patch_preview")
+    features.append("model_speeds")
     features.append("video_slow_motion")
     engines = _video_engines() if video_engines is None else video_engines
     if "seedvr2" in engines:
@@ -681,6 +689,23 @@ class WorkerServer:
         for patch_id in dropped:
             send_message(PatchCancelled(patch_id=patch_id))
 
+    def _answer_model_speeds(self, data: Any) -> None:
+        """The speed table's entries for one request, for the library's times. A bad request
+        or a missing table answers with no speeds."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = request_id if isinstance(request_id, int) and request_id > 0 else 0
+        speeds: list[dict[str, object]] = []
+        try:
+            validate_model_speeds_request(data)
+        except InvalidRequest as error:
+            send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+        else:
+            from localsr.worker.model_speeds import model_speeds
+
+            speeds = model_speeds(f"{data['device']}|{data['precision']}|{data['neural_engine']}")
+        if request_id:
+            send_message(ModelSpeeds(request_id=request_id, speeds=speeds))
+
     def _run_patch(self, data: dict) -> None:
         """One preview patch, run like a job: after the one before it, stopped by its own id."""
         patch_id = data.get("patch_id")
@@ -734,10 +759,12 @@ class WorkerServer:
         os._exit(DEVICE_LOST_EXIT_CODE)
 
     def _release_lowlight_analyses(self) -> None:
-        """Drop Low light's analyses of whole photos that the preview patches kept (about 110 MB
-        each at 12 MP): a job or the idle release wants the memory."""
+        """Drop Low light's analyses of whole photos (about 110 MB each at 12 MP) and
+        Reflections' tiles that the preview patches kept: a job or the idle release wants the
+        memory."""
         if self.patch_cache is not None:
             self.patch_cache.lowlight.clear()
+            self.patch_cache.dereflect.clear()
 
     def _release_patch_colour(self) -> None:
         """Drop the Colour model the preview patches kept loaded and Low light's analyses of
@@ -841,6 +868,9 @@ class WorkerServer:
 
                 elif req_type == "preview_request":
                     self.result_previews.submit(data)
+
+                elif req_type == "model_speeds_request":
+                    self._answer_model_speeds(data)
 
                 elif req_type == "patch_request":
                     self._run_patch(data)
@@ -2632,6 +2662,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.benchmark_v2",
     "localsr.core.benchmark_v3",
     "localsr.core.child_processes",
+    "localsr.core.dereflect",
     "localsr.core.hardware",
     "localsr.core.hdr",
     "localsr.core.image_edit",
@@ -2652,6 +2683,7 @@ DEFERRED_IMPORTS = (
     "localsr.worker.compare_regions",
     "localsr.worker.image_batch",
     "localsr.worker.image_job",
+    "localsr.worker.model_speeds",
     "localsr.worker.patch_preview",
     "torch",
 )

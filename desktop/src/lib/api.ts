@@ -23,6 +23,7 @@ import type {
   TrialEstimate,
   ComparePick,
 } from './types';
+import { NO_SPEEDS, type ModelSpeedsAnswer } from './modelTime';
 import type { RepairStroke } from './maskPaint';
 import type { PlanStage } from './plan';
 
@@ -302,6 +303,24 @@ export async function openDownloadPage(): Promise<void> {
   if (isTauri()) await invoke('open_download_page');
 }
 
+/** A portable copy's data folder in the system's file manager; the host knows the folder. */
+export async function revealDataFolder(): Promise<void> {
+  if (isTauri()) await invoke('reveal_data_folder');
+}
+
+/** Another copy of LocalSR was started from another place while this one runs. */
+export interface SecondCopy {
+  other_path: string;
+  own_path: string;
+}
+
+export async function listenForSecondCopy(
+  handler: (copy: SecondCopy) => void,
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {};
+  return listen<SecondCopy>('second-copy', (event) => handler(event.payload));
+}
+
 /** In-app tutorial for loading a custom checkpoint file. */
 export async function openPrivacyPage(): Promise<void> {
   if (isTauri()) await invoke('open_privacy_page');
@@ -537,11 +556,33 @@ export async function openModelSource(modelId: string): Promise<void> {
   if (isTauri()) await invoke('open_model_license', { modelId, source: true });
 }
 
+/** Opens the page of the source of an example picture; the host knows the pages by id. */
+export async function openExampleSource(sourceId: string): Promise<void> {
+  if (isTauri()) await invoke('open_example_source', { sourceId });
+}
+
+/**
+ * The speeds this computer has measured for a device, and the typical time of finished video,
+ * interpolation and edit jobs on it. Nothing in a browser, and nothing from an engine that
+ * cannot say: the library then shows the Benchmark's times only.
+ */
+export async function modelSpeeds(device: string): Promise<ModelSpeedsAnswer> {
+  if (!isTauri()) return NO_SPEEDS;
+  try {
+    const answer = await invoke<Partial<ModelSpeedsAnswer> | null>('model_speeds', { device });
+    return { speeds: answer?.speeds ?? [], runs: answer?.runs ?? [] };
+  } catch {
+    return NO_SPEEDS;
+  }
+}
+
 export interface UpdateStatus {
   configured: boolean;
   managed_by_store: boolean;
   /** The .deb: apt installs new versions, the app only reports them. */
   managed_by_package_manager: boolean;
+  /** A portable copy: the app only reports new versions; the new zip comes from the download page. */
+  portable?: boolean;
   channel: string;
   target: string;
   stage: string;

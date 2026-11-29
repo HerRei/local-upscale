@@ -527,6 +527,63 @@ pub(crate) fn snapshot_for(
         catalog: catalog_entries,
         catalog_error,
         download: state.engines.snapshot_status(),
+        offer_after_move: engine_after_move(&state.paths.next_root),
+    }
+}
+
+/// The file that names the kind of graphics engine (`cuda`, `rocm`, `directml`) a portable
+/// copy's data folder brought from another version of LocalSR.
+const ENGINE_AFTER_MOVE: &str = "engine-after-move.txt";
+
+fn graphics_backend(backend: &str) -> bool {
+    matches!(backend, "cuda" | "rocm" | "directml")
+}
+
+/// The first start of this version on a portable copy's data folder that another version
+/// used: the user unpacked a new zip and moved `LocalSR-Data` into it. A graphics engine
+/// that folder brought belongs to the other version. An in-app update brings the matching
+/// engine with the app; a portable copy offers it in the window instead, as the first start
+/// offers one, and meanwhile keeps the engine it has where this version can run it. The
+/// engine this build was made for, by its id, already is the matching one.
+pub(crate) fn note_engine_after_move(paths: &AppPaths, config: &UpdateConfig) {
+    let next_root = &paths.next_root;
+    let backend = fs::read_to_string(next_root.join("active-engine.txt"))
+        .ok()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| safe_id(id) && *id != config.engine_id)
+        .and_then(|id| {
+            read_engine_meta(next_root, &id)
+                .filter(|meta| meta.id == id)
+                .map(|meta| meta.backend)
+                .or_else(|| infer_backend_from_id(&id))
+        })
+        .filter(|backend| graphics_backend(backend));
+    let file = next_root.join(ENGINE_AFTER_MOVE);
+    let written = match backend {
+        Some(backend) => update_storage::write_atomic(&file, backend.as_bytes()),
+        None => match fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        },
+    };
+    if let Err(error) = written {
+        eprintln!("LocalSR could not note the engine of the moved data folder: {error}");
+    }
+}
+
+/// The kind of engine `note_engine_after_move` noted, while its offer stands.
+pub(crate) fn engine_after_move(next_root: &Path) -> Option<String> {
+    fs::read_to_string(next_root.join(ENGINE_AFTER_MOVE))
+        .ok()
+        .map(|backend| backend.trim().to_owned())
+        .filter(|backend| graphics_backend(backend))
+}
+
+/// The offer ends when an engine of its kind is installed (`backend`), or when the user
+/// turns it down (None).
+pub(crate) fn end_engine_after_move(next_root: &Path, backend: Option<&str>) {
+    if backend.is_none_or(|backend| engine_after_move(next_root).as_deref() == Some(backend)) {
+        let _ = fs::remove_file(next_root.join(ENGINE_AFTER_MOVE));
     }
 }
 
@@ -1829,6 +1886,8 @@ fn commit_installed_engine_with(
         }
         return Err(error);
     }
+    // This version's engine of the kind a moved portable folder brought is in place.
+    end_engine_after_move(&state.paths.next_root, Some(&meta.backend));
     Ok(())
 }
 

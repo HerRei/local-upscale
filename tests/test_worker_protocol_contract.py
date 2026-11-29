@@ -412,6 +412,7 @@ REQUEST_SCHEMAS = {
     "BenchmarkRequest": "benchmarkRequest",
     "RegionRequest": "regionRequest",
     "PatchRequest": "patchRequest",
+    "ModelSpeedsRequest": "modelSpeedsRequest",
     # preview_request and media_probe_request share one property bag, so the
     # dataclass may use a subset of it (see test below).
     "MediaProbeRequest": "pathRequest",

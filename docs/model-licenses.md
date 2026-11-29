@@ -92,36 +92,13 @@ otherwise it accepts an exact user-supplied file after size and SHA-256 verifica
   0.4.2 as `SCUNet` (17.9M parameters), finite 64×64 output at native 1× on CPU. The GAN variant
   was not added: same license and size, but it invents texture and duplicates the slot.
 
-### HAT-S Face (`hat_s_x4_face`)
+### HAT-S Face and HAT-L Face (removed in 0.7.0)
 
-- Exact file: `base_95k_interp_a0p1.pth`, produced by the private HAT-S face fine-tune. Its
-  public release asset was withdrawn on 17 September 2026 because the training-data rights are
-  unresolved; the catalog keeps only its size and digest so a user-supplied copy can be verified.
-- Size: `40,484,805` bytes.
-- SHA-256: `92277daf002214307bea6f1e06b4fa745acdb7690728a0a9a619076e7bc8d7f2`.
-- The HAT implementation has Apache-2.0 source terms, but neither the asset release nor the private
-  fine-tuning repository establishes independent redistribution/use rights for this checkpoint and
-  its training data.
-- Policy: rights unresolved; no trusted automatic download and no commercial-use claim. A user may
-  import only an exact matching checkpoint they are independently permitted to use.
-
-### HAT-L Face (`hat_l_x4_face`)
-
-- Exact file: `hat_l_x4_face_task4.pth`, produced by the private HAT-L face fine-tune
-  (Task 4 selection pipeline, September 2026).
-- Size: `165,676,233` bytes.
-- SHA-256: `8a5548208310fcc7195abd4e1cf17ed87faaf3e5c38e2edeb63a45ac5b9c2af4`.
-- Provenance: a linear weight interpolation at α = 0.25 (75% ImageNet-pretrained base HAT-L,
-  25% face-tuned final checkpoint of refinement run 3). The face tuning was L1-only (no GAN, no
-  perceptual loss) on a research-only face corpus; the interpolation back toward the base keeps
-  general-image fidelity close to stock HAT-L.
-- Evaluation summary (512-pair recovery buckets, Y-PSNR): clean 32.58 dB vs base 32.78
-  (−0.19), mild 29.13 vs 28.69 (+0.44), hard 25.97 vs 25.72 (+0.25). It is a face-restoration
-  model, not a general upgrade; on clean or non-face images stock HAT-L remains the better choice.
-- Rights: same unresolved status as `hat_s_x4_face` — Apache-2.0 code terms, no independent
-  checkpoint/training-data rights established. No trusted automatic download, no commercial-use
-  claim; a user may import only an exact matching checkpoint they are independently permitted
-  to use.
+`hat_s_x4_face` and `hat_l_x4_face` were face-tuned HAT checkpoints made by a private fine-tune.
+The HAT code is Apache-2.0, but no independent right to the checkpoints or their training data was
+ever established, so they are no longer in the catalog: not listed, not downloaded, not paired with
+a stock HAT model. A copy a user downloaded earlier stays on disk untouched, and LocalSR ignores
+it. A replacement face model with clear rights is planned; until then the Faces option is absent.
 
 RestoreFormer was considered for this role, but no exact checkpoint with independently verified
 redistribution and training-data terms was established for this release. It is therefore not in the
@@ -428,6 +405,49 @@ describes the bundles and what they need.
   Apache-2.0).
 - **Qwen Image 2.1** is not offered: its Qwen Research License permits research and evaluation
   only.
+
+### WindowSeat (`windowseat_q4`, `windowseat_q3`, `windowseat_q2`)
+
+The models of the Reflections step (Labs) are entries of kind `step_model` in the same catalog,
+never models to edit with. They are LocalSR's own files, a modified derivative of two
+Apache-2.0 works:
+
+- [WindowSeat reflection removal v1.0](https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0)
+  by Daniyar Zakarin, Thiemo Wandel, Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), a LoRA
+  and a text embedding, Apache-2.0, revision `c1f59ca02bff68535c976e5e17147b3d9323309e`. Paper:
+  "Reflection Removal through Efficient Adaptation of Diffusion Transformers" (CVPR 2026
+  Workshops, arXiv:2512.05000). Code: [huawei-bayerlab/windowseat-reflection-removal](https://github.com/huawei-bayerlab/windowseat-reflection-removal)
+  (Apache-2.0).
+- [Qwen-Image-Edit-2509](https://huggingface.co/Qwen/Qwen-Image-Edit-2509) by Qwen,
+  Apache-2.0, revision `d3968ef930e841f4c73640fb8afa3b306a78167e`.
+
+LocalSR merged the LoRA into the base transformer in 32-bit float
+(W + (128 / 128) · B · A for its 723 modules) and quantised the result to three GGUF mixes:
+
+| Model | File | Size | SHA-256 |
+| --- | --- | --- | --- |
+| `windowseat_q4` | `windowseat-2509-Q4_K_M-mix.gguf` | 13,217,361,824 | `3f46d2562e7cc6cdd18f68d79ffd03a52d3a1237b9d691eb5210bbf784f622bc` |
+| `windowseat_q3` | `windowseat-2509-Q3_K-mix-imat.gguf` | 9,947,672,032 | `f5e6f026a226ad77d1316b7fef0683a5dee94ccb034ac81f26e9e69328d43c68` |
+| `windowseat_q2` | `windowseat-2509-Q2_K-mix-imat.gguf` | 7,682,452,576 | `6d039a753bbe5c5056e6de4da36e567082cd6f2b0b5404c2fc0fbe7042e42dff` |
+
+Each mix starts from a Q8_0 GGUF of the merge and is converted with `sd-cli -M convert` and
+tensor-type rules: Q4 is Q4_K with the value projections, the last feed-forward layer and blocks
+0 and 59 at Q6_K and blocks 1 and 58 at Q5_K; Q3 (Q3_K) and Q2 (Q2_K) keep those two or one
+steps lower and use an importance matrix collected on eight CC0 photo tiles (not the test
+photos). `norm_out`, `proj_out` and the time embedding stay BF16 in all three. The authors' text embedding (`prompt_embeds`, 338 tokens of 3584 values) is stored as
+`windowseat_prompt_embeds.sdcond` (4,845,592 bytes, SHA-256
+`0f6d8ac1e6c26a5da3563173280ccf1b31f9e51a8f09b76f05e2bfdd29745e5b`; magic `SDCOND1\0`, the two
+sizes as 64-bit integers, then the values as little-endian float32, token by token). Every size
+also uses the Qwen Image VAE of the edit bundles (Comfy-Org, Apache-2.0).
+
+The files are hosted in the `windowseat/` folder of
+[HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) at the revision named by
+`LOCALSR_MODELS_REVISION` in `scripts/refresh_edit_catalog.py`, with both Apache-2.0 license
+texts and a NOTICE that names the two works, their authors and revisions, and states that the
+files were merged and quantised by LocalSR. Attribution is required, commercial use is allowed.
+According to the paper, WindowSeat was trained on the authors' own rendered scenes together
+with photos from COCO and academic reflection-removal datasets, which carry their own terms;
+LocalSR has not re-checked those.
 
 Editing weights are optional downloads, verified like every other model and never included in
 installers.

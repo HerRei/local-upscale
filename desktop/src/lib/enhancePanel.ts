@@ -225,6 +225,8 @@ export interface EnhancePanelView {
   patchLink: 'photo' | 'example' | '';
   /** Measured run time of what Start would process; null until there is an honest number. */
   startSeconds: number | null;
+  /** How many edits the time is for; shown on the cost line for an Edit batch (more than one). */
+  costCount: number;
   /** The open photo's marks and the queue's, for the Dust & scratches row. */
   repairFacts: MediaFacts;
 }
@@ -247,7 +249,7 @@ export interface EnhancePanelActions {
   radioGroupKeydown: (event: KeyboardEvent) => void;
   toggleFix: (fix: FixKind) => void;
   /** Turns the preview patch on with this fix's (or step's) chip pressed. */
-  seeFixOnPhoto: (fix: FixKind | 'lowlight') => void;
+  seeFixOnPhoto: (fix: FixKind | 'lowlight' | 'dereflect') => void;
   /**
    * A step's parameters while a slider moves, or null when it is let go. A state of the
    * window, not a setting: the patch follows it and nothing is saved.

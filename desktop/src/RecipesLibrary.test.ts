@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import RecipesLibrary from './RecipesLibrary.svelte';
 import { demoSnapshot } from './lib/demo';
 import { togglePin } from './lib/recipeList';
+import { WORKFLOWS } from './lib/workflows';
 import type { AppSnapshot, MediaItem, Recipe } from './lib/types';
 
 afterEach(cleanup);
@@ -32,6 +33,7 @@ function mountLibrary(
     selectedMediaKind?: MediaItem['kind'];
     activeRecipeIds?: Set<string>;
     busy?: boolean;
+    workflows?: typeof WORKFLOWS;
   } = {},
 ) {
   const snapshot = demoSnapshot();
@@ -71,6 +73,7 @@ function mountLibrary(
       activeRecipeIds: options.activeRecipeIds ?? new Set<string>(),
       selectedMediaKind: options.selectedMediaKind ?? 'image',
       busy: options.busy ?? false,
+      workflows: options.workflows ?? [],
       close,
       applyRecipe,
       togglePinRecipe,
@@ -335,5 +338,121 @@ describe('Recipes library', () => {
     await user.click(screen.getByRole('button', { name: 'Delete' }));
     expect(deleteRecipe).toHaveBeenCalledWith('r1');
     expect(screen.queryByRole('button', { name: /^Phone photos/ })).toBeNull();
+  });
+});
+
+describe('Recipes library, workflow cards', () => {
+  it('shows each recommended workflow its example, with the source behind About this picture', async () => {
+    const user = userEvent.setup();
+    mountLibrary(undefined, { workflows: WORKFLOWS });
+    await user.click(screen.getByRole('button', { name: /^Recommended/ }));
+    for (const workflow of WORKFLOWS) {
+      await user.click(
+        screen
+          .getAllByRole('button')
+          .find((button) => button.textContent?.startsWith(workflow.name))!,
+      );
+      const detail = screen.getByLabelText('Recipe details');
+      expect(within(detail).getByRole('img', { name: /Example: / })).toBeTruthy();
+      expect(within(detail).getByRole('radiogroup', { name: 'Example picture' })).toBeTruthy();
+      // A card passes no partner: two segments.
+      expect(within(detail).getAllByRole('radio')).toHaveLength(2);
+      expect(within(detail).getByRole('button', { name: 'About this picture' })).toBeTruthy();
+    }
+  });
+});
+
+describe('Recipes library, Edit recipes', () => {
+  const instruction =
+    'Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.';
+  const colourise = makeRecipe('colourise', 'Colourise prints', {
+    task: 'edit',
+    model_id: '',
+    output_scale: 1,
+    tile_size: 0,
+    halo: 0,
+    precision: '',
+    quality: '',
+    output_format: undefined,
+    edit_prompt: instruction,
+    edit_model_id: 'qwen_edit_2511_q2_k',
+    edit_speed: 'lightning',
+    edit_steps: 0,
+    edit_max_dimension: 512,
+    edit_seed: 42,
+  });
+  const withEdit = (snapshot: AppSnapshot) => {
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.7.0',
+      features: ['image_edit', 'edit_lightning'],
+      model_formats: [],
+      video_engines: [],
+    };
+    snapshot.edit.models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!.installed =
+      true;
+    snapshot.edit.addons![0].installed = true;
+    snapshot.recipes = [colourise, makeRecipe('phone', 'Phone photos')];
+  };
+
+  it('shows the instruction, the one step, Quality and the run, and no output', async () => {
+    const user = userEvent.setup();
+    mountLibrary(withEdit);
+    await user.click(screen.getByRole('button', { name: /^Colourise prints/ }));
+    const detail = screen.getByLabelText('Recipe details');
+    expect(within(detail).getByText('Edit recipe')).toBeTruthy();
+    expect(within(detail).getByText('What to change')).toBeTruthy();
+    expect(within(detail).getByText(instruction).classList).toContain('recipe-prompt');
+    const step = within(detail).getByRole('listitem');
+    expect(step.textContent?.replace(/\s+/g, ' ').trim()).toBe(
+      '1 Edit Qwen Image Edit 2511 · Compact',
+    );
+    const facts = [...detail.querySelectorAll('.recipe-kv > div')].map((row) =>
+      row.textContent?.replace(/\s+/g, ' ').trim(),
+    );
+    expect(facts).toEqual(['Quality Quick', 'This run 512 px · 4 steps · Seed 42']);
+    expect(within(detail).queryByText('Output')).toBeNull();
+    expect(within(detail).getByText('Nothing to download')).toBeTruthy();
+    // The row's second line.
+    expect(
+      screen.getByRole('button', { name: /^Colourise prints/ }).querySelector('.role')?.textContent,
+    ).toBe('Edit · Add natural colour to this black-and-white photo…');
+  });
+
+  it('leaves the Quality line out for a model without the row', async () => {
+    const user = userEvent.setup();
+    mountLibrary((snapshot) => {
+      withEdit(snapshot);
+      snapshot.recipes = [
+        { ...colourise, edit_model_id: 'flux2_klein_4b_q4_0', edit_speed: undefined },
+      ];
+    });
+    await user.click(screen.getByRole('button', { name: /^Colourise prints/ }));
+    const detail = screen.getByLabelText('Recipe details');
+    expect(within(detail).queryByText('Quality')).toBeNull();
+    expect(within(detail).getByText('FLUX.2 klein 4B · Balanced')).toBeTruthy();
+  });
+
+  it('counts an Edit recipe under Photo and adds no rail entry', () => {
+    mountLibrary(withEdit);
+    const rail = screen.getByRole('navigation', { name: 'Recipe groups' });
+    expect(
+      within(rail)
+        .getAllByRole('button')
+        .map((button) => button.textContent?.replace(/\s+/g, ' ').trim()),
+    ).toEqual(['My recipes2', 'Recommended0', 'Photo2', 'Video0']);
+  });
+
+  it('finds it by the words of its instruction and disables Apply on a video', async () => {
+    const user = userEvent.setup();
+    mountLibrary(withEdit, { selectedMediaKind: 'video' });
+    await user.type(screen.getByRole('searchbox', { name: 'Search recipes' }), 'lighting qwen');
+    expect(screen.getAllByRole('button', { name: /^Colourise prints/ })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /^Phone photos/ })).toBeNull();
+    const apply = screen.getByRole('button', { name: 'Apply' }) as HTMLButtonElement;
+    expect(apply.disabled).toBe(true);
+    expect(apply.getAttribute('title')).toBe('Select a photo first.');
   });
 });

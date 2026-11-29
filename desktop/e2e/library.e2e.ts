@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { empty, upscale, withEdits, withOutputs } from './fixtures';
+import { empty, glass, photoTimes, ready, upscale, withEdits, withOutputs } from './fixtures';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
 
 const mediaTabs = (page: Page) => page.getByRole('tablist', { name: 'Media' });
@@ -470,4 +470,294 @@ test.describe('Concurrent model downloads', () => {
       expect(noOverflow).toBe(true);
     });
   }
+});
+
+test.describe('the WindowSeat sizes', () => {
+  test('are listed in the fix group at both window sizes and nothing in the rows or the details is cut', async ({
+    page,
+  }) => {
+    await openApp(page, { ...glass, installed: ['windowseat_q3'] });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    const sizes = ['Small', 'Medium', 'Large'].map((name) =>
+      library.getByRole('button', { name: new RegExp(`^${name}\\s*Q\\d`) }),
+    );
+    for (const size of sizes) await expect(size).toBeVisible();
+    await expect(sizes[1]).toContainText('Installed');
+    const cutIn = (root: ReturnType<typeof library.locator>) =>
+      root
+        .locator('.name, .role, .right, .pill, h3, dd, dt, p, button')
+        .evaluateAll((els) =>
+          els
+            .filter((el) => el.scrollWidth > el.clientWidth + 1)
+            .map((el) => el.textContent?.trim().slice(0, 40)),
+        );
+    for (const size of sizes) {
+      await size.click();
+      await expect(library.getByLabel('Model details').getByRole('heading')).toContainText(
+        'WindowSeat · Q',
+      );
+      expect(await cutIn(library.locator('.row').filter({ hasText: 'Labs' }))).toEqual([]);
+      expect(await cutIn(library.getByLabel('Model details'))).toEqual([]);
+    }
+    const fits = await library.evaluate(
+      (el) => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1,
+    );
+    expect(fits).toBe(true);
+  });
+});
+
+test.describe('Model library examples', () => {
+  const openLibrary = async (page: Page, group: RegExp) => {
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: group }).click();
+    return library;
+  };
+
+  test('the example frame stays where it is when the next size is selected', async ({ page }) => {
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Upscale photos/);
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    const frame = library.locator('.example-frame');
+    await expect(frame).toBeVisible();
+    const small = await frame.boundingBox();
+    await library.getByRole('button', { name: /^HAT-L ×4 ImageNet/ }).click();
+    await expect(library.getByRole('heading', { name: 'HAT-L ×4' })).toBeVisible();
+    const large = await frame.boundingBox();
+    expect(large).toEqual(small);
+    // Three segments: the model's own picture and the other size, in place.
+    const switchGroup = library.getByRole('radiogroup', { name: 'Example picture' });
+    await expect(switchGroup.getByRole('radio')).toHaveText(['Before', 'Large', 'Small']);
+    await switchGroup.getByRole('radio', { name: 'Small' }).click();
+    await expect(frame.locator('img')).toHaveAttribute('src', /hat-s-x4-after/);
+    expect(await frame.boundingBox()).toEqual(small);
+  });
+
+  test('DDColor flips between Whole and Detail and Before holds in both', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 700 });
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Fix noise, blur, JPEG, colour/);
+    await library.getByRole('button', { name: /^DDColor/ }).click();
+    const picture = library.locator('.example-frame img');
+    await expect(picture).toHaveAttribute('src', /ddcolor-modelscope-whole-after/);
+    const views = library.getByRole('radiogroup', { name: 'View' });
+    await views.getByRole('radio', { name: 'Detail' }).click();
+    await expect(picture).toHaveAttribute('src', /ddcolor-modelscope-after/);
+    // Press and hold shows Before, in the detail and in the whole picture.
+    const box = (await library.locator('.example-frame').boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(picture).toHaveAttribute('src', /colour-before/);
+    await page.mouse.up();
+    await views.getByRole('radio', { name: 'Whole' }).click();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await expect(picture).toHaveAttribute('src', /colour-whole-before/);
+    await page.mouse.up();
+    // Nothing in the details pane is cut at 1024 × 700: it scrolls, never clips sideways.
+    const aside = library.getByLabel('Model details');
+    const overflow = await aside.evaluate((element) => element.scrollWidth - element.clientWidth);
+    expect(overflow).toBeLessThanOrEqual(0);
+    await library.getByRole('button', { name: 'About this picture' }).click();
+    const about = library.getByRole('button', { name: 'Source ↗' });
+    await about.scrollIntoViewIfNeeded();
+    await expect(about).toBeInViewport();
+    expect(await aside.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
+  });
+
+  test('Source ↗ asks the host to open the page of the picture’s source by its id', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Upscale photos/);
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await library.getByRole('button', { name: 'About this picture' }).click();
+    await expect(library.getByText('Mateusz Konieczny · CC0-1.0')).toBeVisible();
+    await library.getByRole('button', { name: 'Source ↗' }).click();
+    const calls = await hostCalls(page, 'open_example_source');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args).toEqual({ sourceId: 'clothes-line' });
+  });
+
+  test('Tab reaches the switch, About this picture and Source ↗ in that order', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Upscale photos/);
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    await library.getByRole('button', { name: 'About this picture' }).click();
+    const group = library.getByRole('radiogroup', { name: 'Example picture' });
+    await group.getByRole('radio', { name: 'Small' }).focus();
+    const order: string[] = [];
+    for (let step = 0; step < 2; step += 1) {
+      await page.keyboard.press('Tab');
+      order.push(
+        await page.evaluate(() => (document.activeElement as HTMLElement).textContent ?? ''),
+      );
+    }
+    expect(order).toEqual(['About this picture', 'Source ↗']);
+    // Left and Right move through the three segments and stop at the ends.
+    await group.getByRole('radio', { name: 'Small' }).focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(group.getByRole('radio', { name: 'Large' })).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(group.getByRole('radio', { name: 'Large' })).toBeFocused();
+    await expect(group.getByRole('radio', { name: 'Large' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+  });
+
+  test('a model without a picture, an edit model and an audio model show none and nothing broken', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Video/);
+    await library.getByRole('button', { name: /^SeedVR2-3B — Labs/ }).click();
+    await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
+    await expect(library.locator('.example-frame')).toHaveCount(0);
+    await expect(library.getByRole('button', { name: 'About this picture' })).toHaveCount(0);
+    await library.getByRole('button', { name: /^FlashVSR/ }).click();
+    await expect(library.locator('.example-frame img')).toHaveAttribute(
+      'src',
+      /flashvsr-v11-after/,
+    );
+    // No broken image anywhere in the library.
+    const broken = await library.evaluate(
+      (root) =>
+        [...root.querySelectorAll('img')].filter((img) => img.complete && !img.naturalWidth).length,
+    );
+    expect(broken).toBe(0);
+  });
+});
+
+test.describe('Model library times and sizes', () => {
+  const openLibrary = async (page: Page, group: RegExp) => {
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: group }).click();
+    return library;
+  };
+
+  test('the photos list shows a measured, an estimated and no time in the middle column, and no meters', async ({
+    page,
+  }) => {
+    await openApp(page, photoTimes);
+    const library = await openLibrary(page, /^Upscale photos/);
+    const measured = library.getByRole('button', { name: /^RealPLKSR ×4 NomosWebPhoto/ });
+    await expect(measured.locator('.time b')).toHaveText('≈ 25 s');
+    await expect(measured.locator('.time span').first()).toHaveText('measured here');
+    const estimated = library.getByRole('button', { name: /^HAT-L ×4 ImageNet/ });
+    await expect(estimated.locator('.time b')).toHaveText('≈ 2 min');
+    await expect(estimated.locator('.time span').first()).toHaveText('estimate');
+    const none = library.getByRole('button', { name: /^SwinIR ×4 Real/ });
+    await expect(none.locator('.time')).toHaveText('');
+    await expect(library.locator('.list-head').first()).toContainText('Times for a 1 MP photo');
+    await expect(library.locator('.meter, .meters, .dots')).toHaveCount(0);
+    // The cell is the middle one of three columns.
+    const columns = await measured.evaluate(
+      (row) => getComputedStyle(row).gridTemplateColumns.split(' ').length,
+    );
+    expect(columns).toBe(3);
+    const [name, time, size] = await measured.evaluate((row) =>
+      [...row.children].map((child) => child.getBoundingClientRect().left),
+    );
+    expect(name).toBeLessThan(time);
+    expect(time).toBeLessThan(size);
+  });
+
+  test('a library with no speeds has empty cells and an empty head', async ({ page }) => {
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Upscale photos/);
+    await expect(library.locator('.list-head').first()).toHaveText('Upscale photos');
+    for (const cell of await library.locator('.row .time').all()) await expect(cell).toHaveText('');
+    await expect(library.getByLabel('Models')).not.toContainText(/Quality|Speed/);
+  });
+
+  test('the video row shows the time of its own jobs, per frame', async ({ page }) => {
+    await openApp(page, {
+      ...ready,
+      modelSpeeds: {
+        runs: [
+          {
+            model_id: 'flashvsr_v11',
+            unit: 'frame',
+            seconds: 1.4,
+            detail: { width: 480, height: 270, target_resolution: 1080 },
+          },
+        ],
+      },
+    });
+    const library = await openLibrary(page, /^Video/);
+    const row = library.getByRole('button', { name: /^FlashVSR v1\.1/ });
+    await expect(row.locator('.time b')).toHaveText('≈ 1.4 s');
+    await expect(row.locator('.time span').first()).toHaveText('per frame');
+    await row.click();
+    await expect(library.getByLabel('Model details')).toContainText(
+      'per frame · 480 × 270 to 1080p',
+    );
+  });
+
+  test('Tab goes from the switch to About this picture, the two size lines, then the license link', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    const library = await openLibrary(page, /^Upscale photos/);
+    await library.getByRole('button', { name: /^HAT-S ×4/ }).click();
+    const group = library.getByRole('radiogroup', { name: 'Example picture' });
+    await group.getByRole('radio', { name: 'Small' }).focus();
+    const order: string[] = [];
+    for (let step = 0; step < 4; step += 1) {
+      await page.keyboard.press('Tab');
+      order.push(
+        await page.evaluate(() => {
+          const element = document.activeElement as HTMLElement;
+          return element.getAttribute('aria-label') ?? element.textContent ?? '';
+        }),
+      );
+    }
+    expect(order).toEqual([
+      'About this picture',
+      'Small, HAT-S ×4, 81 MB, shown',
+      'Large, HAT-L ×4 ImageNet, 166 MB',
+      'Apache-2.0 ↗',
+    ]);
+    // Enter selects the other size.
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Enter');
+    await expect(library.getByLabel('Model details').getByRole('heading')).toHaveText(
+      'HAT-L ×4 ImageNet',
+    );
+  });
+
+  test('no row text reaches into the time cell, and the title block keeps its height', async ({
+    page,
+  }) => {
+    await openApp(page, photoTimes);
+    const library = await openLibrary(page, /^Upscale photos/);
+    const overlaps = await library.getByLabel('Models').evaluate((list) => {
+      const found: string[] = [];
+      for (const row of list.querySelectorAll('.row')) {
+        const time = row.querySelector('.time')?.getBoundingClientRect();
+        if (!time) continue;
+        for (const part of row.querySelectorAll('.name, .role, .row-fit, .pills')) {
+          const box = part.getBoundingClientRect();
+          if (box.right > time.left + 0.5)
+            found.push(`${row.textContent?.slice(0, 20)}: ${part.className}`);
+        }
+      }
+      return found;
+    });
+    expect(overlaps).toEqual([]);
+    // The name and the role take one line each, so the picture stays in one place.
+    const frame = library.locator('.example-frame');
+    await library.getByRole('button', { name: /^RealPLKSR ×4 NomosWebPhoto/ }).click();
+    const first = await frame.boundingBox();
+    await library.getByRole('button', { name: /^DAT2 ×4 RealWebPhoto v4/ }).click();
+    expect((await frame.boundingBox())?.y).toBe(first?.y);
+    const role = library.locator('.detail .title-block .role');
+    expect(await role.evaluate((node) => node.getBoundingClientRect().height)).toBeLessThan(20);
+  });
 });

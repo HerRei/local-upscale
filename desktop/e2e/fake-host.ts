@@ -18,6 +18,11 @@ export interface Scenario {
    * steps, size and device were made (the host's rule of two measured runs); else none.
    */
   estimateEditSeconds?: number;
+  /**
+   * With `estimateEditSeconds`: this computer measured two edits of every size before, so the
+   * estimate is known before the first `start_edit`. Either way a batch is the sum of its photos.
+   */
+  editMeasured?: boolean;
   task?: string;
   /** Number of photos in the queue; the first one is selected. */
   photos?: number;
@@ -122,6 +127,13 @@ export interface Scenario {
   privacyPending?: boolean;
   /** An update the feed offers; without it the feed is not configured. */
   update?: string;
+  /** The installed build the update status names (`target`); none by default. */
+  target?: string;
+  /**
+   * A portable copy: its data folder beside the app, the folder's name and the free space on
+   * its drive. The snapshot's `portable` and the update status's `portable: true`.
+   */
+  portable?: { dataDirectory: string; folderName: string; freeBytes: number | null };
   diagnosticSummary?: string;
   crashReports?: { id: string; report: { message: string; os: string; [key: string]: unknown } }[];
   /** The outputs also appear as finished jobs, so Reveal and Open are offered for the selected photo. */
@@ -130,7 +142,11 @@ export interface Scenario {
   running?: boolean;
   /** A video is running while photos and their saved outputs remain browsable. */
   runningVideo?: boolean;
-  /** With `running`: the state of each photo (1-based) instead of "first runs, rest wait". */
+  /**
+   * With `running`: the state of each photo (1-based) instead of "first runs, rest wait".
+   * Without it: the state of each photo of the first `start_edit`, in the order it names
+   * them; a later `start_edit` runs its first photo and queues the rest.
+   */
   rows?: Record<number, { status: string; progress?: number; elapsed_seconds?: number }>;
   /** With `running`: only the first n photos have jobs; the others are new input. */
   jobPhotos?: number;
@@ -149,13 +165,30 @@ export interface Scenario {
    * takes `delayMs` (default 0); `fail` ends the run in `failed` with that message; `missing`
    * is the index of the step whose model is not downloaded.
    */
-  patch?: { delayMs?: number; fail?: string; missing?: number };
+  patch?: {
+    delayMs?: number;
+    fail?: string;
+    missing?: number;
+    /** The seconds the button says for Reflections under Automatic; none until measured. */
+    reflectionSeconds?: number;
+  };
   /** Start answers by running a job on the first photo, which marks both patch slots busy. */
   startRuns?: boolean;
   /** Override system_accent response on macOS. */
   systemAccent?: { light: string; dark: string };
   /** Pre-set edit.runtime_path so Edit plans can start without picking the runtime interactively. */
   editRuntime?: string;
+  /**
+   * What `model_speeds` answers: the speeds the engine measured (`model_id`, `unit`, `seconds`,
+   * `backend`, `updated`) and the typical time of finished video, interpolation and edit jobs.
+   * Without it the engine has measured nothing.
+   */
+  modelSpeeds?: { speeds?: Json[]; runs?: Json[] };
+  /**
+   * The catalog's `relative_time` by model id: the demo catalog has none measured yet, and an
+   * estimate needs it.
+   */
+  relativeTime?: Record<string, number>;
   /** Dust & scratches painted on photo n: the strokes the host keeps, kept per media in the page. */
   marks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
 }
@@ -224,6 +257,7 @@ function hostScript(scenario: Scenario): void {
   });
   let snapshot: Json | null = null;
   let compareGeneration = 0;
+  let editRuns = 0;
   const idlePatch = (): Json => ({
     state: 'idle',
     media_id: '',
@@ -253,6 +287,11 @@ function hostScript(scenario: Scenario): void {
           model_id: snapshot?.engine?.features?.includes('image_repair_model') ? 'migan' : '',
         });
     }
+    // Reflections runs after Dust & scratches and before Low light (the registry's order).
+    for (const stage of input.step_stages ?? []) {
+      if (stage.step === 'dereflect')
+        steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
+    }
     for (const stage of input.step_stages ?? []) {
       // Low light's picture follows its strength: a new strength is a new picture.
       if (stage.step === 'lowlight')
@@ -276,7 +315,7 @@ function hostScript(scenario: Scenario): void {
       });
     }
     for (const stage of input.step_stages ?? []) {
-      if (['remove_background', 'repair', 'lowlight'].includes(stage.step)) continue;
+      if (['remove_background', 'repair', 'dereflect', 'lowlight'].includes(stage.step)) continue;
       steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
     }
     if (input.output_scale > 1) {
@@ -481,6 +520,7 @@ function hostScript(scenario: Scenario): void {
         ...(snapshot.catalog.audio_models ?? []),
         ...snapshot.edit.models,
         ...(snapshot.edit.addons ?? []),
+        ...(snapshot.edit.step_models ?? []),
       ]) {
         if (m.model_id === modelId) m.installed = true;
       }
@@ -624,9 +664,15 @@ function hostScript(scenario: Scenario): void {
         ...(s.catalog.audio_models ?? []),
         ...s.edit.models,
         ...(s.edit.addons ?? []),
+        ...(s.edit.step_models ?? []),
       ].find((m: Json) => m.model_id === id);
       if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
       model.installed = true;
+    }
+    for (const [id, weight] of Object.entries(scenario.relativeTime ?? {})) {
+      const model = s.catalog.models.find((m: Json) => m.model_id === id);
+      if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
+      model.relative_time = weight;
     }
     s.media = Array.from({ length: scenario.photos ?? 0 }, (_, i) => photo(i + 1));
     if (scenario.running && scenario.selected)
@@ -664,6 +710,16 @@ function hostScript(scenario: Scenario): void {
       /* sessionStorage unavailable */
     }
     s.recipes = structuredClone(scenario.recipes ?? []);
+    if (scenario.portable) {
+      const { dataDirectory, folderName, freeBytes } = scenario.portable;
+      s.portable = {
+        data_directory: dataDirectory,
+        folder_name: folderName,
+        free_bytes: freeBytes,
+      };
+      // The default model folder is inside the data folder.
+      s.default_model_directory = `${dataDirectory}${dataDirectory.includes('\\') ? '\\' : '/'}models`;
+    }
     if (scenario.editRuntime) s.edit.runtime_path = scenario.editRuntime;
     s.runtime.worker = scenario.worker ?? 'unavailable';
     if (scenario.running) {
@@ -1083,6 +1139,26 @@ function hostScript(scenario: Scenario): void {
   }
 
   let crashReports = structuredClone(scenario.crashReports ?? []);
+  // A portable copy only reports a new version, as the .deb does: nothing to download.
+  const updateStatus = (): Json => ({
+    configured: Boolean(scenario.update),
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    portable: Boolean(scenario.portable),
+    channel: 'beta',
+    target: scenario.target ?? '',
+    stage: scenario.update ? 'available' : 'idle',
+    version: scenario.update ?? '',
+    notes: scenario.update && scenario.portable ? 'Faster previews and fixes for long videos.' : '',
+    skipped_version: snapshot?.settings.skipped_update_version ?? '',
+    size: scenario.update && !scenario.portable ? 58 * 1024 ** 2 : 0,
+    downloaded: 0,
+    message:
+      scenario.update && scenario.portable
+        ? `This is a portable copy of LocalSR. Download the new zip from the download page and move the folder ${scenario.portable.folderName} into it.`
+        : '',
+    settings_recovery: false,
+  });
   async function handle(command: string, args: Json): Promise<unknown> {
     snapshot ??= await build();
     switch (command) {
@@ -1158,14 +1234,75 @@ function hostScript(scenario: Scenario): void {
           );
         };
         const runs = calls.filter((call) => call.command === 'start_edit' && same(call));
-        return runs.length >= 2 ? (scenario.estimateEditSeconds ?? null) : null;
+        const photos = (args.input as Json).media_ids?.length || 1;
+        return (scenario.editMeasured || runs.length >= 2) && scenario.estimateEditSeconds
+          ? scenario.estimateEditSeconds * photos
+          : null;
+      }
+      case 'start_edit': {
+        // One job per photo, in the order the window sends them, as the host queues them.
+        if (scenario.running || !scenario.rows) return null;
+        const input = args.input as Json;
+        const ids: string[] = input.media_ids?.length ? input.media_ids : [input.media_id];
+        const first = calls.filter((call) => call.command === 'start_edit').length === 1;
+        const rows = first ? scenario.rows : { 1: { status: 'running', progress: 1 } };
+        const run = ++editRuns;
+        const list: Json[] = snapshot.media;
+        const jobs = ids.map((id, index) => {
+          const row = rows[index + 1];
+          const status = row?.status ?? 'queued';
+          const media = list.find((item: Json) => item.id === id);
+          return {
+            id: `job-edit-${run}-${index + 1}`,
+            media_id: id,
+            media_name: media?.name ?? id,
+            media_kind: 'image',
+            status,
+            progress: row?.progress ?? (status === 'completed' ? 100 : 0),
+            elapsed_seconds: row?.elapsed_seconds ?? 0,
+            output_path:
+              status === 'completed'
+                ? `/Users/test/Desktop/${String(media?.name ?? id).replace(/\.\w+$/, '')}_localsr_edit_0000000${index + 1}.png`
+                : '',
+            error: '',
+            model_id: input.model_id,
+            model_label: 'Qwen Image Edit 2511',
+            created_at: 1794170000 + run,
+            // Two measured edits of this size give each one its typical time.
+            ...(scenario.editMeasured && scenario.estimateEditSeconds
+              ? {
+                  work_key: `edit:${input.model_id}:${input.speed}:${input.steps}:512x320`,
+                  work_units: 1,
+                  seconds_per_unit: scenario.estimateEditSeconds,
+                }
+              : {}),
+          };
+        });
+        // The host lists the newest job first, and the jobs of one Start share its time.
+        snapshot.jobs = [...jobs.reverse(), ...snapshot.jobs];
+        const running = jobs.find((job) => job.status === 'running');
+        const share = (running?.progress ?? 0) / 100;
+        const seconds = scenario.editMeasured ? (scenario.estimateEditSeconds ?? 0) : 0;
+        Object.assign(snapshot.runtime, {
+          active_job_id: running?.id ?? '',
+          status_title: running ? 'Editing' : 'Complete',
+          status_detail: '',
+          progress: running?.progress ?? 0,
+          elapsed_seconds: Math.round(seconds * share),
+          estimated_remaining_seconds: Math.round(seconds * (1 - share)),
+        });
+        emit('state-changed', null);
+        return null;
       }
       case 'save_recipe': {
         const recipe = structuredClone(args.recipe);
         const trimmedName = String(recipe?.name ?? '')
           .trim()
           .slice(0, 60);
-        if (!trimmedName || !['upscale', 'denoise', 'video'].includes(String(recipe?.task ?? ''))) {
+        if (
+          !trimmedName ||
+          !['upscale', 'denoise', 'video', 'edit'].includes(String(recipe?.task ?? ''))
+        ) {
           throw 'recipe name or task is invalid';
         }
         recipe.name = trimmedName;
@@ -1378,7 +1515,15 @@ function hostScript(scenario: Scenario): void {
             ? { ...old, ...step, state: 'running' }
             : {
                 ...step,
-                state: scenario.patch?.missing === index ? 'missing' : 'waiting',
+                state:
+                  scenario.patch?.missing === index ||
+                  // The host reports a step whose model is not on the disk as missing.
+                  (step.kind === 'dereflect' &&
+                    !snapshot.edit.step_models?.some(
+                      (model: Json) => model.model_id === step.model_id && model.installed,
+                    ))
+                    ? 'missing'
+                    : 'waiting',
                 url: '',
                 width: 0,
                 height: 0,
@@ -1394,6 +1539,21 @@ function hostScript(scenario: Scenario): void {
           steps,
         };
         if (setting === 'off') return null;
+        // Reflections never runs by itself under Automatic (request_checked in patch_preview.rs):
+        // a tile takes about 12 s. The button carries a time only once this computer has one.
+        const holdsForClick =
+          !args.force &&
+          setting === 'auto' &&
+          steps.some((step) => step.kind === 'dereflect' && step.state !== 'missing');
+        if (holdsForClick) {
+          patches[slot] = {
+            ...base,
+            state: 'stale',
+            estimate_seconds: scenario.patch?.reflectionSeconds ?? 0,
+          };
+          emit('state-changed', null);
+          return null;
+        }
         if (setting === 'manual' && !args.force) {
           patches[slot] = { ...base, state: 'stale', estimate_seconds: 12 };
           emit('state-changed', null);
@@ -1549,42 +1709,28 @@ function hostScript(scenario: Scenario): void {
           scenario.diagnosticSummary ??
           JSON.stringify({ platform: 'macos', app_version: '0.4.0-beta' }, null, 2)
         );
+      case 'model_speeds':
+        return {
+          speeds: scenario.modelSpeeds?.speeds ?? [],
+          runs: scenario.modelSpeeds?.runs ?? [],
+        };
       case 'open_bug_report':
       case 'open_update_discover':
+      case 'reveal_data_folder':
         return null;
       case 'skip_update':
         snapshot.settings.skipped_update_version = scenario.update;
         return {
+          ...updateStatus(),
           configured: true,
-          managed_by_store: false,
-          channel: 'beta',
-          target: '',
           stage: 'available',
           version: scenario.update,
-          notes: '',
           skipped_version: scenario.update,
-          size: 58 * 1024 ** 2,
-          downloaded: 0,
-          message: '',
-          settings_recovery: false,
         };
       case 'update_status':
       case 'check_update':
       case 'check_update_at_launch':
-        return {
-          configured: Boolean(scenario.update),
-          managed_by_store: false,
-          channel: 'beta',
-          target: '',
-          stage: scenario.update ? 'available' : 'idle',
-          version: scenario.update ?? '',
-          notes: '',
-          skipped_version: snapshot.settings.skipped_update_version ?? '',
-          size: scenario.update ? 58 * 1024 ** 2 : 0,
-          downloaded: 0,
-          message: '',
-          settings_recovery: false,
-        };
+        return updateStatus();
       case 'retry_engine':
         Object.assign(snapshot.runtime, {
           worker: 'starting',
@@ -1600,6 +1746,18 @@ function hostScript(scenario: Scenario): void {
         for (const job of snapshot.jobs) {
           if (job.status === 'queued') job.status = 'cancelled';
           else if (job.id === snapshot.runtime.active_job_id) job.status = 'cancelling';
+        }
+        // A stopped edit has no finished part to save: the engine ends it at once.
+        if (String(snapshot.runtime.active_job_id).startsWith('job-edit-')) {
+          for (const job of snapshot.jobs)
+            if (job.status === 'cancelling') job.status = 'cancelled';
+          Object.assign(snapshot.runtime, {
+            active_job_id: '',
+            status_title: 'Cancelled',
+            progress: 0,
+          });
+          emit('state-changed', null);
+          return null;
         }
         if (snapshot.runtime.active_job_id) snapshot.runtime.status_title = 'Cancelling';
         emit('state-changed', null);
@@ -1636,6 +1794,7 @@ function hostScript(scenario: Scenario): void {
           ...(snapshot.catalog.audio_models ?? []),
           ...snapshot.edit.models,
           ...(snapshot.edit.addons ?? []),
+          ...(snapshot.edit.step_models ?? []),
         ].find((m: Json) => m.model_id === modelId);
         const totalBytes = Number(model?.size_bytes ?? model?.total_size_bytes ?? 10_000_000);
         const runningCount = activeDownloads.filter((item) => item.status === 'downloading').length;

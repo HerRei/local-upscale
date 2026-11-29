@@ -4,6 +4,23 @@
   import Popover from './Popover.svelte';
   import { UNSTABLE_FIX_MODELS } from './lib/fixStages';
   import {
+    DEREFLECT_FAMILY,
+    DEREFLECT_FEATURE,
+    DEREFLECT_STEP,
+    dereflectChosen,
+    dereflectDefault,
+    dereflectDownload,
+    dereflectMissing,
+    dereflectFit,
+    dereflectModels,
+    dereflectNeed,
+    dereflectNeeds,
+    dereflectSizeFit,
+    dereflectSizeName,
+    dereflectStage,
+  } from './lib/dereflect';
+  import { EDIT_FIT_LABELS, editDevice } from './lib/editing';
+  import {
     displayName,
     fitFor,
     FIT_LABELS,
@@ -44,10 +61,13 @@
   import { repairModel, withStepStage } from './lib/stepRows';
   import type { PlanStage } from './lib/plan';
   import type {
+    CapabilityInfo,
     CatalogModel,
     DeviceInfo,
+    EditModel,
     FixKind,
     ModelDownloadStatus,
+    StepStageSelection,
     UiSettings,
   } from './lib/types';
 
@@ -61,6 +81,9 @@
   export let activeDevice: DeviceInfo | undefined;
   /** Every device the engine reports: Low light runs on the CPU for some of them. */
   export let devices: readonly DeviceInfo[] = [];
+  /** Reflections' sizes (`snapshot.edit.step_models`) and the computer they have to fit. */
+  export let stepModels: readonly EditModel[] = [];
+  export let capabilities: CapabilityInfo;
   export let openLibrary: EnhancePanelActions['openLibrary'];
   export let toggleFix: EnhancePanelActions['toggleFix'];
   export let seeFixOnPhoto: EnhancePanelActions['seeFixOnPhoto'];
@@ -85,7 +108,13 @@
   );
   $: storedSteps = (settings.step_stages ?? [])
     .map((selection) => selection.step)
-    .filter((step) => step === STABILISE_STEP || step === REPAIR_STEP || step === LOWLIGHT_STEP);
+    .filter(
+      (step) =>
+        step === STABILISE_STEP ||
+        step === REPAIR_STEP ||
+        step === DEREFLECT_STEP ||
+        step === LOWLIGHT_STEP,
+    );
   $: repairFill = repairModel(models, features);
   $: lowModel = lowLightModel(models);
   $: lowEntry = (settings.step_stages ?? []).find((selection) => selection.step === LOWLIGHT_STEP);
@@ -94,8 +123,24 @@
   $: lowFits = lowLightFits(lowModel, lowDevice);
   $: lowNeed = lowLightNeed(lowModel, lowDevice);
   $: lowMissing = Boolean(lowModel && !lowModel.installed && !downloadMap.has(lowModel.model_id));
+  $: reflectionSizes = dereflectModels({ step_models: [...stepModels] });
+  $: reflectionEntry = (settings.step_stages ?? []).find(
+    (selection) => selection.step === DEREFLECT_STEP,
+  );
+  $: reflectionListed = features.includes(DEREFLECT_FEATURE);
+  $: reflectionDevice = editDevice(capabilities, settings);
+  $: reflectionFits = dereflectFit(reflectionSizes, capabilities, reflectionDevice) === 'some';
+  $: reflectionNeed = dereflectNeed(reflectionSizes, reflectionDevice);
+  $: reflectionChosen = dereflectChosen(reflectionSizes, reflectionEntry);
+  $: reflectionChosenFit = reflectionChosen
+    ? dereflectSizeFit(reflectionChosen, capabilities, reflectionDevice)
+    : 'unknown';
+  $: reflectionMissing = Boolean(
+    reflectionChosen && !reflectionChosen.installed && !downloadMap.has(reflectionChosen.model_id),
+  );
   $: rows = fixRows(mediaKind, features, undefined, undefined, storedSteps, [
     ...(repairFill ? [REPAIR_STEP] : []),
+    ...(reflectionSizes.length > 0 ? [DEREFLECT_STEP] : []),
     ...(lowModel ? [LOWLIGHT_STEP] : []),
   ]);
   // Low light's slider: what the pointer shows while it moves. Nothing is saved until release.
@@ -181,10 +226,24 @@
   function isRowDisabled(row: FixRow, hdrPreserved: boolean, ticked: boolean): boolean {
     // A stored step stays tickable off, so it can still be removed.
     if (row.id === LOWLIGHT_STEP) return !ticked && !lowFits;
+    if (row.id === DEREFLECT_STEP) return !ticked && !reflectionFits;
     return (row.id === 'deflicker' || row.id === STABILISE_STEP) && hdrPreserved;
   }
 
   function rowTitle(row: FixRow, hdrPreserved: boolean, ticked: boolean): string {
+    if (row.id === DEREFLECT_STEP) {
+      if (!reflectionFits) {
+        return `Not available on ${reflectionNeed.where}: Reflections needs ${reflectionNeed.need}.`;
+      }
+      if (!reflectionListed) return 'This engine cannot remove reflections. Update LocalSR.';
+      if (ticked && reflectionChosen && reflectionChosenFit === 'too_heavy') {
+        return `${dereflectSizeName(reflectionChosen, reflectionSizes)} ${dereflectNeeds(reflectionChosen, reflectionDevice)}. Choose a smaller size.`;
+      }
+      if (ticked && reflectionMissing && reflectionChosen) {
+        return `${row.title.replace(/\.$/, '')} · ${dereflectDownload(reflectionChosen)} download`;
+      }
+      return row.title;
+    }
     if (row.id === LOWLIGHT_STEP) {
       if (!lowFits) return `Not available on ${lowNeed.where}: Low light needs ${lowNeed.need}.`;
       if (!lowListed) return 'This engine cannot brighten dark photos. Update LocalSR.';
@@ -230,7 +289,9 @@
               ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
               : row.amount && lowModel
                 ? lowLightStage(lowModel, row.amount.fallback)
-                : { step: row.id },
+                : row.sizes
+                  ? reflectionTick()
+                  : { step: row.id },
         ),
       });
       // Ticking opens painting on an open photo that has no paint yet.
@@ -239,6 +300,48 @@
     }
     const field = SETTING_ROWS[row.id];
     if (field) updateSettings({ [field]: checked } as Partial<UiSettings>);
+  }
+
+  /** The size a tick stores; none fits only for a row that is disabled, so it is never null there. */
+  function reflectionTick(): StepStageSelection {
+    const size = dereflectDefault(reflectionSizes, capabilities, reflectionDevice);
+    return size ? dereflectStage(size) : { step: DEREFLECT_STEP };
+  }
+
+  function setReflectionSize(size: EditModel): void {
+    updateSettings({
+      step_stages: withStepStage(settings.step_stages, DEREFLECT_STEP, dereflectStage(size)),
+    });
+  }
+
+  /** The popover's facts line: Labs, the download while the size is missing, what it needs. */
+  function sizeFacts(size: EditModel, missing: boolean): string {
+    const fit = dereflectSizeFit(size, capabilities, reflectionDevice);
+    return [
+      'Labs',
+      missing ? `${dereflectDownload(size)} download` : '',
+      fit === 'too_heavy' ? EDIT_FIT_LABELS.too_heavy : dereflectNeeds(size, reflectionDevice),
+      fit === 'heavy' ? EDIT_FIT_LABELS.heavy : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
+
+  /** A size's `title`: its download or `Installed`, what it needs, and what Small gives up. */
+  function sizeTitle(size: EditModel): string {
+    const fit = dereflectSizeFit(size, capabilities, reflectionDevice);
+    if (fit === 'too_heavy' && size.model_id !== reflectionChosen?.model_id) {
+      return `${dereflectMissing(size, reflectionDevice)}.`;
+    }
+    return [
+      size.installed ? 'Installed' : `${dereflectDownload(size)} download`,
+      dereflectNeeds(size, reflectionDevice),
+      dereflectSizeName(size, reflectionSizes) === 'Small'
+        ? 'may remove strong reflections only partly'
+        : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
   }
 
   function setSmoothing(row: FixRow, value: number | string): void {
@@ -273,6 +376,10 @@
     rows.some((row) => row.id === LOWLIGHT_STEP),
     lowFits,
     lowNeed,
+    rows.some((row) => row.id === DEREFLECT_STEP),
+    reflectionFits,
+    reflectionNeed,
+    reflectionDevice?.id === 'mps',
   );
 
   function fixTipFor(
@@ -283,6 +390,10 @@
     lowlight: boolean,
     lowlightFits: boolean,
     lowlightNeed: { where: string; need: string },
+    reflections: boolean,
+    reflectionsFit: boolean,
+    reflectionsNeed: { where: string; need: string },
+    onMac: boolean,
   ): string {
     const thing = media === 'video' ? 'video' : 'picture';
     const unit = media === 'video' ? 'frame' : 'picture';
@@ -290,7 +401,7 @@
     const middle = strengthOffered
       ? ` A ticked row shows how strongly its fix is applied: click it to choose Light, Medium or Full, or another model. Light and Medium mix the fixed ${unit} with the ${unit} before the fix, so more of its grain and texture stays. LocalSR remembers the model you choose for a problem.`
       : ' A ticked row names its model; click the name to change it, and LocalSR remembers your choice for that problem.';
-    return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on ${lowlightNeed.where}: it needs ${lowlightNeed.need}.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
+    return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${reflections && media === 'image' ? ` Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes, and the brightness of the photo can change a little. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. The Small size may remove strong reflections only partly.${reflectionsFit ? (onMac ? ' Measured on a 16 GB Mac with Small: about 2 minutes 40 seconds for each part of the photo; most photos take two parts.' : ' Measured on a 16 GB graphics card: about 12 seconds for each part of the photo; most photos take two parts.') : ` It is not available on ${reflectionsNeed.where}: it needs ${reflectionsNeed.need}.`}` : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on ${lowlightNeed.where}: it needs ${lowlightNeed.need}.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
   }
 </script>
 
@@ -470,6 +581,74 @@
                 class="link-button"
                 type="button"
                 on:click={() => seeFixOnPhoto(LOWLIGHT_STEP)}>See it on this photo</button
+              >
+            </div>
+          {/if}
+        </Popover>
+      {/if}
+      {#if ticked && row.source === 'step_stage' && row.sizes}
+        {@const reflectionSize =
+          reflectionMissing && reflectionChosen ? ` · ${dereflectDownload(reflectionChosen)}` : ''}
+        {@const reflectionValue = `${DEREFLECT_FAMILY.label}${reflectionSize}`}
+        <Popover
+          label={`${row.label} options`}
+          triggerLabel={`${row.label} options, ${reflectionValue}`}
+          triggerClass="fix-value"
+          triggerTitle={`${DEREFLECT_FAMILY.label}${reflectionChosen ? ` · ${dereflectSizeName(reflectionChosen, reflectionSizes)}` : ''}${reflectionSize}`}
+          disabled={settingsLocked || !reflectionListed || !reflectionFits}
+        >
+          <svelte:fragment slot="trigger">
+            <span class="fix-value-text">{reflectionValue}</span><svg
+              class="pop-chevron"
+              aria-hidden="true"
+              xmlns="http://www.w3.org/2000/svg"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.25"
+              stroke-linecap="round"
+              stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+            >
+          </svelte:fragment>
+          <div class="fix-pop-head">{row.label}</div>
+          <div class="fix-pop-model">
+            <span>Model</span><strong>{DEREFLECT_FAMILY.label}</strong>
+          </div>
+          <div class="seg-inline strength-switch" role="radiogroup" aria-label="Model size">
+            {#each reflectionSizes as size (size.model_id)}
+              {@const chosen = size.model_id === reflectionChosen?.model_id}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={chosen}
+                class:active={chosen}
+                disabled={!chosen &&
+                  dereflectSizeFit(size, capabilities, reflectionDevice) === 'too_heavy'}
+                title={sizeTitle(size)}
+                on:keydown={radioGroupKeydown}
+                on:click={() => setReflectionSize(size)}
+                >{dereflectSizeName(size, reflectionSizes)}</button
+              >
+            {/each}
+          </div>
+          {#if reflectionChosen}<p class="fix-pop-note">
+              {sizeFacts(reflectionChosen, reflectionMissing)}
+            </p>{/if}
+          <p class="fix-pop-note">
+            Removes what the glass reflects: you, the room, buildings behind you. The brightness of
+            the photo can change a little.{reflectionChosen &&
+            dereflectSizeName(reflectionChosen, reflectionSizes) === 'Small'
+              ? ' Small may remove strong reflections only partly.'
+              : ''}
+          </p>
+          {#if patchLink === 'photo'}
+            <div class="fix-pop-change">
+              <button
+                class="link-button"
+                type="button"
+                on:click={() => seeFixOnPhoto(DEREFLECT_STEP)}>See it on this photo</button
               >
             </div>
           {/if}

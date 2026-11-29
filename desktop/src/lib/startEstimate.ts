@@ -70,6 +70,9 @@ export function createStartEstimate<Input = StartBatchInput>(
   return { seconds, want };
 }
 
-/** The estimate of one Edit: asked for the edit Start would queue, answered by the host. */
+/** The estimate of the edits Start would queue, one per photo, answered by the host. */
 export const createEditEstimate = (delayMs: number = ESTIMATE_DELAY_MS) =>
-  createStartEstimate<StartEditInput>((_mediaIds, input) => estimateEdit(input), delayMs);
+  createStartEstimate<StartEditInput>(
+    (mediaIds, input) => estimateEdit({ ...input, media_ids: mediaIds }),
+    delayMs,
+  );

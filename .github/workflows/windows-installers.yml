@@ -12,8 +12,10 @@ name: Windows installers
 # Authenticode-signed. Every installer carries its update identity (updater public key,
 # backend, kind, engine id), so it checks its own feed entry; the installer is its own
 # updater file, and its engine package is written next to it. Their signatures are made
-# on the Mac (scripts/beta_update_signing.py platforms). Given a release tag, the
-# verified installers, engine parts and bundles are attached to it.
+# on the Mac (scripts/beta_update_signing.py platforms). Each edition also gets its
+# portable zip (scripts/make_portable_zip.py), which is no updater file: a portable copy
+# only reports new versions. Given a release tag, the verified installers, portable zips,
+# engine parts and bundles are attached to it.
 
 on:
   workflow_dispatch:
@@ -174,6 +176,19 @@ jobs:
             --report "$artifact.architecture.json"
           $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name" | Out-File -FilePath "$artifact.sha256" -Encoding ascii
+          # The portable zip (#200): the installer's host and engine beside the marker that
+          # keeps the copy's data in LocalSR-Data. The CUDA engine is over GitHub's 2 GB per
+          # file, so that zip holds the app alone and the copy downloads or imports its engine.
+          # The smoke test runs the unpacked copy and fails if it writes to %LOCALAPPDATA%.
+          $portableArgs = @('build', '--target', "${{ matrix.id }}", '--out', "$env:LSR\out",
+            '--host', 'desktop/src-tauri/target/release/localsr-next.exe')
+          $portableSmoke = @()
+          if ("${{ matrix.backend }}" -eq "CUDA") { $portableSmoke += '--no-engine' }
+          else { $portableArgs += @('--engine', 'build/tauri-preview/worker-dist/engine') }
+          python scripts/make_portable_zip.py @portableArgs
+          $portable = Join-Path "$env:LSR\out" ("LocalSR-v$version-" +
+            [IO.Path]::GetFileNameWithoutExtension("${{ matrix.suffix }}") + "-portable.zip")
+          python scripts/make_portable_zip.py smoke $portable --report "$portable.smoke.json" @portableSmoke
           # The updater's engine package, installed as the versioned engine by an update.
           # CUDA's installer parts already are one; the others package the bundled engine.
           if ("${{ matrix.backend }}" -eq "CUDA") {
@@ -367,8 +382,8 @@ jobs:
         run: |
           shopt -s nullglob
           files=()
-          for installer in assets/*.exe; do
-            # Attach only installers whose own checksum and smoke report exist.
+          for installer in assets/*.exe assets/*-portable.zip; do
+            # Attach only installers and portable zips whose own checksum and smoke report exist.
             if [ -f "$installer.sha256" ] && [ -f "$installer.smoke.json" ]; then
               files+=("$installer" "$installer.sha256")
             fi

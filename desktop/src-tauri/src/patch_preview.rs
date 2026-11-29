@@ -34,6 +34,10 @@ const LOWLIGHT_STEP: &str = "lowlight";
 /// How many of Low light's analyses of whole photos the engine keeps
 /// (`_LOWLIGHT_ANALYSES_KEPT` in patch_preview.py).
 const LOWLIGHT_ANALYSES_KEPT: usize = 2;
+/// The plan stage kind of Reflections.
+const DEREFLECT_STEP: &str = "dereflect";
+/// How many of Reflections' finished tiles the engine keeps (`_DEREFLECT_TILES_KEPT`).
+const DEREFLECT_TILES_KEPT: usize = 32;
 
 /// What the host keeps of a slot beyond the snapshot.
 #[derive(Default)]
@@ -56,6 +60,10 @@ pub struct SlotBook {
     ran_from: usize,
     /// Low light's analysis the run uses (`analysis_key`); empty without Low light.
     analysis: String,
+    /// Reflections' tiles under the square (`tile_keys`) and how many of them the run works
+    /// out; empty without Reflections.
+    tiles: Vec<String>,
+    tiles_to_run: usize,
 }
 
 #[derive(Default)]
@@ -67,6 +75,9 @@ pub struct PatchBook {
     analyses: Vec<String>,
     /// Per device, the seconds of the last Low light step that only applied a kept analysis.
     remix_seconds: HashMap<String, f64>,
+    /// Reflections' tiles the engine keeps for the patches, the newest last: a square inside
+    /// them runs nothing.
+    tiles: Vec<String>,
 }
 
 impl PatchBook {
@@ -88,6 +99,15 @@ impl PatchBook {
         self.analyses.push(analysis.to_owned());
         let extra = self.analyses.len().saturating_sub(LOWLIGHT_ANALYSES_KEPT);
         self.analyses.drain(..extra);
+    }
+
+    /// The engine has just used these tiles of Reflections: it keeps them, and drops the oldest
+    /// beyond `DEREFLECT_TILES_KEPT`.
+    fn tiled(&mut self, tiles: &[String]) {
+        self.tiles.retain(|kept| !tiles.contains(kept));
+        self.tiles.extend(tiles.iter().cloned());
+        let extra = self.tiles.len().saturating_sub(DEREFLECT_TILES_KEPT);
+        self.tiles.drain(..extra);
     }
 
     fn slot_of(&mut self, patch_id: &str) -> Option<&'static str> {
@@ -222,8 +242,9 @@ pub(crate) fn job_dispatched(state: &AppState) {
     let Ok(mut book) = lock(&state.patch) else {
         return;
     };
-    // The engine lets go of Low light's analyses before a job starts.
+    // The engine lets go of Low light's analyses and Reflections' tiles before a job starts.
     book.analyses.clear();
+    book.tiles.clear();
     for slot in ["a", "b"] {
         stop_run(state, book.slot(slot));
         if runtime.patches.is_some() {
@@ -249,9 +270,10 @@ pub(crate) fn switched_off(state: &AppState) {
     if has_feature {
         let _ = send(state, &json!({"type": "patch_release", "data": {}}));
     }
-    // The release drops Low light's analyses too.
+    // The release drops Low light's analyses and Reflections' tiles too.
     if let Ok(mut book) = lock(&state.patch) {
         book.analyses.clear();
+        book.tiles.clear();
     }
 }
 
@@ -264,6 +286,7 @@ pub(crate) fn engine_started(state: &AppState) {
         return;
     };
     book.analyses.clear();
+    book.tiles.clear();
     for slot in ["a", "b"] {
         let book = book.slot(slot);
         book.running = false;
@@ -366,6 +389,35 @@ fn analysis_key(
     )
 }
 
+/// What the engine keeps each of Reflections' tiles under the square under: the file, the size
+/// and its files, and the tile (`dereflect::tiles_touching` on the padded square, which is what
+/// the engine works on). Steps before Reflections that change the tile's pixels make the engine
+/// run it again; the time then shows after the run.
+fn tile_keys(
+    path: &str,
+    stage: &crate::protocol::PipelineStageRequest,
+    width: u32,
+    height: u32,
+    region: &PatchRegion,
+) -> Vec<String> {
+    let area = (
+        region.x.saturating_sub(PADDING),
+        region.y.saturating_sub(PADDING),
+        (region.x + region.width + PADDING).min(width),
+        (region.y + region.height + PADDING).min(height),
+    );
+    crate::dereflect::tiles_touching(width, height, area)
+        .into_iter()
+        .map(|index| {
+            format!(
+                "{path}|{}|{}|{index}",
+                stage.model_id.as_deref().unwrap_or_default(),
+                stage.model_path.as_deref().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
 pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> {
     let slot = slot_name(&ask.slot)?;
     if !lock(&state.engine)?
@@ -455,6 +507,11 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         .find(|stage| stage.kind.as_deref() == Some(LOWLIGHT_STEP))
         .map(|stage| analysis_key(&media.path, stage, &device, &precision, input.safe_memory))
         .unwrap_or_default();
+    let tiles = stages
+        .iter()
+        .find(|stage| stage.kind.as_deref() == Some(DEREFLECT_STEP))
+        .map(|stage| tile_keys(&media.path, stage, media.width, media.height, &ask.region))
+        .unwrap_or_default();
     let template: Vec<PatchStep> = stages
         .iter()
         .enumerate()
@@ -473,10 +530,14 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         .collect();
 
     // The steps the slot already shows for this file and position cost nothing again.
-    let (shown, mixed, held, remix) = {
+    let (shown, mixed, held, remix, tiles_to_run) = {
         let runtime = lock(&state.runtime)?;
         let book = lock(&state.patch)?;
         let held = !analysis.is_empty() && book.analyses.contains(&analysis);
+        let tiles_to_run = tiles
+            .iter()
+            .filter(|tile| !book.tiles.contains(tile))
+            .count();
         let remix = book.remix_seconds.get(&device).copied().unwrap_or(0.0);
         let slot_book = if slot == "a" { &book.a } else { &book.b };
         let old = runtime.patches.as_ref().map(
@@ -520,11 +581,14 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                                 || remixing(index))
                     })
                     .count();
-                (shown, mixed, held, remix)
+                (shown, mixed, held, remix, tiles_to_run)
             }
-            _ => (0, 0, held, remix),
+            _ => (0, 0, held, remix, tiles_to_run),
         }
     };
+    // Reflections with a tile to run, whose seconds per tile this device has not measured.
+    let mut unmeasured_tiles = false;
+    let mut tiles_run = false;
     let estimate = {
         let database = lock(&state.database)?;
         let mut seconds = 0.0;
@@ -534,6 +598,12 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                 remix
             } else if index < shown + mixed {
                 0.0
+            } else if step.kind == DEREFLECT_STEP {
+                // The tiles the engine keeps cost nothing; the others take a tile's seconds each.
+                tiles_run = tiles_to_run > 0;
+                let per_tile = database.patch_seconds(&step.model_id, &device)?;
+                unmeasured_tiles |= tiles_run && per_tile.is_none();
+                per_tile.unwrap_or(0.0) * tiles_to_run as f64
             } else {
                 database
                     .patch_seconds(&step.model_id, &device)?
@@ -550,6 +620,11 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         }
         Some(runs) => !runs,
     };
+    // Under Automatic, Reflections with a tile to run waits for `Update preview` whatever its
+    // time: a tile loads up to 13 GB and takes about 12 s, and before it is measured it counts 0.
+    if tiles_run && mode == "auto" && !ask.force {
+        wait = true;
+    }
     // Under Automatic, steps that are too slow to run by themselves do not hold back the
     // fix whose strength changed: the request is cut after the last step that costs nothing
     // and the rest waits behind `Update preview`.
@@ -622,7 +697,12 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         patch.region = Some(ask.region.clone());
         patch.error.clear();
         patch.steps = steps;
-        patch.estimate_seconds = if wait || rest_waits { estimate } else { 0.0 };
+        // A wait shows no time while Reflections' seconds per tile are not known.
+        patch.estimate_seconds = if (wait || rest_waits) && !unmeasured_tiles {
+            estimate
+        } else {
+            0.0
+        };
         patch.state = if wait {
             "stale"
         } else if run {
@@ -638,6 +718,8 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         slot_book.device = device;
         slot_book.ran_from = shown;
         slot_book.analysis = analysis;
+        slot_book.tiles = tiles;
+        slot_book.tiles_to_run = tiles_to_run;
         slot_book.patch_id = if run { patch_id } else { String::new() };
         stale
     };
@@ -746,18 +828,33 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
                 .as_ref()
                 .map(|patches| if slot == "a" { &patches.a } else { &patches.b })
                 .and_then(|patch| patch.steps.get(index))
-                .map(|step| (step.model_id.clone(), step.kind == LOWLIGHT_STEP));
+                .map(|step| (step.model_id.clone(), step.kind.clone()));
             let slot_book = book.slot(slot);
             // A Low light step the engine worked out (not one of the steps before `ran_from`,
             // which it answers from its cache): it keeps the photo's analysis now.
-            let analysis = (index >= slot_book.ran_from).then(|| slot_book.analysis.clone());
-            (step, slot_book.device.clone(), analysis)
+            let worked = index >= slot_book.ran_from;
+            let analysis = worked.then(|| slot_book.analysis.clone());
+            let tiles = worked.then(|| (slot_book.tiles.clone(), slot_book.tiles_to_run));
+            (step, slot_book.device.clone(), analysis, tiles)
         })
     };
-    let Some((Some((model_id, lowlight)), device, analysis)) = known else {
+    let Some((Some((model_id, kind)), device, analysis, tiles)) = known else {
         return Ok(());
     };
-    if !cached {
+    let lowlight = kind == LOWLIGHT_STEP;
+    if kind == DEREFLECT_STEP {
+        if let Some((tiles, to_run)) = tiles {
+            // Reflections is timed per tile it ran; the engine keeps the square's tiles now.
+            if !cached && to_run > 0 {
+                lock(&state.database)?.record_patch_seconds(
+                    &model_id,
+                    &device,
+                    elapsed / to_run as f64,
+                )?;
+            }
+            lock(&state.patch)?.tiled(&tiles);
+        }
+    } else if !cached {
         lock(&state.database)?.record_patch_seconds(&model_id, &device, elapsed)?;
     }
     if let (true, Some(analysis)) = (lowlight, analysis) {

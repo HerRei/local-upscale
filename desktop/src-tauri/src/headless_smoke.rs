@@ -62,6 +62,8 @@ pub fn run() -> i32 {
         "package_identity": crate::distribution::package_identity(),
         // Release CI checks that the package carries its updater key and feed target.
         "update": crate::updates::identity_report(),
+        // A portable copy's data folder (scripts/make_portable_zip.py smoke checks it).
+        "portable_copy": crate::portable_copy::current().map(|copy| copy.info()),
         "worker": worker,
         "worker_path": worker_path.ok().map(|path| path.to_string_lossy().into_owned()),
         "passed": passed,

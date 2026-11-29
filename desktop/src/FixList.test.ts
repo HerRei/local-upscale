@@ -24,6 +24,7 @@ function props(mediaKind: 'image' | 'video', settings: Partial<UiSettings>, feat
     settingsLocked: false,
     activeDevice: undefined,
     devices: snapshot.capabilities.devices,
+    capabilities: snapshot.capabilities,
     openLibrary: vi.fn(),
     toggleFix: vi.fn(),
     seeFixOnPhoto: vi.fn(),

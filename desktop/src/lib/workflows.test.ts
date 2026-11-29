@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
+import { EXAMPLES } from './examples';
 import { fixStageKind } from './fixStages';
 import { planLine } from './planLine';
 import { resolvePlan } from './plan';
@@ -78,11 +79,15 @@ describe('workflows', () => {
       'Web image (JPEG)',
     ]);
     expect(WORKFLOWS.map((workflow) => workflow.example)).toEqual([
-      'photo-quick',
-      'noise',
-      'art-quick',
-      'jpeg',
+      'localsr_quick_x4_v1',
+      'denoise_realplksr_1x',
+      'realesrgan_x4plus_anime_6b',
+      'fbcnn_color',
     ]);
+    // A wrong id only makes the card's picture vanish, so it is held here.
+    for (const workflow of WORKFLOWS) {
+      expect(EXAMPLES.map((example) => example.id)).toContain(workflow.example);
+    }
     expect(WORKFLOWS[0].detail_extra).toBe(
       "Black and white? Tick Colour afterwards. The colours are the model's guess.",
     );

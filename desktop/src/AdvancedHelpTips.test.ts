@@ -190,6 +190,14 @@ describe('the Steps tip', () => {
   });
 });
 
+describe('the Seed tip', () => {
+  it('ends with the sentence about batches', async () => {
+    const root = await open(variants[0]);
+    const tip = root.querySelector('#edit-seed')!.parentElement!.querySelector('[role=tooltip]');
+    expect(tip?.textContent ?? '').toMatch(/ A batch uses this seed for every photo\.$/);
+  });
+});
+
 describe('the wording of the help tips', () => {
   it('stays short and plain in every variant', async () => {
     const texts = new Map<string, string>();

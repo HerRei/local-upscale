@@ -11,6 +11,8 @@
   export let activeRecipeIds: Set<string>;
   export let selectedMediaKind: MediaItem['kind'] | undefined;
   export let canSave: boolean;
+  /** Why the save entry is off, as its `title`: `Write what to change first.` in Edit. */
+  export let saveHint = '';
   export let recipeName: string;
   export let recipeEditorOpen: boolean;
   export let openRecipeEditor: () => Promise<void>;
@@ -82,7 +84,9 @@
               </span>
               <span class="recipe-copy">
                 <b>{row.recipe.name}</b>
-                <span>{recipePlanLine(row.recipe, catalog)}</span>
+                <span class:recipe-line-cut={row.recipe.task === 'edit'}
+                  >{recipePlanLine(row.recipe, catalog)}</span
+                >
               </span>
               {#if row.pinned}
                 <span class="recipe-pin" aria-hidden="true"
@@ -208,7 +212,9 @@
       class="link-button recipes-save"
       type="button"
       disabled={!canSave || atLimit}
-      title={atLimit ? '100 recipes is the limit. Delete one in Browse recipes… first.' : undefined}
+      title={atLimit
+        ? '100 recipes is the limit. Delete one in Browse recipes… first.'
+        : (!canSave && saveHint) || undefined}
       on:click={() => void startEditor()}>Save current as recipe…</button
     >
   {/if}

@@ -38,6 +38,14 @@ Compatibility rules:
   is taken by the worker's main loop like a job, so it never overlaps one, and
   `cancel_request` with the `patch_id` stops it. A `patch_request` still waiting when a
   newer one for the same `slot` arrives is dropped and answered with `patch_cancelled`.
+- An engine that lists the feature `model_speeds` answers `model_speeds_request`
+  (`request_id`, `device`, `precision`, `neural_engine`: the three values the next job would
+  carry) with `model_speeds` (`request_id`, `speeds`). Each speed is `model_id`, `unit`
+  (`megapixel`, or `run` for a step that always works on one fixed-size picture), `seconds`
+  per unit, `backend` and `updated` (Unix time), from the engine's own record of finished
+  jobs under that request: one per catalog model, the newest when several backends ran it.
+  A pair measured together (a model with its face model) and a custom checkpoint are left
+  out. A request the schema refuses, or a missing record, answers with an empty list.
 - Arbitrary worker stdout is never interpreted as a shell command.
 - Model paths and media bytes stay on the local machine.
 - Catalog-pinned checkpoints are verified by size and SHA-256. A custom

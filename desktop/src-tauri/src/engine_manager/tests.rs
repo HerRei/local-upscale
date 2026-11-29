@@ -3278,3 +3278,157 @@ fn a_verify_request_leaves_an_engine_without_a_list_as_it_is() {
     assert!(meta.verified_install);
     assert!(paths.next_root.join("active-engine.txt").exists());
 }
+
+#[test]
+fn an_engine_in_a_moved_portable_folder_is_checked_again_against_its_signed_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppPaths::portable_under(folder.path());
+    let id = "gpu";
+    write_replacement_fixture(&paths.next_root, id, b"engine");
+    // The folder on another computer, at another path; nothing of the check travels but
+    // the signed list in the engine's folder.
+    let elsewhere = tempfile::tempdir().unwrap();
+    crate::portable_copy::copy_tree(folder.path(), elsewhere.path());
+    let moved = AppPaths::portable_under(elsewhere.path());
+    fs::write(moved.next_root.join("active-engine.txt"), id).unwrap();
+    let meta = read_engine_meta(&moved.next_root, id).unwrap();
+    assert!(updates::full_verify_engine_files(&moved.next_root, id, &meta).is_ok());
+    // The start hashes its code against the list before it uses the engine.
+    let start = |paths: &AppPaths| {
+        updates::verified_worker_engine_choice(paths, None, &mut std::collections::HashSet::new())
+            .0
+            .and_then(|(_, installed)| installed)
+    };
+    assert_eq!(start(&moved), Some(id.to_owned()));
+    // A changed engine file of the same size fails the list's digest there.
+    let worker = moved
+        .next_root
+        .join("engines")
+        .join(id)
+        .join("engine")
+        .join(worker_executable_name());
+    fs::write(&worker, b"enginf").unwrap();
+    assert!(updates::full_verify_engine_files(&moved.next_root, id, &meta).is_err());
+    assert_eq!(start(&moved), None);
+}
+
+/// The engine a start picks among the installed ones, before the bundled one.
+fn installed_engine_at_start(paths: &AppPaths) -> Option<String> {
+    updates::verified_worker_engine_choice(paths, None, &mut std::collections::HashSet::new())
+        .0
+        .and_then(|(_, installed)| installed)
+}
+
+#[test]
+fn a_portable_folder_moved_from_another_version_offers_its_graphics_engine_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let paths = AppPaths::portable_under(folder.path());
+    fs::create_dir_all(&paths.next_root).unwrap();
+    let id = "linux-x86_64-rocm-old";
+    let old = write_replacement_fixture(&paths.next_root, id, b"engine");
+    assert_eq!(old.backend, "rocm");
+    fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
+    // The data folder of an earlier version, moved into this version's zip.
+    fs::write(paths.next_root.join("data-version.json"), "0.6.9-beta").unwrap();
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    let offer = |state: &AppState| state.snapshot().unwrap().engines.offer_after_move;
+    assert_eq!(offer(&state).as_deref(), Some("rocm"));
+    // Meanwhile the engine it has keeps working where this version can run it.
+    assert_eq!(installed_engine_at_start(&paths).as_deref(), Some(id));
+    // A later start of the same version keeps offering it.
+    drop(state);
+    let state = Arc::new(AppState::from_paths(paths.clone()).unwrap());
+    assert_eq!(offer(&state).as_deref(), Some("rocm"));
+    // Installing another kind of engine leaves the offer; this version's engine of its kind
+    // ends it.
+    end_engine_after_move(&paths.next_root, Some("directml"));
+    assert_eq!(offer(&state).as_deref(), Some("rocm"));
+    let new_id = "linux-x86_64-rocm-new";
+    let source = tempfile::tempdir().unwrap();
+    let new_meta = write_replacement_fixture(source.path(), new_id, b"new");
+    let staged = updates::stage_engine_with(
+        &paths.next_root,
+        new_id,
+        |destination| {
+            fs::create_dir(destination)?;
+            fs::write(destination.join(worker_executable_name()), b"new")?;
+            Ok((
+                new_meta.files.clone(),
+                crate::engine_files::test_signing::list_of(new_id, &new_meta.files.clone()),
+            ))
+        },
+        |_| Ok(()),
+    )
+    .unwrap();
+    commit_installed_engine(&state, None, staged, &new_meta).unwrap();
+    assert_eq!(offer(&state), None);
+    assert!(!paths.next_root.join("engine-after-move.txt").exists());
+
+    // Not now ends the offer too.
+    note_engine_after_move(&paths, &UpdateConfig::load());
+    assert_eq!(offer(&state).as_deref(), Some("rocm"));
+    end_engine_after_move(&paths.next_root, None);
+    assert_eq!(offer(&state), None);
+}
+
+#[test]
+fn only_a_moved_portable_folder_with_another_graphics_engine_gets_the_offer() {
+    let setup = |portable: bool, recorded: Option<&str>| {
+        let folder = tempfile::tempdir().unwrap();
+        let paths = if portable {
+            AppPaths::portable_under(folder.path())
+        } else {
+            AppPaths::under(folder.path())
+        };
+        fs::create_dir_all(&paths.next_root).unwrap();
+        write_replacement_fixture(&paths.next_root, "linux-x86_64-rocm-old", b"engine");
+        fs::write(
+            paths.next_root.join("active-engine.txt"),
+            "linux-x86_64-rocm-old",
+        )
+        .unwrap();
+        if let Some(version) = recorded {
+            fs::write(paths.next_root.join("data-version.json"), version).unwrap();
+        }
+        (folder, paths)
+    };
+    let offered = |paths: &AppPaths| {
+        AppState::from_paths(paths.clone())
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .engines
+            .offer_after_move
+    };
+    let this_version = crate::distribution::profile_version();
+    // The same version again, a first start, and an installed copy after an update (which
+    // brought its engine with it): no offer.
+    for (portable, recorded) in [
+        (true, Some(this_version.as_str())),
+        (true, None),
+        (false, Some("0.6.9-beta")),
+    ] {
+        let (_folder, paths) = setup(portable, recorded);
+        assert_eq!(offered(&paths), None, "{portable} {recorded:?}");
+    }
+    // The processor's engine, or none chosen, needs no offer.
+    let (_folder, paths) = setup(true, Some("0.6.9-beta"));
+    let mut meta = read_engine_meta(&paths.next_root, "linux-x86_64-rocm-old").unwrap();
+    meta.backend = "cpu".into();
+    write_engine_meta(&paths.next_root, &meta).unwrap();
+    assert_eq!(offered(&paths), None);
+    let (_folder, paths) = setup(true, Some("0.6.9-beta"));
+    fs::remove_file(paths.next_root.join("active-engine.txt")).unwrap();
+    assert_eq!(offered(&paths), None);
+    // The engine this build was made for is the matching one; a note from an earlier move
+    // goes.
+    let (_folder, paths) = setup(true, Some("0.6.9-beta"));
+    note_engine_after_move(&paths, &UpdateConfig::load());
+    assert_eq!(engine_after_move(&paths.next_root).as_deref(), Some("rocm"));
+    let built_for = UpdateConfig {
+        engine_id: "linux-x86_64-rocm-old".into(),
+        ..UpdateConfig::load()
+    };
+    note_engine_after_move(&paths, &built_for);
+    assert_eq!(engine_after_move(&paths.next_root), None);
+}

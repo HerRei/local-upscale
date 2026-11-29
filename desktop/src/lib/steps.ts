@@ -49,6 +49,11 @@ export interface StepDefinition {
   model_task: string | null;
   /** The step sets the image's alpha, so the job's output format must keep one. */
   output_alpha: boolean;
+  /**
+   * The step's models are bundles of the editing catalog (kind `step_model`, `task` its
+   * `model_task`) that the native editing runtime runs, not catalog models.
+   */
+  native_bundle?: boolean;
   parameters: readonly StepParameter[];
 }
 

@@ -58,9 +58,9 @@ def test_rights_status_is_separate_from_support_tier() -> None:
     assert best["rights_status"] == "attribution"
     assert best["automated_download_allowed"] is True
 
-    face = by_id["hat_l_x4_face"]
-    assert face["rights_status"] == "unresolved"
-    assert face["automated_download_allowed"] is False
+    # No checkpoint with unresolved rights ships in the catalog.
+    assert all(entry["rights_status"] != "unresolved" for entry in manifest["models"])
+    assert "hat_l_x4_face" not in by_id and "hat_s_x4_face" not in by_id
 
     # Low light is a Labs step; its model's rights are verified (MIT) and it downloads itself.
     lowlight = by_id["cidnet_lowlight"]
@@ -126,7 +126,41 @@ def test_presets_skip_checkpoints_with_unresolved_rights() -> None:
     assert select_model_for_preset(catalog, PresetMode.BEST_UPSCALE).model_id == base.model_id
 
 
-def test_face_companions_stay_selectable_by_pairing() -> None:
+def test_face_purpose_never_selects_an_unclear_rights_checkpoint() -> None:
     selected = select_model_for_preset(MODEL_CATALOG, PresetMode.QUICK_UPSCALE, purpose="face")
-    assert selected.commercial_use_status == "unclear"
-    assert ModelPurpose.FACE in selected.purposes
+    assert selected.commercial_use_status == "allowed"
+    assert ModelPurpose.FACE not in selected.purposes
+
+
+def test_models_that_are_sizes_of_one_design_share_a_family_and_name_their_size() -> None:
+    from localsr.core.model_catalog import MODEL_CATALOG, VIDEO_MODEL_CATALOG
+
+    for catalog in (MODEL_CATALOG, VIDEO_MODEL_CATALOG):
+        families: dict[str, list[str]] = {}
+        for model in catalog:
+            if model.family:
+                families.setdefault(model.family, []).append(model.model_id)
+        for family, members in families.items():
+            sized = [m for m in catalog if m.family == family]
+            if len(members) >= 2:
+                assert all(m.variant for m in sized), family
+                assert len({m.variant for m in sized}) == len(sized), family
+            else:
+                # A family of one has no sizes to name.
+                assert not any(m.variant for m in sized if m.model_id == members[0]), family
+    by_id = {m.model_id: m for m in MODEL_CATALOG}
+    assert (by_id["hat_s_x4"].family, by_id["hat_s_x4"].variant) == ("hat", "Small")
+    assert (by_id["hat_l_x4_imagenet"].family, by_id["hat_l_x4_imagenet"].variant) == (
+        "hat",
+        "Large",
+    )
+
+
+def test_relative_time_is_a_measured_weight_that_defaults_to_not_measured() -> None:
+    from scripts.export_desktop_catalog import build_manifest
+
+    # Until a model has been measured against Real-ESRGAN x4 it carries 0: no estimate.
+    assert all(model.relative_time >= 0 for model in MODEL_CATALOG)
+    exported = {entry["model_id"]: entry for entry in build_manifest()["models"]}
+    assert exported["hat_s_x4"]["relative_time"] == CATALOG_BY_ID["hat_s_x4"].relative_time
+    assert all("relative_time" in entry for entry in exported.values())

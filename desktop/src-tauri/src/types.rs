@@ -49,6 +49,15 @@ pub struct CatalogModel {
     // False: the library offers it, but no preset picks it on its own.
     #[serde(default = "preset_eligible_default")]
     pub preset_eligible: bool,
+    /// Models that are sizes of one design share a family; `variant` names the size.
+    #[serde(default)]
+    pub family: String,
+    #[serde(default)]
+    pub variant: String,
+    /// Seconds per megapixel relative to Real-ESRGAN x4 (1.0), measured by us; 0 for not
+    /// measured, which leaves the model without an estimated time.
+    #[serde(default)]
+    pub relative_time: f64,
     pub automated_download_allowed: bool,
     pub redistribution_allowed: bool,
     pub attribution_required: bool,
@@ -105,6 +114,9 @@ pub struct CatalogVideoModel {
     pub temporal_overlap: u32,
     #[serde(default)]
     pub summary: String,
+    /// The size in plain words when the family has several members.
+    #[serde(default)]
+    pub variant: String,
     /// The library's dots for video models; 0 where a model is not rated.
     #[serde(default)]
     pub quality_tier: u32,
@@ -324,6 +336,26 @@ pub struct Recipe {
     pub video_clean_audio: bool,
     #[serde(default)]
     pub video_audio_model: String,
+    // An Edit recipe (`task: "edit"`): the settings that decide the picture, named as the
+    // settings they come from. Left out of the file for every other recipe, so an older
+    // LocalSR reads the file as before; the fields above carry neutral values for it.
+    /// The instruction, 1 to 4000 characters, trimmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_prompt: Option<String>,
+    /// The exact editing bundle, or `__custom__` for your own files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_model_id: Option<String>,
+    /// `full` or `lightning`; only when the model had the Quality row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_speed: Option<String>,
+    /// The saved number; 0 is the model's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_steps: Option<u32>,
+    /// The saved size, not the one a computer allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_max_dimension: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit_seed: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -1419,6 +1451,11 @@ pub struct EngineManagerSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_error: Option<String>,
     pub download: EngineDownloadStatus,
+    /// The graphics engine a portable copy's data folder brought from another version of
+    /// LocalSR: the window offers this version's engine of that kind until it is installed
+    /// or the offer is turned down (`engine_manager::note_engine_after_move`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_after_move: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -1449,6 +1486,10 @@ pub struct AppSnapshot {
     pub linux_menu_available: bool,
     #[serde(default)]
     pub engines: EngineManagerSnapshot,
+    /// A portable copy: its data folder beside the app, the folder's name and the free
+    /// space on its drive. Null for an installed copy.
+    #[serde(default)]
+    pub portable: Option<crate::portable_copy::PortableInfo>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]

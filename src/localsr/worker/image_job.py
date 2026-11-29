@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import gc
 import io
 import os
 import shutil
@@ -14,6 +15,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -499,9 +501,12 @@ def _run_fix_model_stage(
 
 def _engine_model(stage: PipelineStage) -> bool:
     """Whether the inference engine loads the stage's model. A step that runs without a model
-    and may name one (Dust & scratches) runs it on ONNX Runtime itself."""
+    and may name one (Dust & scratches) runs it on ONNX Runtime itself, and a step whose model
+    is a native bundle (Reflections) runs it in the editing runtime."""
     step = step_registry.STEPS_BY_ID.get(stage.step_id)
-    return bool(stage.model_path) and (step is None or step.needs_model)
+    return bool(stage.model_path) and (
+        step is None or (step.needs_model and not step.native_bundle)
+    )
 
 
 def _display_pixels(tensor: Any) -> np.ndarray:
@@ -730,6 +735,41 @@ def _run_lowlight_stage(runner, image, stage, _index, data, progress, _notes, mo
     return {**image, "tensor": result}
 
 
+def _run_dereflect_stage(runner, image, stage, _index, data, progress, _notes):
+    """Remove reflections with WindowSeat (core/dereflect.py): tile by tile in the engine's own
+    editing runtime, under the edit guard, with the stage's bundle (``model_path`` is its
+    folder). The colour comes back at the photo's size in float, so a 16-bit photo keeps its
+    depth; the alpha plane and the grey flag are kept as they are."""
+    import torch
+
+    from localsr.core import dereflect
+
+    picture = image["tensor"].detach().to("cpu", torch.float32).permute(1, 2, 0).numpy()
+    # The runtime takes most of the memory: nothing the engine loaded stays beside it (as an
+    # edit does). The models of later stages are loaded again when they run.
+    runner.engine.release_models_except(set())
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    elif torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+
+    def tiles(done: int, total: int) -> None:
+        progress.update(done, total, dereflect.PROCESSING_RESOLUTION)
+
+    result = dereflect.run_stage(
+        np.ascontiguousarray(picture[..., :3]),
+        stage.model_id,
+        Path(stage.model_path),
+        str(data["device"]),
+        runner.cancel_event,
+        scratch=data.get("scratch_directory") or None,
+        on_tile=tiles,
+        log=runner._log,
+    )
+    return {**image, "tensor": torch.from_numpy(np.ascontiguousarray(result.transpose(2, 0, 1)))}
+
+
 # Dispatch non-primary stages by registry step id; new steps add one entry here.
 IMAGE_STEP_HANDLERS: dict[str, StageImpl] = {
     "blur": _run_fix_model_stage,
@@ -739,6 +779,8 @@ IMAGE_STEP_HANDLERS: dict[str, StageImpl] = {
     "restore": _run_fix_model_stage,
     "grain": _run_grain_stage,
     "repair": _run_repair_stage,
+    # A model-bearing step whose model the engine does not load (`native_bundle`).
+    "dereflect": _run_dereflect_stage,
 }
 
 # Step stages that bring a catalog model (`model_task`); each handler gets it loaded.
@@ -1013,7 +1055,8 @@ class ImageJobRunner:
         self._check_cancelled()
         progress.start(index, stage)
         step = step_registry.STEPS_BY_ID.get(stage.step_id)
-        brings_model = step is not None and is_model_step_stage(step)
+        # The engine loads a step's catalog model; a native bundle runs in its handler.
+        brings_model = step is not None and is_model_step_stage(step) and not step.native_bundle
         handlers: Mapping[str, Any] = (
             IMAGE_MODEL_STEP_HANDLERS if brings_model else IMAGE_STEP_HANDLERS
         )

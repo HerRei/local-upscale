@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { contrastOnPage, openApp, showPane } from './app';
 import { emit, hostCalls, type Scenario } from './fake-host';
-import { qwenMac16, ready, upscale, video, windows, withOutputs } from './fixtures';
+import { photoTimes, qwenMac16, ready, upscale, video, windows, withOutputs } from './fixtures';
 
 // Geometry the pixel baselines only show indirectly: the pane headers form one line, and the
 // centre header keeps its tabs, file name and view options in a single row.
@@ -676,7 +676,7 @@ test.describe('contrast and targets', () => {
   });
 
   test('library labels on a selected row stay readable', async ({ page }) => {
-    await openApp(page, ready);
+    await openApp(page, photoTimes);
     await emit(page, 'native-menu-action', 'view.models');
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^Upscale photos/ }).click();
@@ -684,7 +684,8 @@ test.describe('contrast and targets', () => {
     await row.click();
     const checks = [
       library.locator('.rail-item.active small'),
-      row.locator('.meter').first(),
+      row.locator('.time b'),
+      row.locator('.time span').first(),
       row.locator('.pill.labs'),
       row.locator('.pill.best'),
     ];

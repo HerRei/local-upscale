@@ -125,7 +125,94 @@ function renderSheet(overrides: Record<string, unknown> = {}) {
   return { ...render(SettingsSheet, props), props };
 }
 
+const stick = {
+  data_directory: 'E:\\LocalSR\\LocalSR-Data',
+  folder_name: 'LocalSR-Data',
+  free_bytes: 41_000_000_000,
+};
+
 describe('SettingsSheet', () => {
+  it('shows a portable copy its data folder first in Storage, with Reveal also while locked', async () => {
+    const restore = withPlatform('Win32', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)');
+    try {
+      const user = userEvent.setup();
+      const revealDataFolder = vi.fn(async () => undefined);
+      const loadDataFolder = vi.fn();
+      renderSheet({
+        section: 'storage',
+        portable: stick,
+        settingsLocked: true,
+        defaultModelDirectory: 'E:\\LocalSR\\LocalSR-Data\\models',
+        revealDataFolder,
+        loadDataFolder,
+      });
+      const panel = screen.getByRole('tabpanel');
+      const labels = [...panel.querySelectorAll('.setting-block > .setting-label')].map(
+        (label) => label.textContent,
+      );
+      expect(labels.slice(0, 2)).toEqual(['Data folder', 'Model folder']);
+      expect(
+        screen.getByText(
+          'This is a portable copy. LocalSR keeps its settings, recipes, queue, models, engines, logs and caches in this folder beside the app. Results are saved where you choose.',
+        ),
+      ).toBeTruthy();
+      const reveal = screen.getByRole('button', { name: 'Show the data folder in Explorer' });
+      expect(reveal.getAttribute('title')).toBe('Show the data folder in Explorer');
+      const field = reveal.closest('.directory-field') as HTMLElement;
+      expect(within(field).getByText('Reveal')).toBeTruthy();
+      expect(field.querySelector('.file-name')?.getAttribute('title')).toBe(
+        'E:\\LocalSR\\LocalSR-Data',
+      );
+      expect(screen.getByText('41.0 GB free on this drive')).toBeTruthy();
+      expect(loadDataFolder).toHaveBeenCalledTimes(1);
+      // Changing settings is locked while a job runs; showing the folder is not.
+      expect(
+        (screen.getByRole('button', { name: /^Model folder / }) as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect((reveal as HTMLButtonElement).disabled).toBe(false);
+      await user.click(reveal);
+      expect(revealDataFolder).toHaveBeenCalledTimes(1);
+      expect(document.getElementById('settings-model-folder-desc')?.textContent?.trim()).toBe(
+        'Where downloaded models are stored. Changing it moves installed models there. A folder outside the data folder does not travel with this copy.',
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('names Finder on a Mac, leaves out the free space the host cannot read, and has no block in an installed copy', async () => {
+    const restore = withPlatform('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X)');
+    try {
+      const view = renderSheet({ section: 'storage', portable: { ...stick, free_bytes: null } });
+      expect(screen.getByRole('button', { name: 'Show the data folder in Finder' })).toBeTruthy();
+      expect(screen.queryByText(/free on this drive/)).toBeNull();
+      view.unmount();
+      const loadDataFolder = vi.fn();
+      renderSheet({ section: 'storage', loadDataFolder });
+      expect(screen.queryByText('Data folder')).toBeNull();
+      expect(screen.queryByRole('button', { name: /Show the data folder/ })).toBeNull();
+      expect(loadDataFolder).not.toHaveBeenCalled();
+      expect(document.getElementById('settings-model-folder-desc')?.textContent?.trim()).toBe(
+        'Where downloaded models are stored. Changing it moves installed models there.',
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('says in Privacy & updates that a portable copy is updated by hand', () => {
+    const view = renderSheet({ section: 'privacy', portable: stick });
+    expect(document.getElementById('settings-software-update-desc')?.textContent?.trim()).toBe(
+      'Checks for a new version. A portable copy is updated by hand with the new zip from the download page.',
+    );
+    expect(screen.getByRole('button', { name: 'Check for Updates…' })).toBeTruthy();
+    view.unmount();
+    renderSheet({ section: 'privacy' });
+    expect(document.getElementById('settings-software-update-desc')?.textContent?.trim()).toBe(
+      'Opens the updater, where you also choose the release channel.',
+    );
+  });
+
   it('calls the right setters across every section including auto_cache_cleanup', async () => {
     const restore = withPlatform('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X)');
     try {
@@ -507,7 +594,7 @@ describe('SettingsSheet', () => {
     const restoreMac = withPlatform('MacIntel', 'Mozilla/5.0 (Macintosh; Intel Mac OS X)');
     try {
       const user = userEvent.setup();
-      renderSheet({ linuxMenuAvailable: true });
+      renderSheet({ linuxMenuAvailable: true, portable: stick });
       const tabs = screen.getAllByRole('tab');
       for (const tab of tabs) {
         await user.click(tab);

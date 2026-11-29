@@ -53,6 +53,10 @@ one. The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in par
   DirectML 1.24.4 on Torch 2.13. It is published untested: the worker passed its
   source-level checks on the UHD 620 PC, but NAFNet SIDD photo comparisons are still
   outside the fixed GPU tolerance, so denoising results can differ from the CPU's.
+- **Reflections (Labs) is not on Windows yet.** It needs the `--cond-file` and `--one-step`
+  options of LocalSR's patch to stable-diffusion.cpp, which the editing runtimes built from
+  source have (macOS Metal, Linux CPU and Vulkan). The Windows editions ship upstream's prebuilt
+  runtime archives, so their engine does not list the step and the row does not show.
 - **Intel XPU on Linux** is withheld because Intel's oneAPI runtime licence asks
   the distributor to indemnify Intel. The source keeps XPU support.
 - **Linux GTK advisory.** Tauri's GTK3 stack pulls in `glib` 0.18, which has the
@@ -184,6 +188,11 @@ from the Store and do not support in-app engine switching. On direct Windows and
 Linux builds, LocalSR offers the detected GPU engine after the first-launch setup
 screen and keeps engine switching, download, removal and offline file import in
 **Settings → Performance → Engine → Change…**.
+
+A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
+keeps its engines in `LocalSR-Data`. The Windows CUDA zip carries no engine: it offers the
+CUDA engine on its first start, or imports the release's engine files. After `LocalSR-Data`
+moves into a newer zip, the copy offers that version's form of the graphics engine it had.
 
 ## Memory guidance
 

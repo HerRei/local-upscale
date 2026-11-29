@@ -71,6 +71,100 @@ describe('engine helpers', () => {
     ).toBeNull();
   });
 
+  it("offers a moved portable folder this version's engine of the kind it brought", () => {
+    const snapshot = demoSnapshot();
+    const oldCuda = {
+      id: 'windows-x86_64-cuda-old',
+      backend: 'cuda',
+      bundled: false,
+      active: true,
+      path: '/LocalSR-Data/next/engines/cuda',
+    };
+    const moved = {
+      ...snapshot.engines!,
+      active_backend: 'cuda',
+      installed: [...snapshot.engines!.installed, oldCuda],
+      offer_after_move: 'cuda',
+    };
+    const message =
+      'Your NVIDIA engine came with an earlier version of LocalSR. Download the one for this version (4.6 GB).';
+    expect(recommendedEngineOffer(moved, snapshot.settings)).toMatchObject({
+      backend: 'cuda',
+      message,
+    });
+    // Also when the first start's offer was turned down long ago, and when the old engine no
+    // longer runs.
+    const dismissed = { ...snapshot.settings, gpu_download_notice_dismissed: true };
+    expect(recommendedEngineOffer(moved, dismissed)?.message).toBe(message);
+    expect(
+      recommendedEngineOffer(
+        { ...moved, installed: [{ ...oldCuda, active: false, needs_reinstall: true }] },
+        dismissed,
+      )?.message,
+    ).toBe(message);
+    // Not before setup, and no more once this version's engine is installed.
+    expect(
+      recommendedEngineOffer(moved, { ...snapshot.settings, privacy_choice_made: false }),
+    ).toBeNull();
+    expect(
+      recommendedEngineOffer(
+        {
+          ...moved,
+          catalog: moved.catalog.map((entry) =>
+            entry.backend === 'cuda' ? { ...entry, installed: true } : entry,
+          ),
+        },
+        dismissed,
+      ),
+    ).toBeNull();
+    // An installed copy reports no move: the first start's offer is as it was.
+    expect(
+      recommendedEngineOffer({ ...moved, offer_after_move: null }, snapshot.settings),
+    ).toBeNull();
+  });
+
+  it('guides a copy without any engine to its own engine', () => {
+    const snapshot = demoSnapshot();
+    const cudaZip = {
+      ...snapshot.engines!,
+      active_backend: 'cuda',
+      bundled_backend: 'cuda',
+      installed: [],
+      // A card the system names for DirectML: the copy still needs its own CUDA engine.
+      recommendation: { backend: 'directml', adapter_name: 'NVIDIA GeForce GTX 1060' },
+    };
+    expect(recommendedEngineOffer(cudaZip, snapshot.settings)).toMatchObject({
+      backend: 'cuda',
+      message:
+        'This copy has no engine yet. Download the NVIDIA engine (4.6 GB), or import its files under Settings › Performance › Engine.',
+    });
+    // An engine that needs reinstalling is no engine either.
+    expect(
+      recommendedEngineOffer(
+        {
+          ...cudaZip,
+          installed: [
+            {
+              id: 'windows-x86_64-cuda-old',
+              backend: 'cuda',
+              bundled: false,
+              active: false,
+              path: '',
+              needs_reinstall: true,
+            },
+          ],
+        },
+        snapshot.settings,
+      )?.backend,
+    ).toBe('cuda');
+    expect(
+      recommendedEngineOffer(cudaZip, {
+        ...snapshot.settings,
+        gpu_download_notice_dismissed: true,
+      }),
+    ).toBeNull();
+  });
+
   it('orders rows and marks active, installed, removable, and recommended engines', () => {
     const engines = structuredClone(demoSnapshot().engines!);
     engines.installed.push({

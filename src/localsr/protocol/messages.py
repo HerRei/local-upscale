@@ -769,6 +769,32 @@ class VideoJobCompleted:
 
 
 @dataclass
+class ModelSpeedsRequest:
+    """Asks for the speeds this computer has measured under one request (engine feature
+    model_speeds): the three values the next job would carry."""
+
+    request_id: int
+    device: str
+    precision: str
+    neural_engine: bool
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "model_speeds_request", "data": asdict(self)})
+
+
+@dataclass
+class ModelSpeeds:
+    """The speed table's entries for one request, one per catalog model: `unit` is
+    "megapixel" or "run"; `seconds` is per unit; `updated` is a Unix time."""
+
+    request_id: int
+    speeds: list[dict[str, object]]
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "model_speeds", "data": asdict(self)})
+
+
+@dataclass
 class RegionRequest:
     image_path: str
     slot: str

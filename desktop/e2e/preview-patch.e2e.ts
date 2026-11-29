@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
-import { dim, ready, scratchedModel, video } from './fixtures';
+import { dim, glass, ready, scratchedModel, video } from './fixtures';
 
 // The preview patch (section 3 of docs/design/previews-and-recipes.md) against the fake host:
 // the Preview button, the request the app sends, the tab with its chips, moving it, the states
@@ -669,5 +669,77 @@ test.describe('preview patch, Low light', () => {
     expect((await hostCalls(page, 'save_settings')).length).toBe(before);
     const last = (await requests(page)).at(-1)!;
     expect(last.input.step_stages).toEqual([lowStage(0.5)]);
+  });
+});
+
+const WINDOWSEAT = 'windowseat_q3';
+const glassPatch = {
+  ...glass,
+  settings: {
+    ...glass.settings,
+    output_scale: 4,
+    step_stages: [{ step: 'dereflect', model_id: WINDOWSEAT }],
+  },
+};
+
+test.describe('preview patch, Reflections', () => {
+  test('waits for Update preview with the measured time, then runs and the later chips follow', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...glassPatch,
+      installed: [...(glass.installed ?? []), WINDOWSEAT],
+      patch: { reflectionSeconds: 14 },
+    });
+    await turnOn(page);
+    await expect(chips(page).getByRole('button')).toHaveText(['Original', 'Reflections', '4×']);
+    const update = patchTab(page).getByRole('button', { name: /^Update preview/ });
+    await expect(update).toHaveText('Update preview · about 14 s');
+    await expect(frame(page)).toHaveClass(/dashed/);
+    // The step never runs by itself under Automatic: the request waits and asks for no force.
+    expect((await requests(page)).every((request) => !request.force)).toBe(true);
+    await expect(frame(page).locator('img')).toHaveCount(0);
+    await update.click();
+    await expect.poll(async () => (await requests(page)).at(-1)!.force).toBe(true);
+    await expect(update).toHaveCount(0);
+    await expect(chips(page).getByRole('button', { name: 'Reflections' })).toHaveAttribute(
+      'title',
+      /^After Reflections · /,
+    );
+    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await expect(frame(page).locator('img')).toHaveCount(1);
+  });
+
+  test('says no time before one is measured', async ({ page }) => {
+    await openApp(page, { ...glassPatch, installed: [...(glass.installed ?? []), WINDOWSEAT] });
+    await turnOn(page);
+    await expect(patchTab(page).getByRole('button', { name: /^Update preview/ })).toHaveText(
+      'Update preview',
+    );
+    await expect(frame(page)).toHaveClass(/dashed/);
+  });
+
+  test('a missing size offers its download', async ({ page }) => {
+    await openApp(page, glassPatch);
+    await turnOn(page);
+    await expect(chips(page).getByRole('button')).toHaveText([
+      'Original',
+      /^↓\s*Reflections$/,
+      '4×',
+    ]);
+    await expect(chips(page).getByRole('button', { name: 'Reflections' })).toHaveAttribute(
+      'title',
+      'WindowSeat is not downloaded.',
+    );
+    const download = patchTab(page).getByRole('button', { name: 'Download 10.2 GB and preview' });
+    await expect(download).toBeVisible();
+    await download.click();
+    await expect
+      .poll(async () => (await hostCalls(page, 'download_model')).map((call) => call.args))
+      .toEqual([expect.objectContaining({ modelId: WINDOWSEAT })]);
   });
 });

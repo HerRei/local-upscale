@@ -2750,7 +2750,7 @@ fn debian(config: UpdateConfig) -> UpdateConfig {
 fn a_deb_reads_its_native_edition_in_the_feed_but_never_updates_itself() {
     let deb = debian(configured("KEY", "cpu"));
     assert!(deb.installed_by_package_manager());
-    assert!(require_self_update(&deb).is_err());
+    assert!(require_self_update(&deb, false).is_err());
     let feed = deb.feed_config();
     assert_eq!(feed.kind, "native");
     assert!(!feed.installed_by_package_manager());
@@ -2768,7 +2768,7 @@ fn a_deb_reads_its_native_edition_in_the_feed_but_never_updates_itself() {
             ..configured("KEY", "cpu")
         };
         assert!(!config.installed_by_package_manager());
-        assert!(require_self_update(&config).is_ok());
+        assert!(require_self_update(&config, false).is_ok());
         assert_eq!(config.feed_config().kind, kind);
     }
 }
@@ -2792,10 +2792,42 @@ fn a_deb_shows_a_newer_release_without_anything_to_download() {
         size: 300,
         ..Default::default()
     };
-    show_package_manager_update(&mut status);
+    show_report_only_update(&mut status, true);
     assert_eq!(status.stage, "available");
     assert_eq!(status.size, 0);
     assert!(status.message.contains("apt"), "{}", status.message);
+}
+
+#[test]
+fn a_portable_copy_reports_a_newer_release_and_never_downloads_or_installs_it() {
+    // Every edition's kind, the existing `portable` kind (the unpacked Linux host) too: a
+    // portable copy is a state found at start, not an update kind.
+    for kind in ["native", "portable"] {
+        let config = UpdateConfig {
+            kind: kind.into(),
+            ..configured("KEY", "cpu")
+        };
+        let refusal = require_self_update(&config, true).unwrap_err().to_string();
+        assert!(
+            refusal.contains(
+                "This is a portable copy of LocalSR. Download the new zip from the download \
+                 page and move the folder LocalSR-Data into it."
+            ),
+            "{refusal}"
+        );
+        // It reads the same signed entry as an installed copy of its edition.
+        assert_eq!(config.feed_config().kind, kind);
+    }
+    let mut status = UpdateStatus {
+        size: 300,
+        portable: true,
+        ..Default::default()
+    };
+    show_report_only_update(&mut status, false);
+    assert_eq!(status.stage, "available");
+    assert_eq!(status.size, 0);
+    assert_eq!(status.message, crate::portable_copy::update_message());
+    assert_eq!(serde_json::to_value(&status).unwrap()["portable"], true);
 }
 
 /// An engine as an updater of 0.4.0 to 0.5.0 leaves it: files under engines/<id>/engine,

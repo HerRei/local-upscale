@@ -135,10 +135,9 @@ own terms; this file is a distribution notice, not a replacement for their licen
   checksum-pinned downloads and are not included in installers.
 - **Curated checkpoints** — each catalog entry shows its author, source, and license before
   download. CC-BY checkpoints require attribution. The official Real-ESRGAN ×2 project/asset is
-  recorded as BSD-3-Clause and the official FBCNN project/model-zoo asset as Apache-2.0. The HAT-S
-  Face and HAT-L Face checkpoints' separate weight/training-data rights could not be verified,
-  so LocalSR does not auto-download or commercially recommend them. Exact evidence and
-  digests are in `docs/model-licenses.md`.
+  recorded as BSD-3-Clause and the official FBCNN project/model-zoo asset as Apache-2.0. The face-tuned
+  HAT-S Face and HAT-L Face checkpoints, whose weight/training-data rights could not be verified,
+  were removed from the catalog in 0.7.0. Details are in `docs/model-licenses.md`.
 - **RealPLKSR 4x NomosWebPhoto / HFA2k** — models by **Philip Hofmann (Phips / Phhofm)**,
   declared by the author under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
   Sources: [NomosWebPhoto](https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR) and
@@ -155,7 +154,17 @@ commercial workflow.
 - **Native image-editing runtime** — stable-diffusion.cpp and GGML (MIT), pinned to
   `3f8527a46c54ecf4cb4ed6003da8e8982283c73c`. Its retained licenses, third-party
   notices and source revision are bundled under `engine/_internal/edit/`.
-  Source: https://github.com/leejet/stable-diffusion.cpp.
+  Source: https://github.com/leejet/stable-diffusion.cpp. The macOS and Linux runtimes are
+  built with LocalSR's change `packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch`
+  (the `--cond-file` and `--one-step` options), named with its SHA-256 in the bundled
+  `SOURCE-NOTICES.txt`; the Windows runtimes are upstream's prebuilt archives, unchanged.
+- **WindowSeat reflection removal** (Reflections, Labs) — by Daniyar Zakarin, Thiemo Wandel,
+  Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), Apache-2.0, merged by LocalSR into
+  Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised; optional downloads from LocalSR's
+  Hugging Face repository, pinned by size and SHA-256, with both license texts and a NOTICE,
+  not included in installers. Sources:
+  https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0 and
+  https://huggingface.co/Qwen/Qwen-Image-Edit-2509. See `docs/model-licenses.md`.
 - **Qwen Image Edit 2511** — Qwen (Apache-2.0), with GGUF diffusion quantizations
   by Unsloth, matching Qwen2.5-VL text/vision encoders and the Qwen Image VAE.
   Source: https://huggingface.co/Qwen/Qwen-Image-Edit-2511. Its optional 4-step
@@ -176,6 +185,27 @@ commercial workflow.
   Editing weights are separate, optional, checksum-pinned downloads and are never
   included in installers. Exact revisions and component digests are in
   `src/localsr/core/edit_catalog.json`.
+
+## Example pictures in the Model library
+
+The before and after pictures in the Model library (`desktop/src/assets/examples/`) are made by
+LocalSR itself, from the public-domain and CC0 pictures below. Every source is pinned by file
+URL and SHA-256 in `scripts/model_examples/sources.json`; the library shows each picture's
+source, author and licence under About this picture. Each picture is reduced, cropped or
+degraded by us as its own notes say. CC0 pictures need no credit; they are listed anyway.
+
+- **Clothes line in use, Nowa Huta** — Mateusz Konieczny, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg>
+- **Cartoon elephant (Lemmling-Cartoon-elephant.svg)** — lemmling (Openclipart), CC0-1.0. <https://commons.wikimedia.org/wiki/File:Lemmling-Cartoon-elephant.svg>
+- **Strawberries ISO denoise test, ISO 12800 photo untouched JPEG from camera** — Alexis Jazz, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Strawberries_ISO_denoise_test,_ISO_12800_photo_untouched_JPEG_from_camera.jpg>
+- **Plaque place des Jacobins, Nantes** — Kalepom, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Plaque_place_des_Jacobins,_Nantes.jpg>
+- **Plaque rue la Bourdonnais, Nantes** — Kalepom, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Plaque_rue_la_Bourdonnais,_Nantes.jpg>
+- **Chicago's Michigan Avenue by John Vachon, 1940** — John Vachon (Farm Security Administration), Public domain (PD-USGov-FSA). <https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg>
+- **Abraham Lincoln O-77 matte collodion print** — Alexander Gardner, Public domain. <https://commons.wikimedia.org/wiki/File:Abraham_Lincoln_O-77_matte_collodion_print.jpg>
+- **Squirrel in Jardin botanique Roger-Van den Hende, Quebec city, Canada** — Wilfredor, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Squirrel_in_Jardin_botanique_Roger-Van_den_Hende,_Quebec_city,_Canada.jpg>
+- **Fairfax Street York Jun26** — Malcolmxl5, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Fairfax_Street_York_Jun26.jpg>
+- **Reading mail at night (Unsplash)** — Jay Wennington, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Reading_mail_at_night_(Unsplash).jpg>
+- **View of Braga Street in Bandung 2, 13 June 2024** — Jeromi Mikhael, CC0-1.0. <https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm>
+- **Designer apparel in retail store window with reflection of photographer** — Tomwsulcer, CC0-1.0. <https://commons.wikimedia.org/wiki/File:Designer_apparel_in_retail_store_window_with_reflection_of_photographer.jpg>
 
 ## AMD ROCm MIT notice
 

@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ModelLibrary from './ModelLibrary.svelte';
 import { demoSnapshot } from './lib/demo';
-import { EXAMPLES } from './lib/examples';
+import { EXAMPLES, type ModelExampleEntry } from './lib/examples';
+import type { ModelSpeedsAnswer } from './lib/modelTime';
 import type { AppSnapshot, ContentKind, Quality, TaskKind } from './lib/types';
 
 afterEach(cleanup);
@@ -21,12 +22,14 @@ function renderLibrary(
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try';
     select: string;
   }> = {},
+  extra: Record<string, unknown> = {},
 ) {
   const snapshot = demoSnapshot();
   customize?.(snapshot);
   const openLicense = vi.fn(async () => {});
   const openSource = vi.fn(async () => {});
-  render(ModelLibrary, {
+  const openExampleSource = vi.fn(async () => {});
+  const { rerender } = render(ModelLibrary, {
     props: {
       snapshot,
       settings: snapshot.settings,
@@ -51,9 +54,11 @@ function renderLibrary(
       chooseCustom: vi.fn(async () => {}),
       openLicense,
       openSource,
+      openExampleSource,
+      ...extra,
     },
   });
-  return { openLicense, openSource, snapshot };
+  return { openLicense, openSource, openExampleSource, snapshot, rerender };
 }
 
 describe('ModelLibrary details attribution and licensing across all model kinds', () => {
@@ -294,7 +299,8 @@ describe('Lightning', () => {
     const facts = within(detail)
       .getAllByRole('definition')
       .map((node) => node.textContent);
-    expect(facts.slice(0, 2)).toEqual(['850 MB', '4']);
+    // Time here comes first, and says so while no edit with it was timed.
+    expect(facts.slice(0, 3)).toEqual(['No time yet', '850 MB', '4']);
     expect(within(detail).queryByText('Needs')).toBeNull();
     expect(within(detail).queryByText('Largest edit here')).toBeNull();
     expect(within(detail).getByText('LoRA · safetensors · 1 file')).toBeTruthy();
@@ -355,23 +361,248 @@ describe('Lightning', () => {
   });
 });
 
+describe('WindowSeat', () => {
+  /** A 12 GB graphics card whose engine lists Reflections; `ticked` names the stored size. */
+  function card(
+    snapshot: AppSnapshot,
+    options: { installed?: string[]; ticked?: string; feature?: boolean } = {},
+  ) {
+    snapshot.capabilities.devices = [
+      {
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'GeForce RTX',
+        total_memory: 12 * 1024 ** 3,
+        free_memory: 11 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [256],
+      },
+    ];
+    snapshot.settings.device_id = 'cuda:0';
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.7.0',
+      features: options.feature === false ? ['image_edit'] : ['image_edit', 'image_dereflect'],
+      model_formats: [],
+      video_engines: [],
+    };
+    for (const model of snapshot.edit.step_models!) {
+      model.installed = (options.installed ?? []).includes(model.model_id);
+    }
+    if (options.ticked) {
+      snapshot.settings.step_stages = [{ step: 'dereflect', model_id: options.ticked }];
+    }
+  }
+  const open = async (user: ReturnType<typeof userEvent.setup>, group: RegExp) =>
+    user.click(screen.getByRole('button', { name: group }));
+  const text = (node: Element) => node.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const FIX = /^Fix noise, blur, JPEG, colour/;
+
+  it('ends the fix group with the family head and three rows, Small, Medium, Large, each with Labs', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot));
+    await open(user, FIX);
+    const entries = [...document.querySelectorAll('.list-head, .row')].map(text);
+    const head = entries.findIndex((entry) => entry.startsWith('WindowSeat'));
+    expect(entries[head]).toBe('WindowSeatRemoves reflections from photos taken through glass');
+    expect(entries.slice(head + 1)).toEqual([
+      'SmallQ2 Needs 8 GB of GPU memory · Labs 7.9 GB',
+      'MediumQ3 Needs 12 GB of GPU memory · Labs 10.2 GB',
+      'LargeQ4 Needs 16 GB of GPU memory · Labs 13.5 GB',
+    ]);
+  });
+
+  it('counts the three sizes in the group, and lists none without the feature', async () => {
+    const count = () => screen.getByRole('button', { name: FIX }).textContent!;
+    renderLibrary((snapshot) => card(snapshot, { feature: false }));
+    const without = Number(/(\d+)\s*$/.exec(count())![1]);
+    cleanup();
+    renderLibrary((snapshot) => card(snapshot));
+    expect(Number(/(\d+)\s*$/.exec(count())![1])).toBe(without + 3);
+    cleanup();
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot, { feature: false }));
+    await open(user, FIX);
+    expect(screen.queryByRole('button', { name: /^Small\s*Q2/ })).toBeNull();
+    expect(document.body.textContent).not.toContain('WindowSeat');
+  });
+
+  it('on a Mac says what Medium needs and that Large is not offered', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => {
+      card(snapshot);
+      snapshot.capabilities.devices = [
+        {
+          id: 'mps',
+          type: 'mps',
+          name: 'Apple M1 Pro',
+          total_memory: 16 * 1024 ** 3,
+          free_memory: 12 * 1024 ** 3,
+          supports_fp16: true,
+          is_integrated: true,
+          recommended_tile_sizes: [256],
+        },
+      ];
+      snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
+      snapshot.settings.device_id = 'mps';
+    });
+    await open(user, FIX);
+    expect(
+      screen.getByRole('button', { name: /^Small\s*Q2\s*Needs 16 GB of memory · Labs/ }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('button', {
+        name: /^Medium\s*Q3\s*Needs a Mac with 24 GB of memory · Labs/,
+      }),
+    ).toBeTruthy();
+    await user.click(
+      screen.getByRole('button', { name: /^Large\s*Q4\s*Not offered on a Mac · Labs/ }),
+    );
+    const facts = within(screen.getByLabelText('Model details'))
+      .getAllByRole('definition')
+      .map((node) => node.textContent);
+    expect(facts.slice(0, 2)).toEqual(['13.5 GB', 'Not on a Mac']);
+  });
+
+  it('lists no size under Edit with a prompt', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot));
+    await open(user, /^Edit with a prompt/);
+    expect(document.body.textContent).not.toContain('WindowSeat');
+    expect(screen.queryByRole('button', { name: /^Large\s*Q4/ })).toBeNull();
+  });
+
+  it('a size that does not fit stays listed and says what it needs', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => {
+      card(snapshot);
+      snapshot.capabilities.devices[0].total_memory = 6 * 1024 ** 3;
+    });
+    await open(user, FIX);
+    expect(
+      screen.getByRole('button', { name: /^Large\s*Q4\s*Needs 16 GB of GPU memory/ }),
+    ).toBeTruthy();
+  });
+
+  it('details have the head, the text and Download, and no Use for this job or Largest edit', async () => {
+    const user = userEvent.setup();
+    const { openLicense, openSource } = renderLibrary((snapshot) => card(snapshot));
+    await open(user, FIX);
+    await user.click(screen.getByRole('button', { name: /^Large\s*Q4/ }));
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByRole('heading', { name: 'WindowSeat · Q4' })).toBeTruthy();
+    expect(within(detail).getByText('Removes reflections · 3 files')).toBeTruthy();
+    expect(within(detail).getByText('Labs')).toBeTruthy();
+    expect(
+      text(within(detail).getByText(/^Removes reflections from photos taken through glass,/)),
+    ).toBe(
+      'Removes reflections from photos taken through glass, for the Reflections fix. WindowSeat is an add-on by its authors for Qwen Image Edit 2509; LocalSR merged the two and made three sizes of the result. It works without a prompt. Small may remove strong reflections only partly.',
+    );
+    const facts = within(detail)
+      .getAllByRole('definition')
+      .map((node) => node.textContent);
+    expect(facts.slice(0, 2)).toEqual(['13.5 GB', '16 GB GPU memory']);
+    expect(within(detail).queryByText('Largest edit here')).toBeNull();
+    expect(within(detail).queryByText('Runtime')).toBeNull();
+    expect(within(detail).getByText('GGUF Q4 · 3 files')).toBeTruthy();
+    expect(within(detail).getByText('Apache-2.0 ↗')).toBeTruthy();
+    expect(within(detail).getByRole('button', { name: 'Download 13.5 GB' })).toBeTruthy();
+    expect(within(detail).queryByRole('button', { name: 'Use for this job' })).toBeNull();
+    await user.click(within(detail).getByRole('button', { name: 'Apache-2.0 ↗' }));
+    expect(openLicense).toHaveBeenCalledWith('windowseat_q4');
+    expect(openSource).not.toHaveBeenCalled();
+  });
+
+  it('installed: Remove, the Chosen pill and the warning while the ticked row uses it', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) =>
+      card(snapshot, { installed: ['windowseat_q3'], ticked: 'windowseat_q3' }),
+    );
+    await open(user, FIX);
+    const medium = screen.getByRole('button', { name: /^Medium\s*Q3/ });
+    expect(text(medium)).toContain('Chosen');
+    expect(text(medium)).toContain('Installed');
+    expect(text(screen.getByRole('button', { name: /^Small\s*Q2/ }))).not.toContain('Chosen');
+    await user.click(medium);
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('✓ Installed · integrity checked before use')).toBeTruthy();
+    expect(within(detail).getByRole('button', { name: 'Remove from this computer' })).toBeTruthy();
+    expect(
+      within(detail).getByText(
+        'Reflections uses this model. Removing it means downloading 10.2 GB again.',
+      ),
+    ).toBeTruthy();
+  });
+
+  it('installed but not ticked: no pill and no warning', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot, { installed: ['windowseat_q3'] }));
+    await open(user, FIX);
+    const medium = screen.getByRole('button', { name: /^Medium\s*Q3/ });
+    expect(text(medium)).not.toContain('Chosen');
+    await user.click(medium);
+    expect(screen.queryByText(/^Reflections uses this model/)).toBeNull();
+  });
+
+  it('lists an installed size under Installed, also when the engine lacks the feature', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => card(snapshot, { installed: ['windowseat_q2'], feature: false }));
+    await open(user, /^Installed/);
+    const row = screen.getByRole('button', { name: /^WindowSeat · Q2/ });
+    expect(text(row)).toContain('WindowSeat · Q2 Removes reflections · 3 files');
+    await user.click(row);
+    expect(
+      within(screen.getByLabelText('Model details')).getByRole('button', {
+        name: 'Remove from this computer',
+      }),
+    ).toBeTruthy();
+  });
+});
+
 describe('Examples', () => {
   const dir = join(process.cwd(), 'src/assets/examples');
+  const budget = JSON.parse(
+    readFileSync(join(process.cwd(), '../scripts/model_examples/recipes.json'), 'utf8'),
+  ).output.budget_bytes as number;
 
-  it('has every file, stays under 1,000,000 bytes, and names catalog models', () => {
-    const snapshot = demoSnapshot();
-    let total = 0;
-    for (const example of EXAMPLES) {
-      for (const file of [example.before, example.after]) {
-        total += statSync(join(dir, file)).size;
-      }
-      expect(snapshot.catalog.models.some((m) => m.model_id === example.model_id)).toBe(true);
+  /** Runs `body` with the model's own example left out of the manifest. */
+  function withoutExample(modelId: string, body: () => void) {
+    const index = EXAMPLES.findIndex((example) => example.model_id === modelId);
+    const [own] = index >= 0 ? EXAMPLES.splice(index, 1) : [];
+    try {
+      body();
+    } finally {
+      if (own) EXAMPLES.splice(index, 0, own);
     }
-    const files = new Set(EXAMPLES.flatMap((example) => [example.before, example.after]));
-    expect(files.size).toBe(14);
-    expect(total).toBeLessThanOrEqual(1_000_000);
+  }
+
+  it('has every file, stays within the budget, and names catalog models', () => {
+    const snapshot = demoSnapshot();
+    const ids = new Set(
+      [
+        ...snapshot.catalog.models,
+        ...snapshot.catalog.video_models,
+        ...snapshot.catalog.interpolation_models,
+        ...snapshot.edit.models,
+        ...(snapshot.edit.addons ?? []),
+      ].map((model) => model.model_id),
+    );
+    const files = new Set(
+      EXAMPLES.flatMap((example) => [
+        example.before,
+        example.after,
+        ...(example.whole ? [example.whole.before, example.whole.after] : []),
+      ]),
+    );
+    let total = 0;
+    for (const file of files) total += statSync(join(dir, file)).size;
+    for (const example of EXAMPLES) expect(ids.has(example.model_id)).toBe(true);
+    expect(total).toBeLessThanOrEqual(budget);
     for (const fix of ['noise', 'jpeg', 'blur', 'colour'] as const) {
-      expect(EXAMPLES.filter((example) => example.fix === fix)).toHaveLength(1);
+      expect(EXAMPLES.some((example) => example.fix === fix)).toBe(true);
     }
   });
 
@@ -394,17 +625,293 @@ describe('Examples', () => {
     ).not.toBe(after);
   });
 
-  it("shows the fix's example with the second caption for another fix model", () => {
-    renderLibrary(undefined, { select: 'nafnet_sidd_width64' });
-    const detail = screen.getByLabelText('Model details');
-    expect(
-      within(detail).getByText('Example of the Noise fix, made with RealPLKSR Denoise'),
-    ).toBeTruthy();
+  it("shows the fix's example with the second caption for a fix model without its own", () => {
+    withoutExample('nafnet_sidd_width64', () => {
+      renderLibrary(undefined, { select: 'nafnet_sidd_width64' });
+      const detail = screen.getByLabelText('Model details');
+      expect(
+        within(detail).getByText('Example of the Noise fix, made with RealPLKSR Denoise'),
+      ).toBeTruthy();
+    });
   });
 
   it('shows no picture for an upscaler without one', () => {
+    withoutExample('swinir_m_real_x4_gan', () => {
+      renderLibrary(undefined, { select: 'swinir_m_real_x4_gan' });
+      expect(within(screen.getByLabelText('Model details')).queryByRole('img')).toBeNull();
+    });
+  });
+
+  it("shows an upscaler's own example with its scale", () => {
     renderLibrary(undefined, { select: 'swinir_m_real_x4_gan' });
-    expect(within(screen.getByLabelText('Model details')).queryByRole('img')).toBeNull();
+    const detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('Example · 4×')).toBeTruthy();
+    expect(within(detail).getByRole('img', { name: /enlarged 4 times/ })).toBeTruthy();
+  });
+
+  /** Runs `body` with extra entries in the manifest (a heavy model's example is not made yet). */
+  function withExamples(extra: ModelExampleEntry[], body: () => void) {
+    EXAMPLES.push(...extra);
+    try {
+      body();
+    } finally {
+      EXAMPLES.splice(EXAMPLES.length - extra.length, extra.length);
+    }
+  }
+  const editExample = (modelId: string, patch: Partial<ModelExampleEntry> = {}) => {
+    const base = EXAMPLES.find((example) => example.model_id === 'ddcolor_modelscope')!;
+    return {
+      ...base,
+      id: modelId,
+      model_id: modelId,
+      kind: 'edit',
+      fix: undefined,
+      view: 'whole',
+      whole: undefined,
+      before: 'colour-whole-before.webp',
+      after: 'ddcolor-modelscope-whole-after.webp',
+      alt: `Example: an edit by ${modelId}`,
+      made: {
+        ...base.made,
+        notes: [],
+        prompt_title: 'Colour',
+        prompt: 'Colourise this photo.',
+      },
+      ...patch,
+    } as ModelExampleEntry;
+  };
+
+  it('gives every model of the demo catalog a picture, a borrowed one, or none for a reason', () => {
+    const snapshot = demoSnapshot();
+    const without = [
+      ...snapshot.catalog.models,
+      ...snapshot.catalog.video_models,
+      ...snapshot.catalog.interpolation_models,
+    ]
+      .filter((model) => !EXAMPLES.some((example) => example.model_id === model.model_id))
+      .map((model) => model.model_id);
+    // Made on a large GPU (recipe status heavy); `make_model_examples.py --list` names them.
+    expect(without.sort()).toEqual(['seedvr2_3b', 'seedvr2_3b_fp8']);
+  });
+
+  it('flips HAT-S between its own picture and HAT-Large with a third segment', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, { select: 'hat_s_x4' });
+    const detail = screen.getByLabelText('Model details');
+    const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
+    expect(
+      within(group)
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent),
+    ).toEqual(['Before', 'Small', 'Large']);
+    const small = within(detail).getByRole('img').getAttribute('src');
+    await user.click(within(group).getByRole('radio', { name: 'Large' }));
+    const large = within(detail).getByRole('img').getAttribute('src');
+    expect(large).not.toBe(small);
+    expect(large).toContain('hat-l-x4-imagenet-after');
+    await user.click(within(group).getByRole('radio', { name: 'Before' }));
+    expect(within(detail).getByRole('img').getAttribute('src')).toContain(
+      'photo-upscale-x4-before',
+    );
+  });
+
+  it('moves through three segments with the arrow keys and stops at the ends', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, { select: 'hat_s_x4' });
+    const group = within(screen.getByLabelText('Model details')).getByRole('radiogroup', {
+      name: 'Example picture',
+    });
+    const radios = within(group).getAllByRole('radio');
+    radios[1].focus();
+    await user.keyboard('{ArrowRight}');
+    expect(radios[2].getAttribute('aria-checked')).toBe('true');
+    expect(document.activeElement).toBe(radios[2]);
+    await user.keyboard('{ArrowRight}');
+    expect(radios[2].getAttribute('aria-checked')).toBe('true');
+    await user.keyboard('{ArrowLeft}{ArrowLeft}{ArrowLeft}');
+    expect(radios[0].getAttribute('aria-checked')).toBe('true');
+    expect(radios[0].tabIndex).toBe(0);
+    expect(radios[1].tabIndex).toBe(-1);
+  });
+
+  it('keeps the chosen segment on a neighbouring row and falls back when it has no partner', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, { select: 'hat_s_x4' });
+    const detail = screen.getByLabelText('Model details');
+    await user.click(within(detail).getByRole('radio', { name: 'Large' }));
+    await user.click(
+      within(screen.getByLabelText('Models')).getByRole('button', { name: /HAT-L ×4/ }),
+    );
+    // HAT-L shows its own picture (second segment); the third flips to Small.
+    expect(
+      within(detail)
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent),
+    ).toEqual(['Before', 'Large', 'Small']);
+    await user.click(screen.getByRole('button', { name: /^SwinIR/ }));
+    const radios = within(detail).getAllByRole('radio');
+    expect(radios.map((radio) => radio.textContent)).toEqual(['Before', 'After']);
+    expect(radios[1].getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('opens a model with a whole view on it, and Detail swaps both pictures', async () => {
+    const user = userEvent.setup();
+    renderLibrary(undefined, { select: 'ddcolor_modelscope' });
+    const detail = screen.getByLabelText('Model details');
+    const views = within(detail).getByRole('radiogroup', { name: 'View' });
+    expect(within(views).getByRole('radio', { name: 'Whole' }).getAttribute('aria-checked')).toBe(
+      'true',
+    );
+    const whole = within(detail).getByRole('img').getAttribute('src');
+    expect(whole).toContain('ddcolor-modelscope-whole-after');
+    expect(within(detail).getByRole('img').classList.contains('whole')).toBe(true);
+    await user.click(within(views).getByRole('radio', { name: 'Detail' }));
+    expect(within(detail).getByRole('img').getAttribute('src')).toContain(
+      'ddcolor-modelscope-after',
+    );
+    expect(within(detail).getByRole('img').classList.contains('whole')).toBe(false);
+    await user.click(within(detail).getByRole('radio', { name: 'Before' }));
+    expect(within(detail).getByRole('img').getAttribute('src')).toContain('colour-before');
+    await user.click(within(views).getByRole('radio', { name: 'Whole' }));
+    expect(within(detail).getByRole('img').getAttribute('src')).toContain('colour-whole-before');
+    // A model with no whole view has no view switch.
+    await user.click(screen.getByRole('button', { name: /HAT-S ×4/ }));
+    expect(within(detail).queryByRole('radiogroup', { name: 'View' })).toBeNull();
+  });
+
+  it('puts a cut-out on the checkered background', async () => {
+    renderLibrary(undefined, { select: 'birefnet_general' });
+    const detail = screen.getByLabelText('Model details');
+    const frame = within(detail).getByRole('img').parentElement!;
+    expect(frame.classList.contains('checker')).toBe(true);
+    await userEvent.setup().click(within(detail).getByRole('radio', { name: 'Before' }));
+    expect(frame.classList.contains('checker')).toBe(false);
+  });
+
+  it('tells where a picture comes from behind About this picture', async () => {
+    const user = userEvent.setup();
+    const { openExampleSource } = renderLibrary(undefined, { select: 'hat_s_x4' });
+    const detail = screen.getByLabelText('Model details');
+    const button = within(detail).getByRole('button', { name: 'About this picture' });
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(within(detail).queryByText('Made with')).toBeNull();
+    await user.click(button);
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(within(detail).getByText('Clothes line in use, Nowa Huta')).toBeTruthy();
+    expect(within(detail).getByText(/Mateusz Konieczny · CC0-1.0/)).toBeTruthy();
+    expect(within(detail).getByText('LocalSR 0.7.0 · 4× · HAT-S ×4')).toBeTruthy();
+    expect(
+      within(detail).getByText(/reduced to 1000 × 750 px by us; before enlarged/),
+    ).toBeTruthy();
+    // jsdom reports one device pixel per CSS pixel: the 1× wording.
+    expect(within(detail).getByText('the middle of a detail at full size')).toBeTruthy();
+    expect(within(detail).getByText(/other models use this picture/)).toBeTruthy();
+    expect(
+      within(detail).getByText(
+        'Nothing was retouched, and no result was picked from several tries.',
+      ),
+    ).toBeTruthy();
+    expect(within(detail).queryByText('Prompt')).toBeNull();
+    await user.click(within(detail).getByRole('button', { name: 'Source ↗' }));
+    expect(openExampleSource).toHaveBeenCalledWith('clothes-line');
+  });
+
+  it('words a detail by the display and a whole picture as reduced', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal('devicePixelRatio', 2);
+    try {
+      renderLibrary(undefined, { select: 'ddcolor_modelscope' });
+      const detail = screen.getByLabelText('Model details');
+      await user.click(within(detail).getByRole('button', { name: 'About this picture' }));
+      expect(within(detail).getByText('the whole picture, reduced')).toBeTruthy();
+      await user.click(within(detail).getByRole('radio', { name: 'Detail' }));
+      expect(within(detail).getByText('a detail, one picture pixel per screen pixel')).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('says so when the source page cannot be opened', async () => {
+    const user = userEvent.setup();
+    const { openExampleSource } = renderLibrary(undefined, { select: 'hat_s_x4' });
+    openExampleSource.mockRejectedValueOnce(new Error('no browser'));
+    const detail = screen.getByLabelText('Model details');
+    await user.click(within(detail).getByRole('button', { name: 'About this picture' }));
+    await user.click(within(detail).getByRole('button', { name: 'Source ↗' }));
+    expect((await within(detail).findByRole('status')).textContent).toBe(
+      'The page could not be opened: no browser',
+    );
+  });
+
+  it('shows the example of a video model and of frame interpolation, and none for SeedVR2', () => {
+    const picture = (id: string) => {
+      cleanup();
+      renderLibrary(undefined, { select: id });
+      return screen.getByLabelText('Model details');
+    };
+    let detail = picture('flashvsr_v11');
+    expect(within(detail).getByText('Example · one video frame')).toBeTruthy();
+    expect(within(detail).getByRole('img')).toBeTruthy();
+    detail = picture('rife_4_26');
+    expect(within(detail).getByText('Example · Frame interpolation')).toBeTruthy();
+    expect(within(detail).getByRole('img')).toBeTruthy();
+    for (const id of ['seedvr2_3b', 'seedvr2_3b_fp8']) {
+      detail = picture(id);
+      expect(within(detail).queryByRole('img')).toBeNull();
+      expect(within(detail).queryByRole('radiogroup', { name: 'Example picture' })).toBeNull();
+    }
+  });
+
+  it('shows no picture for an audio model and none for an edit model without one', () => {
+    for (const id of ['qwen_edit_2511_q4_k_m', 'deepfilternet3']) {
+      cleanup();
+      renderLibrary(undefined, { select: id });
+      const detail = screen.getByLabelText('Model details');
+      expect(within(detail).getByRole('heading', { level: 3 })).toBeTruthy();
+      expect(within(detail).queryByRole('img')).toBeNull();
+    }
+  });
+
+  it('shows an edit model its picture with the prompt, and a size without one the nearest size', () => {
+    withExamples([editExample('qwen_edit_2511_q4_k_m')], () => {
+      renderLibrary(undefined, { select: 'qwen_edit_2511_q4_k_m' });
+      const detail = screen.getByLabelText('Model details');
+      expect(within(detail).getByText('Example · “Colour” prompt')).toBeTruthy();
+      expect(
+        within(detail).getByRole('img', { name: /an edit by qwen_edit_2511_q4_k_m/ }),
+      ).toBeTruthy();
+      cleanup();
+      renderLibrary(undefined, { select: 'qwen_edit_2511_q5_k_m' });
+      expect(
+        within(screen.getByLabelText('Model details')).getByText(
+          'Example made with Balanced · Q4_K_M',
+        ),
+      ).toBeTruthy();
+    });
+  });
+
+  it('shows Prompt for an edit picture only, and flips Lightning against its model', async () => {
+    const user = userEvent.setup();
+    const full = editExample('qwen_edit_2511_q4_k_m');
+    const lightning = editExample('qwen_edit_2511_lightning_4step', {
+      made: { ...full.made, base_model_id: 'qwen_edit_2511_q4_k_m' },
+    });
+    EXAMPLES.push(full, lightning);
+    try {
+      renderLibrary(undefined, { select: 'qwen_edit_2511_lightning_4step' });
+      const detail = screen.getByLabelText('Model details');
+      const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
+      expect(
+        within(group)
+          .getAllByRole('radio')
+          .map((radio) => radio.textContent),
+      ).toEqual(['Before', '4 steps', '40 steps']);
+      await user.click(within(detail).getByRole('button', { name: 'About this picture' }));
+      expect(within(detail).getByText('Colourise this photo.')).toBeTruthy();
+      expect(within(detail).getByText('Prompt')).toBeTruthy();
+    } finally {
+      EXAMPLES.splice(EXAMPLES.length - 2, 2);
+    }
   });
 
   it('lets a fifth fact span both columns', () => {
@@ -553,5 +1060,475 @@ describe('Step models', () => {
     await user.click(screen.getByRole('button', { name: /^Installed/ }));
     await user.click(screen.getByRole('button', { name: /^MI-GAN\s*Fills wider marks/ }));
     expect(within(screen.getByLabelText('Model details')).getByText(line)).toBeTruthy();
+  });
+});
+
+/** A 16 GB Apple M1 Pro with the three photo models weighed against Real-ESRGAN ×4. */
+function timedMac(snapshot: AppSnapshot): void {
+  snapshot.capabilities.devices = [
+    {
+      id: 'mps',
+      type: 'gpu',
+      name: 'Apple M1 Pro',
+      total_memory: 16 * 1024 ** 3,
+      free_memory: 12 * 1024 ** 3,
+      supports_fp16: true,
+      is_integrated: true,
+      recommended_tile_sizes: [256],
+      neural_engine: false,
+    },
+  ];
+  snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
+  snapshot.settings.device_id = 'mps';
+  snapshot.settings.neural_engine = false;
+  const weights: Record<string, number> = {
+    realplksr_nomoswebphoto_x4: 1.5,
+    hat_l_x4_imagenet: 6,
+    hat_s_x4: 3,
+    swinir_m_real_x4_gan: 0,
+  };
+  // Copies: the demo snapshot shares its catalog entries between tests.
+  snapshot.catalog = {
+    ...snapshot.catalog,
+    models: snapshot.catalog.models.map((model) => ({
+      ...model,
+      relative_time: weights[model.model_id] ?? 0,
+    })),
+  };
+}
+
+const measuredNomos: ModelSpeedsAnswer = {
+  speeds: [
+    {
+      model_id: 'realplksr_nomoswebphoto_x4',
+      unit: 'megapixel',
+      seconds: 1.5,
+      backend: 'mps',
+      updated: 10,
+    },
+  ],
+  runs: [],
+};
+const speedsOf = (answer: ModelSpeedsAnswer) => ({ loadSpeeds: vi.fn(async () => answer) });
+const rowOf = (name: RegExp) =>
+  within(screen.getByLabelText('Models')).getByRole('button', { name });
+
+describe('Library rows', () => {
+  it('shows a measured, an estimated and an unknown time under the head for a 1 MP photo', async () => {
+    renderLibrary(timedMac, {}, speedsOf(measuredNomos));
+    const measured = rowOf(/^RealPLKSR ×4 NomosWebPhoto/);
+    await waitFor(() => expect(measured.textContent).toContain('≈ 25 s'));
+    expect(measured.textContent).toContain('measured here');
+    // HAT-L is 4 times Nomos in the catalog's weights: 6 s per megapixel, 96 s for 16 MP.
+    const estimated = rowOf(/^HAT-L ×4 ImageNet/);
+    expect(estimated.textContent).toContain('≈ 2 min');
+    expect(estimated.textContent).toContain('estimate');
+    const unknown = rowOf(/^SwinIR ×4 Real/);
+    expect(unknown.querySelector('.time')?.textContent?.trim()).toBe('');
+    expect(screen.getByLabelText('Models').querySelector('.list-head')?.textContent?.trim()).toBe(
+      'Upscale photosTimes for a 1 MP photo',
+    );
+    // The old meters are gone.
+    expect(document.querySelector('.meter, .meters, .dots')).toBeNull();
+  });
+
+  it('shows no head text, empty cells and no Quality or Speed text without any speed', async () => {
+    renderLibrary(timedMac, {}, speedsOf({ speeds: [], runs: [] }));
+    const list = screen.getByLabelText('Models');
+    await Promise.resolve();
+    expect(list.querySelector('.list-head > span')?.textContent).toBe('');
+    for (const cell of list.querySelectorAll('.row .time'))
+      expect(cell.textContent?.trim()).toBe('');
+    expect(list.querySelectorAll('.row .time')).not.toHaveLength(0);
+    expect(list.textContent).not.toMatch(/Quality|Speed/);
+    // The details have no Speed fact either, and say so in words.
+    const labels = [...document.querySelectorAll('.detail dt')].map((node) => node.textContent);
+    expect(labels).toEqual([
+      'Time here',
+      'Memory',
+      'Scale',
+      'Download',
+      'License',
+      'Source',
+      'Architecture',
+      'File',
+      'Integrity',
+      'Commercial use',
+    ]);
+  });
+
+  it('shows no time for a model that is too heavy here, whatever was measured', async () => {
+    renderLibrary(
+      (snapshot) => {
+        timedMac(snapshot);
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: snapshot.catalog.models.map((model) =>
+            model.model_id === 'realplksr_nomoswebphoto_x4'
+              ? { ...model, vram_estimate_mb: 20 * 1024 }
+              : model,
+          ),
+        };
+      },
+      {},
+      speedsOf(measuredNomos),
+    );
+    const row = rowOf(/^RealPLKSR ×4 NomosWebPhoto/);
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(row.textContent).toContain('Too heavy');
+    expect(row.querySelector('.time')?.textContent?.trim()).toBe('');
+  });
+
+  it("has the time in a row's accessible name with its job and basis", async () => {
+    renderLibrary(timedMac, {}, speedsOf(measuredNomos));
+    await waitFor(() => expect(document.querySelector('.row .time b')).toBeTruthy());
+    expect(
+      screen.getByRole('button', { name: /about 25 seconds for a 1 MP photo, measured here/ }),
+    ).toBeTruthy();
+    // The drawn figures are not read a second time.
+    expect(screen.getAllByText('≈ 25 s')[0].getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('asks again when the hardware setting changes and when a job finishes, not otherwise', async () => {
+    const loadSpeeds = vi.fn(async () => measuredNomos);
+    const { snapshot, rerender } = renderLibrary(timedMac, {}, { loadSpeeds });
+    await waitFor(() => expect(loadSpeeds).toHaveBeenCalledTimes(1));
+    expect(loadSpeeds).toHaveBeenCalledWith('mps');
+    // Typing, scrolling or a download changes nothing that matters to a time.
+    await rerender({ busy: true });
+    await rerender({ settings: { ...snapshot.settings } });
+    expect(loadSpeeds).toHaveBeenCalledTimes(1);
+    await rerender({ settings: { ...snapshot.settings, precision: 'fp32' } });
+    await waitFor(() => expect(loadSpeeds).toHaveBeenCalledTimes(2));
+    await rerender({ settings: { ...snapshot.settings, precision: 'fp32', neural_engine: true } });
+    await waitFor(() => expect(loadSpeeds).toHaveBeenCalledTimes(3));
+    const finished = { ...snapshot.jobs[0], id: 'done', status: 'completed' } as never;
+    await rerender({
+      snapshot: { ...snapshot, jobs: [finished] },
+      settings: { ...snapshot.settings, precision: 'fp32', neural_engine: true },
+    });
+    await waitFor(() => expect(loadSpeeds).toHaveBeenCalledTimes(4));
+  });
+
+  it('keeps the last answer while the next is on its way, and falls back to none when it fails', async () => {
+    let calls = 0;
+    const loadSpeeds = vi.fn(async () => {
+      calls += 1;
+      if (calls > 1) throw new Error('engine gone');
+      return measuredNomos;
+    });
+    const { snapshot, rerender } = renderLibrary(timedMac, {}, { loadSpeeds });
+    const row = rowOf(/^RealPLKSR ×4 NomosWebPhoto/);
+    await waitFor(() => expect(row.textContent).toContain('≈ 25 s'));
+    await rerender({ settings: { ...snapshot.settings, precision: 'fp32' } });
+    await waitFor(() => expect(loadSpeeds).toHaveBeenCalledTimes(2));
+    expect(row.textContent).toContain('≈ 25 s');
+    expect(document.body.textContent).not.toContain('engine gone');
+  });
+
+  it('shows a measured time per frame in a video row, with no Quality or Speed', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      undefined,
+      {},
+      speedsOf({
+        speeds: [],
+        runs: [
+          {
+            model_id: 'flashvsr_v11',
+            unit: 'frame',
+            seconds: 1.4,
+            detail: { width: 480, height: 270, target_resolution: 1080 },
+          },
+        ],
+      }),
+    );
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    const row = within(screen.getByLabelText('Models')).getByRole('button', {
+      name: /^FlashVSR v1\.1/,
+    });
+    await waitFor(() => expect(row.textContent).toContain('≈ 1.4 s'));
+    expect(row.textContent).toContain('per frame');
+    expect(row.textContent).toContain('about 1.4 seconds per frame');
+    expect(row.textContent).not.toMatch(/Quality|Speed/);
+    const seed = within(screen.getByLabelText('Models')).getByRole('button', {
+      name: /^SeedVR2-3B — /,
+    });
+    expect(seed.querySelector('.time')?.textContent?.trim()).toBe('');
+  });
+
+  it('shows a measured edit and the Lightning add-on one edit each', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        timedMac(snapshot);
+        snapshot.settings.edit_model_id = 'qwen_edit_2511_q2_k';
+        snapshot.engine = {
+          protocol_version: 1,
+          minimum_protocol_version: 1,
+          engine_id: 'test',
+          engine_version: '0.7.0',
+          features: ['image_edit', 'edit_lightning'],
+          model_formats: [],
+          video_engines: [],
+        };
+      },
+      {},
+      speedsOf({
+        speeds: [],
+        runs: [
+          {
+            model_id: 'qwen_edit_2511_q2_k',
+            unit: 'edit',
+            seconds: 240,
+            detail: { max_dimension: 768, steps: 40, speed: 'full' },
+          },
+          {
+            model_id: 'qwen_edit_2511_q2_k',
+            unit: 'edit',
+            seconds: 25,
+            detail: { max_dimension: 768, steps: 4, speed: 'lightning' },
+          },
+        ],
+      }),
+    );
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    const compact = rowOf(/^Compact/);
+    await waitFor(() => expect(compact.textContent).toContain('≈ 4 min'));
+    expect(compact.textContent).toContain('per edit');
+    const lightning = rowOf(/^Lightning 4-step/);
+    expect(lightning.textContent).toContain('≈ 25 s');
+    expect(lightning.textContent).toContain('per edit');
+  });
+});
+
+describe('Library details', () => {
+  const detail = () => screen.getByLabelText('Model details');
+  const factLabels = () => [...detail().querySelectorAll('.facts dt')].map((n) => n.textContent);
+
+  it('opens on Time here with the estimate, its job, and a basis that names the anchor and device', async () => {
+    const user = userEvent.setup();
+    renderLibrary(timedMac, { select: 'hat_l_x4_imagenet' }, speedsOf(measuredNomos));
+    await waitFor(() => expect(detail().textContent).toContain('≈ 2 min'));
+    expect(factLabels()).toEqual(['Time here', 'Memory', 'Scale', 'Download']);
+    const time = detail().querySelector('.facts dd');
+    expect(time?.textContent?.replace(/\s+/g, ' ').trim()).toBe('≈ 2 min1 MP photo to 16 MP');
+    expect(detail().querySelector('.time-basis')?.textContent?.trim()).toBe(
+      'Estimate, from how fast RealPLKSR ×4 NomosWebPhoto ran on Apple M1 Pro. One job with this model replaces it.',
+    );
+    // A measured model says so, and names the device only.
+    await user.click(rowOf(/^RealPLKSR ×4 NomosWebPhoto/));
+    expect(detail().querySelector('.time-basis')?.textContent?.trim()).toBe(
+      'Measured in your own jobs on Apple M1 Pro.',
+    );
+    expect(detail().querySelector('.facts dd small')?.textContent).toBe('1 MP photo to 16 MP');
+  });
+
+  it('says No time yet, and how a time appears, for a model nothing was measured for', async () => {
+    renderLibrary(timedMac, { select: 'swinir_m_real_x4_gan' }, speedsOf({ speeds: [], runs: [] }));
+    await Promise.resolve();
+    expect(factLabels()[0]).toBe('Time here');
+    expect(detail().querySelector('.facts dd')?.textContent?.trim()).toBe('No time yet');
+    expect(detail().querySelector('.facts dd small')).toBeNull();
+    expect(detail().querySelector('.time-basis')?.textContent?.trim()).toBe(
+      'No time yet. It appears after one job with this model, or after the Benchmark in Settings.',
+    );
+  });
+
+  it('shows the memory against the device total, and the need alone without one', () => {
+    renderLibrary(timedMac, { select: 'hat_s_x4' });
+    const memory = () =>
+      [...detail().querySelectorAll('.facts > div')]
+        .find((node) => node.querySelector('dt')?.textContent === 'Memory')
+        ?.querySelector('dd')
+        ?.textContent?.trim();
+    expect(memory()).toBe('about 2 GB of 16 GB');
+    cleanup();
+    renderLibrary(
+      (snapshot) => {
+        timedMac(snapshot);
+        snapshot.capabilities.devices[0].total_memory = 0;
+      },
+      { select: 'hat_s_x4' },
+    );
+    expect(memory()).toBe('about 2 GB');
+  });
+
+  it('shows no time and no basis for a model that is too heavy, and the fit line says why', () => {
+    renderLibrary(
+      (snapshot) => {
+        timedMac(snapshot);
+        snapshot.capabilities.devices[0].total_memory = 1024 ** 3;
+      },
+      { select: 'hat_s_x4' },
+    );
+    expect(factLabels()).not.toContain('Time here');
+    expect(detail().querySelector('.time-basis')).toBeNull();
+    expect(detail().textContent).not.toContain('No time yet');
+    expect(detail().querySelector('.fit')?.textContent).toContain('Too heavy');
+  });
+
+  it('puts DDColor first on the photo-size independent time, per photo', async () => {
+    renderLibrary(
+      timedMac,
+      { select: 'ddcolor_modelscope' },
+      speedsOf({
+        speeds: [
+          {
+            model_id: 'ddcolor_modelscope',
+            unit: 'run',
+            seconds: 7,
+            backend: 'cpu',
+            updated: 1,
+          },
+        ],
+        runs: [],
+      }),
+    );
+    await waitFor(() => expect(detail().textContent).toContain('≈ 7 s'));
+    expect(detail().querySelector('.facts dd small')?.textContent).toBe('per photo');
+    expect(detail().querySelector('.time-basis')?.textContent).toContain(
+      'The time does not depend on the photo',
+    );
+  });
+
+  it('keeps the role to one line with the whole text as its title, and Labs on the name line', () => {
+    renderLibrary(timedMac, { select: 'realplksr_nomoswebphoto_x4' });
+    const role = detail().querySelector('.title-block .role');
+    expect(role?.getAttribute('title')).toBe(
+      'Best photo detail; trained on real-world JPEG damage',
+    );
+    const line = detail().querySelector('.title-block .title-line');
+    expect(line?.querySelector('h3')?.textContent).toBe('RealPLKSR ×4 NomosWebPhoto');
+    expect(line?.querySelector('.pill.labs')?.textContent).toBe('Labs');
+  });
+
+  it('gives a step model Time here only when it has one', async () => {
+    renderLibrary(
+      (snapshot) => {
+        timedMac(snapshot);
+        snapshot.catalog = {
+          ...snapshot.catalog,
+          models: snapshot.catalog.models.map((model) =>
+            model.model_id === 'birefnet_general' ? { ...model, installed: true } : model,
+          ),
+        };
+      },
+      { select: 'birefnet_general' },
+      speedsOf({ speeds: [], runs: [] }),
+    );
+    await Promise.resolve();
+    expect(factLabels()).toEqual(['Download']);
+    expect(detail().querySelector('.time-basis')).toBeNull();
+  });
+});
+
+describe('Sizes', () => {
+  const detail = () => screen.getByLabelText('Model details');
+
+  it('lists HAT-S and HAT-L with Small current, and a click on Large selects HAT-L', async () => {
+    const user = userEvent.setup();
+    renderLibrary(timedMac, { select: 'hat_s_x4' }, speedsOf(measuredNomos));
+    await waitFor(() =>
+      expect(detail().querySelectorAll('.size-end')[1]?.textContent).toBe('≈ 2 min'),
+    );
+    const sizes = within(detail()).getByRole('list', { name: 'Sizes of this model' });
+    const lines = within(sizes).getAllByRole('button');
+    expect(lines).toHaveLength(2);
+    expect(lines[0].textContent).toContain('Small');
+    expect(lines[0].textContent).toContain('HAT-S ×4');
+    expect(lines[0].getAttribute('aria-current')).toBe('true');
+    expect(lines[1].getAttribute('aria-current')).toBeNull();
+    // The read-aloud form carries the tag, the download and the time.
+    expect(lines[1].getAttribute('aria-label')).toMatch(
+      /^Large, HAT-L ×4 ImageNet, 166 MB, about 2 minutes$/,
+    );
+    await user.click(lines[1]);
+    expect(within(detail()).getByRole('heading', { name: 'HAT-L ×4 ImageNet' })).toBeTruthy();
+    const after = within(detail()).getAllByRole('button', { name: /^(Small|Large),/ });
+    expect(after[1].getAttribute('aria-current')).toBe('true');
+    expect(after[1].getAttribute('aria-label')).toMatch(/, shown$/);
+  });
+
+  it('puts the fit in place of the time for a size that is heavy or too heavy here', () => {
+    renderLibrary(
+      (snapshot) => {
+        timedMac(snapshot);
+        snapshot.capabilities.devices[0].total_memory = 8 * 1024 ** 3;
+      },
+      { select: 'hat_s_x4' },
+      speedsOf(measuredNomos),
+    );
+    const lines = within(detail()).getAllByRole('button', { name: /^(Small|Large),/ });
+    // HAT-L needs 6 GB of the 8: heavy.
+    expect(lines[1].textContent).toContain('Heavy here');
+    expect(lines[1].getAttribute('aria-label')).toBe(
+      'Large, HAT-L ×4 ImageNet, 166 MB, heavy here',
+    );
+  });
+
+  it('lists the sizes of an edit family; Full detail is too heavy on 16 GB and a click opens the hidden rows', async () => {
+    const user = userEvent.setup();
+    renderLibrary(
+      (snapshot) => {
+        timedMac(snapshot);
+        snapshot.settings.edit_model_id = 'qwen_edit_2511_q2_k';
+        snapshot.engine = {
+          protocol_version: 1,
+          minimum_protocol_version: 1,
+          engine_id: 'test',
+          engine_version: '0.7.0',
+          features: ['image_edit', 'edit_lightning'],
+          model_formats: [],
+          video_engines: [],
+        };
+      },
+      { slot: 'edit', task: 'edit', select: 'qwen_edit_2511_q2_k' },
+    );
+    const sizes = within(detail()).getByRole('list', { name: 'Sizes of this model' });
+    const lines = within(sizes).getAllByRole('button');
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    expect(lines[0].textContent).toContain('Compact');
+    expect(lines[0].textContent).toContain('Q2_K');
+    expect(lines[0].textContent).toContain('needs 16 GB');
+    const full = lines.find((line) => line.textContent?.includes('Full detail'))!;
+    expect(full.textContent).toContain('Too heavy');
+    const models = () => within(screen.getByLabelText('Models'));
+    // The sizes that need more memory than this computer has wait behind one button.
+    expect(
+      screen.getByRole('button', { name: /^Show \d+ more that need more memory/ }),
+    ).toBeTruthy();
+    await user.click(full);
+    expect(screen.getByRole('button', { name: /^Hide models that need more memory/ })).toBeTruthy();
+    const pressed = models()
+      .getAllByRole('button', { name: /^Full detail/ })
+      .filter((row) => row.getAttribute('aria-pressed') === 'true');
+    expect(pressed).toHaveLength(1);
+    expect(pressed[0].textContent).toContain('Q8_0');
+    expect(within(detail()).getByRole('heading', { name: /Qwen.*Q8_0/ })).toBeTruthy();
+  });
+
+  it('lists SeedVR2-3B beside its FP8 in the video pane', async () => {
+    const user = userEvent.setup();
+    renderLibrary(timedMac);
+    await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
+    await user.click(
+      within(screen.getByLabelText('Models')).getByRole('button', { name: /^SeedVR2-3B — / }),
+    );
+    const lines = within(
+      within(detail()).getByRole('list', { name: 'Sizes of this model' }),
+    ).getAllByRole('button');
+    expect(lines.map((line) => line.querySelector('.size-variant')?.textContent)).toEqual([
+      'Compact',
+      'Full detail',
+    ]);
+    expect(lines.map((line) => line.getAttribute('aria-current'))).toEqual([null, 'true']);
+  });
+
+  it('shows no heading for a model without a family', () => {
+    renderLibrary(timedMac, { select: 'swinir_m_real_x4_gan' });
+    expect(within(detail()).queryByText('Sizes of this model')).toBeNull();
+    expect(detail().querySelector('.sizes')).toBeNull();
   });
 });

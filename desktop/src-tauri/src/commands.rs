@@ -161,38 +161,109 @@ pub(crate) fn start_edit_checked(
         lock(&state.engine)?.as_ref(),
     )?;
     let runtime = edit_runtime(state, &input.runtime_path)?;
-    let media = lock(&state.database)?
-        .get_media(&input.media_id)?
-        .ok_or_else(|| AppError::Validation("Choose an image to edit.".into()))?;
-    state.grants.check_media_input(Path::new(&media.path))?;
-    if media.kind != "image" || media.probe_status != "ready" || !Path::new(&media.path).is_file() {
-        return Err(AppError::Validation(
-            "Wait for a valid image preview before editing.".into(),
-        ));
-    }
+    // Every photo is checked before anything is queued: one that cannot run refuses the batch.
+    let photos = edit_photos(state, &input.photo_ids())?;
     let directory = prepare_output_directory(state, &input.output_directory)?;
-    let id = Uuid::new_v4().to_string();
-    let stem = Path::new(&media.path)
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy();
-    let output = directory.join(format!("{stem}_localsr_edit_{}.png", &id[..8]));
-    let request = build_edit_request(
-        &id,
-        &media.path,
-        &output,
-        &model,
-        bundle_dir,
-        &runtime,
-        &input,
-        custom_files,
-        edit_vram_limit_mb,
-        edit_allow_any_size,
-        lightning_lora.as_deref(),
-    );
-    lock(&state.database)?.insert_job(&id, &media.id, &serde_json::to_string(&request)?)?;
+    let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
+    // One job per photo in list order, each with its own id and output name, in one
+    // transaction: all of them are queued or none.
+    lock(&state.database)?.admit_jobs(&photo_ids, |_reserved| {
+        photos
+            .iter()
+            .map(|media| -> AppResult<NewJob> {
+                let id = Uuid::new_v4().to_string();
+                let stem = Path::new(&media.path)
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let output = directory.join(format!("{stem}_localsr_edit_{}.png", &id[..8]));
+                let request = build_edit_request(
+                    &id,
+                    &media.path,
+                    &output,
+                    &model,
+                    bundle_dir.clone(),
+                    &runtime,
+                    &input,
+                    custom_files.clone(),
+                    edit_vram_limit_mb,
+                    edit_allow_any_size,
+                    lightning_lora.as_deref(),
+                );
+                Ok(NewJob {
+                    id,
+                    media_id: media.id.clone(),
+                    request_json: serde_json::to_string(&request)?,
+                    ui_json: String::new(),
+                })
+            })
+            .collect()
+    })?;
     crate::stay_awake::sync(state);
     Ok(())
+}
+
+/// The photos an edit runs on, each checked as Start checks the items of a batch (with its
+/// texts): media the user added, a photo, its preview ready, the file still there, and not
+/// already running or queued.
+fn edit_photos(state: &AppState, ids: &[String]) -> AppResult<Vec<crate::types::MediaItem>> {
+    if ids.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation("invalid batch size".into()));
+    }
+    let database = lock(&state.database)?;
+    let inflight: HashSet<String> = database
+        .list_jobs()?
+        .into_iter()
+        .filter(|job| {
+            matches!(
+                job.status.as_str(),
+                "queued" | "starting" | "running" | "cancelling"
+            )
+        })
+        .map(|job| job.media_id)
+        .collect();
+    let mut photos = Vec::with_capacity(ids.len());
+    for id in ids {
+        if inflight.contains(id) {
+            return Err(AppError::Validation(
+                "one or more selected items are already running or queued".into(),
+            ));
+        }
+        let media = database
+            .get_media(id)?
+            .ok_or_else(|| AppError::Validation("a selected media item no longer exists".into()))?;
+        state.grants.check_media_input(Path::new(&media.path))?;
+        if media.probe_status == "failed" {
+            return Err(AppError::Validation(format!(
+                "{} could not be opened: {}",
+                media.name, media.error
+            )));
+        }
+        if media.probe_status != "ready" {
+            return Err(AppError::Validation(format!(
+                "the preview for {} is still being prepared",
+                media.name
+            )));
+        }
+        if !Path::new(&media.path).is_file() {
+            return Err(AppError::Validation(format!(
+                "{} is no longer available",
+                media.name
+            )));
+        }
+        if media.kind != "image" {
+            return Err(AppError::Validation(
+                "the chosen task does not match one or more media items".into(),
+            ));
+        }
+        photos.push(media);
+    }
+    if photos.is_empty() {
+        return Err(AppError::Validation(
+            "choose at least one media item".into(),
+        ));
+    }
+    Ok(photos)
 }
 
 /// The run time of the edit Start would queue now, for the cost line, from earlier
@@ -225,14 +296,23 @@ pub(crate) fn estimate_edit_checked(
     // Start downloads what is missing first; the estimate is for the edit after that.
     model.installed = true;
     crate::editing::validate(input, &model).map_err(AppError::Validation)?;
-    let Some(media) = lock(&state.database)?.get_media(&input.media_id)? else {
-        return Ok(None);
-    };
-    if media.kind != "image" || media.probe_status != "ready" {
-        return Ok(None);
+    let ids = input.photo_ids();
+    if ids.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation("invalid batch size".into()));
+    }
+    let database = lock(&state.database)?;
+    let mut photos = Vec::with_capacity(ids.len());
+    for id in &ids {
+        match database.get_media(id)? {
+            Some(media) if media.kind == "image" && media.probe_status == "ready" => {
+                photos.push(media);
+            }
+            _ => return Ok(None),
+        }
     }
     // The work profile reads only the model, speed, steps, device and size; the placeholders
-    // never run.
+    // never run. Each photo's size is its own work: a batch is the sum, under the rule of a
+    // photo batch (`estimate_requests_seconds`).
     let request = build_edit_request(
         "estimate",
         "",
@@ -246,7 +326,12 @@ pub(crate) fn estimate_edit_checked(
         false,
         None,
     );
-    lock(&state.database)?.estimate_request_seconds(&serde_json::to_string(&request)?, &media)
+    let request = serde_json::to_string(&request)?;
+    let items: Vec<(String, &crate::types::MediaItem)> = photos
+        .iter()
+        .map(|media| (request.clone(), media))
+        .collect();
+    database.estimate_requests_seconds(&items)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -940,6 +1025,8 @@ pub fn dismiss_gpu_download_notice(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
 ) -> AppResult<()> {
+    // The same Not now turns down the offer of a moved portable folder's engine.
+    crate::engine_manager::end_engine_after_move(&state.paths.next_root, None);
     persist_host_flag(
         &state,
         &app,
@@ -1222,6 +1309,17 @@ fn rebuild_presets_menu(state: &AppState, app: &AppHandle) -> AppResult<()> {
 pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
     recipe.name = recipe.name.trim().chars().take(60).collect();
+    if recipe.task == "edit" && !recipe.name.is_empty() {
+        let recipe = edit_recipe_checked(recipe)?;
+        return store_recipe(state, recipe);
+    }
+    // The Edit fields belong to an Edit recipe only.
+    recipe.edit_prompt = None;
+    recipe.edit_model_id = None;
+    recipe.edit_speed = None;
+    recipe.edit_steps = None;
+    recipe.edit_max_dimension = None;
+    recipe.edit_seed = None;
     if recipe.name.is_empty()
         || !matches!(recipe.task.as_str(), "upscale" | "denoise" | "video")
         || !matches!(recipe.video_task.as_str(), "" | "upscale" | "denoise")
@@ -1275,6 +1373,79 @@ pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppRe
             .check_model_file(Path::new(&recipe.custom_model_path))?;
     }
     store_recipe(state, recipe)
+}
+
+/// An Edit recipe as it is stored: the instruction checked as an edit's (`editing::validate`),
+/// a model id, the Quality only as `full` or `lightning`, and Steps, size and Seed as the
+/// settings of the same names are checked. The fields every recipe has carry neutral values,
+/// which an older LocalSR reads as a photo recipe and this one never reads for an edit.
+fn edit_recipe_checked(recipe: Recipe) -> AppResult<Recipe> {
+    let prompt = recipe.edit_prompt.as_deref().unwrap_or_default().trim();
+    if prompt.is_empty() || prompt.chars().count() > 4000 || prompt.contains('\0') {
+        return Err(AppError::Validation(
+            "Describe the edit in 1–4000 characters.".into(),
+        ));
+    }
+    let prompt = prompt.to_owned();
+    if recipe
+        .edit_model_id
+        .as_deref()
+        .is_none_or(|id| id.is_empty() || id.len() > 64)
+    {
+        return Err(AppError::Validation("Choose an editing model.".into()));
+    }
+    if recipe
+        .edit_speed
+        .as_deref()
+        .is_some_and(|speed| speed.parse::<crate::protocol::EditSpeed>().is_err())
+    {
+        return Err(AppError::Validation("unknown edit quality".into()));
+    }
+    let steps = crate::steps::registry();
+    let (Some(size), Some(step_count), Some(seed)) = (
+        recipe.edit_max_dimension,
+        recipe.edit_steps,
+        recipe.edit_seed,
+    ) else {
+        return Err(AppError::Validation(
+            "unsupported edit size, step count, seed or model".into(),
+        ));
+    };
+    if !steps.param_has_int_choice("edit", "max_dimension", size)
+        || !steps.param_ui_int_in_range("edit", "steps", step_count)
+        || !steps.param_int_in_range("edit", "seed", seed)
+    {
+        return Err(AppError::Validation(
+            "unsupported edit size, step count, seed or model".into(),
+        ));
+    }
+    // Every other field a recipe has is at the value a new install has. LocalSR 0.6 and earlier
+    // apply these fields when the recipe is chosen there and save them as settings, which their
+    // `validate_settings` checks: with these values that save passes, and the recipe only
+    // switches to Edit. Precision is FP32 because their check refuses the newer default, `auto`.
+    // Nothing here names a file, so the recipe needs no permission either.
+    let defaults = UiSettings::default();
+    let neutral: Recipe = serde_json::from_value(json!({
+        "id": recipe.id,
+        "name": recipe.name,
+        "task": "edit",
+        "model_id": "",
+        "output_scale": defaults.output_scale,
+        "tile_size": defaults.tile_size,
+        "halo": defaults.halo,
+        "precision": "fp32",
+        "safe_memory": defaults.safe_memory,
+        "output_format": defaults.output_format,
+    }))?;
+    Ok(Recipe {
+        edit_prompt: Some(prompt),
+        edit_model_id: recipe.edit_model_id,
+        edit_speed: recipe.edit_speed,
+        edit_steps: recipe.edit_steps,
+        edit_max_dimension: recipe.edit_max_dimension,
+        edit_seed: recipe.edit_seed,
+        ..neutral
+    })
 }
 
 /// Add or replace a recipe and write it; a failed write leaves the recipes as they were.
@@ -1533,6 +1704,7 @@ pub(crate) fn plan_job_checked(
         .using_temporal_video
         .unwrap_or_else(|| crate::job_plan::default_using_temporal_video(&effective));
 
+    let step_models = crate::editing::step_models_in(&model_root)?;
     let plan_options = crate::job_plan::PlanOptions {
         face_model,
         face_enabled: options.face_enabled,
@@ -1543,6 +1715,7 @@ pub(crate) fn plan_job_checked(
         has_audio: options.has_audio,
         masked_steps: options.masked_steps,
         features: engine_features(state)?,
+        step_models: &step_models,
     };
     Ok(crate::job_plan::resolve_plan(
         &catalog,
@@ -2051,9 +2224,10 @@ pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> App
 }
 
 /// A photo job queued with a model on a step stage (Low light's HVI-CIDNet, the background's
-/// BiRefNet, and MI-GAN on Dust & scratches, which runs without one) is sent with the path of
-/// the installed catalog entry as it is now, never the path it was queued with. A model that
-/// was removed since fails the job with the start's text.
+/// BiRefNet, MI-GAN on Dust & scratches, which runs without one, and Reflections' WindowSeat
+/// size, whose folder is sent) is sent with the path of the installed catalog entry as it is
+/// now, never the path it was queued with. A model that was removed since fails the job with
+/// the start's text.
 fn refresh_step_models(
     state: &AppState,
     job: &mut serde_json::Map<String, Value>,
@@ -2081,6 +2255,11 @@ fn refresh_step_models(
         else {
             continue;
         };
+        if step.native_bundle {
+            let (_, folder) = installed_step_bundle(&state.model_root(), step, id, None)?;
+            stage.insert("model_path".into(), Value::String(folder));
+            continue;
+        }
         let path = catalog
             .models
             .iter()
@@ -4616,10 +4795,31 @@ pub fn open_user_guide() -> AppResult<()> {
 /// ci/public-beta-release.json publishes the same address.
 pub(crate) const DOWNLOAD_PAGE_URL: &str = "https://localsr.com/download/";
 
+/// The download page, at its portable section for a portable copy.
+pub(crate) fn download_page_for(paths: &crate::paths::AppPaths) -> &'static str {
+    if paths.is_portable_copy() {
+        crate::portable_copy::DOWNLOAD_PAGE_URL
+    } else {
+        DOWNLOAD_PAGE_URL
+    }
+}
+
 #[tauri::command]
-pub fn open_download_page() -> AppResult<()> {
-    open::that_detached(DOWNLOAD_PAGE_URL)
+pub fn open_download_page(state: State<'_, Arc<AppState>>) -> AppResult<()> {
+    open::that_detached(download_page_for(&state.paths))
         .map_err(|error| AppError::Config(format!("could not open the download page: {error}")))
+}
+
+/// Show a portable copy's data folder in the system's file manager. Not locked while a job
+/// runs: it changes nothing.
+#[tauri::command]
+pub fn reveal_data_folder(state: State<'_, Arc<AppState>>) -> AppResult<()> {
+    let data = state
+        .paths
+        .portable_data()
+        .ok_or_else(|| AppError::Validation("This copy of LocalSR is not portable.".into()))?;
+    open::that_detached(data)
+        .map_err(|error| AppError::Config(format!("could not show the data folder: {error}")))
 }
 
 pub(crate) const CUSTOM_MODEL_TUTORIAL_URL: &str = "https://localsr.com/help/#custom-model";
@@ -5732,6 +5932,40 @@ fn installed_stage_model<'a>(
     }
 }
 
+/// The step model a native-bundle step's entry names (Reflections' size) and the folder its
+/// files are installed in. An entry that names no step model of the step is refused; one that
+/// is not installed refuses the start, or with `missing` is recorded there (the preview patch).
+fn installed_step_bundle(
+    model_root: &Path,
+    step: &crate::steps::StepDefinition,
+    model_id: &str,
+    missing: Option<&mut Vec<String>>,
+) -> AppResult<(String, String)> {
+    let models = crate::editing::step_models_in(model_root)?;
+    let model = crate::editing::step_model(
+        &models,
+        step.model_task.as_deref().unwrap_or_default(),
+        model_id,
+    )
+    .ok_or_else(|| {
+        AppError::Validation(format!("{} must use one of its own models", step.label))
+    })?;
+    if model.installed {
+        let folder = model_root.join(&model.family);
+        return Ok((
+            model.model_id.clone(),
+            folder.to_string_lossy().into_owned(),
+        ));
+    }
+    match missing {
+        Some(missing) => {
+            missing.push(model.model_id.clone());
+            Ok((model.model_id.clone(), String::new()))
+        }
+        None => Err(AppError::Validation(REQUIRED_MODELS_MISSING.into())),
+    }
+}
+
 /// What a start that cannot run says while a model it needs is not installed (the window's
 /// own text for the same state).
 const REQUIRED_MODELS_MISSING: &str = "Choose or download the required models before starting.";
@@ -5979,6 +6213,21 @@ fn resolve_model_selection_with(
         else {
             continue;
         };
+        if step.native_bundle {
+            // The bundle's folder, as an edit sends its bundle; the engine checks each file.
+            let (model_id, path) = installed_step_bundle(
+                &state.model_root(),
+                step,
+                selection.chosen_model().unwrap_or_default(),
+                missing.as_deref_mut(),
+            )?;
+            step_models.push(ResolvedStepModel {
+                step: step.id.clone(),
+                model_id,
+                path,
+            });
+            continue;
+        }
         let (model, path) = installed_stage_model(
             &catalog,
             selection.chosen_model().unwrap_or_default(),
@@ -6678,6 +6927,18 @@ fn is_repair_alone(input: &StartBatchInput) -> bool {
         })
 }
 
+/// A restore job with no model and no fix whose added steps include Reflections: the removal
+/// is all of it (after a cut-out or a repair, which name the result first; before Low light,
+/// which runs after it).
+fn is_dereflect_alone(input: &StartBatchInput) -> bool {
+    input.model_id.is_empty()
+        && input.fix_stages.is_empty()
+        && input
+            .step_stages
+            .iter()
+            .any(|selection| selection.step == "dereflect")
+}
+
 /// A restore job with no model and no fix whose added steps include Low light: the
 /// brightening is all of it (after a cut-out or a repair, which name the result first).
 fn is_brightening_alone(input: &StartBatchInput) -> bool {
@@ -6694,6 +6955,7 @@ fn output_ending(input: &StartBatchInput) -> (String, &str) {
     let mut suffix = match input.task.as_str() {
         "denoise" if is_cutout_alone(input) => "_cutout".to_owned(),
         "denoise" if is_repair_alone(input) => "_repaired".to_owned(),
+        "denoise" if is_dereflect_alone(input) => "_dereflected".to_owned(),
         "denoise" if is_brightening_alone(input) => "_brightened".to_owned(),
         "denoise" => "_denoised".to_owned(),
         "video" if input.video_task == "denoise" => "_video_restored".to_owned(),
@@ -7078,8 +7340,37 @@ pub fn open_model_license(
     Ok(())
 }
 
+/// The page of the source of an example picture, by the id the example manifest names. The
+/// ids and pages are those pinned in `scripts/model_examples/sources.json`; the window never
+/// sends a URL.
+fn example_source_page(source_id: &str) -> AppResult<String> {
+    let sources: serde_json::Value =
+        serde_json::from_str(include_str!("../../../scripts/model_examples/sources.json"))
+            .map_err(|_| AppError::Validation("The example sources are unreadable".into()))?;
+    let page = sources["sources"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|source| source["id"] == source_id)
+        .and_then(|source| source["page"].as_str())
+        .ok_or_else(|| AppError::Validation("Unknown example source".into()))?;
+    if !page.starts_with("https://") {
+        return Err(AppError::Validation(
+            "No HTTPS link is available for this source".into(),
+        ));
+    }
+    Ok(page.to_string())
+}
+
+/// Opens the page of an example picture's source.
+#[tauri::command]
+pub fn open_example_source(source_id: String) -> AppResult<()> {
+    open::that(example_source_page(&source_id)?)?;
+    Ok(())
+}
+
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[tauri::command]
 pub fn list_crash_reports(

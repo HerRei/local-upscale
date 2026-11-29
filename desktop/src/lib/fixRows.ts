@@ -43,6 +43,8 @@ export interface FixRow {
   paints?: boolean;
   /** The row's value is this amount; its popover shows a slider. */
   amount?: RowAmount;
+  /** The row's value is its model; its popover chooses among the model's sizes. */
+  sizes?: true;
 }
 
 export const STRENGTH_FEATURE = 'fix_strength';
@@ -93,7 +95,7 @@ export function choiceShown(
 }
 
 /** Steps whose Fix row is ticked by an entry in `settings.step_stages`. */
-export const STEP_ROWS = new Set<string>(['stabilise', 'repair', 'lowlight']);
+export const STEP_ROWS = new Set<string>(['stabilise', 'repair', 'dereflect', 'lowlight']);
 
 export const STABILISE_STEP = 'stabilise';
 export const REPAIR_STEP = 'repair';
@@ -295,7 +297,7 @@ export const SETTING_ROWS: Record<string, keyof UiSettings> = {
   deflicker: 'deflicker',
 };
 
-export const LABS_ROWS = new Set<string>(['deflicker', 'stabilise', 'lowlight']);
+export const LABS_ROWS = new Set<string>(['deflicker', 'stabilise', 'dereflect', 'lowlight']);
 
 const COMMON_ROWS = new Set<string>([
   'blur',
@@ -304,6 +306,7 @@ const COMMON_ROWS = new Set<string>([
   'deflicker',
   'stabilise',
   'repair',
+  'dereflect',
   'lowlight',
 ]);
 
@@ -352,6 +355,12 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
         title: modelled
           ? 'Repairs marks that you paint over: dust, scratches, spots, stains.'
           : 'Repairs small marks that you paint over: dust, scratches, spots.',
+      };
+    case 'dereflect':
+      return {
+        label: 'Reflections',
+        title:
+          'Removes reflections from a photo taken through glass: a shop window, a car window, a museum case, a picture frame.',
       };
     case 'lowlight':
       return {
@@ -439,6 +448,7 @@ export function fixRows(
         tag: LABS_ROWS.has(step.id) ? 'Labs' : '',
         common: COMMON_ROWS.has(step.id),
         ...(step.id === REPAIR_STEP ? { paints: true } : {}),
+        ...(step.native_bundle ? { sizes: true as const } : {}),
         ...(step.id === LOWLIGHT_STEP
           ? {
               amount: {

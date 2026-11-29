@@ -24,6 +24,8 @@
   export let initialGroup: 'my' | 'recommended' | 'photo' | 'video' | undefined = undefined;
   export let busy = false;
   export let close: () => void;
+  /** Opens the page of an example picture's source. */
+  export let openExampleSource: (sourceId: string) => Promise<void> = async () => undefined;
   export let applyRecipe: (recipe: Recipe) => void;
   export let applyWorkflow: (workflow: Workflow) => void = () => {};
   export let togglePinRecipe: (id: string) => void;
@@ -102,7 +104,7 @@
 
   function itemMatches(item: Item, query: string): boolean {
     if (item.kind === 'recipe') {
-      return searchRecipes([item.recipe], query, snapshot.catalog).length > 0;
+      return searchRecipes([item.recipe], query, snapshot.catalog, snapshot.edit.models).length > 0;
     }
     const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const plan = workflowPlan(item.workflow, snapshot, settings);
@@ -428,7 +430,12 @@
                         ></span
                       >{/if}
                   </div>
-                  <div class="role">{planLineOf(item)}</div>
+                  <div
+                    class="role"
+                    class:recipe-line-cut={item.kind === 'recipe' && item.recipe.task === 'edit'}
+                  >
+                    {planLineOf(item)}
+                  </div>
                 </div>
                 <div class="right">{status}</div>
               </button>
@@ -482,9 +489,20 @@
               </h3>
             {/if}
             <div class="role">
-              {selectedRecipe.task === 'video' ? 'Video recipe' : 'Photo recipe'}
+              {selectedRecipe.task === 'video'
+                ? 'Video recipe'
+                : selectedRecipe.task === 'edit'
+                  ? 'Edit recipe'
+                  : 'Photo recipe'}
             </div>
           </div>
+
+          {#if selectedRecipe.task === 'edit'}
+            <div>
+              <div class="role">What to change</div>
+              <p class="recipe-prompt">{selectedRecipe.edit_prompt ?? ''}</p>
+            </div>
+          {/if}
 
           {#if selectedDetails.steps.length > 0}
             <div class="recipe-steps" role="list" aria-label="Steps">
@@ -506,14 +524,19 @@
           {/if}
 
           <dl class="kv recipe-kv">
-            <div>
-              <dt>Output</dt>
-              <dd>{selectedDetails.output}</dd>
-            </div>
-            <div>
-              <dt>Quality</dt>
-              <dd>{selectedDetails.quality}</dd>
-            </div>
+            <!-- An edit writes a new PNG in Save to; its recipe has no output to show. -->
+            {#if selectedRecipe.task !== 'edit'}
+              <div>
+                <dt>Output</dt>
+                <dd>{selectedDetails.output}</dd>
+              </div>
+            {/if}
+            {#if selectedDetails.quality}
+              <div>
+                <dt>Quality</dt>
+                <dd>{selectedDetails.quality}</dd>
+              </div>
+            {/if}
             <div>
               <dt>This run</dt>
               <dd>{selectedDetails.run}</dd>
@@ -630,6 +653,7 @@
                   { example: workflowCard.example, borrowed: false },
                   snapshot.catalog.models,
                 )}
+                openSource={openExampleSource}
               />
             {/key}
           {/if}

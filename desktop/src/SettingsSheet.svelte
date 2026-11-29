@@ -12,11 +12,12 @@
   import { tabFromKey } from './lib/keyboard';
   import { modal } from './lib/modal';
   import { hardwareChoices, hardwarePatch, selectedHardware } from './lib/neuralEngine';
-  import { detectPlatform } from './lib/platform';
+  import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
   import type {
     CapabilityInfo,
     EngineManagerSnapshot,
     ModelMoveProgress,
+    PortableInfo,
     SettingsSection,
     UiSettings,
   } from './lib/types';
@@ -39,6 +40,8 @@
   export let linuxMenuOffer = false;
   export let linuxMenuInstalled = false;
   export let linuxMenuBusy = false;
+  /** A portable copy's data folder (the snapshot's `portable`); null for an installed copy. */
+  export let portable: PortableInfo | null = null;
   export let setPreference: (
     name: api.PreferenceName,
     value:
@@ -56,6 +59,9 @@
   export let resetModelFolder: () => Promise<void> = async () => undefined;
   export let clearCache: () => Promise<void> = async () => undefined;
   export let loadCacheSize: () => void = () => undefined;
+  /** Reads the data folder's free space again; called when Storage opens, as the cache size. */
+  export let loadDataFolder: () => void = () => undefined;
+  export let revealDataFolder: () => Promise<void> = async () => undefined;
   export let refreshCapabilities: () => Promise<boolean> = async () => true;
   export let onOpenEngineManager: () => void = () => undefined;
   export let onOpenIntegrations: () => void = () => undefined;
@@ -66,6 +72,7 @@
 
   const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
   const platform = detectPlatform();
+  const revealLabel = `Show the data folder in ${fileManagerName(systemPlatform())}`;
 
   let panelEl: HTMLElement | undefined;
   let tabButtons: HTMLButtonElement[] = [];
@@ -102,6 +109,7 @@
   $: if (section === 'storage' && !cacheLoadedForVisit) {
     cacheLoadedForVisit = true;
     loadCacheSize();
+    if (portable) loadDataFolder();
   } else if (section !== 'storage') {
     cacheLoadedForVisit = false;
   }
@@ -708,10 +716,40 @@
           </div>
         {:else if section === 'storage'}
           <h3 class="settings-section-heading">Storage</h3>
+          {#if portable}
+            <!-- Showing the folder changes nothing, so it is not locked while a job runs. -->
+            <div class="setting-block settings-block">
+              <span class="setting-label">Data folder</span>
+              <p class="setting-desc" id="settings-data-folder-desc">
+                This is a portable copy. LocalSR keeps its settings, recipes, queue, models,
+                engines, logs and caches in this folder beside the app. Results are saved where you
+                choose.
+              </p>
+              <div class="directory-field">
+                <button
+                  type="button"
+                  class="directory-hit"
+                  title={revealLabel}
+                  aria-label={revealLabel}
+                  aria-describedby="settings-data-folder-desc"
+                  on:click={() => void revealDataFolder()}
+                ></button>
+                <div class="directory-text">
+                  <span class="directory-path"><FileName name={portable.data_directory} /></span>
+                </div>
+                <b>Reveal</b>
+              </div>
+              {#if portable.free_bytes !== null}
+                <p class="settings-note">{formatBytes(portable.free_bytes)} free on this drive</p>
+              {/if}
+            </div>
+          {/if}
           <div class="setting-block settings-block">
             <span class="setting-label">Model folder</span>
             <p class="setting-desc" id="settings-model-folder-desc">
-              Where downloaded models are stored. Changing it moves installed models there.
+              Where downloaded models are stored. Changing it moves installed models there.{portable
+                ? ' A folder outside the data folder does not travel with this copy.'
+                : ''}
             </p>
             <div class="directory-field">
               <button
@@ -931,7 +969,9 @@
                   >Software update</span
                 >
                 <p class="setting-desc" id="settings-software-update-desc">
-                  Opens the updater, where you also choose the release channel.
+                  {portable
+                    ? 'Checks for a new version. A portable copy is updated by hand with the new zip from the download page.'
+                    : 'Opens the updater, where you also choose the release channel.'}
                 </p>
               </div>
               <button

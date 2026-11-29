@@ -57,6 +57,25 @@ describe('modal dialog action', () => {
     expect(document.activeElement).toBe(a);
   });
 
+  it('gives a radio group one tab stop: the others have tabindex -1 and the arrows move between them', () => {
+    const { node } = dialog(
+      '<button>A</button><div role="radiogroup"><button role="radio" tabindex="-1">One</button>' +
+        '<button role="radio" tabindex="0">Two</button><button role="radio" tabindex="-1">Three</button></div>' +
+        '<button>B</button>',
+    );
+    const [a, , two, , b] = [...node.querySelectorAll<HTMLElement>('button')];
+    press('Tab');
+    expect(document.activeElement).toBe(a);
+    press('Tab');
+    expect(document.activeElement).toBe(two);
+    press('Tab');
+    expect(document.activeElement).toBe(b);
+    press('Tab', true);
+    expect(document.activeElement).toBe(two);
+    press('Tab', true);
+    expect(document.activeElement).toBe(a);
+  });
+
   it('calls close on Escape, for the newest of several dialogs only', () => {
     const lower = vi.fn();
     const upper = vi.fn();
