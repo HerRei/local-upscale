@@ -4,6 +4,10 @@
 Mesa, loaded by WebKit's web process, resolves libLLVM, libedit and ncurses through the AppImage's
 library path. A bundled ncurses older than the host's makes Mesa fail to start and WebKit abort
 (#203), and bundled Wayland libraries do the same (see build_tauri_preview.py).
+
+The engine (usr/lib/<product>/engine) is not checked: it is a separate program that loads its
+libraries from its own folders, and nothing of the app's process looks there. torch's ROCm
+build keeps its own libtinfo next to the libraries that need it.
 """
 
 from __future__ import annotations
@@ -16,13 +20,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from build_tauri_preview import HOST_PROVIDED_LIBRARIES  # noqa: E402
 
 
+def in_engine(relative: Path) -> bool:
+    parts = relative.parts
+    return len(parts) > 3 and parts[:2] == ("usr", "lib") and parts[3] == "engine"
+
+
 def bundled_host_libraries(tree: Path) -> list[str]:
-    """The paths in the tree (files and symlinks) that carry a host-provided library's name."""
+    """The paths outside the engine (files and symlinks) that carry a host-provided library's name."""
     names = set(HOST_PROVIDED_LIBRARIES)
     return sorted(
         path.relative_to(tree).as_posix()
         for path in tree.rglob("*")
-        if path.name in names and (path.is_file() or path.is_symlink())
+        if path.name in names
+        and (path.is_file() or path.is_symlink())
+        and not in_engine(path.relative_to(tree))
     )
 
 
