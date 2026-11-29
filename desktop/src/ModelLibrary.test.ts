@@ -1130,7 +1130,7 @@ describe('Step models', () => {
     }
     await user.click(screen.getByRole('button', { name: /^Installed/ }));
     expect(screen.getByRole('button', { name: /^MI-GAN\s*Fills wider marks/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /^BiRefNet\s*Background removal/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^BiRefNet\s*Removes the background/ })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Remove MI-GAN' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Remove BiRefNet' })).toBeTruthy();
   });
@@ -1569,9 +1569,7 @@ describe('Library details', () => {
   it('keeps the role to one line with the whole text as its title, and Labs on the name line', () => {
     renderLibrary(timedMac, { select: 'realplksr_nomoswebphoto_x4' });
     const role = detail().querySelector('.title-block .role');
-    expect(role?.getAttribute('title')).toBe(
-      'Best photo detail; trained on real-world JPEG damage',
-    );
+    expect(role?.getAttribute('title')).toBe('Photo detail, also from compressed JPEGs');
     const line = detail().querySelector('.title-block .title-line');
     expect(line?.querySelector('h3')?.textContent).toBe('RealPLKSR ×4 NomosWebPhoto');
     expect(line?.querySelector('.pill.labs')?.textContent).toBe('Labs');

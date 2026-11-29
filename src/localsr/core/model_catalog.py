@@ -99,7 +99,7 @@ class CatalogModel:
     # models without a compatible companion.
     pair_with: str = ""
     commercial_use_status: str = "allowed"
-    # One plain-language line for the model library ("Fast everyday photos").
+    # One plain-language line for the model library ("Everyday photos").
     role: str = ""
     # Pipeline stage the checkpoint serves: upscale, deblock, restore, or
     # face_restore. Derived from purposes and scale when left empty.
@@ -228,7 +228,7 @@ MODEL_CATALOG = (
         model_id="hat_s_x4",
         family="hat",
         variant="Small",
-        role="Lighter HAT for laptops and small GPUs",
+        role="Clean photos, on laptops and small GPUs",
         stage="upscale",
         name="HAT-S ×4 — Slim",
         filename="HAT-S_SRx4.pth",
@@ -252,7 +252,7 @@ MODEL_CATALOG = (
         model_id="hat_l_x4_imagenet",
         family="hat",
         variant="Large",
-        role="Highest fidelity on clean sources; slow",
+        role="Clean photos, closest to the source",
         stage="upscale",
         name="HAT-L ×4 ImageNet — Large",
         filename="HAT-L_SRx4_ImageNet-pretrain.pth",
@@ -274,7 +274,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="denoise_realplksr_1x",
-        role="Photo denoising",
+        role="Noisy photos",
         stage="restore",
         name="RealPLKSR Denoise — Slim",
         filename="1xDeNoise_realplksr_otf.pth",
@@ -298,7 +298,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="nafnet_sidd_width64",
-        role="Strongest camera-noise removal; large download",
+        role="Strong camera noise",
         stage="restore",
         name="NAFNet SIDD Width64 — Large",
         filename="NAFNet-SIDD-width64.pth",
@@ -329,7 +329,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="esrgan_hfa2k_x4",
-        role="Best anime and illustration; keeps colours and fine lines",
+        role="Anime and illustration; keeps fine lines",
         stage="upscale",
         name="ESRGAN 4x HFA2k — Best",
         filename="4xHFA2k.pth",
@@ -358,7 +358,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="realplksr_hfa2k_anime_x4",
-        role="Anime and illustration · high quality",
+        role="Anime frames; can soften fine lines",
         stage="upscale",
         name="RealPLKSR 4x HFA2k — Anime",
         filename="4xHFA2k_ludvae_realplksr_dysample.pth",
@@ -391,7 +391,7 @@ MODEL_CATALOG = (
         model_id="localsr_quick_x4_v1",
         family="localsr_photo",
         variant="Small",
-        role="Fast everyday photos; Neural Engine and tiny download",
+        role="Everyday photos",
         stage="upscale",
         name="LocalSR Photo S",
         filename="4xLocalSRPhoto_PULSE-64x8.safetensors",
@@ -424,7 +424,7 @@ MODEL_CATALOG = (
         model_id="localsr_best_x4_v1",
         family="localsr_photo",
         variant="Medium",
-        role="Detailed photos and soft camera shots; Neural Engine",
+        role="Detailed photos and soft camera shots",
         stage="upscale",
         name="LocalSR Photo M",
         filename="4xLocalSRPhoto_PULSE-96x12.safetensors",
@@ -455,7 +455,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="span_photo_x4",
-        role="Fast everyday photos; seconds even on CPU",
+        role="Everyday photos, also without a GPU",
         stage="upscale",
         name="SPAN 4x NomosUni — Quick",
         filename="4xNomosUni_span_multijpg.pth",
@@ -482,7 +482,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="realplksr_nomoswebphoto_x4",
-        role="Best photo detail; trained on real-world JPEG damage",
+        role="Photo detail, also from compressed JPEGs",
         stage="upscale",
         name="RealPLKSR 4x NomosWebPhoto — Best",
         filename="4xNomosWebPhoto_RealPLKSR.pth",
@@ -510,7 +510,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="realesrgan_x2plus",
-        role="Native 2× for modest enlargements",
+        role="Photos at 2×, for modest enlargements",
         stage="upscale",
         name="Real-ESRGAN ×2 — Compact",
         filename="RealESRGAN_x2plus.pth",
@@ -539,7 +539,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="fbcnn_color",
-        role="Removes JPEG blocking before upscaling",
+        role="JPEG blocks, before enlarging",
         stage="deblock",
         name="FBCNN Color — JPEG Restoration",
         filename="fbcnn_color.pth",
@@ -568,7 +568,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="nafnet_gopro_deblur",
-        role="Camera motion deblurring",
+        role="Blur from camera movement",
         stage="restore",
         name="NAFNet GoPro Deblur",
         filename="NAFNet-GoPro-width64.pth",
@@ -596,7 +596,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="realesrgan_x4plus",
-        role="The classic real-world photo upscaler; robust on unknown damage",
+        role="Mixed damage; smoother on fine texture",
         stage="upscale",
         name="Real-ESRGAN ×4 — Classic",
         filename="RealESRGAN_x4plus.pth",
@@ -626,7 +626,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="realesrgan_x4plus_anime_6b",
-        role="Fast anime and illustration upscaler; clean lines and flat colour",
+        role="Anime and line art; clean, flat colour",
         stage="upscale",
         name="Real-ESRGAN ×4 Anime — Fast",
         filename="RealESRGAN_x4plus_anime_6B.pth",
@@ -657,7 +657,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="swinir_m_real_x4_gan",
-        role="Transformer upscaler trained on real-world degradation; sharp, slower",
+        role="Photos with mixed blur and compression",
         stage="upscale",
         name="SwinIR ×4 Real — Transformer",
         filename="003_realSR_BSRGAN_DFO_s64w8_SwinIR-M_x4_GAN.pth",
@@ -688,7 +688,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="scunet_color_real_psnr",
-        role="Blind denoising for real photos with unknown noise and compression",
+        role="Mixed noise and compression",
         stage="restore",
         name="SCUNet Color — Blind Denoise",
         filename="scunet_color_real_psnr.pth",
@@ -718,7 +718,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="bhi_dat2_real_x4",
-        role="Lettering, buildings and clean photos; very slow",
+        role="Lettering, masonry and clean photos",
         stage="upscale",
         name="DAT2 ×4 BHI Real — Lettering and buildings",
         filename="4xBHI_dat2_real.pth",
@@ -751,7 +751,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="realwebphoto_v4_dat2_x4",
-        role="Noisy, compressed web and phone photos; very slow",
+        role="Resized, compressed web and phone photos",
         stage="upscale",
         name="DAT2 ×4 RealWebPhoto v4 — Noisy photos",
         filename="4xRealWebPhoto_v4_dat2.pth",
@@ -785,7 +785,7 @@ MODEL_CATALOG = (
     ),
     CatalogModel(
         model_id="ddcolor_modelscope",
-        role="Photo colorization (DDColor-L); large download",
+        role="Colour for black-and-white photos",
         stage="restore",
         name="DDColor — DDColor-L",
         filename="ddcolor_modelscope.pth",
@@ -818,7 +818,7 @@ MODEL_CATALOG = (
     CatalogModel(
         model_id="birefnet_general",
         name="BiRefNet",
-        role="Background removal",
+        role="Removes the background of a photo",
         stage="background",
         filename="birefnet_general.safetensors",
         description="General-purpose photo background removal.",
@@ -1011,6 +1011,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         model_id="seedvr2_3b",
         variant="Full detail",
         name="SeedVR2-3B — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 3B FP16 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. Video jobs can take hours or days. "
@@ -1043,6 +1044,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         model_id="seedvr2_3b_fp8",
         variant="Compact",
         name="SeedVR2-3B FP8 — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 3B FP8 video restoration for powerful NVIDIA CUDA or AMD ROCm GPUs. "
             "Smaller download and weight storage than FP16, but video jobs can still take "
@@ -1077,6 +1079,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         model_id="seedvr2_3b_q4",
         variant="Light",
         name="SeedVR2-3B Q4 — Labs",
+        summary="Video restoration over several frames",
         description=(
             "Experimental 3B Q4 video restoration for powerful hardware. Supports "
             "NVIDIA CUDA, AMD ROCm and Apple Metal. It is the smallest download (2.0 GB) "
@@ -1114,6 +1117,7 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
             "(MLX), AMD ROCm on Linux and NVIDIA CUDA. Tiles large frames, so jobs can take "
             "hours. Needs 16 GB unified or 12 GB GPU memory. SDR output only."
         ),
+        summary="Video upscaling in one diffusion step",
         family="flashvsr_v11",
         engine_kind="flashvsr",
         files=(
@@ -1171,6 +1175,7 @@ INTERPOLATION_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
             "120 fps. Small and fast; runs on Apple, NVIDIA and AMD GPUs and on the CPU. "
             "Very fast motion can smear, and scene cuts are kept as cuts."
         ),
+        summary="In-between frames for smoother motion",
         family="rife_4_26",
         engine_kind="rife",
         files=(

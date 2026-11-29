@@ -220,7 +220,7 @@ def test_spandrel_compatible_models_metadata():
     assert anime.speed_factor == 0.85
     assert anime.memory_factor == 0.88
     assert anime.quality_tier == QualityTier.HIGH
-    assert anime.role == "Anime and illustration · high quality"
+    assert anime.role == "Anime frames; can soften fine lines"
     assert "soften fine lines and screentones" in anime.description
     assert "darken white paper" in anime.description
     assert "reduce colour saturation" in anime.description
