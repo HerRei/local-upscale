@@ -196,8 +196,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install --disable-pip-version-check --no-cache-dir "onnx==1.22.0"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -c "import torch, torchvision; print(f'torch={torch.__version__} torchvision={torchvision.__version__}')"
+          & $python -c "import torch, torchvision; print(f'torch={torch.__version__} torchvision={torchvision.__version__} cpu_capability={torch.backends.cpu.get_cpu_capability()}')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Some hosted runners stop torch with an illegal instruction; the CPU names them.
+          Write-Output "cpu=$((Get-CimInstance Win32_Processor | Select-Object -First 1).Name)"
           & $python -m pytest tests/ -v
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
