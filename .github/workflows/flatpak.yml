@@ -58,6 +58,9 @@ jobs:
           build-dir: flatpak-build
           repo-dir: flatpak-repo
           cache: false
+          # Flathub's own build arguments; the repo lint requires the screenshots mirrored this way
+          # https://docs.flathub.org/docs/for-app-authors/linter (appstream-external-screenshot-url)
+          mirror-screenshots-url: https://dl.flathub.org/media
           upload-artifact: ${{ inputs.upload_bundle == true }}
 
       - name: The engine is in place
