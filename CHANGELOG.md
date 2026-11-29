@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.6.4-beta] - Unreleased
+
+A hotfix for 0.6.3.
+
+- **Mac exports with sound no longer fail at the end (#202).** Saving a whole clip as
+  HEVC or H.264 MP4 with its sound failed at the very end with "template stream of type
+  video has no codec context". The video and sound are now copied without needing a
+  decoder; QuickTime (MOV) files get uncompressed sound where it cannot hold the
+  original, a stopped export keeps its part with sound, and HEVC files keep the tag
+  Apple players need.
+- **The Linux AppImage starts again on systems where it crashed (#203).** The AppImage
+  no longer carries its own copies of the ncurses and terminfo libraries, which clashed
+  with the system's. If LocalSR cannot reach an instance that is already registered but
+  not responding, it now starts on its own instead of crashing.
+
 ## [0.6.3-beta] - 2026-11-27
 
 A hotfix for 0.6.2.

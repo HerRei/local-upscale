@@ -1,6 +1,6 @@
 # Releasing
 
-Current release: **v0.6.3-beta** for macOS, Windows and Linux. Release notes live in
+Current release: **v0.6.3-beta**; release candidate: **v0.6.4-beta** for macOS, Windows and Linux. Release notes live in
 [`releases/`](releases/), one file per tag; that file is the GitHub release
 body.
 
@@ -212,7 +212,8 @@ format and architecture, `verify_codec_allowlist.py` the media runtime against
 NVIDIA files, and `pip check` the build environment. Every AppImage must also
 need at most glibc 2.35 (`verify_appimage_libc.py`) and show its window without
 network within 30 seconds (`verify_appimage_window.py`), as AppImageHub tests
-it. Each package gets its corresponding source bundle.
+it. They must not bundle ncurses, Wayland or driver libraries, which the host's
+Mesa loads from the system (`verify_appimage_host_libraries.py`). Each package gets its corresponding source bundle.
 
 The installed host's smoke report must also show the edition's update identity
 (`smoke_tauri_installer.py --update-target`), so a package built without its updater

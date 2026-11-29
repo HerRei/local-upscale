@@ -45,6 +45,7 @@ DEBIAN_PACKAGE_GATES = {
 RELEASE_PACKAGE_WORKFLOWS = {
     "linux-appimages.yml": {
         "glibc ceiling": "verify_appimage_libc.py",
+        "host libraries stay out of the bundle": "verify_appimage_host_libraries.py",
         "offline window check": "verify_appimage_window.py",
         **UPDATE_GATES,
         **DEBIAN_PACKAGE_GATES,

@@ -183,6 +183,8 @@ jobs:
           # What AppImageHub tests: the glibc every ELF file needs, and a window without network.
           python scripts/verify_appimage_libc.py /mnt/lsr/extract/squashfs-root --appimage "$ARTIFACT" \
             --report "/mnt/lsr/out/$NAME.libc.json"
+          # The host's graphics stack loads ncurses and Wayland from the system, not the bundle (#203).
+          python scripts/verify_appimage_host_libraries.py /mnt/lsr/extract/squashfs-root
           python scripts/verify_appimage_window.py --appdir /mnt/lsr/extract/squashfs-root \
             --appimage "$ARTIFACT" --screenshot "/mnt/lsr/out/$NAME.offline-window.png" \
             --report "/mnt/lsr/out/$NAME.offline-window.json"
