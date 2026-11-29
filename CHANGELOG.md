@@ -32,6 +32,15 @@
   Quick, and a result says Quick or Best first on its Outputs line. Qwen Compact (Q2_K)
   now runs on 16 GB Macs. The cost line shows a time once two edits of the same kind
   have finished.
+- **Edit recipes and Edit batches.** Recipes › Save current as recipe… now saves an
+  Edit: the instruction, the exact model, Quality, Steps, edit size and seed (never
+  Expert settings, Save to or hardware). Applying one switches to Edit and replaces the
+  instruction; ⌘Z brings the old text back. With several photos, Edit offers Only this
+  one and Edit all 12: one edit per photo in list order, the same instruction and seed
+  for each, run one after another, with the queue, rows, times and Cancel queue of a
+  photo batch. The cost line says "about 28 min for 12 edits" once each photo size has
+  been measured twice. After a stop or a failed photo, Edit the other 3 edits only the
+  photos that have no result yet (#199).
 - **Dust & scratches on photos.** A photo gets a Dust & scratches row, first in the Fix
   list. Its value, `Paint…` or the number of marks, opens a paint bar in the viewer:
   paint over each speck, scratch or spot (Paint and Erase, a brush size, Undo, Clear,
