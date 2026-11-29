@@ -19,6 +19,7 @@ mod engine_payload;
 mod error;
 mod gpu_notice;
 mod grants;
+mod hand_off;
 mod headless_smoke;
 mod integrations;
 mod job_plan;
@@ -103,6 +104,7 @@ pub fn fuzz_parse_engine_manifest(bytes: &[u8]) -> std::io::Result<()> {
 static EARLY_OPEN_INTENTS: std::sync::Mutex<Vec<LaunchIntent>> = std::sync::Mutex::new(Vec::new());
 
 pub fn run() {
+    let restarted = hand_off::take_restarted_marker();
     #[cfg(target_os = "linux")]
     appimage_gstreamer::use_own_registry();
     // No UI, profile or worker: other updater processes query the file they are
@@ -155,10 +157,13 @@ pub fn run() {
         engine_payload::recover_beside(&executable);
     }
 
-    let application = build_with_fallback(|hand_off| {
-        build_application(parsed.intent.clone(), parsed.smoke_test, hand_off)
-    })
-    .expect("failed to build LocalSR");
+    let application = match build_application(parsed.intent, parsed.smoke_test) {
+        Ok(application) => application,
+        Err(error) if hand_off::is_hand_off_failure(&error) => {
+            recover_from_failed_hand_off(&error, restarted)
+        }
+        Err(error) => panic!("failed to build LocalSR: {error:?}"),
+    };
 
     application.run(|app, event| {
         if matches!(&event, tauri::RunEvent::Exit) {
@@ -241,23 +246,15 @@ fn run_immediate_action(action: ImmediateAction) -> Option<i32> {
     }
 }
 
-/// The app, built once. `hand_off` registers the single-instance plugin.
-fn build_application(
-    initial_intent: LaunchIntent,
-    smoke_test: bool,
-    hand_off: bool,
-) -> tauri::Result<tauri::App> {
+/// The app. Build it at most once per process: the event loop it creates cannot be
+/// created again (see `hand_off`).
+fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::Result<tauri::App> {
     let context = app_context();
-    let builder = tauri::Builder::default();
-    // This plugin must be registered first. A second file-manager launch
-    // is folded into the existing queue instead of starting a competing
-    // worker and SQLite connection.
-    let builder = if hand_off {
-        builder.plugin(single_instance(&context.config().identifier))
-    } else {
-        builder
-    };
-    builder
+    tauri::Builder::default()
+        // This plugin must be registered first. A second file-manager launch
+        // is folded into the existing queue instead of starting a competing
+        // worker and SQLite connection.
+        .plugin(single_instance(&context.config().identifier))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -452,17 +449,24 @@ fn build_application(
         .build(context)
 }
 
-/// Build with the hand-off to a running instance, and without it when the plugin cannot reach
-/// the registered instance (it died or hangs, e.g. D-Bus `NoReply` after a crashed first start,
-/// #203): log that and start as a normal instance instead of failing. Any other error stays one.
-fn build_with_fallback<T>(mut build: impl FnMut(bool) -> tauri::Result<T>) -> tauri::Result<T> {
-    match build(true) {
-        Err(tauri::Error::PluginInitialization(plugin, reason)) if plugin == "single-instance" => {
-            eprintln!("LocalSR could not reach the running instance ({reason}); starting alone");
-            build(false)
+/// The single-instance plugin could not hand this launch to the instance that holds its
+/// D-Bus name, e.g. `NoReply` because that instance died during the call (#203). Start
+/// again in place once; if that fails the same way, stop rather than run a second host.
+fn recover_from_failed_hand_off(error: &tauri::Error, restarted: bool) -> ! {
+    match hand_off::recovery(hand_off::CAN_RESTART, restarted) {
+        hand_off::Recovery::Restart => {
+            eprintln!(
+                "LocalSR could not reach the instance already registered ({error}); starting again"
+            );
+            let error = hand_off::restart();
+            eprintln!("LocalSR could not start again: {error}");
         }
-        result => result,
+        hand_off::Recovery::Stop => eprintln!(
+            "LocalSR could not reach the instance already registered ({error}). \
+             Close the other LocalSR, or end its process, and start LocalSR again."
+        ),
     }
+    std::process::exit(1)
 }
 
 /// One running LocalSR at a time. A second start of this copy hands its files to it. A start
@@ -668,55 +672,6 @@ fn smoke_terminal_exit_code(worker_status: &str) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn plugin_error(plugin: &str) -> tauri::Error {
-        tauri::Error::PluginInitialization(plugin.into(), "NoReply".into())
-    }
-
-    #[test]
-    fn a_plugin_that_cannot_reach_the_running_instance_does_not_stop_the_start() {
-        let mut attempts = Vec::new();
-        let result = build_with_fallback(|hand_off| {
-            attempts.push(hand_off);
-            if hand_off {
-                Err(plugin_error("single-instance"))
-            } else {
-                Ok("alone")
-            }
-        });
-        assert_eq!(result.unwrap(), "alone");
-        assert_eq!(attempts, [true, false]);
-    }
-
-    #[test]
-    fn a_working_hand_off_builds_once() {
-        let mut attempts = 0;
-        let result = build_with_fallback(|hand_off| {
-            attempts += 1;
-            assert!(hand_off);
-            Ok(())
-        });
-        assert!(result.is_ok());
-        assert_eq!(attempts, 1);
-    }
-
-    #[test]
-    fn other_build_errors_are_not_retried() {
-        let mut attempts = 0;
-        let result: tauri::Result<()> = build_with_fallback(|_| {
-            attempts += 1;
-            Err(plugin_error("dialog"))
-        });
-        assert!(result.is_err());
-        assert_eq!(attempts, 1);
-        let mut alone_attempts = 0;
-        let failed: tauri::Result<()> = build_with_fallback(|_| {
-            alone_attempts += 1;
-            Err(plugin_error("single-instance"))
-        });
-        assert!(failed.is_err());
-        assert_eq!(alone_attempts, 2);
-    }
 
     #[test]
     fn forwarded_single_instance_arguments_skip_the_executable() {
