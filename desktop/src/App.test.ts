@@ -347,6 +347,7 @@ vi.mock('./lib/jobPlanClient', async (importOriginal) => {
       hasAudio: options.has_audio === null ? undefined : options.has_audio,
       maskedSteps: options.masked_steps ?? [],
       features: snapshot.engine?.features ?? [],
+      stepModels: snapshot.edit.step_models ?? [],
     });
   };
   planFetch.defaultImpl = defaultFetchPlan;
@@ -14041,6 +14042,402 @@ describe('Low light', () => {
       await user.click(screen.getByRole('button', { name: 'See it on this photo' }));
       await waitFor(() =>
         expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', true),
+      );
+    });
+  });
+});
+
+describe('Reflections', () => {
+  const GIB = 1024 ** 3;
+  const stored = (model = 'windowseat_q3') => ({ step: 'dereflect', model_id: model });
+  /**
+   * A photo at 4× on an engine that lists Reflections, on a card of `memory` GiB. The sizes
+   * named in `installed` are on the disk.
+   */
+  function glassSnapshot(memory = 16, installed: string[] = []): AppSnapshot {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.engine!.features.push('image_dereflect', 'stage_params_and_masks');
+    const cpu = snapshot.capabilities.devices.find((entry) => entry.type === 'cpu')!;
+    snapshot.capabilities.devices = [
+      {
+        ...cpu,
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'GeForce RTX',
+        total_memory: memory * GIB,
+        free_memory: (memory - 1) * GIB,
+        is_integrated: false,
+      },
+      cpu,
+    ];
+    snapshot.settings.device_id = 'cuda:0';
+    for (const model of snapshot.edit.step_models!) {
+      model.installed = installed.includes(model.model_id);
+    }
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 4,
+      output_format: 'jpg',
+      output_directory: '/Users/test/Desktop',
+    });
+    return snapshot;
+  }
+  /** `glassSnapshot` on a Mac of `memory` GiB. */
+  function glassMac(memory: number): AppSnapshot {
+    const snapshot = glassSnapshot(16);
+    const cpu = snapshot.capabilities.devices.find((entry) => entry.type === 'cpu')!;
+    snapshot.capabilities.devices = [
+      { ...snapshot.capabilities.devices[0], id: 'mps', type: 'mps', total_memory: memory * GIB },
+      cpu,
+    ];
+    snapshot.capabilities.system_ram_total = memory * GIB;
+    snapshot.settings.device_id = 'mps';
+    return snapshot;
+  }
+  const fixGroup = () => screen.getByRole('group', { name: 'Fix' });
+  const foot = () => document.querySelector('.panel-foot') as HTMLElement;
+  const box = () =>
+    screen.queryByRole('checkbox', { name: 'Reflections' }) as HTMLInputElement | null;
+  const rowOf = () => box()!.closest('.fix-row') as HTMLElement;
+  const value = () => within(rowOf()).queryByRole('button', { name: /^Reflections options/ });
+  const sizeGroup = () => screen.getByRole('radiogroup', { name: 'Model size' });
+  const size = (name: string) =>
+    within(sizeGroup()).getByRole('radio', { name }) as HTMLButtonElement;
+  const lastSteps = () =>
+    (api.saveSettings.mock.lastCall?.[0] as UiSettings | undefined)?.step_stages;
+  const TITLE =
+    'Removes reflections from a photo taken through glass: a shop window, a car window, a museum case, a picture frame.';
+
+  it('is the second checkbox of the group Fix after Dust & scratches, unticked, with Labs and the tip', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.engine!.features.push('image_repair');
+    const user = await mountWith(snapshot);
+    const boxes = within(fixGroup()).getAllByRole('checkbox');
+    expect(boxes[0]).toBe(screen.getByRole('checkbox', { name: 'Dust & scratches' }));
+    expect(boxes[1]).toBe(box());
+    expect(box()!.checked).toBe(false);
+    expect(within(rowOf()).getByText('Labs')).toBeTruthy();
+    expect(rowOf().getAttribute('title')).toBe(TITLE);
+    await user.click(screen.getByRole('button', { name: 'About Fix' }));
+    const tip = screen.getByRole('tooltip').textContent!;
+    expect(tip).toContain(
+      ' Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes, and the brightness of the photo can change a little. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. The Small size may remove strong reflections only partly.',
+    );
+    expect(tip).toContain(
+      ' Measured on a 16 GB graphics card: about 12 seconds for each part of the photo; most photos take two parts.',
+    );
+    expect(tip).not.toMatch(/2900|softer|12 tiles|16 parts/);
+  });
+
+  it('is not there for a video, without the feature or the sizes, or in Edit', async () => {
+    const clip = glassSnapshot();
+    clip.media = [video('clip', true)];
+    clip.settings.task = 'video';
+    await mountWith(clip);
+    expect(box()).toBeNull();
+    cleanup();
+
+    const noFeature = glassSnapshot();
+    noFeature.engine!.features = noFeature.engine!.features.filter(
+      (feature) => feature !== 'image_dereflect',
+    );
+    await mountWith(noFeature);
+    expect(box()).toBeNull();
+    cleanup();
+
+    const noSizes = glassSnapshot();
+    delete noSizes.edit.step_models;
+    await mountWith(noSizes);
+    expect(box()).toBeNull();
+    cleanup();
+
+    const edit = glassSnapshot();
+    edit.settings.task = 'edit';
+    await mountWith(edit);
+    expect(box()).toBeNull();
+  });
+
+  it('ticking on a 16 GB card stores Medium, shows 10.2 GB and names the plan line', async () => {
+    const user = await mountWith(glassSnapshot());
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q3')]));
+    expect(value()!.textContent?.trim()).toBe('WindowSeat · 10.2 GB');
+    expect(value()!.getAttribute('title')).toBe('WindowSeat · Medium · 10.2 GB');
+    expect(value()!.getAttribute('aria-label')).toBe('Reflections options, WindowSeat · 10.2 GB');
+    expect(await within(foot()).findByText('Reflections → Upscale 4×')).toBeTruthy();
+  });
+
+  it('ticking with the largest installed size that fits stores that size and asks for nothing', async () => {
+    const user = await mountWith(glassSnapshot(16, ['windowseat_q2']));
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q2')]));
+    expect(value()!.textContent?.trim()).toBe('WindowSeat');
+    expect(within(foot()).queryByText(/to download/)).toBeNull();
+    cleanup();
+    const both = await mountWith(glassSnapshot(16, ['windowseat_q2', 'windowseat_q4']));
+    await both.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q4')]));
+  });
+
+  it('a missing size asks for its download on the cost line, Start and the row title', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.settings.step_stages = [stored()];
+    await mountWith(snapshot);
+    expect(await within(foot()).findByText('10.2 GB to download')).toBeTruthy();
+    expect(
+      await screen.findByRole('button', { name: 'Download 10.2 GB, then upscale' }),
+    ).toBeTruthy();
+    expect(rowOf().getAttribute('title')).toBe(`${TITLE.slice(0, -1)} · 10.2 GB download`);
+  });
+
+  it('the popover has the model, the three sizes, the facts line and the note', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.settings.step_stages = [stored('windowseat_q4')];
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    const popover = screen.getByRole('group', { name: 'Reflections options' });
+    expect(within(popover).getByText('Reflections')).toBeTruthy();
+    expect(within(popover).getByText('WindowSeat')).toBeTruthy();
+    expect(
+      within(sizeGroup())
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent),
+    ).toEqual(['Small', 'Medium', 'Large']);
+    expect(size('Large').getAttribute('aria-checked')).toBe('true');
+    expect(size('Small').getAttribute('title')).toBe(
+      '7.9 GB download · needs 8 GB of GPU memory · may remove strong reflections only partly',
+    );
+    expect(size('Medium').getAttribute('title')).toBe(
+      '10.2 GB download · needs 12 GB of GPU memory',
+    );
+    expect(size('Large').getAttribute('title')).toBe(
+      '13.5 GB download · needs 16 GB of GPU memory',
+    );
+    const text = popover.textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('Labs · 13.5 GB download · needs 16 GB of GPU memory');
+    expect(text).toContain(
+      'Removes what the glass reflects: you, the room, buildings behind you. The brightness of the photo can change a little.',
+    );
+    expect(text).not.toMatch(/softer/);
+  });
+
+  it('pressing Small stores it, follows on the value and the cost line, keeps the popover open and downloads nothing', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.settings.step_stages = [stored('windowseat_q4')];
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    await user.click(size('Small'));
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q2')]));
+    expect(value()!.textContent?.trim()).toBe('WindowSeat · 7.9 GB');
+    expect(await within(foot()).findByText('7.9 GB to download')).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Reflections options' })).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Reflections options' }).textContent).toContain(
+      'Small may remove strong reflections only partly.',
+    );
+    expect(api.downloadModel).not.toHaveBeenCalled();
+  });
+
+  it('a 12 GiB card ticks Medium and has Large disabled with its title', async () => {
+    const user = await mountWith(glassSnapshot(12));
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q3')]));
+    await user.click(value()!);
+    expect(size('Medium').getAttribute('aria-checked')).toBe('true');
+    expect(size('Large').disabled).toBe(true);
+    expect(size('Large').getAttribute('title')).toBe('Needs 16 GB of GPU memory.');
+    expect(size('Small').disabled).toBe(false);
+  });
+
+  it('a 6 GiB card has the row disabled with its reason, and the tip says so', async () => {
+    const user = await mountWith(glassSnapshot(6));
+    expect(box()!.disabled).toBe(true);
+    expect(rowOf().classList.contains('disabled')).toBe(true);
+    expect(rowOf().getAttribute('title')).toBe(
+      'Not available on this device: Reflections needs a graphics card with 8 GB of memory.',
+    );
+    await user.click(screen.getByRole('button', { name: 'About Fix' }));
+    const tip = screen.getByRole('tooltip').textContent!;
+    expect(tip).toContain(
+      ' It is not available on this device: it needs a graphics card with 8 GB of memory.',
+    );
+    expect(tip).not.toContain('Measured on a 16 GB graphics card');
+  });
+
+  it('a stored size on a 6 GiB card stays ticked and enabled; the value does not open', async () => {
+    const snapshot = glassSnapshot(6);
+    snapshot.settings.step_stages = [stored('windowseat_q2')];
+    await mountWith(snapshot);
+    expect(box()!.checked).toBe(true);
+    expect(box()!.disabled).toBe(false);
+    expect(value()!.hasAttribute('disabled')).toBe(true);
+    expect(rowOf().getAttribute('title')).toBe(
+      'Not available on this device: Reflections needs a graphics card with 8 GB of memory.',
+    );
+  });
+
+  it('a stored size that is too heavy opens with it checked and asks for a smaller one', async () => {
+    const snapshot = glassSnapshot(12);
+    snapshot.settings.step_stages = [stored('windowseat_q4')];
+    const user = await mountWith(snapshot);
+    expect(rowOf().getAttribute('title')).toBe(
+      'Large needs 16 GB of GPU memory. Choose a smaller size.',
+    );
+    await user.click(value()!);
+    expect(size('Large').getAttribute('aria-checked')).toBe('true');
+    expect(size('Large').disabled).toBe(false);
+    expect(screen.getByRole('group', { name: 'Reflections options' }).textContent).toContain(
+      'Too heavy for this computer',
+    );
+  });
+
+  it('a stored size without the feature is ticked and its title says to update', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.engine!.features = snapshot.engine!.features.filter(
+      (feature) => feature !== 'image_dereflect',
+    );
+    snapshot.settings.step_stages = [stored()];
+    await mountWith(snapshot);
+    expect(box()!.checked).toBe(true);
+    expect(rowOf().getAttribute('title')).toBe(
+      'This engine cannot remove reflections. Update LocalSR.',
+    );
+    expect(value()!.hasAttribute('disabled')).toBe(true);
+  });
+
+  it('unticking forgets the size, ticking again takes the default again', async () => {
+    const snapshot = glassSnapshot();
+    snapshot.settings.step_stages = [stored('windowseat_q4')];
+    const user = await mountWith(snapshot);
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([]));
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q3')]));
+  });
+
+  it('leaves a stored repair, Low light and background alone and plans them in order', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q3']);
+    snapshot.engine!.features.push('image_repair', 'image_lowlight', 'image_background_removal');
+    snapshot.catalog.models.find((model) => model.model_id === 'cidnet_lowlight')!.installed = true;
+    snapshot.media = [{ ...image('photo', true), repair_marks: 2, repair_rev: 1 }];
+    const repair = { step: 'repair' };
+    const low = {
+      step: 'lowlight',
+      model_id: 'cidnet_lowlight',
+      params: { lowlight_strength: 0.5 },
+    };
+    const background = { step: 'remove_background', model_id: 'birefnet_general' };
+    snapshot.settings.step_stages = [background, low, repair];
+    const user = await mountWith(snapshot);
+    await user.click(box()!);
+    await waitFor(() =>
+      expect(lastSteps()).toEqual([background, low, repair, stored('windowseat_q3')]),
+    );
+    expect(
+      await within(foot()).findByText(
+        'Dust & scratches → Reflections → Low light → Background → Upscale 4×',
+      ),
+    ).toBeTruthy();
+    await user.click(box()!);
+    await waitFor(() => expect(lastSteps()).toEqual([background, low, repair]));
+  });
+
+  it('runs alone at Same size without Nothing to run', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q3']);
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    expect(await within(foot()).findByText('Reflections')).toBeTruthy();
+    expect(within(foot()).queryByText('Nothing to run')).toBeNull();
+    expect(
+      (screen.getByRole('button', { name: 'Restore selected' }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
+  it('is locked while a job runs', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q3']);
+    snapshot.settings.step_stages = [stored()];
+    snapshot.runtime.active_job_id = 'job-1';
+    await mountWith(snapshot);
+    expect(box()!.matches(':disabled')).toBe(true);
+    expect(value()!.matches(':disabled')).toBe(true);
+  });
+
+  it('the Plan sheet names WindowSeat, the size and Labs, with no arrows and no Change…', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q4']);
+    snapshot.settings.step_stages = [stored('windowseat_q4')];
+    const user = await mountWith(snapshot);
+    const sheet = await openPlanSheet(user);
+    const row = within(sheet)
+      .getAllByRole('listitem')
+      .find((item) => item.textContent?.includes('WindowSeat'))!;
+    expect(within(row).getByText('Reflections')).toBeTruthy();
+    expect(row.textContent).toContain('Large · Labs');
+    expect(within(row).queryByRole('button')).toBeNull();
+  });
+
+  it('a recipe or a workflow leaves the row as it is', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q3']);
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: 'Browse recipes…' }));
+    const dialog = screen.getByRole('dialog', { name: 'Recipes' });
+    await user.click(within(dialog).getByRole('button', { name: /^Low-light phone photo/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Use workflow' }));
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ recipe_recent: ['workflow.low-light'] }),
+      ),
+    );
+    expect(lastSteps()).toEqual([stored()]);
+    expect(box()!.checked).toBe(true);
+  });
+
+  it('See it on this photo turns the patch on', async () => {
+    const snapshot = glassSnapshot(16, ['windowseat_q3']);
+    snapshot.engine!.features.push('patch_preview');
+    snapshot.settings.preview_patch_shown = false;
+    snapshot.settings.step_stages = [stored()];
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    await user.click(screen.getByRole('button', { name: 'See it on this photo' }));
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', true),
+    );
+  });
+
+  describe('on a Mac', () => {
+    it('a 16 GB Mac ticks Small, with Medium and Large disabled and the Mac wording', async () => {
+      const user = await mountWith(glassMac(16));
+      expect(box()!.disabled).toBe(false);
+      await user.click(box()!);
+      await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q2')]));
+      await user.click(value()!);
+      expect(size('Small').getAttribute('aria-checked')).toBe('true');
+      expect(size('Medium').disabled).toBe(true);
+      expect(size('Medium').getAttribute('title')).toBe('Needs a Mac with 24 GB of memory.');
+      // Large is not offered on a Mac at all.
+      expect(size('Large').disabled).toBe(true);
+      expect(size('Large').getAttribute('title')).toBe('Not offered on a Mac.');
+      expect(size('Small').getAttribute('title')).toContain('needs 16 GB of memory');
+      expect(screen.getByRole('group', { name: 'Reflections options' }).textContent).toContain(
+        'needs 16 GB of memory',
+      );
+    });
+
+    it('a 24 GB Mac ticks Medium', async () => {
+      const user = await mountWith(glassMac(24));
+      await user.click(box()!);
+      await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q3')]));
+    });
+
+    it('an 8 GB Mac has the row disabled with the Mac wording', async () => {
+      await mountWith(glassMac(8));
+      expect(box()!.disabled).toBe(true);
+      expect(rowOf().getAttribute('title')).toBe(
+        'Not available on this Mac: Reflections needs 16 GB of memory.',
       );
     });
   });

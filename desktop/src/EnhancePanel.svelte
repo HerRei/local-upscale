@@ -11,6 +11,7 @@
   import RecipesMenu from './RecipesMenu.svelte';
   import VideoMemory from './VideoMemory.svelte';
   import { customModels } from './lib/customModels';
+  import { DEREFLECT_FAMILY } from './lib/dereflect';
   import {
     EDIT_FIT_LABELS,
     editExpert,
@@ -270,6 +271,7 @@
     if (stage.videoModel) return videoModelShortName(stage.videoModel);
     if (stage.interpolationModel) return stage.interpolationModel.name.split(' — ')[0];
     if (stage.audioModel) return stage.audioModel.name.split(' — ')[0];
+    if (stage.kind === 'dereflect') return DEREFLECT_FAMILY.label;
     if (stage.editModel) return editFamilyLabel(stage.editModel.family);
     if (stage.missing) return 'No model for this fix';
     if (stage.custom !== undefined) {
@@ -700,6 +702,8 @@
                 {settingsLocked}
                 {activeDevice}
                 devices={snapshot.capabilities.devices}
+                capabilities={snapshot.capabilities}
+                stepModels={snapshot.edit.step_models ?? []}
                 {openLibrary}
                 {toggleFix}
                 {seeFixOnPhoto}

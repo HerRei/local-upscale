@@ -32,6 +32,24 @@ export const dim: Scenario = {
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
 };
 
+/**
+ * A ready engine that can remove reflections and preview a part of a photo, on a 16 GB graphics
+ * card with no size of the model downloaded.
+ */
+export const glass: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_dereflect', 'stage_params_and_masks', 'patch_preview'],
+  devices: 'cuda',
+  memoryGb: 16,
+  settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+};
+
+/** `glass` on a 12 GB card: Large does not fit. */
+export const glassMid: Scenario = { ...glass, memoryGb: 12 };
+
+/** `glass` on a 6 GB card: no size fits. */
+export const glassSmall: Scenario = { ...glass, memoryGb: 6 };
+
 /** `dim` on a graphics card with 4 GB, too little for Low light. */
 export const dimSmall: Scenario = { ...dim, devices: 'cuda', memoryGb: 4 };
 

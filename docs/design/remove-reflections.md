@@ -17,7 +17,11 @@ The engine is built in parallel in this worktree. When this was written (2026-11
 change to the editing runtime was there, uncommitted: the options `--cond-file` and
 `--one-step` (`packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch`, applied by
 `scripts/build_edit_runtime.py` to the runtimes LocalSR builds itself, which are the Mac and
-Linux ones). The spec uses the names given for the rest and does not touch the engine's files:
+Linux ones). The engine and the host have since landed (`3fee58be`), and this spec was
+corrected against them and against the measurements on 2026-11-29: tiles are squares of the
+photo's short edge (most photos take two), a Mac was measured, Small fits a 16 GB Mac, Medium
+needs 24 GB and Large is not offered on a Mac, the sizes read 7.9, 10.2 and 13.5 GB, and a tick
+stores Medium where Large would also fit. The names of the engine and the host:
 
 | | Name |
 | --- | --- |
@@ -27,8 +31,11 @@ Linux ones). The spec uses the names given for the rest and does not touch the e
 | Engine feature | `image_dereflect` |
 | Parameters | none |
 
-Measured on 2026-11-28 (given to this spec, not run again for it), on a 16 GB RX 9060 XT. No
-Mac was measured; a Mac measurement follows.
+Measured on 2026-11-28 (given to this spec, not run again for it), on a 16 GB RX 9060 XT, and
+on a 16 GB M1 Pro Mac. The card: about 12 seconds per tile. The Mac: Small (Q2) runs there, with
+the VAE on the CPU, in about 2 minutes 40 seconds per tile; Medium needs a Mac with 24 GB and
+Large is not offered on a Mac (`min_unified_memory_gb` arrives as 0, which means "not on a
+Mac").
 
 | Size in the UI | Model | Download | Graphics memory | Per tile | Result |
 | --- | --- | --- | --- | --- | --- |
@@ -38,7 +45,7 @@ Mac was measured; a Mac measurement follows.
 
 Every size also needs the Qwen VAE (254 MB, the file the Qwen edit bundles use) and a
 conditioning file (5 MB). The UI prints what `formatBytes` (`src/lib/format.ts:1`) gives for
-the sum of a bundle's files: `13.5 GB`, `10.2 GB` and `8.0 GB` from the numbers above. These
+the sum of a bundle's files: `13.5 GB`, `10.2 GB` and `7.9 GB` from the numbers above. These
 three strings are used in this spec; the build prints the catalog's bytes.
 
 | | |
@@ -47,27 +54,27 @@ three strings are used in this spec; the build prints the catalog's bytes.
 | How it runs | no prompt, no seed, one model step with a fixed learned conditioning, on the bundled editing runtime |
 | What it removes | the photographer and reflected buildings in shop windows |
 | What it leaves | a photo that shows only a reflection is left mostly as it is |
-| Side effects | the whole picture gets 6 to 8 levels brighter; the Qwen VAE softens fine detail (about 4 dB); a tile seam was seen once |
+| Side effects | the brightness can change a little (6 to 8 levels brighter on the test photos); the engine keeps full detail outside the reflections (a masked mix); strong reflections can be removed only partly by Small; a tile seam was seen once |
 | Where | the bundled editing runtime must support the flags: Mac and Linux at first, Windows later |
 
-**Tiles.** The photo is processed in square tiles of at least 768 px, at most 4 per axis, with
-64 px or more of overlap, each resized to 768 px for the model and blended. Read as: the tile
-side is `max(768, ceil((long edge + 3 × 64) / 4))`, and an axis of length `e` has
-`max(1, ceil((e − 64) / (side − 64)))` tiles. That gives:
+**Tiles.** The photo is processed as its authors do (`TilingDataset`; the rule is in
+`tests/fixtures/dereflect_grid.json`): square tiles of the photo's short edge, never under
+768 px, at most 4 per axis with 64 px or more of overlap, each resized to 768 px for the model
+and blended. A photo with a long edge of at most 4 times its short edge, so almost every photo,
+has two tiles, a 12 MP photo of 4032 × 3024 two tiles of 3024 px, a square photo one. Panoramas
+take more (4000 × 1000 five, 12000 × 1000 thirteen). That gives:
 
-| Photo | Tiles | The model sees | Large, the step alone |
-| --- | --- | --- | --- |
-| 1024 × 768 | 2 × 1 = 2 | full size | about 23 s (the measured number) |
-| 12 MP, 4032 × 3024 | 4 × 3 = 12 | 73 % of the size (tiles of 1056 px) | about 2:19 |
-| 24 MP, 6000 × 4000 | 4 × 3 = 12 | 50 % (tiles of 1548 px) | about 2:19 |
-| a square of 2880 px or more | 4 × 4 = 16 | 2880 px at most | about 3:06 |
+| Photo | Tiles | Large, the step alone |
+| --- | --- | --- |
+| 1024 × 768 | 2 | about 23 s |
+| 12 MP, 4032 × 3024 | 2 | about 23 s |
+| a square of 3000 px | 1 | about 12 s |
+| a panorama of 4000 × 1000 | 5 | about 1 minute |
 
-Two things follow and shape the design. The step never takes more than 16 tiles, about three
-minutes on that card, whatever the megapixels. And the model never sees more than about
-2880 px per axis (4 × 768 − 3 × 64): a larger photo is worked on at a reduced size and
-enlarged again, which softens it beyond the VAE's 4 dB. The tile count the UI uses comes from
-the engine's function through one host mirror ("Time and progress"), so a different reading of
-the rule changes these examples and no code.
+The time depends on the tiles and not on the megapixels, so it is the same for a small and a
+large photo. The UI never states a tile count of its own: the host mirrors the rule
+(`src-tauri/src/dereflect.rs`, tested against the engine's fixture) and the engine reports
+`completed_tiles` and `total_tiles` while it runs. The host never picks a size of the model.
 
 What exists and is not rebuilt: `step_stages` in the settings and the start request, a step's
 plan row in both planners (`stepStageRow`, `src/lib/plan.ts:381`; `step_stage_row`,
@@ -92,22 +99,22 @@ the library (`src/ModelLibrary.svelte:987-1032`), tile progress with a remaining
 | --- | --- | --- |
 | Fix row, Edit preset or tool | A Fix row on a photo. The earlier research is confirmed. | A reflection is something wrong with the picture, which is what the Fix list holds. As a row it runs at the original size, before the fixes and the upscale, in one job with them, and gets its plan line, cost line, download and patch chip from what exists. An Edit preset would be wrong three times: Edit is the task with a prompt, steps and a seed, and this model has none of them; Edit shrinks the photo to its edit size, and this model works in tiles on the photo as it is; and Edit is a task of its own, so the upscale could not follow in the same job. A tool in the viewer has nothing to hold: there is no paint and no region. |
 | Name **(deviation from the research)** | `Reflections`, not `Remove reflections`. | The Fix list names what is wrong with the picture (`Blur`, `Noise`, `Dust & scratches`, `Low light`; `low-light.md`, "Name"). `Remove` is the word of a segment in `Backgr.`, not of a row. The short name also leaves room for the tag and the value at 340 px and keeps the plan line short. See open question 1. |
-| Labs | The row carries the `Labs` tag; the library says `Labs` on the three sizes. | One convention (`enhance-panel.md:1038`). It is new, measured on one machine, not measured on a Mac, and has known side effects. |
+| Labs | The row carries the `Labs` tag; the library says `Labs` on the three sizes. | One convention (`enhance-panel.md:1038`). It is new, measured on one card and one Mac, and has known side effects. |
 | Where in the list | Second: after `Dust & scratches`, before `Low light`. Always shown, never behind `More fixes`. | The list is in run order (`fixRowOrder`, `fixRows.ts:378`); see "Order". If it were not a common row, it and `Colour` would be two hidden rows and `Colour` would move behind `More fixes (2)` (`splitFixRows`, `fixRows.ts`). |
-| Value | The model's name, `WindowSeat`, and ` · 13.5 GB` while it is not downloaded. | "A ticked row names its model" (the Fix tip, `FixList.svelte:292`). The size's name stays in the popover: `Large` beside `Reflections` would read as large reflections. |
-| Control | One: the model's size, `Small` / `Medium` / `Large`, three segments in the row's popover. | The three sizes take the same time and differ in download (8.0, 10.2, 13.5 GB), memory and, for Small, a little in the result. Someone with a 16 GB card and a slow line must be able to take 8 GB in place of 13.5. Three segments in a row popover are what Stabilise has. |
-| Size chosen on the tick | The largest size already downloaded that fits this computer; with none downloaded, the largest that fits. Nothing changes it afterwards but the user. | A tick never asks for a download when a usable size is on disk. Without one, the best result that fits, as Edit recommends the largest bundle that fits on a card (`recommendAnyEditModel`, `editing.ts:206`). See open question 2. |
-| No strength | No slider, no blend with the original. | Half a reflection is still a reflection: a blend brings back what was removed at half opacity. The model has no strength of its own. The result also differs from the original everywhere a little (brighter, softer), so a blend is not "less of the fix". |
+| Value | The model's name, `WindowSeat`, and the chosen size's download (` · 10.2 GB`) while it is not downloaded. | "A ticked row names its model" (the Fix tip, `FixList.svelte:292`). The size's name stays in the popover: `Large` beside `Reflections` would read as large reflections. |
+| Control | One: the model's size, `Small` / `Medium` / `Large`, three segments in the row's popover. | The three sizes take the same time and differ in download (7.9, 10.2, 13.5 GB), memory and, for Small, in the result (strong reflections can stay in part). Someone with a 16 GB card and a slow line must be able to take 7.9 GB in place of 13.5, and a 16 GB Mac can run only Small. Three segments in a row popover are what Stabilise has. |
+| Size chosen on the tick | The largest size already downloaded that fits this computer; with none downloaded, Medium where it fits, else Small. Large stays selectable in the popover where it fits. Nothing changes it afterwards but the user. | A tick never asks for a download when a usable size is on disk. Without one, Medium: the owner decided that 10.2 GB is the right default and Large a choice (open question 2). On a 16 GB Mac Medium does not fit and Small is stored. |
+| No strength | No slider, no blend with the original. | Half a reflection is still a reflection: a blend brings back what was removed at half opacity. The model has no strength of its own. The result also can differ from the original a little in brightness, so a blend is not "less of the fix". |
 | No prompt, steps, seed | Not shown anywhere. | The model has none. |
 | Download | With the first start that has the row ticked. Nothing downloads on the tick. The size is in the row's value, the cost line and the Start label. The three sizes can also be downloaded ahead in the library. | The rule of every fix, and what Qwen in Edit does with 12.4 GB (`fast-edit-and-large-marks.md`, "The 850 MB file"). |
 | Order | `Dust & scratches`, `Reflections`, `Low light`, `Background`, then Blur, JPEG, Noise, Colour, the upscale, Faces. | See "Order". |
 | A computer that cannot run it | Too little memory for `Small`, or no graphics the editing runtime uses: the row stays, disabled and unticked, with the reason in its `title` and in the Fix tip. | As Low light (`low-light.md`, "A device that cannot run it"): rows never move, and the reason says what is missing. |
-| An engine without the feature | No row. That is Windows at first, an older engine, and a Mac until its numbers exist. | "Shows when" of every step row. A disabled row there could only say "not yet", for which the release notes are the place; the Windows panel and its screenshots stay as they are. See open question 5. |
-| Time | The cost line shows `about 2:35` once this computer has finished two runs with the same plan. Before that, no time. The Fix tip carries the measured numbers as what they are. | The existing rule (`typical_seconds_per_unit`, `src-tauri/src/queue_timing.rs:186`; `fast-edit-and-large-marks.md`, "Time"). One card was measured; a number for every other would be invented. |
-| Progress | `Step 1 of 3 · Reflections` and under it `3 of 12 tiles · ETA ≈ 1:44`. | Both exist; the step reports its tiles as the upscaler does. |
-| Preview patch | A chip `Reflections`. Under `Automatic` the step never runs by itself: the patch waits for `Update preview`, with the time when one is known. | One tile takes about 12 s and loads up to 13 GB into graphics memory. `Automatic` runs by itself what should take 5 s or less. |
+| An engine without the feature | No row. That is Windows in 0.7.0 (the bundled runtime there lacks the flags) and an older engine. | "Shows when" of every step row. A disabled row there could only say "not yet", for which the release notes are the place; the Windows panel and its screenshots stay as they are. See open question 5. |
+| Time | The cost line shows a time, for example `about 0:45`, once this computer has finished two runs with the same plan. Before that, no time. The Fix tip carries the measured numbers as what they are. | The existing rule (`typical_seconds_per_unit`, `src-tauri/src/queue_timing.rs:186`; `fast-edit-and-large-marks.md`, "Time"). One card and one Mac were measured; a number for every other would be invented, so times are said only when this computer measured them (the Fix tip carries the two measured ones). |
+| Progress | `Step 1 of 3 · Reflections` and under it `1 of 2 tiles · ETA ≈ 0:12`. | Both exist; the step reports its tiles as the upscaler does. |
+| Preview patch | A chip `Reflections`. Under `Automatic` the step never runs by itself: the patch waits for `Update preview`, with the time when one is known. | One tile takes about 12 s and loads up to 13 GB into graphics memory (on a Mac a tile takes about 2 minutes 40 seconds). `Automatic` runs by itself what should take 5 s or less. |
 | Several photos | One size for every photo of the start. A photo with this step always runs as a job of its own. A video in the same queue ignores the tick. | The step needs most of the graphics memory; photo batches are for small models. |
-| Model library | The three sizes are listed as a family, `WindowSeat`, at the end of `Fix noise, blur, JPEG, colour`, with the rows of the Qwen family. They can be downloaded ahead and removed. The size is chosen in the row, not here. | It is a Fix row's model, so it is listed with the fix models. Unlike HVI-CIDNet, BiRefNet and MI-GAN, which are hidden until installed because there is nothing to choose, here a download of 8 to 13.5 GB is worth doing ahead. |
+| Model library | The three sizes are listed as a family, `WindowSeat`, at the end of `Fix noise, blur, JPEG, colour`, with the rows of the Qwen family. They can be downloaded ahead and removed. The size is chosen in the row, not here. | It is a Fix row's model, so it is listed with the fix models. Unlike HVI-CIDNet, BiRefNet and MI-GAN, which are hidden until installed because there is nothing to choose, here a download of 7.9 to 13.5 GB is worth doing ahead. |
 | Plan line | `Reflections`. | The plan line names what is removed (`Blur`, `Noise`). |
 | File name | Alone at Same size, the result ends in `_dereflected`. | `_cutout`, `_repaired` and `_brightened` exist for the same case (`output_ending`, `src-tauri/src/commands.rs:6693`). |
 | Video | No row. | The step's `media` is `image`. |
@@ -116,7 +123,7 @@ the library (`src/ModelLibrary.svelte:987-1032`), tile progress with a remaining
 
 ## Layout
 
-### Photo, Reflections ticked, nothing downloaded, a 16 GB card
+### Photo, Reflections ticked, nothing downloaded, a 16 GB card (Medium is stored)
 
 ```
 ┌──────────────────────────────────────────────────────┐
@@ -128,7 +135,7 @@ the library (`src/ModelLibrary.svelte:987-1032`), tile progress with a remaining
 ├──────────────────────────────────────────────────────┤
 │ Fix ?                                                │
 │ [ ] Dust & scratches                                 │
-│ [✓] Reflections         Labs  WindowSeat · 13.5 GB ▾ │
+│ [✓] Reflections         Labs  WindowSeat · 10.2 GB ▾ │
 │ [ ] Low light                                   Labs │
 │ [ ] Blur                                             │
 │ [ ] JPEG artifacts                                   │
@@ -143,18 +150,19 @@ the library (`src/ModelLibrary.svelte:987-1032`), tile progress with a remaining
 ╞══════════════════════════════════════════════════════╡
 │ Reflections → Noise → Upscale 2×                   ▸ │
 │ Output     JPEG 98 · Desktop                       ▸ │
-│                                13.5 GB to download ? │
+│                                10.2 GB to download ? │
 └──────────────────────────────────────────────────────┘
- status bar, unchanged:    [ Download 13.5 GB, then upscale ]
+ status bar, unchanged:    [ Download 10.2 GB, then upscale ]
 ```
 
 The tag sits where `Low light` has it: after the name, before the value
 (`FixList.svelte:358-360`). Once the model is installed the value reads `WindowSeat`. After
-two finished runs of this plan the cost line reads `about 2:35`.
+two finished runs of this plan the cost line shows a time.
 
 ### The popover
 
-230 px, as every row popover. Head, model, sizes, one line of facts, one note, link:
+230 px, as every row popover. Head, model, sizes, one line of facts, one note, link (drawn with
+`Large` chosen):
 
 ```
 │ [✓] Reflections         Labs  WindowSeat · 13.5 GB ▾ │
@@ -167,8 +175,8 @@ two finished runs of this plan the cost line reads `about 2:35`.
 ├─────────────────────│ Removes what the glass       │─┤
 │ RESULT              │ reflects: you, the room,     │ │
 │ Size ?     [ Same ][│ buildings behind you. The    │ │
-│ Quality ?  [● Quick │ whole photo gets a little    │ │
-│            LocalSR P│ brighter and softer.         │ │
+│ Quality ?  [● Quick │ brightness of the photo can  │ │
+│            LocalSR P│ change a little.             │ │
 │ Backgr. ?  [● Keep  │         See it on this photo │ │
 │                     └──────────────────────────────┘ │
 ```
@@ -218,7 +226,7 @@ After the group's own rows, with the markup of a family in `Edit with a prompt`
 ```
  WindowSeat              Removes reflections from photos taken through glass
  ┌──────────────────────────────────────────────────┐
- │ Small  Q2                                 8.0 GB │
+ │ Small  Q2                                 7.9 GB │
  │ Needs 8 GB of GPU memory · Labs                  │
  ├──────────────────────────────────────────────────┤
  │ Medium  Q3                               10.2 GB │
@@ -251,10 +259,10 @@ the run: the step runs where Edit runs.
 | State | Row | Foot, Start, patch |
 | --- | --- | --- |
 | Not ticked | checkbox, name, `Labs` | nothing about the model |
-| Ticked, size not downloaded | value `WindowSeat · 13.5 GB`; row `title` ends ` · 13.5 GB download` | plan line has `Reflections`; cost line `13.5 GB to download`; Start `Download 13.5 GB, then upscale` (`then restore` at Same size); patch chip `↓ Reflections` and the button `Download 13.5 GB and preview` |
+| Ticked, size not downloaded | value `WindowSeat · 10.2 GB` (Medium, the size a tick stores on a 16 GB card); row `title` ends ` · 10.2 GB download` | plan line has `Reflections`; cost line `10.2 GB to download`; Start `Download 10.2 GB, then upscale` (`then restore` at Same size); patch chip `↓ Reflections` and the button `Download 10.2 GB and preview` |
 | Downloading | value `WindowSeat`; the popover stays usable. While Start waits for the download, the job that follows uses the size that is checked when it begins; choosing another size no longer waits for this file (as Quality in Edit, `fast-edit-and-large-marks.md`, "States") | the status bar's download line; a second Start is refused with `Wait for the download to finish.` |
 | Ready | value `WindowSeat` | nothing; the patch offers `Update preview` |
-| Download failed or offline | value `WindowSeat · 13.5 GB` | the failure line of any download, with its retry; Start waits for the model. A part that was fetched is kept and the next try continues from it (`withKeptBytes`, `plan.ts:649`) |
+| Download failed or offline | value `WindowSeat · 10.2 GB` | the failure line of any download, with its retry; Start waits for the model. A part that was fetched is kept and the next try continues from it (`withKeptBytes`, `plan.ts:649`) |
 | Not enough disk space | as "not downloaded" | the download's own sentence (`disk_room.rs:183`) |
 | Size removed in the library while ticked | as "not downloaded"; the stored size stays | |
 | Another size chosen in the popover | value and cost follow at once; nothing downloads until Start | |
@@ -263,7 +271,7 @@ the run: the step runs where Edit runs.
 | The stored size is too heavy here, a smaller one fits | ticked; the value opens with the stored size still checked, its facts line reading `Too heavy for this computer`; row `title` `Large needs 16 GB of GPU memory. Choose a smaller size.` | as above |
 | Engine lacks the feature, stored | ticked, can be unticked; the value does not open; row `title` `This engine cannot remove reflections. Update LocalSR.` | the host refuses the start: `This engine cannot run Reflections. Update LocalSR.` (`validate_step_stages_engine`, `commands.rs:5361`) |
 | Locked (`settingsLocked`) | disabled with the body's `fieldset`; the value stays readable and does not open | |
-| Running | | `Step 1 of 3 · Reflections` in the viewer, the status bar and on the plan line; under it `Preparing WindowSeat · Q4.`, then `3 of 12 tiles · ETA ≈ 1:44` |
+| Running | | `Step 1 of 3 · Reflections` in the viewer, the status bar and on the plan line; under it `Preparing WindowSeat · Q4.`, then `1 of 2 tiles · ETA ≈ 0:12` |
 | Cancelled while it runs | | the job stops inside the tile; nothing of the step is kept |
 | Same size, nothing else ticked | | plan line `Reflections`; no `Nothing to run`; Start `Restore selected`; the file ends in `_dereflected` |
 
@@ -277,8 +285,8 @@ measured.
 
 `Dust & scratches → Reflections → Low light → Background → Blur, JPEG, Noise, Colour → Upscale → Faces`.
 
-The step changes the whole picture a little (brighter, softer) and looks at it in tiles of up
-to a quarter of its long edge. That decides every place:
+The step can change the brightness of the picture a little and looks at it in tiles of its
+short edge. That decides every place:
 
 | Against | Reflections runs | Reason |
 | --- | --- | --- |
@@ -287,7 +295,7 @@ to a quarter of its long edge. That decides every place:
 | Backgr. | before | The subject is found on the picture; a reflected photographer across the subject would bend its outline. The model then also never gets a picture with a new transparent area. |
 | Blur, JPEG artifacts, Noise | before | The VAE softens fine detail and changes grain and compression blocks. Fixes that ran first would have part of their work undone; after it they work on the picture as it will be. A step row can only run before all fixes or after the main model (`stepStage`, `src/lib/steps.ts:130-133`), so "between the fixes" is not on offer anyway. |
 | Colour | before | DDColor colours the picture it is given: a framed black-and-white print is cleared of its reflection first. |
-| Upscale | before | The model sees at most about 2880 px per axis. After a 4× upscale almost every photo would be far above that and be worked on at a fraction of its size, which would throw away what the upscaler made. Before it, the softening goes into an upscaler that is built for soft input. |
+| Upscale | before | The model sees every tile at 768 px. After a 4× upscale the tiles would be far larger and be worked on at a fraction of their size, which would throw away what the upscaler made. Before it, whatever the model changes goes into an upscaler that is built for soft input. |
 | Faces | before | As every fix. Faces after the upscale also repairs small faces that the VAE softened. |
 
 In the registry that is phase `cleanup` between `repair` and `lowlight`
@@ -302,7 +310,7 @@ follow without code of their own.
 | Where | String |
 | --- | --- |
 | Row | `Reflections`, tag `Labs` |
-| Row `title` | `Removes reflections from a photo taken through glass: a shop window, a car window, a museum case, a picture frame.` and, while the chosen size is missing, the final stop replaced by ` · 13.5 GB download` (as `rowTitle` does for Low light, `FixList.svelte:191-193`) |
+| Row `title` | `Removes reflections from a photo taken through glass: a shop window, a car window, a museum case, a picture frame.` and, while the chosen size is missing, the final stop replaced by ` · 10.2 GB download` (the stored size's download) (as `rowTitle` does for Low light, `FixList.svelte:191-193`) |
 | Row `title`, not available, a graphics card that is too small | `Not available on this device: Reflections needs a graphics card with 8 GB of memory.` (the smallest size's `min_vram_gb`) |
 | Row `title`, not available, a Mac that is too small | `Not available on this Mac: Reflections needs 16 GB of memory.` (the smallest size's `min_unified_memory_gb`; the number here is an example) |
 | Row `title`, not available, no graphics the runtime uses | `Not available on this device: Reflections needs Apple Silicon or a CUDA or ROCm graphics card.` |
@@ -314,39 +322,39 @@ follow without code of their own.
 | Popover head | `Reflections` |
 | Popover, model line | `Model` `WindowSeat` |
 | Segments | `Small`, `Medium`, `Large` (radios; the group's accessible name is `Model size`) |
-| Segment `title`, fits | `8.0 GB download · needs 8 GB of GPU memory · a little weaker than the other two` · `10.2 GB download · needs 12 GB of GPU memory` · `13.5 GB download · needs 16 GB of GPU memory`; `Installed` in place of the download once it is on disk; on a Mac `needs 24 GB of memory` |
-| Segment `title`, does not fit (disabled) | `Needs 16 GB of GPU memory.` · on a Mac `Needs a Mac with 24 GB of memory.` |
+| Segment `title`, fits | `7.9 GB download · needs 8 GB of GPU memory · may remove strong reflections only partly` · `10.2 GB download · needs 12 GB of GPU memory` · `13.5 GB download · needs 16 GB of GPU memory`; `Installed` in place of the download once it is on disk; on a Mac `needs 16 GB of memory` for Small and `needs 24 GB of memory` for Medium; Large is not offered on a Mac |
+| Segment `title`, does not fit (disabled) | `Needs 16 GB of GPU memory.` · on a Mac `Needs a Mac with 24 GB of memory.` · Large, which has no Mac number: `Not offered on a Mac.` |
 | Popover, facts line | `Labs`, then `13.5 GB download` while missing, then `needs 16 GB of GPU memory`, joined with ` · ` as a fix's line is (`FixList.svelte:323-334`); on a Mac that it fits but mostly fills, `Needs most of the memory` (`EDIT_FIT_LABELS.heavy`, `editing.ts:86`); for a stored size that does not fit, `Too heavy for this computer` |
-| Popover, note | `Removes what the glass reflects: you, the room, buildings behind you. The whole photo gets a little brighter and softer.` |
+| Popover, note | `Removes what the glass reflects: you, the room, buildings behind you. The brightness of the photo can change a little.` and, while Small is chosen, ` Small may remove strong reflections only partly.` |
 | Popover link | `See it on this photo`, when a photo is open and the preview patch is on offer |
-| Fix tip, photo, row offered, added before the Low light sentence | ` Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes and makes the whole photo a little brighter and softer. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. A photo of more than about 2900 pixels on its long edge is worked on at a reduced size and comes out softer.` |
-| Fix tip, measured sentence, a card with its own memory | ` Measured on a 16 GB graphics card: about 12 seconds for each of up to 16 parts of the photo, about 2 minutes 20 for a 12 MP photo.` |
-| Fix tip, measured sentence, Mac | none until a Mac is measured; then one sentence of the same form |
+| Fix tip, photo, row offered, added before the Low light sentence | ` Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes, and the brightness of the photo can change a little. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. The Small size may remove strong reflections only partly.` |
+| Fix tip, measured sentence, a card with its own memory | ` Measured on a 16 GB graphics card: about 12 seconds for each part of the photo; most photos take two parts.` |
+| Fix tip, measured sentence, Mac | ` Measured on a 16 GB Mac with Small: about 2 minutes 40 seconds for each part of the photo; most photos take two parts.` |
 | Fix tip, added when not available | ` It is not available on this device: it needs a graphics card with 8 GB of memory.` and the two other forms of the row's `title` |
 | Plan line | `Reflections` |
 | Plan line, accessible name | `Plan: Reflections, Noise, Upscale 2×` |
 | Plan sheet row | stage `Reflections`, name `WindowSeat`, note line `Large · Labs` (with ` · Needs most of the memory` or ` · Too heavy for this computer` when that applies) |
-| Cost line | `13.5 GB to download` (the sum, when other models are missing too) · `about 2:35` |
-| Start | `Download 13.5 GB, then upscale` · `Download 13.5 GB, then restore` at Same size |
+| Cost line | `10.2 GB to download` (the sum, when other models are missing too) · a time, only once measured on this computer |
+| Start | `Download 10.2 GB, then upscale` · `Download 10.2 GB, then restore` at Same size |
 | Step label while running | `Step 1 of 3 · Reflections` |
-| Status detail while running | `Preparing WindowSeat · Q4.`, then `3 of 12 tiles · ETA ≈ 1:44` (the existing texts, `workerEvents.ts:264`, `:332`) |
+| Status detail while running | `Preparing WindowSeat · Q4.`, then `1 of 2 tiles · ETA ≈ 0:12` (the existing texts, `workerEvents.ts:264`, `:332`) |
 | Step chip after a job | `Reflections`, `title` `The picture with the reflections removed` |
 | Patch chip | `Reflections`; done `title` `After Reflections · 12 s`; missing `↓ Reflections`, `title` `WindowSeat is not downloaded.` |
-| Patch button | `Update preview · about 14 s` · `Update preview` before a time is known · `Download 13.5 GB and preview` |
+| Patch button | `Update preview · about 14 s` · `Update preview` before a time is known · `Download 10.2 GB and preview` |
 | Engine, not enough free memory (suggested; shown in `Last error`) | `Reflections needs about 12.9 GB of free graphics memory, and 9.4 GB is free now. Close other apps that use the graphics card and start again, or choose a smaller size in the Reflections row.` |
 | Library, family head | `WindowSeat`, then `Removes reflections from photos taken through glass` |
 | Library row | name `Small`, `Medium` or `Large`, small `Q2`, `Q3` or `Q4`; second line `Needs 8 GB of GPU memory · Labs` (on a Mac `Needs 16 GB of memory`; when it does not fit `Needs a Mac with 24 GB`, as the edit rows, `ModelLibrary.svelte:1009-1015`); right the size and `Installed`, `Waiting`, `Downloading` or `Failed`; the pill `Chosen` on the size the ticked row uses |
 | Library details, head | `WindowSeat · Q4` (the catalog `name`); under it `Removes reflections · 3 files` |
-| Library details, text | `Removes reflections from photos taken through glass, for the Reflections fix. WindowSeat is an add-on by its authors for Qwen Image Edit 2509; LocalSR merged the two and made three sizes of the result. It works without a prompt. Small is a little weaker than Medium and Large.` |
+| Library details, text | `Removes reflections from photos taken through glass, for the Reflections fix. WindowSeat is an add-on by its authors for Qwen Image Edit 2509; LocalSR merged the two and made three sizes of the result. It works without a prompt. Small may remove strong reflections only partly.` |
 | Library facts | `Download` `13.5 GB` · `Needs` `16 GB GPU memory` (on a Mac `24 GB memory`) |
 | Library details, list | License `Apache-2.0`, author and Source from the catalog; `Format` `GGUF Q4 · 3 files`; integrity and rights as an edit model; the `Labs` pill |
 | Library buttons | `Download 13.5 GB` · `✓ Installed · integrity checked before use` · `Remove from this computer`. No `Use for this job`. |
 | Library, under Remove while the ticked row uses this size | `Reflections uses this model. Removing it means downloading 13.5 GB again.` (the existing line, `ModelLibrary.svelte:2011-2013`) |
 | Library, `Installed` group | name `WindowSeat · Q4`, role `Removes reflections · 3 files` |
 | File name, alone at Same size | `IMG_2041_dereflected.jpg` |
-| `CHANGELOG.md`, 0.7.0 | `**Remove reflections (Labs).** A photo gets a Reflections row in the Fix list, after Dust & scratches. Tick it for a photo taken through glass (a shop window, a car window, a museum case, a picture frame): what the glass reflects is removed before the other fixes and the upscale, with WindowSeat. It needs no prompt. The model comes in three sizes, 8.0, 10.2 and 13.5 GB, chosen in the row; LocalSR picks the largest that fits your graphics memory and downloads it with the first start that uses it. It runs in up to 16 tiles of about 12 seconds each on a 16 GB graphics card. The whole photo gets a little brighter and softer, and a photo of more than about 2900 pixels on its long edge is worked on at a reduced size. The preview patch has a Reflections chip that updates when you click Update preview. On Mac and Linux, with a graphics card of 8 GB or more; not on Windows yet. Not for video, and not saved in recipes.` |
+| `CHANGELOG.md`, 0.7.0 | `**Remove reflections (Labs).** A photo gets a Reflections row in the Fix list, after Dust & scratches. Tick it for a photo taken through glass (a shop window, a car window, a museum case, a picture frame): what the glass reflects is removed before the other fixes and the upscale, with WindowSeat. It needs no prompt. The model comes in three sizes, 7.9, 10.2 and 13.5 GB, chosen in the row; LocalSR picks the largest one you already have that fits, else Medium where it fits, else Small, and downloads it with the first start that uses it. Most photos take two tiles of about 12 seconds each on a 16 GB graphics card, and about 2 minutes 40 seconds each on a 16 GB Mac, where only Small runs (Medium needs 24 GB; Large is not offered on a Mac). The brightness of the photo can change a little, and Small may remove strong reflections only partly. The preview patch has a Reflections chip that updates when you click Update preview. On Mac and Linux, with a graphics card of 8 GB or more or a Mac with 16 GB; not on Windows yet. Not for video, and not saved in recipes.` |
 
-Sizes read `13.5 GB` everywhere, as `formatBytes` prints them. Memory reads `16 GB of GPU
+Sizes read `7.9 GB`, `10.2 GB` and `13.5 GB`, as `formatBytes` prints them. Memory reads `16 GB of GPU
 memory`, the catalog's `min_vram_gb`, in the words the edit rows use; the measured 12.9 GiB
 appears only in the engine's own text.
 
@@ -413,7 +421,7 @@ no size by its name: the catalog's minimums are the whole rule.
   `EnhancePanel.svelte:693-715`. The device is `editDevice(capabilities, settings)`.
 - Ticking, in `toggleRow` (`:217-242`): `updateSettings({ step_stages:
   withStepStage(settings.step_stages, 'dereflect', dereflectStage(dereflectDefault(…))) })`,
-  which stores `{ step: 'dereflect', model_id: 'windowseat_q4' }`. Unticking passes `null` and
+  which stores `{ step: 'dereflect', model_id: 'windowseat_q3' }` on a 16 GB card. Unticking passes `null` and
   forgets the size, as Low light forgets its strength. Other entries keep their place.
 - A fourth value branch beside those at `:374`, `:415` and `:478`: `ticked && row.sizes`.
   Trigger: `fix-value`, the value of the Copy table, the chevron. `disabled` when
@@ -442,7 +450,7 @@ no size by its name: the catalog's minimums are the whole rule.
   `role: 'step'`, `label` from the registry, `editModel: bundle`, with `installed`,
   `canDownload`, `needsFile` and `sizeBytes` as the `edit_addon` stage sets them
   (`plan.ts:325-334`). Not found (the catalog lost the id), `missingStage`, and Start waits.
-- Because the stage carries an `editModel`, the cost line, `Download 13.5 GB, then upscale`,
+- Because the stage carries an `editModel`, the cost line, `Download 10.2 GB, then upscale`,
   the download line, the patch's `↓` chip and `stepStagesReady` work as they are. Nothing is
   wired by hand.
 - The host's planner does the same in `step_stage_row` (`job_plan.rs:342`) with
@@ -484,7 +492,7 @@ its id, so the detail reads `Preparing WindowSeat · Q4.`.
   finished jobs with the same plan, size of model and hardware.
 - **Units.** `work_profile` (`queue_timing.rs:5`) counts a job's work in the upscaler's tiles.
   A job whose stages include `dereflect` is counted in this step's tiles in their place:
-  `dereflect_tiles(width, height)`, 12 for a 12 MP photo, 2 for 1024 × 768. The step is the
+  `dereflect_tiles(width, height)`, 2 for a 12 MP photo and for 1024 × 768, 5 for 4000 × 1000. The step is the
   slow part of such a job, and photos from one camera have one tile count, so the time of the
   last runs is the time of the next. The key stays the whole request, so a plan with and
   without the step never share a time.
@@ -495,9 +503,9 @@ its id, so the detail reads `Preparing WindowSeat · Q4.`.
 - **While it runs.** The stage reports `completed_tiles` and `total_tiles` with the remaining
   seconds after each tile; the status line is the existing one. Loading the model is part of
   the first tile, so the first remaining time appears after it.
-- **What the time line shows** for a 12 MP photo on the measured card with `Large`, `Noise`
-  and 2× Quick: nothing on the first two starts, then `about 2:35`: 2:19 for the twelve tiles
-  and the rest of the plan. Alone at Same size, `about 2:19`. A 24 MP photo shows the same.
+- **What the time line shows** for a 12 MP photo on the measured card, `Noise` and 2× Quick:
+  nothing on the first two starts, then a time: about 23 s for the two tiles of any size and
+  the rest of the plan. Alone at Same size, about 23 s. A 24 MP photo has two tiles too.
 
 ## Preview patch
 
@@ -524,7 +532,7 @@ its id, so the detail reads `Preparing WindowSeat · Q4.`.
 - While the step waits, the chips after it have no picture and the frame is dashed: the later
   steps would otherwise be shown on a picture the job never makes.
 - Model missing: chip `↓ Reflections`, later chips without a picture, the button
-  `Download 13.5 GB and preview`. These follow from the plan stage (`patchChips`,
+  `Download 10.2 GB and preview` (the stored size's download; `patchMissingStage` also takes a step's own bundle). These follow from the plan stage (`patchChips`,
   `previewPatch.ts:184`); `PatchPlanEntry.modelName` is `WindowSeat` for this kind
   (`patchPlanEntries`, `:149`).
 - With `Low light` ticked too, its slider still moves the patch in 0.2 s once the square has
@@ -542,8 +550,8 @@ its id, so the detail reads `Preparing WindowSeat · Q4.`.
   parameters would be batched, which is the case of this step alone at Same size.
 - The download is asked once for the start, whatever the number of photos.
 - A video in the same queue ignores the tick.
-- A photo without a reflection still costs its tiles and still gets a little brighter and
-  softer. The row is a choice for the start, not per photo, as every row.
+- A photo without a reflection still costs its tiles and its brightness can still change a
+  little. The row is a choice for the start, not per photo, as every row.
 
 ## Recipes and workflows
 
@@ -569,7 +577,7 @@ its id, so the detail reads `Preparing WindowSeat · Q4.`.
   which is reached from the foot's `Models…`.
 - The disabled row's reason is in its `title` and, for keyboard and screen-reader users, in
   the Fix tip. The download is said in text on the cost line and on Start; the row's
-  ` · 13.5 GB` and the chip's `↓` repeat it and are never its only place.
+  ` · 10.2 GB` and the chip's `↓` repeat it and are never its only place.
 - `Update preview` is a button in the patch tab's status region, reached by Tab after the
   chips; the running step's seconds are announced there as today.
 - The checked segment is told by `aria-checked` and the raised background, in high contrast
@@ -631,7 +639,7 @@ New: `src/lib/dereflect.ts`, `src/lib/dereflect.test.ts`, `src-tauri/src/derefle
 | `src-tauri/src/editing.rs`, `job_plan.rs`, `commands.rs`, `worker.rs`, `queue_timing.rs`, `patch_preview.rs`, `types.rs`, `lib.rs` | the host changes above |
 | `e2e/fake-host.ts` | `patchSteps` (`:243`) orders `dereflect` after `repair` and before `lowlight`, and holds it `stale` until `force`; `edit.step_models` with the scenario's `installed` list |
 | `e2e/fixtures.ts` | scenarios `glass`, `glassMid`, `glassSmall` |
-| Docs | `CHANGELOG.md` under 0.7.0; `KNOWN_LIMITATIONS.md` (Labs, the platforms, the memory, brighter and softer, the 2900 px, a seam can show, photos only); `docs/architecture/steps.md`; `docs/model-licenses.md` and `THIRD_PARTY_NOTICES.md` (WindowSeat and Qwen Image Edit 2509, Apache-2.0, the merge by LocalSR); `docs/models/README.md`; `docs/platforms.md` (not on Windows yet) |
+| Docs | `CHANGELOG.md` under 0.7.0; `KNOWN_LIMITATIONS.md` (Labs, the platforms, the memory, brightness can change a little, Small can miss strong reflections, a seam can show, photos only); `docs/architecture/steps.md`; `docs/model-licenses.md` and `THIRD_PARTY_NOTICES.md` (WindowSeat and Qwen Image Edit 2509, Apache-2.0, the merge by LocalSR); `docs/models/README.md`; `docs/platforms.md` (not on Windows yet) |
 
 Engine files (the parallel task, not edited for this spec): `src/localsr/core/steps.py`,
 `steps.json`, `edit_catalog.json`, the step's module, `src/localsr/worker/server.py`,
@@ -656,7 +664,7 @@ Each ends with `./local-ci.sh frontend` green, and `rust` or `pytest` where it t
 | RF4 | Window: the row and its popover in `FixList`; the states; the tip; the Plan sheet row | `FixList.svelte`, `EnhancePanel.svelte`, `PlanSheet.svelte`, `App.svelte`, `App.test.ts` | App.test block "Reflections" passes. |
 | RF5 | Library: the family, its details, `Installed` | `ModelLibrary.svelte`, `ModelLibrary.test.ts` | The block "WindowSeat" passes. |
 | RF6 | Patch: the wait under `auto`, the kept tiles, the button's time | `patch_preview.rs`, `fake-host.ts`, `preview-patch.e2e.ts` | The host and e2e patch cases pass. By hand in `npm run tauri dev`: the patch waits, a click runs one tile, moving the square inside it costs nothing, a Low light slider on top follows. |
-| RF7 | e2e, the shots, docs | `e2e/fixtures.ts`, `enhance-panel.e2e.ts`, `downloads.e2e.ts`, `library.e2e.ts`, `screens.e2e.ts`, docs | e2e green on Chromium and WebKit at both sizes; no existing baseline differs. By hand on the Linux machine: a shop-window photo of 12 MP with Noise and 2× gives the result the patch showed, in 12 tiles; the first Start downloads and then runs; a second run shows a time on the cost line. The hand checks of "What may not work as drawn" are written down. |
+| RF7 | e2e, the shots, docs | `e2e/fixtures.ts`, `enhance-panel.e2e.ts`, `downloads.e2e.ts`, `library.e2e.ts`, `screens.e2e.ts`, docs | e2e green on Chromium and WebKit at both sizes; no existing baseline differs. By hand on the Linux machine: a shop-window photo of 12 MP with Noise and 2× gives the result the patch showed, in 2 tiles; the first Start downloads and then runs; a second run shows a time on the cost line. The hand checks of "What may not work as drawn" are written down. |
 
 ### pytest (RF0, in the engine task)
 
@@ -697,8 +705,9 @@ Each ends with `./local-ci.sh frontend` green, and `rust` or `pytest` where it t
 | --- | --- |
 | `dereflectModels` | the three sizes, smallest first; `[]` without `step_models` |
 | `dereflectSizeName`, `dereflectTech` | `Small` `Q2`, `Medium` `Q3`, `Large` `Q4` |
-| `dereflectDefault`, a 16 GiB card | `windowseat_q4`; with only `windowseat_q2` installed, `windowseat_q2`; with q2 and q3 installed, `windowseat_q3` |
+| `dereflectDefault`, a 16 GiB card | `windowseat_q3` (Medium; Large stays a choice); with only `windowseat_q2` installed, `windowseat_q2`; with q2 and q3 installed, `windowseat_q3`; with q4 installed, `windowseat_q4` |
 | `dereflectDefault`, 12 GiB; 8 GiB; 6 GiB; no editing device | q3; q2; undefined; undefined |
+| `dereflectDefault` on a Mac | 16 GB: q2; 24 GB: q3; 64 GB: q3 (Large has no Mac number); 8 GB: undefined |
 | `dereflectDefault`, a device without a memory reading | the largest |
 | `dereflectFit` | `some` at 8 GiB, `none` at 6 GiB and without a device |
 | `dereflectNeed` | the three forms of the Copy table: a card, a Mac, no device |
@@ -722,11 +731,11 @@ step gives `↓ Reflections`. `lib/editing.test.ts`: the demo snapshot's `edit.m
 | --- | --- |
 | photo, feature and sizes, a 16 GiB card | checkbox `Reflections` second in the group `Fix`, unticked, with `Labs`; `About Fix` holds the tip's sentences and the measured one |
 | video selected; feature not listed; no `step_models`; Edit | no such checkbox |
-| tick | `saveSettings` gets `step_stages: [{ step: 'dereflect', model_id: 'windowseat_q4' }]`; value `WindowSeat · 13.5 GB`; plan line `Reflections → Upscale 4×` |
+| tick | `saveSettings` gets `step_stages: [{ step: 'dereflect', model_id: 'windowseat_q3' }]`; value `WindowSeat · 10.2 GB`; plan line `Reflections → Upscale 4×` |
 | tick with `windowseat_q2` installed | `model_id: 'windowseat_q2'`; value `WindowSeat`; no cost line entry |
-| model missing | cost line `13.5 GB to download`; Start `Download 13.5 GB, then upscale`; the row's `title` ends ` · 13.5 GB download` |
-| the popover | `Model` `WindowSeat`; radiogroup `Model size` with `Large` checked; the facts line `Labs · 13.5 GB download · needs 16 GB of GPU memory`; the note |
-| press `Small` | `model_id: 'windowseat_q2'`; value `WindowSeat · 8.0 GB`; cost line `8.0 GB to download`; the popover stays open; no download call |
+| model missing | cost line `10.2 GB to download`; Start `Download 10.2 GB, then upscale`; the row's `title` ends ` · 10.2 GB download` |
+| the popover | `Model` `WindowSeat`; radiogroup `Model size` with `Large` checked (stored); the facts line `Labs · 13.5 GB download · needs 16 GB of GPU memory`; the note |
+| press `Small` | `model_id: 'windowseat_q2'`; value `WindowSeat · 7.9 GB`; cost line `7.9 GB to download`; the popover stays open; no download call |
 | a 12 GiB card | the tick stores `windowseat_q3`; `Large` is disabled with its `title` |
 | a 6 GiB card | checkbox disabled, the `title` of the Copy table, the tip's added sentence |
 | a 6 GiB card, step stored | ticked, enabled, the value does not open |
@@ -735,7 +744,7 @@ step gives `↓ Reflections`. `lib/editing.test.ts`: the demo snapshot's `edit.m
 | untick, tick again | `step_stages: []`, then the default size again |
 | `repair`, `lowlight` and `remove_background` stored beside it | ticking and unticking leave them; plan line `Dust & scratches → Reflections → Low light → Background → …` (the photo has marks) |
 | Same size, nothing else | plan line `Reflections`; no `Nothing to run`; Start enabled |
-| job running, `stage_started` then a progress event | `Step 1 of 2 · Reflections`; `Preparing WindowSeat · Q4.`; `3 of 12 tiles · ETA ≈ 1:44`; checkbox disabled |
+| job running, `stage_started` then a progress event | `Step 1 of 2 · Reflections`; `Preparing WindowSeat · Q4.`; `1 of 2 tiles · ETA ≈ 0:12`; checkbox disabled (the message flow is in `workerEvents.test.ts`) |
 | Plan sheet | row `Reflections`, name `WindowSeat`, note `Large · Labs`; no arrows, no `Change…` |
 | applying a recipe; `Use workflow` | `step_stages` is not in the saved patch; the row keeps its tick |
 | `See it on this photo` | the patch is on with the `Reflections` chip pressed |
@@ -759,17 +768,17 @@ installed, `output_directory` set), `glassMid` (`glass` with `memoryGb: 12`) and
 
 | Case | Expected |
 | --- | --- |
-| `Reflections: ticking fills the plan and the cost and moves no other row` | `glass`: plan line starts `Reflections`, cost line `13.5 GB to download`, Start `Download 13.5 GB, then upscale`; the tops of the rows under it and of the Result block are where they were (± 0.5 px) |
-| `Reflections: the arrow keys choose a size and the cost follows` | opened with Enter, the popover has focus on `Small`; Right gives `Medium` and `10.2 GB to download`, End `Large` and `13.5 GB to download`; Escape returns focus to the value |
+| `Reflections: ticking fills the plan and the cost and moves no other row` | `glass`: plan line starts `Reflections`, cost line `10.2 GB to download`, Start `Download 10.2 GB, then upscale`; the tops of the rows under it and of the Result block are where they were (± 0.5 px) |
+| `Reflections: the arrow keys choose a size and the cost follows` | opened with Enter, the popover has focus on `Small`; Right gives `Medium` and `10.2 GB to download`, End `Large` and `13.5 GB to download`, Home `Small` and `7.9 GB to download`; nothing is downloaded; Escape returns focus to the value |
 | `Reflections: a size that does not fit is passed over` | `glassMid`: `Medium` is checked after the tick; Right from `Medium` gives `Small`, and End gives `Medium` |
-| `Reflections: nothing is cut at 1024 × 700 and at interface_scale 125` | `scrollWidth <= clientWidth` for the name, the tag and the value `WindowSeat · 13.5 GB` at both sizes; the popover and its three segments are inside the window |
+| `Reflections: nothing is cut at 1024 × 700 and at interface_scale 125` | `scrollWidth <= clientWidth` for the name, the tag and the value `WindowSeat · 13.5 GB` (Large chosen) at both window sizes; at interface_scale 125 the value may end in an ellipsis and its `title` holds it; the popover and its three segments are inside the window |
 | `Reflections: a card with too little memory has the row disabled with its reason` | `glassSmall` |
 | `Reflections: Windows and a video have no row` | scenarios `windows` and `video` |
 
 `preview-patch.e2e.ts`, new: `Reflections waits for Update preview and then runs` (`glass`
 with the size installed: the chip after `Original`, the frame dashed, the button; after the
 click the chip has a picture and the later chips follow); `a missing size offers its download`
-(`↓ Reflections`, `Download 13.5 GB and preview`).
+(`↓ Reflections`, `Download 10.2 GB and preview`).
 
 `downloads.e2e.ts`, new: `Start with the Reflections model missing` (one status line `…, then
 upscale`, one percentage for the three files; the job starts when the fake download ends).
@@ -777,13 +786,13 @@ upscale`, one percentage for the three files; the job starts when the fake downl
 `library.e2e.ts`, new: `the WindowSeat sizes at both window sizes` (nothing in the rows or the
 details is cut).
 
-`eta.e2e.ts`, new: `a job with Reflections shows its tiles` (`3 of 12 tiles` in the status
+`eta.e2e.ts`, new: `a job with Reflections shows its tiles` (`1 of 2 tiles` in the status
 bar).
 
 ### `@visual` baselines
 
 - New in `screens.e2e.ts`: `panel-reflections` (`glass`, the row ticked, `WindowSeat ·
-  13.5 GB`, `13.5 GB to download`), `panel-reflections-sizes` (`glassMid`, the popover open,
+  10.2 GB`, `10.2 GB to download`), `panel-reflections-sizes` (`glassMid`, the popover open,
   `Medium` checked, `Large` disabled) and `library-reflections` (`glass`, the `fix` group
   scrolled to the family, `Large` selected). Twelve files over the four projects
   (`chromium-1024`, `chromium-1440`, `webkit-1024`, `webkit-1440`).
@@ -800,7 +809,7 @@ bar).
 | Part | Appears when | Where and how |
 | --- | --- | --- |
 | Windows | the bundled runtime there has the flags | nothing in the window: the engine lists the feature |
-| The original's detail kept where nothing was removed | the engine can tell the changed places from the unchanged | no control; the softening and the 2900 px limit then matter only inside the reflection |
+| The original's detail kept where nothing was removed | the engine can tell the changed places from the unchanged | no control; the engine now keeps full detail outside the reflections (a masked mix), so this row is done |
 | The same brightness as before | the engine matches the result's levels to the original outside the reflection | no control |
 | A job that uses the patch's tiles | the engine keeps them past the start | the first tiles of a job after a preview cost nothing |
 | A split time | the host records a step's seconds apart from the job's | the cost line adds the step's tiles to the rest of the plan, so a first run with another upscaler already has a time |
@@ -811,13 +820,12 @@ bar).
 
 ## What may not work as drawn
 
-- **Large photos come out soft.** Above about 2900 px on the long edge the model works on a
-  reduced copy: 73 % for 12 MP, 50 % for 24 MP, 37 % for 48 MP. The 4 dB were given without a
-  photo size. If they were measured on small photos, a phone photo loses more than the copy
-  says. See open question 4.
-- **A square that needs four tiles.** With tiles of 1056 px, the patch's 384 px square lies
-  on an overlap in about four of ten places per axis: `Update preview` then says about 23 s
-  or about 46 s, not 12.
+- **Large photos are seen reduced.** The model sees every tile at 768 px, so a 12 MP photo
+  (tiles of 3024 px) is seen at a quarter of its size. The engine keeps the photo's full detail
+  outside the reflections (a masked mix), so the UI carries no "softer for large photos" line;
+  the brightness can change a little, which is the one neutral sentence the copy keeps.
+- **A square on an overlap.** Two tiles overlap by 64 px or more, and a 384 px square can touch
+  both: `Update preview` then says about 23 s, not 12.
 - **A reflection is a whole-picture thing; the patch is 384 px.** It shows whether texture
   and sharpness survive, and poorly whether the photographer is gone. The step chips after a
   job show the whole picture.
@@ -836,6 +844,9 @@ bar).
   the Faces step.
 - **A seam.** One was seen once. Nothing in the UI can repair it; `KNOWN_LIMITATIONS.md`
   says so.
+- **Large on a Mac.** Large has `min_unified_memory_gb` 0 (not on a Mac). The window treats a
+  size with no Mac number as too heavy: Large is disabled there with `Not offered on a Mac.`,
+  its library row reads `Not offered on a Mac · Labs` and its fact `Needs` reads `Not on a Mac`.
 - **An 8 GB card.** Small's 7.8 GiB leaves 0.2 GiB on a card that also draws the desktop. If
   the catalog says `min_vram_gb` 8, such a card gets the row and may be refused at every
   start; if it says 10, it gets the disabled row. The engine task decides from a measurement.
@@ -848,7 +859,7 @@ bar).
   and the conditioning file are already there from another size: 0.3 GB too much.
 - **The fold.** The photo list grows by one 30 px row, seven rows in all. At 1024 × 700
   `Backgr.` is further under the edge of the scrolling body.
-- **A long row.** `Reflections`, `Labs` and `WindowSeat · 13.5 GB` fill the row at 340 px. At
+- **A long row.** `Reflections`, `Labs` and `WindowSeat · 10.2 GB` fill the row at 340 px. At
   `interface_scale: 125` the value is cut with an ellipsis as long model names are; its
   `title` and the cost line hold all of it.
 - **A long plan line.** `Dust & scratches → Reflections → Low light → Background → Noise →
@@ -865,17 +876,12 @@ Each has a default the spec builds.
 1. **The name.** `Reflections` (built), as the Fix list names problems; or `Remove
    reflections`, the research's name, which says what happens and is longer than every other
    row.
-2. **The size on the tick.** The largest that fits (built): 13.5 GB on a 16 GB card. Or
-   `Medium` at most, 10.2 GB, if Medium and Large cannot be told apart on real photos: the
-   measurements call only Small weaker. Needs a look at the same photos at Q3 and Q4.
-3. **Macs in 0.7.0.** Built: the row follows the catalog's Mac numbers, and without a Mac
-   measurement the engine does not list the feature there, so 0.7.0 would ship the row for
-   Linux only. Or wait with the whole row for the Mac measurement.
-4. **Photos above 2900 px.** Built: they are worked on at a reduced size, and the tip and the
-   known limitations say so. Or the engine allows more than 4 tiles per axis: a 12 MP photo at
-   full size is 6 × 5 tiles, about six minutes on the measured card. Needs one 12 MP and one
-   24 MP photo looked at before the choice.
-5. **Windows.** No row (built); or a disabled row with `Not available on Windows yet.`, which
-   tells a Windows user that the release notes were not wrong.
+2. **The size on the tick.** Decided by the owner: the largest size already installed that
+   fits, else Medium where it fits, else Small (built). Large stays a choice in the popover.
+3. **Macs in 0.7.0.** Decided: the row follows the catalog's Mac numbers, which now exist
+   (Small 16 GB, Medium 24 GB, Large none).
+4. **Photos above 2900 px.** Closed: the authors' tiling (squares of the short edge) is used,
+   and the engine keeps full detail outside the reflections, so no copy says "softer".
+5. **Windows.** Decided: no row in 0.7.0 (built).
 6. **`Always update by itself`.** The patch then runs this step by itself too (built), as
    the setting says; or this step always waits for a click.

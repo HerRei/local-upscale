@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { empty, upscale, withEdits, withOutputs } from './fixtures';
+import { empty, glass, upscale, withEdits, withOutputs } from './fixtures';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
 
 const mediaTabs = (page: Page) => page.getByRole('tablist', { name: 'Media' });
@@ -470,4 +470,40 @@ test.describe('Concurrent model downloads', () => {
       expect(noOverflow).toBe(true);
     });
   }
+});
+
+test.describe('the WindowSeat sizes', () => {
+  test('are listed in the fix group at both window sizes and nothing in the rows or the details is cut', async ({
+    page,
+  }) => {
+    await openApp(page, { ...glass, installed: ['windowseat_q3'] });
+    await emit(page, 'native-menu-action', 'view.models');
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library.getByRole('button', { name: /^Fix noise, blur, JPEG, colour/ }).click();
+    const sizes = ['Small', 'Medium', 'Large'].map((name) =>
+      library.getByRole('button', { name: new RegExp(`^${name}\\s*Q\\d`) }),
+    );
+    for (const size of sizes) await expect(size).toBeVisible();
+    await expect(sizes[1]).toContainText('Installed');
+    const cutIn = (root: ReturnType<typeof library.locator>) =>
+      root
+        .locator('.name, .role, .right, .pill, h3, dd, dt, p, button')
+        .evaluateAll((els) =>
+          els
+            .filter((el) => el.scrollWidth > el.clientWidth + 1)
+            .map((el) => el.textContent?.trim().slice(0, 40)),
+        );
+    for (const size of sizes) {
+      await size.click();
+      await expect(library.getByLabel('Model details').getByRole('heading')).toContainText(
+        'WindowSeat · Q',
+      );
+      expect(await cutIn(library.locator('.row').filter({ hasText: 'Labs' }))).toEqual([]);
+      expect(await cutIn(library.getByLabel('Model details'))).toEqual([]);
+    }
+    const fits = await library.evaluate(
+      (el) => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1,
+    );
+    expect(fits).toBe(true);
+  });
 });

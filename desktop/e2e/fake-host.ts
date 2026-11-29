@@ -149,7 +149,13 @@ export interface Scenario {
    * takes `delayMs` (default 0); `fail` ends the run in `failed` with that message; `missing`
    * is the index of the step whose model is not downloaded.
    */
-  patch?: { delayMs?: number; fail?: string; missing?: number };
+  patch?: {
+    delayMs?: number;
+    fail?: string;
+    missing?: number;
+    /** The seconds the button says for Reflections under Automatic; none until measured. */
+    reflectionSeconds?: number;
+  };
   /** Start answers by running a job on the first photo, which marks both patch slots busy. */
   startRuns?: boolean;
   /** Override system_accent response on macOS. */
@@ -253,6 +259,11 @@ function hostScript(scenario: Scenario): void {
           model_id: snapshot?.engine?.features?.includes('image_repair_model') ? 'migan' : '',
         });
     }
+    // Reflections runs after Dust & scratches and before Low light (the registry's order).
+    for (const stage of input.step_stages ?? []) {
+      if (stage.step === 'dereflect')
+        steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
+    }
     for (const stage of input.step_stages ?? []) {
       // Low light's picture follows its strength: a new strength is a new picture.
       if (stage.step === 'lowlight')
@@ -276,7 +287,7 @@ function hostScript(scenario: Scenario): void {
       });
     }
     for (const stage of input.step_stages ?? []) {
-      if (['remove_background', 'repair', 'lowlight'].includes(stage.step)) continue;
+      if (['remove_background', 'repair', 'dereflect', 'lowlight'].includes(stage.step)) continue;
       steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
     }
     if (input.output_scale > 1) {
@@ -481,6 +492,7 @@ function hostScript(scenario: Scenario): void {
         ...(snapshot.catalog.audio_models ?? []),
         ...snapshot.edit.models,
         ...(snapshot.edit.addons ?? []),
+        ...(snapshot.edit.step_models ?? []),
       ]) {
         if (m.model_id === modelId) m.installed = true;
       }
@@ -624,6 +636,7 @@ function hostScript(scenario: Scenario): void {
         ...(s.catalog.audio_models ?? []),
         ...s.edit.models,
         ...(s.edit.addons ?? []),
+        ...(s.edit.step_models ?? []),
       ].find((m: Json) => m.model_id === id);
       if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
       model.installed = true;
@@ -1378,7 +1391,15 @@ function hostScript(scenario: Scenario): void {
             ? { ...old, ...step, state: 'running' }
             : {
                 ...step,
-                state: scenario.patch?.missing === index ? 'missing' : 'waiting',
+                state:
+                  scenario.patch?.missing === index ||
+                  // The host reports a step whose model is not on the disk as missing.
+                  (step.kind === 'dereflect' &&
+                    !snapshot.edit.step_models?.some(
+                      (model: Json) => model.model_id === step.model_id && model.installed,
+                    ))
+                    ? 'missing'
+                    : 'waiting',
                 url: '',
                 width: 0,
                 height: 0,
@@ -1394,6 +1415,21 @@ function hostScript(scenario: Scenario): void {
           steps,
         };
         if (setting === 'off') return null;
+        // Reflections never runs by itself under Automatic (request_checked in patch_preview.rs):
+        // a tile takes about 12 s. The button carries a time only once this computer has one.
+        const holdsForClick =
+          !args.force &&
+          setting === 'auto' &&
+          steps.some((step) => step.kind === 'dereflect' && step.state !== 'missing');
+        if (holdsForClick) {
+          patches[slot] = {
+            ...base,
+            state: 'stale',
+            estimate_seconds: scenario.patch?.reflectionSeconds ?? 0,
+          };
+          emit('state-changed', null);
+          return null;
+        }
         if (setting === 'manual' && !args.force) {
           patches[slot] = { ...base, state: 'stale', estimate_seconds: 12 };
           emit('state-changed', null);
@@ -1636,6 +1672,7 @@ function hostScript(scenario: Scenario): void {
           ...(snapshot.catalog.audio_models ?? []),
           ...snapshot.edit.models,
           ...(snapshot.edit.addons ?? []),
+          ...(snapshot.edit.step_models ?? []),
         ].find((m: Json) => m.model_id === modelId);
         const totalBytes = Number(model?.size_bytes ?? model?.total_size_bytes ?? 10_000_000);
         const runningCount = activeDownloads.filter((item) => item.status === 'downloading').length;

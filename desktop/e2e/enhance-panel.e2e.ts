@@ -5,6 +5,9 @@ import {
   cutout,
   dim,
   dimSmall,
+  glass,
+  glassMid,
+  glassSmall,
   ready,
   scratched,
   scratchedModel,
@@ -13,6 +16,7 @@ import {
   strength,
   tape,
   video,
+  windows,
 } from './fixtures';
 
 const fix = (page: Page, name: string) =>
@@ -869,4 +873,152 @@ test('Low light: a video has no row', async ({ page }) => {
   await openApp(page, { ...video, features: [...(video.features ?? []), 'image_lowlight'] });
   await showPane(page, 'enhance');
   await expect(lowLight(page)).toHaveCount(0);
+});
+
+const reflections = (page: Page) => fix(page, 'Reflections');
+const reflectionsValue = (page: Page) => value(page, 'Reflections');
+const sizes = (page: Page) => page.getByRole('radiogroup', { name: 'Model size' });
+const size = (page: Page, name: string) => sizes(page).getByRole('radio', { name });
+
+test('Reflections: ticking fills the plan and the cost and moves no other row', async ({
+  page,
+}) => {
+  await openApp(page, glass);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const top = (locator: Locator) =>
+    locator.evaluate(
+      (el) =>
+        el.getBoundingClientRect().y -
+        el.closest('.inspector-scroll')!.getBoundingClientRect().y +
+        el.closest('.inspector-scroll')!.scrollTop,
+    );
+  const rows = page.locator('.fix-row');
+  const tops = async () => Promise.all((await rows.all()).map(top));
+  const result = page.locator('section[aria-label="Result"]');
+  const before = { rows: await tops(), result: await top(result) };
+  await expect(reflections(page)).not.toBeChecked();
+  await reflections(page).check();
+  await expect(reflectionsValue(page)).toHaveText('WindowSeat · 10.2 GB');
+  await expect(page.locator('.foot-plan')).toHaveText(/^Reflections/);
+  await expect(page.locator('.foot-cost')).toContainText('10.2 GB to download');
+  await expect(page.getByRole('button', { name: 'Download 10.2 GB, then upscale' })).toBeVisible();
+  const after = await tops();
+  expect(after).toHaveLength(before.rows.length);
+  after.forEach((y, i) => expect(Math.abs(y - before.rows[i])).toBeLessThanOrEqual(0.5));
+  expect(Math.abs((await top(result)) - before.result)).toBeLessThanOrEqual(0.5);
+});
+
+test('Reflections: the arrow keys choose a size and the cost follows', async ({ page }) => {
+  await openApp(page, glass);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await reflections(page).check();
+  await reflectionsValue(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(size(page, 'Small')).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(size(page, 'Medium')).toBeChecked();
+  await expect(page.locator('.foot-cost')).toContainText('10.2 GB to download');
+  await page.keyboard.press('End');
+  await expect(size(page, 'Large')).toBeChecked();
+  await expect(page.locator('.foot-cost')).toContainText('13.5 GB to download');
+  await expect(reflectionsValue(page)).toHaveText('WindowSeat · 13.5 GB');
+  await page.keyboard.press('Home');
+  await expect(size(page, 'Small')).toBeChecked();
+  await expect(page.locator('.foot-cost')).toContainText('7.9 GB to download');
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(saved.settings.step_stages).toEqual([{ step: 'dereflect', model_id: 'windowseat_q2' }]);
+  // Choosing by key starts no download.
+  expect(await hostCalls(page, 'download_model')).toHaveLength(0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.pop')).toHaveCount(0);
+  await expect(reflectionsValue(page)).toBeFocused();
+});
+
+test('Reflections: a size that does not fit is passed over', async ({ page }) => {
+  await openApp(page, glassMid);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await reflections(page).check();
+  await reflectionsValue(page).click();
+  await expect(size(page, 'Medium')).toBeChecked();
+  await expect(size(page, 'Large')).toBeDisabled();
+  await expect(size(page, 'Large')).toHaveAttribute('title', 'Needs 16 GB of GPU memory.');
+  await size(page, 'Medium').focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(size(page, 'Small')).toBeChecked();
+  await page.keyboard.press('End');
+  await expect(size(page, 'Medium')).toBeChecked();
+});
+
+for (const scale of [100, 125]) {
+  test(`Reflections: nothing is cut at interface_scale ${scale} and the popover is inside the window`, async ({
+    page,
+  }) => {
+    await openApp(page, { ...glass, settings: { ...glass.settings, interface_scale: scale } });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await reflections(page).check();
+    await reflectionsValue(page).click();
+    await size(page, 'Large').click();
+    await expect(reflectionsValue(page)).toHaveText('WindowSeat · 13.5 GB');
+    await page.keyboard.press('Escape');
+    const row = reflections(page).locator('../..');
+    // The value may end in an ellipsis at a larger interface; its title and the cost line hold it.
+    const cut = await row
+      .locator(scale === 100 ? '.fix-name, .fix-tag, .fix-value-text' : '.fix-name, .fix-tag')
+      .evaluateAll((els) =>
+        els.filter((el) => el.scrollWidth > el.clientWidth).map((el) => el.textContent),
+      );
+    expect(cut).toEqual([]);
+    await expect(reflectionsValue(page)).toHaveAttribute('title', 'WindowSeat · Large · 13.5 GB');
+    await reflectionsValue(page).click();
+    const pop = (await page.locator('.pop').boundingBox())!;
+    const view = page.viewportSize()!;
+    expect(pop.x).toBeGreaterThanOrEqual(0);
+    expect(pop.y).toBeGreaterThanOrEqual(0);
+    expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+    expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+    for (const name of ['Small', 'Medium', 'Large']) {
+      const box = (await size(page, name).boundingBox())!;
+      expect(box.x).toBeGreaterThanOrEqual(pop.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(pop.x + pop.width);
+    }
+    const inner = await page
+      .locator('.pop .fix-pop-head, .pop .fix-pop-model, .pop .fix-pop-note')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(inner).toBe(0);
+  });
+}
+
+test('Reflections: a card with too little memory has the row disabled with its reason', async ({
+  page,
+}) => {
+  await openApp(page, glassSmall);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(reflections(page)).toBeDisabled();
+  await expect(reflections(page).locator('../..')).toHaveAttribute(
+    'title',
+    'Not available on this device: Reflections needs a graphics card with 8 GB of memory.',
+  );
+  await page.getByRole('button', { name: 'About Fix' }).hover();
+  await expect(page.getByRole('tooltip')).toContainText(
+    'It is not available on this device: it needs a graphics card with 8 GB of memory.',
+  );
+});
+
+test('Reflections: Windows has no row', async ({ page }) => {
+  await openApp(page, windows);
+  await showPane(page, 'enhance');
+  await expect(reflections(page)).toHaveCount(0);
+});
+
+test('Reflections: a video has no row', async ({ page }) => {
+  await openApp(page, { ...video, features: [...(video.features ?? []), 'image_dereflect'] });
+  await showPane(page, 'enhance');
+  await expect(reflections(page)).toHaveCount(0);
 });
