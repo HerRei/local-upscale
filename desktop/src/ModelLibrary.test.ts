@@ -691,7 +691,7 @@ describe('Examples', () => {
       .filter((model) => !EXAMPLES.some((example) => example.model_id === model.model_id))
       .map((model) => model.model_id);
     // Made on a large GPU (recipe status heavy); `make_model_examples.py --list` names them.
-    expect(without.sort()).toEqual(['seedvr2_3b', 'seedvr2_3b_fp8']);
+    expect(without.sort()).toEqual(['seedvr2_3b', 'seedvr2_3b_fp8', 'seedvr2_3b_q4']);
   });
 
   it('flips HAT-S between its own picture and HAT-Large with a third segment', async () => {
@@ -855,7 +855,7 @@ describe('Examples', () => {
     detail = picture('rife_4_26');
     expect(within(detail).getByText('Example · Frame interpolation')).toBeTruthy();
     expect(within(detail).getByRole('img')).toBeTruthy();
-    for (const id of ['seedvr2_3b', 'seedvr2_3b_fp8']) {
+    for (const id of ['seedvr2_3b', 'seedvr2_3b_fp8', 'seedvr2_3b_q4']) {
       detail = picture(id);
       expect(within(detail).queryByRole('img')).toBeNull();
       expect(within(detail).queryByRole('radiogroup', { name: 'Example picture' })).toBeNull();
@@ -1509,7 +1509,7 @@ describe('Sizes', () => {
     expect(within(detail()).getByRole('heading', { name: /Qwen.*Q8_0/ })).toBeTruthy();
   });
 
-  it('lists SeedVR2-3B beside its FP8 in the video pane', async () => {
+  it('lists SeedVR2-3B beside its FP8 and Q4 in the video pane', async () => {
     const user = userEvent.setup();
     renderLibrary(timedMac);
     await user.click(screen.getByRole('button', { name: /^Video \(Labs\)/ }));
@@ -1520,10 +1520,11 @@ describe('Sizes', () => {
       within(detail()).getByRole('list', { name: 'Sizes of this model' }),
     ).getAllByRole('button');
     expect(lines.map((line) => line.querySelector('.size-variant')?.textContent)).toEqual([
+      'Light',
       'Compact',
       'Full detail',
     ]);
-    expect(lines.map((line) => line.getAttribute('aria-current'))).toEqual([null, 'true']);
+    expect(lines.map((line) => line.getAttribute('aria-current'))).toEqual([null, null, 'true']);
   });
 
   it('shows no heading for a model without a family', () => {

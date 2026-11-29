@@ -1280,6 +1280,48 @@
     },
     {
       "attribution_required": true,
+      "author": "ByteDance Seed \u00b7 cmeka \u00b7 AInVFX",
+      "automated_download_allowed": true,
+      "commercial_use_allowed": true,
+      "description": "Experimental 3B Q4 video restoration for powerful hardware. Supports NVIDIA CUDA, AMD ROCm and Apple Metal. It is the smallest download (2.0 GB) and needs the least memory of the three, and gave the same result as Full detail in our tests. Video jobs can still take hours or days, and working memory depends on output size, clip length and offloading. SDR output only.",
+      "engine_id": "localsr.video.seedvr2",
+      "engine_kind": "seedvr2",
+      "family": "seedvr2_3b",
+      "files": [
+        {
+          "download_url": "https://huggingface.co/AInVFX/SeedVR2_comfyUI/resolve/d815ba1097e3bb6afb121f961545782ae0bbdaa8/seedvr2_ema_3b-Q4_K_M.gguf?download=true",
+          "filename": "seedvr2_ema_3b-Q4_K_M.gguf",
+          "role": "dit",
+          "sha256": "e665e3909de1a8c88a69c609bca9d43ff5a134647face2ce4497640cc3597f0e",
+          "size_bytes": 1995344224
+        },
+        {
+          "download_url": "https://huggingface.co/numz/SeedVR2_comfyUI/resolve/09ced71023636e9bc8cdf9cdecfb2625d1e691e8/ema_vae_fp16.safetensors?download=true",
+          "filename": "ema_vae_fp16.safetensors",
+          "role": "vae",
+          "sha256": "20678548f420d98d26f11442d3528f8b8c94e57ee046ef93dbb7633da8612ca1",
+          "size_bytes": 501324814
+        }
+      ],
+      "license_name": "Apache-2.0",
+      "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+      "min_unified_memory_gb": 16,
+      "min_vram_gb": 8,
+      "model_id": "seedvr2_3b_q4",
+      "name": "SeedVR2-3B Q4 \u2014 Labs",
+      "quality_tier": 4,
+      "redistribution_allowed": false,
+      "source_url": "https://huggingface.co/AInVFX/SeedVR2_comfyUI",
+      "speed_tier": 0,
+      "summary": "",
+      "support_tier": "labs",
+      "temporal_overlap": 2,
+      "temporal_window": 9,
+      "terms_acceptance_required": false,
+      "variant": "Light"
+    },
+    {
+      "attribution_required": true,
       "author": "Junhao Zhuang et al. \u00b7 OpenImagingLab",
       "automated_download_allowed": true,
       "commercial_use_allowed": true,

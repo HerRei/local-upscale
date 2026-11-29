@@ -69,6 +69,12 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
 - Memory use depends on the model, the output size and the clip. 16 GB of GPU
   memory does not guarantee that a SeedVR2 job fits; the FP8 download is smaller,
   but the working memory is not. Try a short clip at a modest output size first.
+  The Q4 size (2.0 GB) needs the least: in our tests (a 5-frame 1080p clip, VAE tile 128) it
+  gave the same result as Full detail, with a peak of 6.6 GiB on a 16 GB M1 Pro (about
+  59 seconds per frame) and, on a 16 GB RX 9060 XT with the app's low-memory plan, about 22
+  seconds per new frame, 5.6 GiB of graphics memory and 6.6 GiB of system memory (Full detail
+  15.4 GiB, FP8 9.1 GiB of system memory at the same graphics memory). Those are single
+  measurements of one clip length and output size, not a guarantee for yours.
 - A source image, RAW photo or video frame may have at most 178,956,970 pixels
   (about 179 megapixels). The limit also applies to the RAW sensor size and video decoding. Larger inputs are refused before pixel conversion. The output has 16
   times as many pixels at ×4, so a source far below that limit can already be too large

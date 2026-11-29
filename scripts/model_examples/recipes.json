@@ -174,7 +174,7 @@
       "match": {"catalog": "video_models"},
       "kind": "video",
       "status": "heavy",
-      "reason": "Video diffusion models: SeedVR2 needs 16 GB of GPU memory or more (FP8 needs CUDA or ROCm); FlashVSR needs 16 GB of unified or 12 GB of GPU memory and hours on a laptop.",
+      "reason": "Video diffusion models: SeedVR2 needs 16 GB of GPU memory or more, 8 GB for its Light size (FP8 needs CUDA or ROCm); FlashVSR needs 16 GB of unified or 12 GB of GPU memory and hours on a laptop.",
       "source": "braga-street-video",
       "clip": {"first_frame": 254, "frames": 13, "step": 1},
       "prepare": [{"op": "resize", "width": 480, "height": 270}],
