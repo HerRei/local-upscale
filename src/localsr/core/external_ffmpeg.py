@@ -30,8 +30,7 @@ from .media_codecs import (
     EXTERNAL_FFMPEG_HINT,
     UNDECODABLE_VIDEO_MESSAGE,
     UndecodableVideoError,
-    stream_copy_supported,
-    stream_decodable,
+    audio_stream_usable,
     video_stream_decodable,
 )
 from .pixel_budget import MAX_INPUT_PIXELS
@@ -297,8 +296,7 @@ def plan_source(path: str, container: str = "mkv", *, decode_audio: bool = False
         if video is None:
             raise ValueError(f"No video stream found in {path}")
         audio_help = any(
-            not stream_decodable(stream)
-            and (decode_audio or not stream_copy_supported(stream, container))
+            not audio_stream_usable(stream, None if decode_audio else container)
             for stream in source.streams
             if stream.type == "audio"
         )

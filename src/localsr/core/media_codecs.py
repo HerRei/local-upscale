@@ -232,3 +232,13 @@ def stream_copy_supported(stream, container: str) -> bool:
     except (av.FFmpegError, ValueError, OSError, NotImplementedError):
         return False
     return True
+
+
+def audio_stream_usable(stream, copy_container: str | None) -> bool:
+    """Whether an export keeps this audio track without converting it first: a decodable
+    track always, any other only by copying it unchanged into ``copy_container``, the file
+    the export's route remuxes it into. ``None``: the route decodes every track (the
+    system encoder takes PCM), so a track without a decoder must be converted."""
+    return stream_decodable(stream) or (
+        copy_container is not None and stream_copy_supported(stream, copy_container)
+    )
