@@ -6,12 +6,13 @@
   import type { EnhancePanelActions } from './lib/enhancePanel';
   import { UNSTABLE_FIX_MODELS } from './lib/fixStages';
   import type { PlanState } from './lib/jobPlanClient';
-  import { FIT_LABELS, displayName, fitFor, frameRateChange, type PlanStage } from './lib/plan';
+  import { FIT_LABELS, displayName, frameRateChange, type PlanStage } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
   import {
     lowLightPercent,
     lowLightStrength,
     marksValue,
+    shownFit,
     smoothingNote,
     smoothingOf,
   } from './lib/fixRows';
@@ -121,8 +122,10 @@
             stage.remembered ? 'Your pick' : '',
             stage.model.support_tier === 'labs' ? 'Labs' : '',
             stage.model.commercial_use_allowed === false ? 'Non-commercial' : '',
-            ['heavy', 'too_heavy'].includes(fitFor(stage.model, activeDevice))
-              ? FIT_LABELS[fitFor(stage.model, activeDevice)]
+            ['heavy', 'too_heavy'].includes(
+              shownFit(stage.model, activeDevice, snapshot.capabilities.devices),
+            )
+              ? FIT_LABELS[shownFit(stage.model, activeDevice, snapshot.capabilities.devices)]
               : '',
           ]
             .filter(Boolean)

@@ -1,6 +1,6 @@
 import { customModels } from './customModels';
 import { formatBytes } from './format';
-import { displayName, fitFor, servesStep, type PlanStage } from './plan';
+import { displayName, fitFor, servesStep, type Fit, type PlanStage } from './plan';
 import { PHASES, STEPS, type StepDefinition } from './steps';
 import type {
   CatalogModel,
@@ -135,19 +135,96 @@ export function lowLightName(strength: number): string {
     : 'Low light';
 }
 
-/** False only when the catalog's memory need is above the device's total (`fitFor`). */
+/** Device ids whose runs put HVI-CIDNet on the CPU (`model_device` in lowlight.py). */
+const LOWLIGHT_CPU_ROUTES = ['directml:', 'openvino:', 'qnn'];
+
+/**
+ * The system memory Low light needs on the CPU. Its model peaked at about 3.67 GB per analysed
+ * megapixel there (measured 2026-11-29); the lighter analysis (1333 × 1000 pixels) then takes
+ * 4.9 GB, and the engine gives the step half the system memory (`CPU_MEMORY_SHARE` in
+ * lowlight.py): about 10 GB. A PC with 8 GB cannot run it.
+ */
+export const LOWLIGHT_CPU_MEMORY = (3.67e9 * 1.333) / 0.5;
+
+/** A Mac reports about two thirds of its memory to its GPU: the catalog need is a 16 GB Mac. */
+const LOWLIGHT_MAC_MEMORY = '16 GB';
+
+/**
+ * The device Low light runs on for the run's device: the CPU entry for a DirectML, OpenVINO or
+ * NPU device, which runs the model there; the device itself otherwise.
+ */
+export function lowLightDevice(
+  device: DeviceInfo | undefined,
+  devices: readonly DeviceInfo[],
+): DeviceInfo | undefined {
+  if (!device || !LOWLIGHT_CPU_ROUTES.some((route) => device.id.startsWith(route))) return device;
+  return devices.find((entry) => entry.type === 'cpu');
+}
+
+/**
+ * How Low light fits the device it runs on (`lowLightDevice`): on the CPU against
+ * `LOWLIGHT_CPU_MEMORY`, on a GPU against the catalog's need (`fitFor`). Its need is the measured
+ * total and Safe memory mode saves little of it, so it is never `heavy`: it runs or is too heavy.
+ */
+export function lowLightFit(model: CatalogModel | undefined, device: DeviceInfo | undefined): Fit {
+  if (!model || !device?.total_memory) return 'unknown';
+  if (device.type === 'cpu') {
+    return device.total_memory >= LOWLIGHT_CPU_MEMORY ? 'runs' : 'too_heavy';
+  }
+  const fit = fitFor(model, device);
+  return fit === 'heavy' ? 'runs' : fit;
+}
+
+/** False only when Low light is too heavy for the device it runs on (`lowLightFit`). */
 export function lowLightFits(
   model: CatalogModel | undefined,
   device: DeviceInfo | undefined,
 ): boolean {
-  return !model || fitFor(model, device) !== 'too_heavy';
+  return lowLightFit(model, device) !== 'too_heavy';
 }
 
-/** What the window says of the model's memory need: `about 7.8 GB`. */
-export function lowLightMemory(model: CatalogModel | undefined): string {
-  return model?.vram_estimate_mb
-    ? `about ${formatBytes(model.vram_estimate_mb * 1024 * 1024)}`
-    : 'a lot';
+/** Whether the model is Low light's (its catalog `purposes` name the step's task). */
+export function isLowLightModel(model: Pick<CatalogModel, 'purposes'>): boolean {
+  return model.purposes.includes(LOWLIGHT_STEP);
+}
+
+/**
+ * The fit the Plan sheet and the library mark a model with: `lowLightFit` on the device it runs
+ * on for Low light's model (never `heavy`), `fitFor` for every other model.
+ */
+export function shownFit(
+  model: CatalogModel,
+  device: DeviceInfo | undefined,
+  devices: readonly DeviceInfo[],
+): Fit {
+  return isLowLightModel(model)
+    ? lowLightFit(model, lowLightDevice(device, devices))
+    : fitFor(model, device);
+}
+
+/**
+ * Where Low light cannot run and what it needs there, for the row's title and the Fix tip:
+ * `this Mac` and `16 GB of memory` on a Mac; on the CPU `about 10 GB of memory`; on another GPU
+ * the catalog's need, `about 7.8 GB of graphics memory`. ``device`` is the device it runs on.
+ */
+export function lowLightNeed(
+  model: CatalogModel | undefined,
+  device: DeviceInfo | undefined,
+): { where: string; need: string } {
+  if (device?.type === 'mps')
+    return { where: 'this Mac', need: `${LOWLIGHT_MAC_MEMORY} of memory` };
+  if (device?.type === 'cpu') {
+    return {
+      where: 'this device',
+      need: `about ${Math.round(LOWLIGHT_CPU_MEMORY / 1e9)} GB of memory`,
+    };
+  }
+  return {
+    where: 'this device',
+    need: model?.vram_estimate_mb
+      ? `about ${formatBytes(model.vram_estimate_mb * 1024 * 1024)} of graphics memory`
+      : 'more graphics memory',
+  };
 }
 export type Smoothing = 'light' | 'medium' | 'strong';
 

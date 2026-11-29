@@ -137,6 +137,19 @@ describe('previewPatch', () => {
     expect(shownStep([step({ state: 'waiting' })], null)).toBe(-1);
   });
 
+  it('shownStep keeps showing a step the host mixes again with its last picture', () => {
+    const steps = [
+      step({ kind: 'lowlight', state: 'running', url: 'preview://old.png' }),
+      step({ kind: 'upscale', state: 'waiting' }),
+    ];
+    expect(shownStep(steps, null)).toBe(0);
+    // The pick of a step that lost its picture falls back to it.
+    expect(shownStep(steps, 'upscale')).toBe(0);
+    expect(shownStep(steps, 'lowlight')).toBe(0);
+    // A running step without a picture has nothing to show.
+    expect(shownStep([step({ kind: 'lowlight', state: 'running' })], null)).toBe(-1);
+  });
+
   it('patchRequestKey changes with the plan and the position, not with unrelated fields', () => {
     const region = { x: 0, y: 0, width: 384, height: 384 };
     const input = { fix_stages: [], output_scale: 4, device: 'cpu' } as never;

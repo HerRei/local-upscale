@@ -776,13 +776,11 @@ def reduced_analysis(monkeypatch):
     come from the whole photo's analysis and not from the crop."""
     from localsr.core import lowlight
 
-    monkeypatch.setattr(lowlight, "analysis_long_side", lambda _device, _safe: 128)
+    monkeypatch.setattr(lowlight, "analysis_pixels", lambda _device, _safe: 128 * 111)
 
 
-@pytest.mark.parametrize("strength", [0.5, 1.0])
-def test_the_lowlight_square_equals_the_job(harness, reduced_analysis, strength):
-    stage = _lowlight_stage(harness, strength)
-    output = harness.tmp / f"lowlight-{strength}.png"
+def _lowlight_job(harness: Harness, stage: dict, output: Path) -> np.ndarray:
+    """The photo saved by a job of ``stage`` alone, at its own size."""
     harness.server._run_job(
         "lowlight-job",
         {
@@ -806,7 +804,13 @@ def test_the_lowlight_square_equals_the_job(harness, reduced_analysis, strength)
         },
     )
     with Image.open(output) as saved:
-        job = np.asarray(saved.convert("RGB")).astype(np.int16)
+        return np.asarray(saved.convert("RGB")).astype(np.int16)
+
+
+@pytest.mark.parametrize("strength", [0.5, 1.0])
+def test_the_lowlight_square_equals_the_job(harness, reduced_analysis, strength):
+    stage = _lowlight_stage(harness, strength)
+    job = _lowlight_job(harness, stage, harness.tmp / f"lowlight-{strength}.png")
     messages = harness.run([stage])
     assert _types(messages)[-1] == "patch_completed"
     square = _png(_done(messages)[0]).astype(np.int16)
@@ -841,6 +845,154 @@ def test_moving_the_square_keeps_the_analysis(harness, reduced_analysis):
     assert harness.loads == 1
     assert [m["data"]["cached"] for m in _done(moved)] == [True]
     assert _png(_done(moved)[0]).shape == (128, 128, 3)
+
+
+def _seen_by_the_model(monkeypatch, limit: int = 0) -> list[tuple[int, ...]]:
+    """The input sizes HVI-CIDNet is given, in the job and in the patch; with a ``limit``, an
+    input of more pixels runs out of graphics memory."""
+    from localsr.worker import image_job
+
+    seen: list[tuple[int, ...]] = []
+    real = image_job.lowlight_network
+
+    class Watched(torch.nn.Module):
+        def __init__(self, network):
+            super().__init__()
+            self.network = network
+
+        def forward(self, x):
+            seen.append(tuple(x.shape[-2:]))
+            if limit and x.shape[-2] * x.shape[-1] > limit:
+                raise RuntimeError("MPS backend out of memory (MPS allocated: 7.01 GiB)")
+            return self.network(x)
+
+    monkeypatch.setattr(image_job, "lowlight_network", lambda model: Watched(real(model)))
+    return seen
+
+
+def test_a_square_photo_is_analysed_at_the_jobs_pixel_count_in_the_patch(harness, monkeypatch):
+    from localsr.core import lowlight
+
+    monkeypatch.setattr(lowlight, "analysis_budget", lambda _device, _safe: 8 * 10**9)
+    seen = _seen_by_the_model(monkeypatch)
+    harness.image = _picture(harness.tmp / "square.png", (2400, 2400))
+    stage = _lowlight_stage(harness, 1.0)
+    job = _lowlight_job(harness, stage, harness.tmp / "square-job.png")
+    messages = harness.run([stage], region={"x": 1000, "y": 900, "width": 256, "height": 256})
+    # 1386 x 1386 (1.92 MP, as 1600 x 1200), padded to a multiple of 8, in both.
+    assert seen == [(1392, 1392), (1392, 1392)]
+    square = _png(_done(messages)[0]).astype(np.int16)
+    assert np.abs(square - job[900:1156, 1000:1256]).max() <= 2
+
+
+def test_out_of_memory_in_the_patch_falls_back_as_the_job_does(harness, monkeypatch):
+    from localsr.core import lowlight
+
+    # The 300 x 260 photo stands in for a camera photo: 161 x 139 is the full analysis, 102 x 88
+    # the lighter one, and the device has room for the lighter one only.
+    monkeypatch.setattr(lowlight, "ANALYSIS_PIXELS", 160 * 140, raising=False)
+    monkeypatch.setattr(lowlight, "SMALL_ANALYSIS_PIXELS", 100 * 90, raising=False)
+    monkeypatch.setattr(lowlight, "analysis_budget", lambda _device, _safe: 8 * 10**9)
+    seen = _seen_by_the_model(monkeypatch, limit=120 * 100)
+    stage = _lowlight_stage(harness, 0.5)
+    job = _lowlight_job(harness, stage, harness.tmp / "tight-job.png")
+    messages = harness.run([stage])
+    assert _types(messages)[-1] == "patch_completed"
+    assert seen == [(144, 168), (88, 104), (144, 168), (88, 104)]
+    square = _png(_done(messages)[0]).astype(np.int16)
+    assert np.abs(square - job[30:222, 40:232]).max() <= 2
+    # Kept under the size it was made at, and found there: a new strength runs no model.
+    assert [key[-1] for key in harness.server.patch_cache.lowlight] == [100 * 90]
+    again = harness.run([_lowlight_stage(harness, 0.8)])
+    assert [m["data"]["cached"] for m in _done(again)] == [True]
+    # One load for the job, one for the first patch.
+    assert harness.loads == 2 and len(seen) == 4
+
+
+def test_a_stop_while_the_gain_map_is_fitted_keeps_the_analysis(
+    harness, reduced_analysis, monkeypatch
+):
+    from localsr.core import lowlight
+
+    real = lowlight.with_gain
+
+    def stopped(*_args, **_kwargs):
+        raise InterruptedError("Cancelled between preview steps.")
+
+    # 50 % needs the gain map, fitted after the model ran.
+    monkeypatch.setattr(lowlight, "with_gain", stopped)
+    assert _types(harness.run([_lowlight_stage(harness, 0.5)]))[-1] == "patch_cancelled"
+    monkeypatch.setattr(lowlight, "with_gain", real)
+    again = harness.run([_lowlight_stage(harness, 0.5)])
+    assert harness.loads == 1
+    assert [m["data"]["cached"] for m in _done(again)] == [True]
+
+
+def test_a_job_and_the_idle_release_drop_the_lowlight_analyses(
+    harness, reduced_analysis, monkeypatch, tmp_path
+):
+    kept_at_start: list[int] = []
+    job_done = threading.Event()
+
+    def collect(message):
+        harness.sent.append(message)
+        if json.loads(message.to_json())["type"] in {"job_completed", "job_failed"}:
+            job_done.set()
+
+    monkeypatch.setattr(worker_server, "send_message", collect)
+    patch = {"type": "patch_request", "data": harness.data([_lowlight_stage(harness)])}
+    job = {
+        "type": "job_request",
+        "data": {
+            "job_id": "job-after",
+            "image_path": harness.image,
+            "model_path": harness.up2,
+            "output_path": str(tmp_path / "out.png"),
+            "scratch_directory": str(tmp_path / "scratch"),
+            "output_format": "png",
+            "device": "cpu",
+            "precision": "fp32",
+            "tile_size": 256,
+            "halo": 8,
+            "jpeg_quality": 95,
+            "preserve_metadata": False,
+            "safe_memory": True,
+            "output_scale": 2,
+            "allow_unverified_checkpoint": True,
+            "preview_enabled": False,
+            "neural_engine": False,
+        },
+    }
+
+    def requests():
+        yield from _lines(patch, job)
+        # End of input cancels whatever still runs, so it waits for the job.
+        job_done.wait(120)
+
+    server = WorkerServer(requests=requests())
+    server.model_adapter = harness.adapter
+    server.engine = harness.engine
+    real_job = server._run_image_job
+
+    def run_image_job(data, *args, **kwargs):
+        kept_at_start.append(len(server.patch_cache.lowlight))
+        return real_job(data, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_run_image_job", run_image_job)
+    runner = threading.Thread(target=server.run, name="localsr-test-worker")
+    runner.start()
+    runner.join(120)
+    assert not runner.is_alive()
+    kinds = _types([json.loads(m.to_json()) for m in harness.sent])
+    assert "patch_completed" in kinds and "job_completed" in kinds
+    assert kept_at_start == [0]
+
+    # The engine's idle release lets them go too.
+    harness.run([_lowlight_stage(harness)])
+    assert len(harness.server.patch_cache.lowlight) == 1
+    harness.server._idle_since = 0.0
+    harness.server._release_when_idle(worker_server.IDLE_RELEASE_SECONDS + 1)
+    assert len(harness.server.patch_cache.lowlight) == 0
 
 
 def test_switching_the_patch_off_drops_the_lowlight_analyses(harness, reduced_analysis):

@@ -53,7 +53,8 @@
   stays a night photo, at 100 % it looks lit by day, and a photo that is already bright
   changes little. The preview patch has a Low light chip and follows the slider without
   running the model again. Brightening brings out some grain: tick Noise if it shows. It
-  needs about 7.8 GB of graphics memory (a Mac with 16 GB) and is not offered on a
+  needs about 7.8 GB of graphics memory (a Mac with 16 GB), or about 10 GB of RAM where
+  it runs on the CPU (also for DirectML and OpenVINO devices), and is not offered on a
   device with less; on the CPU a 12 MP photo takes about 7 s. Not for video, and not
   saved in recipes.
 - **Fix strength.** A ticked Blur, JPEG artifacts (Compression on a video) or Noise row

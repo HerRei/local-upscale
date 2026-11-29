@@ -3,15 +3,20 @@ import { demoSnapshot } from './demo';
 import {
   fixRowOrder,
   fixRows,
+  isLowLightModel,
+  LOWLIGHT_CPU_MEMORY,
+  lowLightDevice,
+  lowLightFit,
   lowLightFits,
-  lowLightMemory,
   lowLightModel,
+  lowLightNeed,
   lowLightName,
   lowLightPercent,
   lowLightStage,
   lowLightStrength,
   marksTitle,
   marksValue,
+  shownFit,
   smoothingOf,
   smoothingStop,
   fixRowValue,
@@ -23,7 +28,7 @@ import {
 } from './fixRows';
 import type { PlanStage } from './plan';
 import { STEPS, type StepDefinition } from './steps';
-import type { FixStageSelection, ModelDownloadStatus } from './types';
+import type { DeviceInfo, FixStageSelection, ModelDownloadStatus } from './types';
 
 function extraStep(
   id: string,
@@ -540,7 +545,75 @@ describe('fixRows, low light', () => {
     expect(lowLightFits(undefined, device(4))).toBe(true);
   });
 
-  it('says the memory from the catalog estimate', () => {
-    expect(lowLightMemory(model)).toBe('about 7.8 GB');
+  /** A device of ``type`` with ``gib`` GiB; the CPU entry's memory is the system's. */
+  const unit = (id: string, type: string, gib: number): DeviceInfo => ({
+    id,
+    type,
+    name: id.toUpperCase(),
+    total_memory: gib * 1024 ** 3,
+    free_memory: gib * 1024 ** 3,
+    supports_fp16: type !== 'cpu',
+    is_integrated: false,
+    recommended_tile_sizes: [256],
+  });
+
+  it('runs on the CPU for DirectML, OpenVINO and NPU devices', () => {
+    const cpu = unit('cpu', 'cpu', 16);
+    for (const id of ['directml:1', 'openvino:GPU', 'qnn:0']) {
+      const accelerator = unit(id, id.split(':')[0], 6);
+      expect(lowLightDevice(accelerator, [accelerator, cpu])).toBe(cpu);
+    }
+    const cuda = unit('cuda:0', 'cuda', 6);
+    expect(lowLightDevice(cuda, [cuda, cpu])).toBe(cuda);
+    expect(lowLightDevice(undefined, [cpu])).toBeUndefined();
+  });
+
+  it('a CPU route needs about 10 GB of system memory; a GPU the catalog need', () => {
+    expect(LOWLIGHT_CPU_MEMORY / 1e9).toBeCloseTo(9.78, 2);
+    // A 6 GiB DirectML card on a PC with 16 GiB runs it on the CPU; an 8 GiB PC cannot.
+    const directml = unit('directml:1', 'directml', 6);
+    expect(lowLightFits(model, lowLightDevice(directml, [directml, unit('cpu', 'cpu', 16)]))).toBe(
+      true,
+    );
+    expect(lowLightFits(model, lowLightDevice(directml, [directml, unit('cpu', 'cpu', 8)]))).toBe(
+      false,
+    );
+    expect(lowLightFits(model, unit('cpu', 'cpu', 8))).toBe(false);
+    expect(lowLightFits(model, unit('cpu', 'cpu', 10))).toBe(true);
+    // A GPU of 6 GiB, the same card through CUDA, cannot.
+    expect(lowLightFits(model, unit('cuda:0', 'cuda', 6))).toBe(false);
+    // Never heavy: 7.8 GB of 10 GiB is more than two thirds, and it runs.
+    expect(lowLightFit(model, unit('cuda:0', 'cuda', 10))).toBe('runs');
+    expect(lowLightFit(model, unit('cpu', 'cpu', 0))).toBe('unknown');
+  });
+
+  it('the Plan sheet and the library mark only a Low light model that is too heavy', () => {
+    const cpu = unit('cpu', 'cpu', 16);
+    const cuda = unit('cuda:0', 'cuda', 10);
+    expect(isLowLightModel(model)).toBe(true);
+    expect(shownFit(model, cuda, [cuda, cpu])).toBe('runs');
+    expect(shownFit(model, unit('cuda:0', 'cuda', 4), [cpu])).toBe('too_heavy');
+    // Another model keeps its heavy mark.
+    const other = { ...model, model_id: 'other', purposes: ['upscale'] };
+    expect(shownFit(other, cuda, [cuda, cpu])).toBe('heavy');
+    // On a DirectML card it is the CPU's fit.
+    const directml = unit('directml:1', 'directml', 6);
+    expect(shownFit(model, directml, [directml, cpu])).toBe('runs');
+    expect(shownFit(model, directml, [directml, unit('cpu', 'cpu', 8)])).toBe('too_heavy');
+  });
+
+  it('says what it needs: 16 GB on a Mac, graphics memory on a GPU, memory on the CPU', () => {
+    expect(lowLightNeed(model, unit('mps', 'mps', 5.3))).toEqual({
+      where: 'this Mac',
+      need: '16 GB of memory',
+    });
+    expect(lowLightNeed(model, unit('cuda:0', 'cuda', 4))).toEqual({
+      where: 'this device',
+      need: 'about 7.8 GB of graphics memory',
+    });
+    expect(lowLightNeed(model, unit('cpu', 'cpu', 8))).toEqual({
+      where: 'this device',
+      need: 'about 10 GB of memory',
+    });
   });
 });

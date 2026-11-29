@@ -25,6 +25,7 @@
   import HelpTip from './HelpTip.svelte';
   import { modal } from './lib/modal';
   import { fitLine, runsOnAccelerator } from './lib/neuralEngine';
+  import { shownFit } from './lib/fixRows';
   import {
     FRAME_BY_FRAME_TIP,
     SEVERAL_FRAMES_TIP,
@@ -454,6 +455,8 @@
       fitLine(model, settings, snapshot.capabilities, device),
     ]),
   );
+  // Low light's model is marked on the device it runs on, and only when it is too heavy there.
+  $: fitOf = (model: CatalogModel) => shownFit(model, device, snapshot.capabilities.devices);
   $: quickId = fixing
     ? chooseFixModel(snapshot, fixing, 'quick', settings.preset_pins)?.model_id
     : context.task
@@ -1217,7 +1220,7 @@
                   {/if}
                   <!-- Badges mark exceptions only: a license that limits use, a model that
                        will struggle here. Everything else is in the details. -->
-                  {#if model.model_id === quickId || model.model_id === bestId || model.support_tier === 'labs' || model.commercial_use_allowed !== true || ['heavy', 'too_heavy'].includes(fitFor(model, device))}
+                  {#if model.model_id === quickId || model.model_id === bestId || model.support_tier === 'labs' || model.commercial_use_allowed !== true || ['heavy', 'too_heavy'].includes(fitOf(model))}
                     <div class="pills">
                       {#if model.model_id === quickId}<span class="pill quick">Quick</span>{/if}
                       {#if model.model_id === bestId}<span class="pill best">Best</span>{/if}
@@ -1225,9 +1228,8 @@
                       {#if model.commercial_use_allowed !== true}<span class="pill warn"
                           >{rightsLabel(model)}</span
                         >{/if}
-                      {#if fitFor(model, device) === 'heavy'}<span class="pill warn"
-                          >Heavy here</span
-                        >{:else if fitFor(model, device) === 'too_heavy'}<span class="pill bad"
+                      {#if fitOf(model) === 'heavy'}<span class="pill warn">Heavy here</span
+                        >{:else if fitOf(model) === 'too_heavy'}<span class="pill bad"
                           >Too heavy</span
                         >{/if}
                     </div>

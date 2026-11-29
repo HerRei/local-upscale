@@ -30,7 +30,7 @@ Measured on 2026-11-29 (given to this spec, not run again for it), M1 Pro:
 | Model | HVI-CIDNet, MIT, 7.9 MB |
 | How it runs | once on a copy of about 1.9 MP; a guided filter carries brightness and colour to full size; no seams |
 | A 12 MP photo | about 1.2 s on the M1 Pro's graphics; about 7 s on the CPU (DirectML, OpenVINO and NPU devices run it there) |
-| Graphics memory | about 7.5 GB in all (the catalog estimate, `vram_estimate_mb` 7450, prints as 7.8 GB); the lighter analysis (1333 px) saves little of it. A Mac with 16 GB runs it, an 8 GB Mac does not |
+| Graphics memory | about 7.5 GB in all (the catalog estimate, `vram_estimate_mb` 7450, prints as 7.8 GB); the lighter analysis (1333 × 1000 pixels) saves little of it. A Mac with 16 GB runs it, an 8 GB Mac does not. The analysis size is a pixel count (1600 × 1200, 1.92 MP), so a square photo needs no more |
 | 100 % | a night scene looks lit by day: mean brightness 46 to 190 |
 | 50 % | night stays night: 46 to 99; a photo that is already lit gets about 13 % brighter |
 | A new strength | about 0.2 s, the model does not run again |
@@ -174,19 +174,25 @@ device of the run (`activeDevice`, `App.svelte:1708`).
 | Ready | value `50%`; the popover opens | nothing; the patch chip fills in |
 | Download failed or offline | value `50% · 8 MB` | the failure line of any download, with its retry; Start waits for the model |
 | Model removed under `Installed` while ticked | as "not downloaded" | |
-| Not available on this device, not ticked | checkbox disabled, row dimmed (`.fix-row.disabled`), row `title` `Not available on this device: Low light needs about 7.8 GB of memory.` | |
+| Not available on this device, not ticked | checkbox disabled, row dimmed (`.fix-row.disabled`), row `title` `Not available on this device: Low light needs about 7.8 GB of graphics memory.` (on a Mac `Not available on this Mac: Low light needs 16 GB of memory.`, on the CPU `… needs about 10 GB of memory.`) | |
 | Not available on this device, stored | the row stays ticked and can be unticked; the value reads the strength and does not open; the same `title` | Start is not blocked: the engine tries, and a job that runs out of memory ends with the engine's memory message, as any job does |
 | Engine lacks the feature, stored | ticked, can be unticked; the value does not open; row `title` `This engine cannot brighten dark photos. Update LocalSR.` | the host refuses the start: `This engine cannot run Low light. Update LocalSR.` (`validate_step_stages_engine`, `commands.rs:5358`) |
 | Locked (`settingsLocked`) | disabled with the body's `fieldset`; the value stays readable and does not open | |
 | Running | | `Step 1 of 3 · Low light` in the viewer, the status bar and on the plan line |
 | Same size, nothing else ticked | | plan line `Low light`; no `Nothing to run`; Start `Restore selected`; the file ends in `_brightened` |
 
-"Not available on this device" is `fitFor(model, device) === 'too_heavy'` (`plan.ts:133`): the
-catalog's `vram_estimate_mb` for `cidnet_lowlight` (7450, the measured total need) is above
-the device's `total_memory`. A device without a memory reading counts as able. On a Mac the
-total is what the engine reports for the Apple GPU, so a Mac with 16 GB has the row and an 8 GB
-Mac has it disabled; a graphics card with 4 GB has it disabled. The number in the `title` is
-`formatBytes(vram_estimate_mb × 1024²)`, `7.8 GB`.
+"Not available on this device" is `lowLightFit(model, lowLightDevice(device, devices)) ===
+'too_heavy'` (`fixRows.ts`). DirectML, OpenVINO and NPU devices run the model on the CPU, so
+for them the CPU entry counts. On a GPU the catalog's `vram_estimate_mb` for `cidnet_lowlight`
+(7450, the measured total need) is above the device's `total_memory` (`fitFor`, `plan.ts:133`);
+on the CPU the system memory is below `LOWLIGHT_CPU_MEMORY`, about 10 GB (the CPU peak of about
+3.67 GB per analysed megapixel at the lighter analysis, with the engine's half of the system
+memory). A device without a memory reading counts as able. On a Mac the total is what the
+engine reports for the Apple GPU, so a Mac with 16 GB has the row and an 8 GB Mac has it
+disabled; a graphics card with 4 GB has it disabled, and so has a PC with 8 GB that runs it on
+the CPU. The number in the `title` is `formatBytes(vram_estimate_mb × 1024²)`, `7.8 GB`, on a
+GPU. The Plan sheet and the library mark the model only as too heavy, never as heavy: Safe
+memory mode saves little of its need.
 
 ## Order
 
@@ -212,7 +218,7 @@ fixed.
 | --- | --- |
 | Row | `Low light`, tag `Labs` |
 | Row `title` | `Brightens photos taken in too little light. A photo that is already bright changes little.` and, while the model is missing, the final stop replaced by ` · 8 MB download` (as `rowTitle` does for Dust & scratches, `FixList.svelte:122-124`) |
-| Row `title`, not available | `Not available on this device: Low light needs about 7.8 GB of memory.` |
+| Row `title`, not available | `Not available on this device: Low light needs about 7.8 GB of graphics memory.`; on a Mac `Not available on this Mac: Low light needs 16 GB of memory.`; on the CPU `Not available on this device: Low light needs about 10 GB of memory.` |
 | Row `title`, engine without the feature | `This engine cannot brighten dark photos. Update LocalSR.` |
 | Row value | `50%` · `50% · 8 MB` while the model is missing (`formatBytes(model.size_bytes)`) |
 | Value `title` | `50% · HVI-CIDNet`, and ` · 8 MB` while missing |
@@ -224,7 +230,7 @@ fixed.
 | Popover, second note | `At 100 % a night scene looks lit by day. Grain in the dark parts gets a little stronger: tick Noise if it shows.` |
 | Popover link | `See it on this photo`, when a photo is open and the preview patch is on offer |
 | Fix tip, photo, row offered, added before the Dust & scratches sentence | ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.` |
-| Fix tip, added when not available | ` It is not available on this device: it needs about 7.8 GB of memory.` |
+| Fix tip, added when not available | ` It is not available on this device: it needs about 7.8 GB of graphics memory.`; on a Mac ` It is not available on this Mac: it needs 16 GB of memory.`; on the CPU ` … it needs about 10 GB of memory.` |
 | Plan line | `Low light` at 50 % · `Low light (80%)` |
 | Plan line, accessible name | `Plan: Low light (80%), Noise, Upscale 2×` |
 | Plan sheet row | stage `Low light`, name `HVI-CIDNet`, note line `50% · Labs` |

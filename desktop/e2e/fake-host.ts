@@ -1356,15 +1356,36 @@ function hostScript(scenario: Scenario): void {
         const setting = snapshot.settings.preview_patch ?? 'auto';
         const scale = Math.max(1, args.input?.output_scale ?? 1);
         const plan = patchSteps(args.input ?? {}, args.replace ?? null, slot, args.stageLimit);
-        const steps = plan.map((step, index) => ({
-          ...step,
-          state: scenario.patch?.missing === index ? 'missing' : 'waiting',
-          url: '',
-          width: 0,
-          height: 0,
-          seconds: 0,
-          note: '',
-        }));
+        const before = patches[slot];
+        const samePlace =
+          before?.media_id === args.mediaId &&
+          before?.region?.x === args.region.x &&
+          before?.region?.y === args.region.y;
+        const runs = setting !== 'off' && (setting !== 'manual' || args.force);
+        const steps = plan.map((step, index) => {
+          const old = before?.steps?.[index];
+          // Low light mixed again keeps its picture while it runs, as the host does
+          // (request_checked in patch_preview.rs): the analysis is kept, the strength is new.
+          const remixed =
+            runs &&
+            samePlace &&
+            step.kind === 'lowlight' &&
+            old?.kind === 'lowlight' &&
+            old.model_id === step.model_id &&
+            old.url &&
+            ['done', 'running'].includes(old.state);
+          return remixed
+            ? { ...old, ...step, state: 'running' }
+            : {
+                ...step,
+                state: scenario.patch?.missing === index ? 'missing' : 'waiting',
+                url: '',
+                width: 0,
+                height: 0,
+                seconds: 0,
+                note: '',
+              };
+        });
         const base = {
           media_id: args.mediaId,
           region: args.region,

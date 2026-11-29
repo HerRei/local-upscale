@@ -12,6 +12,7 @@ from localsr.core.inference import InferenceEngine
 from localsr.core.memory_errors import (
     DeviceOutOfMemoryError,
     is_device_out_of_memory,
+    is_out_of_memory,
     memory_failure_message,
 )
 from localsr.core.pipeline import PipelineStage, PipelineStageError
@@ -86,6 +87,25 @@ def test_other_failures_keep_their_text():
     assert not is_device_out_of_memory(RuntimeError("DefaultCPUAllocator: not enough memory"))
     assert is_device_out_of_memory(RuntimeError(MPS_TEXT))
     assert is_device_out_of_memory(RuntimeError(CUDA_TEXT))
+
+
+def test_any_allocator_that_ran_out_counts_as_out_of_memory():
+    # PyTorch 2.15's CPU allocator on macOS, as torch.empty(2**50, dtype=torch.uint8) words it.
+    cpu = (
+        "[enforce fail at alloc_cpu.cpp:135] err == 0. DefaultCPUAllocator: can't allocate "
+        "memory: you tried to allocate 1125899906842624 bytes. Error code 12 (Cannot allocate "
+        "memory)"
+    )
+    for error in (
+        RuntimeError(MPS_TEXT),
+        RuntimeError(CUDA_TEXT),
+        RuntimeError(cpu),
+        RuntimeError("DefaultCPUAllocator: not enough memory: you tried to allocate 8 bytes."),
+        MemoryError(),
+    ):
+        assert is_out_of_memory(error)
+    assert not is_out_of_memory(RuntimeError("Expected all tensors to be on the same device"))
+    assert not is_out_of_memory(ValueError("bad"))
 
 
 class _Adapter:

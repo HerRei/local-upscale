@@ -13752,21 +13752,98 @@ describe('Low light', () => {
   });
 
   describe('where it cannot run', () => {
-    const REASON = 'Not available on this device: Low light needs about 7.8 GB of memory.';
+    // The run's device is the Apple GPU (`readySnapshot`).
+    const REASON = 'Not available on this Mac: Low light needs 16 GB of memory.';
+    const CPU_REASON = 'Not available on this device: Low light needs about 10 GB of memory.';
     const small = (snapshot: AppSnapshot): AppSnapshot => {
       snapshot.capabilities.devices[0].total_memory = 4 * 1024 ** 3;
       return snapshot;
     };
+    /** The run on ``device``, with a CPU of ``ram`` GiB next to it. */
+    const on = (snapshot: AppSnapshot, device: Partial<DeviceInfo>, ram = 16): AppSnapshot => {
+      const cpu = snapshot.capabilities.devices.find((entry) => entry.type === 'cpu')!;
+      cpu.total_memory = ram * 1024 ** 3;
+      snapshot.capabilities.devices =
+        device.id === 'cpu' ? [cpu] : [{ ...cpu, ...device } as DeviceInfo, cpu];
+      snapshot.settings.device_id = device.id!;
+      return snapshot;
+    };
+    const gib = (value: number) => value * 1024 ** 3;
 
-    it('a 4 GiB device has the row disabled with its reason and the tip says so', async () => {
+    it('a Mac with too little memory has the row disabled with its reason and the tip says so', async () => {
       const user = await mountWith(small(dimSnapshot(true)));
       expect(box()!.disabled).toBe(true);
       expect(rowOf().classList.contains('disabled')).toBe(true);
       expect(rowOf().getAttribute('title')).toBe(REASON);
       await user.click(screen.getByRole('button', { name: 'About Fix' }));
       expect(screen.getByRole('tooltip').textContent).toContain(
-        ' It is not available on this device: it needs about 7.8 GB of memory.',
+        ' It is not available on this Mac: it needs 16 GB of memory.',
       );
+    });
+
+    it('the CPU of a PC with 8 GB says memory', async () => {
+      const user = await mountWith(on(dimSnapshot(true), { id: 'cpu' }, 8));
+      expect(box()!.disabled).toBe(true);
+      expect(rowOf().getAttribute('title')).toBe(CPU_REASON);
+      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      expect(screen.getByRole('tooltip').textContent).toContain(
+        ' It is not available on this device: it needs about 10 GB of memory.',
+      );
+    });
+
+    it('a 4 GB graphics card says graphics memory', async () => {
+      const card = on(dimSnapshot(true), {
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'GeForce GTX 1650',
+        total_memory: gib(4),
+      });
+      const user = await mountWith(card);
+      expect(box()!.disabled).toBe(true);
+      expect(rowOf().getAttribute('title')).toBe(
+        'Not available on this device: Low light needs about 7.8 GB of graphics memory.',
+      );
+      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      expect(screen.getByRole('tooltip').textContent).toContain(
+        ' It is not available on this device: it needs about 7.8 GB of graphics memory.',
+      );
+    });
+
+    it('a 6 GB DirectML card runs it on the CPU: 16 GB of RAM can, 8 GB cannot', async () => {
+      const directml = { id: 'directml:1', type: 'directml', name: 'Radeon', total_memory: gib(6) };
+      await mountWith(on(dimSnapshot(true), directml, 16));
+      expect(box()!.disabled).toBe(false);
+      expect(rowOf().getAttribute('title')).toBe(TITLE);
+      cleanup();
+      await mountWith(on(dimSnapshot(true), directml, 8));
+      expect(box()!.disabled).toBe(true);
+      expect(rowOf().getAttribute('title')).toBe(CPU_REASON);
+    });
+
+    it('the Plan sheet marks it only as too heavy, never as heavy', async () => {
+      const card = (memory: number) => {
+        const snapshot = on(dimSnapshot(true), {
+          id: 'cuda:0',
+          type: 'cuda',
+          name: 'GeForce',
+          total_memory: gib(memory),
+        });
+        snapshot.settings.step_stages = [stored()];
+        return snapshot;
+      };
+      const row = (sheet: HTMLElement) =>
+        within(sheet)
+          .getAllByRole('listitem')
+          .find((item) => item.textContent?.includes('HVI-CIDNet'))!;
+      // 7.8 GB of 10 GiB is more than two thirds: another model would be heavy here.
+      let user = await mountWith(card(10));
+      let sheet = await openPlanSheet(user);
+      expect(row(sheet).textContent).toContain('50% · Labs');
+      expect(row(sheet).textContent).not.toContain('Heavy here');
+      cleanup();
+      user = await mountWith(card(4));
+      sheet = await openPlanSheet(user);
+      expect(row(sheet).textContent).toContain('50% · Labs · Too heavy for this device');
     });
 
     it('a stored step on a 4 GiB device stays ticked and enabled; the value does not open', async () => {
@@ -13803,6 +13880,33 @@ describe('Low light', () => {
       expect(box()!.matches(':disabled')).toBe(true);
       expect(value()!.matches(':disabled')).toBe(true);
     });
+  });
+
+  it('a job that starts while the slider moves closes it; the value is not saved', async () => {
+    const snapshot = dimSnapshot(true);
+    snapshot.settings.step_stages = [stored()];
+    let stateChanged: () => void = () => {};
+    api.listenForStateChange.mockImplementation(async (handler) => {
+      stateChanged = handler;
+      return () => undefined;
+    });
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    api.saveSettings.mockClear();
+    await fireEvent.input(slider(), { target: { value: '70' } });
+    const running = structuredClone(snapshot);
+    running.runtime.active_job_id = 'job-1';
+    api.refreshSnapshot.mockResolvedValue(running);
+    stateChanged();
+    await waitFor(() => expect(value()!.matches(':disabled')).toBe(true));
+    expect(screen.queryByRole('group', { name: 'Low light options' })).toBeNull();
+    expect(value()!.textContent?.trim()).toBe('50%');
+    // After the job the saved strength is still there.
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    stateChanged();
+    await waitFor(() => expect(value()!.matches(':disabled')).toBe(false));
+    expect(value()!.textContent?.trim()).toBe('50%');
+    expect(api.saveSettings).not.toHaveBeenCalled();
   });
 
   it('the Plan sheet names the model, the strength and Labs, with no arrows and no Change…', async () => {

@@ -857,11 +857,11 @@ test('Low light: a device with too little memory has the row disabled with its r
   await expect(lowLight(page)).toBeDisabled();
   await expect(lowLight(page).locator('../..')).toHaveAttribute(
     'title',
-    'Not available on this device: Low light needs about 7.8 GB of memory.',
+    'Not available on this device: Low light needs about 7.8 GB of graphics memory.',
   );
   await page.getByRole('button', { name: 'About Fix' }).hover();
   await expect(page.getByRole('tooltip')).toContainText(
-    'It is not available on this device: it needs about 7.8 GB of memory.',
+    'It is not available on this device: it needs about 7.8 GB of graphics memory.',
   );
 });
 
