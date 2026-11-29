@@ -29,8 +29,6 @@ loading. Restoration weights are not included in installers.
 | MI-GAN | 1× | Fills wider marks in Dust & scratches | 28.1 MB | MIT |
 | HVI-CIDNet | 1× | Brightens dark photos in Low light · Labs | 7.9 MB | MIT |
 | DDColor (DDColor-L) | 1× | Photo colorization | 911.9 MB | Apache-2.0 |
-| HAT-S Face | 4× | Face companion · verified import | 40.5 MB | Rights unresolved |
-| HAT-L Face | 4× | Large face companion · verified import | 165.7 MB | Rights unresolved |
 
 The native scale is the model's trained output scale. A smaller requested output
 (such as 2× or 3× on a 4× model) is resampled after inference. To keep the original
@@ -105,11 +103,10 @@ SPAN NomosUni, RealPLKSR Denoise, NomosWebPhoto, ESRGAN HFA2k and RealPLKSR HFA2
 The license permits sharing and commercial use with attribution and its other
 conditions. LocalSR downloads the publisher's checkpoint files unchanged.
 
-Stock HAT is by XPixel Group. The separate LocalSR face companions retain their
-own [HAT-S Face](hat-s-face.md) and [HAT-L Face](hat-l-face.md) cards and selection
-evidence. Their checkpoint rights remain unresolved: only an exact verified
-copy that the user is independently permitted to use can be imported. A stock
-HAT license does not clear the face-tuned weights.
+Stock HAT is by XPixel Group. The two face-tuned HAT companions (HAT-S Face, HAT-L Face) were
+removed from the catalog in 0.7.0 because their checkpoint and training-data rights were never
+verified. LocalSR no longer lists, downloads or pairs them. A face model with clear rights will
+return later through a separate path.
 
 See [model licenses](../model-licenses.md) for sources, provenance and restrictions
 for the full catalog, including NAFNet, FBCNN, Real-ESRGAN and the YuNet face detector.

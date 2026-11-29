@@ -135,10 +135,9 @@ own terms; this file is a distribution notice, not a replacement for their licen
   checksum-pinned downloads and are not included in installers.
 - **Curated checkpoints** — each catalog entry shows its author, source, and license before
   download. CC-BY checkpoints require attribution. The official Real-ESRGAN ×2 project/asset is
-  recorded as BSD-3-Clause and the official FBCNN project/model-zoo asset as Apache-2.0. The HAT-S
-  Face and HAT-L Face checkpoints' separate weight/training-data rights could not be verified,
-  so LocalSR does not auto-download or commercially recommend them. Exact evidence and
-  digests are in `docs/model-licenses.md`.
+  recorded as BSD-3-Clause and the official FBCNN project/model-zoo asset as Apache-2.0. The face-tuned
+  HAT-S Face and HAT-L Face checkpoints, whose weight/training-data rights could not be verified,
+  were removed from the catalog in 0.7.0. Details are in `docs/model-licenses.md`.
 - **RealPLKSR 4x NomosWebPhoto / HFA2k** — models by **Philip Hofmann (Phips / Phhofm)**,
   declared by the author under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
   Sources: [NomosWebPhoto](https://huggingface.co/Phips/4xNomosWebPhoto_RealPLKSR) and

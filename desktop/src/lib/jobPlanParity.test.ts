@@ -3,6 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { HostPlanStage } from './api';
 import { demoSnapshot } from './demo';
+import { FACE_TEST_MODEL_ID, faceTestModel } from './faceTestModel';
 import { toHostStage } from './jobPlanClient';
 import { withListedDevice } from './neuralEngine';
 import { resolvePlan } from './plan';
@@ -113,13 +114,20 @@ function makeCase(
   },
 ): ParityCase {
   const shared = demoSnapshot();
-  const extraModels = spec.extraModels?.map((model) => structuredClone(model));
-  const snapshot = extraModels
-    ? {
-        ...shared,
-        catalog: { ...shared.catalog, models: [...shared.catalog.models, ...extraModels] },
-      }
-    : shared;
+  const faceModelId = spec.faceModelId ?? null;
+  const extraModels = [
+    ...(spec.extraModels ?? []).map((model) => structuredClone(model)),
+    ...(faceModelId === FACE_TEST_MODEL_ID || spec.installedIds?.includes(FACE_TEST_MODEL_ID)
+      ? [faceTestModel(shared.catalog.models.find((model) => model.model_id === 'span_photo_x4')!)]
+      : []),
+  ];
+  const snapshot =
+    extraModels.length > 0
+      ? {
+          ...shared,
+          catalog: { ...shared.catalog, models: [...shared.catalog.models, ...extraModels] },
+        }
+      : shared;
   const steps = spec.extraSteps ? [...STEPS, ...spec.extraSteps] : undefined;
   const installedIds = [...new Set(spec.installedIds ?? [])].sort();
   const installedSet = new Set(installedIds);
@@ -145,7 +153,6 @@ function makeCase(
   };
   const effectiveSettings = withListedDevice(settings, capabilities);
 
-  const faceModelId = spec.faceModelId ?? null;
   const faceEnabled = spec.faceEnabled ?? false;
   const usingTemporalVideo = spec.usingTemporalVideo ?? false;
   const selectedVideoModelId = spec.selectedVideoModelId ?? null;
@@ -197,7 +204,7 @@ function makeCase(
     id,
     installed_ids: installedIds,
     ...(spec.extraSteps ? { extra_steps: spec.extraSteps } : {}),
-    ...(extraModels ? { extra_models: extraModels } : {}),
+    ...(extraModels.length > 0 ? { extra_models: extraModels } : {}),
     capabilities,
     settings,
     options: {
@@ -244,7 +251,7 @@ function buildCorpus(): ParityCase[] {
       for (const fix of ALL_FIXES) {
         for (const faceEnabled of [false, true]) {
           const fixModelId = DEFAULT_FIX_MODELS[fix];
-          const installedIds = faceEnabled ? [selectedModelId, 'hat_l_x4_face'] : [fixModelId];
+          const installedIds = faceEnabled ? [selectedModelId, FACE_TEST_MODEL_ID] : [fixModelId];
           push(`upscale-${quality}-${content}-${fix}-face_${faceEnabled}`, {
             settingsPatch: {
               task: 'upscale',
@@ -258,7 +265,7 @@ function buildCorpus(): ParityCase[] {
             },
             installedIds,
             faceEnabled,
-            faceModelId: faceEnabled ? 'hat_l_x4_face' : 'hat_s_x4_face',
+            faceModelId: faceEnabled ? FACE_TEST_MODEL_ID : FACE_TEST_MODEL_ID,
           });
         }
       }
@@ -296,7 +303,7 @@ function buildCorpus(): ParityCase[] {
           },
           installedIds: pinFirst ? [primaryId, firstModel] : [secondModel],
           faceEnabled: true,
-          faceModelId: 'hat_l_x4_face',
+          faceModelId: FACE_TEST_MODEL_ID,
         });
       }
     }
@@ -398,9 +405,9 @@ function buildCorpus(): ParityCase[] {
               device_id: 'cuda:0', // unlisted in ['cpu', 'mps'] -> falls back to cpu
             },
             deviceIds: ['cpu', 'mps'],
-            installedIds: faceInstalled ? ['hat_l_x4_face'] : [],
+            installedIds: faceInstalled ? [FACE_TEST_MODEL_ID] : [],
             faceEnabled,
-            faceModelId: 'hat_l_x4_face',
+            faceModelId: FACE_TEST_MODEL_ID,
             batchMode: true,
             mediaIds: ['m1', 'm2'],
             recipeName: 'Custom upscale',
@@ -557,7 +564,7 @@ function buildCorpus(): ParityCase[] {
                 selectedVideoModelId: videoModelId,
                 hasAudio,
                 faceEnabled: true,
-                faceModelId: 'hat_l_x4_face',
+                faceModelId: FACE_TEST_MODEL_ID,
               },
             );
           }
@@ -624,7 +631,7 @@ function buildCorpus(): ParityCase[] {
         installedIds: installed && editModelId ? [editModelId] : [],
         editModelId,
         faceEnabled: true,
-        faceModelId: 'hat_l_x4_face',
+        faceModelId: FACE_TEST_MODEL_ID,
       });
     }
   }
@@ -690,7 +697,7 @@ function buildCorpus(): ParityCase[] {
         fixes: ['noise', 'faces'],
         step_stages: [maskedGrain],
       },
-      { faceEnabled: true, faceModelId: 'hat_l_x4_face' },
+      { faceEnabled: true, faceModelId: FACE_TEST_MODEL_ID },
     ],
     [
       'upscale-unknown-step',
@@ -871,7 +878,7 @@ function buildCorpus(): ParityCase[] {
         fixes: ['faces'],
         step_stages: [{ step: 'test_key' }, tone],
       },
-      { faceEnabled: true, faceModelId: 'hat_l_x4_face' },
+      { faceEnabled: true, faceModelId: FACE_TEST_MODEL_ID },
     ],
     ['tone-only-no-alpha', { output_format: 'jpg', step_stages: [tone] }],
     [

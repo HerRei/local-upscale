@@ -59,9 +59,7 @@ def _synthetic_test_model(
 def test_catalog_has_all_curated_models():
     expected_ids = [
         "hat_s_x4",
-        "hat_s_x4_face",
         "hat_l_x4_imagenet",
-        "hat_l_x4_face",
         "denoise_realplksr_1x",
         "nafnet_sidd_width64",
         "esrgan_hfa2k_x4",
@@ -86,11 +84,11 @@ def test_catalog_has_all_curated_models():
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 25
+    assert len(MODEL_CATALOG) == 23
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 25
-    assert len({model.filename for model in MODEL_CATALOG}) == 25
+    assert len({model.model_id for model in MODEL_CATALOG}) == 23
+    assert len({model.filename for model in MODEL_CATALOG}) == 23
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -160,7 +158,6 @@ def test_catalog_attributes_and_integrity():
             "CC-BY-4.0",
             "CC BY 4.0",
             "CC BY-NC-SA 4.0",
-            "Checkpoint rights unverified",
             "BSD-3-Clause",
             "MIT",
         }
@@ -171,12 +168,10 @@ def test_catalog_attributes_and_integrity():
         assert model.vram_estimate_mb >= 0
         assert model.commercial_use_status in {"allowed", "not-allowed", "unclear"}
 
-    for model_id in ("hat_s_x4_face", "hat_l_x4_face"):
-        face_model = CATALOG_BY_ID.get(model_id)
-        assert face_model is not None
-        assert face_model.commercial_use_status == "unclear"
-        assert face_model.license_name == "Checkpoint rights unverified"
-        assert "user-supplied" in face_model.description
+    # No checkpoint with unclear rights is offered.
+    assert {model.commercial_use_status for model in MODEL_CATALOG} <= {"allowed", "not-allowed"}
+    assert "hat_s_x4_face" not in CATALOG_BY_ID
+    assert "hat_l_x4_face" not in CATALOG_BY_ID
 
     for model_id in ("realplksr_hfa2k_anime_x4", "realplksr_nomoswebphoto_x4"):
         model = CATALOG_BY_ID.get(model_id)
