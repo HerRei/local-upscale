@@ -299,7 +299,7 @@ fn multi_fix_host_resolves_every_catalog_stage_and_rejects_invalid_choices() {
         _ => panic!("expected image plan"),
     }
     let valid = options.fix_stages.clone();
-    for id in ["unknown", "hat_s_x4", "hat_s_x4_face", "fbcnn_color"] {
+    for id in ["unknown", "hat_s_x4", "fbcnn_color"] {
         options.fix_stages[0].model_id = id.into();
         assert!(
             resolve_model_selection(&state, &options).is_err(),
@@ -697,12 +697,33 @@ fn face_companions_require_the_matching_installed_model_and_explicit_selection()
     fs::create_dir_all(&paths.next_root).unwrap();
     fs::create_dir_all(&paths.model_root).unwrap();
     let state = AppState::from_paths(paths).unwrap();
+    // The bundled catalog lists no face checkpoint until one with clear rights ships, so the
+    // pairing is exercised with a stand-in companion.
     for (primary_id, face_id) in [
-        ("hat_s_x4", "hat_s_x4_face"),
-        ("hat_l_x4_imagenet", "hat_l_x4_face"),
+        ("hat_s_x4", "test_face_s_x4"),
+        ("hat_l_x4_imagenet", "test_face_l_x4"),
     ] {
         {
             let mut catalog = lock(&state.catalog).unwrap();
+            if !catalog.models.iter().any(|model| model.model_id == face_id) {
+                let mut face = catalog
+                    .models
+                    .iter()
+                    .find(|model| model.model_id == primary_id)
+                    .unwrap()
+                    .clone();
+                face.model_id = face_id.into();
+                face.filename = format!("{face_id}.pth");
+                face.purposes = vec!["face".into(), "photo".into()];
+                face.pair_with = primary_id.into();
+                catalog.models.push(face);
+                let primary = catalog
+                    .models
+                    .iter_mut()
+                    .find(|model| model.model_id == primary_id)
+                    .unwrap();
+                primary.pair_with = face_id.into();
+            }
             for model in &mut catalog.models {
                 model.installed = model.model_id == primary_id || model.model_id == face_id;
                 model.installed_path = model
@@ -1816,7 +1837,7 @@ fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
         }],
         step_models: Vec::new(),
         face_path: Some("/models/face.pth".into()),
-        face_model_id: "hat_l_x4_face".into(),
+        face_model_id: "test_face_l_x4".into(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
@@ -1843,7 +1864,7 @@ fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
             .collect::<Vec<_>>(),
         vec!["deblock", "upscale", "face_restore"]
     );
-    assert_eq!(stages[2]["model_id"], "hat_l_x4_face");
+    assert_eq!(stages[2]["model_id"], "test_face_l_x4");
     assert_eq!(stages[2]["model_path"], "/models/face.pth");
     assert_eq!(stages[2]["execution"], "fused-with-upscale");
     assert_eq!(stages[2]["fidelity"], 0.65);
@@ -6287,7 +6308,7 @@ fn image_pipeline_stages_place_step_stages_by_their_phase() {
         "span_photo_x4",
         "/models/span.pth",
         Some("/models/face.pth"),
-        "hat_l_x4_face",
+        "test_face_l_x4",
         false,
         &photo,
     );
@@ -6371,7 +6392,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         ],
         step_models: Vec::new(),
         face_path: Some("/models/face.pth".into()),
-        face_model_id: "hat_l_x4_face".into(),
+        face_model_id: "test_face_l_x4".into(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,

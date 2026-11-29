@@ -2,6 +2,11 @@
 
 ## [0.7.0-beta] - Unreleased
 
+- **Face models with unclear rights are gone.** The two face-tuned HAT checkpoints (HAT-S Face and
+  HAT-L Face) are no longer in the model library, are never downloaded and no longer pair with a
+  stock HAT model, because we could not verify the rights to their weights. A copy you downloaded
+  earlier stays where it is, untouched, and is ignored. A face model with clear rights will return
+  later.
 - **Preview on your photo.** Under the viewer's header, Preview shows what the ticked
   fixes and the upscale will do on a square of the open photo, before you start. The
   square sits over the photo with a tab above it: one chip for Original and one for each

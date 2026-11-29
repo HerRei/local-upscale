@@ -1694,7 +1694,7 @@ mod tests {
     }
 
     #[test]
-    fn declared_cc_by_downloads_do_not_unlock_unresolved_face_weights() {
+    fn declared_cc_by_downloads_are_policy_valid_and_no_weights_have_unresolved_rights() {
         let manifest: crate::types::CatalogManifest =
             serde_json::from_str(include_str!("../resources/model-catalog.json")).unwrap();
         for id in ["realplksr_hfa2k_anime_x4", "realplksr_nomoswebphoto_x4"] {
@@ -1711,12 +1711,14 @@ mod tests {
                 .validate_policy(false)
                 .is_ok());
         }
-        for id in ["hat_s_x4_face", "hat_l_x4_face"] {
-            let model = manifest.models.iter().find(|m| m.model_id == id).unwrap();
-            assert_eq!(model.commercial_use_allowed, None);
-            assert!(DownloadTarget::Image(Box::new(model.clone()))
-                .validate_policy(true)
-                .is_err());
+        // No checkpoint with unresolved rights ships in the catalog.
+        for model in &manifest.models {
+            assert!(
+                model.commercial_use_allowed.is_some(),
+                "{} has unresolved rights",
+                model.model_id
+            );
+            assert!(!model.model_id.ends_with("_face"), "{}", model.model_id);
         }
     }
 

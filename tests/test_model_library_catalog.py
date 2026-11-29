@@ -58,9 +58,9 @@ def test_rights_status_is_separate_from_support_tier() -> None:
     assert best["rights_status"] == "attribution"
     assert best["automated_download_allowed"] is True
 
-    face = by_id["hat_l_x4_face"]
-    assert face["rights_status"] == "unresolved"
-    assert face["automated_download_allowed"] is False
+    # No checkpoint with unresolved rights ships in the catalog.
+    assert all(entry["rights_status"] != "unresolved" for entry in manifest["models"])
+    assert "hat_l_x4_face" not in by_id and "hat_s_x4_face" not in by_id
 
     # Low light is a Labs step; its model's rights are verified (MIT) and it downloads itself.
     lowlight = by_id["cidnet_lowlight"]
@@ -126,7 +126,7 @@ def test_presets_skip_checkpoints_with_unresolved_rights() -> None:
     assert select_model_for_preset(catalog, PresetMode.BEST_UPSCALE).model_id == base.model_id
 
 
-def test_face_companions_stay_selectable_by_pairing() -> None:
+def test_face_purpose_never_selects_an_unclear_rights_checkpoint() -> None:
     selected = select_model_for_preset(MODEL_CATALOG, PresetMode.QUICK_UPSCALE, purpose="face")
-    assert selected.commercial_use_status == "unclear"
-    assert ModelPurpose.FACE in selected.purposes
+    assert selected.commercial_use_status == "allowed"
+    assert ModelPurpose.FACE not in selected.purposes

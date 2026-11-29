@@ -1752,11 +1752,19 @@ mod tests {
             step: "tool_from_a_newer_version".into(),
             ..StepStageSelection::default()
         };
-        let face = catalog
-            .models
-            .iter()
-            .find(|model| model.model_id == "hat_l_x4_face")
-            .unwrap();
+        // The bundled catalog lists no face checkpoint, so a stand-in carries the Faces stage.
+        let face = &{
+            let mut face = catalog
+                .models
+                .iter()
+                .find(|model| model.model_id == "span_photo_x4")
+                .unwrap()
+                .clone();
+            face.model_id = "test_face_l_x4".into();
+            face.purposes = vec!["face".into(), "photo".into()];
+            face.automated_download_allowed = false;
+            face
+        };
         let photo = UiSettings {
             task: "upscale".into(),
             selected_model_id: "span_photo_x4".into(),

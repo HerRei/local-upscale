@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
+import { FACE_TEST_MODEL_ID, withFaceTestModel } from './faceTestModel';
 import { outputSummary, outputTitle } from './enhancePanel';
 import {
   ALPHA_FORMAT_NOTE,
@@ -32,9 +33,11 @@ function settingsWith(patch: Partial<UiSettings>): UiSettings {
 
 describe('step stages', () => {
   it('run after the main model and Faces on photos, as a plan row and in the start input', () => {
-    const snapshot = demoSnapshot();
+    const snapshot = withFaceTestModel(demoSnapshot());
     const settings = settingsWith({ task: 'upscale' });
-    const faceModel = snapshot.catalog.models.find((model) => model.model_id === 'hat_l_x4_face');
+    const faceModel = snapshot.catalog.models.find(
+      (model) => model.model_id === FACE_TEST_MODEL_ID,
+    );
     const plan = resolvePlan(snapshot, settings, {
       faceModel,
       faceEnabled: true,

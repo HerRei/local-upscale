@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
+import { FACE_TEST_MODEL_ID, withFaceTestModel } from './faceTestModel';
 import type { Recipe, UiSettings } from './types';
 import { applyWorkerEnvelope } from './workerEvents';
 import { chooseFixModel } from './fixStages';
@@ -436,14 +437,14 @@ describe('model library resolution', () => {
   });
 
   it('lists the stages a job will run and what still needs downloading', () => {
-    const snapshot = demoSnapshot();
+    const snapshot = withFaceTestModel(demoSnapshot());
     snapshot.settings.task = 'upscale';
     snapshot.settings.fix_stages = [{ fix: 'jpeg' as const, model_id: 'fbcnn_color' }];
     snapshot.settings.selected_model_id = 'realplksr_nomoswebphoto_x4';
     snapshot.catalog.models.find(
       (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
     )!.installed = true;
-    const face = snapshot.catalog.models.find((model) => model.model_id === 'hat_l_x4_face');
+    const face = snapshot.catalog.models.find((model) => model.model_id === FACE_TEST_MODEL_ID);
     const plan = resolvePlan(snapshot, snapshot.settings, {
       faceModel: face,
       faceEnabled: true,
@@ -790,7 +791,7 @@ describe('model library resolution', () => {
           fixes: ['faces'],
           stages: [
             { kind: 'upscale', model_id: 'hat_s_x4' },
-            { kind: 'face_restore', model_id: 'hat_s_x4_face', fidelity: 0.7 },
+            { kind: 'face_restore', model_id: FACE_TEST_MODEL_ID, fidelity: 0.7 },
           ],
         },
         {

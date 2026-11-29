@@ -29,9 +29,7 @@ def _small_model(content=b"verified model"):
 def test_catalog_has_pinned_optional_downloads():
     assert [model.model_id for model in MODEL_CATALOG] == [
         "hat_s_x4",
-        "hat_s_x4_face",
         "hat_l_x4_imagenet",
-        "hat_l_x4_face",
         "denoise_realplksr_1x",
         "nafnet_sidd_width64",
         "esrgan_hfa2k_x4",
@@ -54,7 +52,7 @@ def test_catalog_has_pinned_optional_downloads():
         "migan",
         "cidnet_lowlight",
     ]
-    assert len({model.filename for model in MODEL_CATALOG}) == 25
+    assert len({model.filename for model in MODEL_CATALOG}) == 23
     upstream_hat = [
         model
         for model in MODEL_CATALOG
@@ -65,7 +63,6 @@ def test_catalog_has_pinned_optional_downloads():
     assert {model.license_name for model in MODEL_CATALOG} == {
         "Apache-2.0",
         "CC BY 4.0",
-        "Checkpoint rights unverified",
         "BSD-3-Clause",
         "MIT",
     }
