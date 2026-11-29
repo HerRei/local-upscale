@@ -58,6 +58,24 @@
   preview patch shows the repair on its region, and Start shows how long it will take.
   A mark across a face, lettering or other fine detail can still come out wrong. Marks
   are not saved in recipes.
+- **Remove reflections (Labs).** A photo gets a Reflections row in the Fix list, after
+  Dust & scratches. Tick it for a photo taken through glass (a shop window, a car window,
+  a museum case, a picture frame): what the glass reflects is removed before Low light,
+  the other fixes and the upscale, with WindowSeat. It needs no prompt. The model comes in
+  three sizes, Small, Medium and Large (7.9, 10.2 and 13.5 GB), chosen in the row;
+  LocalSR picks the largest one you already have that fits, else Medium where it fits,
+  else Small, and downloads it with the first start that uses it. It needs a graphics card
+  with 8, 12 or 16 GB of memory, or a Mac with 16 GB (Small) or 24 GB (Medium); Large is
+  not offered on a Mac. The model works on tiles of the photo at 768 px (most photos take
+  two), so LocalSR keeps the photo's own pixels wherever the model changed little: on
+  five test photos 77 to 101 % of the original's fine detail stays there, against 24 to
+  91 % from the model alone. Where a reflection was removed the picture is softer (21 to
+  70 %). A tile takes 11 to 15 seconds on a 16 GB RX 9060 XT and about 2 minutes 40
+  seconds on a 16 GB M1 Pro. The brightness changes a little, by up to about 15 levels
+  darker (mostly under 6), Small can leave part of a strong reflection, and a photo of a
+  reflection itself, in a mirror or on water, is left mostly as it is. The preview patch
+  has a Reflections chip that updates when you click Update preview. Mac and Linux only
+  for now. Photos only, and not saved in recipes.
 - **Brighten dark photos (Labs).** A photo gets a Low light row in the Fix list, after
   Dust & scratches. Tick it for a photo taken in too little light: it is brightened
   before the background, the other fixes and the upscale, with HVI-CIDNet (8 MB,
@@ -117,6 +135,16 @@
   subtitles: the Output line says no sound, Clean up audio is off while it is chosen,
   and the file name ends in `_slow`. A slow-motion result opens in Enhanced only,
   because it cannot play on one clock with the original.
+- **SeedVR2 Light (Labs).** SeedVR2-3B has a third size, Light, the Q4_K_M GGUF of the
+  model: a 2.0 GB download, against the FP8 size's 3.4 GB, that needs 8 GB of graphics
+  memory or a Mac with 16 GB, the least of the three, and shares the other sizes' VAE, so
+  that file is downloaded once. It runs on NVIDIA, AMD and Apple GPUs and gave the same
+  result as Full detail in our tests. On a 5-frame 1080p clip it peaked at 6.6 GiB on a
+  16 GB M1 Pro, at about 59 seconds per frame, and took about 22 seconds per new frame on
+  a 16 GB RX 9060 XT with 5.6 GiB of graphics memory and 6.6 GiB of system memory (Full
+  detail 15.4 GiB, FP8 9.1 GiB of system memory there). Those are single measurements of
+  one clip length and output size. Video jobs can still take hours, and on AMD the first
+  run at a new size compiles GPU kernels for several minutes. SDR output only.
 - **Videos start right away on a Mac.** H.264, HEVC and ProRes videos that macOS decodes
   are read as they are decoded instead of being copied to a lossless file first, so the
   first frame is enhanced within seconds (a 1-minute 1080p clip used to wait about 2
