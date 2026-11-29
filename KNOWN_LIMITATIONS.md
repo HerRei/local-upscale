@@ -110,10 +110,13 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   Interpolation is unavailable with SeedVR2 and HDR preservation.
 - HAT HDR preservation is experimental: the models were trained on SDR, so HDR
   perceptual quality and temporal stability are unverified. SeedVR2 exports SDR.
-- NAFNet can produce unstable results on some scanned documents, and SPAN on
-  some periodic high-contrast patterns. LocalSR detects this and refuses to
-  write the output rather than saving a broken file; in the reproduction set,
-  two of eleven scans are rejected.
+- NAFNet can produce unstable results on some scanned documents and, seen once,
+  on a noisy photo; SPAN can on some periodic high-contrast patterns. LocalSR
+  detects this. For NAFNet it first retries the failing region on a wider crop,
+  then mirrored left-right, then turned 180 degrees. It refuses to write the
+  output, rather than saving a broken file, only when all of that also fails.
+  SPAN gets the same retries. Before the mirrored retry, two of eleven scans in
+  the reproduction set were rejected; that count has not been measured again.
 - The two HAT face companions must be imported manually because their
   checkpoint rights are unresolved. Video face processing reuses masks across
   frames and is not motion tracking.

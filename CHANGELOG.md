@@ -232,6 +232,13 @@
   "Not enough memory for this size". Mac exports with sound in HEVC, H.264 or ProRes no
   longer fail at the end (broken since 0.5.2), a stopped one keeps its part with sound,
   and HEVC files keep the tag Apple's players need.
+- **NAFNet and SPAN retry a failing region mirrored.** NAFNet can produce wrong values on
+  a few pixels of a region, depending on how the picture is cut and turned. When a wider
+  crop does not help, LocalSR now runs the region mirrored left-right, then turned 180
+  degrees, and puts the result back in place; SPAN gets the same retries. A noisy
+  5-megapixel photo that the NAFNet SIDD Width64 noise fix refused now finishes on the
+  Apple GPU and on the CPU. A region that fails every time is still refused, and nothing
+  damaged is saved.
 
 ## [0.6.3-beta] - 2026-11-27
 

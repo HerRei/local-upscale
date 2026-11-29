@@ -746,13 +746,15 @@ class InferenceEngine:
         NAFNet and SPAN can produce extreme finite values on some small crops. The
         descriptor clips those into colourful blocks. Retry only that region
         on a larger aligned crop, with the same weights, precision and device.
+        If more context does not help, retry it mirrored left-right, then rotated
+        180 degrees: the failure can sit on a few pixels and depend on orientation.
         Never publish the damaged tile or substitute an unprocessed source.
         """
 
         architecture = getattr(model_info, "architecture", "Model")
         self._unpark()
 
-        def run(region):
+        def run(region, image=img_tensor):
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled")
             set_cancel = getattr(model, "set_cancel_event", None)
@@ -760,7 +762,7 @@ class InferenceEngine:
                 set_cancel(cancel_event)
             return self._run_tile_once(
                 region,
-                img_tensor,
+                image,
                 model_info,
                 device,
                 precision,
@@ -828,6 +830,39 @@ class InferenceEngine:
                 device,
             )
             return output[:, oy : oy + tile.out_h, ox : ox + tile.out_w].copy()
+        # Cut out the tile's real pixels (core and halo, clamped to the image) and mirror
+        # them. A tile at the image edge keeps the padding it had, mirrored with the rest,
+        # so the output is the same region at the same coordinates.
+        window = img_tensor[
+            :, tile.halo_y : tile.halo_y + tile.halo_h, tile.halo_x : tile.halo_x + tile.halo_w
+        ]
+        for name, flip_rows in (("mirrored left-right", False), ("rotated 180 degrees", True)):
+            axes = (-2, -1) if flip_rows else (-1,)
+            mirrored = make_tile(
+                tile.halo_w,
+                tile.halo_h,
+                tile.halo_w - (tile.core_x - tile.halo_x) - tile.core_w,
+                (tile.halo_h - (tile.core_y - tile.halo_y) - tile.core_h)
+                if flip_rows
+                else tile.core_y - tile.halo_y,
+                tile.core_w,
+                tile.core_h,
+                halo,
+                model_info.scale,
+            )
+            try:
+                output = run(mirrored, window.flip(axes).contiguous())
+            except UnstableRestorationError:
+                continue
+            logging.getLogger(__name__).warning(
+                "Recovered %s region (%s, %s) %s on %s.",
+                architecture,
+                tile.core_x,
+                tile.core_y,
+                name,
+                device,
+            )
+            return np.ascontiguousarray(np.flip(output, axis=axes))
         raise UnstableRestorationError(
             f"{architecture} produced unstable values in this image region even with more context. "
             "No damaged output was saved. Try another model."
