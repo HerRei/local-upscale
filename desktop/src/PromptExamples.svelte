@@ -1,6 +1,11 @@
 <script lang="ts">
   import { detectPlatform } from './lib/platform';
-  import { insertPrompt, isExampleText, type PromptExample } from './lib/promptExamples';
+  import {
+    insertPrompt,
+    isExampleText,
+    keepForUndo,
+    type PromptExample,
+  } from './lib/promptExamples';
 
   export let examples: PromptExample[];
   export let textarea: HTMLTextAreaElement | undefined;
@@ -10,22 +15,6 @@
   const undoKey = detectPlatform() === 'macos' ? '⌘Z' : 'Ctrl+Z';
 
   $: replacesText = value.trim() !== '' && !isExampleText(value);
-
-  // Where execCommand refuses, the WebView has no undo step for the replaced text; this one
-  // Ctrl+Z gives it back.
-  function keepForUndo(field: HTMLTextAreaElement, old: string): void {
-    const restore = (event: KeyboardEvent): void => {
-      if (['Control', 'Meta', 'Shift', 'Alt'].includes(event.key)) return;
-      const isUndo = (event.metaKey || event.ctrlKey) && !event.shiftKey && event.key === 'z';
-      if (isUndo) {
-        event.preventDefault();
-        field.value = old;
-        field.dispatchEvent(new Event('input', { bubbles: true }));
-      }
-      field.removeEventListener('keydown', restore);
-    };
-    field.addEventListener('keydown', restore);
-  }
 
   function choose(example: PromptExample): void {
     if (!textarea) return;

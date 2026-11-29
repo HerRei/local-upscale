@@ -4,7 +4,25 @@
 image, choose Edit, write what should change, and press **Edit selected**. The
 result is a new PNG in the output folder; the original stays intact. Progress,
 cancellation and the before/after preview use the same queue as every other job.
-Edit works on the selected image only; batches are not supported yet.
+With several photos in the Inputs list the status bar offers **Only this one** and
+**Edit all 12**: the whole list is the batch, and LocalSR queues one edit per photo in
+list order, each with the same instruction, model, Quality, steps, edit size and seed
+(the number in the Seed field), so a photo comes out as **Only this one** would edit it.
+Videos in the list are left out. The edits run one after another; each loads the model,
+runs and releases it, and the engine checks the free memory before every one. A photo
+that fails does not stop the others; **Last error** shows why. **Cancel queue** stops the
+running edit and drops the waiting ones; finished edits stay. After a stop or a failure,
+**Edit the other 7** edits only the photos of that batch that have no result yet, as long
+as the instruction, the settings and the list are unchanged (in this session only). The
+cost line reads "about 28 min for 12 edits" once this computer has measured two edits of
+every photo size in the batch.
+
+`Recipes ▾ › Save current as recipe…` saves an Edit as a recipe: the instruction, the
+exact edit model, Quality (when the model offers it), Steps, the edit size and the seed.
+The Expert settings, Save to and the hardware are not saved. Applying an Edit recipe
+switches to Edit and replaces the instruction (⌘Z or Ctrl+Z in the field brings the old
+text back); it starts nothing. A recipe whose model the catalog no longer lists sets the
+instruction and the values and keeps the chosen model.
 
 The model row under **Model** shows the chosen editing bundle and its size
 variant; when the bundle is not on this computer yet, the start button names the

@@ -8,6 +8,7 @@
 
   import { tabFromKey } from './lib/keyboard';
   import { recipeMatches, recipeSettingsPatch } from './lib/recipes';
+  import { insertPrompt, keepForUndo } from './lib/promptExamples';
   import { WORKFLOWS, workflowRecipe, workflowSettings, type Workflow } from './lib/workflows';
   import { duplicateName, recordUse, togglePin } from './lib/recipeList';
   import {
@@ -817,13 +818,14 @@
                 : editFit === 'too_heavy'
                   ? `${editModel.name} needs ${editingDevice.id === 'mps' ? `${editModel.min_unified_memory_gb} GB of unified memory` : `a GPU with ${editModel.min_vram_gb} GB`} and ${editHardwareLabel(snapshot.capabilities, editingDevice)}. ${editModels.some((model) => editModelFits(model, snapshot.capabilities, editingDevice)) ? 'Pick a smaller model under Change….' : 'No listed model fits this computer yet.'}`
                   : '';
+  // The instruction Start sends: 1 to 4000 characters once trimmed.
+  $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   $: editReady =
     settings.task !== 'edit' ||
     (!editBlockReason &&
       Boolean(editModel?.installed) &&
       (editSpeedNow !== 'lightning' || Boolean(editAddon?.installed)) &&
-      editPrompt.trim().length > 0 &&
-      editPrompt.length <= 4000 &&
+      editInstructionReady &&
       (!editModel?.terms_acceptance_required || termsAccepted[editModel.model_id]));
   $: selectedMedia = snapshot.media.find((media) => media.selected) ?? snapshot.media[0];
   $: videoTask = effectiveVideoTask(settings);
@@ -1128,7 +1130,7 @@
         : '';
   $: queueSelection = cancelling
     ? []
-    : settings.batch_mode && settings.task !== 'edit'
+    : settings.batch_mode
       ? snapshot.runtime.active_job_id
         ? newMedia
         : queueableMedia
@@ -1171,13 +1173,65 @@
   $: scopeChoice =
     !cancelling &&
     snapshot.media.length > 1 &&
-    settings.task !== 'edit' &&
     taskMedia.filter((media) => !inflightMediaIds.has(media.id)).length > 1 &&
     !snapshot.runtime.active_job_id;
   $: canStartOne = !snapshot.runtime.active_job_id && queueReady && allReady(selectedOnly);
   $: canStartAll = !snapshot.runtime.active_job_id && queueReady && allReady(queueableMedia);
-  // Edit always takes the selected image, and one item is no batch to count.
-  $: batchLabel = settings.batch_mode && settings.task !== 'edit' && snapshot.media.length > 1;
+  // The last Edit batch of this session: after a stop or failures, `Edit the other 3` edits the
+  // photos of it that have no result yet, with the same instruction and settings. It goes with
+  // any other start, and is not offered once the settings or the list differ from the batch's.
+  let editBatch: {
+    key: string;
+    list: string;
+    modelId: string;
+    mediaIds: string[];
+    /** The jobs there were before the batch started; every later edit job of its photos is its. */
+    before: Set<string>;
+  } | null = null;
+  $: editBatchKey = editModel
+    ? JSON.stringify([
+        editPrompt.trim(),
+        editModel.model_id,
+        editSpeedNow ?? 'full',
+        editStepsFor(settings, editModel, editSpeedNow, editAddon),
+        editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState),
+        settings.edit_seed,
+      ])
+    : '';
+  $: mediaListKey = snapshot.media.map((media) => media.id).join('\n');
+  $: editBatchDone = editBatch
+    ? new Set(
+        snapshot.jobs
+          .filter(
+            (job) =>
+              job.status === 'completed' &&
+              !editBatch!.before.has(job.id) &&
+              (!job.model_id || job.model_id === editBatch!.modelId),
+          )
+          .map((job) => job.media_id),
+      )
+    : new Set<string>();
+  $: editBatchLeft =
+    editBatch &&
+    settings.task === 'edit' &&
+    editBatch.key === editBatchKey &&
+    editBatch.list === mediaListKey &&
+    !snapshot.runtime.active_job_id &&
+    !cancelling &&
+    inflightMediaIds.size === 0
+      ? snapshot.media.filter(
+          (media) => editBatch!.mediaIds.includes(media.id) && !editBatchDone.has(media.id),
+        )
+      : [];
+  $: offerEditRest =
+    scopeChoice &&
+    editBatch !== null &&
+    editBatchLeft.length > 0 &&
+    editBatchLeft.length < editBatch.mediaIds.length;
+  $: canStartRest = !snapshot.runtime.active_job_id && queueReady && allReady(editBatchLeft);
+  // One item is no batch to count.
+  $: batchLabel = settings.batch_mode && snapshot.media.length > 1;
+  // The host starts an edit only on an empty queue: nothing joins a running one.
   $: canAppendToQueue =
     Boolean(snapshot.runtime.active_job_id) && canQueue && settings.task !== 'edit';
   $: queuedCount = snapshot.jobs.filter((job) => job.status === 'queued').length;
@@ -1618,15 +1672,17 @@
       !snapshot.runtime.active_job_id &&
       !startingJob &&
       !movingModels &&
-      selectedMedia?.kind === 'image' &&
-      selectedMedia.probe_status === 'ready' &&
+      editInstructionReady &&
+      queueSelection.length > 0 &&
+      queueSelection.every((media) => media.kind === 'image' && media.probe_status === 'ready') &&
       editModel &&
       editingDevice
       ? {
-          mediaIds: [selectedMedia.id],
+          // One edit per photo: the host sums them once each size was measured twice.
+          mediaIds: queueSelection.map((media) => media.id),
           // The words and the seed do not change how long an edit takes.
           input: {
-            ...makeEditInput(selectedMedia.id, editModel, editingDevice.id),
+            ...makeEditInput(queueSelection[0].id, editModel, editingDevice.id),
             prompt: 'edit',
           },
           stamp: String(
@@ -1804,17 +1860,13 @@
   // What the choice alone does not say; empty when there is nothing to explain.
   $: scopeHint = unreadyMedia
     ? preparingNote(unreadyMedia)
-    : settings.batch_mode && settings.task === 'edit'
-      ? selectedMedia
-        ? `Edit processes only “${selectedMedia.name}”; batches are not supported yet.`
-        : 'Edit processes only the selected photo.'
-      : settings.batch_mode
-        ? queueableMedia.length === 0 && runnableMedia.length > 0
-          ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-          : incompatibleNote
-        : selectedMedia && !mediaMatchesTask
-          ? `“${selectedMedia.name}” does not match ${settings.task || 'the chosen task'}; select a compatible item.`
-          : '';
+    : settings.batch_mode
+      ? queueableMedia.length === 0 && runnableMedia.length > 0
+        ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
+        : incompatibleNote
+      : selectedMedia && !mediaMatchesTask
+        ? `“${selectedMedia.name}” does not match ${settings.task || 'the chosen task'}; select a compatible item.`
+        : '';
   $: mismatchNote =
     selectedMedia && !mediaMatchesTask
       ? `“${selectedMedia.name}” does not match ${settings.task || 'the chosen task'}; select a compatible item.`
@@ -1832,14 +1884,10 @@
             ? ''
             : unreadyMedia
               ? preparingNote(unreadyMedia)
-              : settings.task === 'edit'
-                ? selectedMedia
-                  ? `Edit processes only “${selectedMedia.name}”; batches are not supported yet.`
-                  : 'Edit processes only the selected photo.'
-                : mismatchNote ||
-                  (queueableMedia.length === 0 && runnableMedia.length > 0
-                    ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
-                    : incompatibleNote);
+              : mismatchNote ||
+                (queueableMedia.length === 0 && runnableMedia.length > 0
+                  ? `All ${runnableMedia.length} compatible item${runnableMedia.length === 1 ? ' is' : 's are'} already running or queued.`
+                  : incompatibleNote);
   $: oneUnready = selectedOnly.find((media) => media.probe_status !== 'ready');
   $: allUnready = queueableMedia.find((media) => media.probe_status !== 'ready');
   $: oneTitle =
@@ -1862,7 +1910,10 @@
           ? preparingNote(allUnready)
           : queueHasNothingToRun
             ? nothingToRunReason
-            : incompatibleNote;
+            : incompatibleNote ||
+              (settings.task === 'edit' && (canStartAll || canPrepareAll)
+                ? `Edits ${queueableMedia.length} photos one after another, each with this instruction and seed ${settings.edit_seed}.`
+                : '');
   // What the primary button says it does to all: "Upscale all 52", "Start all 5 videos".
   $: allPhrase = `${
     startVerb === 'start video' ? 'start' : startVerb
@@ -1891,9 +1942,11 @@
                     : hasNothingToRun
                       ? nothingToRunReason
                       : editBlockReason ||
-                        (!modelReady || !fixesReady || !interpolationReady || !stepsReady
-                          ? 'Choose or download the required models before starting.'
-                          : 'The current settings are not ready to start.');
+                        (settings.task === 'edit' && !editInstructionReady
+                          ? 'Write what to change first.'
+                          : !modelReady || !fixesReady || !interpolationReady || !stepsReady
+                            ? 'Choose or download the required models before starting.'
+                            : 'The current settings are not ready to start.');
 
   let themeForRefresh: (
     settings: Pick<
@@ -2928,6 +2981,16 @@
     await planClient.settled();
     await tick();
     if (canStart) await start();
+  }
+
+  /** `Edit the other 3`: the photos of the last Edit batch that have no result yet. */
+  async function startEditRest(): Promise<void> {
+    const settled = await planClient.settled();
+    if (settled.status === 'error') return;
+    await tick();
+    const ids = editBatchLeft.map((media) => media.id);
+    if (!canStartRest || !ids.length) return;
+    await startEdit(ids, true);
   }
 
   /** The status bar's two start buttons. The scope used is kept in the settings, so File > Start
@@ -4365,12 +4428,12 @@
     if (settled.status === 'error') return;
     await tick();
     if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) return;
-    if (settings.task === 'edit') {
-      await startEdit();
-      return;
-    }
     const ids = mediaIds ?? queueSelection.map((media) => media.id);
     if (!ids.length) return;
+    if (settings.task === 'edit') {
+      await startEdit(ids);
+      return;
+    }
     if (exportNeedsExternalFFmpeg(settings, snapshot.capabilities)) {
       ffmpegNotice = { context: 'export', paths: [] };
       return;
@@ -4386,6 +4449,7 @@
     startingJob = true;
     try {
       await api.startJobs(input);
+      editBatch = null;
       unpinResults(ids);
       await refresh();
     } catch (error) {
@@ -4416,14 +4480,33 @@
     };
   }
 
-  /** The worker rechecks memory before loading the editing bundle. */
-  async function startEdit(): Promise<void> {
-    if (!selectedMedia || !editModel || !editingDevice) return;
+  /**
+   * One edit per photo, in list order. The worker rechecks memory before each one loads the
+   * bundle. `rest` continues the last batch (`Edit the other 3`), which keeps its record.
+   */
+  async function startEdit(ids: string[], rest = false): Promise<void> {
+    if (!editModel || !editingDevice || !ids.length) return;
     rememberedFailureIds = [];
     startingJob = true;
+    const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
-      await api.startEdit(makeEditInput(selectedMedia.id, editModel, editingDevice.id));
-      unpinResults([selectedMedia.id]);
+      await api.startEdit({
+        ...makeEditInput(ids[0], editModel, editingDevice.id),
+        media_ids: ids,
+      });
+      if (!(rest && editBatch)) {
+        editBatch =
+          ids.length > 1
+            ? {
+                key: editBatchKey,
+                list: mediaListKey,
+                modelId: editModel.model_id,
+                mediaIds: ids,
+                before,
+              }
+            : null;
+      }
+      unpinResults(ids);
       page = 'preview';
       await refresh();
     } catch (error) {
@@ -4621,8 +4704,34 @@
     return strength < 1 ? { params: { strength } } : {};
   }
 
+  /** An Edit recipe: the six settings that decide the picture, never Expert, Save to or hardware. */
+  function buildEditRecipe(id: string, name: string): Recipe {
+    return {
+      id,
+      name,
+      task: 'edit',
+      // Read only by LocalSR 0.6 and earlier, which apply and save them when the recipe is
+      // chosen there: a new install's values, with FP32 as they know no `auto`. The host stores
+      // these whatever is sent.
+      model_id: '',
+      output_scale: 4,
+      tile_size: 256,
+      halo: 32,
+      precision: 'fp32',
+      safe_memory: false,
+      output_format: 'png',
+      edit_prompt: editPrompt.trim(),
+      edit_model_id: settings.edit_model_id,
+      ...(editSpeedNow ? { edit_speed: editSpeedNow } : {}),
+      edit_steps: settings.edit_steps,
+      edit_max_dimension: settings.edit_max_dimension,
+      edit_seed: settings.edit_seed,
+    };
+  }
+
   function buildRecipe(id: string, name: string): Recipe | undefined {
     if (!settings.task) return undefined;
+    if (settings.task === 'edit') return buildEditRecipe(id, name);
     // The fixes that run before the model; a fix without a model has nothing to keep.
     const recipeFixPrefix = (
       usingTemporalVideo ? [] : restoring ? imageFixes.slice(0, -1) : imageFixes
@@ -4748,9 +4857,17 @@
     document.querySelector<HTMLInputElement>('.enhance-pane .recipe-input input')?.focus();
   }
 
+  // An Edit recipe matches the Quality that runs, which the settings leave unset until chosen.
   $: activeRecipeIds = new Set(
     snapshot.recipes
-      .filter((recipe) => recipeMatches(recipe, settings, snapshot.catalog))
+      .filter((recipe) =>
+        recipeMatches(
+          recipe,
+          editSpeedNow ? { ...settings, edit_speed: editSpeedNow } : settings,
+          snapshot.catalog,
+          editPrompt,
+        ),
+      )
       .map((recipe) => recipe.id),
   );
 
@@ -4771,6 +4888,25 @@
       recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
     });
     termsAccepted = {};
+    if (recipe.task === 'edit' && !settingsLocked) setEditPrompt(recipe.edit_prompt ?? '');
+  }
+
+  /**
+   * Replace the instruction. While the field is on screen this goes through its own editing,
+   * so ⌘Z brings the old text back, as with a prompt example; before the task was Edit there
+   * is no field yet and the value is set directly.
+   */
+  function setEditPrompt(text: string): void {
+    const field = document.querySelector<HTMLTextAreaElement>('textarea.edit-prompt');
+    if (!field) {
+      editPrompt = text;
+      return;
+    }
+    const old = field.value;
+    if (old === text) return;
+    const result = insertPrompt(field, text, { slots: false });
+    if (!result.undoable && old !== '') keepForUndo(field, old);
+    editPrompt = field.value;
   }
 
   function applyWorkflow(workflow: Workflow): void {
@@ -5508,6 +5644,7 @@
     interpolationSupported,
     patchLink: patchLinkOffer,
     startSeconds: settings.task === 'edit' ? $editSeconds : $startSeconds,
+    costCount: settings.task === 'edit' ? queueSelection.length : 0,
     repairFacts,
   };
 </script>
@@ -5974,7 +6111,8 @@
             on:click={() => void startScope(false)}>Only this one</button
           >
           <button
-            class="button primary start"
+            class="button start"
+            class:primary={!offerEditRest}
             disabled={!canStartAll && !canPrepareAll}
             title={allTitle ||
               (!canStartAll && !canPrepareAll ? startBlockReason : '') ||
@@ -5984,6 +6122,16 @@
               ? `Download ${formatBytes(downloads.bytes)}, then ${allPhrase}`
               : allPhrase.charAt(0).toUpperCase() + allPhrase.slice(1)}</button
           >
+          {#if offerEditRest}
+            <button
+              class="button primary start"
+              disabled={!canStartRest}
+              title={canStartRest
+                ? `Edits the ${editBatchLeft.length === 1 ? 'photo' : `${editBatchLeft.length} photos`} of the last batch that ${editBatchLeft.length === 1 ? 'has' : 'have'} no result yet, with this instruction and seed ${settings.edit_seed}.`
+                : startBlockReason}
+              on:click={() => void startEditRest()}>Edit the other {editBatchLeft.length}</button
+            >
+          {/if}
         {:else if canPrepare}
           <button
             class="button primary start"

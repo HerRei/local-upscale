@@ -543,6 +543,9 @@ impl Database {
         Ok(())
     }
 
+    /// Queues one job as it is, without the checks of a start: a test's way to fill the queue.
+    /// Every start queues through `admit_jobs`.
+    #[cfg(test)]
     pub fn insert_job(&self, id: &str, media_id: &str, request_json: &str) -> AppResult<()> {
         let now = now_millis();
         self.connection.execute(

@@ -5068,3 +5068,120 @@ fn a_cancelled_or_failed_job_keeps_no_step_files_and_start_up_empties_the_folder
     let state = AppState::from_paths(paths).unwrap();
     assert!(!state.paths.work_root.join("steps").exists());
 }
+
+/// An edit batch (#199) is one edit job per photo: the queue sends them one after another.
+mod edit_batches {
+    use super::*;
+    use crate::commands::tests::edit_batches::{edit_input, edit_state};
+
+    fn batch_of_three(directory: &Path) -> (Arc<AppState>, mpsc::Receiver<String>) {
+        let state = Arc::new(edit_state(directory));
+        crate::commands::start_edit_checked(&state, edit_input(&["a", "b", "c"])).unwrap();
+        let (sender, receiver) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        (state, receiver)
+    }
+
+    /// Sends the next job, as the host does after every finished one, and returns it.
+    fn next_sent(state: &Arc<AppState>, receiver: &mpsc::Receiver<String>) -> Value {
+        assert!(begin_dispatch(state, true).unwrap());
+        let sent: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+        assert_eq!(sent["type"], "edit_job_request", "{sent}");
+        // An edit is never sent with others.
+        assert!(lock(&state.runtime)
+            .unwrap()
+            .active_batch_job_ids
+            .is_empty());
+        sent
+    }
+
+    /// The engine's last message about a job, as `handle_worker_envelope` takes it.
+    fn ended(state: &Arc<AppState>, kind: &str, data: Value) {
+        let id = data["job_id"].as_str().unwrap().to_owned();
+        assert!(accept_envelope(state, &envelope(kind, data)).unwrap());
+        lock(&state.worker.cancellation)
+            .unwrap()
+            .finish_member(&id)
+            .unwrap();
+    }
+
+    fn photo_of(sent: &Value) -> String {
+        Path::new(sent["data"]["image_path"].as_str().unwrap())
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    fn complete(state: &Arc<AppState>, sent: &Value) -> PathBuf {
+        let id = sent["data"]["job_id"].as_str().unwrap();
+        let output = PathBuf::from(sent["data"]["output_path"].as_str().unwrap());
+        assert!(accept_envelope(state, &envelope("job_started", json!({"job_id": id}))).unwrap());
+        std::fs::write(&output, b"edited").unwrap();
+        ended(
+            state,
+            "job_completed",
+            json!({"job_id": id, "output_path": output.to_string_lossy()}),
+        );
+        output
+    }
+
+    #[test]
+    fn the_photo_after_a_failed_edit_is_sent_next() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, receiver) = batch_of_three(directory.path());
+        let first = next_sent(&state, &receiver);
+        assert_eq!(photo_of(&first), "a");
+        complete(&state, &first);
+        let second = next_sent(&state, &receiver);
+        assert_eq!(photo_of(&second), "b");
+        let id = second["data"]["job_id"].as_str().unwrap();
+        assert!(accept_envelope(&state, &envelope("job_started", json!({"job_id": id}))).unwrap());
+        let reason = "Not enough free memory to load the editing model.";
+        ended(
+            &state,
+            "job_failed",
+            json!({"job_id": id, "error_message": reason}),
+        );
+        let third = next_sent(&state, &receiver);
+        assert_eq!(photo_of(&third), "c");
+        assert_eq!(third["data"]["prompt"], first["data"]["prompt"]);
+        assert_eq!(third["data"]["seed"], first["data"]["seed"]);
+        let first_id = first["data"]["job_id"].as_str().unwrap();
+        let third_id = third["data"]["job_id"].as_str().unwrap();
+        assert_eq!(status(&state, first_id), "completed");
+        assert_eq!(status(&state, id), "failed");
+        assert_eq!(status(&state, third_id), "starting");
+        lock(&state.worker.cancellation).unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn cancelling_during_the_second_edit_keeps_the_first_and_drops_the_third() {
+        let directory = tempfile::tempdir().unwrap();
+        let (state, receiver) = batch_of_three(directory.path());
+        let first = next_sent(&state, &receiver);
+        let output = complete(&state, &first);
+        let second = next_sent(&state, &receiver);
+        let id = second["data"]["job_id"].as_str().unwrap().to_owned();
+        assert!(accept_envelope(&state, &envelope("job_started", json!({"job_id": id}))).unwrap());
+        crate::commands::cancel_jobs_checked(&state, false).unwrap();
+        let stop: Value = serde_json::from_str(&receiver.try_recv().unwrap()).unwrap();
+        assert_eq!(stop["type"], "cancel_request");
+        assert_eq!(stop["data"]["job_id"], id.as_str());
+        ended(&state, "job_cancelled", json!({"job_id": id}));
+        // Nothing is left to send.
+        assert!(!begin_dispatch(&state, true).unwrap());
+        let jobs = lock(&state.database).unwrap().list_jobs().unwrap();
+        let of = |photo: &str| {
+            jobs.iter()
+                .find(|job| job.media_id == photo)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(of("a").status, "completed");
+        assert_eq!(of("a").output_path, output.to_string_lossy());
+        assert!(output.is_file());
+        assert_eq!(of("b").status, "cancelled");
+        assert_eq!(of("c").status, "cancelled");
+    }
+}
