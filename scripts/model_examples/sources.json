@@ -15,17 +15,17 @@
       "note": "Phone photo, 4000 x 3000. Photo upscalers."
     },
     {
-      "id": "lil-monty",
-      "title": "Colonel Montgomery J. Klaxon - Lil' Monty (separated)",
-      "author": "Jayvee Enaguas (The Harvett Vault)",
+      "id": "cartoon-elephant",
+      "title": "Cartoon elephant (Lemmling-Cartoon-elephant.svg)",
+      "author": "lemmling (Openclipart)",
       "licence": "CC0-1.0",
-      "page": "https://commons.wikimedia.org/wiki/File:Colonel_Montgomery_J._Klaxon_-_Lil'_Monty_(separated).png",
-      "file": "https://upload.wikimedia.org/wikipedia/commons/0/08/Colonel_Montgomery_J._Klaxon_-_Lil%27_Monty_%28separated%29.png",
-      "bytes": 131059,
-      "sha256": "91bbb855cb3958ba4586beb8dc565c1c970e5fd58a2c7428baba2d6fff852833",
-      "width": 1200,
-      "height": 2200,
-      "note": "Flat line art with a transparent background. Illustration upscalers. On Commons in Category:CC-Zero; the character (1961) is listed as PD US not renewed."
+      "page": "https://commons.wikimedia.org/wiki/File:Lemmling-Cartoon-elephant.svg",
+      "file": "https://upload.wikimedia.org/wikipedia/commons/thumb/1/10/Lemmling-Cartoon-elephant.svg/960px-Lemmling-Cartoon-elephant.svg.png",
+      "bytes": 126491,
+      "sha256": "5582dbb2131a9342846006c391189682a22b6cc92a319c0de845ddd8f4193ebe",
+      "width": 960,
+      "height": 917,
+      "note": "Original SVG by lemmling on Openclipart, CC0; this is Wikimedia's 960 px rendering of it (RGBA, transparent background). Clean outlines, flat colour. Illustration upscalers."
     },
     {
       "id": "strawberries-iso12800",

@@ -60,9 +60,9 @@
       "id": "art-upscale",
       "match": {"catalog": "models", "stage": "upscale", "content": "illustration"},
       "kind": "upscale",
-      "source": "lil-monty",
+      "source": "cartoon-elephant",
       "prepare": [{"op": "flatten", "colour": [255, 255, 255]}, {"op": "resize", "width": 300}],
-      "focus": [0.6, 0.22],
+      "focus": [0.5, 0.5],
       "job": {"type": "upscale"},
       "alt": "Example: line art enlarged {scale} times by {name}, before and after"
     },

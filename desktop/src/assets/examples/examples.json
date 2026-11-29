@@ -145,28 +145,28 @@
     "width": 624,
     "height": 390,
     "crop": {
-      "x": 408,
-      "y": 289,
-      "width": 624,
-      "height": 390
+      "x": 230,
+      "y": 301,
+      "width": 499,
+      "height": 312
     },
     "alt": "Example: line art enlarged 4 times by ESRGAN \u00d74 HFA2k, before and after",
     "source": {
-      "id": "lil-monty",
-      "title": "Colonel Montgomery J. Klaxon - Lil' Monty (separated)",
-      "author": "Jayvee Enaguas (The Harvett Vault)",
-      "url": "https://commons.wikimedia.org/wiki/File:Colonel_Montgomery_J._Klaxon_-_Lil'_Monty_(separated).png",
+      "id": "cartoon-elephant",
+      "title": "Cartoon elephant (Lemmling-Cartoon-elephant.svg)",
+      "author": "lemmling (Openclipart)",
+      "url": "https://commons.wikimedia.org/wiki/File:Lemmling-Cartoon-elephant.svg",
       "licence": "CC0-1.0"
     },
     "made": {
       "app": "0.7.0",
       "settings": "4\u00d7 \u00b7 ESRGAN \u00d74 HFA2k",
       "notes": [
-        "reduced to 300 \u00d7 550 px by us",
+        "reduced to 300 \u00d7 287 px by us",
         "before enlarged 4\u00d7 with bicubic for display"
       ],
       "device": "Apple M1 Pro (mps)",
-      "seconds": 138.6
+      "seconds": 55.4
     }
   },
   {
@@ -179,28 +179,28 @@
     "width": 624,
     "height": 390,
     "crop": {
-      "x": 408,
-      "y": 289,
-      "width": 624,
-      "height": 390
+      "x": 230,
+      "y": 301,
+      "width": 499,
+      "height": 312
     },
     "alt": "Example: line art enlarged 4 times by RealPLKSR \u00d74 HFA2k, before and after",
     "source": {
-      "id": "lil-monty",
-      "title": "Colonel Montgomery J. Klaxon - Lil' Monty (separated)",
-      "author": "Jayvee Enaguas (The Harvett Vault)",
-      "url": "https://commons.wikimedia.org/wiki/File:Colonel_Montgomery_J._Klaxon_-_Lil'_Monty_(separated).png",
+      "id": "cartoon-elephant",
+      "title": "Cartoon elephant (Lemmling-Cartoon-elephant.svg)",
+      "author": "lemmling (Openclipart)",
+      "url": "https://commons.wikimedia.org/wiki/File:Lemmling-Cartoon-elephant.svg",
       "licence": "CC0-1.0"
     },
     "made": {
       "app": "0.7.0",
       "settings": "4\u00d7 \u00b7 RealPLKSR \u00d74 HFA2k",
       "notes": [
-        "reduced to 300 \u00d7 550 px by us",
+        "reduced to 300 \u00d7 287 px by us",
         "before enlarged 4\u00d7 with bicubic for display"
       ],
       "device": "Apple M1 Pro (mps)",
-      "seconds": 129.8
+      "seconds": 29.3
     }
   },
   {
@@ -487,28 +487,28 @@
     "width": 624,
     "height": 390,
     "crop": {
-      "x": 408,
-      "y": 289,
-      "width": 624,
-      "height": 390
+      "x": 230,
+      "y": 301,
+      "width": 499,
+      "height": 312
     },
     "alt": "Example: line art enlarged 4 times by Real-ESRGAN \u00d74 Anime, before and after",
     "source": {
-      "id": "lil-monty",
-      "title": "Colonel Montgomery J. Klaxon - Lil' Monty (separated)",
-      "author": "Jayvee Enaguas (The Harvett Vault)",
-      "url": "https://commons.wikimedia.org/wiki/File:Colonel_Montgomery_J._Klaxon_-_Lil'_Monty_(separated).png",
+      "id": "cartoon-elephant",
+      "title": "Cartoon elephant (Lemmling-Cartoon-elephant.svg)",
+      "author": "lemmling (Openclipart)",
+      "url": "https://commons.wikimedia.org/wiki/File:Lemmling-Cartoon-elephant.svg",
       "licence": "CC0-1.0"
     },
     "made": {
       "app": "0.7.0",
       "settings": "4\u00d7 \u00b7 Real-ESRGAN \u00d74 Anime",
       "notes": [
-        "reduced to 300 \u00d7 550 px by us",
+        "reduced to 300 \u00d7 287 px by us",
         "before enlarged 4\u00d7 with bicubic for display"
       ],
       "device": "Apple M1 Pro (mps)",
-      "seconds": 99.9
+      "seconds": 14.7
     }
   },
   {
