@@ -45,8 +45,9 @@ jobs:
 
       - name: Lint the manifest
         run: |
-          id; ls -ld "$GITHUB_WORKSPACE"; flatpak info --show-permissions org.flatpak.Builder || true
-          flatpak override --user --filesystem="$GITHUB_WORKSPACE" org.flatpak.Builder
+          # The checkout belongs to uid 1001, the job runs as root. flatpak-builder inside the
+          # Builder sandbox has no CAP_DAC_OVERRIDE, so root cannot create .flatpak-builder there.
+          chown root:root "$GITHUB_WORKSPACE"
           flatpak run --command=flatpak-builder-lint org.flatpak.Builder \
             manifest packaging/flatpak/com.localsr.LocalSR.yml
 
