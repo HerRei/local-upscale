@@ -6560,6 +6560,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         model_id: "qwen_edit_2511_q2_k".into(),
         kind: None,
         speed: None,
+        task: None,
         name: "Qwen Image Edit 2511".into(),
         family: "qwen-image-edit-2511".into(),
         quantization: "Q2_K".into(),
@@ -8536,6 +8537,235 @@ mod lowlight {
         }
         let mut sent = queued;
         let error = use_current_programs(&state, &mut sent)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Choose or download the required models before starting."),
+            "{error}"
+        );
+    }
+}
+
+mod dereflect {
+    use super::*;
+
+    fn dereflect_step(model_id: &str) -> StepStageSelection {
+        StepStageSelection {
+            step: "dereflect".into(),
+            model_id: Some(model_id.into()),
+            ..StepStageSelection::default()
+        }
+    }
+
+    /// The estimate state with WindowSeat Q2's files in the model folder or not (sparse files of
+    /// the catalog's sizes), and the engine's feature.
+    fn dereflect_state(installed: bool) -> (tempfile::TempDir, Arc<AppState>, PathBuf) {
+        let (directory, state) = estimate_state();
+        let model_root = state.model_root();
+        let models = crate::editing::step_models_in(&model_root).unwrap();
+        let q2 = models
+            .iter()
+            .find(|model| model.model_id == "windowseat_q2")
+            .unwrap();
+        let folder = model_root.join(&q2.family);
+        if installed {
+            fs::create_dir_all(&folder).unwrap();
+            for file in &q2.files {
+                fs::File::create(folder.join(&file.filename))
+                    .unwrap()
+                    .set_len(file.size_bytes)
+                    .unwrap();
+            }
+        }
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_dereflect".into());
+        (directory, state, folder)
+    }
+
+    /// Restore at Same size with nothing but Reflections.
+    fn dereflected_alone(ids: &[&str]) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            batch_mode: true,
+            model_id: String::new(),
+            output_scale: 1,
+            step_stages: vec![dereflect_step("windowseat_q2")],
+            ..input("denoise")
+        }
+    }
+
+    fn dereflect_stage(request: &serde_json::Value) -> Option<&serde_json::Value> {
+        request["data"]["stages"]
+            .as_array()?
+            .iter()
+            .find(|stage| stage["step"] == "dereflect")
+    }
+
+    #[test]
+    fn a_dereflect_entry_must_name_one_of_its_sizes() {
+        let (_directory, state, _folder) = dereflect_state(true);
+        for model_id in [
+            "cidnet_lowlight",
+            "qwen_edit_2511_q2_k",
+            "qwen_edit_2511_lightning_4step",
+        ] {
+            let mut photo = dereflected_alone(&["a"]);
+            photo.step_stages = vec![dereflect_step(model_id)];
+            let refusal = start_jobs_checked(&state, photo).unwrap_err().to_string();
+            assert!(
+                refusal.contains("Reflections must use one of its own models"),
+                "{model_id}: {refusal}"
+            );
+        }
+        // It has no parameters.
+        let mut with_params = dereflect_step("windowseat_q2");
+        with_params.params = Some(serde_json::Map::from_iter([(
+            "strength".into(),
+            serde_json::json!(0.5),
+        )]));
+        assert!(validate_step_stages(&[with_params], Some("image")).is_err());
+        assert!(validate_step_stages(&[dereflect_step("windowseat_q2")], Some("image")).is_ok());
+        assert!(validate_step_stages(&[dereflect_step("windowseat_q2")], Some("video")).is_err());
+    }
+
+    #[test]
+    fn reflections_alone_is_named_dereflected() {
+        let mut alone = dereflected_alone(&["a"]);
+        alone.output_format = "jpg".into();
+        assert_eq!(output_ending(&alone), ("_dereflected".to_owned(), "jpg"));
+        // It runs before Low light, so it names the result.
+        let mut brightened = alone.clone();
+        brightened.step_stages.push(StepStageSelection {
+            step: "lowlight".into(),
+            model_id: Some("cidnet_lowlight".into()),
+            ..StepStageSelection::default()
+        });
+        assert_eq!(output_ending(&brightened).0, "_dereflected");
+        let mut with_fix = alone.clone();
+        with_fix.fix_stages = vec![crate::types::FixStageSelection {
+            fix: "noise".into(),
+            model_id: "denoise_realplksr_1x".into(),
+            ..Default::default()
+        }];
+        assert_eq!(output_ending(&with_fix).0, "_denoised");
+        let mut upscaled = alone;
+        upscaled.task = "upscale".into();
+        upscaled.model_id = "span_photo_x4".into();
+        upscaled.output_scale = 2;
+        assert_eq!(output_ending(&upscaled).0, "_upscaled_2x");
+    }
+
+    #[test]
+    fn a_start_waits_for_the_files_and_an_old_engine_is_told_to_update() {
+        let (_directory, state, _folder) = dereflect_state(false);
+        let refusal = start_jobs_checked(&state, dereflected_alone(&["a"]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refusal.contains("Choose or download the required models before starting."),
+            "{refusal}"
+        );
+        let (_directory, state, _folder) = dereflect_state(true);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != "image_dereflect");
+        let refusal = start_jobs_checked(&state, dereflected_alone(&["a"]))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refusal.contains("This engine cannot run Reflections. Update LocalSR."),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn the_stage_sends_the_bundle_folder_after_repair_and_before_low_light() {
+        let (_directory, state, folder) = dereflect_state(true);
+        let mut photo = input("upscale");
+        photo.model_id = "hat_s_x4".into();
+        photo.media_ids = vec!["a".into()];
+        photo.step_stages = vec![
+            StepStageSelection {
+                step: "lowlight".into(),
+                model_id: Some("cidnet_lowlight".into()),
+                ..StepStageSelection::default()
+            },
+            dereflect_step("windowseat_q2"),
+            StepStageSelection {
+                step: "repair".into(),
+                mask_path: Some("/masks/a-1.png".into()),
+                ..StepStageSelection::default()
+            },
+        ];
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "cidnet_lowlight" {
+                model.installed = true;
+                model.installed_path = Some("/m/cidnet_lowlight.safetensors".into());
+            }
+        }
+        let message = build_job_message(
+            "job",
+            &photo_media(),
+            Path::new("/out/photo.png"),
+            Path::new("/work"),
+            &photo,
+            &resolve_model_selection(&state, &photo).unwrap(),
+        )
+        .unwrap();
+        let stages = message["data"]["stages"].as_array().unwrap();
+        let order: Vec<&str> = stages
+            .iter()
+            .map(|stage| {
+                stage["step"]
+                    .as_str()
+                    .or_else(|| stage["kind"].as_str())
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(order, ["repair", "dereflect", "lowlight", "upscale"]);
+        assert_eq!(
+            stages[1],
+            serde_json::json!({
+                "kind": "dereflect",
+                "step": "dereflect",
+                "model_id": "windowseat_q2",
+                "model_path": folder.to_string_lossy(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_queued_dereflect_job_is_sent_with_the_folder_of_the_day() {
+        let (_directory, state, folder) = dereflect_state(true);
+        start_jobs_checked(&state, dereflected_alone(&["a"])).unwrap();
+        let job = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        let mut queued: serde_json::Value = serde_json::from_str(&job.request_json).unwrap();
+        assert_eq!(
+            dereflect_stage(&queued).unwrap()["model_path"],
+            folder.to_string_lossy().as_ref()
+        );
+        // A path in the queue file is never what is sent.
+        queued["data"]["stages"][0]["model_path"] = serde_json::json!("/elsewhere");
+        let mut sent = queued.clone();
+        use_current_programs(&state, &mut sent).unwrap();
+        assert_eq!(
+            dereflect_stage(&sent).unwrap()["model_path"],
+            folder.to_string_lossy().as_ref()
+        );
+        // A size removed since: the job fails with the start's text.
+        fs::remove_dir_all(&folder).unwrap();
+        let error = use_current_programs(&state, &mut queued)
             .unwrap_err()
             .to_string();
         assert!(

@@ -443,5 +443,133 @@
     "attribution_required": true,
     "terms_acceptance_required": false,
     "automated_download_allowed": true
+  },
+  {
+    "model_id": "windowseat_q4",
+    "kind": "step_model",
+    "task": "dereflect",
+    "name": "WindowSeat \u00b7 Q4",
+    "family": "windowseat-reflection",
+    "quantization": "Q4_K_M mix",
+    "files": [
+      {
+        "role": "diffusion",
+        "filename": "windowseat-2509-Q4_K_M-mix.gguf",
+        "size_bytes": 13217361824,
+        "sha256": "3f46d2562e7cc6cdd18f68d79ffd03a52d3a1237b9d691eb5210bbf784f622bc",
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat-2509-Q4_K_M-mix.gguf"
+      },
+      {
+        "role": "vae",
+        "filename": "qwen_image_vae.safetensors",
+        "size_bytes": 253806246,
+        "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f",
+        "download_url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/1f12b17be14c89b026c51a91d67c32f84bb047bc/split_files/vae/qwen_image_vae.safetensors"
+      },
+      {
+        "role": "conditioning",
+        "filename": "windowseat_prompt_embeds.sdcond",
+        "size_bytes": 4845592,
+        "sha256": "0f6d8ac1e6c26a5da3563173280ccf1b31f9e51a8f09b76f05e2bfdd29745e5b",
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat_prompt_embeds.sdcond"
+      }
+    ],
+    "default_steps": 1,
+    "cfg_scale": 1.0,
+    "author": "Zakarin, Wandel, Obukhov, Dai \u00b7 HUAWEI Bayer Lab (WindowSeat); Qwen; merged by LocalSR",
+    "license_name": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "source_url": "https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0",
+    "commercial_use_allowed": true,
+    "attribution_required": true,
+    "terms_acceptance_required": false,
+    "automated_download_allowed": true,
+    "min_vram_gb": 16
+  },
+  {
+    "model_id": "windowseat_q3",
+    "kind": "step_model",
+    "task": "dereflect",
+    "name": "WindowSeat \u00b7 Q3",
+    "family": "windowseat-reflection",
+    "quantization": "Q3_K mix",
+    "files": [
+      {
+        "role": "diffusion",
+        "filename": "windowseat-2509-Q3_K-mix-imat.gguf",
+        "size_bytes": 9947672032,
+        "sha256": "f5e6f026a226ad77d1316b7fef0683a5dee94ccb034ac81f26e9e69328d43c68",
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat-2509-Q3_K-mix-imat.gguf"
+      },
+      {
+        "role": "vae",
+        "filename": "qwen_image_vae.safetensors",
+        "size_bytes": 253806246,
+        "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f",
+        "download_url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/1f12b17be14c89b026c51a91d67c32f84bb047bc/split_files/vae/qwen_image_vae.safetensors"
+      },
+      {
+        "role": "conditioning",
+        "filename": "windowseat_prompt_embeds.sdcond",
+        "size_bytes": 4845592,
+        "sha256": "0f6d8ac1e6c26a5da3563173280ccf1b31f9e51a8f09b76f05e2bfdd29745e5b",
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat_prompt_embeds.sdcond"
+      }
+    ],
+    "default_steps": 1,
+    "cfg_scale": 1.0,
+    "author": "Zakarin, Wandel, Obukhov, Dai \u00b7 HUAWEI Bayer Lab (WindowSeat); Qwen; merged by LocalSR",
+    "license_name": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "source_url": "https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0",
+    "commercial_use_allowed": true,
+    "attribution_required": true,
+    "terms_acceptance_required": false,
+    "automated_download_allowed": true,
+    "min_vram_gb": 12,
+    "min_unified_memory_gb": 24
+  },
+  {
+    "model_id": "windowseat_q2",
+    "kind": "step_model",
+    "task": "dereflect",
+    "name": "WindowSeat \u00b7 Q2",
+    "family": "windowseat-reflection",
+    "quantization": "Q2_K mix",
+    "files": [
+      {
+        "role": "diffusion",
+        "filename": "windowseat-2509-Q2_K-mix-imat.gguf",
+        "size_bytes": 7682452576,
+        "sha256": "6d039a753bbe5c5056e6de4da36e567082cd6f2b0b5404c2fc0fbe7042e42dff",
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat-2509-Q2_K-mix-imat.gguf"
+      },
+      {
+        "role": "vae",
+        "filename": "qwen_image_vae.safetensors",
+        "size_bytes": 253806246,
+        "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f",
+        "download_url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/1f12b17be14c89b026c51a91d67c32f84bb047bc/split_files/vae/qwen_image_vae.safetensors"
+      },
+      {
+        "role": "conditioning",
+        "filename": "windowseat_prompt_embeds.sdcond",
+        "size_bytes": 4845592,
+        "sha256": "0f6d8ac1e6c26a5da3563173280ccf1b31f9e51a8f09b76f05e2bfdd29745e5b",
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/windowseat/windowseat_prompt_embeds.sdcond"
+      }
+    ],
+    "default_steps": 1,
+    "cfg_scale": 1.0,
+    "author": "Zakarin, Wandel, Obukhov, Dai \u00b7 HUAWEI Bayer Lab (WindowSeat); Qwen; merged by LocalSR",
+    "license_name": "Apache-2.0",
+    "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+    "source_url": "https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0",
+    "commercial_use_allowed": true,
+    "attribution_required": true,
+    "terms_acceptance_required": false,
+    "automated_download_allowed": true,
+    "min_vram_gb": 8,
+    "min_unified_memory_gb": 16
   }
 ]

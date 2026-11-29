@@ -429,5 +429,48 @@ describes the bundles and what they need.
 - **Qwen Image 2.1** is not offered: its Qwen Research License permits research and evaluation
   only.
 
+### WindowSeat (`windowseat_q4`, `windowseat_q3`, `windowseat_q2`)
+
+The models of the Reflections step (Labs) are entries of kind `step_model` in the same catalog,
+never models to edit with. They are LocalSR's own files, a modified derivative of two
+Apache-2.0 works:
+
+- [WindowSeat reflection removal v1.0](https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0)
+  by Daniyar Zakarin, Thiemo Wandel, Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), a LoRA
+  and a text embedding, Apache-2.0, revision `c1f59ca02bff68535c976e5e17147b3d9323309e`. Paper:
+  "Reflection Removal through Efficient Adaptation of Diffusion Transformers" (CVPR 2026
+  Workshops, arXiv:2512.05000). Code: [huawei-bayerlab/windowseat-reflection-removal](https://github.com/huawei-bayerlab/windowseat-reflection-removal)
+  (Apache-2.0).
+- [Qwen-Image-Edit-2509](https://huggingface.co/Qwen/Qwen-Image-Edit-2509) by Qwen,
+  Apache-2.0, revision `d3968ef930e841f4c73640fb8afa3b306a78167e`.
+
+LocalSR merged the LoRA into the base transformer in 32-bit float
+(W + (128 / 128) · B · A for its 723 modules) and quantised the result to three GGUF mixes:
+
+| Model | File | Size | SHA-256 |
+| --- | --- | --- | --- |
+| `windowseat_q4` | `windowseat-2509-Q4_K_M-mix.gguf` | 13,217,361,824 | `3f46d2562e7cc6cdd18f68d79ffd03a52d3a1237b9d691eb5210bbf784f622bc` |
+| `windowseat_q3` | `windowseat-2509-Q3_K-mix-imat.gguf` | 9,947,672,032 | `f5e6f026a226ad77d1316b7fef0683a5dee94ccb034ac81f26e9e69328d43c68` |
+| `windowseat_q2` | `windowseat-2509-Q2_K-mix-imat.gguf` | 7,682,452,576 | `6d039a753bbe5c5056e6de4da36e567082cd6f2b0b5404c2fc0fbe7042e42dff` |
+
+Each mix starts from a Q8_0 GGUF of the merge and is converted with `sd-cli -M convert` and
+tensor-type rules: Q4 is Q4_K with the value projections, the last feed-forward layer and blocks
+0 and 59 at Q6_K and blocks 1 and 58 at Q5_K; Q3 (Q3_K) and Q2 (Q2_K) keep those two or one
+steps lower and use an importance matrix collected on eight CC0 photo tiles (not the test
+photos). `norm_out`, `proj_out` and the time embedding stay BF16 in all three. The authors' text embedding (`prompt_embeds`, 338 tokens of 3584 values) is stored as
+`windowseat_prompt_embeds.sdcond` (4,845,592 bytes, SHA-256
+`0f6d8ac1e6c26a5da3563173280ccf1b31f9e51a8f09b76f05e2bfdd29745e5b`; magic `SDCOND1\0`, the two
+sizes as 64-bit integers, then the values as little-endian float32, token by token). Every size
+also uses the Qwen Image VAE of the edit bundles (Comfy-Org, Apache-2.0).
+
+The files are hosted in the `windowseat/` folder of
+[HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) at the revision named by
+`LOCALSR_MODELS_REVISION` in `scripts/refresh_edit_catalog.py`, with both Apache-2.0 license
+texts and a NOTICE that names the two works, their authors and revisions, and states that the
+files were merged and quantised by LocalSR. Attribution is required, commercial use is allowed.
+According to the paper, WindowSeat was trained on the authors' own rendered scenes together
+with photos from COCO and academic reflection-removal datasets, which carry their own terms;
+LocalSR has not re-checked those.
+
 Editing weights are optional downloads, verified like every other model and never included in
 installers.

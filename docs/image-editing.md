@@ -256,6 +256,14 @@ To build the development Metal executable without model inference:
 python scripts/build_edit_runtime.py --backend MPS
 ```
 
+The runtimes built here (Metal on macOS, CPU and Vulkan on Linux) carry LocalSR's change
+`packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch`, applied to the pinned source
+after checkout and checked by its SHA-256: `--cond-file` takes a prompt conditioning from a file
+in place of the text encoder, and `--one-step` makes one model call, which Reflections needs.
+Without those options every command runs as upstream's. The script refuses a source checkout
+with any other change, and the runtime's `runtime.json` and `SOURCE-NOTICES.txt` name the
+patch. The prebuilt Windows archives are upstream's and do not have the options.
+
 The desktop refreshes the editing runtime when the active engine changes. A runtime
 chosen by the user stays selected. The desktop discovers `.cache/edit-runtime/sd-cli` in development and
 `engine/_internal/edit/sd-cli` (`sd-cli.exe` on Windows) in packaged builds.
@@ -265,7 +273,9 @@ its required CLI controls before using it. Removing a bundle from the library
 keeps components that another installed size of the same family still uses.
 
 `scripts/refresh_edit_catalog.py` regenerates the catalog from the explicitly
-pinned model revisions using metadata only. Updating a family requires reviewing
+pinned model revisions using metadata only. It also writes Reflections' three WindowSeat sizes
+(kind `step_model`), LocalSR's own files, whose URLs follow `LOCALSR_MODELS_REVISION`; with the
+revision set it checks the uploaded files' sizes and SHA-256 against the pinned ones. Updating a family requires reviewing
 the matching components, runtime support and model license together.
 
 Upstream references:

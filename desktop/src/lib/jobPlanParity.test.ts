@@ -134,7 +134,11 @@ function makeCase(
   ]) {
     model.installed = installedSet.has(model.model_id);
   }
-  for (const model of [...snapshot.edit.models, ...(snapshot.edit.addons ?? [])]) {
+  for (const model of [
+    ...snapshot.edit.models,
+    ...(snapshot.edit.addons ?? []),
+    ...(snapshot.edit.step_models ?? []),
+  ]) {
     model.installed = installedSet.has(model.model_id);
   }
 
@@ -177,6 +181,7 @@ function makeCase(
     hasAudio: hasAudio === null ? undefined : hasAudio,
     maskedSteps,
     features,
+    stepModels: snapshot.edit.step_models ?? [],
     steps,
   });
 
@@ -1105,6 +1110,70 @@ function buildCorpus(): ParityCase[] {
     });
   }
 
+  // 14. Reflections (Labs) runs a bundle of the editing catalog: its row carries the size the
+  // entry names as `editModel`, with the bundle's bytes while it is missing; it runs after Dust &
+  // scratches and before Low light, the background and the fixes; an id the catalog lacks waits.
+  const dereflect = { step: 'dereflect', model_id: 'windowseat_q3' };
+  const dereflectCases: [string, Partial<UiSettings>, string[], string[]][] = [
+    ['missing', { task: 'upscale', step_stages: [dereflect] }, [], []],
+    ['installed', { task: 'upscale', step_stages: [dereflect] }, [], ['windowseat_q3']],
+    [
+      'another-size-installed',
+      { task: 'upscale', step_stages: [{ step: 'dereflect', model_id: 'windowseat_q4' }] },
+      [],
+      ['windowseat_q2'],
+    ],
+    [
+      'with-repair-lowlight-and-background',
+      {
+        task: 'upscale',
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        fixes: ['noise'],
+        step_stages: [
+          { step: 'remove_background', model_id: 'birefnet_general' },
+          lowlight,
+          dereflect,
+          repair,
+        ],
+      },
+      ['repair'],
+      ['windowseat_q3', 'cidnet_lowlight'],
+    ],
+    [
+      'restore-alone',
+      {
+        task: 'denoise',
+        selected_model_id: '',
+        output_scale: 1,
+        fix_stages: [],
+        fixes: [],
+        step_stages: [dereflect],
+      },
+      [],
+      ['windowseat_q3'],
+    ],
+    [
+      'unknown-size',
+      { task: 'upscale', step_stages: [{ step: 'dereflect', model_id: 'cidnet_lowlight' }] },
+      [],
+      ['cidnet_lowlight'],
+    ],
+    [
+      'video',
+      { task: 'video', selected_video_model_id: 'frame_by_frame', step_stages: [dereflect] },
+      [],
+      ['windowseat_q3'],
+    ],
+  ];
+  for (const [tag, patch, maskedSteps, installed] of dereflectCases) {
+    push(`dereflect-${tag}`, {
+      maskedSteps,
+      features: ['image_dereflect', 'image_lowlight', 'image_repair'],
+      settingsPatch: { selected_model_id: 'span_photo_x4', output_scale: 4, ...patch },
+      installedIds: ['span_photo_x4', 'denoise_realplksr_1x', 'birefnet_general', ...installed],
+    });
+  }
+
   return cases;
 }
 
@@ -1132,6 +1201,7 @@ describe('job_plan parity corpus', () => {
         'grain',
         'remove_background',
         'repair',
+        'dereflect',
         'lowlight',
         'deinterlace',
         'stabilise',
@@ -1220,6 +1290,46 @@ describe('job_plan parity corpus', () => {
     expect(
       lowlightPlans.get('installed')!.expected_start_input.step_stages!.map((s) => s.params),
     ).toEqual([{ lowlight_strength: 0.8 }]);
+    const dereflectPlans = new Map(
+      cases
+        .filter((c) => c.id.includes('-dereflect-'))
+        .map((c) => [c.id.replace(/^case-\d+-dereflect-/, ''), c]),
+    );
+    const dereflectPlan = (tag: string) => dereflectPlans.get(tag)!.expected_plan;
+    // The bundle's three files: the Q3 mix, the Qwen VAE and the conditioning file.
+    expect(dereflectPlan('missing')[0]).toEqual(
+      expect.objectContaining({
+        kind: 'dereflect',
+        role: 'step',
+        label: 'Reflections',
+        edit_model_id: 'windowseat_q3',
+        installed: false,
+        can_download: true,
+        size_bytes: 9_947_672_032 + 253_806_246 + 4_845_592,
+      }),
+    );
+    expect(dereflectPlan('installed')[0]).toEqual(
+      expect.objectContaining({ kind: 'dereflect', installed: true, size_bytes: 0 }),
+    );
+    expect(dereflectPlan('another-size-installed')[0]).toEqual(
+      expect.objectContaining({ edit_model_id: 'windowseat_q4', installed: false }),
+    );
+    expect(dereflectPlan('with-repair-lowlight-and-background').map((s) => s.kind)).toEqual([
+      'repair',
+      'dereflect',
+      'lowlight',
+      'remove_background',
+      'restore',
+      'upscale',
+    ]);
+    expect(dereflectPlan('restore-alone').map((s) => s.kind)).toEqual(['dereflect']);
+    expect(dereflectPlan('unknown-size')[0]).toEqual(
+      expect.objectContaining({ kind: 'dereflect', missing: true, installed: false }),
+    );
+    expect(dereflectPlan('video').map((s) => s.kind)).not.toContain('dereflect');
+    expect(dereflectPlans.get('installed')!.expected_start_input.step_stages).toEqual([
+      { step: 'dereflect', model_id: 'windowseat_q3' },
+    ]);
     const modelStepRows = cases.flatMap((c) =>
       c.expected_plan.filter((s) => s.role === 'step' && s.kind.startsWith('test_')),
     );

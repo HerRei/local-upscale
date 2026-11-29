@@ -155,7 +155,17 @@ commercial workflow.
 - **Native image-editing runtime** — stable-diffusion.cpp and GGML (MIT), pinned to
   `3f8527a46c54ecf4cb4ed6003da8e8982283c73c`. Its retained licenses, third-party
   notices and source revision are bundled under `engine/_internal/edit/`.
-  Source: https://github.com/leejet/stable-diffusion.cpp.
+  Source: https://github.com/leejet/stable-diffusion.cpp. The macOS and Linux runtimes are
+  built with LocalSR's change `packaging/patches/stable-diffusion-cpp-cond-file-one-step.patch`
+  (the `--cond-file` and `--one-step` options), named with its SHA-256 in the bundled
+  `SOURCE-NOTICES.txt`; the Windows runtimes are upstream's prebuilt archives, unchanged.
+- **WindowSeat reflection removal** (Reflections, Labs) — by Daniyar Zakarin, Thiemo Wandel,
+  Anton Obukhov and Dengxin Dai (HUAWEI Bayer Lab), Apache-2.0, merged by LocalSR into
+  Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised; optional downloads from LocalSR's
+  Hugging Face repository, pinned by size and SHA-256, with both license texts and a NOTICE,
+  not included in installers. Sources:
+  https://huggingface.co/huawei-bayerlab/windowseat-reflection-removal-v1-0 and
+  https://huggingface.co/Qwen/Qwen-Image-Edit-2509. See `docs/model-licenses.md`.
 - **Qwen Image Edit 2511** — Qwen (Apache-2.0), with GGUF diffusion quantizations
   by Unsloth, matching Qwen2.5-VL text/vision encoders and the Qwen Image VAE.
   Source: https://huggingface.co/Qwen/Qwen-Image-Edit-2511. Its optional 4-step

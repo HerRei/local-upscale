@@ -28,6 +28,7 @@ loading. Restoration weights are not included in installers.
 | BiRefNet | 1× | Developer-only background removal | 444.5 MB | MIT |
 | MI-GAN | 1× | Fills wider marks in Dust & scratches | 28.1 MB | MIT |
 | HVI-CIDNet | 1× | Brightens dark photos in Low light · Labs | 7.9 MB | MIT |
+| WindowSeat (Q4, Q3, Q2) | 1× | Removes reflections in Reflections · Labs | 13.5, 10.2, 7.9 GB | Apache-2.0 |
 | DDColor (DDColor-L) | 1× | Photo colorization | 911.9 MB | Apache-2.0 |
 | HAT-S Face | 4× | Face companion · verified import | 40.5 MB | Rights unresolved |
 | HAT-L Face | 4× | Large face companion · verified import | 165.7 MB | Rights unresolved |
@@ -93,6 +94,35 @@ device has less than 7 GB for the step or the larger one runs out of memory. A M
 memory. DirectML and OpenVINO devices run it on the CPU. The preview patch shows what the saved
 photo gets at that place: it uses the analysis of the whole photo, kept while the photo is open,
 so moving the square or changing the strength does not run the model again. Photos only.
+
+## Reflections (WindowSeat) · Labs
+
+**Reflections** removes what a pane of glass reflects in a photo taken through it (a shop window,
+a car window, a museum case, a picture frame), after Dust & scratches and before Low light, the
+background, the other fixes and the enlargement. It uses WindowSeat by Zakarin, Wandel, Obukhov
+and Dai (HUAWEI Bayer Lab), an Apache-2.0 add-on for Qwen-Image-Edit-2509 (Apache-2.0) that
+LocalSR merged into the model and made three sizes of: Large (Q4, 13.5 GB with the files every
+size needs), Medium (Q3, 10.2 GB) and Small (Q2, 7.9 GB). The chosen size downloads with the
+first start that uses it. It has no prompt, no steps and no seed: the model removes the
+reflection in one step, guided by the text embedding its authors trained with.
+
+The photo is worked on in the authors' tiles: squares as large as its short edge (at least
+768 px), at most four along each side and overlapping by 64 px or more, each shown to the model
+at 768 × 768 and blended back with a triangular window. A photo whose short edge is under 768 px
+is enlarged to it first. The step runs in the editing runtime that comes with LocalSR, one run
+per tile, under the same memory guard as Edit, and needs a graphics card with 16 GB of memory
+for Large, 12 GB for Medium and 8 GB for Small (where part of the model streams from system
+memory). On a Mac, Small needs 16 GB of memory and Medium 24 GB (measured on an M1 Pro); Large
+has not been measured on a Mac and is not offered there. The result keeps the photo's size, bit
+depth, colour profile, metadata and transparency. Measured on a 16 GB RX 9060 XT: about 11 to 12
+seconds per tile with every size; on a 16 GB M1 Pro about 2 minutes 40 seconds per tile, most of
+it the VAE on the CPU.
+
+Most photos take two tiles. A photo larger than 768 px on its short edge is seen by the model at
+a reduced size and comes out softer (a 12 MP photo at about a quarter of its size). The
+brightness changes a little and the Qwen VAE softens fine detail. A photo of a reflection itself
+(a mirror, water) is left mostly as it is. Mac and Linux only for now; Windows follows when its
+editing runtime has LocalSR's change. Photos only.
 
 ## Author credit and checkpoint terms
 

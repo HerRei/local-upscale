@@ -69,6 +69,106 @@ REVISIONS = {
     "lightx2v/Qwen-Image-Edit-2511-Lightning": "107d238d68b8387e32843d0b4a2e24ceb0d3ad86",
 }
 
+# LocalSR's own files on Hugging Face: WindowSeat (huawei-bayerlab, Apache-2.0) merged into
+# Qwen-Image-Edit-2509 (Qwen, Apache-2.0) and quantised by LocalSR, with the authors' text
+# embedding as a conditioning file (core/dereflect.py). The one revision every file of the
+# folder `windowseat/` is fetched at: the commit of the upload. Until it is set the catalog's
+# URLs name UNSET_REVISION and tests/test_dereflect.py fails, so no release ships without it.
+LOCALSR_MODELS_REPO = "HerRei/localsr-models"
+UNSET_REVISION = "revision-not-set"
+LOCALSR_MODELS_REVISION = UNSET_REVISION
+WINDOWSEAT_FOLDER = "windowseat"
+# The upstream revisions the files were made from.
+WINDOWSEAT_SOURCES = {
+    "base": ("Qwen/Qwen-Image-Edit-2509", "d3968ef930e841f4c73640fb8afa3b306a78167e"),
+    "lora": (
+        "huawei-bayerlab/windowseat-reflection-removal-v1-0",
+        "c1f59ca02bff68535c976e5e17147b3d9323309e",
+    ),
+}
+# Name, size and SHA-256 of each file as uploaded (the conditioning file is the authors'
+# prompt_embeds [338 x 3584] in float32, see core/dereflect.py for its layout).
+WINDOWSEAT_FILES = {
+    "conditioning": (
+        "windowseat_prompt_embeds.sdcond",
+        4_845_592,
+        "0f6d8ac1e6c26a5da3563173280ccf1b31f9e51a8f09b76f05e2bfdd29745e5b",
+    ),
+    "Q4_K_M mix": (
+        "windowseat-2509-Q4_K_M-mix.gguf",
+        13_217_361_824,
+        "3f46d2562e7cc6cdd18f68d79ffd03a52d3a1237b9d691eb5210bbf784f622bc",
+    ),
+    "Q3_K mix": (
+        "windowseat-2509-Q3_K-mix-imat.gguf",
+        9_947_672_032,
+        "f5e6f026a226ad77d1316b7fef0683a5dee94ccb034ac81f26e9e69328d43c68",
+    ),
+    "Q2_K mix": (
+        "windowseat-2509-Q2_K-mix-imat.gguf",
+        7_682_452_576,
+        "6d039a753bbe5c5056e6de4da36e567082cd6f2b0b5404c2fc0fbe7042e42dff",
+    ),
+}
+# The sizes and the graphics memory each needs (min_vram_gb): Q4 on cards of 16 GB, Q3 on
+# 12 GB, Q2 on 8 GB, from the peaks measured at 768 px on a 16 GB RX 9060 XT (12.9, 9.9 and
+# 7.8 GiB; on an 8 GB card part of Q2 streams from system memory). No Mac size is set until a
+# Mac is measured (core/dereflect.UNIFIED_PEAKS).
+WINDOWSEAT_SIZES = (("q4", "Q4_K_M mix", 16), ("q3", "Q3_K mix", 12), ("q2", "Q2_K mix", 8))
+
+
+def localsr_file(role: str, name: str, size: int, sha256: str) -> dict:
+    return {
+        "role": role,
+        "filename": name,
+        "size_bytes": size,
+        "sha256": sha256,
+        "download_url": (
+            f"https://huggingface.co/{LOCALSR_MODELS_REPO}/resolve/{LOCALSR_MODELS_REVISION}/"
+            f"{WINDOWSEAT_FOLDER}/{name}"
+        ),
+    }
+
+
+def windowseat_entries(vae: dict) -> list[dict]:
+    """The three sizes of Reflections (step `dereflect`), each with the Qwen VAE of the edit
+    bundles and the conditioning file; entries of kind `step_model`, never models to edit with.
+    """
+    from localsr.core.dereflect import UNIFIED_PEAKS, unified_memory_gb
+
+    conditioning = localsr_file("conditioning", *WINDOWSEAT_FILES["conditioning"])
+    entries = []
+    for suffix, quantization, vram in WINDOWSEAT_SIZES:
+        model_id = f"windowseat_{suffix}"
+        entry = {
+            "model_id": model_id,
+            "kind": "step_model",
+            "task": "dereflect",
+            "name": f"WindowSeat · {quantization.split('_', 1)[0]}",
+            "family": "windowseat-reflection",
+            "quantization": quantization,
+            "files": [
+                localsr_file("diffusion", *WINDOWSEAT_FILES[quantization]),
+                {**vae, "role": "vae"},
+                conditioning,
+            ],
+            "default_steps": 1,
+            "cfg_scale": 1.0,
+            "author": "Zakarin, Wandel, Obukhov, Dai · HUAWEI Bayer Lab (WindowSeat); Qwen; merged by LocalSR",
+            "license_name": "Apache-2.0",
+            "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+            "source_url": f"https://huggingface.co/{WINDOWSEAT_SOURCES['lora'][0]}",
+            "commercial_use_allowed": True,
+            "attribution_required": True,
+            "terms_acceptance_required": False,
+            "automated_download_allowed": True,
+            "min_vram_gb": vram,
+        }
+        if model_id in UNIFIED_PEAKS:
+            entry["min_unified_memory_gb"] = unified_memory_gb(model_id)
+        entries.append(entry)
+    return entries
+
 
 def main():
     metadata = {}
@@ -246,10 +346,26 @@ def main():
         addon = next((a for a in addons if a["family"] == model["family"]), None)
         model["min_unified_memory_gb"] = unified_tier(model, addon)
         model["min_vram_gb"] = gpu_tier(model)
+    vae = next(f for f in models[0]["files"] if f["role"] == "vae")
+    step_models = windowseat_entries(vae)
+    if LOCALSR_MODELS_REVISION != UNSET_REVISION:
+        # The uploaded files must be the ones the catalog pins.
+        url = (
+            f"https://huggingface.co/api/models/{LOCALSR_MODELS_REPO}/revision/"
+            f"{LOCALSR_MODELS_REVISION}?blobs=true"
+        )
+        with urllib.request.urlopen(url, timeout=45) as response:
+            info = json.load(response)
+        uploaded = {f["rfilename"]: f.get("lfs") or {} for f in info["siblings"]}
+        for name, size, sha256 in WINDOWSEAT_FILES.values():
+            lfs = uploaded.get(f"{WINDOWSEAT_FOLDER}/{name}")
+            if not lfs or (lfs.get("size"), lfs.get("sha256")) != (size, sha256):
+                raise ValueError(f"{LOCALSR_MODELS_REPO}: {name} differs from the pinned file")
     path = ROOT / "src/localsr/core/edit_catalog.json"
-    path.write_text(json.dumps(models + addons, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps(models + addons + step_models, indent=2) + "\n", encoding="utf-8")
     print(
-        f"Pinned {len(models)} editing bundles and {len(addons)} add-ons; downloaded metadata only."
+        f"Pinned {len(models)} editing bundles, {len(addons)} add-ons and {len(step_models)} "
+        "step models; downloaded metadata only."
     )
 
 

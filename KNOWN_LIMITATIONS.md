@@ -136,6 +136,29 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   strongly compressed JPEG. The preview patch analyses the photo as it was opened, so with Dust
   & scratches painted it can differ slightly from the result where a large bright mark was
   removed. The model was not tried on drawings.
+- **Reflections** (WindowSeat) is Labs, for photos only, and runs on Mac and Linux, in the
+  editing runtime LocalSR builds with its own change to stable-diffusion.cpp; the Windows
+  editions use upstream's prebuilt runtime and do not offer it yet. On a graphics card it needs
+  16 GB of memory for Large, 12 GB for Medium and 8 GB for Small; on an 8 GB card part of Small
+  streams from system memory and is slower, and with less than 4 GB free on the card the job is
+  refused. It was measured on one card (a 16 GB RX 9060 XT): about 11 to 12 seconds per tile.
+  On a Mac it was measured on a 16 GB M1 Pro: Small runs on a Mac with 16 GB when about 10 GB
+  are free (7.5 GB for the runtime and LocalSR's 2 GB reserve for other apps), Medium needs a
+  Mac with 24 GB, and Large has not been measured on a Mac and is not offered there. A tile takes
+  about 2 minutes 40 seconds on that Mac, most of it the VAE, which runs on the CPU there (on the
+  GPU one tile took about ten minutes). The photo is worked on in the authors' tiles, squares of
+  its short edge with at most four along each side, each seen by the model at 768 px: most
+  photos take two tiles, and a photo larger than 768 px on its short edge comes out softer,
+  because the model sees it reduced (a 12 MP photo of 4000 × 3000 at about a quarter of its
+  size) and its result is enlarged again. The whole photo's brightness changes a little (6 to 8
+  levels brighter on the prototype's synthetic test photos; darker where a bright reflection
+  was removed), and the Qwen VAE softens fine detail (about 4 dB on those photos). A tile seam
+  was seen once. A photo of a reflection itself, in a mirror or on water, is left mostly as it
+  is, and a photo without a reflection still costs its tiles. Small misses part of strong reflections. Every tile starts the runtime and loads the
+  model again; after the first tile the system's file cache holds it. The preview patch runs the
+  whole tiles under its square and waits for Update preview under Automatic. WindowSeat was
+  trained, according to its paper, on the authors' rendered scenes together with photos from
+  COCO and academic reflection-removal datasets, whose terms LocalSR has not re-checked.
 
 ## Image editing
 

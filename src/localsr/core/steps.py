@@ -77,6 +77,11 @@ class StepDefinition:
     model_task: str | None = None
     # The handler returns a single-channel matte that becomes the image's alpha.
     output_alpha: bool = False
+    # The step's models are bundles of the editing catalog (edit_catalog.json, kind
+    # `step_model` with this `model_task` as their `task`) that the native editing runtime runs,
+    # not models the engine loads: a stage names one by `model_id` and its folder as
+    # `model_path`.
+    native_bundle: bool = False
 
 
 @dataclass(frozen=True)
@@ -406,12 +411,28 @@ STEPS: tuple[StepDefinition, ...] = (
         model_task="inpaint",
     ),
     StepDefinition(
-        # Low light (Labs): after Dust & scratches, whose marks are painted on the picture as
-        # it is, and before the background is found and the fixes run (core/lowlight.py).
-        id="lowlight",
+        # Reflections (Labs): WindowSeat removes what a pane of glass reflects, after Dust &
+        # scratches, whose marks are painted on the picture as it is, and before Low light judges
+        # the photo's brightness (core/dereflect.py). Its models run in the editing runtime.
+        id="dereflect",
         media=("image",),
         phase="cleanup",
         order=4,
+        needs_model=True,
+        in_image_pipeline=True,
+        label="Reflections",
+        stage_label="Removing reflections",
+        required_feature="image_dereflect",
+        model_task="dereflect",
+        native_bundle=True,
+    ),
+    StepDefinition(
+        # Low light (Labs): after Dust & scratches and Reflections, and before the background is
+        # found and the fixes run (core/lowlight.py).
+        id="lowlight",
+        media=("image",),
+        phase="cleanup",
+        order=5,
         needs_model=True,
         in_image_pipeline=True,
         label="Low light",
@@ -429,7 +450,7 @@ STEPS: tuple[StepDefinition, ...] = (
         id="remove_background",
         media=("image",),
         phase="cleanup",
-        order=5,
+        order=6,
         needs_model=True,
         in_image_pipeline=True,
         label="Remove background",
@@ -503,11 +524,13 @@ FACE_STAGE_KIND: str = next(
     step.stage_kind for step in STEPS if step.phase == "face" and step.stage_kind is not None
 )
 
+# A step whose models run in the native editing runtime (`native_bundle`) is left out: the
+# engine lists its feature only when its own runtime can run it (core/dereflect.py).
 REQUIRED_STEP_FEATURES: tuple[str, ...] = tuple(
     dict.fromkeys(
         step.required_feature
         for step in STEPS
-        if step.required_feature is not None and not step.dev_only
+        if step.required_feature is not None and not step.dev_only and not step.native_bundle
     )
 )
 

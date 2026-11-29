@@ -1533,6 +1533,7 @@ pub(crate) fn plan_job_checked(
         .using_temporal_video
         .unwrap_or_else(|| crate::job_plan::default_using_temporal_video(&effective));
 
+    let step_models = crate::editing::step_models_in(&model_root)?;
     let plan_options = crate::job_plan::PlanOptions {
         face_model,
         face_enabled: options.face_enabled,
@@ -1543,6 +1544,7 @@ pub(crate) fn plan_job_checked(
         has_audio: options.has_audio,
         masked_steps: options.masked_steps,
         features: engine_features(state)?,
+        step_models: &step_models,
     };
     Ok(crate::job_plan::resolve_plan(
         &catalog,
@@ -2051,9 +2053,10 @@ pub(crate) fn use_current_programs(state: &AppState, message: &mut Value) -> App
 }
 
 /// A photo job queued with a model on a step stage (Low light's HVI-CIDNet, the background's
-/// BiRefNet, and MI-GAN on Dust & scratches, which runs without one) is sent with the path of
-/// the installed catalog entry as it is now, never the path it was queued with. A model that
-/// was removed since fails the job with the start's text.
+/// BiRefNet, MI-GAN on Dust & scratches, which runs without one, and Reflections' WindowSeat
+/// size, whose folder is sent) is sent with the path of the installed catalog entry as it is
+/// now, never the path it was queued with. A model that was removed since fails the job with
+/// the start's text.
 fn refresh_step_models(
     state: &AppState,
     job: &mut serde_json::Map<String, Value>,
@@ -2081,6 +2084,11 @@ fn refresh_step_models(
         else {
             continue;
         };
+        if step.native_bundle {
+            let (_, folder) = installed_step_bundle(&state.model_root(), step, id, None)?;
+            stage.insert("model_path".into(), Value::String(folder));
+            continue;
+        }
         let path = catalog
             .models
             .iter()
@@ -5732,6 +5740,40 @@ fn installed_stage_model<'a>(
     }
 }
 
+/// The step model a native-bundle step's entry names (Reflections' size) and the folder its
+/// files are installed in. An entry that names no step model of the step is refused; one that
+/// is not installed refuses the start, or with `missing` is recorded there (the preview patch).
+fn installed_step_bundle(
+    model_root: &Path,
+    step: &crate::steps::StepDefinition,
+    model_id: &str,
+    missing: Option<&mut Vec<String>>,
+) -> AppResult<(String, String)> {
+    let models = crate::editing::step_models_in(model_root)?;
+    let model = crate::editing::step_model(
+        &models,
+        step.model_task.as_deref().unwrap_or_default(),
+        model_id,
+    )
+    .ok_or_else(|| {
+        AppError::Validation(format!("{} must use one of its own models", step.label))
+    })?;
+    if model.installed {
+        let folder = model_root.join(&model.family);
+        return Ok((
+            model.model_id.clone(),
+            folder.to_string_lossy().into_owned(),
+        ));
+    }
+    match missing {
+        Some(missing) => {
+            missing.push(model.model_id.clone());
+            Ok((model.model_id.clone(), String::new()))
+        }
+        None => Err(AppError::Validation(REQUIRED_MODELS_MISSING.into())),
+    }
+}
+
 /// What a start that cannot run says while a model it needs is not installed (the window's
 /// own text for the same state).
 const REQUIRED_MODELS_MISSING: &str = "Choose or download the required models before starting.";
@@ -5979,6 +6021,21 @@ fn resolve_model_selection_with(
         else {
             continue;
         };
+        if step.native_bundle {
+            // The bundle's folder, as an edit sends its bundle; the engine checks each file.
+            let (model_id, path) = installed_step_bundle(
+                &state.model_root(),
+                step,
+                selection.chosen_model().unwrap_or_default(),
+                missing.as_deref_mut(),
+            )?;
+            step_models.push(ResolvedStepModel {
+                step: step.id.clone(),
+                model_id,
+                path,
+            });
+            continue;
+        }
         let (model, path) = installed_stage_model(
             &catalog,
             selection.chosen_model().unwrap_or_default(),
@@ -6678,6 +6735,18 @@ fn is_repair_alone(input: &StartBatchInput) -> bool {
         })
 }
 
+/// A restore job with no model and no fix whose added steps include Reflections: the removal
+/// is all of it (after a cut-out or a repair, which name the result first; before Low light,
+/// which runs after it).
+fn is_dereflect_alone(input: &StartBatchInput) -> bool {
+    input.model_id.is_empty()
+        && input.fix_stages.is_empty()
+        && input
+            .step_stages
+            .iter()
+            .any(|selection| selection.step == "dereflect")
+}
+
 /// A restore job with no model and no fix whose added steps include Low light: the
 /// brightening is all of it (after a cut-out or a repair, which name the result first).
 fn is_brightening_alone(input: &StartBatchInput) -> bool {
@@ -6694,6 +6763,7 @@ fn output_ending(input: &StartBatchInput) -> (String, &str) {
     let mut suffix = match input.task.as_str() {
         "denoise" if is_cutout_alone(input) => "_cutout".to_owned(),
         "denoise" if is_repair_alone(input) => "_repaired".to_owned(),
+        "denoise" if is_dereflect_alone(input) => "_dereflected".to_owned(),
         "denoise" if is_brightening_alone(input) => "_brightened".to_owned(),
         "denoise" => "_denoised".to_owned(),
         "video" if input.video_task == "denoise" => "_video_restored".to_owned(),

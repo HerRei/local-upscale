@@ -1027,3 +1027,97 @@ mod repair {
         assert_eq!(harness.patch("a").state, "running");
     }
 }
+
+fn with_dereflect(mut input: StartBatchInput) -> StartBatchInput {
+    input.step_stages = vec![StepStageSelection {
+        step: "dereflect".into(),
+        model_id: Some("windowseat_q2".into()),
+        params: None,
+        mask_path: None,
+    }];
+    input
+}
+
+/// An engine that lists Reflections, with WindowSeat Q2's files in the model folder (sparse
+/// files of the catalog's sizes: the host checks sizes, the engine checks contents).
+fn dereflect_harness() -> Harness {
+    let harness = Harness::new();
+    lock(&harness.state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("image_dereflect".into());
+    let model_root = harness.state.model_root();
+    let models = crate::editing::step_models_in(&model_root).unwrap();
+    let q2 = models
+        .iter()
+        .find(|model| model.model_id == "windowseat_q2")
+        .unwrap();
+    let folder = model_root.join(&q2.family);
+    std::fs::create_dir_all(&folder).unwrap();
+    for file in &q2.files {
+        std::fs::File::create(folder.join(&file.filename))
+            .unwrap()
+            .set_len(file.size_bytes)
+            .unwrap();
+    }
+    harness
+}
+
+#[test]
+fn reflections_wait_for_a_click_and_a_kept_tile_costs_nothing() {
+    let harness = dereflect_harness();
+    measured(&harness, 1.0, 1.0);
+    // The 2000 x 1500 photo has two tiles of 1500 px, at x 0 and 500.
+    let at = |x: u32, y: u32, force: bool| {
+        let mut ask = harness.ask("a", with_dereflect(input()));
+        ask.region = PatchRegion {
+            x,
+            y,
+            width: 384,
+            height: 384,
+        };
+        ask.force = force;
+        request_checked(&harness.state, ask).unwrap();
+        harness.patch("a")
+    };
+    // Not measured: it waits under Automatic, with no time.
+    let patch = at(0, 0, false);
+    assert_eq!(
+        (patch.state.as_str(), patch.estimate_seconds),
+        ("stale", 0.0)
+    );
+    assert_eq!(patch.steps[0].kind, "dereflect");
+    assert_eq!(patch.steps[0].model_id, "windowseat_q2");
+    // `Update preview` runs it, with the bundle's folder as the stage's model.
+    assert_eq!(at(0, 0, true).state, "running");
+    let sent = harness.messages();
+    let stage = &sent.last().unwrap()["data"]["stages"][0];
+    assert_eq!(stage["step"], "dereflect");
+    assert!(stage["model_path"]
+        .as_str()
+        .unwrap()
+        .ends_with("windowseat-reflection"));
+    harness.stage_done("a", 0, false, 12.0);
+    // Inside the tile it ran: nothing to run, and the two fast steps after it go by themselves.
+    let patch = at(0, 400, false);
+    assert_eq!(
+        (patch.state.as_str(), patch.estimate_seconds),
+        ("running", 0.0)
+    );
+    harness.stage_done("a", 0, true, 0.1);
+    // In the other tile: 12 s for it and 1 s each for the noise fix and the upscale.
+    let patch = at(1600, 0, false);
+    assert_eq!(
+        (patch.state.as_str(), patch.estimate_seconds),
+        ("stale", 14.0)
+    );
+    // `Always update by itself` runs it.
+    harness.mode("live");
+    assert_eq!(at(1600, 0, false).state, "running");
+    harness.mode("auto");
+    // A job lets the engine drop the tiles: the first square waits again.
+    job_dispatched(&harness.state);
+    assert_eq!(at(0, 400, false).state, "stale");
+}

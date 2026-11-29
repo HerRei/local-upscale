@@ -160,6 +160,7 @@ export interface PlanStage {
     | 'grain'
     | 'remove_background'
     | 'repair'
+    | 'dereflect'
     | 'lowlight'
     | 'deinterlace'
     | 'stabilise';
@@ -255,6 +256,24 @@ export function stepStageModel(
   return models.find((model) => model.model_id === selection.model_id && servesStep(model, step));
 }
 
+/**
+ * The step model a native-bundle step's entry names (Reflections' size), from the editing
+ * catalog's step models. Mirrors `step_bundle` in job_plan.rs.
+ */
+export function stepBundle(
+  stepModels: readonly EditModel[],
+  step: StepDefinition,
+  selection: StepStageSelection,
+): EditModel | undefined {
+  if (!step.native_bundle || step.model_task === null || !selection.model_id) return undefined;
+  return stepModels.find(
+    (model) =>
+      model.kind === 'step_model' &&
+      model.task === step.model_task &&
+      model.model_id === selection.model_id,
+  );
+}
+
 /** Whether every step row of a plan is ready: a step with a model waits for it as a fix does. */
 export function stepStagesReady(stages: readonly PlanStage[]): boolean {
   return stages.every((stage) => stage.role !== 'step' || stage.installed);
@@ -299,6 +318,8 @@ export function resolvePlan(
     maskedSteps?: readonly string[];
     /** The engine's features: a step with an optional model gets it only when the engine lists it. */
     features?: readonly string[];
+    /** The editing catalog's step models (`snapshot.edit.step_models`) for native-bundle steps. */
+    stepModels?: readonly EditModel[];
     /** The step registry; tests add steps that exist only in them. */
     steps?: readonly StepDefinition[];
   },
@@ -380,6 +401,21 @@ export function resolvePlan(
   });
   const stepStageRow = (step: StepDefinition, selection: StepStageSelection): PlanStage => {
     const kind = step.id as PlanStage['kind'];
+    if (step.native_bundle) {
+      // A bundle of several files that downloads with the start, as Quick's add-on does.
+      const bundle = stepBundle(options.stepModels ?? [], step, selection);
+      if (!bundle) return missingStage(kind, 'step', step.label);
+      return {
+        kind,
+        role: 'step',
+        label: step.label,
+        editModel: bundle,
+        installed: bundle.installed,
+        canDownload: !bundle.installed && bundle.automated_download_allowed,
+        needsFile: !bundle.installed && !bundle.automated_download_allowed,
+        sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
+      };
+    }
     const optional = optionalStepModel(snapshot.catalog.models, step, options.features ?? []);
     if (optional) {
       // Runs without it, uses it when named: the row waits for the download like a fix.

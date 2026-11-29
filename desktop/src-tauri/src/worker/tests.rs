@@ -1130,6 +1130,27 @@ fn queued_photos_that_share_one_recipe_go_out_as_one_batch_in_queue_order() {
 }
 
 #[test]
+fn a_job_with_reflections_is_never_batched() {
+    // Two equal photos with Reflections alone at Same size: one stage with a model and no
+    // parameters, which would otherwise make a batch.
+    let alone = |id: &str| {
+        let mut job = photo_job(id);
+        job["data"]["model_path"] = json!("");
+        job["data"]["stages"] = json!([{"kind": "dereflect", "step": "dereflect",
+            "model_id": "windowseat_q4", "model_path": fixture("/models/windowseat-reflection")}]);
+        job
+    };
+    let (ids, message) = next_dispatch(&pending(&[alone("a"), alone("b")]), |_| true)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ids, ["a"]);
+    assert_eq!(message["type"], "job_request");
+    for policy in [BatchPolicy::CoreMlOnly, BatchPolicy::Pipelined] {
+        assert!(image_batch_key(&alone("a"), policy).is_none());
+    }
+}
+
+#[test]
 fn a_batch_never_exceeds_its_limit() {
     let window: Vec<Value> = (0..MAX_BATCH_PHOTOS + 3)
         .map(|index| photo_job(&format!("p{index}")))

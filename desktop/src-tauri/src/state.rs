@@ -275,6 +275,7 @@ impl AppState {
         let edit = crate::editing::EditSetup {
             models: crate::editing::catalog_in(&model_root)?,
             addons: crate::editing::addons_in(&model_root)?,
+            step_models: crate::editing::step_models_in(&model_root)?,
             runtime_path: lock(&self.edit_runtime)?.clone(),
             custom_model: crate::editing::custom_edit_model(&settings.custom_edit_model),
         };

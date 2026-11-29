@@ -23,6 +23,7 @@ from localsr.core.disk_space import edit_bytes, require_room
 from localsr.core.edit_memory import (
     GIB,
     PLACEMENT_CHOICES,
+    EditMemory,
     EditPlan,
     mapped_size,
     minimum_unified_memory_gb,
@@ -46,6 +47,10 @@ CATALOG_PATH = Path(__file__).with_name("edit_catalog.json")
 REQUIRED_FLAGS = ("--max-vram", "--mmap", "--model-args", "--backend", "--vae-tiling")
 # A Lightning edit also needs the runtime to apply a LoRA from a folder.
 LORA_FLAGS = ("--lora-model-dir", "--lora-apply-mode")
+# Reflections runs a one-step model on a conditioning file (LocalSR's runtime patch).
+ONE_STEP_FLAGS = ("--cond-file", "--one-step")
+# The catalog kind of a pipeline step's bundle (Reflections' WindowSeat sizes).
+STEP_MODEL_KIND = "step_model"
 # "full" runs the bundle's own steps and guidance; "lightning" adds the family's 4-step
 # LoRA from the catalog and runs its steps and guidance instead.
 EDIT_SPEEDS = ("full", "lightning")
@@ -83,6 +88,7 @@ PROBE_TIMEOUTS = {"--help": 90, "--list-devices": 120}
 # those of them that also list the LoRA options.
 _CHECKED_RUNTIMES: set[tuple[str, int, int]] = set()
 _LORA_RUNTIMES: set[tuple[str, int, int]] = set()
+_ONE_STEP_RUNTIMES: set[tuple[str, int, int]] = set()
 # Bundle files whose checksum passed, keyed by resolved path. The worker is long-lived, so a
 # 8-21 GB bundle is hashed once instead of on every edit.
 _VERIFIED_BUNDLE_FILES: dict[str, tuple[tuple[int, int, int, int, int], str]] = {}
@@ -196,6 +202,16 @@ def _catalog_entries() -> list[dict]:
 def edit_catalog() -> list[dict]:
     """The editing bundles a user can choose. Entries with a `kind` are add-ons."""
     return [entry for entry in _catalog_entries() if "kind" not in entry]
+
+
+def step_models(task: str) -> list[dict]:
+    """The catalog's bundles for a pipeline step (kind `step_model`, Reflections' WindowSeat
+    sizes) whose `task` is the step's `model_task`. They are never models to edit with."""
+    return [
+        entry
+        for entry in _catalog_entries()
+        if entry.get("kind") == STEP_MODEL_KIND and entry.get("task") == task
+    ]
 
 
 def speed_addon(family: str, speed: str) -> dict | None:
@@ -474,6 +490,13 @@ def require_lora_support(runtime: Path) -> None:
         )
 
 
+def supports_one_step(runtime: Path) -> bool:
+    """Whether the runtime's --help listed the conditioning-file and one-step options (see
+    check_runtime): the runtimes LocalSR builds from source with its patch."""
+    stat = runtime.stat()
+    return (str(runtime), stat.st_size, stat.st_mtime_ns) in _ONE_STEP_RUNTIMES
+
+
 def check_runtime(path: str) -> Path:
     runtime = Path(path).resolve(strict=True)
     if not runtime.is_file():
@@ -494,6 +517,8 @@ def check_runtime(path: str) -> Path:
         raise ValueError("The editing runtime is too old. Reinstall LocalSR to restore it.")
     if all(flag in listed for flag in LORA_FLAGS):
         _LORA_RUNTIMES.add(key)
+    if all(flag in listed for flag in ONE_STEP_FLAGS):
+        _ONE_STEP_RUNTIMES.add(key)
     _CHECKED_RUNTIMES.add(key)
     return runtime
 
@@ -605,6 +630,113 @@ def build_edit_command(
         args += ["--model-args", "qwen_image_2_1_prefix_cache=false"]
     # FLUX.2 klein is distilled: guidance 1.0, a handful of steps, no model arguments.
     return args
+
+
+def run_guarded(
+    command: list[str],
+    plan: EditPlan,
+    memory: EditMemory,
+    work: Path,
+    cancel: threading.Event,
+    *,
+    on_line,
+    on_wait,
+    step: str = "edit",
+    what: str = "Editing",
+) -> None:
+    """Run one native sd-cli command under the edit guard (worker/edit_guard.py).
+
+    The guard runs exactly the plan written to ``work``: it checks memory again just before
+    it starts the command, watches it while it runs, and stops it when memory runs short,
+    when this worker's pipe closes, or on ``cancel``. ``on_line`` gets every log line,
+    ``on_wait`` is called about twice a second while the command runs. Raises
+    InterruptedError on cancel, EditMemoryStop or DeviceOutOfMemoryError when memory ran
+    short, and RuntimeError on any other failure; ``what`` starts those messages.
+    """
+    specification = work / "guard.json"
+    payload = json.dumps(
+        {
+            "command": command,
+            "plan": asdict(plan),
+            "unified": memory.unified,
+            "swap_used": memory.swap_used,
+        }
+    ).encode("utf-8")
+    specification.write_bytes(payload)
+    guard_command = [sys.executable]
+    if not getattr(sys, "frozen", False):
+        guard_command += ["-m", "localsr.worker"]
+    guard_command += [
+        "--edit-guard",
+        hashlib.sha256(payload).hexdigest(),
+        str(specification),
+    ]
+    logs = deque(maxlen=12)
+    process = track(
+        subprocess.Popen(
+            guard_command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            creationflags=0x08000000 if os.name == "nt" else 0,
+        )
+    )
+
+    def read_logs():
+        buffer = ""
+        while chunk := process.stdout.read(1):
+            character = chunk.decode("utf-8", errors="replace")
+            if character in "\r\n":
+                if buffer:
+                    logs.append(buffer[-400:])
+                    on_line(buffer)
+                buffer = ""
+            elif len(buffer) < 4096:
+                buffer += character
+
+    reader = threading.Thread(target=read_logs, daemon=True)
+    reader.start()
+    device_type = "cpu" if memory.unified else "cuda"
+    try:
+        while process.poll() is None:
+            if cancel.wait(0.5):
+                process.stdin.close()
+                try:
+                    process.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    stop_process(process)
+                raise InterruptedError(f"{what} cancelled.")
+            on_wait()
+        reader.join(timeout=1)
+        if process.returncode == 130 or cancel.is_set():
+            raise InterruptedError(f"{what} cancelled.")
+        if process.returncode != 0:
+            detail = "\n".join(logs)
+            # The guard uses exit 75 when memory runs short. A stop while the editor ran
+            # says what the guard saw; sd-cli's own out-of-memory failures, and the
+            # guard's check before loading, get the edit size/placement advice.
+            guard = [line for line in logs if line.startswith("Editing stopped")]
+            if process.returncode == 75 and guard:
+                raise EditMemoryStop(guard[-1], device_type=device_type, step=step)
+            if process.returncode == 75:
+                cause = MemoryError(detail)
+                raise DeviceOutOfMemoryError(
+                    EDIT_OUT_OF_MEMORY_MESSAGE, device_type=device_type, step=step
+                ) from cause
+            if is_edit_out_of_memory(detail):
+                raise DeviceOutOfMemoryError(
+                    EDIT_OUT_OF_MEMORY_MESSAGE, device_type=device_type, step=step
+                ) from RuntimeError(f"{what} stopped (exit {process.returncode}). {detail}")
+            raise RuntimeError(f"{what} stopped (exit {process.returncode}). {detail}")
+    finally:
+        if process.stdin and not process.stdin.closed:
+            process.stdin.close()
+        if process.poll() is None:
+            try:
+                process.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                stop_process(process)
+        process.stdout.close()
 
 
 def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit_memory):
@@ -763,103 +895,21 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
             gpu_override=resolve_edit_gpu(runtime, device, backend),
             cfg_scale=addon["cfg_scale"] if addon else None,
         )
-        specification = work / "guard.json"
-        payload = json.dumps(
-            {
-                "command": command,
-                "plan": asdict(plan),
-                "unified": initial.unified,
-                "swap_used": initial.swap_used,
-            }
-        ).encode("utf-8")
-        specification.write_bytes(payload)
-        guard_command = [sys.executable]
-        if not getattr(sys, "frozen", False):
-            guard_command += ["-m", "localsr.worker"]
-        guard_command += [
-            "--edit-guard",
-            hashlib.sha256(payload).hexdigest(),
-            str(specification),
-        ]
-        logs = deque(maxlen=12)
-        process = track(
-            subprocess.Popen(
-                guard_command,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                creationflags=0x08000000 if os.name == "nt" else 0,
-            )
+        run_guarded(
+            command,
+            plan,
+            initial,
+            work,
+            cancel,
+            on_line=tracker.feed,
+            on_wait=lambda: report(force=True),
         )
-
-        def read_logs():
-            buffer = ""
-            while chunk := process.stdout.read(1):
-                character = chunk.decode("utf-8", errors="replace")
-                if character in "\r\n":
-                    if buffer:
-                        logs.append(buffer[-400:])
-                        tracker.feed(buffer)
-                    buffer = ""
-                elif len(buffer) < 4096:
-                    buffer += character
-
-        reader = threading.Thread(target=read_logs, daemon=True)
-        reader.start()
-        try:
-            while process.poll() is None:
-                if cancel.wait(0.5):
-                    process.stdin.close()
-                    try:
-                        process.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        stop_process(process)
-                    raise InterruptedError("Editing cancelled.")
-                report(force=True)
-            reader.join(timeout=1)
-            if process.returncode == 130 or cancel.is_set():
-                raise InterruptedError("Editing cancelled.")
-            if process.returncode != 0:
-                detail = "\n".join(logs)
-                # The guard uses exit 75 when memory runs short. A stop while the editor ran
-                # says what the guard saw; sd-cli's own out-of-memory failures, and the
-                # guard's check before loading, get the edit size/placement advice.
-                guard = [line for line in logs if line.startswith("Editing stopped")]
-                if process.returncode == 75 and guard:
-                    raise EditMemoryStop(
-                        guard[-1],
-                        device_type="cpu" if initial.unified else "cuda",
-                        step="edit",
-                    )
-                if process.returncode == 75:
-                    cause = MemoryError(detail)
-                    raise DeviceOutOfMemoryError(
-                        EDIT_OUT_OF_MEMORY_MESSAGE,
-                        device_type="cpu" if initial.unified else "cuda",
-                        step="edit",
-                    ) from cause
-                if is_edit_out_of_memory(detail):
-                    raise DeviceOutOfMemoryError(
-                        EDIT_OUT_OF_MEMORY_MESSAGE,
-                        device_type="cpu" if initial.unified else "cuda",
-                        step="edit",
-                    ) from RuntimeError(f"Editing stopped (exit {process.returncode}). {detail}")
-                raise RuntimeError(f"Editing stopped (exit {process.returncode}). {detail}")
-            if not result.is_file():
-                raise RuntimeError("The editing runtime returned no image.")
-            with Image.open(result, formats=PILLOW_INPUT_FORMATS) as image:
-                image.verify()
-            # Publish without overwriting an existing result, even in a filename race.
-            publish_output(result, output, cancel)
-        finally:
-            if process.stdin and not process.stdin.closed:
-                process.stdin.close()
-            if process.poll() is None:
-                try:
-                    process.wait(timeout=3)
-                except subprocess.TimeoutExpired:
-                    stop_process(process)
-            process.stdout.close()
+        if not result.is_file():
+            raise RuntimeError("The editing runtime returned no image.")
+        with Image.open(result, formats=PILLOW_INPUT_FORMATS) as image:
+            image.verify()
+        # Publish without overwriting an existing result, even in a filename race.
+        publish_output(result, output, cancel)
         emit(
             JobCompleted(
                 job_id,
