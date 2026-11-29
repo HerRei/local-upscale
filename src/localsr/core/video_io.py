@@ -34,11 +34,11 @@ from .media_codecs import (
     UndecodableVideoError,
     add_copied_stream,
     add_parameter_copy,
+    audio_stream_usable,
     encode_spec,
     muxer_format,
     normalize_container,
     require_bundled_encoder,
-    stream_copy_supported,
     stream_decodable,
     validate_output,
 )
@@ -197,17 +197,29 @@ def _video_probe(container, stream, first: av.VideoFrame | None, converter: str 
     )
 
 
-def _audio_stream_usable(stream, container_format: str) -> bool:
-    """Decodable audio can always be kept; other tracks only if copied unchanged."""
-    return stream_decodable(stream) or stream_copy_supported(stream, container_format)
-
-
 def _audio_compatibility_warning(
-    container, container_format: str = "mp4", *, converter: str = ""
+    container, container_format: str = "mp4", *, converter: str = "", copy_audio: bool = True
 ) -> str:
-    """Describe audio changes; ``converter`` names the program that converts unusable tracks."""
+    """Describe audio changes; ``converter`` names the program that converts unusable tracks.
+    Without ``copy_audio`` the route decodes the soundtrack, so only decodable tracks stay."""
     audio = [stream for stream in container.streams if stream.type == "audio"]
-    unusable = [stream for stream in audio if not _audio_stream_usable(stream, container_format)]
+    omitted = _omitted_audio_warning(
+        audio, container_format if copy_audio else None, converter=converter
+    )
+    if omitted:
+        return omitted
+    if any(needs_audio_transcode(stream, container_format) for stream in audio):
+        target = "16-bit PCM" if normalize_container(container_format) == "mov" else "Opus"
+        return (
+            f"For {container_format.upper()} output, audio that the container cannot carry "
+            f"unchanged is converted to {target}. The source audio stays unchanged."
+        )
+    return ""
+
+
+def _omitted_audio_warning(audio, copy_container: str | None, *, converter: str = "") -> str:
+    """Name the tracks an export cannot keep (see :func:`audio_stream_usable`)."""
+    unusable = [stream for stream in audio if not audio_stream_usable(stream, copy_container)]
     if unusable and converter:
         return f"Audio in a format LocalSR does not include is converted by {converter}."
     if unusable:
@@ -219,12 +231,6 @@ def _audio_compatibility_warning(
         return (
             "An additional audio track uses a format LocalSR does not include and will be "
             "omitted. " + EXTERNAL_FFMPEG_HINT
-        )
-    if any(needs_audio_transcode(stream, container_format) for stream in audio):
-        target = "16-bit PCM" if normalize_container(container_format) == "mov" else "Opus"
-        return (
-            f"For {container_format.upper()} output, audio that the container cannot carry "
-            f"unchanged is converted to {target}. The source audio stays unchanged."
         )
     return ""
 
@@ -494,10 +500,26 @@ def count_video_frames(path: str) -> int:
 
 
 def written_seconds(path: str) -> float:
-    """The length of a written video, read without decoding: LocalSR's runtime cannot
-    decode the H.264, HEVC or ProRes the system encoder writes."""
+    """The length of a written video's picture, read without decoding: LocalSR's runtime
+    cannot decode the H.264, HEVC or ProRes the system encoder writes. Copied audio may end
+    inside a packet after the video, so the container's own duration can be longer."""
     with av.open(str(path)) as container:
-        return float(container.duration) / 1_000_000 if container.duration else 0.0
+        if not container.streams.video:
+            return 0.0
+        stream = container.streams.video[0]
+        if stream.duration and stream.time_base:
+            return float(stream.duration * stream.time_base)
+        # Matroska stores no per-stream duration; the packets carry it.
+        start = end = None
+        for packet in container.demux(stream):
+            if packet.pts is None:
+                continue
+            packet_end = packet.pts + (packet.duration or 0)
+            start = packet.pts if start is None else min(start, packet.pts)
+            end = packet_end if end is None else max(end, packet_end)
+        if start is None or not stream.time_base:
+            return float(container.duration) / 1_000_000 if container.duration else 0.0
+        return float((end - start) * stream.time_base)
 
 
 def partial_destination(destination: Path, seconds: float) -> Path:
@@ -563,6 +585,15 @@ def _system_stream_export(
             if stage_callback is not None:
                 stage_callback("partial_finalizing")
 
+    if audio_source and not can_keep_partial:
+        # The helper takes the soundtrack as PCM: a track without a decoder is left out.
+        with av.open(str(audio_source), options={"protocol_whitelist": "file"}) as source:
+            omitted = _omitted_audio_warning(source.streams.audio, None)
+        if omitted:
+            if warning_callback:
+                warning_callback(omitted)
+            else:
+                warnings.warn(omitted, stacklevel=2)
     muxed = _owned_output_temporary(destination, "mux", temporary_directory)
     try:
         with tempfile.TemporaryDirectory(
@@ -658,21 +689,44 @@ def _external_export(
     With the system's own encoders, a whole untrimmed SDR clip skips the master
     and streams straight into the hardware encoder instead.
     """
+    stream_to_system = master_options.pop("stream_to_system", False)
+    keep_partial = master_options.pop("keep_partial", False)
+    if external_ffmpeg is None:
+        raise VideoStageError(
+            "encode",
+            f"{video_codec.upper()} export uses the FFmpeg installed on this computer, "
+            "which is not selected. " + EXTERNAL_FFMPEG_HINT,
+        )
     system = getattr(external_ffmpeg, "system", None)
-    if (
+    streamed = (
         system is not None
         and not hdr_format
-        and master_options.get("stream_to_system", False)
+        and stream_to_system
         and width % 2 == 0
         and height % 2 == 0
-    ):
-        from .system_codecs import SystemCodecsError
-
-        try:
-            system.encoder_for(video_codec, container=container_format)
-        except SystemCodecsError:
-            pass
-        else:
+        and _system_encodes(system, video_codec, container_format)
+    )
+    audio_source = master_options.pop("audio_source", None)
+    # Where this route copies the source's audio unchanged; None where it decodes it.
+    if streamed:
+        # A kept part's soundtrack is remuxed afterwards; otherwise the helper takes PCM.
+        copy_container = container_format if keep_partial else None
+    else:
+        # The user's FFmpeg reads the master's audio as it is; the system encoder, as PCM.
+        copy_container = (
+            "mkv"
+            if not audio_source
+            or _master_audio_copied(external_ffmpeg, video_codec, container_format, hdr_format)
+            else None
+        )
+    with _audio_for_route(
+        audio_source,
+        copy_container,
+        external_ffmpeg,
+        temporary_directory=temporary_directory,
+        cancel_event=cancel_event,
+    ) as audio_source:
+        if streamed:
             return _system_stream_export(
                 frames,
                 destination,
@@ -681,23 +735,120 @@ def _external_export(
                 container_format=container_format,
                 crf=crf,
                 fps=fps,
-                audio_source=master_options.get("audio_source"),
+                audio_source=audio_source,
                 cancel_event=cancel_event,
                 temporary_directory=temporary_directory,
-                keep_partial=master_options.get("keep_partial", False),
+                keep_partial=keep_partial,
                 stage_callback=stage_callback,
                 subtitle_source=master_options.get("subtitle_source"),
                 reencode_audio=master_options.get("reencode_audio", False),
                 warning_callback=master_options.get("warning_callback"),
             )
-    master_options.pop("stream_to_system", None)
-    master_options.pop("keep_partial", None)
-    if external_ffmpeg is None:
-        raise VideoStageError(
-            "encode",
-            f"{video_codec.upper()} export uses the FFmpeg installed on this computer, "
-            "which is not selected. " + EXTERNAL_FFMPEG_HINT,
+        return _master_export(
+            frames,
+            destination,
+            video_codec=video_codec,
+            container_format=container_format,
+            crf=crf,
+            external_ffmpeg=external_ffmpeg,
+            stage_callback=stage_callback,
+            hdr_format=hdr_format,
+            width=width,
+            height=height,
+            fps=fps,
+            cancel_event=cancel_event,
+            temporary_directory=temporary_directory,
+            audio_source=audio_source,
+            copy_audio=copy_container is not None,
+            **master_options,
         )
+
+
+def _system_encodes(system, video_codec: str, container_format: str) -> bool:
+    from .system_codecs import SystemCodecsError
+
+    try:
+        system.encoder_for(video_codec, container=container_format)
+    except SystemCodecsError:
+        return False
+    return True
+
+
+def _master_audio_copied(
+    external_ffmpeg, video_codec: str, container: str, hdr_format: str
+) -> bool:
+    """Whether the program that encodes the master reads its audio without decoding it."""
+    from .external_ffmpeg import ExternalFFmpegError
+    from .media_bridge import as_bridge
+    from .system_codecs import SystemCodecs
+
+    try:
+        provider = as_bridge(external_ffmpeg).export_provider(
+            video_codec, hdr=bool(hdr_format), container=container
+        )
+    except ExternalFFmpegError:
+        return False
+    return not isinstance(provider, SystemCodecs)
+
+
+@contextmanager
+def _audio_for_route(
+    audio_source: str | None,
+    copy_container: str | None,
+    external_ffmpeg,
+    *,
+    temporary_directory: str | None,
+    cancel_event: threading.Event | None,
+):
+    """``audio_source``, or a lossless copy of its soundtrack when the export's route can
+    neither decode a track nor copy it unchanged into ``copy_container`` (``None``: the
+    route decodes every track). The system codecs or the user's FFmpeg convert it, as for
+    a source they decode; without either, the route omits that track with a warning."""
+    from .media_bridge import as_bridge, decodable_source
+
+    bridge = as_bridge(external_ffmpeg)
+    if audio_source is None or bridge is None or not Path(audio_source).is_file():
+        yield audio_source
+        return
+    try:
+        with av.open(str(audio_source), options={"protocol_whitelist": "file"}) as source:
+            unusable = not all(
+                audio_stream_usable(stream, copy_container) for stream in source.streams.audio
+            )
+    except av.FFmpegError:
+        unusable = False
+    if not unusable or bridge.source_provider(audio_source, audio_only=True) is None:
+        yield audio_source
+        return
+    with decodable_source(
+        audio_source,
+        ffmpeg=bridge,
+        temporary_directory=temporary_directory,
+        cancel_event=cancel_event,
+        output_container=copy_container or "mkv",
+        decode_audio=copy_container is None,
+    ) as (_, converted):
+        yield converted
+
+
+def _master_export(
+    frames,
+    destination: Path,
+    *,
+    video_codec: str,
+    container_format: str,
+    crf: int,
+    external_ffmpeg,
+    stage_callback,
+    hdr_format: str,
+    width: int,
+    height: int,
+    fps: float,
+    cancel_event: threading.Event | None,
+    temporary_directory: str | None,
+    **master_options,
+) -> str:
+    """The lossless FFV1 master, encoded by the system codecs or the user's FFmpeg."""
     master = _owned_output_temporary(destination, "master", temporary_directory)
     final = _owned_output_temporary(destination, "external", temporary_directory)
     try:
@@ -834,6 +985,7 @@ def _encode_video(
     stream_to_system: bool = False,
     replace_existing: bool = False,
     keep_partial: bool | Callable[[], bool] = False,
+    copy_audio: bool = True,
 ) -> str:
     """Encode an iterable of (rgb_uint8_HxWx3) frames into a video file.
 
@@ -845,7 +997,8 @@ def _encode_video(
     hardware encoder receives the frames directly. The final destination appears
     only through one atomic publication that fails if the name is already taken;
     ``replace_existing`` is for an app-owned temporary destination that is
-    expected to exist.
+    expected to exist. Without ``copy_audio`` (a master the system encoder decodes the
+    soundtrack of) audio LocalSR's runtime cannot decode is left out instead of copied.
     """
     container_format = normalize_container(container_format)
     if hdr_format:
@@ -1043,6 +1196,7 @@ def _encode_video(
                 source_start_seconds=float(source_start_seconds),
                 cancel_event=final_cancel_event,
                 warning_callback=warning_callback,
+                copy_audio=copy_audio,
             )
             publish(mux_temporary if copied else encoded_temporary)
         else:
@@ -1131,8 +1285,12 @@ def _remux_source_streams(
     source_start_seconds: float = 0.0,
     cancel_event: threading.Event | None = None,
     warning_callback=None,
+    copy_audio: bool = True,
 ) -> bool:
-    """Interleave encoded video and compatible source audio/subtitles."""
+    """Interleave encoded video and compatible source audio/subtitles.
+
+    ``copy_audio`` false: the next step decodes the audio, so a track without a decoder
+    is left out (with a warning) instead of copied."""
     video_container = None
     source_container = None
     subtitle_container = None
@@ -1157,7 +1315,9 @@ def _remux_source_streams(
             if stream.type == "subtitle"
         ]
         if not reencode_audio:
-            audio_warning = _audio_compatibility_warning(source_container, container_format)
+            audio_warning = _audio_compatibility_warning(
+                source_container, container_format, copy_audio=copy_audio
+            )
             if audio_warning:
                 if warning_callback:
                     warning_callback(audio_warning)
@@ -1166,7 +1326,7 @@ def _remux_source_streams(
                 audio_inputs = [
                     stream
                     for stream in audio_inputs
-                    if _audio_stream_usable(stream, container_format)
+                    if audio_stream_usable(stream, container_format if copy_audio else None)
                 ]
         if not audio_inputs and not subtitle_inputs:
             return False
