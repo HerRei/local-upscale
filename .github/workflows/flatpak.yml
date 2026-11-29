@@ -62,7 +62,7 @@ jobs:
 
       - name: The engine is in place
         run: |
-          flatpak-builder --run flatpak-build packaging/flatpak/com.localsr.LocalSR.yml \
+          flatpak build flatpak-build \
             sh -c 'test -x /app/bin/localsr-next && test -x /app/bin/engine/localsr-worker'
 
       - name: Lint the AppStream file and the built repo
