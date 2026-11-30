@@ -355,12 +355,22 @@ the host and compares the engine's files with the list; the file list in `meta.j
 still written, for older versions after a downgrade, but no check reads it.
 
 An engine installed by an earlier version has no list. It stays installed and selected
-but is not started until it has one; until then the bundled engine runs. LocalSR fetches
+but is not started until it has one; until then the bundled engine runs, except on Windows
+CUDA. There the engine beside the app is not part of the package
+(`external_engine` in `ci/tauri-targets.json`): a managed update keeps the one an earlier
+version installed in `$INSTDIR\engine`, so after an update from 0.6 it is 0.6's engine,
+which would run in place of this version's and drop the job fields it does not know. While
+the active engine or the one the host was built for waits for its list, a Windows CUDA
+start runs no engine (`updates::bundled_fallback_refused`); the status bar shows *Waiting for
+the engine's file list*, and the engine starts as soon as its list is kept. The Engine
+dialog lists such an engine as *Waiting for its file list*, not **Needs reinstall**, with
+*Check again* (a read of the feed) and, offline, the import of this version's engine
+package with its `.engine-files.json`. LocalSR fetches
 the list that the feed names for that engine id and keeps it once the engine's files
 match it: at start, before an engine is chosen, when the launch check is allowed or the
 engine was installed by the update that just ran, and whenever the feed is read (update
 checks and the engine catalog). While the launch check is off, a notice at start asks
-for one **Check for Updates…** and a restart. An engine whose files do not match its
+for one **Check for Updates…** and a restart, or offline for that import. An engine whose files do not match its
 release's list, or whose id the feed that was read does not name, is marked **Needs
 reinstall**: LocalSR no longer checks it against the feed or names it in that notice. A
 list that cannot be downloaded leaves the engine waiting for the next read. An engine an

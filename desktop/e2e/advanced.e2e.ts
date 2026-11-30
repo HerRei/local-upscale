@@ -50,6 +50,32 @@ async function lastSaved(page: Page): Promise<Record<string, unknown>> {
   return (call?.args as { settings: Record<string, unknown> }).settings;
 }
 
+test.describe('Engine waiting for its file list', () => {
+  test('the status bar and the Engine dialog say it waits, and Check again reads the feed', async ({
+    page,
+  }) => {
+    await openApp(page, { ...windows, engineAwaitingFileList: true });
+    await expect(page.locator('.status-bar')).toContainText("Waiting for the engine's file list");
+    await openHardwareSettings(page);
+    await page
+      .getByRole('dialog', { name: 'Settings' })
+      .locator('.setting-row', { hasText: 'Engine' })
+      .getByRole('button', { name: 'Change…' })
+      .click();
+    const dialog = page.getByRole('dialog', { name: 'Engine' });
+    const row = dialog.locator('.engine-item', { hasText: 'NVIDIA CUDA' });
+    await expect(row).toContainText('Waiting for its file list');
+    await expect(row).not.toContainText('Needs reinstall');
+    await expect(row).toContainText(
+      "Offline, import this version's engine package with its .engine-files.json (Import engine from file…).",
+    );
+    await expect(row.getByText('Active', { exact: true })).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'Use' })).toHaveCount(0);
+    await row.getByRole('button', { name: 'Check again' }).click();
+    await expect.poll(async () => (await hostCalls(page, 'refresh_engine_catalog')).length).toBe(1);
+  });
+});
+
 test.describe('Settings: hardware', () => {
   test('a Mac lists the Neural Engine, the Apple GPU and the CPU', async ({ page }) => {
     await openApp(page, upscale);

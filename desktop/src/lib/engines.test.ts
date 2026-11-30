@@ -4,6 +4,7 @@ import {
   engineDisplayName,
   engineListRows,
   engineShortName,
+  engineUsable,
   plainEngineError,
   recommendedEngineOffer,
 } from './engines';
@@ -204,6 +205,32 @@ describe('engine helpers', () => {
     expect(plainEngineError('Error: Not enough free disk space')).toBe(
       'Not enough free disk space',
     );
+  });
+
+  it('counts an engine waiting for its file list as neither usable nor active', () => {
+    const engines = structuredClone(demoSnapshot().engines!);
+    const waiting = {
+      id: 'windows-x86_64-cuda-070',
+      backend: 'cuda',
+      bundled: false,
+      active: false,
+      path: '',
+      awaiting_file_list: true,
+    };
+    engines.installed.push(waiting, {
+      id: 'old',
+      backend: 'cuda',
+      bundled: false,
+      active: false,
+      path: '',
+      needs_reinstall: true,
+    });
+    engines.active_backend = 'cuda';
+    const row = engineListRows(engines).find((item) => item.backend === 'cuda')!;
+    expect(row.installedEntry?.id).toBe(waiting.id);
+    expect(row.active).toBe(false);
+    expect(engineUsable(waiting)).toBe(false);
+    expect(engineUsable({ ...waiting, awaiting_file_list: false })).toBe(true);
   });
 
   it('prefers a verified engine when an older install also needs reinstall', () => {

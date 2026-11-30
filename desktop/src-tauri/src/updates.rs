@@ -1748,6 +1748,34 @@ pub(crate) fn engine_lacks_file_list(next_root: &Path, id: &str) -> bool {
     })
 }
 
+/// Whether engine `id` is one an earlier version installed that waits for its signed file
+/// list and can take one: it has a worker and either valid host metadata or, for the id
+/// this host was built for, no metadata at all (the updaters of 0.4.0 to 0.5.0 wrote none).
+/// An engine marked for reinstallation does not wait.
+pub(crate) fn engine_awaits_file_list(
+    next_root: &Path,
+    id: &str,
+    compiled_id: &str,
+    os: &str,
+    arch: &str,
+) -> bool {
+    if !safe_id(id)
+        || !engine_lacks_file_list(next_root, id)
+        || engine_executable_path(next_root, id).is_none()
+    {
+        return false;
+    }
+    let recorded = read_engine_meta(next_root, id)
+        .is_some_and(|meta| meta.id == id && engine_meta_valid_for_host(&meta, os, arch));
+    let unrecorded = engine_install_root(next_root, id).is_ok_and(|root| {
+        matches!(
+            fs::symlink_metadata(root.join("meta.json")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound
+        )
+    });
+    recorded || (unrecorded && id == compiled_id)
+}
+
 fn check_engine_files(next_root: &Path, id: &str, meta: &EngineMeta, hash_code: bool) -> bool {
     engine_install_root(next_root, id).is_ok_and(|root| {
         signed_engine_files(&root, id, &meta.os, &meta.arch).is_some_and(|files| {
@@ -2342,20 +2370,104 @@ fn active_engine_entry(
     )
 }
 
+/// The engine id and backend this host was built for (`release_targets.py --update-env`);
+/// both empty in a development build.
+fn compiled_engine() -> (&'static str, &'static str) {
+    (
+        option_env!("LOCALSR_ENGINE_ID").unwrap_or(""),
+        option_env!("LOCALSR_UPDATE_BACKEND").unwrap_or(""),
+    )
+}
+
+/// The engine the window names as running, without hashing any engine.
 pub(crate) fn worker_engine_choice(
     paths: &crate::paths::AppPaths,
     bundled: Option<PathBuf>,
     failed: &HashSet<String>,
 ) -> Option<(PathBuf, Option<String>)> {
-    let compiled_id = option_env!("LOCALSR_ENGINE_ID").unwrap_or("");
+    let (compiled_id, backend) = compiled_engine();
+    worker_engine_choice_for(
+        paths,
+        bundled,
+        failed,
+        &HostEngine {
+            compiled_id,
+            backend,
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+        },
+    )
+}
+
+/// Whether the engine beside the app is the engine a host built for `compiled_id` ships.
+/// Every package carries its engine and an update replaces it, except the Windows CUDA
+/// installer (`external_engine` in ci/tauri-targets.json): it installs its engine from
+/// separate parts, and an update the updater manages keeps the engine an earlier version
+/// installed there (packaging/windows/engine-payload.nsh). A development build (no id)
+/// runs what it ships.
+pub(crate) fn bundled_engine_is_hosts(compiled_id: &str, backend: &str, os: &str) -> bool {
+    compiled_id.is_empty() || !(os == "windows" && backend == "cuda")
+}
+
+/// Whether a start must not fall back to the engine beside the app: that engine need not be
+/// this host's (`bundled_engine_is_hosts`), and the active engine or the one this host was
+/// built for waits for its signed file list. After an update from 0.6 on Windows CUDA, the
+/// engine beside the app is still 0.6's, which would run in place of this version's engine
+/// and silently ignore what it does not know. The start then waits for the list instead.
+fn bundled_fallback_refused(paths: &crate::paths::AppPaths, host: &HostEngine) -> bool {
+    if bundled_engine_is_hosts(host.compiled_id, host.backend, host.os)
+        || crate::distribution::managed_by_store()
+    {
+        return false;
+    }
+    let active = fs::read_to_string(paths.next_root.join("active-engine.txt"))
+        .ok()
+        .map(|raw| raw.trim().to_owned());
+    let awaits = |id: &str| {
+        engine_awaits_file_list(&paths.next_root, id, host.compiled_id, host.os, host.arch)
+    };
+    active.as_deref().is_some_and(awaits) || awaits(host.compiled_id)
+}
+
+/// The build and computer an engine is chosen for.
+pub(crate) struct HostEngine<'a> {
+    pub compiled_id: &'a str,
+    pub backend: &'a str,
+    pub os: &'a str,
+    pub arch: &'a str,
+}
+
+pub(crate) fn worker_engine_choice_for(
+    paths: &crate::paths::AppPaths,
+    bundled: Option<PathBuf>,
+    failed: &HashSet<String>,
+    host: &HostEngine,
+) -> Option<(PathBuf, Option<String>)> {
     let (installed, active) = installed_engine_candidates(
         paths,
         crate::distribution::managed_by_store(),
-        compiled_id,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
+        host.compiled_id,
+        host.os,
+        host.arch,
     );
-    choose_worker_executable(&installed, active.as_deref(), compiled_id, failed, bundled)
+    let bundled = bundled.filter(|_| !bundled_fallback_refused(paths, host));
+    choose_worker_executable(
+        &installed,
+        active.as_deref(),
+        host.compiled_id,
+        failed,
+        bundled,
+    )
+}
+
+/// What a worker start found: the engine to run (none at all), whether an installed engine
+/// failed its check on the way, and whether nothing runs because an installed engine waits
+/// for its signed file list.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct EngineStart {
+    pub choice: Option<(PathBuf, Option<String>)>,
+    pub verification_failed: bool,
+    pub awaiting_file_list: bool,
 }
 
 pub(crate) fn verified_worker_engine_choice(
@@ -2363,16 +2475,50 @@ pub(crate) fn verified_worker_engine_choice(
     bundled: Option<PathBuf>,
     failed: &mut HashSet<String>,
 ) -> (Option<(PathBuf, Option<String>)>, bool) {
+    let start = verified_worker_engine_start(paths, bundled, failed);
+    (start.choice, start.verification_failed)
+}
+
+pub(crate) fn verified_worker_engine_start(
+    paths: &crate::paths::AppPaths,
+    bundled: Option<PathBuf>,
+    failed: &mut HashSet<String>,
+) -> EngineStart {
+    let (compiled_id, backend) = compiled_engine();
+    verified_worker_engine_start_for(
+        paths,
+        bundled,
+        failed,
+        &HostEngine {
+            compiled_id,
+            backend,
+            os: std::env::consts::OS,
+            arch: std::env::consts::ARCH,
+        },
+    )
+}
+
+pub(crate) fn verified_worker_engine_start_for(
+    paths: &crate::paths::AppPaths,
+    bundled: Option<PathBuf>,
+    failed: &mut HashSet<String>,
+    host: &HostEngine,
+) -> EngineStart {
     let (installed, active, failed_id) =
-        start_engine_candidates(paths, failed, std::env::consts::OS, std::env::consts::ARCH);
+        start_engine_candidates(paths, failed, host.compiled_id, host.os, host.arch);
+    let refused = bundled_fallback_refused(paths, host);
     let choice = choose_worker_executable(
         &installed,
         active.as_deref(),
-        option_env!("LOCALSR_ENGINE_ID").unwrap_or(""),
+        host.compiled_id,
         failed,
-        bundled,
+        bundled.filter(|_| !refused),
     );
-    (choice, failed_id.is_some())
+    EngineStart {
+        awaiting_file_list: refused && choice.is_none(),
+        choice,
+        verification_failed: failed_id.is_some(),
+    }
 }
 
 #[cfg(test)]
@@ -2390,7 +2536,14 @@ pub(crate) fn verify_active_engine_at_start_for(
     os: &str,
     arch: &str,
 ) -> Option<String> {
-    start_engine_candidates(paths, failed, os, arch).2
+    start_engine_candidates(
+        paths,
+        failed,
+        option_env!("LOCALSR_ENGINE_ID").unwrap_or(""),
+        os,
+        arch,
+    )
+    .2
 }
 
 /// Check sizes and code hashes before returning any installed worker for launch.
@@ -2398,13 +2551,13 @@ pub(crate) fn verify_active_engine_at_start_for(
 fn start_engine_candidates(
     paths: &crate::paths::AppPaths,
     failed: &mut HashSet<String>,
+    compiled_id: &str,
     os: &str,
     arch: &str,
 ) -> (Vec<(String, PathBuf)>, Option<String>, Option<String>) {
     if crate::distribution::managed_by_store() {
         return (Vec::new(), None, None);
     }
-    let compiled_id = option_env!("LOCALSR_ENGINE_ID").unwrap_or("");
     let active = fs::read_to_string(paths.next_root.join("active-engine.txt"))
         .ok()
         .map(|raw| raw.trim().to_owned());

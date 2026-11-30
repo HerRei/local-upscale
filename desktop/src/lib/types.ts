@@ -834,6 +834,8 @@ export interface InstalledEngine {
   active: boolean;
   path: string;
   needs_reinstall?: boolean;
+  /** Installed by an earlier version; not started until its signed file list is kept. */
+  awaiting_file_list?: boolean;
 }
 
 export interface EngineRecommendation {

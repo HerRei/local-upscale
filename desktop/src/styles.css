@@ -5196,7 +5196,8 @@ select {
   color: var(--secondary);
   font-size: calc(11px * var(--ui-scale));
 }
-.engine-progress-label {
+.engine-progress-label,
+.engine-item-note {
   margin: 5px 0 0;
   color: var(--secondary);
   font-size: calc(11px * var(--ui-scale));

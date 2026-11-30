@@ -1208,6 +1208,70 @@ fn trial_estimates_check_candidates_without_queueing_or_creating_folders() {
 }
 
 #[test]
+fn try_others_keeps_only_the_main_stage_parameters_each_candidate_declares() {
+    // Creativity saved with Kandinsky ImageSR stays in the settings after a switch to
+    // another upscaler; Start drops it for that model, and so must every trial.
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 2, upscaler);
+    state.grants.grant_output_folder(directory.path());
+    let mut base = input("upscale");
+    base.output_directory = directory.path().to_string_lossy().into_owned();
+    base.model_id = ids[0].clone();
+    base.primary_params = Some(serde_json::Map::from_iter([(
+        CREATIVITY_PARAM.into(),
+        json!(6),
+    )]));
+    let candidates = trial_candidates(&state, "media", &ids, &base, false).unwrap();
+    assert!(candidates.iter().all(|c| c.input.primary_params.is_none()));
+    admit_model_trials(&state, "media", &ids, &base).unwrap();
+    let requests = lock(&state.database)
+        .unwrap()
+        .unfinished_requests()
+        .unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        for stage in request["data"]["stages"].as_array().unwrap() {
+            assert!(stage.get("params").is_none(), "{stage}");
+        }
+    }
+}
+
+#[test]
+fn try_others_and_the_estimate_refuse_what_the_engine_cannot_run_as_start_does() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, ids) = trial_state(directory.path(), 2, upscaler);
+    state.grants.grant_output_folder(directory.path());
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0".into(),
+        features: vec!["image".into()],
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    let mut base = input("upscale");
+    base.output_directory = directory.path().to_string_lossy().into_owned();
+    base.model_id = ids[0].clone();
+    base.media_ids = vec!["media".into()];
+    base.output_bit_depth = 16;
+    base.output_format = "png".into();
+    let refused = |error: AppError| {
+        let error = error.to_string();
+        assert!(error.contains("16-bit"), "{error}");
+    };
+    refused(start_jobs_checked(&state, base.clone()).unwrap_err());
+    refused(
+        trial_candidates(&state, "media", &ids, &base, false)
+            .err()
+            .unwrap(),
+    );
+    refused(admit_model_trials(&state, "media", &ids, &base).unwrap_err());
+    refused(estimate_start_checked(&state, vec!["media".into()], base.clone()).unwrap_err());
+    assert!(no_jobs(&state));
+}
+
+#[test]
 fn a_pair_decodes_each_result_once_and_never_the_original() {
     let directory = tempfile::tempdir().unwrap();
     let db = crate::database::Database::open(&directory.path().join("q.db")).unwrap();

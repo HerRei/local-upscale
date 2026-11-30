@@ -22,6 +22,11 @@ export interface EngineOffer {
   message: string;
 }
 
+/** Whether an installed engine can be chosen and run now (the host's `InstalledEngine::usable`). */
+export function engineUsable(item: InstalledEngine | undefined): boolean {
+  return Boolean(item && !item.needs_reinstall && !item.awaiting_file_list);
+}
+
 export interface EngineListRow {
   backend: string;
   label: string;
@@ -95,10 +100,7 @@ export function recommendedEngineOffer(
     );
   }
   if (settings.gpu_download_notice_dismissed) return null;
-  if (
-    isGpuBackend(engines.bundled_backend) &&
-    !engines.installed.some((item) => !item.needs_reinstall)
-  ) {
+  if (isGpuBackend(engines.bundled_backend) && !engines.installed.some(engineUsable)) {
     return engineOffer(
       engines,
       engines.bundled_backend,
@@ -154,7 +156,10 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
   return sorted.map((backend) => {
     const installedEntry =
       engines.installed.find(
-        (item) => item.backend === backend && !item.bundled && !item.needs_reinstall,
+        (item) => item.backend === backend && !item.bundled && engineUsable(item),
+      ) ??
+      engines.installed.find(
+        (item) => item.backend === backend && !item.bundled && item.awaiting_file_list,
       ) ??
       engines.installed.find((item) => item.backend === backend && !item.bundled) ??
       engines.installed.find((item) => item.backend === backend);
@@ -162,6 +167,7 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
     const installed = Boolean(installedEntry || catalogEntry?.installed);
     const active =
       !installedEntry?.needs_reinstall &&
+      !installedEntry?.awaiting_file_list &&
       (engines.active_backend === backend || Boolean(installedEntry?.active));
     const bundled = Boolean(installedEntry?.bundled);
     return {

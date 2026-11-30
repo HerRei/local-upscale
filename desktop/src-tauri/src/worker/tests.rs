@@ -5208,6 +5208,26 @@ mod edit_batches {
 }
 
 #[test]
+fn an_engine_waiting_for_its_file_list_says_how_to_get_it_online_and_offline() {
+    let waiting = AppError::Worker(ENGINE_AWAITS_FILE_LIST.into());
+    for portable in [false, true] {
+        let (worker, title, detail) = start_failure(portable, "cuda", &waiting);
+        assert_eq!(
+            (worker, title),
+            ("unavailable", "Waiting for the engine's file list")
+        );
+        assert!(detail.contains("Check for Updates…"), "{detail}");
+        assert!(
+            detail.contains(
+                "import this version's engine package with its .engine-files.json under \
+                 Settings › Performance › Engine"
+            ),
+            "{detail}"
+        );
+    }
+}
+
+#[test]
 fn a_portable_copy_without_any_engine_waits_for_one_instead_of_failing() {
     let missing = AppError::Worker(NO_ENGINE.into());
     let (worker, title, detail) = start_failure(true, "cuda", &missing);

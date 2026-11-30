@@ -3432,3 +3432,98 @@ fn only_a_moved_portable_folder_with_another_graphics_engine_gets_the_offer() {
     note_engine_after_move(&paths, &built_for);
     assert_eq!(engine_after_move(&paths.next_root), None);
 }
+
+#[test]
+fn an_engine_waiting_for_its_list_is_listed_as_waiting_not_as_needing_a_reinstall() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let os = host_test_os();
+    let config = UpdateConfig {
+        public_key: crate::engine_files::test_signing::public_key(),
+        feed: "https://example.test/feed.json".into(),
+        backend: "cpu".into(),
+        engine_id: "compiled".into(),
+        kind: "native".into(),
+    };
+    let id = "linux-x86_64-rocm-070";
+    engine_from_an_earlier_version(&paths.next_root, id, os);
+    let listed = |paths: &AppPaths| {
+        list_installed_engines_for(paths, &config, None, os, "x86_64")
+            .into_iter()
+            .find(|engine| engine.id == id)
+            .unwrap()
+    };
+    let engine = listed(&paths);
+    assert!(!engine.needs_reinstall, "{engine:?}");
+    assert!(engine.awaiting_file_list && !engine.usable() && !engine.active);
+    // The bundled engine is still listed: it is the one that runs meanwhile.
+    let bundled = list_installed_engines_for(
+        &paths,
+        &config,
+        Some(Path::new("/app/engine/worker")),
+        os,
+        "x86_64",
+    );
+    assert!(bundled.iter().any(|engine| engine.bundled && engine.active));
+
+    // Once its files fail their list, or the feed names no such engine, it needs a reinstall.
+    updates::mark_engine_without_list_for_reinstall(&paths.next_root, id, "rocm", os, "x86_64");
+    let engine = listed(&paths);
+    assert!(
+        engine.needs_reinstall && !engine.awaiting_file_list,
+        "{engine:?}"
+    );
+
+    // An engine without metadata waits only when it is the one this host was built for.
+    let other = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(other.path());
+    let executable = paths
+        .next_root
+        .join("engines/linux-x86_64-rocm-070/engine")
+        .join(worker_executable_name());
+    fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    fs::write(&executable, b"worker").unwrap();
+    assert!(listed(&paths).needs_reinstall);
+    let compiled = UpdateConfig {
+        engine_id: id.into(),
+        ..config.clone()
+    };
+    let engine = list_installed_engines_for(&paths, &compiled, None, os, "x86_64")
+        .into_iter()
+        .find(|engine| engine.id == id)
+        .unwrap();
+    assert!(
+        engine.awaiting_file_list && !engine.needs_reinstall,
+        "{engine:?}"
+    );
+}
+
+#[test]
+fn the_waiting_notice_names_the_offline_import() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let os = host_test_os();
+    let config = UpdateConfig {
+        public_key: crate::engine_files::test_signing::public_key(),
+        feed: "https://example.test/feed.json".into(),
+        backend: "cpu".into(),
+        engine_id: "compiled".into(),
+        kind: "native".into(),
+    };
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.privacy_choice_made = true;
+        settings.check_updates_at_launch = false;
+    }
+    engine_from_an_earlier_version(&paths.next_root, "linux-x86_64-rocm-070", os);
+    let notice = engine_waiting_notice(&state, &config, os, "x86_64").unwrap();
+    assert!(notice.contains("Check for Updates…"), "{notice}");
+    assert!(
+        notice.contains(
+            "Offline, import this version's engine package with its .engine-files.json under \
+             Settings › Performance › Engine."
+        ),
+        "{notice}"
+    );
+}

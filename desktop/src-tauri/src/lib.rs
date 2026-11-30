@@ -310,20 +310,7 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
                     engine_manager::recover_engine_files_at_startup(&startup_state);
                     engine_manager::anchor_installed_engines_at_start(&startup_state, &startup_app);
                 }
-                if let Err(error) = worker::start_worker(startup_state.clone(), startup_app.clone())
-                {
-                    let (worker, title, detail) = worker::start_failure(
-                        startup_state.paths.is_portable_copy(),
-                        &updates::UpdateConfig::load().backend,
-                        &error,
-                    );
-                    if let Ok(mut runtime) = startup_state.runtime.lock() {
-                        runtime.worker = worker.into();
-                        runtime.status_title = title.into();
-                        runtime.status_detail = detail;
-                    }
-                    crate::state::emit_state_changed(&startup_app);
-                }
+                worker::start_or_report(&startup_state, &startup_app);
             });
             if smoke_test {
                 start_smoke_monitor(app.handle().clone(), state);

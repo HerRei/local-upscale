@@ -50,6 +50,9 @@ pub struct WorkerControl {
     pub using_installed_engine: AtomicBool,
     pub failed_engines: Mutex<HashSet<String>>,
     pub use_bundled_fallback: AtomicBool,
+    /// The last start ran nothing because an installed engine waits for its signed file
+    /// list; the engine starts once the list is kept (`worker::start_after_file_list`).
+    pub awaiting_file_list: AtomicBool,
     pub engine_ready_seen: AtomicBool,
     pub queue_paused: AtomicBool,
 }
@@ -72,6 +75,7 @@ impl Default for WorkerControl {
             using_installed_engine: AtomicBool::new(false),
             failed_engines: Mutex::new(HashSet::new()),
             use_bundled_fallback: AtomicBool::new(false),
+            awaiting_file_list: AtomicBool::new(false),
             engine_ready_seen: AtomicBool::new(false),
             queue_paused: AtomicBool::new(false),
         }

@@ -3199,9 +3199,17 @@ fn resolve_worker_command(state: &AppState, app: &AppHandle) -> AppResult<Worker
         bundled.map(|path| (path, None))
     } else {
         let mut failed = lock(&state.worker.failed_engines)?.clone();
-        let (choice, verification_failed) =
-            crate::updates::verified_worker_engine_choice(&state.paths, bundled, &mut failed);
+        let start =
+            crate::updates::verified_worker_engine_start(&state.paths, bundled, &mut failed);
         lock(&state.worker.failed_engines)?.extend(failed);
+        state
+            .worker
+            .awaiting_file_list
+            .store(start.awaiting_file_list, Ordering::SeqCst);
+        if start.awaiting_file_list {
+            return Err(AppError::Worker(ENGINE_AWAITS_FILE_LIST.into()));
+        }
+        let (choice, verification_failed) = (start.choice, start.verification_failed);
         if verification_failed && matches!(choice, Some((_, None))) {
             if let Ok(mut runtime) = state.runtime.lock() {
                 runtime.status_title = "Switched to bundled engine".into();
@@ -3357,6 +3365,19 @@ fn set_worker_failure(state: &AppState, app: &AppHandle, detail: String) {
 pub(crate) const NO_ENGINE: &str =
     "the packaged application is missing its bundled inference engine";
 
+/// A start that runs nothing because the engine an update installed waits for its signed
+/// file list, and the engine beside the app may be an earlier version's
+/// (`updates::bundled_fallback_refused`).
+pub(crate) const ENGINE_AWAITS_FILE_LIST: &str =
+    "the installed engine waits for its signed file list";
+
+/// What the window says while the engine waits for its file list: online, the next read of
+/// the update feed fetches it and starts the engine; offline, an import brings it.
+pub(crate) const AWAITING_FILE_LIST_DETAIL: &str =
+    "LocalSR checks the engine this update installed against its signed file list before it \
+     starts it. Choose Check for Updates… while online. Offline, import this version's \
+     engine package with its .engine-files.json under Settings › Performance › Engine.";
+
 /// The status bar after the engine could not start when LocalSR opened: the worker state,
 /// the title and the detail. A portable copy without any engine is the Windows CUDA zip,
 /// whose engine is larger than one download may be: it waits for its engine, which the
@@ -3377,8 +3398,45 @@ pub(crate) fn start_failure(
                 backend_name(backend)
             ),
         ),
+        AppError::Worker(message) if message == ENGINE_AWAITS_FILE_LIST => (
+            "unavailable",
+            "Waiting for the engine's file list",
+            AWAITING_FILE_LIST_DETAIL.to_owned(),
+        ),
         other => ("failed", "Engine unavailable", other.to_string()),
     }
+}
+
+/// Start the engine and, when it cannot start, say why in the status bar, as LocalSR does
+/// when it opens.
+pub(crate) fn start_or_report(state: &Arc<AppState>, app: &AppHandle) {
+    if let Err(error) = start_worker(state.clone(), app.clone()) {
+        let (worker, title, detail) = start_failure(
+            state.paths.is_portable_copy(),
+            &crate::updates::UpdateConfig::load().backend,
+            &error,
+        );
+        if let Ok(mut runtime) = state.runtime.lock() {
+            runtime.worker = worker.into();
+            runtime.status_title = title.into();
+            runtime.status_detail = detail;
+        }
+        emit_state_changed(app);
+    }
+}
+
+/// An engine received its signed file list. A start that waited for it starts now; an
+/// engine already running keeps running until its next start.
+pub(crate) fn start_after_file_list(state: &Arc<AppState>, app: &AppHandle) {
+    if !state
+        .worker
+        .awaiting_file_list
+        .swap(false, Ordering::SeqCst)
+    {
+        return;
+    }
+    let (state, app) = (state.clone(), app.clone());
+    tauri::async_runtime::spawn_blocking(move || start_or_report(&state, &app));
 }
 
 /// The name of an engine kind as the window writes it (`engineDisplayName`).
