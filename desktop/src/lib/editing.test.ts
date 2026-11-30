@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import rawModels from '../../../src/localsr/core/edit_catalog.json';
 import { demoSnapshot } from './demo';
 import {
+  MAC_DEFAULT_EDIT_SHARE,
   CUSTOM_EDIT_FAMILIES,
   EDIT_FAMILIES,
   EDIT_FIT_LABELS,
@@ -208,24 +209,35 @@ describe('Qwen memory recommendations', () => {
 });
 
 describe('Edit fit on a Mac', () => {
-  const fitOn = (id: string, gib: number) => {
+  const fitOn = (id: string, gib: number, quick = false) => {
     const capabilities = demoSnapshot().capabilities;
     capabilities.system_ram_total = gib * EDIT_GIB;
     return editFitFor(
       models.find((model) => model.model_id === id)!,
       capabilities,
       gpu('mps', gib),
+      quick,
     );
   };
 
-  it('lists only Qwen Q2_K on 16 GiB as needing most of the memory', () => {
-    expect(fitOn('qwen_edit_2511_q2_k', 16)).toBe('heavy');
-    expect(fitOn('qwen_edit_2511_q3_k_s', 24)).toBe('runs');
-    expect(fitOn('qwen_edit_2511_q4_k_m', 32)).toBe('runs');
+  it('counts the Quick add-on: Qwen Q2_K on 16 GiB and Q6_K on 36 GiB need most of the memory', () => {
+    // The engine's peaks (catalog): Q2_K 7.46 GiB Best, 9.18 Quick; Q6_K 19.17 and 21.04.
+    expect(fitOn('qwen_edit_2511_q2_k', 16)).toBe('runs');
+    expect(fitOn('qwen_edit_2511_q2_k', 16, true)).toBe('heavy');
     expect(fitOn('qwen_edit_2511_q6_k', 36)).toBe('runs');
-    expect(fitOn('qwen_edit_2511_q8_0', 48)).toBe('runs');
+    expect(fitOn('qwen_edit_2511_q6_k', 36, true)).toBe('heavy');
+    expect(fitOn('qwen_edit_2511_q3_k_s', 24, true)).toBe('runs');
+    expect(fitOn('qwen_edit_2511_q4_k_m', 32, true)).toBe('runs');
+    expect(fitOn('qwen_edit_2511_q8_0', 48, true)).toBe('runs');
     expect(fitOn('qwen_edit_2511_q3_k_s', 16)).toBe('too_heavy');
     expect(fitOn('flux2_klein_4b_q8_0', 16)).toBe('runs');
+  });
+
+  it('asks a model with no add-on for the same number either way', () => {
+    const flux = models.find((model) => model.model_id === 'flux2_klein_4b_q8_0')!;
+    expect(flux.peak_unified_quick_bytes).toBeUndefined();
+    expect(editPeakEstimate(flux, true)).toBe(editPeakEstimate(flux));
+    expect(editPeakEstimate(flux)).toBe(flux.peak_unified_bytes);
   });
 
   it('says so in the label', () => {
@@ -262,7 +274,8 @@ describe('Edit helpers', () => {
     capabilities.system_ram_total = 16 * EDIT_GIB;
     const q2 = models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
     // Measured on a 16 GB M1 Pro: 7.31 GiB at 40 steps, 9.00 GiB with Lightning.
-    expect(editFitFor(q2, capabilities, gpu('mps', 16))).toBe('heavy');
+    expect(editFitFor(q2, capabilities, gpu('mps', 16))).toBe('runs');
+    expect(editFitFor(q2, capabilities, gpu('mps', 16), true)).toBe('heavy');
     capabilities.system_ram_total = 8 * EDIT_GIB;
     expect(editFitFor(q2, capabilities, gpu('mps', 8))).toBe('too_heavy');
     capabilities.system_ram_total = 16 * EDIT_GIB;
@@ -284,22 +297,37 @@ describe('Edit helpers', () => {
   });
 
   it.each([
-    [8, 'flux2_klein_4b_q4_0'],
-    [16, 'flux2_klein_4b_q4_0'],
-    [24, 'flux2_klein_4b_q8_0'],
-    [32, 'flux2_klein_4b_q8_0'],
-    [36, 'qwen_edit_2511_q3_k_s'],
-    [48, 'qwen_edit_2511_q4_k_m'],
-    [64, 'qwen_edit_2511_q6_k'],
-    [96, 'qwen_edit_2511_q8_0'],
-  ])('starts a %s GB Mac with %s, leaving most memory to the system', (gb, modelId) => {
-    const capabilities = demoSnapshot().capabilities;
-    capabilities.system_ram_total = Number(gb) * EDIT_GIB;
-    const model = recommendAnyEditModel(models, capabilities, gpu('mps', Number(gb)));
-    expect(model?.model_id).toBe(modelId);
-    if (Number(gb) >= 16)
-      expect(editPeakEstimate(model!)).toBeLessThanOrEqual(Number(gb) * EDIT_GIB * 0.35);
-  });
+    [8, 'flux2_klein_4b_q4_0', 'flux2_klein_4b_q4_0'],
+    [16, 'flux2_klein_4b_q4_0', 'flux2_klein_4b_q4_0'],
+    [24, 'flux2_klein_4b_q8_0', 'flux2_klein_4b_q8_0'],
+    [32, 'flux2_klein_4b_q8_0', 'flux2_klein_4b_q8_0'],
+    [36, 'qwen_edit_2511_q3_k_s', 'flux2_klein_4b_q8_0'],
+    [48, 'qwen_edit_2511_q4_k_m', 'qwen_edit_2511_q3_k_s'],
+    [64, 'qwen_edit_2511_q6_k', 'qwen_edit_2511_q6_k'],
+    [96, 'qwen_edit_2511_q8_0', 'qwen_edit_2511_q8_0'],
+  ])(
+    'starts a %s GB Mac with %s, or %s while Quick is on, leaving most memory to the system',
+    (gb, best, quick) => {
+      const capabilities = demoSnapshot().capabilities;
+      capabilities.system_ram_total = Number(gb) * EDIT_GIB;
+      const device = gpu('mps', Number(gb));
+      for (const [id, isQuick] of [
+        [best, false],
+        [quick, true],
+      ] as const) {
+        const model = recommendAnyEditModel(models, capabilities, device, (m) => {
+          return isQuick && m.family === 'qwen-image-edit-2511';
+        });
+        expect(model?.model_id).toBe(id);
+        if (Number(gb) >= 16) {
+          const withQuick = isQuick && model!.family === 'qwen-image-edit-2511';
+          expect(editPeakEstimate(model!, withQuick)).toBeLessThanOrEqual(
+            Number(gb) * EDIT_GIB * MAC_DEFAULT_EDIT_SHARE,
+          );
+        }
+      }
+    },
+  );
 
   it('keeps the largest fitting bundle on a dedicated GPU', () => {
     const capabilities = demoSnapshot().capabilities;

@@ -155,11 +155,15 @@ export function editModelFits(
   return Boolean(device) && editCapacity(capabilities, device) >= editRequirement(model, device);
 }
 
-/** Catalog starting profile against this computer; the worker re-checks live memory before loading. */
+/**
+ * Catalog starting profile against this computer; the worker re-checks live memory before
+ * loading. `quick` is whether the edit runs with the speed add-on, which adds its memory.
+ */
 export function editFitFor(
   model: EditModel,
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
+  quick = false,
 ): Fit {
   if (!device || !editCapacity(capabilities, device)) return 'unknown';
   if (!editModelFits(model, capabilities, device)) return 'too_heavy';
@@ -167,8 +171,7 @@ export function editFitFor(
   // free; above two thirds of the memory the edit starts only when little else is open.
   if (device.id === 'mps') {
     const total = capabilities.system_ram_total;
-    const reserve = Math.max(2 * EDIT_GIB, total * 0.1);
-    if (editPeakEstimate(model) + reserve > total * HEAVY_SHARE) return 'heavy';
+    if (editPeakEstimate(model, quick) + editReserve(total) > total * HEAVY_SHARE) return 'heavy';
   }
   return 'runs';
 }
@@ -179,27 +182,38 @@ const HEAVY_SHARE = 2 / 3;
 /** Share of a Mac's unified memory the default editing model plans to use. */
 export const MAC_DEFAULT_EDIT_SHARE = 0.35;
 
+/** What the engine leaves to macOS and other apps on a Mac (`edit_memory.reserve_for`). */
+export function editReserve(total: number): number {
+  return Math.max(2 * EDIT_GIB, Math.floor(total * 0.1));
+}
+
 /**
- * Resident memory at the heaviest phase of a 512 px edit on unified memory,
- * as the worker estimates it (edit_memory.estimate_edit_memory): the encoders,
- * or the transformer with the VAE and 1.5 GiB of working buffers, plus 10%.
+ * What a 512 px edit needs free on a Mac without the reserve for other apps, with the speed
+ * add-on when `quick`. The engine works it out and the catalog carries it
+ * (`peak_unified_bytes`, `peak_unified_quick_bytes`); nothing is recomputed here, so a new
+ * measurement reaches the labels once the catalog is regenerated. 0 without a number.
  */
-export function editPeakEstimate(model: EditModel): number {
-  const size = (role: string): number =>
-    model.files
-      .filter((file) => file.role === role)
-      .reduce((total, file) => total + file.size_bytes, 0);
-  const conditioning = size('text_encoder') + size('vision');
-  const sampling = size('vae') + 1.5 * EDIT_GIB + size('diffusion');
-  return Math.max(conditioning, sampling) * 1.1;
+export function editPeakEstimate(model: EditModel, quick = false): number {
+  return (quick ? model.peak_unified_quick_bytes : undefined) ?? model.peak_unified_bytes ?? 0;
+}
+
+/** Whether the edit runs with the model's speed add-on: Quick is offered and chosen. */
+export function editRunsQuick(
+  settings: Pick<UiSettings, 'edit_speed'>,
+  model: EditModel | undefined,
+  addons: readonly EditModel[] | undefined,
+  features: readonly string[],
+): boolean {
+  return editSpeed(settings, model, editSpeedAddon(model, addons, features)) === 'lightning';
 }
 
 /**
  * The bundle a computer starts with. On a Mac: the preferred family's largest
- * bundle that stays within 35% of unified memory, leaving the rest to macOS and
- * open apps (16 GB → FLUX.2 klein Q4_0, 24–32 GB → FLUX.2 klein Q8_0, 36 GB →
- * Qwen Q3_K_S, 48 GB → Q4_K_M, 64 GB → Q6_K, 96 GB → Q8_0). Qwen at 2 bits is
- * left to an explicit choice: FLUX.2 klein Q8_0 is the faster default there.
+ * bundle whose engine peak stays within 35% of unified memory, leaving the rest to macOS and
+ * open apps. `quickFor` says whether a model's edits run Quick: the add-on's memory then counts
+ * (with Quick, 16 GB → FLUX.2 klein Q4_0, 24–36 GB → FLUX.2 klein Q8_0, 48 GB → Qwen Q3_K_S,
+ * 64 GB → Q6_K, 96 GB → Q8_0; with Best, 36 GB → Qwen Q3_K_S and 48 GB → Q4_K_M). Qwen at 2 bits
+ * is left to an explicit choice: FLUX.2 klein Q8_0 is the faster default there.
  * A dedicated GPU, and a Mac where nothing fits the share, take the preferred
  * family's largest bundle that fits; otherwise the smallest bundle of all.
  */
@@ -207,6 +221,7 @@ export function recommendAnyEditModel(
   listed: EditModel[],
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
+  quickFor: (model: EditModel) => boolean = () => false,
 ): EditModel | undefined {
   // A speed add-on shares the catalog file but is never a model to edit with: as "the
   // smallest bundle of all" it would win the last fallback below.
@@ -220,7 +235,7 @@ export function recommendAnyEditModel(
             model.family === family.id &&
             model.quantization !== 'Q2_K' &&
             editModelFits(model, capabilities, device) &&
-            editPeakEstimate(model) <= budget,
+            editPeakEstimate(model, quickFor(model)) <= budget,
         )
         .at(-1);
       if (comfortable) return comfortable;

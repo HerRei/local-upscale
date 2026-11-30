@@ -120,9 +120,13 @@ describe('reflections, the size a tick stores', () => {
     expect(defaultOn(mac(8))).toBeUndefined();
   });
 
-  it('marks a size that mostly fills a Mac as heavy', () => {
+  it("reads the engine's peak: Small is 7.85 GiB and runs on 16 GB, a bigger number is heavy", () => {
     const small = mac(16);
-    expect(dereflectSizeFit(sizes()[0], small.capabilities, small.device)).toBe('heavy');
+    const [q2] = sizes();
+    expect(q2.peak_unified_bytes! / EDIT_GIB).toBeCloseTo(7.85, 2);
+    expect(dereflectSizeFit(q2, small.capabilities, small.device)).toBe('runs');
+    const measuredHigher = { ...q2, peak_unified_bytes: 9 * EDIT_GIB };
+    expect(dereflectSizeFit(measuredHigher, small.capabilities, small.device)).toBe('heavy');
   });
 });
 

@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
-"""Generate the pinned editing catalog from upstream metadata, never model weights."""
+"""Generate the pinned editing catalog from upstream metadata, never model weights.
+
+``--memory`` only recomputes the catalog's memory numbers and the parity cases
+(tests/fixtures/edit_memory_cases.json) from the engine's constants, offline. Run it after
+changing ``edit_memory`` or ``dereflect.UNIFIED_PEAKS``:
+
+    PYTHONPATH=src .venv/bin/python scripts/refresh_edit_catalog.py --memory
+"""
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
 import urllib.request
@@ -13,16 +21,25 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from localsr.core.edit_memory import (  # noqa: E402
     GIB,
+    GPU_TIERS,
+    MAC_TIERS,
     MEASURED_UNIFIED_PEAKS,
     activation_memory,
     estimate_edit_memory,
+    minimum_unified_memory_gb,
+    minimum_vram_gb,
     reserve_for,
+    unified_peak_bytes,
     with_addon,
 )
 
-# Memory sizes Apple sells and common graphics-card sizes, in GiB.
-MAC_TIERS = (16, 24, 32, 36, 48, 64, 96, 128)
-GPU_TIERS = (8, 12, 16, 20, 24, 32, 48)
+CATALOG_PATH = ROOT / "src/localsr/core/edit_catalog.json"
+# Cases the desktop host (Rust) and window (TypeScript) tests read, so what they recompute
+# cannot drift from the engine: tests/test_edit_memory_parity.py keeps it current.
+FIXTURE_PATH = ROOT / "tests/fixtures/edit_memory_cases.json"
+# The window lists a model as needing most of a Mac's memory above this share
+# (desktop/src/lib/editing.ts HEAVY_SHARE).
+HEAVY_SHARE = 2 / 3
 
 
 def unified_tier(model: dict, addon: dict | None = None) -> int:
@@ -45,6 +62,48 @@ def unified_tier(model: dict, addon: dict | None = None) -> int:
         if needed + reserve <= 0.70 * tier * GIB and sampling <= 0.60 * tier * GIB:
             return tier
     raise ValueError(f"no Mac tier holds {model['model_id']}")
+
+
+def edit_memory_fields(model: dict, addon: dict | None) -> dict:
+    """The memory numbers of an editing bundle, as the engine admits it. The peaks are the
+    free memory a 512 px edit needs on a Mac, without the reserve for other apps: Best, and
+    Quick where the family has a speed add-on."""
+    fields = {
+        "min_unified_memory_gb": unified_tier(model, addon),
+        "min_vram_gb": gpu_tier(model),
+        "peak_unified_bytes": unified_peak_bytes(model),
+    }
+    if addon:
+        fields["peak_unified_quick_bytes"] = unified_peak_bytes(model, addon)
+    return fields
+
+
+def step_memory_fields(model_id: str) -> dict:
+    """The Mac numbers of a step model: none until a Mac measured it, then the smallest Mac
+    and the free memory one tile needs (core/dereflect.py)."""
+    from localsr.core.dereflect import UNIFIED_PEAKS, unified_memory_gb, unified_required
+
+    if model_id not in UNIFIED_PEAKS:
+        return {}
+    return {
+        "min_unified_memory_gb": unified_memory_gb(model_id),
+        "peak_unified_bytes": unified_required(model_id),
+    }
+
+
+def apply_memory(entries: list[dict]) -> None:
+    """Set every entry's memory numbers from the engine, in place. A step model keeps its
+    measured `min_vram_gb`; its Mac numbers come and go with `dereflect.UNIFIED_PEAKS`."""
+    addons = [entry for entry in entries if entry.get("kind") == "speed_addon"]
+    for entry in entries:
+        kind = entry.get("kind")
+        if kind is None:
+            addon = next((a for a in addons if a["family"] == entry["family"]), None)
+            entry.update(edit_memory_fields(entry, addon))
+        elif kind == "step_model":
+            for key in ("min_unified_memory_gb", "peak_unified_bytes"):
+                entry.pop(key, None)
+            entry.update(step_memory_fields(entry["model_id"]))
 
 
 def gpu_tier(model: dict) -> int:
@@ -135,8 +194,6 @@ def windowseat_entries(vae: dict) -> list[dict]:
     """The three sizes of Reflections (step `dereflect`), each with the Qwen VAE of the edit
     bundles and the conditioning file; entries of kind `step_model`, never models to edit with.
     """
-    from localsr.core.dereflect import UNIFIED_PEAKS, unified_memory_gb
-
     conditioning = localsr_file("conditioning", *WINDOWSEAT_FILES["conditioning"])
     entries = []
     for suffix, quantization, vram in WINDOWSEAT_SIZES:
@@ -165,13 +222,147 @@ def windowseat_entries(vae: dict) -> list[dict]:
             "automated_download_allowed": True,
             "min_vram_gb": vram,
         }
-        if model_id in UNIFIED_PEAKS:
-            entry["min_unified_memory_gb"] = unified_memory_gb(model_id)
+        entry.update(step_memory_fields(model_id))
         entries.append(entry)
     return entries
 
 
+def write_catalog(entries: list[dict]) -> None:
+    CATALOG_PATH.write_text(json.dumps(entries, indent=2) + "\n", encoding="utf-8")
+    FIXTURE_PATH.write_text(fixture_text(memory_cases(entries)), encoding="utf-8")
+
+
+def memory_cases(entries: list[dict]) -> dict:
+    """What the host and the window recompute from the catalog, worked out by the engine."""
+    from localsr.core.dereflect import UNIFIED_PEAKS, unified_memory_gb, unified_required
+
+    models = [entry for entry in entries if "kind" not in entry]
+    steps = [entry for entry in entries if entry.get("kind") == "step_model"]
+    addons = [entry for entry in entries if entry.get("kind") == "speed_addon"]
+
+    def addon_of(model: dict) -> dict | None:
+        return next((a for a in addons if a["family"] == model["family"]), None)
+
+    peaks = {}
+    for model in models:
+        addon = addon_of(model)
+        peaks[model["model_id"]] = {
+            "unified": unified_peak_bytes(model),
+            "quick": unified_peak_bytes(model, addon) if addon else None,
+        }
+    for step in steps:
+        known = step["model_id"] in UNIFIED_PEAKS
+        peaks[step["model_id"]] = {
+            "unified": unified_required(step["model_id"]) if known else None,
+            "quick": None,
+        }
+
+    def fit(total: int, tier: int | None, peak: int | None) -> str:
+        if tier is None or peak is None or total < tier * GIB:
+            return "too_heavy"
+        return "heavy" if peak + reserve_for(total, True) > total * HEAVY_SHARE else "runs"
+
+    fits = []
+    for ram in MAC_TIERS:
+        total = ram * GIB
+        for model in models:
+            addon = addon_of(model)
+            tier = unified_tier(model, addon)
+            for quick in (False, True) if addon else (False,):
+                peak = unified_peak_bytes(model, addon if quick else None)
+                fits.append(
+                    {
+                        "model_id": model["model_id"],
+                        "ram_gb": ram,
+                        "quick": quick,
+                        "fit": fit(total, tier, peak),
+                    }
+                )
+        for step in steps:
+            known = step["model_id"] in UNIFIED_PEAKS
+            tier = unified_memory_gb(step["model_id"]) if known else None
+            peak = unified_required(step["model_id"]) if known else None
+            fits.append(
+                {
+                    "model_id": step["model_id"],
+                    "ram_gb": ram,
+                    "quick": False,
+                    "fit": fit(total, tier, peak),
+                }
+            )
+
+    def sized(model_id: str, **sizes: int) -> dict:
+        files = [{"role": role, "size_bytes": size} for role, size in sizes.items()]
+        bundle = {"files": files}
+        return {
+            "id": model_id,
+            "files": files,
+            "peak_unified_bytes": unified_peak_bytes(bundle),
+            "min_unified_memory_gb": minimum_unified_memory_gb(bundle),
+            "min_vram_gb": minimum_vram_gb(bundle),
+        }
+
+    # A user's own files have no catalog entry: the host estimates them itself. The catalog
+    # bundles' file sizes, without their model ids, are realistic; the last two reach past
+    # the largest tiers.
+    custom = []
+    for model in models:
+        roles: dict[str, int] = {}
+        for entry in model["files"]:
+            roles[entry["role"]] = roles.get(entry["role"], 0) + entry["size_bytes"]
+        custom.append(sized(f"custom_{model['model_id']}", **roles))
+    custom.append(sized("custom_huge", diffusion=90 * GIB, text_encoder=9 * GIB, vae=GIB))
+    custom.append(sized("custom_diffusion_only", diffusion=3 * GIB))
+
+    reserves = [
+        {"total": total, "unified": unified, "reserve": reserve_for(total, unified)}
+        for total in (8 * GIB, 16 * GIB, 24 * GIB, 36 * GIB, 64 * GIB, 128 * GIB, 192 * GIB)
+        for unified in (True, False)
+    ]
+    return {
+        "mac_tiers": list(MAC_TIERS),
+        "gpu_tiers": list(GPU_TIERS),
+        "reserves": reserves,
+        "peaks": peaks,
+        "custom": custom,
+        "fits": fits,
+    }
+
+
+def fixture_text(cases: dict) -> str:
+    """The cases as JSON with one case to a line."""
+    lines = []
+    for key, value in cases.items():
+        if isinstance(value, dict):
+            body = ",\n".join(f"    {json.dumps(k)}: {json.dumps(v)}" for k, v in value.items())
+            lines.append(f'  "{key}": {{\n{body}\n  }}')
+        elif key.endswith("tiers"):
+            lines.append(f'  "{key}": {json.dumps(value)}')
+        else:
+            body = ",\n".join(f"    {json.dumps(item)}" for item in value)
+            lines.append(f'  "{key}": [\n{body}\n  ]')
+    return "{\n" + ",\n".join(lines) + "\n}\n"
+
+
+def refresh_memory() -> None:
+    """Offline: recompute the memory numbers of the pinned catalog and the parity cases from
+    the engine's constants (core/edit_memory.py, core/dereflect.py)."""
+    entries = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    apply_memory(entries)
+    write_catalog(entries)
+    print(f"Memory numbers of {len(entries)} catalog entries and {FIXTURE_PATH.name} refreshed.")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--memory",
+        action="store_true",
+        help="only recompute the memory numbers from the engine's constants (no network)",
+    )
+    if parser.parse_args().memory:
+        refresh_memory()
+        return
     metadata = {}
     for repo, revision in REVISIONS.items():
         url = f"https://huggingface.co/api/models/{repo}/revision/{revision}?blobs=true"
@@ -343,10 +534,7 @@ def main():
             "automated_download_allowed": True,
         }
     ]
-    for model in models:
-        addon = next((a for a in addons if a["family"] == model["family"]), None)
-        model["min_unified_memory_gb"] = unified_tier(model, addon)
-        model["min_vram_gb"] = gpu_tier(model)
+    apply_memory(models + addons)
     vae = next(f for f in models[0]["files"] if f["role"] == "vae")
     step_models = windowseat_entries(vae)
     if LOCALSR_MODELS_REVISION != UNSET_REVISION:
@@ -362,8 +550,7 @@ def main():
             lfs = uploaded.get(f"{WINDOWSEAT_FOLDER}/{name}")
             if not lfs or (lfs.get("size"), lfs.get("sha256")) != (size, sha256):
                 raise ValueError(f"{LOCALSR_MODELS_REPO}: {name} differs from the pinned file")
-    path = ROOT / "src/localsr/core/edit_catalog.json"
-    path.write_text(json.dumps(models + addons + step_models, indent=2) + "\n", encoding="utf-8")
+    write_catalog(models + addons + step_models)
     print(
         f"Pinned {len(models)} editing bundles, {len(addons)} add-ons and {len(step_models)} "
         "step models; downloaded metadata only."

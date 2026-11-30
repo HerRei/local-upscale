@@ -161,6 +161,13 @@ def estimate_edit_memory(
     return int(max(conditioning, sampling) * 1.1)
 
 
+def unified_peak_bytes(model: dict, addon: dict | None = None) -> int:
+    """What an edit of the bundle needs free on a Mac at 512 px, without the reserve for
+    other apps, as admission computes it: with the speed add-on when one is given (Quick).
+    The catalog's ``peak_unified_bytes`` and ``peak_unified_quick_bytes``."""
+    return estimate_edit_memory(with_addon(model, addon) if addon else model, True, 512)
+
+
 def minimum_unified_memory_gb(model: dict) -> int:
     """Smallest Mac memory size (in GiB) whose idle headroom admits a 512 px edit."""
     diffusion = next((f["size_bytes"] for f in model["files"] if f["role"] == "diffusion"), 0)

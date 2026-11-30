@@ -6602,6 +6602,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         files: Vec::new(),
         min_unified_memory_gb: 24,
         min_vram_gb: 8,
+        peak_unified_bytes: 0,
+        peak_unified_quick_bytes: None,
         default_steps: 40,
         cfg_scale: 2.5,
         author: String::new(),

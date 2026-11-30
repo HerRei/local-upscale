@@ -229,9 +229,10 @@ export function editStepsFor(settings: Pick<UiSettings, 'edit_steps'>, model: Ed
   `diffusion_bytes` plus `lora_footprint`, which is the file's size there), so in Quick the
   function adds the add-on's bytes to `diffusion`. A Mac keeps its size steps.
 - **Fit.** `editFitFor` (`lib/editing.ts:152-159`) returns `heavy` on a Mac when
-  `editPeakEstimate(model) + max(2 GiB, 10 % of memory)` is more than two thirds of
-  `system_ram_total`. With today's catalog that is Qwen Q2_K on 16 GB alone (11.6 of 16 GiB);
-  the largest bundle of every other Mac size stays under it. `EDIT_FIT_LABELS.heavy` becomes
+  `editPeakEstimate(model, quick) + max(2 GiB, 10 % of memory)` is more than two thirds of
+  `system_ram_total`, with the engine's peak from the catalog (`peak_unified_bytes`, or
+  `peak_unified_quick_bytes` while Quick runs, which holds the Lightning file too). Qwen Q2_K on
+  16 GB (11.2 of 16 GiB) and Q6_K on 36 GB (24.6 of 36) read this way in Quick. `EDIT_FIT_LABELS.heavy` becomes
   `Needs most of the memory`. The label does not depend on Quality, so it does not flip.
   `heavy` is listed among the fitting models, can be used and is not hidden
   (`ModelLibrary.svelte:214-221`, `:1676`); the panel's note and the library's fit line show

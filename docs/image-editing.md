@@ -109,7 +109,18 @@ FP16/BF16 as a loading fallback.
 writes the JSON catalog used by the worker's admission check. Update this table
 when regenerating the catalog. A bundle with a measured peak (Qwen Image Edit 2511 Q2_K)
 uses that peak instead of the phase model and the worker's own Mac reserve, and must fit
-with its Lightning add-on as well:
+with its Lightning add-on as well.
+
+The catalog also carries what the engine asks for on a Mac, so the window never works it out
+again: `peak_unified_bytes` (a 512 px edit without the reserve for other apps),
+`peak_unified_quick_bytes` (with the Lightning add-on) and, on a Reflections size measured on a
+Mac, the peak of one tile (`dereflect.unified_required`). The window's fit labels
+(`editFitFor`) and the default model (`recommendAnyEditModel`) read them. After changing
+`edit_memory` or `dereflect.UNIFIED_PEAKS` run
+`PYTHONPATH=src .venv/bin/python scripts/refresh_edit_catalog.py --memory`, which rewrites the
+catalog's memory numbers and `tests/fixtures/edit_memory_cases.json`; `tests/test_edit_memory_parity.py`
+fails until it has been run, and the Rust (`editing.rs`) and TypeScript
+(`editMemoryParity.test.ts`) tests read the same cases. The tiers:
 
 - **Mac (unified memory):** the smallest Apple memory size where the heaviest
   phase plus the reserve fits in about 70% of memory (what an idle Mac has free),
