@@ -10450,10 +10450,10 @@ describe('Size decides', () => {
     expect(within(screen.getByRole('list', { name: 'Stages' })).getByText('Noise')).toBeTruthy();
     await user.keyboard('{Escape}');
     expect(screen.getByRole('button', { name: 'Quick' }).getAttribute('title')).toContain(
-      'Fast clean-up',
+      'Faster models',
     );
     expect(screen.getByRole('button', { name: 'Best' }).getAttribute('title')).toContain(
-      'Most careful, slower',
+      'Slower, more careful models',
     );
     expect(screen.getByRole('button', { name: 'Restore selected' })).toBeTruthy();
 
@@ -11460,19 +11460,54 @@ describe('Enhance panel foot', () => {
 });
 
 describe('Result', () => {
-  it('shows size, quality and the model library in the Result block', async () => {
+  it('shows task and quality first, and size and the model in the Result block', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.settings.task = 'upscale';
     snapshot.settings.output_scale = 4;
     const user = await mountWith(snapshot);
+    const task = screen.getByRole('group', { name: 'Task' });
+    const quality = screen.getByRole('group', { name: 'Quality' });
+    // Quality is the second row of the first section, directly under Task.
+    expect(quality.closest('.panel-row')!.previousElementSibling).toBe(task.closest('.panel-row'));
+    expect(quality.closest('section')).toBe(task.closest('section'));
+    expect(quality.querySelectorAll('button')).toHaveLength(2);
     const result = screen.getByRole('region', { name: 'Result' });
+    expect(within(result).queryByRole('group', { name: 'Quality' })).toBeNull();
     expect(within(result).getByRole('radiogroup', { name: 'Size' })).toBeTruthy();
     expect(within(result).getByRole('radio', { name: 'Same size' })).toBeTruthy();
-    expect(
-      within(result).getByRole('group', { name: 'Quality' }).querySelectorAll('button'),
-    ).toHaveLength(2);
     await user.click(within(result).getByRole('button', { name: 'Change the upscaler' }));
     expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+  });
+
+  it('puts Quality under Task for a video as well', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.settings.task = 'video';
+    await mountWith(snapshot);
+    const task = screen.getByRole('group', { name: 'Task' });
+    const quality = screen.getByRole('group', { name: 'Quality' });
+    expect(quality.closest('.panel-row')!.previousElementSibling).toBe(task.closest('.panel-row'));
+    expect(
+      within(screen.getByRole('region', { name: 'Result' })).queryByRole('group', {
+        name: 'Quality',
+      }),
+    ).toBeNull();
+  });
+
+  it('names what Quick and Best do in the segment titles and the tip', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    const user = await mountWith(snapshot);
+    const quality = screen.getByRole('group', { name: 'Quality' });
+    expect(within(quality).getByRole('button', { name: 'Quick' }).getAttribute('title')).toMatch(
+      /^Faster models/,
+    );
+    expect(within(quality).getByRole('button', { name: 'Best' }).getAttribute('title')).toMatch(
+      /^Slower, more careful models/,
+    );
+    await user.click(screen.getByRole('button', { name: 'About Quality' }));
+    const tip = screen.getByRole('tooltip').textContent ?? '';
+    expect(tip).toContain('a fix with a single model uses it either way');
+    expect(tip).toContain('For a video, Quick and Best go back to a frame-by-frame model.');
   });
 
   it('saves Frames target and order together and shows the resulting rate', async () => {

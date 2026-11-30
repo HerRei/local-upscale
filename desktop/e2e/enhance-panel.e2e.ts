@@ -5,6 +5,7 @@ import {
   cutout,
   dim,
   dimSmall,
+  empty,
   glass,
   glassMid,
   glassSmall,
@@ -22,6 +23,42 @@ import {
 const fix = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
 const value = (page: Page, name: string) => fix(page, name).locator('../..').locator('.fix-value');
+
+test('Quality is the second row for a photo, a video and with no file', async ({ page }) => {
+  for (const scenario of [ready, video, empty]) {
+    await openApp(page, scenario);
+    await showPane(page, 'enhance');
+    const notNow = page.getByRole('button', { name: 'Not now' });
+    if (await notNow.isVisible()) await notNow.click();
+    const task = page.getByRole('group', { name: 'Task' });
+    const quality = page.getByRole('group', { name: 'Quality' });
+    await expect(quality).toBeVisible();
+    const taskBox = (await task.boundingBox())!;
+    const qualityBox = (await quality.boundingBox())!;
+    expect(qualityBox.y).toBeGreaterThan(taskBox.y);
+    // Directly under Task, before the photo's own section and before Size.
+    expect(qualityBox.y - (taskBox.y + taskBox.height)).toBeLessThan(40);
+    const content = page.getByRole('radiogroup', { name: 'Content' });
+    if (await content.isVisible())
+      expect((await content.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
+    const size = page.getByRole('radiogroup', { name: 'Size' });
+    if (await size.isVisible()) expect((await size.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
+    await expect(quality.getByRole('button', { name: 'Quick' })).toBeVisible();
+    await expect(quality.getByRole('button', { name: 'Best' })).toBeVisible();
+  }
+});
+
+test('pressing Best changes the Noise row to NAFNet SIDD Width64', async ({ page }) => {
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await fix(page, 'Noise').check();
+  await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
+  await page.getByRole('group', { name: 'Quality' }).getByRole('button', { name: 'Best' }).click();
+  await expect(value(page, 'Noise')).toHaveText('NAFNet SIDD Width64');
+  await page.getByRole('group', { name: 'Quality' }).getByRole('button', { name: 'Quick' }).click();
+  await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
+});
 
 test('photo rows stay put as fixes and Same size are chosen', async ({ page }) => {
   await openApp(page, ready);

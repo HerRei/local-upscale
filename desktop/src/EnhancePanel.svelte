@@ -347,6 +347,8 @@
     );
   }, 0);
 
+  const qualityTipPhoto =
+    "Quick and Best are starting points. They choose the upscaler, and the model of each ticked fix that has more than one; a fix with a single model uses it either way. Quick takes faster models, Best slower and more careful ones. You can change one step's model in its row: that holds for this job until you press Quick or Best again, and the row is marked. For a video, Quick and Best go back to a frame-by-frame model.";
   $: quickMissing = editSpeed === 'lightning' && editAddon && !editAddon.installed;
   $: addonDownload = quickMissing && editAddon ? formatBytes(editAddon.total_size_bytes) : '';
   $: bestSteps = settings.edit_steps || editModel?.default_steps || 40;
@@ -476,15 +478,8 @@
     const rate = resultFps(target, baseRate);
     return `${target === 'x2' ? '2×' : '4×'}${rate === null ? '' : ` · ${Number(rate.toFixed(3))} fps`}`;
   }
-  function qualityBlurb(
-    quality: 'quick' | 'best',
-    isRestoring = restoring,
-    task: TaskKind | '' = settings.task,
-  ): string {
-    if (isRestoring) return quality === 'quick' ? 'Fast clean-up' : 'Most careful, slower';
-    if (task === 'video')
-      return quality === 'quick' ? 'Fast, frame by frame' : 'More detail, slower';
-    return quality === 'quick' ? 'Fast, clean result' : 'Finest detail, slower';
+  function qualityBlurb(quality: 'quick' | 'best'): string {
+    return quality === 'quick' ? 'Faster models' : 'Slower, more careful models';
   }
 </script>
 
@@ -592,6 +587,26 @@
             >
           </div>
         </div>
+        {#if settings.task !== 'edit'}
+          <div class="panel-row">
+            <div class="panel-key">
+              <span class="panel-label">Quality</span><HelpTip
+                label="Quality"
+                text={qualityTipPhoto}
+              />
+            </div>
+            <div class="seg-inline" role="group" aria-label="Quality">
+              {#each ['quick', 'best'] as quality}<button
+                  class:active={activeQuality === quality}
+                  aria-pressed={activeQuality === quality}
+                  disabled={!settings.task}
+                  title={`${qualityBlurb(quality as 'quick' | 'best')}${(quality === 'quick' ? quickDownload : bestDownload) ? ` · ${quality === 'quick' ? quickDownload : bestDownload}` : ''}`}
+                  on:click={() => applyPreset(quality as 'quick' | 'best')}
+                  >{quality === 'quick' ? 'Quick' : 'Best'}</button
+                >{/each}
+            </div>
+          </div>
+        {/if}
       </section>
 
       {#if settings.task}
@@ -825,23 +840,6 @@
                     >{/each}
                 </div>
               {/if}
-            </div>
-            <div class="panel-row">
-              <div class="panel-key">
-                <span class="panel-label">Quality</span><HelpTip
-                  label="Quality"
-                  text="Quick picks fast models that give a clean result. Best picks the most careful ones and takes longer. Both choose the upscaler and the model for each fix."
-                />
-              </div>
-              <div class="seg-inline" role="group" aria-label="Quality">
-                {#each ['quick', 'best'] as quality}<button
-                    class:active={activeQuality === quality}
-                    aria-pressed={activeQuality === quality}
-                    title={`${qualityBlurb(quality as 'quick' | 'best', restoring, settings.task)}${(quality === 'quick' ? quickDownload : bestDownload) ? ` · ${quality === 'quick' ? quickDownload : bestDownload}` : ''}`}
-                    on:click={() => applyPreset(quality as 'quick' | 'best')}
-                    >{quality === 'quick' ? 'Quick' : 'Best'}</button
-                  >{/each}
-              </div>
             </div>
             {#if (!restoring || primaryStage?.custom !== undefined) && primaryName}<div
                 class="panel-row"
