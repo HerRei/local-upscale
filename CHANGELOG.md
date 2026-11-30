@@ -272,6 +272,23 @@
   Apple GPU and on the CPU. A region that fails every time is still refused, and nothing
   damaged is saved.
 
+## [0.6.4-beta] - 2026-11-30
+
+A hotfix for 0.6.3.
+
+- **Mac exports with sound no longer fail at the end (#202).** Saving a whole clip as
+  HEVC or H.264 MP4 with its sound failed at the very end with "template stream of type
+  video has no codec context". The video and sound are now copied without needing a
+  decoder; QuickTime (MOV) files get uncompressed sound where it cannot hold the
+  original, a stopped export keeps its part with sound, and HEVC files keep the tag
+  Apple players need.
+- **The Linux AppImage starts again on systems where it crashed (#203).** The AppImage
+  no longer carries its own copies of the ncurses and terminfo libraries, which clashed
+  with the system's. If the LocalSR that was already open quits while a new launch
+  hands its files over to it, the new launch now starts again by itself instead of
+  crashing. If the open one keeps refusing the files, the new launch says so and quits
+  rather than opening a second copy on the same queue.
+
 ## [0.6.3-beta] - 2026-11-27
 
 A hotfix for 0.6.2.
