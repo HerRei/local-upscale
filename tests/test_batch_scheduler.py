@@ -721,9 +721,14 @@ def test_a_stop_still_saves_every_photo_whose_tiles_are_all_done():
         photo.encode = encode
         return photo
 
+    tiled = {1: threading.Event(), 2: threading.Event()}
+
     def lane(photo, tile):
         if photo.key >= 3:
-            time.sleep(0.005)
+            # However slow the machine, photos 3 and 4 cannot finish tiling before Stop.
+            assert cancel.wait(10)
+        elif photo.key in tiled:
+            tiled[photo.key].set()
         return photo.key, tile
 
     outcomes = []
@@ -734,8 +739,9 @@ def test_a_stop_still_saves_every_photo_whose_tiles_are_all_done():
     )
     worker.start()
     assert one_encoder_busy.wait(5)
-    # Photos 1 and 2 are tiled and wait behind photo 0's save; 3 and 4 are still tiling.
-    time.sleep(0.1)
+    # Photos 1 and 2 are tiled and wait behind photo 0's save; 3 and 4 are not done.
+    assert tiled[1].wait(5) and tiled[2].wait(5)
+    time.sleep(0.2)
     cancel.set()
     release.set()
     worker.join(10)
