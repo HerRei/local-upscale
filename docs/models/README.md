@@ -102,7 +102,11 @@ how far it may move from the photo. It comes in two variants that share their FL
 VAE: **Q8** (4.4 GB, Q8_0 weights) and **BF16** (8.1 GB, the release's weights). The
 transformer is MIT, the VAE Apache-2.0. It works in fixed 1024-pixel output tiles, so it is
 much slower than the other upscalers; see [Kandinsky ImageSR 2.0](kandinsky-imagesr.md) for
-how LocalSR runs it, where it runs and what it was measured to take.
+how LocalSR runs it, where it runs and what it was measured to take. It takes no text prompt.
+
+A photo can also be asked for an exact size, in pixels or as a print size at a PPI, instead of a
+factor: the model runs at its own scale and the result is resized to the pixels. See
+[Target size](target-size.md) for how that is done and the measurements behind it.
 
 ## Reflections (WindowSeat) · Labs
 

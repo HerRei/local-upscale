@@ -285,6 +285,13 @@ pub struct ImageJobRequest {
     pub stage_results_directory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_scale: Option<u32>,
+    /// The output size as a box in pixels, instead of `output_scale`; sent only to an engine
+    /// with the `image_target_size` feature (`target_size.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_size: Option<crate::target_size::TargetBox>,
+    /// The pixel density written into the file; only with `target_size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_ppi: Option<u32>,
     #[serde(default)]
     pub face_model_path: Option<String>,
     #[serde(default = "default_face_fidelity")]

@@ -37,8 +37,9 @@ at the moment), and the app shows you each licence before it downloads anything.
 
 ## What it does
 
-- Enlarge photos and artwork by 2×, 3× or 4×. Quick is a good start, and Best
-  spends more time on photo detail.
+- Enlarge photos and artwork by 2×, 3× or 4×, or to an exact size: a long edge, width or
+  height in pixels, or a print size at a PPI that is written into the file. Quick is a good
+  start, and Best spends more time on photo detail.
 - Clean up noise, blur and JPEG artifacts first, or add colour to black-and-white
   photos and videos, then enlarge.
 - Paint over dust, scratches and spots on a photo, and LocalSR fills them from the

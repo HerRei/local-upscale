@@ -77,6 +77,9 @@ def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     if data.get("face_model_path"):
         return None
+    if data.get("target_size") is not None:
+        # Each photo resolves its own size from its own pixels; the normal runner does that.
+        return None
     try:
         pipeline = resolve_image_pipeline(
             raw_stages=data.get("stages"),

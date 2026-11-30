@@ -101,6 +101,33 @@ and is sent with the bundle directory installed at dispatch (`refresh_photo_bund
 key leaves `creativity`, the tile size and the halo out and counts the model's own 1024 px tiles
 (`work_profile`): creativity picks the timestep of the one step, not the work.
 
+## Size: a factor or a target size
+
+An Upscale photo job asks for its size one of two ways, never both: the factor `output_scale`
+(2×, 3×, 4×; the step's parameter in the registry), or a target size, `UiSettings.target_size`
+(`TargetSizeSetting`: a long edge, a width or a height in pixels, or a print size in cm or inches
+with the PPI that turns it into pixels; `desktop/src-tauri/src/target_size.rs`, `lib/targetSize.ts`).
+A target replaces the factor, which stays saved for when it is cleared. It is for photos only:
+Restore has no size, and a video is sized by its model's factor or its `target_resolution`.
+
+- The host turns the setting into a pixel box (`TargetBox`: `max_width`, `max_height`,
+  `match_orientation` for a print size) and sends it as the job's `target_size`, with `output_ppi`,
+  instead of `output_scale`, and only to an engine that lists `image_target_size` (a start with a
+  target is refused on an older one). Both planners (`job_plan.rs`, `plan.ts`) show the Upscale row
+  as `Upscale to 3000 px`, with one photo `Upscale ×3 to 3000 × 2250 px`, or `Resize to …` with no
+  model row when no photo of the job is enlarged (`source_sizes`), and `build_start_input` /
+  `buildStartInput` carry the setting; the parity fixture has the cases.
+- The engine (`core/target_size.py`, `resolve_target` in `worker/image_job.py`) resolves the exact
+  pixels from each photo's own oriented size, so every photo of a batch keeps its aspect and
+  gets its own size. `tests/fixtures/target-size-cases.json` holds the resolution cases that
+  Python, Rust and TypeScript all assert. A target at or under the photo's size runs no model; a
+  larger one runs the main model at its own scale and the save resizes the result to the exact
+  pixels (`target_pixels`); a main model with modes of its own (Kandinsky ImageSR) takes the
+  smallest of x2 and x4 that reaches the factor. The photo batch lane of the Mac leaves such a job
+  to the normal runner. docs/models/target-size.md has the measurements behind these choices.
+- The file's name ends in the target (`_3000px`, `_w3000px`, `_h2000px`, `_30x20cm`), the plan
+  and queue timing use the mode the engine will run, and the disk check uses the exact pixels.
+
 ## Adding a Video Step
 
 1. Add or update the `StepDefinition` in `src/localsr/core/steps.py` with `"video"` in `media` (and `phase`, `order`, `needs_model`, `required_feature`, and any `StepParameter` entries), then run `.venv/bin/python scripts/export_desktop_steps.py` to keep `desktop/src-tauri/resources/steps.json` in sync.

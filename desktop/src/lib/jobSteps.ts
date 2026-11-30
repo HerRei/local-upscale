@@ -6,7 +6,11 @@ export type StepNameSettings = Pick<UiSettings, 'output_scale'> &
   Partial<
     Pick<
       UiSettings,
-      'task' | 'video_target_resolution' | 'video_interpolation' | 'video_slow_motion'
+      | 'task'
+      | 'video_target_resolution'
+      | 'video_interpolation'
+      | 'video_slow_motion'
+      | 'target_size'
     >
   > & {
     /** The upscale step is a photo bundle (Kandinsky ImageSR) run at the same size. */
@@ -47,6 +51,8 @@ export function stepName(
     if (step.kind === 'video' && settings.video_target_resolution) {
       return `Upscale to ${settings.video_target_resolution} px`;
     }
+    // A photo's target size names itself (the label the plan row got).
+    if (settings.task === 'upscale' && settings.target_size && step.label) return step.label;
     if (settings.enhance && settings.output_scale === 1) return 'Enhance';
     return settings.output_scale > 0 ? `Upscale ${settings.output_scale}×` : 'Upscale';
   }

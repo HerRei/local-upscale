@@ -222,6 +222,8 @@ export interface PlanJobOptions {
   has_audio?: boolean | null;
   /** Steps that need paint, which the open photo has (`repair` for Dust & scratches). */
   masked_steps?: string[];
+  /** The pixels `[width, height]` of the photos the plan is for; a target size is resolved from them. */
+  source_sizes?: [number, number][];
 }
 
 export interface HostPlanStage {

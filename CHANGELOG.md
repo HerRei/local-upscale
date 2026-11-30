@@ -109,6 +109,25 @@
   devices, and not for video. Quick and Best never choose it. Recipes save the model and its
   creativity, the preview waits for Update preview until your computer has timed the model,
   and a Mac that cannot hold a variant says what it needs.
+- **An exact output size for a photo.** Besides Same size, 2×, 3× and 4×, a photo can be asked
+  for a size in pixels: its long edge, its width or its height, or a print size (width and
+  height in cm or inches) at a PPI. The photo keeps its shape and is never cropped, so it ends
+  exactly on the side that reaches the size first, and each photo of a batch gets its own size
+  from its own pixels: a long edge of 3000 px gives a portrait and a landscape photo 3000 px
+  on their long side, while a width of 3000 px makes a portrait photo taller than that. A print
+  size turns to follow the photo, so 30 × 20 cm is 3543 × 2362 px at 300 PPI for a landscape
+  photo and 2362 × 3543 px for a portrait one. The PPI is written into the file whether or not
+  its metadata is kept: JPEG, PNG, TIFF (8 and 16 bit), WebP and HEIC. A size that is not
+  larger than the photo only resizes it, with no model (and no model to download); a larger one
+  runs the model at its own scale (a model with an x2 and an x4 mode, like Kandinsky ImageSR,
+  takes the smallest that reaches the size) and resizes the result to the exact pixels with
+  Lanczos, down from a larger result or up from a smaller one. The Upscale row names what a
+  photo gets, for example `Upscale ×3.2 to 3200 × 2400 px`, or `Resize to 3000 × 2250 px`
+  when no model is needed, and the finished job says the scale it used. The most a photo is
+  enlarged is 16 times. The file's name ends in the size (`_3000px`, `_w3000px`, `_h2000px`,
+  `_30x20cm`). It is for photos only; a video is sized by its model's factor or its target
+  resolution. A model that enlarges less than the size asks for (a ×2 model for 3×) gives a
+  softer result than a ×4 model, which keeps more detail when the picture is reduced.
 - **Fix strength.** A ticked Blur, JPEG artifacts (Compression on a video) or Noise row
   now shows how strongly its fix is applied: Full, Medium or Light. Click the value to
   choose. Light and Medium mix the fixed picture with the picture before the fix, so

@@ -9,6 +9,19 @@ upscale it. A **Creativity** level from 0 to 8 says how far the model may move f
 stops, Faithful (0), Balanced (4) and Creative (8); a recipe may hold any whole level. It is Labs: new and slow; measured
 on one Mac and one AMD card so far.
 
+## No prompt
+
+The model takes no text. Its upstream pipeline is documented as "prompt-free": the Kandinsky 5
+transformer it is built on has a text path (embeddings of 3584 values and a pooled one of 768), but
+the super-resolution model was trained and evaluated with four zero tokens in its place, and the
+released weights LocalSR pins carry no text path at all: the cross-attention of every block is
+replaced by a table of what four zero tokens produce at each of the 26 baked timesteps
+(`transformer.py`: `forward(hidden_states, timestep_index)` has no text argument, and
+`KandinskyImageSRBakedBlock` holds only the tables). There is nothing to hand a prompt to, so
+LocalSR offers none; making one work would take the unbaked checkpoint, a text encoder that makes
+such embeddings and a model that was never trained to read them. The evidence (upstream
+`pipeline.py` and `model_index.json`, with file and line numbers) is kept with the lane's notes.
+
 ## Files
 
 Both variants install into `kandinsky_imagesr_2/` in the model folder and share the VAE file.

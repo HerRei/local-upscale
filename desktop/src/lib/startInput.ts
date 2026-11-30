@@ -111,6 +111,10 @@ export function buildStartInput(
     output_directory: settings.output_directory,
     output_format: outputFormatKeepingAlpha(stepStages, settings.output_format, options.steps),
     output_scale: settings.output_scale,
+    // Photos only; omitted when empty, as the host writes it.
+    ...(settings.task === 'upscale' && settings.target_size
+      ? { target_size: { ...settings.target_size } }
+      : {}),
     preserve_metadata: settings.preserve_metadata,
     jpeg_quality: settings.jpeg_quality,
     device: settings.device_id,

@@ -137,6 +137,7 @@ function resolveOptions(snapshot: AppSnapshot, settings: UiSettings, options: Pl
     editAddon,
     hasAudio: options.has_audio === null ? undefined : options.has_audio,
     maskedSteps: options.masked_steps ?? [],
+    sourceSizes: options.source_sizes ?? [],
     features: snapshot.engine?.features ?? [],
     stepModels: snapshot.edit.step_models ?? [],
   };
@@ -174,6 +175,7 @@ export function planKey(
       edit_model_id: options.edit_model_id ?? null,
       has_audio: options.has_audio ?? null,
       masked_steps: options.masked_steps ?? [],
+      source_sizes: options.source_sizes ?? [],
     },
     features: snapshot.engine?.features ?? [],
     installed: {

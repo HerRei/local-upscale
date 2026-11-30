@@ -1,5 +1,6 @@
 import { editSpeed } from './editing';
 import { formatBytes } from './format';
+import { targetLabel, targetOnlyResizes } from './targetSize';
 import {
   FIX_ROW_LABELS,
   chooseFixModel,
@@ -324,9 +325,19 @@ export function resolvePlan(
     stepModels?: readonly EditModel[];
     /** The step registry; tests add steps that exist only in them. */
     steps?: readonly StepDefinition[];
+    /**
+     * The pixels of the photos the job is for. A target size is resolved from them: the Upscale
+     * row names the scale one photo gets, and is a model-less resize when no photo is enlarged.
+     */
+    sourceSizes?: readonly (readonly [number, number])[];
   },
 ): PlanStage[] {
   const stages: PlanStage[] = [];
+  // The Upscale row of a photo: its factor, or its target size.
+  const upscaleLabel = (resizeOnly = false): string =>
+    settings.task === 'upscale' && settings.target_size
+      ? targetLabel(settings.target_size, options.sourceSizes ?? [], resizeOnly)
+      : `Upscale ×${settings.output_scale}`;
   if (settings.task === 'edit') {
     // One native Qwen pass; the bundle is a set of files that download together.
     const model = options.editModel;
@@ -484,11 +495,27 @@ export function resolvePlan(
       needsFile: !video.installed && !video.automated_download_allowed,
       sizeBytes: video.installed ? 0 : video.total_size_bytes,
     });
+  } else if (
+    settings.task === 'upscale' &&
+    !options.usingTemporalVideo &&
+    settings.target_size &&
+    targetOnlyResizes(settings.target_size, options.sourceSizes ?? [])
+  ) {
+    // Every photo is brought down to the target (or already is): no model is needed.
+    stages.push({
+      kind: 'upscale',
+      role: 'primary',
+      label: upscaleLabel(true),
+      installed: true,
+      canDownload: false,
+      needsFile: false,
+      sizeBytes: 0,
+    });
   } else if (settings.selected_model_id === '__custom__') {
     stages.push({
       kind: restoring ? 'restore' : 'upscale',
       role: 'primary',
-      label: restoring ? 'Fix' : `Upscale ×${settings.output_scale}`,
+      label: restoring ? 'Fix' : upscaleLabel(),
       custom: settings.custom_model_path,
       installed: Boolean(settings.custom_model_path),
       canDownload: false,
@@ -501,7 +528,7 @@ export function resolvePlan(
     stages.push({
       kind: 'upscale',
       role: 'primary',
-      label: `Upscale ×${settings.output_scale}`,
+      label: upscaleLabel(),
       photoModel: bundle,
       installed: bundle.installed,
       canDownload: !bundle.installed && bundle.automated_download_allowed,
@@ -518,7 +545,7 @@ export function resolvePlan(
     const stage = stageFor(
       restoring ? 'restore' : 'upscale',
       'primary',
-      restoring ? restoreLabel : `Upscale ×${settings.output_scale}`,
+      restoring ? restoreLabel : upscaleLabel(),
       primary,
       restoring && primary && chip && fixesOf(primary).includes(chip) ? chip : undefined,
     );

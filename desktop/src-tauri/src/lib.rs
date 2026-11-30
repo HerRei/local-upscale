@@ -48,6 +48,7 @@ mod stay_awake;
 mod step_results;
 mod steps;
 mod system_accent;
+mod target_size;
 mod tray;
 mod types;
 mod update_storage;

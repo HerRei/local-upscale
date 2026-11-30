@@ -71,6 +71,14 @@ def test_the_memmap_is_native_scale_and_the_encoded_file_is_the_saved_size():
     assert half.encoded < image_need(**PHONE).encoded
 
 
+def test_a_target_size_is_the_encoded_size_and_the_memmap_stays_at_the_models_scale():
+    sized = image_need(3024, 4032, 4, None, "png", target_pixels=(4500, 6000))
+    assert sized.scratch == image_need(3024, 4032, 4, None, "png").scratch
+    assert sized.encoded == image_need(4500, 6000, 1, None, "png").encoded
+    # A target replaces the output scale, whatever it says.
+    assert image_need(3024, 4032, 4, 2, "png", target_pixels=(4500, 6000)).encoded == sized.encoded
+
+
 def test_every_format_has_its_own_bound_and_alpha_adds_to_the_ones_that_keep_it():
     width, height = 12096, 16128
     png = encoded_bound("png", width, height)

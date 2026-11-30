@@ -82,7 +82,7 @@ def fill_unfinished(
 
 
 def saved_tiles(
-    finished: list[tuple[int, int, int, int]], scale: int, output_scale: int
+    finished: list[tuple[int, int, int, int]], scale: int, output_scale: float
 ) -> list[list[int]]:
     """The finished tiles in the saved image's pixels (it may be resized below the model's
     scale)."""

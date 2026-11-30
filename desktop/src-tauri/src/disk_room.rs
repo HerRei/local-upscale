@@ -133,6 +133,27 @@ pub fn image_need(
     } else {
         output_scale
     };
+    image_need_sized(
+        width,
+        height,
+        scale,
+        (width.saturating_mul(saved), height.saturating_mul(saved)),
+        format,
+        alpha,
+        bit_depth,
+    )
+}
+
+/// `image_need` for a saved picture of exactly `saved` pixels (a target size).
+pub fn image_need_sized(
+    width: u64,
+    height: u64,
+    scale: u64,
+    saved: (u64, u64),
+    format: &str,
+    alpha: bool,
+    bit_depth: u8,
+) -> ImageNeed {
     let bytes_per_sample = if bit_depth == 16 { 2_u64 } else { 1_u64 };
     ImageNeed {
         scratch: MEMMAP_CHANNELS
@@ -142,13 +163,7 @@ pub fn image_need(
             .and_then(|n| n.checked_mul(height))
             .and_then(|n| n.checked_mul(scale))
             .unwrap_or(u64::MAX),
-        encoded: encoded_bound(
-            format,
-            width.saturating_mul(saved),
-            height.saturating_mul(saved),
-            alpha,
-            bit_depth,
-        ),
+        encoded: encoded_bound(format, saved.0, saved.1, alpha, bit_depth),
     }
 }
 
@@ -386,15 +401,38 @@ pub fn request_need(
                 Some(16) => 16,
                 _ => 8,
             };
-            let need = image_need(
-                width,
-                height,
-                native_scale.max(1),
-                output_scale,
-                data["output_format"].as_str().unwrap_or("png"),
-                false,
-                bit_depth,
-            );
+            let format = data["output_format"].as_str().unwrap_or("png");
+            // A target size has no output scale: its pixels come from the box and the photo.
+            let target = serde_json::from_value::<crate::target_size::TargetBox>(
+                data["target_size"].clone(),
+            )
+            .ok()
+            .and_then(|target| target.plan(media.width, media.height).ok());
+            let need = match target {
+                // A resize alone runs no model, so no memmap at the model's scale.
+                Some(plan) => image_need_sized(
+                    width,
+                    height,
+                    if plan.resample_only {
+                        1
+                    } else {
+                        native_scale.max(1)
+                    },
+                    (u64::from(plan.width), u64::from(plan.height)),
+                    format,
+                    false,
+                    bit_depth,
+                ),
+                None => image_need(
+                    width,
+                    height,
+                    native_scale.max(1),
+                    output_scale,
+                    format,
+                    false,
+                    bit_depth,
+                ),
+            };
             Some((folder.to_path_buf(), need.total()))
         }
         "video_job_request" => {
@@ -579,6 +617,34 @@ mod tests {
         let (_, bytes) = request_need(&half, Some(&media(3024, 4032)), 4).unwrap();
         assert_eq!(bytes, 585_252_864 + 147_941_392);
         assert!(request_need(&json!({"type": "edit_job_request", "data": {}}), None, 4).is_none());
+    }
+
+    #[test]
+    fn a_target_size_needs_the_memmap_at_the_models_scale_and_the_encoded_file_at_the_target() {
+        // 3024 x 4032 at a 6000 px long edge: the model's x4 memmap, the file at 4500 x 6000.
+        let enlarged = json!({"type": "job_request", "data": {
+            "output_path": "/out/a.png", "output_format": "png",
+            "target_size": {"max_width": 6000, "max_height": 6000}}});
+        let (_, bytes) = request_need(&enlarged, Some(&media(3024, 4032)), 4).unwrap();
+        let expected = image_need_sized(3024, 4032, 4, (4500, 6000), "png", false, 8).total();
+        assert_eq!(bytes, expected);
+        // A photo that is only resized has no model memmap beyond its own pixels.
+        let reduced = json!({"type": "job_request", "data": {
+            "output_path": "/out/a.png", "output_format": "png",
+            "target_size": {"max_width": 1000, "max_height": 1000}}});
+        let (_, bytes) = request_need(&reduced, Some(&media(3024, 4032)), 4).unwrap();
+        assert_eq!(
+            bytes,
+            image_need_sized(3024, 4032, 1, (750, 1000), "png", false, 8).total()
+        );
+        assert!(bytes < expected / 10);
+        // The scale-based estimate is unchanged for a job without a target.
+        let plain = json!({"type": "job_request", "data": {
+            "output_path": "/out/a.png", "output_format": "png", "output_scale": 4}});
+        assert_eq!(
+            request_need(&plain, Some(&media(3024, 4032)), 4).unwrap().1,
+            1_173_856_576
+        );
     }
 
     #[test]

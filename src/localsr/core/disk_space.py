@@ -178,13 +178,17 @@ def image_need(
     fmt: str,
     alpha: bool = False,
     bit_depth: int = 8,
+    target_pixels: tuple[int, int] | None = None,
 ) -> ImageNeed:
-    """Peak bytes one photo of ``width`` x ``height`` needs: its memmap and its encoded file."""
+    """Peak bytes one photo of ``width`` x ``height`` needs: its memmap and its encoded file.
+
+    ``target_pixels`` is the exact size a target size asks for, which replaces the output scale."""
     final = int(output_scale or scale)
     bytes_per_sample = 2 if bit_depth == 16 else 1
+    out_width, out_height = target_pixels or (round(width * final), round(height * final))
     return ImageNeed(
         scratch=_MEMMAP_CHANNELS * bytes_per_sample * width * scale * height * scale,
-        encoded=encoded_bound(fmt, round(width * final), round(height * final), alpha, bit_depth),
+        encoded=encoded_bound(fmt, out_width, out_height, alpha, bit_depth),
     )
 
 
@@ -219,6 +223,7 @@ def require_image_room(
         str(data["output_format"]),
         alpha,
         bit_depth=int(data.get("output_bit_depth") or 8),
+        target_pixels=tuple(data["target_pixels"]) if data.get("target_pixels") else None,
     )
     require_room(image_claims(data, need))
 

@@ -1,0 +1,29 @@
+{
+  "about": "How a target size resolves for one photo. Python (core/target_size.py), the desktop host (target_size.rs) and the window (targetSize.ts) all assert these. `box` is what the host sends the engine as `target_size`; `source` is the photo's oriented pixels; `size` the exact output; `mode` is `resample` when no model runs (the target is not larger than the photo) and `model` otherwise; `model_scale` the x2 or x4 mode of a main model with modes of its own (1 for resample); `error` marks a target that is refused.",
+  "resolve": [
+    {"id": "long edge on a landscape photo", "box": {"max_width": 3000, "max_height": 3000}, "source": [4000, 3000], "size": [3000, 2250], "mode": "resample", "model_scale": 1},
+    {"id": "long edge on a portrait photo", "box": {"max_width": 3000, "max_height": 3000}, "source": [3000, 4000], "size": [2250, 3000], "mode": "resample", "model_scale": 1},
+    {"id": "long edge on a square photo", "box": {"max_width": 1000, "max_height": 1000}, "source": [500, 500], "size": [1000, 1000], "mode": "model", "model_scale": 2},
+    {"id": "width on a portrait photo is the width", "box": {"max_width": 3000, "max_height": null}, "source": [2000, 3000], "size": [3000, 4500], "mode": "model", "model_scale": 2},
+    {"id": "height on a landscape photo", "box": {"max_width": null, "max_height": 2000}, "source": [4000, 3000], "size": [2667, 2000], "mode": "resample", "model_scale": 1},
+    {"id": "a box fits inside both sides", "box": {"max_width": 1000, "max_height": 500}, "source": [4000, 3000], "size": [667, 500], "mode": "resample", "model_scale": 1},
+    {"id": "a box larger than the photo enlarges it by the tighter side", "box": {"max_width": 6000, "max_height": 3000}, "source": [2000, 1500], "size": [4000, 3000], "mode": "model", "model_scale": 2},
+    {"id": "the photo's own size runs no model", "box": {"max_width": 4000, "max_height": 4000}, "source": [4000, 3000], "size": [4000, 3000], "mode": "resample", "model_scale": 1},
+    {"id": "one pixel less than the photo", "box": {"max_width": 3999, "max_height": null}, "source": [4000, 3000], "size": [3999, 2999], "mode": "resample", "model_scale": 1},
+    {"id": "one pixel more than the photo", "box": {"max_width": 4001, "max_height": null}, "source": [4000, 3000], "size": [4001, 3001], "mode": "model", "model_scale": 2},
+    {"id": "exactly twice", "box": {"max_width": 2000, "max_height": null}, "source": [1000, 750], "size": [2000, 1500], "mode": "model", "model_scale": 2},
+    {"id": "a little over twice", "box": {"max_width": 2010, "max_height": null}, "source": [1000, 750], "size": [2010, 1508], "mode": "model", "model_scale": 4},
+    {"id": "three times", "box": {"max_width": 3000, "max_height": 3000}, "source": [1000, 667], "size": [3000, 2001], "mode": "model", "model_scale": 4},
+    {"id": "four times", "box": {"max_width": 4000, "max_height": null}, "source": [1000, 750], "size": [4000, 3000], "mode": "model", "model_scale": 4},
+    {"id": "more than four times", "box": {"max_width": 6000, "max_height": null}, "source": [1000, 750], "size": [6000, 4500], "mode": "model", "model_scale": 4},
+    {"id": "sixteen times is the most", "box": {"max_width": 1600, "max_height": null}, "source": [100, 100], "size": [1600, 1600], "mode": "model", "model_scale": 4},
+    {"id": "more than sixteen times is refused", "box": {"max_width": 1700, "max_height": null}, "source": [100, 100], "error": true},
+    {"id": "a very thin photo keeps one pixel", "box": {"max_width": 10, "max_height": 10}, "source": [4000, 1], "size": [10, 1], "mode": "resample", "model_scale": 1},
+    {"id": "print box on a landscape photo", "box": {"max_width": 3543, "max_height": 2362, "match_orientation": true}, "source": [6000, 4000], "size": [3543, 2362], "mode": "resample", "model_scale": 1},
+    {"id": "print box turned for a portrait photo", "box": {"max_width": 3543, "max_height": 2362, "match_orientation": true}, "source": [4000, 6000], "size": [2362, 3543], "mode": "resample", "model_scale": 1},
+    {"id": "print box given portrait on a landscape photo", "box": {"max_width": 2362, "max_height": 3543, "match_orientation": true}, "source": [6000, 4000], "size": [3543, 2362], "mode": "resample", "model_scale": 1},
+    {"id": "print box on a square photo uses the short side", "box": {"max_width": 3543, "max_height": 2362, "match_orientation": true}, "source": [3000, 3000], "size": [2362, 2362], "mode": "resample", "model_scale": 1},
+    {"id": "without match_orientation a portrait box squeezes a landscape photo", "box": {"max_width": 2362, "max_height": 3543}, "source": [6000, 4000], "size": [2362, 1575], "mode": "resample", "model_scale": 1},
+    {"id": "print box enlarges a small photo", "box": {"max_width": 3543, "max_height": 2362, "match_orientation": true}, "source": [1500, 1000], "size": [3543, 2362], "mode": "model", "model_scale": 4}
+  ]
+}

@@ -160,3 +160,11 @@ def test_a_stop_that_keeps_the_part_saves_a_same_size_fix_at_its_strength(tmp_pa
     assert np.abs(saved[:half] - mixed[:half]).max() <= 1
     # The rest is the plain input, as it is for any kept part.
     assert np.abs(saved[half:] - rgb[half:]).max() <= 1
+
+
+def test_finished_tiles_follow_a_target_size_that_is_not_a_whole_scale():
+    from localsr.core.partial_image import saved_tiles
+
+    # The model's x4 picture saved at x3.2 (a target size): every box shrinks by 0.8.
+    assert saved_tiles([(0, 0, 100, 50)], 4, 3.2) == [[0, 0, 80, 40]]
+    assert saved_tiles([(100, 200, 400, 400)], 4, 3) == [[75, 150, 300, 300]]

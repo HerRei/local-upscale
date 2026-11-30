@@ -361,6 +361,20 @@
                     "jpeg_quality": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "preserve_metadata": { "type": "boolean" },
                     "output_scale": { "type": ["integer", "null"], "minimum": 1, "maximum": 8 },
+                    "target_size": {
+                      "type": ["object", "null"],
+                      "additionalProperties": false,
+                      "properties": {
+                        "max_width": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
+                        "max_height": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
+                        "match_orientation": { "type": "boolean", "default": false }
+                      },
+                      "description": "The output size as a box in pixels instead of output_scale (a job names one or the other). The photo is fitted into the box with its aspect kept and ends exactly on the side that reaches its limit first; at least one of max_width and max_height is set. match_orientation turns a print-size box so its longer side lies along the photo's longer side. A box at or under the photo's size only resizes it; a larger one runs the main model at its own scale and resizes the result to the exact pixels. Sent only to engines that list the image_target_size feature."
+                    },
+                    "output_ppi": {
+                      "type": ["integer", "null"], "minimum": 1, "maximum": 2400,
+                      "description": "The pixel density written into the output file (JPEG JFIF and EXIF, PNG pHYs, TIFF and WebP resolution tags, HEIC through the TIFF it is made from). Only with target_size, and only to engines that list the image_target_size feature."
+                    },
                     "stage_picture_max_dimension": {
                       "type": ["integer", "null"], "minimum": 64, "maximum": 2048,
                       "description": "Each step before the main model ends with a stage_result whose JPEG is at most this many pixels on its long side. Sent only to engines that list the stage_results feature."
