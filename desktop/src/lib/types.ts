@@ -253,8 +253,10 @@ export interface MediaItem {
   has_audio?: boolean;
   /** What the probe says about interlacing; empty for a photo and for a file probed by an older build. */
   field_order?: '' | 'progressive' | 'tff' | 'bff' | 'unknown';
-  /** Strokes of Dust & scratches painted on this photo that paint; the strokes stay in the host. */
+  /** Marks Dust & scratches will fill on this photo: the strokes that paint (they stay in the host) and the marks the engine found. */
   repair_marks?: number;
+  /** How many of `repair_marks` the engine found by itself (`find_marks`). */
+  repair_found?: number;
   /** Counts each save of the paint, so a view can tell when it changed. */
   repair_rev?: number;
   probe_stage?: string;

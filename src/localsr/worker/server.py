@@ -54,6 +54,7 @@ from localsr.protocol.messages import (
     BenchmarkStarted,
     BenchmarkTile,
     CapabilitiesInfo,
+    DustFindFailed,
     EngineInfo,
     EngineStatus,
     JobCancelled,
@@ -84,6 +85,7 @@ from localsr.worker.request_validation import (
     InvalidRequest,
     usable_job_id,
     validate_benchmark_request,
+    validate_dust_find_request,
     validate_edit_job,
     validate_image_job,
     validate_model_speeds_request,
@@ -254,6 +256,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("preview_regions")
     features.append("patch_preview")
     features.append("model_speeds")
+    features.append("dust_find")
     features.append("video_slow_motion")
     from localsr.core.kandinsky_sr import FEATURE as KANDINSKY_FEATURE
     from localsr.core.kandinsky_sr import runtime_issue as kandinsky_issue
@@ -742,6 +745,33 @@ class WorkerServer:
         if request_id:
             send_message(ModelSpeeds(request_id=request_id, speeds=speeds))
 
+    def _answer_dust_find(self, data: Any) -> None:
+        """Look for the dust and scratches of one photo (engine feature dust_find) and answer
+        with where they are; the mask is written where the request says."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = request_id if isinstance(request_id, int) and request_id > 0 else 0
+        try:
+            validate_dust_find_request(data)
+        except InvalidRequest as error:
+            if request_id:
+                send_message(DustFindFailed(request_id=request_id, error_message=str(error)))
+            else:
+                send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            return
+        from localsr.worker.dust_find import find_marks
+
+        def check_cancelled() -> None:
+            if self.shutdown_event.is_set():
+                raise InterruptedError("The engine is shutting down.")
+
+        try:
+            send_message(find_marks(data, check_cancelled=check_cancelled))
+        except InterruptedError:
+            send_message(DustFindFailed(request_id=request_id, error_message="Stopped."))
+        except Exception as error:  # noqa: BLE001 - a search never ends the worker
+            traceback.print_exc(file=sys.stderr)
+            send_message(DustFindFailed(request_id=request_id, error_message=str(error)))
+
     def _run_patch(self, data: dict) -> None:
         """One preview patch, run like a job: after the one before it, stopped by its own id."""
         patch_id = data.get("patch_id")
@@ -907,6 +937,9 @@ class WorkerServer:
 
                 elif req_type == "model_speeds_request":
                     self._answer_model_speeds(data)
+
+                elif req_type == "dust_find_request":
+                    self._answer_dust_find(data)
 
                 elif req_type == "patch_request":
                     self._run_patch(data)
@@ -2735,6 +2768,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_pipeline",
     "localsr.video_models.rife.engine",
     "localsr.worker.compare_regions",
+    "localsr.worker.dust_find",
     "localsr.worker.image_batch",
     "localsr.worker.image_job",
     "localsr.worker.model_speeds",

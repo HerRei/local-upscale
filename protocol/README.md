@@ -50,6 +50,16 @@ Compatibility rules:
   jobs under that request: one per catalog model, the newest when several backends ran it.
   A pair measured together (a model with its face model) and a custom checkpoint are left
   out. A request the schema refuses, or a missing record, answers with an empty list.
+- An engine that lists the feature `dust_find` answers `dust_find_request` (`request_id`,
+  `image_path`, `output_path`, `sensitivity` from 0 to 1) by looking for the dust, hairs and
+  scratches of that photo (`core/dust_detect.py`), writing them to `output_path` and answering
+  with `dust_found` (`request_id`, `count`, `width` and `height` of the picture, `marks`, `seconds`)
+  or `dust_find_failed` (`request_id`, `error_message`). Each mark is `[left, top, right, bottom,
+  kind, area]` (`kind` is `speck` or `line`), top to bottom, at most 5000 of them; `count` is
+  every mark. The file is `LSRD`, the width and the height as 32-bit little-endian numbers, then
+  the mask's bits row by row, most significant bit first; it is written beside its name and
+  renamed. There is no job: the request is answered between jobs, takes seconds on a 24
+  megapixel scan and is not cancelled except by the engine shutting down.
 - Arbitrary worker stdout is never interpreted as a shell command.
 - Model paths and media bytes stay on the local machine.
 - Catalog-pinned checkpoints are verified by size and SHA-256. A custom

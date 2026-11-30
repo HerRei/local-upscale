@@ -151,6 +151,13 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   four marks. The window and the host draw the paint separately and can differ by a pixel at
   a stroke's edge; the result follows the host. On a trackpad, move the picture with Space
   held or the zoom controls while painting. Videos cannot be repaired.
+  The host can also find marks itself (`find_marks`, docs/dust-detection.md): on smooth areas
+  at the default it finds about half of the marks that change the picture by 25 grey levels or
+  more and marks about 16 other places per megapixel; on fine texture (foliage, fabric, rough
+  water) it finds few and stays quiet, a star in a night sky is a speck to it, and details such
+  as eye highlights, teeth or window glints can be marked at the higher sensitivities. Marks
+  broader than about 20 pixels and faint ones are left to your brush. Found marks stay
+  editable: strokes paint over and erase them.
 - **Low light** (HVI-CIDNet) is Labs, for photos only, and has been measured on one machine (an
   M1 Pro). It looks at the whole photo reduced to about 1.9 megapixels whatever its shape
   (1600 × 1200 for a 4:3 photo, 1386 × 1386 for a square one), or 1.3 megapixels on a device

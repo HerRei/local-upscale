@@ -13,7 +13,7 @@ use crate::{
     types::{JobRecord, MediaItem},
 };
 
-const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, fps, duration_seconds, preview_data_url, probe_status, error, selected, hdr_format, audio_warning, has_audio, field_order, repair_marks, repair_rev";
+const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, fps, duration_seconds, preview_data_url, probe_status, error, selected, hdr_format, audio_warning, has_audio, field_order, repair_marks, repair_rev, repair_found";
 
 /// A job that `admit_jobs` inserts. `ui_json` is host-only metadata.
 #[derive(Clone, Debug)]
@@ -173,6 +173,9 @@ impl Database {
             ("repair_strokes", "TEXT NOT NULL DEFAULT ''"),
             ("repair_marks", "INTEGER NOT NULL DEFAULT 0"),
             ("repair_rev", "INTEGER NOT NULL DEFAULT 0"),
+            // How many marks the engine found on its own (found_marks.rs); the strokes above
+            // are the person's, and the two are kept apart.
+            ("repair_found", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let present: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name=?1)",
@@ -411,6 +414,23 @@ impl Database {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Stores how many marks the engine found on a photo (zero clears them) and a new revision
+    /// of the paint, which names the mask file. Returns the revision, or `None` for an unknown id.
+    pub fn set_found_marks(&self, id: &str, found: u32) -> AppResult<Option<u32>> {
+        let changed = self.connection.execute(
+            "UPDATE media SET repair_found=?2, repair_rev=repair_rev+1 WHERE id=?1",
+            params![id, found],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        Ok(Some(self.connection.query_row(
+            "SELECT repair_rev FROM media WHERE id=?1",
+            [id],
+            |row| row.get(0),
+        )?))
     }
 
     /// Stores a photo's strokes, their count of marks, and a new revision of the paint.
@@ -1353,7 +1373,12 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         audio_warning: row.get(14)?,
         has_audio: row.get::<_, i64>(15)? != 0,
         field_order: row.get(16)?,
-        repair_marks: u32::try_from(row.get::<_, i64>(17)?).unwrap_or_default(),
+        // The window counts every mark Dust & scratches will fill, the engine's finds and the
+        // person's strokes alike; `repair_found` is the part the engine found.
+        repair_found: u32::try_from(row.get::<_, i64>(19)?).unwrap_or_default(),
+        repair_marks: u32::try_from(row.get::<_, i64>(17)?)
+            .unwrap_or_default()
+            .saturating_add(u32::try_from(row.get::<_, i64>(19)?).unwrap_or_default()),
         repair_rev: u32::try_from(row.get::<_, i64>(18)?).unwrap_or_default(),
     })
 }

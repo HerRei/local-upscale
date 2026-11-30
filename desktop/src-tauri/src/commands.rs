@@ -711,6 +711,10 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
         id,
         None,
     );
+    crate::found_marks::remove_found_of(
+        &crate::found_marks::found_root(&state.paths.next_root),
+        id,
+    );
     Ok(())
 }
 
@@ -758,6 +762,7 @@ pub(crate) fn clear_media_checked(state: &AppState) -> AppResult<()> {
     clear_all_media_and_previews(state)?;
     state.grants.clear_media();
     crate::repair_mask::remove_all_masks(&crate::repair_mask::masks_root(&state.paths.next_root));
+    crate::found_marks::remove_all_found(&crate::found_marks::found_root(&state.paths.next_root));
     Ok(())
 }
 
@@ -842,7 +847,8 @@ pub(crate) fn repair_mask_path(
         let stored = database.repair_strokes(media_id)?.unwrap_or_default();
         (media, stored)
     };
-    if media.repair_marks == 0 || stored.is_empty() {
+    // Strokes and found marks both make a mask; a photo with neither has none.
+    if media.repair_marks == 0 || (stored.is_empty() && media.repair_found == 0) {
         return Ok(None);
     }
     let root = crate::repair_mask::masks_root(&state.paths.next_root);
@@ -852,8 +858,17 @@ pub(crate) fn repair_mask_path(
         return Ok(Some(path));
     }
     if !path.is_file() {
-        let strokes: Vec<crate::repair_mask::RepairStroke> = serde_json::from_str(&stored)?;
-        crate::repair_mask::write_mask(&path, &strokes, media.width, media.height)?;
+        let strokes: Vec<crate::repair_mask::RepairStroke> = if stored.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&stored)?
+        };
+        let found = if media.repair_found > 0 {
+            crate::found_marks::found_base(state, media_id, media.width, media.height)
+        } else {
+            None
+        };
+        crate::repair_mask::write_mask_over(&path, found, &strokes, media.width, media.height)?;
     }
     crate::repair_mask::remove_masks_of(&root, media_id, Some(&name));
     Ok(Some(path))

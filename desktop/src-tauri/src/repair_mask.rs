@@ -76,9 +76,24 @@ pub fn count_marks(strokes: &[RepairStroke]) -> u32 {
 
 /// The mask of `strokes` for a photo of `width` x `height`: 255 where the centre of a pixel is
 /// within half the brush of a paint stroke's line and no later erase stroke covers it, else 0.
+#[cfg(test)]
 pub fn draw_mask(strokes: &[RepairStroke], width: u32, height: u32) -> Vec<u8> {
+    draw_mask_over(None, strokes, width, height)
+}
+
+/// The same drawn over `base`, a mask of the marks the engine found (255 or 0 per pixel, the
+/// photo's size): a paint stroke adds to them and an erase stroke takes pixels out, in the
+/// order the strokes were drawn, so the result is found, plus painted, minus erased.
+pub fn draw_mask_over(
+    base: Option<Vec<u8>>,
+    strokes: &[RepairStroke],
+    width: u32,
+    height: u32,
+) -> Vec<u8> {
     let (w, h) = (width as usize, height as usize);
-    let mut pixels = vec![0_u8; w * h];
+    let mut pixels = base
+        .filter(|base| base.len() == w * h)
+        .unwrap_or_else(|| vec![0_u8; w * h]);
     for stroke in strokes {
         let value = if stroke.mode == StrokeMode::Paint {
             255
@@ -187,7 +202,7 @@ fn strip_interval(
 }
 
 /// An 8-bit grey PNG of `pixels`.
-fn encode_grey_png(pixels: &[u8], width: u32, height: u32) -> AppResult<Vec<u8>> {
+pub fn encode_grey_png(pixels: &[u8], width: u32, height: u32) -> AppResult<Vec<u8>> {
     let mut raw = Vec::with_capacity(pixels.len() + height as usize);
     for row in pixels.chunks_exact(width as usize) {
         raw.push(0);
@@ -219,11 +234,23 @@ fn encode_grey_png(pixels: &[u8], width: u32, height: u32) -> AppResult<Vec<u8>>
 }
 
 /// Writes the mask of `strokes` to `path` as an 8-bit grey PNG of the photo's size.
+#[cfg(test)]
 pub fn write_mask(path: &Path, strokes: &[RepairStroke], width: u32, height: u32) -> AppResult<()> {
+    write_mask_over(path, None, strokes, width, height)
+}
+
+/// Writes the mask of `strokes` drawn over the found marks `base` (see `draw_mask_over`).
+pub fn write_mask_over(
+    path: &Path,
+    base: Option<Vec<u8>>,
+    strokes: &[RepairStroke],
+    width: u32,
+    height: u32,
+) -> AppResult<()> {
     if width == 0 || height == 0 {
         return Err(AppError::Validation("the photo has no size".into()));
     }
-    let png = encode_grey_png(&draw_mask(strokes, width, height), width, height)?;
+    let png = encode_grey_png(&draw_mask_over(base, strokes, width, height), width, height)?;
     let directory = path
         .parent()
         .ok_or_else(|| AppError::Config("the mask has no folder".into()))?;

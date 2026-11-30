@@ -136,6 +136,8 @@ pub struct AppState {
     pub patch: Mutex<crate::patch_preview::PatchBook>,
     /// The library's requests for the engine's measured speeds that wait for an answer.
     pub model_speeds: crate::model_speeds::SpeedsBook,
+    /// The searches for dust and scratches waiting for the engine (found_marks.rs).
+    pub found_marks: crate::found_marks::FoundBook,
     /// A portable copy's Save to folder that is not on this computer: the default folder
     /// stands in for it until LocalSR quits, and the settings file keeps it.
     output_fallback: Option<crate::portable_copy::OutputFallback>,
@@ -247,6 +249,7 @@ impl AppState {
             stay_awake: crate::stay_awake::StayAwake::default(),
             patch: Mutex::new(crate::patch_preview::PatchBook::default()),
             model_speeds: crate::model_speeds::SpeedsBook::default(),
+            found_marks: crate::found_marks::FoundBook::default(),
             output_fallback,
         })
     }
