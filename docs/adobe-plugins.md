@@ -2,8 +2,9 @@
 
 Two free plugins send photos from Adobe's apps to LocalSR and bring the results back. LocalSR
 does the work on your computer; the plugins only hand it the files and read what it reports.
-They need LocalSR 0.7.0 or newer, started once so that the system knows how to open its
-request files.
+They need LocalSR 0.7.0 or newer, installed and started once: that registers its request files
+with the system and makes the plugin token, a secret in LocalSR's settings folder that the
+plugins copy into each request so that LocalSR knows the request comes from them.
 
 | | Lightroom Classic | Photoshop |
 | --- | --- | --- |
@@ -56,6 +57,14 @@ appears in Photoshop. A layer is placed as a smart object scaled to fit the canv
   A portable copy and the Microsoft Store version do not register the request file type; in
   Lightroom set the location of LocalSR in the Plug-in Manager; Photoshop needs the installed
   copy.
+- **"LocalSR's plugin token was not found."** The plugins read it from LocalSR's settings
+  folder (`LocalSR/next/plugin-token`), which an installed LocalSR makes the first time it
+  starts. Start LocalSR once and try again. A portable copy makes none; it works with the
+  plugins only when an installed LocalSR on the same account has been started once.
+- **LocalSR says a request file without the plugin token was opened.** It got a
+  `.localsr-run` file that no plugin of yours wrote (for example one that was downloaded), or one
+  written before the token existed. Only its files were added; nothing starts by itself and no
+  folder from it is used.
 - **"LocalSR did not answer."** LocalSR did not accept the request within three minutes. Start
   it yourself and try again.
 - **A recipe is missing from the list.** The list is read from LocalSR's settings file
@@ -81,7 +90,9 @@ LocalSR <files…> [--preset quick|best | --recipe "<name>"] [--auto-start]
 LocalSR request.localsr-run
 ```
 
-A `.localsr-run` file is JSON with the same fields; see the design document for the format of
-it and of the progress file the host writes. Tests: `integrations/check.sh` (needs `luajit` and
+A `.localsr-run` file is JSON with the same fields and the plugin token; without the token it
+only adds its files. See the design document for the format of it and of the progress file the
+host writes, and for what the host refuses (output folders, result file locations). An output
+folder is used only together with `--auto-start`. Tests: `integrations/check.sh` (needs `luajit` and
 `node`; `brew install luajit node`). Neither Lightroom nor Photoshop is needed for them; what
 they cannot show is listed in the design document and in each plugin's README.

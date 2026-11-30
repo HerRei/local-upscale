@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "plugin_token": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
   "files": [
     "/Users/me/Pictures/2026/IMG_0001.tif",
     { "path": "/tmp/LocalSR-1/IMG_0002.tif", "output_dir": "/Users/me/Pictures/2026" }

@@ -59,23 +59,36 @@ caller can predict, and a way to learn when the work is done and where the resul
    A file with a registered extension is the one supported route that carries a whole
    request. Lightroom uses the same file, so there is one format and one code path in the
    host, and no path of the user's goes through a shell command line (only the run file's,
-   which the plugin makes itself).
+   which the plugin makes itself). Because any file with that extension opens LocalSR,
+   including one from a download, a run file only does more than add its files when it
+   carries the plugin token (see [Security](#security)).
 
 3. **Two new launch fields, both optional and on the command line too.**
    - `--output-dir <folder>` / `output_dir`, and per file `{"path", "output_dir"}` in a run
      file: where the results of those files go. Reason: Lightroom can only stack a result with
      its original when both are in the same folder, so the result has to land beside the
      original; Photoshop wants results in its session folder, not on the Desktop. The folder is
-     used by the next start that includes that file and is then forgotten
-     (`run_report.rs`, `RunOutputs`), so a later run by hand goes where the user set. The
-     folder is granted like a launch file is (`grant_output_folder`).
+     used only by the launch's own automatic start (`auto_start`), which names the launch
+     (`launch_id`, `StartBatchInput::launch_ids`); any other start of those files, and
+     removing them from the list, forgets it (`run_report.rs`, `RunOutputs`), so a run by hand
+     goes where the user set. A launch without `auto_start` gets no folder. The folder is made
+     when that start begins, not when the request arrives, and must then still resolve to the
+     place that was checked; it is not added to the session's output grants, so nothing else
+     may write there. Refused (the files still come, their results go to the output folder):
+     a network or device path, `/` or a drive, the home folder or a folder above it, a hidden
+     folder (a name starting with `.`, or `$` on Windows) outside the temporary folder, and a
+     system folder (`/etc`, `/usr`, `/System`, `/Library`, `/private`, `/var`, another
+     account's home; on Windows `Windows`, `Program Files`, `ProgramData`, `Users` other than
+     one's own, …) unless it lies in the home or temporary folder; checked by the text and
+     again with links resolved (`launch::usable_output_folder`, `run_report::vetted_output_folder`).
    - `--result-file <path>` / `result_file`: a JSON file the host keeps up to date while those
      files are processed. Written at once (the request arrived), again on every change, last
      when every file has ended. Reason: "done" and "where is the result" must be answered by
      the host, because the name of a result depends on the model, the counter and the format.
      The plugin polls the file; nothing is pushed. Only a name ending in
-     `.localsr-result.json` is accepted, because the host overwrites the file: a run file
-     from the internet must not be able to name `~/.zshrc`.
+     `.localsr-result.json` is accepted, because the host overwrites the file, and only in the
+     run file's own folder (for a command line, the working folder) or in the temporary
+     folder: both plugins write the run file and the result file into one temporary folder.
 
 4. **Lightroom sends a TIFF with the user's edits by default.** A menu command renders the
    selected photos with `LrExportSession` (16-bit TIFF, sRGB) into a temporary folder;
@@ -126,6 +139,7 @@ caller can predict, and a way to learn when the work is done and where the resul
 ```json
 {
   "version": 1,
+  "plugin_token": "<the 64 hex digits of LocalSR/next/plugin-token>",
   "files": [
     "/Users/me/Pictures/2026/IMG_0001.tif",
     { "path": "/tmp/LocalSR-1/IMG_0002.tif", "output_dir": "/Users/me/Pictures/2026" }
@@ -139,9 +153,11 @@ caller can predict, and a way to learn when the work is done and where the resul
 
 `preset` is `quick` or `best`; `recipe` (a saved recipe's name, up to 60 characters) can stand
 in its place. Relative paths are relative to the run file. A file that is too large (4 MiB),
-not JSON, or of another `version` adds nothing: LocalSR only comes to the front. The same
-example is read by the host's tests and written by the Lua tests
-(`integrations/contract/example.localsr-run`).
+not JSON, of another `version`, with more than 1000 files or (with the token) more than 100
+different output folders adds nothing: LocalSR only comes to the front. A folder in `files`
+and a network or device path anywhere in the file are dropped. Without `plugin_token`, or with
+a wrong one, only `files` is read (see [Security](#security)). The same example is read by the
+host's tests and written by the Lua tests (`integrations/contract/example.localsr-run`).
 
 ### Result file
 
@@ -163,24 +179,86 @@ job; `partial` marks a stopped job that kept only what it had finished. The host
 file's job by the file's canonical path and ignores jobs queued before the launch
 (`Database::newest_jobs_since`). A directory in the file list is not tracked.
 
-The file is replaced whole (a sibling file, renamed over it), and a caller that finds no file
-within three minutes treats LocalSR as not having taken the request. After the file exists
+The file is replaced whole: a new file with a random name beside it (created only if nothing is
+there, never through a link, readable only by the user on macOS and Linux) is renamed over it.
+A result file name that is a link, a folder or anything but a plain file is refused. A caller
+that finds no file within three minutes treats LocalSR as not having taken the request. After the file exists
 there is no deadline; the user stops waiting, and LocalSR keeps working. A launch whose files
 never start (an error dialog in LocalSR, a busy file) leaves the state at `waiting`; the host
 stops keeping the file after 12 hours.
 
 ## Security
 
-- A run file is as trusted as a command line: it can ask LocalSR to read files that LocalSR
-  can already open as media (the launch files are granted the way Finder's are) and to write
-  results into a folder. It cannot make LocalSR run a program, and no URL scheme is added.
-- A result file must end in `.localsr-result.json`, and an output folder is only used by a start
-  that includes the file it was given for. These limits exist because a `.localsr-run` file
-  can arrive by download; opening one starts LocalSR on whatever it names, like double-clicking
-  a photo does.
-- The Photoshop plugin asks for `localFileSystem: fullAccess` (to read LocalSR's settings and
-  the results, which live outside UXP's sandbox) and `launchProcess` for the one extension
-  `.localsr-run`; Photoshop asks the user each time (or remembers the answer).
+**Threat model.** A `.localsr-run` file opens LocalSR wherever it comes from: the extension is
+registered (`tauri.conf.json`), and a browser download, a mail attachment or a file in a shared
+folder can be opened with a double-click. Such a file is written by someone else. Before the
+token, it could make LocalSR read photos it named (relative paths reach `../Pictures` from
+Downloads), start work on them with any recipe, save the results into any folder (a synced
+folder such as `../Dropbox/Shared`, a system folder, a network share), and write a result file
+that listed which of up to 10,000 paths exist. The plugins, by contrast, run as the user inside
+Lightroom or Photoshop.
+
+**The plugin token.** An installed LocalSR makes a random 256-bit secret the first time it
+starts, in its profile folder beside `settings.json` (`LocalSR/next/plugin-token`; on macOS and
+Linux readable only by the user, on Windows inside the user's own `AppData\Local`). The plugins
+read it, as they read the recipe names, and copy it into each run file as `plugin_token`. The
+host compares it with the file in constant time (`plugin_token.rs`) and reads the file again for
+every launch. A portable copy never makes a token (its data folder can be prepared by someone
+else, and the plugins do not look there); it accepts the account's token when an installed
+LocalSR made one.
+
+- **With the token** a run file is a request from a program running as the user: it may set
+  `auto_start`, a preset or recipe, output folders and a result file, within the limits below.
+- **Without it** (missing or wrong) a run file only adds its files to the media list, as opening
+  those files with LocalSR does (the same media grants, `grant_launch_files`). No recipe or
+  preset, no output folder, no result file, no start; a launch that contains such a file never
+  starts by itself, even if its command line said `--auto-start`. The window says: "This
+  request file does not carry LocalSR's plugin token, so only its files were added. Nothing was
+  started, and no output folder or progress file from it is used."
+
+**Limits that hold even with the token** (they keep a mistake or a stolen token small):
+
+- Network and device paths (`\\server\share`, `\\?\UNC\…`, `\\.\…`, `//server/share`) are
+  dropped from their text before any filesystem call (`grants::is_local`), in `files`,
+  `output_dir` and `result_file`; a run file that is itself on a share is not read.
+- A folder in `files` is dropped: a run file names files, so it cannot grant a whole folder
+  (`/` used to grant the whole disk as media).
+- Output folders: see decision 3. They are made only when the launch's own start begins, used by
+  that start only, and granted to nothing else; `/`, a drive, the home folder, hidden folders and
+  system folders are refused.
+- The result file: only in the run file's folder or the temporary folder, only with the
+  `.localsr-result.json` name, never written through a link (see "Result file").
+- At most 1000 files and 100 output folders per run file.
+- Reading a request (the run file, its files and folders) happens on a thread of its own, one
+  request after another, never on the window's thread (`lib.rs`, `on_launch_thread`). The
+  request a fresh start brings is read before the window exists.
+
+**What remains.**
+
+- Anything running as the user can read the token, as it can read the settings, the queue and
+  the photos themselves, and can then write a trusted run file. The token keeps out files that
+  arrive from elsewhere; it does not protect against local malware, which needs no LocalSR to
+  do harm.
+- A trusted run file still applies its recipe or preset as the window's current choice, and a
+  start of several files turns on batch mode; both are saved, as the same choice made by hand
+  or through the Finder and Explorer actions is. Making them hold for that run only would need
+  a run-only copy of the settings through the window's start path; not done in this version.
+- A link swapped into place between the check of an output folder and its use can still
+  redirect that use (the same limit `grants.rs` documents); the folder is checked again, by its
+  resolved path, when the start makes it.
+- A retry on the CPU of a job whose result went to a launch's folder is refused, because that
+  folder is not an output grant of the session.
+
+**Why the file association stays.** The association is what lets Photoshop's UXP open LocalSR
+at all (it cannot pass arguments). With the token, a run file from a download is no more than
+opening the photos it names, which any image file associated with LocalSR can already do;
+`rank: Default` for `.localsr-run` gives it no more than that. No URL scheme is added, so a web
+page cannot open LocalSR without the user opening a downloaded file first.
+
+**Plugin permissions.** The Photoshop plugin asks for `localFileSystem: fullAccess` (to read
+LocalSR's settings, its token and the results, which live outside UXP's sandbox) and
+`launchProcess` for the one extension `.localsr-run`; Photoshop asks the user each time (or
+remembers the answer).
 
 ## Adobe terms
 
@@ -239,14 +317,21 @@ Classic SDK download, which could not be fetched (it comes with an Adobe sign-in
 Verified here, without the Adobe apps:
 
 - Host: `parse_arguments` for the new flags and for run files (bad, huge, wrong version,
-  nested, relative paths, per-file folders), the macOS open-document path, the report
-  composition and file replacement, the queue query, and the per-file output folder in the start
-  command (`cargo test`). The example run and result files are shared with the plugin tests.
-- Lua (LuaJIT, 57 tests): the JSON reader and writer, argument and path quoting for macOS and
-  Windows, the run file, the launch commands, the result file reader and the wait loop, result
-  matching, and the whole sequence against a stubbed Lightroom and a stubbed LocalSR.
-- JavaScript (Node's test runner, 42 tests): the same for UXP, a check of `manifest.json` against
+  nested, relative paths, per-file folders, too many files or folders), the macOS open-document
+  path, the report composition and file replacement, the queue query, and the per-file output
+  folder in the start command (`cargo test`). The example run and result files are shared with the plugin tests.
+- Lua (LuaJIT, 62 tests): the JSON reader and writer, argument and path quoting for macOS and
+  Windows, the run file and the token, the launch commands, the result file reader and the wait
+  loop, result matching, and the whole sequence against a stubbed Lightroom and a stubbed LocalSR.
+- JavaScript (Node's test runner, 47 tests): the same for UXP, a check of `manifest.json` against
   our reading of the manifest v5 rules, and the Photoshop calls against a stubbed Photoshop.
+- Security (`cargo test`): a run file without the token or with a wrong one only adds its files;
+  network, device and folder entries are dropped; refused output folders (`/`, home, hidden,
+  system, links to them); the result file location, links at the result and temporary names;
+  the token file's creation, permissions and comparison; the output folder is made only by the
+  launch's own start, not granted, and dropped by a start by hand or by removing the media
+  (`launch.rs`, `run_report.rs`, `plugin_token.rs`, `commands/tests.rs`); and in the window, the
+  notice and the launch ids of an automatic start (`App.test.ts`).
 
 Only the Adobe apps (and a real LocalSR build) can show:
 

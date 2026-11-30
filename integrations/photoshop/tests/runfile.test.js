@@ -1,9 +1,12 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildRunRequest, serializeRunFile, selectionFor } = require('../lib/runfile');
+const { buildRunRequest, serializeRunFile, selectionFor, parseToken, MAX_FILES } = require('../lib/runfile');
+
+const TOKEN = '0123456789abcdef'.repeat(4);
 
 const base = {
+  token: TOKEN,
   files: ['/tmp/run/a.tif'],
   resultFile: '/tmp/run/progress.localsr-result.json',
   outputDir: '/tmp/run/results',
@@ -13,6 +16,7 @@ test('the app choice sends neither preset nor recipe', () => {
   const request = buildRunRequest({ ...base, choice: { kind: 'app' } });
   assert.deepEqual(request, {
     version: 1,
+    plugin_token: TOKEN,
     files: ['/tmp/run/a.tif'],
     auto_start: true,
     result_file: '/tmp/run/progress.localsr-result.json',
@@ -42,12 +46,13 @@ test('relative paths and a result file LocalSR would refuse are rejected', () =>
 });
 
 test('the output folder is optional', () => {
-  const request = buildRunRequest({ files: base.files, resultFile: base.resultFile, choice: { kind: 'app' } });
+  const request = buildRunRequest({ token: TOKEN, files: base.files, resultFile: base.resultFile, choice: { kind: 'app' } });
   assert.equal('output_dir' in request, false);
 });
 
 test('Windows paths survive the JSON round trip', () => {
   const request = buildRunRequest({
+    token: TOKEN,
     files: ['C:\\Users\\me\\AppData\\Local\\Temp\\a b.tif'],
     resultFile: 'C:\\Users\\me\\Temp\\progress.localsr-result.json',
     choice: { kind: 'app' },
@@ -56,4 +61,19 @@ test('Windows paths survive the JSON round trip', () => {
   assert.ok(text.endsWith('\n'));
   assert.deepEqual(JSON.parse(text), request);
   assert.ok(text.includes('C:\\\\Users\\\\me'));
+});
+
+test('the request carries LocalSR\'s token, and is not made without it', () => {
+  assert.throws(() => buildRunRequest({ ...base, token: undefined, choice: { kind: 'app' } }), /token/);
+  assert.throws(() => buildRunRequest({ ...base, token: 'abc', choice: { kind: 'app' } }), /token/);
+  assert.equal(parseToken(`${TOKEN}\r\n`), TOKEN);
+  for (const wrong of ['', TOKEN.slice(1), `${TOKEN}0`, TOKEN.toUpperCase(), `x${TOKEN.slice(1)}`, null, 7]) {
+    assert.equal(parseToken(wrong), null, String(wrong));
+  }
+});
+
+test('at most 1000 files, as LocalSR takes them', () => {
+  const files = Array.from({ length: MAX_FILES + 1 }, (_, index) => `/tmp/run/${index}.tif`);
+  assert.throws(() => buildRunRequest({ ...base, files, choice: { kind: 'app' } }), /1000/);
+  assert.equal(buildRunRequest({ ...base, files: files.slice(1), choice: { kind: 'app' } }).files.length, MAX_FILES);
 });

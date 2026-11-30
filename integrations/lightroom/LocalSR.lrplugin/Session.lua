@@ -23,11 +23,19 @@ local Session = {}
 ---   sleep(seconds), now() -> seconds
 ---   progress: { setCaption(text), setPortion(done, total), isCanceled() }
 --- options: photos, source ('edits' or 'original'), placement ('beside' or 'folder'),
----   resultsFolder (for 'folder'), stack (boolean), choice, appPath, ackTimeout, poll.
+---   resultsFolder (for 'folder'), stack (boolean), choice, appPath, ackTimeout, poll,
+---   token (LocalSR's plug-in token, nil when it could not be read).
 ---
 --- Returns { outcome, imported = n, problems = {{source=, message=}}, message }.
+Session.NO_TOKEN_MESSAGE = 'LocalSR\'s plug-in token was not found. Open LocalSR once, then try again. '
+  .. '(The plug-in works with an installed LocalSR, not with a portable copy.)'
+
 function Session.run(deps, options)
   local progress = deps.progress
+  -- Without the token LocalSR would only add the files and start nothing: say so now.
+  if options.token == nil then
+    return { outcome = 'no-token', imported = 0, problems = {}, message = Session.NO_TOKEN_MESSAGE }
+  end
   progress.setCaption('Preparing the photos\226\128\166')
   local folder = deps.createSessionFolder()
   local rawInputs, prepareProblems = deps.prepareInputs(options.photos, options.source, folder)
@@ -57,7 +65,7 @@ function Session.run(deps, options)
   local runFile = Paths.join(folder, 'request.' .. RunFile.EXTENSION)
 
   local built, request = pcall(RunFile.build, {
-    files = files, choice = options.choice, resultFile = resultFile,
+    token = options.token, files = files, choice = options.choice, resultFile = resultFile,
   })
   if not built then
     return { outcome = 'invalid', imported = 0, problems = problems, message = tostring(request) }

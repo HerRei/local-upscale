@@ -9,6 +9,12 @@ test('where LocalSR keeps its settings', function()
   eq(Recipes.settingsPath('linux', '/home/me'), nil)
 end)
 
+test('where LocalSR keeps the plug-in token: beside its settings', function()
+  eq(Recipes.tokenPath('mac', '/Users/me/'), '/Users/me/Library/Application Support/LocalSR/next/plugin-token')
+  eq(Recipes.tokenPath('win', 'C:\\Users\\me\\'), 'C:\\Users\\me\\AppData\\Local\\LocalSR\\next\\plugin-token')
+  eq(Recipes.tokenPath('linux', '/home/me'), nil)
+end)
+
 test('recipe names: in order, once each, only those LocalSR can match', function()
   local text = '{"schema_version":2,"ui":{"output_directory":"/x"},"recipes":[{"name":"Portraits","id":"1"},{"name":" Scans "},{"name":"Portraits"},{"name":""},{"id":"no-name"},{"name":"' .. string.rep('y', 61) .. '"}, null, 4]}'
   eq(Recipes.names(text), { 'Portraits', 'Scans' })

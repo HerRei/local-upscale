@@ -33,6 +33,7 @@ mod output_names;
 mod patch_preview;
 mod paths;
 mod pipe_lines;
+mod plugin_token;
 mod portable_copy;
 mod preview_cache;
 mod process_priority;
@@ -65,7 +66,7 @@ use std::{
     time::Duration,
 };
 
-use launch::{ImmediateAction, LaunchIntent, ParsedLaunch};
+use launch::{ImmediateAction, LaunchIntent, LaunchPolicy, ParsedLaunch};
 use state::{lock, AppState};
 use tauri::{Emitter, Manager};
 
@@ -100,9 +101,51 @@ pub fn fuzz_parse_engine_manifest(bytes: &[u8]) -> std::io::Result<()> {
 ///
 /// When the app is launched by opening a document, `application:openURLs:` is
 /// delivered before Tauri's `Ready` event runs `setup`, so there is no managed
-/// state yet. The intents wait here and are moved into the state in `setup`.
+/// state yet. The paths wait here and are read as a request in `setup`, which, like
+/// the open event, runs on the main thread.
 #[cfg(target_os = "macos")]
-static EARLY_OPEN_INTENTS: std::sync::Mutex<Vec<LaunchIntent>> = std::sync::Mutex::new(Vec::new());
+static EARLY_OPENED_PATHS: std::sync::Mutex<Vec<Vec<PathBuf>>> = std::sync::Mutex::new(Vec::new());
+
+/// What launches are checked against: the account's plugin token (`plugin_token.rs`), the
+/// home folder and the temporary folder. Read again for every launch, so a token made after
+/// LocalSR started counts too.
+fn launch_policy() -> LaunchPolicy {
+    LaunchPolicy::current(
+        plugin_token::account_folder().and_then(|folder| plugin_token::load(&folder)),
+    )
+}
+
+/// Launch requests that arrive while LocalSR runs are read on this thread, one after another
+/// in the order they came, so reading a request (its run file, its files and folders) never
+/// holds up the window.
+fn on_launch_thread(job: impl FnOnce() + Send + 'static) {
+    type Job = Box<dyn FnOnce() + Send>;
+    static QUEUE: std::sync::OnceLock<std::sync::Mutex<std::sync::mpsc::Sender<Job>>> =
+        std::sync::OnceLock::new();
+    let queue = QUEUE.get_or_init(|| {
+        let (sender, receiver) = std::sync::mpsc::channel::<Job>();
+        let spawned = thread::Builder::new()
+            .name("localsr-launch".into())
+            .spawn(move || {
+                for job in receiver {
+                    job();
+                }
+            });
+        if let Err(error) = spawned {
+            eprintln!("LocalSR could not start the launch reader: {error}");
+        }
+        std::sync::Mutex::new(sender)
+    });
+    let job: Job = Box::new(job);
+    let unsent = match queue.lock() {
+        Ok(sender) => sender.send(job).err().map(|error| error.0),
+        Err(_) => Some(job),
+    };
+    // Without the thread the request is still read, here.
+    if let Some(job) = unsent {
+        job();
+    }
+}
 
 pub fn run() {
     let restarted = hand_off::take_restarted_marker();
@@ -121,7 +164,8 @@ pub fn run() {
         std::process::exit(exit_code);
     }
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let parsed = launch::parse_os_arguments(env::args_os().skip(1), &cwd);
+    // The flags only; the request is read again below, once the profile's token is known.
+    let parsed = launch::parse_os_arguments(env::args_os().skip(1), &cwd, &LaunchPolicy::default());
     if parsed.headless_smoke_test {
         let exit_code = headless_smoke::run();
         if exit_code != 0 {
@@ -143,11 +187,18 @@ pub fn run() {
     }
 
     crash_reports::install_hook();
+    let mut policy = LaunchPolicy::current(None);
     if let Ok(paths) = paths::AppPaths::discover() {
         let enabled = settings::load(&paths).0.crash_reports;
         crash_reports::configure_hook(&paths, enabled);
         crash_reports::cleanup(&paths);
+        // The plugins copy this token into their run files (`plugin_token.rs`).
+        if paths.portable_copy.is_none() {
+            plugin_token::ensure(&paths.next_root);
+        }
+        policy = launch_policy();
     }
+    let initial_intent = launch::parse_os_arguments(env::args_os().skip(1), &cwd, &policy).intent;
 
     // A crash during an executable swap is rolled back before anything opens the profile.
     if updates::recover_interrupted_update() {
@@ -158,7 +209,7 @@ pub fn run() {
         engine_payload::recover_beside(&executable);
     }
 
-    let application = match build_application(parsed.intent, parsed.smoke_test) {
+    let application = match build_application(initial_intent, parsed.smoke_test) {
         Ok(application) => application,
         Err(error) if hand_off::is_hand_off_failure(&error) => {
             recover_from_failed_hand_off(&error, restarted)
@@ -190,9 +241,23 @@ pub fn run() {
                 .iter()
                 .filter_map(|url| url.to_file_path().ok())
                 .collect::<Vec<_>>();
-            if !paths.is_empty() {
+            if paths.is_empty() {
+                return;
+            }
+            if app.try_state::<Arc<AppState>>().is_some() {
                 // A run file (`launch::RUN_FILE_EXTENSION`) opens as the request it holds.
-                enqueue_launch_intent(app, launch::intent_for_opened_paths(&paths));
+                let app = app.clone();
+                on_launch_thread(move || {
+                    let Some(state) = app.try_state::<Arc<AppState>>() else {
+                        return;
+                    };
+                    let state = state.inner().clone();
+                    let policy = launch_policy();
+                    let intent = launch::intent_for_opened_paths(&paths, &policy);
+                    enqueue_launch_intent(&app, &state, intent, &policy);
+                });
+            } else if let Ok(mut early) = EARLY_OPENED_PATHS.lock() {
+                early.push(paths);
             }
         }
         #[cfg(target_os = "macos")]
@@ -271,18 +336,24 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
                 &state.paths.next_root,
                 &app.package_info().version.to_string(),
             );
+            let policy = launch_policy();
             if !initial_intent.is_empty() {
-                state.grants.grant_launch_files(&initial_intent.files);
-                run_report::handle_launch(&state, &initial_intent);
-                lock(&state.launch_intents)?.push(initial_intent.clone());
+                let mut intent = initial_intent.clone();
+                state.grants.grant_launch_files(&intent.files);
+                run_report::handle_launch(&state, &mut intent, &policy);
+                lock(&state.launch_intents)?.push(intent);
             }
             #[cfg(target_os = "macos")]
-            if let Ok(mut early) = EARLY_OPEN_INTENTS.lock() {
-                for intent in early.iter() {
+            if let Ok(mut early) = EARLY_OPENED_PATHS.lock() {
+                for paths in early.drain(..) {
+                    let mut intent = launch::intent_for_opened_paths(&paths, &policy);
+                    if intent.is_empty() {
+                        continue;
+                    }
                     state.grants.grant_launch_files(&intent.files);
-                    run_report::handle_launch(&state, intent);
+                    run_report::handle_launch(&state, &mut intent, &policy);
+                    lock(&state.launch_intents)?.push(intent);
                 }
-                lock(&state.launch_intents)?.append(&mut early);
             }
             app.manage(state.clone());
             app.asset_protocol_scope()
@@ -459,18 +530,28 @@ fn recover_from_failed_hand_off(error: &tauri::Error, restarted: bool) -> ! {
 /// AppImage's path says nothing, a portable copy has a single-instance name of its own.
 fn single_instance(identifier: &str) -> tauri::plugin::TauriPlugin<tauri::Wry> {
     let builder = tauri_plugin_single_instance::Builder::new().callback(|app, argv, cwd| {
-        #[cfg(not(target_os = "linux"))]
-        if let Some(other) = env::current_exe()
-            .ok()
-            .and_then(|own| portable_copy::other_copy(&argv, Path::new(&cwd), &own))
-        {
-            report_second_copy(app, &other);
-            return;
-        }
-        let parsed = parse_forwarded_arguments(argv, &cwd);
-        if parsed.action == ImmediateAction::Run {
-            enqueue_launch_intent(app, parsed.intent);
-        }
+        let app = app.clone();
+        on_launch_thread(move || {
+            #[cfg(not(target_os = "linux"))]
+            if let Some(other) = env::current_exe()
+                .ok()
+                .and_then(|own| portable_copy::other_copy(&argv, Path::new(&cwd), &own))
+            {
+                report_second_copy(&app, &other);
+                return;
+            }
+            // Before the app state exists there is no list to add the files to.
+            let Some(state) = app.try_state::<Arc<AppState>>() else {
+                focus_main_window(&app);
+                return;
+            };
+            let state = state.inner().clone();
+            let policy = launch_policy();
+            let parsed = parse_forwarded_arguments(argv, &cwd, &policy);
+            if parsed.action == ImmediateAction::Run {
+                enqueue_launch_intent(&app, &state, parsed.intent, &policy);
+            }
+        });
     });
     #[cfg(target_os = "linux")]
     let builder = match portable_copy::single_instance_name(identifier, portable_copy::current()) {
@@ -509,25 +590,23 @@ fn report_second_copy(app: &tauri::AppHandle, other: &Path) {
     focus_main_window(app);
 }
 
-fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str) -> ParsedLaunch {
+fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str, policy: &LaunchPolicy) -> ParsedLaunch {
     let arguments = argv.into_iter().skip(1).map(OsString::from);
-    launch::parse_os_arguments(arguments, Path::new(cwd))
+    launch::parse_os_arguments(arguments, Path::new(cwd), policy)
 }
 
-fn enqueue_launch_intent(app: &tauri::AppHandle, intent: LaunchIntent) {
+fn enqueue_launch_intent(
+    app: &tauri::AppHandle,
+    state: &Arc<AppState>,
+    mut intent: LaunchIntent,
+    policy: &LaunchPolicy,
+) {
     if intent.is_empty() {
         focus_main_window(app);
         return;
     }
-    let Some(state) = app.try_state::<Arc<AppState>>() else {
-        #[cfg(target_os = "macos")]
-        if let Ok(mut early) = EARLY_OPEN_INTENTS.lock() {
-            early.push(intent);
-        }
-        return;
-    };
     state.grants.grant_launch_files(&intent.files);
-    run_report::handle_launch(&state, &intent);
+    run_report::handle_launch(state, &mut intent, policy);
     if let Ok(mut pending) = state.launch_intents.lock() {
         pending.push(intent);
     }
@@ -659,6 +738,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn launch_requests_are_read_off_the_calling_thread_one_after_another() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let caller = thread::current().id();
+        for index in 0..20 {
+            let sender = sender.clone();
+            on_launch_thread(move || {
+                sender.send((index, thread::current().id())).unwrap();
+            });
+        }
+        let ran: Vec<_> = (0..20)
+            .map(|_| receiver.recv_timeout(Duration::from_secs(10)).unwrap())
+            .collect();
+        assert_eq!(
+            ran.iter().map(|(index, _)| *index).collect::<Vec<_>>(),
+            (0..20).collect::<Vec<_>>()
+        );
+        assert!(ran.iter().all(|(_, thread)| *thread != caller));
+    }
+
+    #[test]
     fn forwarded_single_instance_arguments_skip_the_executable() {
         let parsed = parse_forwarded_arguments(
             vec![
@@ -668,6 +767,7 @@ mod tests {
                 "image.png".into(),
             ],
             "/incoming",
+            &LaunchPolicy::default(),
         );
         assert_eq!(parsed.intent.preset.as_deref(), Some("best"));
         assert_eq!(

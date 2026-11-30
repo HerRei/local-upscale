@@ -826,6 +826,7 @@ fn input(task: &str) -> StartBatchInput {
         name_by_model: false,
         ui: None,
         media_ids: vec!["media".into()],
+        launch_ids: Vec::new(),
         batch_mode: false,
         task: task.into(),
         video_task: "upscale".into(),
@@ -9952,10 +9953,9 @@ fn every_pinned_example_source_has_an_https_page() {
     }
 }
 
-#[test]
-fn files_a_launch_gave_a_folder_are_saved_there_once_and_the_others_where_the_user_set() {
-    let directory = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(directory.path()).unwrap();
+/// A profile with one photo in the media list (`m`) and one other item, and a launch
+/// that asked for `results` for the photo.
+fn launch_with_folder(root: &Path) -> (AppState, PathBuf, String) {
     let state = AppState::from_paths(crate::paths::AppPaths::under(&root.join("app"))).unwrap();
     let photo = root.join("photo.tif");
     fs::write(&photo, b"x").unwrap();
@@ -9973,26 +9973,88 @@ fn files_a_launch_gave_a_folder_are_saved_there_once_and_the_others_where_the_us
             .unwrap();
     }
     let results = root.join("results");
-    state.grants.grant_output_folder(&results);
     state.run_outputs.register_for_test(
+        "launch-1",
         &crate::run_report::Source::new(&photo.to_string_lossy()),
         &results,
     );
+    (state, results, canonical)
+}
+
+#[test]
+fn files_a_launch_gave_a_folder_are_saved_there_once_by_its_own_start_and_the_others_where_the_user_set(
+) {
+    let directory = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(directory.path()).unwrap();
+    let (state, results, _) = launch_with_folder(&root);
     let mut input = input("upscale");
     input.media_ids = vec!["m".into(), "other".into()];
+    input.launch_ids = vec!["launch-1".into()];
 
+    // The folder is made only now, when the launch's own start begins.
+    assert!(!results.exists());
     let first = launch_output_directories(&state, &input).unwrap();
     assert_eq!(first.len(), 1);
-    assert_eq!(
-        first["m"],
-        fs::canonicalize({
-            fs::create_dir_all(&results).unwrap();
-            &results
-        })
-        .unwrap()
-    );
+    assert_eq!(first["m"], fs::canonicalize(&results).unwrap());
+    // No grant for the session: nothing else may write there.
+    assert!(state.grants.check_output_folder(&results).is_err());
     // Used once.
     input.media_ids = vec!["m".into()];
     let again = launch_output_directories(&state, &input).unwrap();
     assert!(again.is_empty());
+}
+
+#[test]
+fn a_start_by_hand_never_uses_the_folder_a_launch_asked_for_and_drops_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(directory.path()).unwrap();
+    let (state, results, _) = launch_with_folder(&root);
+    let mut input = input("upscale");
+    input.media_ids = vec!["m".into()];
+    assert!(launch_output_directories(&state, &input)
+        .unwrap()
+        .is_empty());
+    assert!(!results.exists());
+    // The launch's own start after that goes where the user set, too.
+    input.launch_ids = vec!["launch-1".into()];
+    assert!(launch_output_directories(&state, &input)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn removing_the_media_drops_the_folder_a_launch_asked_for() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(directory.path()).unwrap();
+    let (state, _, canonical) = launch_with_folder(&root);
+    state.run_outputs.forget(&canonical);
+    let mut input = input("upscale");
+    input.media_ids = vec!["m".into()];
+    input.launch_ids = vec!["launch-1".into()];
+    assert!(launch_output_directories(&state, &input)
+        .unwrap()
+        .is_empty());
+
+    let second = tempfile::tempdir().unwrap();
+    let (state, _, canonical) = launch_with_folder(&std::fs::canonicalize(second.path()).unwrap());
+    clear_media_checked(&state).unwrap();
+    assert!(state
+        .run_outputs
+        .take(&["launch-1".into()], &[canonical])
+        .is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_put_in_place_of_a_launch_folder_before_the_start_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(directory.path()).unwrap();
+    let (state, results, _) = launch_with_folder(&root);
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &results).unwrap();
+    let mut input = input("upscale");
+    input.media_ids = vec!["m".into()];
+    input.launch_ids = vec!["launch-1".into()];
+    assert!(launch_output_directories(&state, &input).is_err());
 }

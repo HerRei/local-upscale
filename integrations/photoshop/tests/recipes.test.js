@@ -1,12 +1,18 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { settingsPath, recipeNames, choiceList } = require('../lib/recipes');
+const { settingsPath, tokenPath, recipeNames, choiceList } = require('../lib/recipes');
 
 test('where LocalSR keeps its settings', () => {
   assert.equal(settingsPath('darwin', '/Users/me'), '/Users/me/Library/Application Support/LocalSR/next/settings.json');
   assert.equal(settingsPath('win32', 'C:\\Users\\me'), 'C:\\Users\\me\\AppData\\Local\\LocalSR\\next\\settings.json');
   assert.equal(settingsPath('linux', '/home/me'), null);
+});
+
+test('where LocalSR keeps the plugin token: beside its settings', () => {
+  assert.equal(tokenPath('darwin', '/Users/me/'), '/Users/me/Library/Application Support/LocalSR/next/plugin-token');
+  assert.equal(tokenPath('win32', 'C:\\Users\\me\\'), 'C:\\Users\\me\\AppData\\Local\\LocalSR\\next\\plugin-token');
+  assert.equal(tokenPath('linux', '/home/me'), null);
 });
 
 test('recipe names come out in order, once each, and only the ones LocalSR can match', () => {

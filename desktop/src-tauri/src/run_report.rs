@@ -3,8 +3,10 @@
 //! (`docs/design/adobe-plugins.md`).
 //!
 //! - `--output-dir` (or `output_dir` in a run file) sends the results of those files to that
-//!   folder. The folder is used by the next start that covers exactly those files and is
-//!   then forgotten, so a later run of the same file by hand goes where the user set.
+//!   folder, but only in the launch's own automatic start, which names the launch
+//!   (`LaunchIntent::launch_id`). Any other start of those files, or removing them, forgets
+//!   the folder, so a run by hand goes where the user set. The folder is made only when that
+//!   start begins, and nothing else may write there (no grant in `GrantRegistry`).
 //! - `--result-file` (or `result_file`) names a JSON file that the host keeps up to date
 //!   while those files are processed: written at once ("the request arrived"), again when
 //!   anything changes, last when every file has ended. The caller reads it to show progress
@@ -13,6 +15,7 @@
 use std::{
     collections::HashMap,
     fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -22,7 +25,8 @@ use serde::Serialize;
 
 use crate::{
     database::{now_millis, RunJob},
-    launch::LaunchIntent,
+    grants,
+    launch::{self, LaunchIntent, LaunchPolicy},
     state::{lock, AppState},
 };
 
@@ -35,8 +39,9 @@ const POLL: Duration = Duration::from_secs(1);
 /// A report that never finishes (the files were never started) stops being kept after this.
 const WATCH_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
 
-/// An output folder that no start used within this time is forgotten.
-const OUTPUT_DIR_LIFETIME: Duration = Duration::from_secs(6 * 60 * 60);
+/// A launch's output folder that its own start never used is forgotten after this, so the
+/// list cannot grow without end. No other start could use it in the meantime.
+const OUTPUT_DIR_LIFETIME: Duration = WATCH_LIMIT;
 
 /// One file of the request, as the caller named it and as the queue knows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,12 +53,15 @@ pub struct Source {
 
 impl Source {
     pub fn new(given: &str) -> Self {
+        // A network or device path is never touched here (run files cannot name one).
+        let canonical = grants::is_local(given)
+            .then(|| fs::canonicalize(given).ok())
+            .flatten()
+            .filter(|path| path.is_file())
+            .map(|path| path.to_string_lossy().into_owned());
         Self {
             given: given.to_owned(),
-            canonical: fs::canonicalize(given)
-                .ok()
-                .filter(|path| path.is_file())
-                .map(|path| path.to_string_lossy().into_owned()),
+            canonical,
         }
     }
 }
@@ -148,14 +156,38 @@ pub fn compose(sources: &[Source], jobs: &HashMap<String, RunJob>) -> Report {
     }
 }
 
-/// Write `report` so that a reader never sees half of it: a sibling file, renamed over the
-/// result file. Windows refuses a rename over a file that a reader has open, so that is
-/// tried a few times.
-pub fn write_report(path: &Path, report: &Report) -> std::io::Result<()> {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".tmp");
-    let temporary = path.with_file_name(name);
-    fs::write(&temporary, serde_json::to_vec_pretty(report)?)?;
+/// Write `report` so that a reader never sees half of it: a new file with a random name
+/// beside the result file, renamed over it. No link is ever followed: the new file is
+/// created, never opened if something is there, and a result file that is a link or anything
+/// but a plain file is refused. Windows refuses a rename over a file that a reader has open,
+/// so that is tried a few times.
+pub fn write_report(path: &Path, report: &Report) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the result file is a link or not a plain file",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
+    let mut temporary_name = std::ffi::OsString::from(".");
+    temporary_name.push(name);
+    temporary_name.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+    let temporary = path.with_file_name(temporary_name);
+    let written = create_new_file(&temporary).and_then(|mut file| {
+        file.write_all(&serde_json::to_vec_pretty(report)?)?;
+        file.sync_all()
+    });
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     let mut result = fs::rename(&temporary, path);
     for _ in 0..10 {
         if result.is_ok() {
@@ -170,67 +202,132 @@ pub fn write_report(path: &Path, report: &Report) -> std::io::Result<()> {
     result
 }
 
-/// The output folders that launches asked for, by the canonical path of each file.
+/// A file that did not exist, readable only by the user on macOS and Linux. Never through a
+/// link at its name: `create_new` refuses any existing entry, and the flags say so again.
+fn create_new_file(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
+}
+
+struct AskedFolder {
+    launch_id: String,
+    folder: PathBuf,
+    at: Instant,
+}
+
+/// The output folders that launches asked for, by the canonical path of each file, with the
+/// launch whose own start may use them.
 #[derive(Default)]
-pub struct RunOutputs(Mutex<HashMap<String, (PathBuf, Instant)>>);
+pub struct RunOutputs(Mutex<HashMap<String, AskedFolder>>);
 
 impl RunOutputs {
-    fn register(&self, source: &Source, directory: &Path) {
+    fn register(&self, launch_id: &str, source: &Source, folder: &Path) {
         let Some(canonical) = &source.canonical else {
             return;
         };
         if let Ok(mut map) = self.0.lock() {
-            map.retain(|_, (_, at)| at.elapsed() < OUTPUT_DIR_LIFETIME);
-            map.insert(canonical.clone(), (directory.to_path_buf(), Instant::now()));
+            map.retain(|_, asked| asked.at.elapsed() < OUTPUT_DIR_LIFETIME);
+            map.insert(
+                canonical.clone(),
+                AskedFolder {
+                    launch_id: launch_id.to_owned(),
+                    folder: folder.to_path_buf(),
+                    at: Instant::now(),
+                },
+            );
         }
     }
 
     #[cfg(test)]
-    pub fn register_for_test(&self, source: &Source, directory: &Path) {
-        self.register(source, directory);
+    pub fn register_for_test(&self, launch_id: &str, source: &Source, folder: &Path) {
+        self.register(launch_id, source, folder);
     }
 
-    /// The folders asked for among `paths`, by path. A start uses each once, so they are
-    /// forgotten here: a later run of the same file by hand goes where the user set.
-    pub fn take(&self, paths: &[String]) -> HashMap<String, PathBuf> {
+    /// The folders for the start of `paths` that names `launch_ids`, by path. Every folder
+    /// asked for one of `paths` is forgotten here, used or not: a launch's folder is for its
+    /// own start only, and a start of those files by hand goes where the user set.
+    pub fn take(&self, launch_ids: &[String], paths: &[String]) -> HashMap<String, PathBuf> {
         let Ok(mut map) = self.0.lock() else {
             return HashMap::new();
         };
         let mut taken = HashMap::new();
         for path in paths {
-            if let Some((directory, at)) = map.remove(path) {
-                if at.elapsed() < OUTPUT_DIR_LIFETIME {
-                    taken.insert(path.clone(), directory);
+            if let Some(asked) = map.remove(path) {
+                if launch_ids.contains(&asked.launch_id) && asked.at.elapsed() < OUTPUT_DIR_LIFETIME
+                {
+                    taken.insert(path.clone(), asked.folder);
                 }
             }
         }
         taken
     }
+
+    /// A file left the media list: its folder is no longer asked for.
+    pub fn forget(&self, path: &str) {
+        if let Ok(mut map) = self.0.lock() {
+            map.remove(path);
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut map) = self.0.lock() {
+            map.clear();
+        }
+    }
 }
 
-/// Act on the report and the output folder of a launch: allow and remember the folder, and
-/// keep the result file up to date. Does nothing for a launch that asked for neither.
-pub fn handle_launch(state: &Arc<AppState>, intent: &LaunchIntent) {
-    if intent.result_file.is_none() && intent.output_dir.is_none() && intent.output_dirs.is_empty()
-    {
+/// An output folder a launch asked for, checked by its text (`launch::usable_output_folder`)
+/// and again with every link in it resolved. The resolved folder, which need not exist yet.
+pub fn vetted_output_folder(folder: &str, policy: &LaunchPolicy) -> Option<PathBuf> {
+    let path = Path::new(folder);
+    if !launch::usable_output_folder(path, policy) {
+        return None;
+    }
+    let resolved = grants::resolve_path(path).ok()?;
+    launch::usable_output_folder(&resolved, policy).then_some(resolved)
+}
+
+/// Act on the report and the output folders of a launch: remember the folders for the
+/// launch's own automatic start (which `intent.launch_id` then names), and keep the result
+/// file up to date. A launch that does not start by itself gets no output folder.
+pub fn handle_launch(state: &Arc<AppState>, intent: &mut LaunchIntent, policy: &LaunchPolicy) {
+    let wants_folders =
+        intent.auto_start && (intent.output_dir.is_some() || !intent.output_dirs.is_empty());
+    if intent.result_file.is_none() && !wants_folders {
         return;
     }
     let sources: Vec<Source> = intent.files.iter().map(|file| Source::new(file)).collect();
-    for source in &sources {
-        let Some(directory) = intent
-            .output_dirs
-            .get(&source.given)
-            .or(intent.output_dir.as_ref())
-        else {
-            continue;
-        };
-        let directory = Path::new(directory);
-        // The caller asked for this folder in the launch itself, as it asks for the files;
-        // the grant is the same kind (`GrantRegistry::grant_launch_files`).
-        if fs::create_dir_all(directory).is_ok() {
-            state.grants.grant_output_folder(directory);
-            state.run_outputs.register(source, directory);
+    if wants_folders {
+        let launch_id = uuid::Uuid::new_v4().to_string();
+        let mut vetted: HashMap<&str, Option<PathBuf>> = HashMap::new();
+        for source in &sources {
+            let Some(folder) = intent
+                .output_dirs
+                .get(&source.given)
+                .or(intent.output_dir.as_ref())
+            else {
+                continue;
+            };
+            let resolved = vetted
+                .entry(folder.as_str())
+                .or_insert_with(|| vetted_output_folder(folder, policy));
+            if let Some(resolved) = resolved {
+                state.run_outputs.register(&launch_id, source, resolved);
+            }
         }
+        intent.launch_id = Some(launch_id);
     }
     if let Some(result_file) = &intent.result_file {
         let request = ReportRequest {
@@ -486,12 +583,17 @@ mod tests {
     }
 
     #[test]
-    fn an_output_folder_is_used_once_by_the_start_that_covers_its_file() {
+    fn an_output_folder_is_used_only_by_the_start_of_its_own_launch_and_only_once() {
         let outputs = RunOutputs::default();
-        outputs.register(&source("a", Some("/a")), Path::new("/results"));
-        outputs.register(&source("b", Some("/b")), Path::new("/other"));
-        // A file nobody asked for gets nothing; the others get their own folder.
-        let taken = outputs.take(&["/a".into(), "/b".into(), "/z".into()]);
+        outputs.register("L1", &source("a", Some("/a")), Path::new("/results"));
+        outputs.register("L1", &source("b", Some("/b")), Path::new("/other"));
+        outputs.register("L2", &source("c", Some("/c")), Path::new("/third"));
+        // The launch's own start: its files get their folders; a file of another launch
+        // gets nothing, and its folder is gone too (that start was not the launch's).
+        let taken = outputs.take(
+            &["L1".into()],
+            &["/a".into(), "/b".into(), "/c".into(), "/z".into()],
+        );
         assert_eq!(
             taken,
             HashMap::from([
@@ -499,14 +601,228 @@ mod tests {
                 ("/b".to_owned(), PathBuf::from("/other")),
             ])
         );
-        // Used once: a later run of the same file goes where the user set.
-        assert!(outputs.take(&["/a".into(), "/b".into()]).is_empty());
+        assert!(outputs
+            .take(
+                &["L1".into(), "L2".into()],
+                &["/a".into(), "/b".into(), "/c".into()]
+            )
+            .is_empty());
+    }
+
+    #[test]
+    fn a_start_by_hand_drops_the_folder_a_launch_asked_for() {
+        let outputs = RunOutputs::default();
+        outputs.register("L1", &source("a", Some("/a")), Path::new("/results"));
+        assert!(outputs.take(&[], &["/a".into()]).is_empty());
+        // The launch's own start comes too late: the folder is gone.
+        assert!(outputs.take(&["L1".into()], &["/a".into()]).is_empty());
+    }
+
+    #[test]
+    fn removing_the_media_drops_the_folder() {
+        let outputs = RunOutputs::default();
+        outputs.register("L1", &source("a", Some("/a")), Path::new("/results"));
+        outputs.register("L1", &source("b", Some("/b")), Path::new("/results"));
+        outputs.forget("/a");
+        assert_eq!(
+            outputs
+                .take(&["L1".into()], &["/a".into(), "/b".into()])
+                .len(),
+            1
+        );
+        outputs.register("L1", &source("a", Some("/a")), Path::new("/results"));
+        outputs.clear();
+        assert!(outputs.take(&["L1".into()], &["/a".into()]).is_empty());
     }
 
     #[test]
     fn a_file_that_does_not_exist_gets_no_output_folder() {
         let outputs = RunOutputs::default();
-        outputs.register(&source("a", None), Path::new("/results"));
-        assert!(outputs.take(&["a".into()]).is_empty());
+        outputs.register("L1", &source("a", None), Path::new("/results"));
+        assert!(outputs.take(&["L1".into()], &["a".into()]).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_the_temporary_file_used_to_be_is_never_written_through() {
+        let folder = tempfile::tempdir().unwrap();
+        let victim = folder.path().join("victim.txt");
+        fs::write(&victim, b"precious").unwrap();
+        let path = folder.path().join("r.localsr-result.json");
+        // The old fixed name of the temporary file, and the new pattern with a guess.
+        std::os::unix::fs::symlink(&victim, folder.path().join("r.localsr-result.json.tmp"))
+            .unwrap();
+        std::os::unix::fs::symlink(&victim, folder.path().join(".r.localsr-result.json.tmp"))
+            .unwrap();
+        write_report(&path, &compose(&[], &HashMap::new())).unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"precious");
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["state"], "finished");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_result_file_that_is_a_link_or_a_folder_is_refused_and_left_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let victim = folder.path().join("victim.txt");
+        fs::write(&victim, b"precious").unwrap();
+        let link = folder.path().join("l.localsr-result.json");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert!(write_report(&link, &compose(&[], &HashMap::new())).is_err());
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read(&victim).unwrap(), b"precious");
+        let dangling = folder.path().join("d.localsr-result.json");
+        std::os::unix::fs::symlink(folder.path().join("new-file"), &dangling).unwrap();
+        assert!(write_report(&dangling, &compose(&[], &HashMap::new())).is_err());
+        assert!(!folder.path().join("new-file").exists());
+        let directory = folder.path().join("f.localsr-result.json");
+        fs::create_dir(&directory).unwrap();
+        assert!(write_report(&directory, &compose(&[], &HashMap::new())).is_err());
+        // Nothing is left behind.
+        let mut names: Vec<_> = fs::read_dir(folder.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "d.localsr-result.json",
+                "f.localsr-result.json",
+                "l.localsr-result.json",
+                "victim.txt"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_result_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("r.localsr-result.json");
+        write_report(&path, &compose(&[], &HashMap::new())).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    mod launches {
+        use super::*;
+        use crate::paths::AppPaths;
+
+        struct Launch {
+            _directory: tempfile::TempDir,
+            root: PathBuf,
+            state: Arc<AppState>,
+            photo: PathBuf,
+            policy: LaunchPolicy,
+        }
+
+        /// A profile in a temporary folder whose home is that folder too.
+        fn launch() -> Launch {
+            let directory = tempfile::tempdir().unwrap();
+            let root = fs::canonicalize(directory.path()).unwrap();
+            let state = Arc::new(AppState::from_paths(AppPaths::under(&root.join("app"))).unwrap());
+            let photo = root.join("photo.tif");
+            fs::write(&photo, b"x").unwrap();
+            let policy = LaunchPolicy {
+                token: None,
+                home: vec![root.clone()],
+                temp: Vec::new(),
+            };
+            Launch {
+                _directory: directory,
+                root,
+                state,
+                photo,
+                policy,
+            }
+        }
+
+        fn intent(photo: &Path, output_dir: &Path, auto_start: bool) -> LaunchIntent {
+            LaunchIntent {
+                files: vec![photo.to_string_lossy().into_owned()],
+                auto_start,
+                output_dir: Some(output_dir.to_string_lossy().into_owned()),
+                ..LaunchIntent::default()
+            }
+        }
+
+        fn canonical(path: &Path) -> String {
+            fs::canonicalize(path)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        }
+
+        #[test]
+        fn a_launch_makes_no_folder_and_grants_nothing_for_the_session() {
+            let launch = launch();
+            let folder = launch.root.join("made").join("deeper");
+            let mut intent = intent(&launch.photo, &folder, true);
+            handle_launch(&launch.state, &mut intent, &launch.policy);
+            assert!(!launch.root.join("made").exists());
+            assert!(launch.state.grants.check_output_folder(&folder).is_err());
+            assert!(launch
+                .state
+                .grants
+                .check_output_folder(&folder.join("sub"))
+                .is_err());
+            let launch_id = intent.launch_id.clone().unwrap();
+            let taken = launch
+                .state
+                .run_outputs
+                .take(&[launch_id], &[canonical(&launch.photo)]);
+            assert_eq!(taken[&canonical(&launch.photo)], folder);
+        }
+
+        #[test]
+        fn a_launch_that_does_not_start_by_itself_gets_no_folder() {
+            let launch = launch();
+            let mut intent = intent(&launch.photo, &launch.root.join("results"), false);
+            handle_launch(&launch.state, &mut intent, &launch.policy);
+            assert_eq!(intent.launch_id, None);
+            assert!(launch
+                .state
+                .run_outputs
+                .take(&[], &[canonical(&launch.photo)])
+                .is_empty());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn root_and_a_link_to_a_system_or_hidden_folder_are_refused_at_launch() {
+            let launch = launch();
+            let hidden = launch.root.join(".ssh");
+            fs::create_dir(&hidden).unwrap();
+            std::os::unix::fs::symlink("/etc", launch.root.join("to-etc")).unwrap();
+            std::os::unix::fs::symlink(&hidden, launch.root.join("to-ssh")).unwrap();
+            for folder in [
+                PathBuf::from("/"),
+                launch.root.clone(),
+                hidden.clone(),
+                launch.root.join("to-etc"),
+                launch.root.join("to-etc").join("new"),
+                launch.root.join("to-ssh"),
+            ] {
+                let mut intent = intent(&launch.photo, &folder, true);
+                handle_launch(&launch.state, &mut intent, &launch.policy);
+                let taken = launch
+                    .state
+                    .run_outputs
+                    .take(&[intent.launch_id.unwrap()], &[canonical(&launch.photo)]);
+                assert!(taken.is_empty(), "{}", folder.display());
+                assert!(launch
+                    .state
+                    .grants
+                    .check_output_folder(Path::new("/usr/local"))
+                    .is_err());
+            }
+        }
     }
 }

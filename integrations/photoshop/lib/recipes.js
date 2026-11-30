@@ -3,11 +3,33 @@
 
 const { MAX_RECIPE_NAME } = require('./runfile');
 
-/** Where LocalSR keeps its settings (an installed copy; a portable copy keeps them beside itself). */
-function settingsPath(platform, home) {
-  if (platform === 'win32') return `${home.replace(/[\\/]+$/, '')}\\AppData\\Local\\LocalSR\\next\\settings.json`;
-  if (platform === 'darwin') return `${home.replace(/\/+$/, '')}/Library/Application Support/LocalSR/next/settings.json`;
+/**
+ * LocalSR's profile folder: the one an installed copy uses. A portable copy keeps its own
+ * beside itself, which the plugin cannot find.
+ */
+function profileFolder(platform, home) {
+  if (platform === 'win32') return `${home.replace(/[\\/]+$/, '')}\\AppData\\Local\\LocalSR\\next`;
+  if (platform === 'darwin') return `${home.replace(/\/+$/, '')}/Library/Application Support/LocalSR/next`;
   return null;
+}
+
+function inProfile(platform, home, name) {
+  const folder = profileFolder(platform, home);
+  if (!folder) return null;
+  return `${folder}${platform === 'win32' ? '\\' : '/'}${name}`;
+}
+
+/** Where LocalSR keeps its settings. */
+function settingsPath(platform, home) {
+  return inProfile(platform, home, 'settings.json');
+}
+
+/**
+ * Where LocalSR keeps the token that the plugin copies into its run files (LocalSR makes it
+ * the first time it starts; docs/design/adobe-plugins.md, "Security").
+ */
+function tokenPath(platform, home) {
+  return inProfile(platform, home, 'plugin-token');
 }
 
 /** The names of the saved recipes, in LocalSR's order. Anything unreadable gives none. */
@@ -38,4 +60,4 @@ function choiceList(names) {
   ];
 }
 
-module.exports = { settingsPath, recipeNames, choiceList };
+module.exports = { settingsPath, tokenPath, recipeNames, choiceList };

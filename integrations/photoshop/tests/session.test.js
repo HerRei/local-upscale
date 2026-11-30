@@ -4,12 +4,18 @@ const assert = require('node:assert/strict');
 const { enhanceDocument } = require('../lib/session');
 
 /** A stand-in for Photoshop, the file system and LocalSR, with a log of what was asked. */
-function world({ launch = { ok: true }, host = 'works' } = {}) {
+const TOKEN = '0123456789abcdef'.repeat(4);
+
+function world({ launch = { ok: true }, host = 'works', token = TOKEN } = {}) {
   const files = new Map();
   const log = [];
   let time = 0;
   let hostStep = 0;
   const deps = {
+    async readToken() {
+      log.push('token');
+      return token;
+    },
     async createSessionFolder() {
       log.push('folder');
       return { path: '/tmp/session' };
@@ -75,6 +81,7 @@ test('the open document goes out, comes back as a new document, and the temporar
   assert.equal(result.message, 'Done.');
   assert.deepEqual(deps.request, {
     version: 1,
+    plugin_token: TOKEN,
     files: ['/tmp/session/Holiday.tif'],
     auto_start: true,
     preset: 'best',
@@ -133,4 +140,12 @@ test('an error in Photoshop reaches the caller before LocalSR is involved', asyn
   };
   await assert.rejects(() => enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document' }), /could not be saved/);
   assert.ok(!log.some((line) => line.startsWith('launch')));
+});
+
+test('without LocalSR\'s token nothing is exported or launched, and the user is told why', async () => {
+  const { deps, log } = world({ token: null });
+  const result = await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document' });
+  assert.equal(result.outcome, 'no-token');
+  assert.match(result.message, /Open LocalSR once/);
+  assert.deepEqual(log, ['token']);
 });

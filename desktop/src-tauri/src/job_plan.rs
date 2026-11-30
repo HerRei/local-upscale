@@ -916,6 +916,7 @@ pub fn build_start_input(
             fixes: settings.fixes.clone(),
         }),
         media_ids: request.media_ids.clone(),
+        launch_ids: Vec::new(),
         batch_mode: request.batch_mode,
         task: request.task.to_owned(),
         video_task: video_task.to_owned(),

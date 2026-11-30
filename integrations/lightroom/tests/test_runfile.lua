@@ -3,8 +3,11 @@ local Json = require 'Json'
 local RunFile = require 'RunFile'
 local test, eq = H.test, H.eq
 
+local TOKEN = string.rep('0123456789abcdef', 4)
+
 local function options(extra)
   local base = {
+    token = TOKEN,
     files = { { path = '/Users/me/Pictures/2026/IMG_0001.tif' }, { path = '/tmp/LocalSR-1/IMG_0002.tif', outputDir = '/Users/me/Pictures/2026' } },
     choice = { kind = 'preset', value = 'best' },
     resultFile = '/tmp/LocalSR-1/progress.localsr-result.json',
@@ -17,7 +20,7 @@ end
 test('builds the request as the host documents it', function()
   local request = RunFile.build(options())
   eq(request, {
-    version = 1, auto_start = true, preset = 'best',
+    version = 1, plugin_token = TOKEN, auto_start = true, preset = 'best',
     files = { '/Users/me/Pictures/2026/IMG_0001.tif', { path = '/tmp/LocalSR-1/IMG_0002.tif', output_dir = '/Users/me/Pictures/2026' } },
     result_file = '/tmp/LocalSR-1/progress.localsr-result.json',
     output_dir = '/Users/me/Pictures/LocalSR Results',
@@ -59,4 +62,29 @@ test('Windows paths and non-ASCII names survive serialisation', function()
   eq(text:sub(-1), '\n')
   eq(Json.decode(text).files[1], { path = 'C:\\Users\\M\195\188ller\\Temp\\a b.tif', output_dir = 'D:\\Photos\\2026' })
   H.truthy(text:find('C:\\\\Users\\\\M\195\188ller', 1, true))
+end)
+
+test('the request carries LocalSR\'s token, and is not made without it', function()
+  H.throws(function() RunFile.build(options({ token = false })) end, 'token')
+  H.throws(function() RunFile.build(options({ token = 'abc' })) end, 'token')
+  eq(RunFile.parseToken(TOKEN .. '\n'), TOKEN)
+  eq(RunFile.parseToken('  ' .. TOKEN .. '\r\n'), TOKEN)
+  for _, wrong in ipairs({ '', TOKEN:sub(2), TOKEN .. '0', TOKEN:upper(), 'x' .. TOKEN:sub(2), TOKEN .. ' x' }) do
+    eq(RunFile.parseToken(wrong), nil, wrong)
+  end
+  eq(RunFile.parseToken(nil), nil)
+end)
+
+test('at most 1000 files and 100 output folders, as LocalSR takes them', function()
+  local files = {}
+  for index = 1, 1001 do files[index] = { path = '/p/' .. index .. '.tif' } end
+  H.throws(function() RunFile.build(options({ files = files, outputDir = false })) end, '1000')
+  files[1001] = nil
+  eq(#RunFile.build(options({ files = files, outputDir = false })).files, 1000)
+  local spread = {}
+  for index = 1, 101 do spread[index] = { path = '/p/' .. index .. '.tif', outputDir = '/Users/me/' .. index } end
+  H.throws(function() RunFile.build(options({ files = spread, outputDir = false })) end, '100 folders')
+  spread[101] = nil
+  eq(#RunFile.build(options({ files = spread, outputDir = false })).files, 100)
+  H.throws(function() RunFile.build(options({ files = spread })) end, '100 folders')
 end)

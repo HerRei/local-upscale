@@ -705,6 +705,7 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
     let _ = stale;
     if let Some(media) = existing {
         state.grants.revoke_media_file(Path::new(&media.path));
+        state.run_outputs.forget(&media.path);
     }
     crate::repair_mask::remove_masks_of(
         &crate::repair_mask::masks_root(&state.paths.next_root),
@@ -757,6 +758,7 @@ pub(crate) fn clear_media_checked(state: &AppState) -> AppResult<()> {
     ensure_queue_idle(state)?;
     clear_all_media_and_previews(state)?;
     state.grants.clear_media();
+    state.run_outputs.clear();
     crate::repair_mask::remove_all_masks(&crate::repair_mask::masks_root(&state.paths.next_root));
     Ok(())
 }
@@ -7142,8 +7144,10 @@ pub(crate) fn patch_plan(
     })
 }
 
-/// The folders that a launch asked for the files of this start, by media id, checked like
-/// the output folder (`run_report.rs`).
+/// The folders that a launch asked for the files of this start, by media id: only in the
+/// launch's own automatic start (`input.launch_ids`). Any start forgets the folders asked for
+/// its files (`RunOutputs::take`). The folder was checked when the launch arrived and is made
+/// now; it must still resolve to the same place, so a link put there since is refused.
 fn launch_output_directories(
     state: &AppState,
     input: &StartBatchInput,
@@ -7159,6 +7163,7 @@ fn launch_output_directories(
         paths
     };
     let asked = state.run_outputs.take(
+        &input.launch_ids,
         &paths
             .iter()
             .map(|(_, path)| path.clone())
@@ -7166,13 +7171,25 @@ fn launch_output_directories(
     );
     let mut folders = std::collections::HashMap::new();
     for (id, path) in paths {
-        if let Some(directory) = asked.get(&path) {
-            let prepared = prepare_output_directory(state, &directory.to_string_lossy())?;
+        if let Some(folder) = asked.get(&path) {
+            let prepared = prepare_launch_folder(folder)?;
             check_output_room(&prepared, input, platform_path_limit())?;
             folders.insert(id, prepared);
         }
     }
     Ok(folders)
+}
+
+fn prepare_launch_folder(folder: &Path) -> AppResult<PathBuf> {
+    fs::create_dir_all(folder)?;
+    let canonical = fs::canonicalize(folder)?;
+    if canonical != folder || !canonical.is_dir() {
+        return Err(AppError::Validation(format!(
+            "The output folder {} that the plugin asked for has changed since. Start the photos again from the plugin.",
+            folder.display()
+        )));
+    }
+    Ok(canonical)
 }
 
 fn prepare_output_directory(state: &AppState, requested: &str) -> AppResult<PathBuf> {

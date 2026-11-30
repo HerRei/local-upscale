@@ -6,7 +6,8 @@
 const { safeFileName, toFileUrl } = require('./paths');
 const { launchRunFile } = require('./launch');
 const { fitPercent, placeDescriptor } = require('./placement');
-const { settingsPath } = require('./recipes');
+const { settingsPath, tokenPath } = require('./recipes');
+const { parseToken } = require('./runfile');
 
 function createAdapter({ photoshop, uxp, os }) {
   const { app, core, action } = photoshop;
@@ -25,6 +26,18 @@ function createAdapter({ photoshop, uxp, os }) {
       try {
         const entry = await entryAt(path);
         return await entry.read();
+      } catch {
+        return null;
+      }
+    },
+
+    /** LocalSR's plugin token, or null when LocalSR has not made one (or it is unreadable). */
+    async readToken() {
+      const path = tokenPath(os.platform(), os.homedir());
+      if (!path) return null;
+      try {
+        const entry = await entryAt(path);
+        return parseToken(await entry.read());
       } catch {
         return null;
       }

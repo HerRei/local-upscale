@@ -17,6 +17,7 @@ local LrView = import 'LrView'
 
 local Paths = require 'Paths'
 local Recipes = require 'Recipes'
+local RunFile = require 'RunFile'
 local Session = require 'Session'
 
 local platform = WIN_ENV and 'win' or 'mac'
@@ -53,6 +54,14 @@ local function savedRecipeNames()
   local path = Recipes.settingsPath(platform, home)
   local text = path and readText(path)
   return text and Recipes.names(text) or {}
+end
+
+-- The token LocalSR keeps in its profile; run files without it only add their files.
+local function pluginToken()
+  local home = LrPathUtils.getStandardFilePath('home')
+  local path = Recipes.tokenPath(platform, home)
+  local text = path and readText(path)
+  return text and RunFile.parseToken(text) or nil
 end
 
 local function newSessionFolder()
@@ -261,6 +270,7 @@ LrTasks.startAsyncTask(function()
       stack = wanted.stack,
       choice = wanted.choice,
       appPath = prefs.appPath,
+      token = pluginToken(),
     })
     scope:done()
     local failed = result.imported == 0 or #result.problems > 0

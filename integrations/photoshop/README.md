@@ -23,8 +23,8 @@ is needed only to list the plugin in the Marketplace.
 | `lib/ps_adapter.js` | the only code that calls Photoshop and UXP |
 | `lib/runfile.js`, `lib/report.js`, `lib/launch.js`, `lib/recipes.js`, `lib/placement.js`, `lib/paths.js` | request file, progress file, opening LocalSR, recipe names, layer fit, paths |
 
-Permissions: `localFileSystem: fullAccess` (LocalSR's settings and results are outside UXP's
-sandbox) and `launchProcess.extensions: [".localsr-run"]`.
+Permissions: `localFileSystem: fullAccess` (LocalSR's settings, its plugin token and the
+results are outside UXP's sandbox) and `launchProcess.extensions: [".localsr-run"]`.
 
 ## Tests
 
@@ -32,8 +32,8 @@ sandbox) and `launchProcess.extensions: [".localsr-run"]`.
 cd integrations/photoshop && node --test tests/*.test.js
 ```
 
-42 tests: paths for both systems, the request file, the progress file and the wait loop
-(with a fake clock), the recipe list, the whole round trip against a fake Photoshop and
+47 tests: paths for both systems, the request file and LocalSR's plugin token, the progress
+file and the wait loop (with a fake clock), the recipe list, the whole round trip against a fake Photoshop and
 LocalSR, the Photoshop calls against stubs, and a check of `manifest.json` against the
 manifest v5 rules as we read them (`tests/manifest_check.js`; not Adobe's validator).
 

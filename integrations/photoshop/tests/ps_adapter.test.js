@@ -82,3 +82,20 @@ test('the run file is opened through the shell', async () => {
   assert.equal(result.ok, true);
   assert.equal(calls.find((c) => c[0] === 'openPath')[1], '/tmp/s/request.localsr-run');
 });
+
+test('the plugin token is read from LocalSR\'s profile, and anything else is no token', async () => {
+  const token = '0123456789abcdef'.repeat(4);
+  const { calls, entries, adapter } = stubs();
+  const url = 'file:/Users/me/Library/Application%20Support/LocalSR/next/plugin-token';
+  entries.set(url, { read: async () => `${token}\n` });
+  assert.equal(await adapter.readToken(), token);
+  assert.ok(calls.some((call) => call[0] === 'url' && call[1] === url));
+  entries.set(url, { read: async () => 'not a token' });
+  assert.equal(await adapter.readToken(), null);
+  const missing = createAdapter({
+    photoshop: { app: {}, core: {}, action: {} },
+    uxp: { shell: {}, storage: { localFileSystem: { getEntryWithUrl: async () => { throw new Error('no such file'); } } } },
+    os: { platform: () => 'win32', homedir: () => 'C:\\Users\\me' },
+  });
+  assert.equal(await missing.readToken(), null);
+});

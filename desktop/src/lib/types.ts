@@ -941,6 +941,8 @@ export interface WorkerEnvelope {
 export interface StartBatchInput {
   ui?: ResultUi;
   media_ids: string[];
+  /** The launches whose own automatic start this is (`LaunchIntent.launch_id`). */
+  launch_ids?: string[];
   batch_mode: boolean;
   task: TaskKind;
   video_task?: 'upscale' | 'denoise';
@@ -1106,6 +1108,10 @@ export interface LaunchIntent {
   // Host-side only: where the results go and where the progress file is written.
   result_file?: string | null;
   output_dir?: string | null;
+  /** A request file without LocalSR's plugin token was opened: only its files were added. */
+  untrusted_run_file?: boolean;
+  /** Names the launch whose own automatic start may use the folders it asked for. */
+  launch_id?: string | null;
 }
 
 export interface IntegrationStatus {

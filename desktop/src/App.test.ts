@@ -4707,6 +4707,71 @@ describe('LocalSR desktop interface', () => {
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ batch_mode: true }));
   });
 
+  it('names the launches whose own start it is, so only it uses the folders they asked for', async () => {
+    const current = readySnapshot();
+    current.settings.task = 'upscale';
+    current.settings.selected_model_id = current.catalog.models.find(
+      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+    )!.model_id;
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.addMedia.mockImplementation(async (paths: string[]) => {
+      for (const path of paths) {
+        const id = path.split('/').at(-1)!.replace('.png', '');
+        current.media.push(image(id, current.media.length === 0));
+      }
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+      current.settings = structuredClone(settings);
+    });
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/private/first.png'], preset: null, recipe: null, auto_start: true, launch_id: 'L1' },
+        { files: ['/private/second.png'], preset: null, recipe: null, auto_start: true, launch_id: 'L2' },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ media_ids: ['first', 'second'], launch_ids: ['L1', 'L2'] }),
+    );
+  });
+
+  it('says so when a request file without the plugin token only added its files', async () => {
+    const current = readySnapshot();
+    current.settings.task = 'upscale';
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.addMedia.mockImplementation(async (paths: string[]) => {
+      for (const path of paths) {
+        const id = path.split('/').at(-1)!.replace('.png', '');
+        current.media.push(image(id, current.media.length === 0));
+      }
+    });
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/private/downloaded.png'],
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          untrusted_run_file: true,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    expect(await screen.findByText(/does not carry LocalSR’s plugin token/)).toBeTruthy();
+    expect(api.addMedia).toHaveBeenCalledWith(['/private/downloaded.png'], false);
+    expect(api.startJobs).not.toHaveBeenCalled();
+  });
+
   it('keeps separately forwarded mixed media but cancels automatic processing', async () => {
     const current = readySnapshot();
     current.settings.task = 'upscale';

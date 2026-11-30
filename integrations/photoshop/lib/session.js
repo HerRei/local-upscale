@@ -5,10 +5,14 @@
 
 const { RESULT_FILE_SUFFIX, joinPath } = require('./paths');
 const { buildRunRequest, serializeRunFile } = require('./runfile');
+
+const NO_TOKEN_MESSAGE =
+  'LocalSR’s plugin token was not found. Open LocalSR once, then try again. (The plugin works with an installed LocalSR, not with a portable copy.)';
 const { watchReport, summarize, usableResults, problems } = require('./report');
 
 /**
  * deps:
+ *   readToken() -> token | null              LocalSR's plugin token (lib/recipes.js tokenPath)
  *   createSessionFolder() -> {path}          a new empty folder for this run
  *   exportDocument(folderPath) -> {path, width, height}   the open document as a flat TIFF
  *   writeText(path, text), readText(path) -> text | null
@@ -23,6 +27,9 @@ const { watchReport, summarize, usableResults, problems } = require('./report');
  */
 async function enhanceDocument(deps, options) {
   const { status = () => {}, isCancelled = () => false } = options;
+  // Without the token LocalSR would only add the file and start nothing: say so now.
+  const token = await deps.readToken();
+  if (!token) return { outcome: 'no-token', opened: [], problems: [], message: NO_TOKEN_MESSAGE };
   status('Preparing the document…', 0);
   const folder = await deps.createSessionFolder();
   const exported = await deps.exportDocument(folder.path);
@@ -30,6 +37,7 @@ async function enhanceDocument(deps, options) {
   const resultFile = joinPath(folder.path, `progress${RESULT_FILE_SUFFIX}`);
   const runFile = joinPath(folder.path, 'request.localsr-run');
   const request = buildRunRequest({
+    token,
     files: [exported.path],
     choice: options.choice,
     resultFile,

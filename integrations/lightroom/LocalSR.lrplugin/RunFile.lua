@@ -8,6 +8,20 @@ local RunFile = {}
 RunFile.EXTENSION = 'localsr-run'
 RunFile.RESULT_SUFFIX = '.localsr-result.json'
 RunFile.MAX_RECIPE_NAME = 60
+RunFile.MAX_FILES = 1000
+RunFile.MAX_FOLDERS = 100
+
+--- The token in the text of LocalSR's token file, or nil when it is not one.
+function RunFile.parseToken(text)
+  if type(text) ~= 'string' then
+    return nil
+  end
+  local token = text:match('^%s*(%x+)%s*$')
+  if token == nil or #token ~= 64 or token:find('[A-F]') then
+    return nil
+  end
+  return token
+end
 
 --- What a picker choice asks of LocalSR. choice.kind: 'app', 'preset' (value quick or best)
 --- or 'recipe' (value is a saved recipe's name). Returns preset, recipe or nil, message.
@@ -32,15 +46,35 @@ function RunFile.selection(choice)
   error('Unknown choice: ' .. tostring(choice.kind), 0)
 end
 
---- The table of a run file (version 1). `options`: files (list of {path=, outputDir=}),
---- choice, resultFile, outputDir (default for files without their own). Raises an error
---- for anything LocalSR would drop.
+--- The table of a run file (version 1). `options`: token (LocalSR's plug-in token), files
+--- (list of {path=, outputDir=}), choice, resultFile, outputDir (default for files without
+--- their own). Raises an error for anything LocalSR would drop.
 function RunFile.build(options)
+  if RunFile.parseToken(options.token) == nil then
+    error('LocalSR\'s plug-in token is missing.', 0)
+  end
   local files = options.files
   if type(files) ~= 'table' or #files == 0 then
     error('There is nothing to process.', 0)
   end
-  local result = { version = 1, auto_start = options.autoStart ~= false, files = {} }
+  if #files > RunFile.MAX_FILES then
+    error('LocalSR takes up to ' .. RunFile.MAX_FILES .. ' photos at a time.', 0)
+  end
+  local folders, folderCount = {}, 0
+  local function countFolder(folder)
+    if folder and not folders[folder] then
+      folders[folder] = true
+      folderCount = folderCount + 1
+    end
+  end
+  countFolder(options.outputDir)
+  for _, file in ipairs(files) do
+    countFolder(file.outputDir)
+  end
+  if folderCount > RunFile.MAX_FOLDERS then
+    error('LocalSR saves results in up to ' .. RunFile.MAX_FOLDERS .. ' folders at a time. Select photos from fewer folders.', 0)
+  end
+  local result = { version = 1, plugin_token = options.token, auto_start = options.autoStart ~= false, files = {} }
   for index, file in ipairs(files) do
     if not Paths.isAbsolute(file.path) then
       error('Not an absolute path: ' .. tostring(file.path), 0)

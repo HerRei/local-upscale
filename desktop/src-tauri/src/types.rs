@@ -1603,6 +1603,10 @@ pub struct StartBatchInput {
     #[serde(default)]
     pub ui: Option<crate::results::ResultUi>,
     pub media_ids: Vec<String>,
+    /// The launches whose own automatic start this is (`LaunchIntent::launch_id`): only
+    /// such a start sends files to the output folders those launches asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_ids: Vec<String>,
     pub batch_mode: bool,
     pub task: String,
     #[serde(default = "default_video_task")]

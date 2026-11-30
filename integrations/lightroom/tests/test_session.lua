@@ -86,7 +86,7 @@ local photos = {
 }
 
 local function run(w, extra)
-  local options = { photos = photos, source = 'edits', placement = 'beside', stack = true, choice = { kind = 'preset', value = 'best' }, appPath = '', poll = 1, ackTimeout = 5 }
+  local options = { photos = photos, source = 'edits', placement = 'beside', stack = true, choice = { kind = 'preset', value = 'best' }, appPath = '', poll = 1, ackTimeout = 5, token = string.rep('ab', 32) }
   for key, value in pairs(extra or {}) do options[key] = value end
   return Session.run(w.deps, options)
 end
@@ -108,6 +108,7 @@ test('each result is saved in the folder of its original, imported and stacked, 
     { path = '/tmp/LocalSR-1/IMG_0002.tif', output_dir = '/Users/me/2027' },
   })
   eq(w.request.preset, 'best')
+  eq(w.request.plugin_token, string.rep('ab', 32))
   eq(w.request.result_file, '/tmp/LocalSR-1/progress.localsr-result.json')
   eq(w.imported[1].path, '/Users/me/2026/IMG_0001_upscaled_4x.png')
   eq(w.imported[1].photo, photos[1])
@@ -205,4 +206,22 @@ test('the user is told the path is the problem when it cannot be quoted', functi
   local result = run(w)
   eq(result.outcome, 'launch-failed')
   H.truthy(result.message:find('percent'))
+end)
+
+test('without LocalSR\'s token nothing is prepared or launched, and the user is told why', function()
+  local w = world()
+  local result = Session.run(w.deps, { photos = photos, source = 'edits', placement = 'beside', choice = { kind = 'app' }, poll = 1, ackTimeout = 5 })
+  eq(result.outcome, 'no-token')
+  H.truthy(result.message:find('Open LocalSR once'))
+  eq(w.log, {})
+end)
+
+test('more photos than LocalSR takes at once are refused before anything is launched', function()
+  local w = world()
+  local many = {}
+  for index = 1, 1001 do many[index] = { name = 'P' .. index, path = '/Users/me/2026/P' .. index .. '.dng', folder = '/Users/me/2026' } end
+  local result = run(w, { photos = many, source = 'original' })
+  eq(result.outcome, 'invalid')
+  H.truthy(result.message:find('1000'))
+  H.truthy(not has(w.log, 'execute'))
 end)

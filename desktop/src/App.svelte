@@ -672,6 +672,10 @@
   let autoStartTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingAutoStartIds: string[] = [];
   let stagedAutoStartIds: string[] = [];
+  // The launches those automatic starts belong to: only their own start may use the output
+  // folders they asked for (`LaunchIntent.launch_id`).
+  let pendingLaunchIds: string[] = [];
+  let stagedLaunchIds: string[] = [];
   let handlingLaunchIntents = false;
   let lastImageTask: Exclude<TaskKind, 'video'> = 'upscale';
   let upscalerBeforeSameSize = '';
@@ -4585,7 +4589,7 @@
     previewPane?.showPatchStep(fix);
   }
 
-  async function start(mediaIds?: string[]): Promise<void> {
+  async function start(mediaIds?: string[], launchIds: string[] = []): Promise<void> {
     const settled = await planClient.settled();
     if (settled.status === 'error') return;
     await tick();
@@ -4606,6 +4610,7 @@
       settings.task,
       mediaIds ? ids.length > 1 : settings.batch_mode,
     );
+    if (launchIds.length) input.launch_ids = launchIds;
     rememberedFailureIds = [];
     // The host takes no paint once a job waits: what was painted is sent first.
     await savePaints();
@@ -5145,6 +5150,12 @@
       page = 'preview';
       await refresh();
     }
+    if (intent.untrusted_run_file) {
+      showModal(
+        'Request file opened',
+        'This request file does not carry LocalSR’s plugin token, so only its files were added. Nothing was started, and no output folder or progress file from it is used.',
+      );
+    }
     const added = snapshot.media.filter((media) => !previousIds.has(media.id));
     const requested = intent.files.length
       ? snapshot.media.filter((media) => intent.files.includes(media.path))
@@ -5200,6 +5211,7 @@
     stagedAutoStartIds = Array.from(
       new Set([...stagedAutoStartIds, ...candidates.map((media) => media.id)]),
     );
+    if (intent.launch_id) stagedLaunchIds = [...new Set([...stagedLaunchIds, intent.launch_id])];
     if (stagedAutoStartIds.length > 1 && !settings.batch_mode) {
       updateSettings({ batch_mode: true });
     }
@@ -5209,7 +5221,9 @@
     autoStartTimer = setTimeout(() => {
       autoStartTimer = undefined;
       pendingAutoStartIds = [...new Set([...pendingAutoStartIds, ...stagedAutoStartIds])];
+      pendingLaunchIds = [...new Set([...pendingLaunchIds, ...stagedLaunchIds])];
       stagedAutoStartIds = [];
+      stagedLaunchIds = [];
       void maybeAutoStart();
     }, 300);
   }
@@ -5227,6 +5241,7 @@
     if (media.some((item) => item.probe_status === 'pending')) return;
     if (media.some((item) => item.probe_status === 'failed')) {
       pendingAutoStartIds = [];
+      pendingLaunchIds = [];
       if (!ffmpegNotice) {
         showModal(
           'Could not inspect requested media',
@@ -5237,6 +5252,7 @@
     }
     if (new Set(media.map((item) => item.kind)).size > 1) {
       pendingAutoStartIds = [];
+      pendingLaunchIds = [];
       showModal(
         'Mixed media needs two runs',
         'Images and videos use different tasks. They remain in the media list; choose one type and start it from LocalSR.',
@@ -5245,6 +5261,7 @@
     }
     if (media.some((item) => (settings.task === 'video') !== (item.kind === 'video'))) {
       pendingAutoStartIds = [];
+      pendingLaunchIds = [];
       showModal(
         'Task does not match the requested media',
         'The files remain in LocalSR. Choose a compatible task or recipe, then start them manually.',
@@ -5263,13 +5280,17 @@
       stepsReady;
     if (!ready) return;
     const mediaIds = [...pendingAutoStartIds];
+    const launchIds = [...pendingLaunchIds];
     pendingAutoStartIds = [];
-    await start(mediaIds);
+    pendingLaunchIds = [];
+    await start(mediaIds, launchIds);
   }
 
   function continueWithoutAutoStart(): void {
     pendingAutoStartIds = [];
     stagedAutoStartIds = [];
+    pendingLaunchIds = [];
+    stagedLaunchIds = [];
     if (autoStartTimer) clearTimeout(autoStartTimer);
   }
 
