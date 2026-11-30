@@ -8507,6 +8507,28 @@ mod lowlight {
     }
 
     #[test]
+    fn the_faces_model_is_no_primary_model() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        // The bundled catalog has no face model yet; a stand-in carries the purpose.
+        let mut model = catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == "cidnet_lowlight")
+            .unwrap()
+            .clone();
+        model.purposes = vec!["face_recovery".into()];
+        for task in ["denoise", "upscale", "video"] {
+            let refusal = validate_model_for_task(&model, task)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refusal.contains("the Faces model cannot be used as the primary model"),
+                "{task}: {refusal}"
+            );
+        }
+    }
+
+    #[test]
     fn low_light_alone_is_named_brightened() {
         let mut alone = brightened_alone(&["a"]);
         alone.output_format = "jpg".into();

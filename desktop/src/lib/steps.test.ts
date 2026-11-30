@@ -106,6 +106,18 @@ describe('step registry', () => {
     );
   });
 
+  it('names faces a model step a job adds by id, after the main model, on photos and videos', () => {
+    const faces = stepStage('faces')!;
+    expect(faces.placement).toBe('after_primary');
+    expect(faces.step.media).toEqual(['image', 'video']);
+    expect(faces.step.model_task).toBe('face_recovery');
+    expect(faces.step.required_feature).toBe('image_faces');
+    expect(faces.step.dev_only).toBe(false);
+    expect(validateStageParams('faces', { strength: 0.6 })).toBeNull();
+    expect(validateStageParams('faces', { strength: 1.5 })).not.toBeNull();
+    expect(validateStageParams('faces', { creativity: 2 })).not.toBeNull();
+  });
+
   it('names grain a step a job adds by id, after the main model, for developers only', () => {
     expect(stepStage('grain')).toEqual({
       step: STEPS.find((step) => step.id === 'grain'),
@@ -117,8 +129,8 @@ describe('step registry', () => {
     expect(grain.supports_mask).toBe(true);
     expect(grain.required_feature).toBe('image_grain');
     expect(STEPS.filter((step) => step.dev_only).map((step) => step.id)).toEqual(['grain']);
-    // grain, deinterlace, stabilise, repair, dereflect, lowlight and remove_background.
-    expect(STEP_LIMITS.max_step_stages).toBe(7);
+    // grain, deinterlace, stabilise, repair, dereflect, lowlight, remove_background and faces.
+    expect(STEP_LIMITS.max_step_stages).toBe(8);
     for (const id of ['upscale', 'noise', 'face_restore', 'deflicker', 'edit', 'missing']) {
       expect(stepStage(id)).toBeUndefined();
     }

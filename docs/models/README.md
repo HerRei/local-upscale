@@ -156,7 +156,7 @@ verified. LocalSR no longer lists, downloads or pairs them. A face model with cl
 return later through a separate path.
 
 See [model licenses](../model-licenses.md) for sources, provenance and restrictions
-for the full catalog, including NAFNet, FBCNN, Real-ESRGAN and the YuNet face detector.
+for the full catalog, including NAFNet, FBCNN, Real-ESRGAN and the face detector.
 Application licensing does not replace a model author's terms.
 
 ## Video and Labs

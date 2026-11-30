@@ -154,6 +154,19 @@ class VideoFixStage:
             object.__setattr__(self, "step_id", resolved)
 
 
+@dataclass(frozen=True)
+class VideoFacesConfig:
+    """The Faces step of a video: the face model and how much of its change is kept."""
+
+    model_path: str
+    model_info: object
+    strength: float = 1.0
+    # Frames between detector runs (the tracker follows each face in between), and a stand-in
+    # landmarker for tests; None builds the real one from the downloaded bundle.
+    detect_every: int = 6
+    landmarker: object | None = None
+
+
 # Keyframe spacing of the temporal video colour (see video_colour.colour_frames).
 COLOUR_KEYFRAME_INTERVAL = 12
 
@@ -203,6 +216,8 @@ class VideoJobConfig:
     # The worker resolves the initial codec before inference; retain retry intent.
     automatic_codec: bool = False
     preprocess_stages: tuple[VideoFixStage, ...] = ()
+    # Faces (core/faces): runs on every frame after the main model, SDR video only.
+    faces: VideoFacesConfig | None = None
     primary_time_factor: float = 1.0
     # Restore's own model as a fix: how much of its result is kept (1.0 is all of it).
     primary_strength: float = 1.0
@@ -674,6 +689,8 @@ def _run_video_frames(
         inference_started_at=inference_started_at,
         field_order=probe.field_order,
     )
+    if config.faces is not None and preserve_hdr and warning_callback is not None:
+        warning_callback("Faces was skipped: it does not run on HDR video that keeps its HDR.")
     # Build and validate the stage chain before loading any models.
     stages = build_video_stages(ctx)
 
@@ -696,6 +713,13 @@ def _run_video_frames(
             _SafeModelInfo(model_info, config.safe_memory),
         )
         # If face-aware mode is enabled, also pre-load the face model.
+        if config.faces is not None and not preserve_hdr:
+            engine.load_model(
+                config.faces.model_path,
+                config.device_str,
+                precision_str,
+                _SafeModelInfo(config.faces.model_info, config.safe_memory),
+            )
         if use_face_aware:
             engine.load_model(
                 config.face_model_path,

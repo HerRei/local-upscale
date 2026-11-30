@@ -131,9 +131,18 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   between its tiles on the Apple GPU, CUDA, ROCm and the CPU; on a DirectML or OpenVINO graphics
   card it runs as an ONNX program that cannot, so on a very noisy photo a faint step in tone can
   show on the tile borders there (seen on a Mac before it did this; not measured on Windows).
-- The two HAT face companions must be imported manually because their
-  checkpoint rights are unresolved. Video face processing reuses masks across
-  frames and is not motion tracking.
+- **Faces** (the step that restores each face with LocalSR's own face model; it appears with the
+  model) leaves a face alone when its eyes are closer than 20 px or when it is not among the 24
+  largest of a picture, and says so in the job's note. The detector (BlazeFace and the face mesh of
+  Google's Face Landmarker bundle) also answers to a painted or animal face now and then (an
+  animal in a daguerreotype counted as a face before its confidence limit was raised), to hats and
+  heavy occlusion by missing the face, and to faces turned more than about 60 degrees by giving
+  poor alignment. HDR video is not given to the step. On a video the faces are tracked (found every
+  sixth frame, followed in between, steadied and faded in and out); a face that leaves and returns
+  starts a new fade. The face model itself changes who a face looks like less than a generative
+  model does, but it can still alter a face on a bad source, which is why the strength can be
+  turned down. The two HAT face companions of earlier builds are gone and a user's own copy is not
+  used by Faces.
 - **Colour** (DDColor) works on photos and black-and-white videos; a video that
   already has colour skips it. Colour is refused on a video whose HDR is preserved.
   On DirectML and OpenVINO devices DDColor runs on the CPU, and on Apple Silicon

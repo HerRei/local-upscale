@@ -1,0 +1,328 @@
+"""Faces in video: tracking, steadied alignment, fades, and the per-frame restorer.
+
+A stand-in landmarker measures a face that moves along a known path with measurement noise, so the
+numbers can be compared with the truth; no detector files are needed.
+"""
+
+from __future__ import annotations
+
+import math
+import threading
+
+import numpy as np
+import pytest
+import torch
+
+from localsr.core.faces import landmarks as lm
+from localsr.core.faces.landmarks import DetectedFace, FaceLandmarker
+from localsr.core.faces.restore import FaceSettings
+from localsr.core.faces.track import FaceTracker, five_from, transform_of
+from localsr.core.faces.video import VideoFaceRestorer
+
+
+def _mesh_for(five: np.ndarray) -> np.ndarray:
+    """A 478-point mesh whose five alignment points are ``five`` (the eye contour and iris points
+    all sit on the eye centre, so their mean is the centre)."""
+    mesh = np.zeros((478, 3), np.float32)
+    mesh[:, :2] = five.mean(axis=0)
+    mesh[list(lm._EYE_A) + [lm._IRIS_A]] = [*five[0], 0]
+    mesh[list(lm._EYE_B) + [lm._IRIS_B]] = [*five[1], 0]
+    mesh[lm._NOSE_TIP] = [*five[2], 0]
+    mesh[lm._MOUTH_A] = [*five[3], 0]
+    mesh[lm._MOUTH_B] = [*five[4], 0]
+    return mesh
+
+
+class _Truth:
+    """A face that drifts across the frames, measured with noise."""
+
+    def __init__(self, noise: float, seed: int = 0, frames: int = 80) -> None:
+        self.rng = np.random.default_rng(seed)
+        self.noise = noise
+        self.frame = -1
+        self.frames = frames
+        self.visible = True
+
+    def true_five(self, frame: int) -> np.ndarray:
+        t = frame / self.frames
+        return five_from(
+            np.array([300 + 120 * t, 250 + 20 * math.sin(4 * t), math.log(0.6 + 0.2 * t), 0.15 * t])
+        )
+
+    def measured(self, frame: int) -> np.ndarray:
+        five = self.true_five(frame)
+        iod = float(np.linalg.norm(five[1] - five[0]))
+        return (five + self.rng.normal(0, self.noise * iod, five.shape)).astype(np.float32)
+
+
+class _Landmarker(FaceLandmarker):
+    def __init__(self, truth: _Truth) -> None:  # noqa: D107 - no bundle
+        self.truth = truth
+        self.detections = 0
+
+    def detect(self, rgb, *, min_face=32.0, threshold=0.5, refine=True):
+        self.detections += 1
+        if not self.truth.visible:
+            return []
+        five = self.truth.measured(self.truth.frame)
+        return [DetectedFace(box=(0, 0, 1, 1), score=0.9, five=five, mesh=_mesh_for(five))]
+
+    def mesh_at(self, rgb, crop_to_photo):
+        if not self.truth.visible:
+            return None
+        five = self.truth.measured(self.truth.frame)
+        return _mesh_for(five), 5.0
+
+
+def _frames(truth: _Truth, tracker: FaceTracker, count: int):
+    blank = np.zeros((10, 10, 3), np.float32)
+    for index in range(count):
+        truth.frame = index
+        yield tracker.update(blank)
+
+
+def _errors(sequence: np.ndarray, truth: np.ndarray) -> tuple[float, float]:
+    """Frame-to-frame jitter (rms of the first difference of the error) and tracking error (rms),
+    both in eye distances."""
+    residual = sequence - truth
+    iod = np.linalg.norm(truth[:, 1] - truth[:, 0], axis=1)
+    jitter = np.sqrt(
+        ((np.linalg.norm(np.diff(residual, axis=0), axis=2) / iod[1:, None]) ** 2).mean()
+    )
+    error = np.sqrt(((np.linalg.norm(residual, axis=2) / iod[:, None]) ** 2).mean())
+    return float(jitter), float(error)
+
+
+def test_the_tracker_holds_a_face_steadier_than_its_raw_measurements():
+    truth = _Truth(noise=0.02)
+    tracker = FaceTracker(_Landmarker(truth), min_face=40, detect_every=6)
+    smoothed, measured, exact = [], [], []
+    for index, tracks in enumerate(_frames(truth, tracker, 70)):
+        assert len(tracks) == 1
+        smoothed.append(tracks[0].smoothed)
+        measured.append(tracks[0].face.five)
+        exact.append(truth.true_five(index))
+    smoothed, measured, exact = map(np.array, (smoothed, measured, exact))
+    # Measured points carry a fixed per-person offset from the template's shape; the filter works
+    # on the fitted transform, so compare the fitted transform of both with the truth.
+    fitted_raw = np.array([five_from(transform_of(m)) for m in measured])
+    raw_jitter, raw_error = _errors(fitted_raw, exact)
+    jitter, error = _errors(smoothed, exact)
+    assert jitter < 0.6 * raw_jitter
+    # The price of the steadiness is a little lag on a fast move (here half an eye distance a second).
+    assert error < 0.05
+
+
+def test_the_tracker_follows_a_moving_face_without_lagging_more_than_a_little():
+    truth = _Truth(noise=0.0)
+    tracker = FaceTracker(_Landmarker(truth), min_face=40, detect_every=6)
+    last = None
+    for index, tracks in enumerate(_frames(truth, tracker, 70)):
+        last = (tracks[0].smoothed, truth.true_five(index))
+    iod = float(np.linalg.norm(last[1][1] - last[1][0]))
+    assert float(np.linalg.norm(last[0] - last[1], axis=1).mean()) < 0.03 * iod
+
+
+def test_the_detector_runs_only_at_the_cadence_and_not_for_a_face_that_is_tracked():
+    truth = _Truth(noise=0.01)
+    landmarker = _Landmarker(truth)
+    tracker = FaceTracker(landmarker, min_face=40, detect_every=10)
+    list(_frames(truth, tracker, 60))
+    assert landmarker.detections == 6
+    assert len(tracker.tracks) == 1
+
+
+def test_a_new_face_fades_in_and_a_lost_face_fades_out_then_goes():
+    truth = _Truth(noise=0.0)
+    tracker = FaceTracker(_Landmarker(truth), min_face=40, detect_every=3, fade_frames=6)
+    weights = []
+    for index in range(40):
+        truth.frame = index
+        truth.visible = 5 <= index < 20
+        tracks = tracker.update(np.zeros((10, 10, 3), np.float32))
+        weights.append(tracks[0].weight if tracks else 0.0)
+    assert weights[:6] == [0.0] * 5 + [pytest.approx(1 / 6)] or weights[5] == pytest.approx(1 / 6)
+    rise = [w for w in weights[5:12]]
+    assert all(b >= a for a, b in zip(rise, rise[1:], strict=False)) and rise[-1] == 1.0
+    assert weights[19] == 1.0
+    # Never a jump: each step changes the weight by at most one fade step.
+    assert max(abs(b - a) for a, b in zip(weights, weights[1:], strict=False)) <= 1 / 6 + 1e-9
+    assert weights[-1] == 0.0 and tracker.tracks == []
+
+
+def test_the_video_restorer_leaves_frames_without_faces_untouched_and_adds_the_change_on_faces():
+    truth = _Truth(noise=0.0, frames=30)
+    landmarker = _Landmarker(truth)
+    settings = FaceSettings(min_eye_distance=20.0)
+    restorer = VideoFaceRestorer(
+        landmarker, lambda crops: crops + 0.0, settings, detect_every=2, fade_frames=2
+    )
+    rng = np.random.default_rng(2)
+    frame = rng.random((500, 700, 3)).astype(np.float32)
+    # The identity model returns every frame exactly.
+    for index in range(10):
+        truth.frame = index
+        assert np.array_equal(restorer.process(frame), frame)
+    assert restorer.faces_restored >= 8
+
+    def sharpen(crops):
+        return np.clip(
+            crops + 0.05 * np.sign(np.sin(np.arange(512) * 2.1))[None, None, :, None], 0, 1
+        )
+
+    restorer = VideoFaceRestorer(landmarker, sharpen, settings, detect_every=2, fade_frames=2)
+    changes = []
+    for index in range(10):
+        truth.frame = index
+        out = restorer.process(frame)
+        changes.append(float(np.abs(out - frame).sum()))
+    # The strength ramps in over the fade and then holds steady: no pop from frame to frame.
+    assert changes[0] == 0.0 or changes[0] < changes[-1]
+    assert changes[-1] > 0
+    steady = changes[4:]
+    # (the face grows a few percent a frame in this clip, so the change grows with it)
+    assert max(abs(b - a) / a for a, b in zip(steady, steady[1:], strict=False)) < 0.06
+    truth.visible = False
+    for _ in range(12):
+        out = restorer.process(frame)
+    assert np.array_equal(out, frame)
+
+
+def test_the_restorers_memory_of_the_change_smooths_a_model_that_flickers():
+    truth = _Truth(noise=0.0, frames=30)
+    landmarker = _Landmarker(truth)
+    flip = [0]
+
+    def flicker(crops):
+        flip[0] += 1
+        sign = 1.0 if flip[0] % 2 else -1.0
+        pattern = np.sign(np.sin(np.arange(512) * 2.1))[None, None, :, None]
+        return np.clip(crops + sign * 0.06 * pattern, 0, 1)
+
+    frame = np.full((500, 700, 3), 0.5, np.float32)
+    swings = {}
+    for memory in (0.0, 0.5):
+        flip[0] = 0
+        restorer = VideoFaceRestorer(
+            landmarker, flicker, FaceSettings(), detect_every=2, fade_frames=1, change_memory=memory
+        )
+        outs = []
+        for index in range(14):
+            truth.frame = index
+            outs.append(restorer.process(frame))
+        swings[memory] = float(
+            np.mean([np.abs(b - a).mean() for a, b in zip(outs[6:], outs[7:], strict=False)])
+        )
+    assert swings[0.5] < 0.5 * swings[0.0]
+
+
+# ---- a whole video job -------------------------------------------------------------------------
+
+
+def _video_job(tmp_path, monkeypatch, *, texture: float, strength: float = 1.0, hdr=False):
+    """Run a short lossless clip through the real engine with a tiny 2x upscaler and, after it,
+    the Faces step with a tiny NAFNet and a stand-in landmarker that follows a moving face."""
+    from fractions import Fraction
+
+    import av
+    import spandrel.architectures.ESRGAN as esrgan
+    import spandrel.architectures.NAFNet.__arch.NAFNet_arch as nafnet
+    from safetensors.torch import save_file
+
+    from localsr.core.inference import InferenceEngine
+    from localsr.core.model_adapter import ModelAdapter
+    from localsr.core.video_io import decode_timed_frames
+    from localsr.core.video_pipeline import VideoFacesConfig, VideoJobConfig, run_video_job
+
+    width, height, frames, fps = 320, 240, 8, 12
+    source = tmp_path / "in.mp4"
+    rng = np.random.default_rng(4)
+    base = rng.integers(40, 200, (height, width, 3), dtype=np.uint8)
+    with av.open(str(source), mode="w", format="mp4") as container:
+        stream = container.add_stream("libvpx-vp9", rate=fps)
+        stream.width, stream.height, stream.pix_fmt = width, height, "yuv420p"
+        stream.options = {"lossless": "1", "lag-in-frames": "0"}
+        for index in range(frames):
+            frame = av.VideoFrame.from_ndarray(np.roll(base, index, axis=1), format="rgb24")
+            frame.pts, frame.time_base = index, Fraction(1, fps)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+
+    torch.manual_seed(2)
+    up = esrgan.ESRGAN(in_nc=3, out_nc=3, num_filters=8, num_blocks=1, scale=2).state_dict()
+    torch.save(up, tmp_path / "up.pth")
+    net = nafnet.NAFNet(
+        img_channel=3,
+        width=8,
+        middle_blk_num=1,
+        enc_blk_nums=[1, 1, 1, 2],
+        dec_blk_nums=[1, 1, 1, 1],
+    )
+    with torch.no_grad():
+        net.ending.bias.zero_()
+        net.ending.weight.mul_(texture) if texture else net.ending.weight.zero_()
+    save_file(
+        {k: v.contiguous() for k, v in net.state_dict().items()}, str(tmp_path / "face.safetensors")
+    )
+
+    adapter = ModelAdapter(allow_unverified_checkpoints=True)
+    engine = InferenceEngine(adapter)
+    truth = _Truth(noise=0.0, frames=frames)
+    # A face of 60 px between the eyes at the centre of the 2x output, which is the picture the
+    # Faces step sees (it runs after the main model).
+    still = five_from(np.array([320.0, 240.0, math.log(60 / 126.0), 0.0]))
+    truth.true_five = lambda frame: still
+    truth.measured = lambda frame: still.copy()
+    config = VideoJobConfig(
+        video_path=str(source),
+        model_path=str(tmp_path / "up.pth"),
+        output_video_path=str(tmp_path / "out.mkv"),
+        model_info=adapter.inspect(str(tmp_path / "up.pth")),
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=4,
+        safe_memory=False,
+        container="mkv",
+        video_codec="ffv1",
+        output_scale=2,
+        faces=VideoFacesConfig(
+            model_path=str(tmp_path / "face.safetensors"),
+            model_info=adapter.inspect(str(tmp_path / "face.safetensors")),
+            strength=strength,
+            detect_every=2,
+            landmarker=_Landmarker(truth),
+        ),
+    )
+    result = run_video_job(config, engine, threading.Event())
+    out = [np.asarray(f.rgb) for f in decode_timed_frames(str(tmp_path / "out.mkv"))]
+    return out, result
+
+
+def test_a_video_whose_faces_model_returns_its_input_comes_out_as_without_the_step(
+    tmp_path, monkeypatch
+):
+    with_step, _ = _video_job(tmp_path, monkeypatch, texture=0.0)
+    other = tmp_path / "plain"
+    other.mkdir()
+    # The same clip and upscaler with a zero-strength Faces step is the reference.
+    without, _ = _video_job(other, monkeypatch, texture=0.0, strength=0.0)
+    assert len(with_step) == len(without) == 8
+    for a, b in zip(with_step, without, strict=True):
+        assert np.array_equal(a, b)
+
+
+def test_a_video_with_a_face_model_changes_the_face_region_of_every_frame_and_nothing_else(
+    tmp_path, monkeypatch
+):
+    changed, _ = _video_job(tmp_path, monkeypatch, texture=40.0)
+    other = tmp_path / "plain"
+    other.mkdir()
+    reference, _ = _video_job(other, monkeypatch, texture=40.0, strength=0.0)
+    for index, (a, b) in enumerate(zip(changed, reference, strict=True)):
+        diff = np.abs(a.astype(np.int16) - b.astype(np.int16)).max(axis=2) > 0
+        if index >= 2:  # the change fades in over the first frames
+            assert diff[150:330, 220:420].sum() > 500
+        assert not diff[:30].any() and not diff[:, :60].any() and not diff[:, 580:].any()

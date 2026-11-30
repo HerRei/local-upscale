@@ -1,0 +1,92 @@
+[
+ {
+  "file": "single_portrait.jpg",
+  "size": [
+   577,
+   900
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File%3AClement_Vallandigham_-_Brady-Handy.jpg",
+  "title": "File:Clement Vallandigham - Brady-Handy.jpg",
+  "licence": "Public domain",
+  "creator": "Mathew Benjamin Brady",
+  "date": "between 1855 and 1865",
+  "credit": "Library of Congress Prints and Photographs Division. Brady-Handy Photograph Collection. http://hdl.loc.gov/loc.pnp/cwpbh.01194 . CALL NUMBER: LC-BH82- 4408 B <P&P>[P&P]",
+  "original_sha256": "9f7bb0ca4552926edf043ff5adb02a40c665fefb5cdddd0855f2975dbd5c1a20",
+  "note": "downscaled copy for tests"
+ },
+ {
+  "file": "two_faces.jpg",
+  "size": [
+   900,
+   750
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File%3AEzra_Bartlett_French_2017894583.tif",
+  "title": "File:Ezra Bartlett French 2017894583.tif",
+  "licence": "Public domain",
+  "creator": "Brady-Handy studio",
+  "date": "between 1865 and 1880",
+  "credit": "This image is available from the United States Library of Congress 's Prints and Photographs division under the digital ID cwpbh.04373 . This tag does not indicate the copyright status of the attached",
+  "original_sha256": "01f980ee2771ed06af662428a759f09a60915c4917fbbdfd82a1e5113c90c4d9",
+  "note": "downscaled copy for tests"
+ },
+ {
+  "file": "two_faces_colour.jpg",
+  "size": [
+   900,
+   867
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File%3A1860_Anonyme_Un_v%C3%A9t%C3%A9ran_et_sa_femme_Ambrotype_%28cropped%29.jpg",
+  "title": "File:1860 Anonyme Un v\u00e9t\u00e9ran et sa femme Ambrotype (cropped).jpg",
+  "licence": "Public domain",
+  "creator": "Unknown author Unknown author",
+  "date": "1860s",
+  "credit": "Archives de la photographie 1840-1940",
+  "original_sha256": "85c05a07a02fa23971a1452e8f3dd78a6dd55c891c1b2f89524841eca845ac8d",
+  "note": "downscaled copy for tests"
+ },
+ {
+  "file": "four_children.jpg",
+  "size": [
+   867,
+   900
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File%3AProfessor_Schneider%27s_Children_MET_DP332525.jpg",
+  "title": "File:Professor Schneider's Children MET DP332525.jpg",
+  "licence": "CC0",
+  "creator": "William Langenheim",
+  "date": "circa 1842",
+  "credit": "This file was donated to Wikimedia Commons as part of a project by the Metropolitan Museum of Art . See the Image and Data Resources Open Access Policy",
+  "original_sha256": "f6be07278306c04c2d25cd898721c3ad87fcf7e36f8a989847db25f6f6e90d3c",
+  "note": "downscaled copy for tests"
+ },
+ {
+  "file": "no_face_dog.jpg",
+  "size": [
+   575,
+   640
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File%3A-Dog_Posing_for_Portrait_in_Photographer%27s_Studio_Chair-_MET_DP120344.jpg",
+  "title": "File:-Dog Posing for Portrait in Photographer's Studio Chair- MET DP120344.jpg",
+  "licence": "CC0",
+  "creator": "Creator:Rufus Anson",
+  "date": "circa 1855",
+  "credit": "This file was donated to Wikimedia Commons as part of a project by the Metropolitan Museum of Art . See the Image and Data Resources Open Access Policy",
+  "original_sha256": "5a9bfd1df9793153db44c95d13b8afd3eafb356fe09ca8c8365d87d6b8b76eb8",
+  "note": "downscaled copy for tests"
+ },
+ {
+  "file": "group_small_faces.jpg",
+  "size": [
+   1300,
+   936
+  ],
+  "commons_page": "https://commons.wikimedia.org/wiki/File%3APavel_Sukhoi_among_the_teachers_of_the_Luninets_school%2C_1919.jpg",
+  "title": "File:Pavel Sukhoi among the teachers of the Luninets school, 1919.jpg",
+  "licence": "Public domain",
+  "creator": "Unknown author Unknown author",
+  "date": "1919",
+  "credit": "Pavel Sukhoi Museum at Gomel State Technical University named after P.O.Sukhoi \"Living Room at Sukhoi\", Republic of Belarus/\u041c\u0443\u0437\u0435\u0439 \u041f\u0430\u0432\u043b\u0430 \u0421\u0443\u0445\u043e\u0433\u043e \u0432 \u0413\u043e\u043c\u0435\u043b\u044c\u0441\u043a\u043e\u043c \u0433\u043e\u0441\u0443\u0434\u0430\u0440\u0441\u0442\u0432\u0435\u043d\u043d\u043e\u043c \u0442\u0435\u0445\u043d\u0438\u0447\u0435\u0441\u043a\u043e\u043c \u0443\u043d\u0438\u0432\u0435\u0440\u0441\u0438\u0442\u0435\u0442\u0435 \u0438\u043c\u0435",
+  "original_sha256": "0c6165c9a733373d1313f2d0087aa3c4c581981744b786c2cd15268837158362",
+  "note": "downscaled copy for tests"
+ }
+]

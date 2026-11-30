@@ -672,6 +672,25 @@ mod tests {
     }
 
     #[test]
+    fn faces_is_a_model_step_that_runs_after_the_main_model_on_photos_and_videos() {
+        let reg = registry();
+        let (faces, placement) = reg.step_stage("faces").unwrap();
+        assert_eq!(placement, StepPlacement::AfterPrimary);
+        assert!(faces.needs_model && !faces.dev_only && !faces.output_alpha);
+        assert_eq!(faces.model_task.as_deref(), Some("face_recovery"));
+        assert_eq!(faces.media, ["image", "video"]);
+        assert_eq!(faces.required_feature.as_deref(), Some("image_faces"));
+        // The older fused stage is still not something a job adds by id.
+        assert!(reg.step_stage("face_restore").is_none());
+        let strength = |value: f64| {
+            let params = serde_json::json!({"strength": value});
+            reg.validate_step_stage("faces", params.as_object(), None)
+        };
+        assert!(strength(0.6).is_ok());
+        assert!(strength(1.5).is_err());
+    }
+
+    #[test]
     fn grain_is_a_dev_only_step_stage_that_runs_after_the_main_model() {
         let reg = registry();
         let grain = reg.step("grain").unwrap();
@@ -693,7 +712,7 @@ mod tests {
         ] {
             assert!(reg.step_stage(id).is_none(), "{id} is not a step stage");
         }
-        assert_eq!(reg.limits().max_step_stages, 7);
+        assert_eq!(reg.limits().max_step_stages, 8);
         assert!(reg
             .steps
             .iter()

@@ -318,6 +318,39 @@ STEPS: tuple[StepDefinition, ...] = (
         ),
     ),
     StepDefinition(
+        # Faces (0.7.0): after the main model, each face is found, aligned to a 512 px square,
+        # restored by LocalSR's own face model and pasted back as the change only (core/faces).
+        # It takes the `grade` phase, the first one after Faces' older fused stage (`face_restore`
+        # above, kept for saved recipes), so a job adds it by id like Low light and the host
+        # places it after the primary. On a video it runs on every frame, SDR only (core/faces/video.py).
+        id="faces",
+        media=("image", "video"),
+        phase="grade",
+        order=5,
+        needs_model=True,
+        in_image_pipeline=True,
+        label="Faces",
+        stage_label="Restoring faces",
+        required_feature="image_faces",
+        model_task="face_recovery",
+        parameters=(
+            # How much of the model's change reaches the face: 0 leaves it as it is, 1 is the
+            # model's whole result (what a request without the parameter gets, as a fix's strength).
+            # The window starts the slider at `ui_default`, a placeholder until the real model's
+            # blind comparison sets it.
+            StepParameter(
+                name="strength",
+                kind="number",
+                default=1.0,
+                minimum=0.0,
+                maximum=1.0,
+                ui_minimum=0.0,
+                ui_maximum=1.0,
+                ui_default=0.7,
+            ),
+        ),
+    ),
+    StepDefinition(
         id="deflicker",
         media=("video",),
         phase="temporal",

@@ -271,7 +271,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         except (ImportError, OSError):
             pass
         else:
-            if hasattr(cv2, "FaceDetectorYN"):
+            # The face detector's networks are TFLite files that OpenCV 4.9 and later reads.
+            if hasattr(getattr(cv2, "dnn", None), "readNetFromTFLite"):
                 features.extend(["face_detection", "face_aware"])
     return features
 
@@ -2415,14 +2416,19 @@ class WorkerServer:
                 raise ValueError(f"{shown_name(bundle)} runs on photos only.")
             if stage.mask_path:
                 raise ValueError(f"Video stage {stage.step_id!r} does not support masks.")
-            if is_model_step_stage(STEPS_BY_ID[stage.step_id]):
+            if stage.step_id != "faces" and is_model_step_stage(STEPS_BY_ID[stage.step_id]):
                 raise ValueError(
                     f"Video stage {stage.step_id!r} brings its own model, which only photos "
                     "run in this version."
                 )
-        if pipeline.postprocess_stages:
+        # Faces is the one step that runs after the main model on a video.
+        faces_stage = next(
+            (stage for stage in pipeline.postprocess_stages if stage.step_id == "faces"), None
+        )
+        after_main = [stage for stage in pipeline.postprocess_stages if stage is not faces_stage]
+        if after_main:
             raise ValueError(
-                f"Video stage {pipeline.postprocess_stages[0].step_id!r} cannot run after the "
+                f"Video stage {after_main[0].step_id!r} cannot run after the "
                 "main model in this version."
             )
         face_model_path = None if pipeline.primary is None else data.get("face_model_path")
@@ -2486,6 +2492,25 @@ class WorkerServer:
                 )
                 face_model_path = None
 
+        faces_config = None
+        if faces_stage is not None:
+            faces_info = self.model_adapter.inspect(faces_stage.model_path)
+            if (
+                int(getattr(faces_info, "scale", 0)) != 1
+                or int(getattr(faces_info, "in_channels", 3)) != 3
+                or int(getattr(faces_info, "out_channels", 3)) != 3
+            ):
+                raise ValueError(
+                    "The Faces model must keep the size and the three colour channels."
+                )
+            from localsr.core.video_pipeline import VideoFacesConfig
+
+            faces_config = VideoFacesConfig(
+                model_path=faces_stage.model_path,
+                model_info=faces_info,
+                strength=float(faces_stage.params.get("strength", 1.0)),
+            )
+
         config = VideoJobConfig(
             video_path=data["video_path"],
             model_path=model_path,
@@ -2516,6 +2541,7 @@ class WorkerServer:
             interpolation_order=str(data.get("interpolation_order") or "after_upscale"),
             slow_motion=bool(data.get("slow_motion", False)),
             preprocess_stages=tuple(preprocess_stages),
+            faces=faces_config,
             primary_time_factor=primary_time_factor,
             primary_strength=(
                 float(pipeline.primary.params.get("strength", 1.0))

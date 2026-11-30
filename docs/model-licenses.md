@@ -6,17 +6,36 @@ otherwise it accepts an exact user-supplied file after size and SHA-256 verifica
 
 ## Detector and restoration checkpoints
 
-### YuNet face detector (`yunet_face_detector_2023mar`)
+### Face Landmarker bundle (`face_landmarker_bundle`)
 
-- Exact upstream asset: `face_detection_yunet_2023mar.onnx` from the official
-  [OpenCV Zoo YuNet directory](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet).
-- Size: `232,589` bytes.
-- SHA-256: `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`.
-- Code/checkpoint terms: the model directory's
-  [MIT license](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE)
-  expressly covers every file in that directory. The headless OpenCV runtime is Apache-2.0.
-- Policy: this is a detector, not a selectable restoration model. It is downloaded on first
-  face-aware use through the same HTTPS, size, digest, and atomic-install checks as catalog models.
+Finds and aligns the faces that Faces restores: a BlazeFace short-range detector and the
+478-point face mesh, both inside one zip that is read in place (no extraction, no conversion).
+
+- Exact upstream asset: `face_landmarker.task` from Google's pinned
+  [`float16/1`](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task)
+  path, 3,758,596 bytes, SHA-256 `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`.
+  Inside: `face_detector.tflite` (229,746 bytes, SHA-256
+  `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f`) and
+  `face_landmarks_detector.tflite` (2,553,590 bytes, SHA-256
+  `c7d54204ce0448474c7f3fa9af494787c0965cbdd6f20fc72867e43046bd43d5`); the bundle's blendshape
+  network is not used.
+- Licence: Apache-2.0 on the model cards of the
+  [BlazeFace short-range detector](https://storage.googleapis.com/mediapipe-assets/MediaPipe%20BlazeFace%20Model%20Card%20(Short%20Range).pdf)
+  ("Licensed under Apache License, Version 2.0") and the
+  [Face Mesh V2](https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MediaPipe%20Face%20Mesh%20V2.pdf)
+  mesh, which is the network in the bundle (it lists the 478 points).
+- Training data, as the model cards state it: images captured with smartphone cameras in a
+  mobile AR application, "consented images of people", from a diverse set of front- and back-facing
+  cameras, with 17 geographic subregions evaluated. No third-party face dataset is named.
+- Runtime: OpenCV's `cv2.dnn` reads the two TFLite networks (OpenCV 4.9 and later), which the
+  engine already ships; the pre- and post-processing (anchors, box decoding, the rotated crop, the
+  projection of the mesh) is LocalSR's own implementation of the published contract
+  (`core/faces/landmarks.py`). No MediaPipe wheel is installed.
+- Replaces: the YuNet detector (OpenCV Zoo, MIT) that earlier builds fetched. YuNet's weights are
+  trained on WIDER FACE, whose images are Flickr photographs under non-commercial terms
+  (the dataset card lists CC BY-NC-ND 4.0), so its training-data rights are not clear.
+- Policy: a detector, not a selectable model. It is downloaded on first use through the same
+  HTTPS, size, digest and atomic-install checks as catalog models.
 
 ### Real-ESRGAN ×2 (`realesrgan_x2plus`)
 

@@ -26,6 +26,7 @@ import localsr.core.steps as step_registry
 from localsr.core import kandinsky_sr, repair
 from localsr.core.disk_space import failure_fields, require_image_room
 from localsr.core.face_compositing import blend_with_alpha, load_mask
+from localsr.core.faces.model import NonFiniteOutput
 from localsr.core.grain import add_grain
 from localsr.core.image_io import ImageManager, require_output_format
 from localsr.core.inference import InferenceEngine, UnstableRestorationError
@@ -871,6 +872,69 @@ def _run_dereflect_stage(runner, image, stage, _index, data, progress, _notes):
     return {**image, "tensor": torch.from_numpy(np.ascontiguousarray(result.transpose(2, 0, 1)))}
 
 
+def _run_faces_stage(runner, image, stage, _index, data, progress, notes, model):
+    """Restore the faces of the picture with LocalSR's face model (core/faces).
+
+    Each face is found, aligned to a 512 px crop, restored and pasted back as the change only, so
+    the rest of the picture is exactly as it was. The result is the model's whole change: the
+    runner mixes it with the input by the stage's `strength`, like a fix's, and nothing outside
+    the faces differs between the two. The colour planes after the first three, the alpha plane and
+    the grey flag stay as they are.
+    """
+    import torch
+
+    from localsr.core import face_detection
+    from localsr.core.faces import restore as faces
+    from localsr.core.faces.model import torch_restorer
+
+    if stage_strength(stage) <= 0.0:
+        return image
+    runner._check_cancelled()
+    bundle = face_detection._detector_model_path(
+        store=None, cancel_event=runner.cancel_event, allow_download=True
+    )
+    landmarker = face_detection.landmarker_for(bundle)
+    tensor = image["tensor"].detach().to("cpu", torch.float32)
+    photo = np.ascontiguousarray(tensor[:3].permute(1, 2, 0).numpy())
+    started_at = time.monotonic()
+    found = faces.find_faces(landmarker, photo, faces.FaceSettings())
+    runner._check_cancelled()
+    if not found:
+        runner._log("Faces found no face in the picture.")
+        notes.append("No faces were found.")
+        return {**image, "_skip_preview": True, "_skipped_note": "No faces were found."}
+
+    def step(done: int, total: int) -> None:
+        runner._check_cancelled()
+        progress.pieces(
+            done, total, seconds_each=FACES_SECONDS_PER_FACE, detail=f"Faces: {done} of {total}"
+        )
+
+    # A graphics-driver or Core ML route compiles for one input shape: one face at a time.
+    one_at_a_time = hasattr(model.module, "export_state") or hasattr(model.module, "input_device")
+    restore = torch_restorer(
+        model.module, model.device, model.precision, batch=1 if one_at_a_time else 4
+    )
+    result, report = faces.restore_faces(
+        photo,
+        found,
+        restore,
+        faces.FaceSettings(),
+        check_cancelled=runner._check_cancelled,
+        progress=step,
+    )
+    runner._log(f"Faces: {report.note()} {time.monotonic() - started_at:.1f} s.")
+    notes.append(report.note())
+    merged = tensor.clone()
+    merged[:3] = torch.from_numpy(np.ascontiguousarray(result.transpose(2, 0, 1)))
+    return {**image, "tensor": merged}
+
+
+# Rough seconds one face takes (a placeholder for the progress bar until measured on the real
+# model; the engine's own speed memory takes over after the first jobs).
+FACES_SECONDS_PER_FACE = 4.0
+
+
 # Dispatch non-primary stages by registry step id; new steps add one entry here.
 IMAGE_STEP_HANDLERS: dict[str, StageImpl] = {
     "blur": _run_fix_model_stage,
@@ -888,6 +952,7 @@ IMAGE_STEP_HANDLERS: dict[str, StageImpl] = {
 IMAGE_MODEL_STEP_HANDLERS: dict[str, ModelStageImpl] = {
     "remove_background": _run_background_stage,
     "lowlight": _run_lowlight_stage,
+    "faces": _run_faces_stage,
 }
 
 
@@ -1327,14 +1392,19 @@ class ImageJobRunner:
         """Run a step stage's model on the chosen device. A step that is allowed a second try
         and runs out of graphics memory there is run again on the CPU in FP32."""
         retry = stage.step_id in CPU_RETRY_STEPS and _is_accelerator(str(data["device"]))
+        precision = step_precision(stage.step_id, data)
         try:
             return self._load_and_run_step_on(
-                image,
-                stage,
-                index,
-                {**data, "precision": step_precision(stage.step_id, data)},
-                progress,
-                notes,
+                image, stage, index, {**data, "precision": precision}, progress, notes
+            )
+        except NonFiniteOutput:
+            # A model that gives NaN in FP16 (NAFNet's depthwise convolutions on some graphics
+            # backends) is run again in FP32 on the same device.
+            if precision == "fp32":
+                raise
+            self._log(f"{stage.kind} stage gave NaN in {precision}; running it in FP32.")
+            return self._load_and_run_step_on(
+                image, stage, index, {**data, "precision": "fp32"}, progress, notes
             )
         except Exception as error:  # noqa: BLE001 - only a full graphics allocator is retried
             if not retry or not is_device_out_of_memory(error):

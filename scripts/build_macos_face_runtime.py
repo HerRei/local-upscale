@@ -1,7 +1,8 @@
 """Build the OpenCV operations used by LocalSR without a second video stack.
 
-Video decoding/encoding remains in PyAV. This private build supplies YuNet face
-detection and SeedVR2's drawing operations from a pinned source archive. A small
+Video decoding/encoding remains in PyAV. This private build supplies the face detector
+networks (TFLite files read by the dnn module; the alignment's fit is written in numpy, as the
+module that has OpenCV's own is not built) and SeedVR2's drawing operations from a pinned source archive. A small
 packaging patch omits type aliases and SDK files for disabled modules. This recipe does not
 install packages or modify a shared Python environment.
 

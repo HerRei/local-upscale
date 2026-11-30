@@ -7,6 +7,13 @@
   stock HAT model, because we could not verify the rights to their weights. A copy you downloaded
   earlier stays where it is, untouched, and is ignored. A face model with clear rights will return
   later.
+- **A clearly licensed face detector.** The face detector earlier builds downloaded on first use
+  (YuNet) was trained on a dataset with non-commercial terms. It is replaced by Google's
+  BlazeFace detector and 478-point face mesh (Apache-2.0, trained on consented smartphone images,
+  3.8 MB), read with the OpenCV that LocalSR already ships. It finds faces down to about 40 px
+  across, follows them from frame to frame in a video, and gives the five points a face is
+  aligned by. The Faces step that uses it (a photo or video step after the main model, with a
+  strength) waits for LocalSR's own face model.
 - **Preview on your photo.** Under the viewer's header, Preview shows what the ticked
   fixes and the upscale will do on a square of the open photo, before you start. The
   square sits over the photo with a tab above it: one chip for Original and one for each
