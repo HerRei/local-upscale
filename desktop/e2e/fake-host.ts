@@ -154,6 +154,8 @@ export interface Scenario {
   jobPhotos?: number;
   /** With `running`: the photo (1-based) that is selected; the first by default. */
   selected?: number;
+  /** The photos' size in pixels; 1600 × 1067 by default. The picture drawn is the same. */
+  photoSize?: { width: number; height: number };
   /** The first photo could not be read: its name and the reason the host gives. */
   unreadable?: { name: string; error: string };
   /** Simulate up to 3 concurrent model downloads with queue, progress, cancel, and errors. */
@@ -246,8 +248,8 @@ function hostScript(scenario: Scenario): void {
     path: `/fixture/alpine-lake-${n}.jpg`,
     name: `Alpine lake ${n}.jpg`,
     kind: 'image',
-    width: 1600,
-    height: 1067,
+    width: scenario.photoSize?.width ?? 1600,
+    height: scenario.photoSize?.height ?? 1067,
     frame_count: 1,
     fps: 0,
     duration_seconds: 0,

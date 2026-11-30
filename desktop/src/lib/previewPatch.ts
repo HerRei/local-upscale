@@ -1,7 +1,7 @@
 import { DEREFLECT_FAMILY } from './dereflect';
 import { displayName, type PlanStage } from './plan';
 import { planLine } from './planLine';
-import type { Size } from './viewport';
+import { zoomLimits, type Size } from './viewport';
 import type { PatchRegion, PatchState, PatchStep, StartBatchInput, UiSettings } from './types';
 
 /** The patch is this many source pixels on a side, or the picture's shorter side when smaller. */
@@ -25,6 +25,22 @@ function snapAxis(value: number, side: number, extent: number): number {
   const room = Math.max(0, extent - side);
   const snapped = Math.round(value / SNAP) * SNAP;
   return Math.max(0, Math.min(snapped, Math.floor(room / SNAP) * SNAP));
+}
+
+/** Screen pixels kept free around the square when the preview opens: the bar and some air. */
+const OPENING_MARGIN = 120;
+
+/**
+ * The viewer's zoom for opening the preview: one source pixel per screen pixel, or lower when the
+ * canvas's shorter side minus 120 px is smaller than the square, so the whole square is in view.
+ * The viewer's zoom is relative to Fit (1 is Fit), so it comes from the fitted size: a 6000 px
+ * photo fitted to 768 px is 7.8 at 1:1. It never goes above the viewer's own limits.
+ */
+export function openingZoom(image: Size, fitted: Size, canvas: Size, square: number): number {
+  const limits = zoomLimits(image, fitted);
+  const room = Math.max(1, Math.min(canvas.width, canvas.height) - OPENING_MARGIN);
+  const roomZoom = (room * image.width) / (Math.max(1, square) * Math.max(1, fitted.width));
+  return Math.max(limits.min, Math.min(limits.max, limits.actual, roomZoom));
 }
 
 /** Positions snap to 16 px and stay inside the picture. */

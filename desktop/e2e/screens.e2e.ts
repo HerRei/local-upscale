@@ -844,7 +844,7 @@ test.describe('screens @visual', () => {
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^SCUNet Color/ }).click();
     await library.getByRole('button', { name: 'Try on this photo' }).click();
-    await page.keyboard.press('Escape');
+    await expect(library).toHaveCount(0);
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Compare models' })).toBeVisible();
     await expect(

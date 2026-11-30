@@ -514,9 +514,72 @@ test.describe('preview patch, lifecycle', () => {
     await expect.poll(async () => (await requests(page)).at(-1)?.mediaId).toBe('photo-2');
   });
 
+  /** The frame is inside the canvas, below the bar, and the canvas is not scrolled away. */
+  async function expectWholeFrameInView(page: Page) {
+    const well = await box(page.locator('.canvas-well'));
+    const square = await box(frame(page));
+    const docked = await box(patchBar(page));
+    expect(square.x).toBeGreaterThanOrEqual(well.x - 1);
+    expect(square.y).toBeGreaterThanOrEqual(docked.y + docked.height - 1);
+    expect(square.x + square.width).toBeLessThanOrEqual(well.x + well.width + 1);
+    expect(square.y + square.height).toBeLessThanOrEqual(well.y + well.height + 1);
+  }
+
+  for (const [name, photoSize, viewport] of [
+    ['1600 px photo', undefined, undefined],
+    ['24 MP photo', { width: 6000, height: 4000 }, undefined],
+    ['24 MP photo in a short window', { width: 6000, height: 4000 }, { width: 1024, height: 560 }],
+  ] as const)
+    test(`the whole frame is inside the canvas after opening: ${name}`, async ({ page }) => {
+      if (viewport) await page.setViewportSize(viewport);
+      await openApp(page, { ...patchScenario, photoSize });
+      await turnOn(page);
+      await expectWholeFrameInView(page);
+      // One source pixel per screen pixel, or less when the canvas is short.
+      const square = await box(frame(page));
+      expect(square.width).toBeLessThanOrEqual(384 + 1);
+      expect(square.width).toBeGreaterThan(200);
+      // Show square gets it back after the photo was moved.
+      await page.locator('.canvas-well').hover();
+      await page.mouse.wheel(0, 300);
+      await patchBar(page).getByRole('button', { name: 'Show square' }).click();
+      await expectWholeFrameInView(page);
+    });
+
+  test('closing puts the view back', async ({ page }) => {
+    await openApp(page, { ...patchScenario, photoSize: { width: 6000, height: 4000 } });
+    await showPane(page, 'preview');
+    const hud = page.getByRole('group', { name: 'Preview zoom' });
+    const zoomText = () => hud.locator('span').textContent();
+    await page.locator('.canvas-well').hover();
+    expect(await zoomText()).toBe('100%');
+    const fitted = await box(page.locator('.image-stage .source-image').first());
+    await previewButton(page).click();
+    await expect(frame(page)).toBeVisible();
+    // Opened at 1:1: far above Fit.
+    await expect.poll(async () => parseInt((await zoomText()) ?? '0')).toBeGreaterThan(500);
+    await patchBar(page).getByRole('button', { name: 'Close preview' }).click();
+    await expect(patchBar(page)).toHaveCount(0);
+    await page.locator('.canvas-well').hover();
+    await expect.poll(zoomText).toBe('100%');
+    const back = await box(page.locator('.image-stage .source-image').first());
+    expect(Math.abs(back.x - fitted.x)).toBeLessThan(1.5);
+    expect(Math.abs(back.width - fitted.width)).toBeLessThan(1.5);
+    // Focus is back on the head button, which opened it.
+    await expect(previewButton(page)).toBeFocused();
+    // A close by a job or another file puts nothing back.
+    await previewButton(page).click();
+    await expect(frame(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect.poll(zoomText).toBe('100%');
+  });
+
   test('P opens and closes the preview, and Esc closes it', async ({ page }) => {
     await openApp(page, patchScenario);
     await showPane(page, 'preview');
+    // Focus on nothing: the Workspace button that showed the page does not count as the viewer.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.locator('.canvas-well').hover();
     await page.keyboard.press('p');
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');

@@ -14,7 +14,12 @@
   import BackgroundSwitch from './BackgroundSwitch.svelte';
   import StepChips from './StepChips.svelte';
   import PreviewPatch from './PreviewPatch.svelte';
-  import { centreRegion, pickPatchRegion, type PatchPlanEntry } from './lib/previewPatch';
+  import {
+    centreRegion,
+    openingZoom,
+    pickPatchRegion,
+    type PatchPlanEntry,
+  } from './lib/previewPatch';
   import {
     brushLimits,
     commit,
@@ -525,10 +530,18 @@
     patchMoved(selectedMedia.id, region);
   }
 
-  /** At less than 1:1 zooms to the patch, and centres on it. */
-  function centreOnPatch(region: PatchRegion): void {
-    if (!selectedMedia || zoom >= actualPixelZoom) return;
-    const next = actualPixelZoom;
+  /**
+   * The view the preview opens with: the zoom at which the whole square is in view (one source
+   * pixel per screen pixel, or lower; see `openingZoom`), centred on the square.
+   */
+  function openingView(region: PatchRegion): void {
+    if (!selectedMedia) return;
+    const next = openingZoom(
+      { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
+      { width: stageWidth, height: stageHeight },
+      { width: canvasWidth, height: canvasHeight },
+      region.width,
+    );
     const offsetX = ((region.x + region.width / 2) / selectedMedia.width - 0.5) * stageWidth;
     const offsetY = ((region.y + region.height / 2) / selectedMedia.height - 0.5) * stageHeight;
     zoom = next;
@@ -546,10 +559,23 @@
 
   /** The bar's Show square. */
   function showSquare(): void {
-    if (patchRegion) centreOnPatch(patchRegion);
+    if (patchRegion) openingView(patchRegion);
   }
 
-  /** Turning it on shows the Original, and at less than 1:1 zooms to the patch. */
+  // What to put back when the user closes the preview: the file, its zoom and pan, the
+  // comparison view, and the element that had focus. A close the app makes does not use it.
+  let patchReturn: {
+    mediaId: string;
+    zoom: number;
+    panX: number;
+    panY: number;
+    view: ComparisonView;
+    focus: Element | null;
+  } | null = null;
+  let paneRoot: HTMLElement | undefined;
+  $: if (!patchShown) patchReturn = null;
+
+  /** Turning it on shows the Original, with the whole square in view, and focus on its chip. */
   export function showPatch(): void {
     if (!patchOffered || patchBlocked || patchEmpty || painting || !selectedMedia) return;
     let region: PatchRegion | null = patchPositions[selectedMedia.id] ?? null;
@@ -560,9 +586,64 @@
         patchMoved(selectedMedia.id, region);
       }
     }
-    comparisonView = 'original';
-    if (region) centreOnPatch(region);
+    if (!patchPressed) {
+      patchReturn = {
+        mediaId: selectedMedia.id,
+        zoom,
+        panX,
+        panY,
+        view: comparisonView,
+        focus: document.activeElement,
+      };
+      comparisonView = 'original';
+      if (region) openingView(region);
+    }
     setPatchShown(true);
+    void focusPressedChip();
+  }
+
+  async function focusPressedChip(): Promise<void> {
+    const focus = (): boolean => {
+      const chip = paneRoot?.querySelector<HTMLElement>(
+        '.patch-bar .step-chip[aria-pressed="true"]',
+      );
+      chip?.focus();
+      return Boolean(chip);
+    };
+    await tick();
+    if (!focus()) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      focus();
+    }
+  }
+
+  /**
+   * The user closes the preview (✕, Esc, P or the head button): the zoom, pan and view from
+   * before come back if the same file is still shown, and focus goes back to where it was.
+   */
+  function closeByUser(): void {
+    const back = patchReturn;
+    patchReturn = null;
+    setPatchShown(false);
+    if (back && selectedMedia?.id === back.mediaId) {
+      zoom = back.zoom;
+      panX = back.panX;
+      panY = back.panY;
+      comparisonView = back.view;
+    }
+    void restoreFocus(back?.focus ?? null);
+  }
+
+  async function restoreFocus(opener: Element | null): Promise<void> {
+    // The head draws another button once the preview is off: look for it after that.
+    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (disposed) return;
+    if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
+      opener.focus();
+    } else if (!document.activeElement || document.activeElement === document.body) {
+      paneRoot?.querySelector<HTMLElement>('.patch-toggle')?.focus();
+    }
   }
 
   /** Shows the patch with this step's chip pressed (the fix popover's link). */
@@ -572,7 +653,7 @@
   }
 
   function togglePatch(): void {
-    if (patchPressed) setPatchShown(false);
+    if (patchPressed) closeByUser();
     else showPatch();
   }
 
@@ -1392,12 +1473,12 @@
     if (event.key === 'Escape') {
       if (!patchPressed) return false;
       setTimeout(() => {
-        if (!event.defaultPrevented && patchPressed) setPatchShown(false);
+        if (!event.defaultPrevented && patchPressed) closeByUser();
       }, 0);
       return false;
     }
     if (!patchPressed && !patchOffered) return false;
-    if (patchPressed) setPatchShown(false);
+    if (patchPressed) closeByUser();
     else showPatch();
     event.preventDefault();
     return true;
@@ -1617,7 +1698,7 @@
   }}
 />
 
-<section class="preview-pane" class:compact-hidden={compactHidden}>
+<section bind:this={paneRoot} class="preview-pane" class:compact-hidden={compactHidden}>
   {#snippet viewSwitch()}
     {#if canCompare}
       <div class="view-switch" role="radiogroup" aria-label="Comparison view">
@@ -1851,7 +1932,7 @@
             onDownload={downloadPatchModel}
             onRetry={updatePatch}
             onShowSquare={showSquare}
-            onClose={() => setPatchShown(false)}
+            onClose={closeByUser}
           />
         {/if}
         {#if loading}<div class="pair-loading">

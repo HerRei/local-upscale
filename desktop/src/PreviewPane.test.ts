@@ -2196,6 +2196,157 @@ describe('Patch', () => {
     await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
   });
 
+  /** A result in Split, zoomed in and panned, as a person leaves it before opening the preview. */
+  async function zoomedInSplit() {
+    const view = await open({
+      patchShown: false,
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+      resultPreview: 'data:image/png;base64,result',
+    });
+    const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
+    const zoomText = () =>
+      screen
+        .getByRole('group', { name: 'Preview zoom' })
+        .querySelector('span')
+        ?.textContent?.trim();
+    const transform = () =>
+      view.container.querySelector<HTMLElement>('.image-stage')?.style.transform;
+    for (let step = 0; step < 4; step += 1) {
+      await fireEvent.wheel(canvas, { deltaY: -100, clientX: 400, clientY: 300 });
+    }
+    await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 400, clientY: 300 });
+    await fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 440, clientY: 320 });
+    await fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 440, clientY: 320 });
+    return { view, zoomText, transform };
+  }
+
+  it('opens with the whole square in view: 1:1, centred on the square', async () => {
+    const { view, zoomText } = await zoomedInSplit();
+    const zoomedIn = zoomText();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    // 2000 source pixels shown over 744: one source pixel per screen pixel is 269 % of Fit.
+    expect(zoomText()).toBe('269%');
+    expect(zoomText()).not.toBe(zoomedIn);
+    expect(screen.getByRole('button', { name: '1:1' }).className).toContain('active');
+  });
+
+  it('closing returns to Split and to the zoom and pan before', async () => {
+    const { view, zoomText, transform } = await zoomedInSplit();
+    const zoomBefore = zoomText();
+    const transformBefore = transform();
+    expect(zoomBefore).not.toBe('100%');
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    expect(transform()).not.toBe(transformBefore);
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(false);
+    await view.rerender({ patchShown: false });
+    expect(zoomText()).toBe(zoomBefore);
+    expect(transform()).toBe(transformBefore);
+    expect(screen.getByRole('radio', { name: 'Split' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('every way the user closes it puts the view back: Esc, P, and the head button', async () => {
+    for (const close of [
+      () => fireEvent.keyDown(document.body, { key: 'Escape' }),
+      () => fireEvent.keyDown(document.body, { key: 'p' }),
+      () => fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' })),
+    ]) {
+      cleanup();
+      const { view, zoomText } = await zoomedInSplit();
+      const zoomBefore = zoomText();
+      await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+      await view.rerender({ patchShown: true });
+      expect(zoomText()).toBe('269%');
+      await close();
+      await waitFor(() => expect(view.setPatchShown).toHaveBeenLastCalledWith(false));
+      await view.rerender({ patchShown: false });
+      await waitFor(() => expect(zoomText()).toBe(zoomBefore));
+      expect(screen.getByRole('radio', { name: 'Split' }).getAttribute('aria-checked')).toBe(
+        'true',
+      );
+    }
+  });
+
+  it('a close the app makes does not put the view back', async () => {
+    const { view, zoomText } = await zoomedInSplit();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    // A job starts: the window closes the preview and the viewer keeps what it shows.
+    await view.rerender({ patchShown: false, patchJobBusy: true });
+    expect(zoomText()).toBe('269%');
+    await view.rerender({ patchJobBusy: false });
+    expect(zoomText()).toBe('269%');
+    // Opening again remembers the view it finds now, not an earlier one.
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    await view.rerender({ patchShown: false });
+    expect(zoomText()).toBe('269%');
+  });
+
+  it('closing after another file was selected restores nothing', async () => {
+    const { view, zoomText } = await zoomedInSplit();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    await view.rerender({ selectedMedia: { ...photo, id: 'second', name: 'second.jpg' } });
+    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    // The new file is at Fit, not at the old file's zoom.
+    expect(zoomText()).toBe('100%');
+  });
+
+  it('focus goes to the pressed chip on opening, and returns to the popover link that opened it', async () => {
+    const link = document.createElement('button');
+    link.textContent = 'See it on this photo';
+    document.body.append(link);
+    const view = await open({
+      patchShown: false,
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    link.focus();
+    (view.component as unknown as { showPatchStep: (key: string) => void }).showPatchStep('noise');
+    await view.rerender({ patchShown: true });
+    await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe('Noise'));
+    expect(document.activeElement?.getAttribute('aria-pressed')).toBe('true');
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    await view.rerender({ patchShown: false });
+    await waitFor(() => expect(document.activeElement).toBe(link));
+    link.remove();
+  });
+
+  it('focus goes to the head button when the element that had it is gone', async () => {
+    const link = document.createElement('button');
+    document.body.append(link);
+    const view = await open({
+      patchShown: false,
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    link.focus();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    link.remove();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    await view.rerender({ patchShown: false });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Preview on photo' })),
+    );
+  });
+
+  it('Show square sets the opening zoom again and centres on the square', async () => {
+    const { view, zoomText } = await zoomedInSplit();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
+    for (let step = 0; step < 3; step += 1) {
+      await fireEvent.wheel(canvas, { deltaY: -100, clientX: 300, clientY: 200 });
+    }
+    expect(zoomText()).not.toBe('269%');
+    await fireEvent.click(screen.getByRole('button', { name: 'Show square' }));
+    expect(zoomText()).toBe('269%');
+  });
+
   it('14. the button reads Preview on photo and is pressed only while the bar exists', async () => {
     const view = await open({ patchShown: false });
     const get = () => screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;

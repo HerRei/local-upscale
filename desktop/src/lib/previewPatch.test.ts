@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   PATCH_SIZE,
   movePatch,
+  openingZoom,
   patchChips,
   patchPlanEntries,
   patchRequestKey,
@@ -423,5 +424,78 @@ describe('Patch, strength', () => {
     expect(patchRequestKey(request({ creativity: 8 }))).toBe(
       patchRequestKey(request({ creativity: 8 })),
     );
+  });
+});
+
+describe('openingZoom', () => {
+  const photo = { width: 6000, height: 4000 };
+  // The viewer fits the photo into the canvas; 768 × 512 is its fitted size here.
+  const fitted = { width: 768, height: 512 };
+
+  it('is the 1:1 zoom when the whole square fits, not 1', () => {
+    // 6000 source pixels over 768 screen pixels: one source pixel per screen pixel is 7.8 times Fit.
+    const zoom = openingZoom(photo, fitted, { width: 824, height: 739 }, 384);
+    expect(zoom).toBeCloseTo(6000 / 768, 5);
+    expect(zoom).toBeGreaterThan(7.8);
+    expect(zoom).toBeLessThan(7.82);
+  });
+
+  it('is lower when the canvas`s shorter side minus 120 px is smaller than the square', () => {
+    const zoom = openingZoom(photo, fitted, { width: 748, height: 487 }, 384);
+    // The square then takes 367 screen pixels: 487 − 120.
+    expect(zoom).toBeCloseTo((367 * 6000) / (384 * 768), 5);
+    expect(zoom).toBeLessThan(6000 / 768);
+    const screenSide = (384 * zoom * fitted.width) / photo.width;
+    expect(screenSide).toBeCloseTo(367, 3);
+  });
+
+  it('puts the whole square inside the canvas with 60 px to spare on each side', () => {
+    for (const canvas of [
+      { width: 320, height: 500 },
+      { width: 748, height: 487 },
+      { width: 1200, height: 600 },
+    ]) {
+      const zoom = openingZoom(photo, fitted, canvas, 384);
+      const screenSide = (384 * zoom * fitted.width) / photo.width;
+      expect(screenSide).toBeLessThanOrEqual(Math.min(canvas.width, canvas.height) - 120 + 0.001);
+    }
+  });
+
+  it('is never above 1:1, also for a canvas with room to spare', () => {
+    const zoom = openingZoom(photo, fitted, { width: 4000, height: 4000 }, 384);
+    expect(zoom).toBeCloseTo(6000 / 768, 5);
+  });
+
+  it('never exceeds the viewer`s maximum zoom', () => {
+    // 300000 source pixels over 768: 1:1 would be 390 times Fit, the viewer stops at 64.
+    const huge = openingZoom(
+      { width: 300000, height: 200000 },
+      fitted,
+      { width: 4000, height: 4000 },
+      384,
+    );
+    expect(huge).toBe(64);
+  });
+
+  it('opens a small photo at 1:1, which is below Fit', () => {
+    // 640 × 480 shown at 744 px: Fit enlarges it, 1:1 is 0.86 of Fit and stays reachable.
+    const zoom = openingZoom(
+      { width: 640, height: 480 },
+      { width: 744, height: 558 },
+      { width: 800, height: 600 },
+      384,
+    );
+    expect(zoom).toBeCloseTo(640 / 744, 5);
+  });
+
+  it('stops at the lowest zoom the viewer has for a small photo', () => {
+    const zoom = openingZoom(
+      { width: 300, height: 300 },
+      { width: 600, height: 600 },
+      { width: 400, height: 300 },
+      300,
+    );
+    // 180 px of room would ask for 0.3, but the viewer goes no lower than 1:1 (0.5 of Fit) here.
+    expect(zoom).toBeCloseTo(0.5, 5);
   });
 });
