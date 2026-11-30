@@ -210,3 +210,11 @@ relative_time
 # tile_statistics.TileStatistics swaps a model's nn.GroupNorm layers to its shared-statistics
 # subclass in place by assigning the instance's class.
 __class__
+
+# RAW-domain denoise (docs/design/raw-denoise.md): the model-independent half, tested and
+# not wired to a step until a model's licence is confirmed.
+packed_bayer
+unpack_bayer
+linear_camera_rgb
+develop_linear
+apply_in_windows
