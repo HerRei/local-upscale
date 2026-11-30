@@ -93,6 +93,8 @@ def test_stale_cleanup_never_follows_a_linked_reflections_folder(tmp_path):
     (elsewhere / "keep.png").write_bytes(b"fixture")
     link = work / "localsr-dereflect-link"
     link.symlink_to(elsewhere, target_is_directory=True)
+    if os.utime not in os.supports_follow_symlinks:
+        pytest.skip("this platform cannot date a link itself (Windows)")
     old = time.time() - 72 * 3600
     os.utime(link, (old, old), follow_symlinks=False)
 
