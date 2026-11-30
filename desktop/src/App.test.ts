@@ -489,6 +489,17 @@ async function chooseTask(user: ReturnType<typeof userEvent.setup>, name: RegExp
   await user.click(screen.getByRole('button', { name }));
 }
 
+/** Presses the viewer's Preview button and waits until it reads pressed. */
+async function openPatchPreview(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  const button = screen.getByRole('button', { name: 'Preview' });
+  await user.click(button);
+  await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
+  // Saving the choice makes the app ask the host for its state: let that answer come first, so
+  // it cannot undo what a test changes next.
+  await waitFor(() => expect(api.refreshSnapshot).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
 async function openPlanSheet(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
   const trigger = document.querySelector('.foot-plan') as HTMLButtonElement;
   if (trigger.getAttribute('aria-expanded') !== 'true') {
@@ -13062,7 +13073,7 @@ describe('Patch', () => {
     snapshot.engine!.features.push('patch_preview');
     snapshot.settings = {
       ...snapshot.settings,
-      preview_patch_shown: true,
+      preview_patch_shown: false,
       task: 'upscale',
       ...settings,
     };
@@ -13074,6 +13085,7 @@ describe('Patch', () => {
 
   it('10. asks once, 400 ms after the last of several settings changes', async () => {
     const user = await mountWith(patchSnapshot([image('photo', true)]));
+    await openPatchPreview(user);
     await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
     expect(sent()[0]).toMatchObject({
       mediaId: 'photo',
@@ -13123,7 +13135,8 @@ describe('Patch', () => {
 
   it('14. another file gets its own region and the request carries it', async () => {
     const first = patchSnapshot([image('one', true), image('two')]);
-    await mountWith(first);
+    const user = await mountWith(first);
+    await openPatchPreview(user);
     await waitFor(() => expect(sent().at(-1)).toMatchObject({ mediaId: 'one' }));
     const next = patchSnapshot([image('one'), image('two', true)]);
     api.refreshSnapshot.mockResolvedValue(structuredClone(next));
@@ -13131,19 +13144,9 @@ describe('Patch', () => {
     await waitFor(() => expect(sent().at(-1)).toMatchObject({ mediaId: 'two' }));
   });
 
-  it('15. Off removes the button and the link and asks for nothing', async () => {
-    const user = await mountWith(patchSnapshot([image('photo', true)], { preview_patch: 'off' }));
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
-    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
-    const popover = await openFixPopover(user, 'Noise');
-    expect(within(popover).queryByRole('button', { name: 'See it on this photo' })).toBeNull();
-    expect(within(popover).queryByRole('button', { name: 'See an example' })).toBeNull();
-    await pause(500);
-    expect(api.requestPatchPreview).not.toHaveBeenCalled();
-  });
-
   it('16. an empty plan disables the button, hides the patch and cancels the request', async () => {
     const user = await mountWith(patchSnapshot([image('photo', true)]));
+    await openPatchPreview(user);
     await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
     planFetch.mock.mockImplementation(async () => []);
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
@@ -13157,13 +13160,186 @@ describe('Patch', () => {
   });
 });
 
+describe('Patch lifecycle', () => {
+  function lifecycleSnapshot(
+    media: MediaItem[] = [image('photo', true)],
+    settings: Partial<UiSettings> = {},
+  ): AppSnapshot {
+    const snapshot = readySnapshot(media);
+    snapshot.engine!.features.push('patch_preview');
+    snapshot.settings = { ...snapshot.settings, task: 'upscale', ...settings };
+    return snapshot;
+  }
+
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const previewButton = () => screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+  const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+  const queuedJob = (status: 'queued' | 'running') => ({
+    id: 'job-1',
+    media_id: 'photo',
+    media_name: 'photo.png',
+    media_kind: 'image' as const,
+    status,
+    progress: 0,
+    output_path: '',
+    error: '',
+    created_at: 1,
+  });
+
+  it('a saved "shown" is written back to false at start and no preview opens', async () => {
+    await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch_shown: true }));
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    await pause(600);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(document.querySelector('.patch-frame')).toBeNull();
+  });
+
+  it('a stored off is written as manual, a stored live as auto', async () => {
+    await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch: 'off' }));
+    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('preview_patch', 'manual'));
+    // Nothing runs by itself, and the button is there again for a click.
+    expect(previewButton()).toBeTruthy();
+    await pause(500);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    cleanup();
+    api.setPreference.mockClear();
+
+    await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch: 'live' }));
+    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('preview_patch', 'auto'));
+    cleanup();
+    api.setPreference.mockClear();
+
+    await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch: 'auto' }));
+    await pause(300);
+    expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch', expect.anything());
+  });
+
+  it('a queued job closes the preview and it stays closed when the job is done', async () => {
+    const snapshot = lifecycleSnapshot();
+    const user = await mountWith(snapshot);
+    await openPatchPreview(user);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    api.setPreference.mockClear();
+
+    const queued = structuredClone(snapshot);
+    queued.jobs = [queuedJob('queued')];
+    api.refreshSnapshot.mockResolvedValue(queued);
+    stateChanged();
+    await waitFor(() => expect(previewButton().disabled).toBe(true));
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false);
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+
+    api.requestPatchPreview.mockClear();
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    stateChanged();
+    await waitFor(() => expect(previewButton().disabled).toBe(false));
+    await pause(700);
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    expect(document.querySelector('.patch-frame')).toBeNull();
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+  });
+
+  it('a running job closes it too', async () => {
+    const snapshot = lifecycleSnapshot();
+    const user = await mountWith(snapshot);
+    await openPatchPreview(user);
+    const running = structuredClone(snapshot);
+    running.runtime.active_job_id = 'job-1';
+    running.jobs = [queuedJob('running')];
+    api.refreshSnapshot.mockResolvedValue(running);
+    stateChanged();
+    await waitFor(() => expect(previewButton().getAttribute('aria-pressed')).toBe('false'));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    stateChanged();
+    await waitFor(() => expect(previewButton().disabled).toBe(false));
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false);
+  });
+
+  it('a task without a preview closes it and sends nothing more', async () => {
+    const snapshot = lifecycleSnapshot();
+    snapshot.engine!.features.push('image_edit');
+    const user = await mountWith(snapshot);
+    await openPatchPreview(user);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    api.setPreference.mockClear();
+    await user.click(screen.getByRole('button', { name: /^Edit/ }));
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    await user.click(screen.getByRole('button', { name: /^Upscale/ }));
+    await pause(700);
+    expect(screen.getByRole('button', { name: 'Preview' }).getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it('open, close, open writes true last, one write at a time', async () => {
+    const user = await mountWith(lifecycleSnapshot());
+    let inFlight = 0;
+    let overlapped = false;
+    const written: unknown[] = [];
+    api.setPreference.mockImplementation(async (name: string, value: unknown) => {
+      if (name !== 'preview_patch_shown') return;
+      inFlight++;
+      if (inFlight > 1) overlapped = true;
+      written.push(value);
+      await pause(40);
+      inFlight--;
+    });
+    const button = previewButton();
+    await user.click(button);
+    await user.click(button);
+    await user.click(button);
+    await waitFor(() => expect(written.length).toBeGreaterThan(0));
+    await pause(300);
+    expect(overlapped).toBe(false);
+    expect(written.at(-1)).toBe(true);
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('a rejected request shows as failed with Try again', async () => {
+    const user = await mountWith(lifecycleSnapshot());
+    api.requestPatchPreview.mockRejectedValueOnce('That file has moved.');
+    await openPatchPreview(user);
+    const failed = await screen.findByText('Preview failed.');
+    expect(failed.getAttribute('title')).toContain('That file has moved.');
+    api.requestPatchPreview.mockClear();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    expect(api.requestPatchPreview.mock.calls[0][0]).toMatchObject({ force: true });
+    await waitFor(() => expect(screen.queryByText('Preview failed.')).toBeNull());
+  });
+
+  it('a video has no Preview button and no request, also with a source player', async () => {
+    const snapshot = lifecycleSnapshot([video('clip', true)], {
+      task: 'video',
+      video_task: 'denoise',
+      selected_video_model_id: 'frame_by_frame',
+      output_scale: 1,
+      preview_patch_shown: true,
+    });
+    await mountWith(snapshot);
+    await waitFor(() => expect(api.prepareVideoComparison).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    await pause(600);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(document.querySelector('.patch-frame')).toBeNull();
+  });
+});
+
 describe('Patch, two models', () => {
   function pairSnapshot(settings: Partial<UiSettings> = {}): AppSnapshot {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.engine!.features.push('patch_preview');
     snapshot.settings = {
       ...snapshot.settings,
-      preview_patch_shown: true,
+      preview_patch_shown: false,
       task: 'upscale',
       output_scale: 4,
       ...settings,
@@ -13185,6 +13361,7 @@ describe('Patch, two models', () => {
 
   it('Try on this photo closes the library, asks for slot b with replace, shows both names', async () => {
     const user = await mountWith(pairSnapshot());
+    await openPatchPreview(user);
     await waitFor(() => expect(sent().some((request) => request.slot === 'a')).toBe(true));
     const tab = await tryCandidate(user);
     await waitFor(() => expect(sent().some((request) => request.slot === 'b')).toBe(true));
@@ -13199,8 +13376,12 @@ describe('Patch, two models', () => {
     expect(compare.getAttribute('title')).toBe('Press X to flip');
   });
 
-  it('the button is hidden when the setting is Off and disabled without a photo or download', async () => {
-    const off = await mountWith(pairSnapshot({ preview_patch: 'off' }));
+  it('the button is hidden without the engine feature and disabled without a photo or download', async () => {
+    const without = pairSnapshot();
+    without.engine!.features = without.engine!.features.filter(
+      (feature) => feature !== 'patch_preview',
+    );
+    const off = await mountWith(without);
     await openPlanSheet(off);
     await off.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
     let library = screen.getByRole('dialog', { name: 'Model library' });
@@ -13254,6 +13435,24 @@ describe('Patch, two models', () => {
     );
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull());
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
+  });
+
+  it('closing cancels both slots and their timers', async () => {
+    const user = await mountWith(pairSnapshot());
+    await openPatchPreview(user);
+    await waitFor(() => expect(sent().some((request) => request.slot === 'a')).toBe(true));
+    await tryCandidate(user);
+    await waitFor(() => expect(sent().some((request) => request.slot === 'b')).toBe(true));
+    api.cancelPatchPreview.mockClear();
+    api.requestPatchPreview.mockClear();
+    // A settings change starts the 400 ms wait of both slots; closing ends it.
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await user.click(screen.getByRole('button', { name: 'Preview' }));
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+    expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull();
   });
 
   it('Done drops B and cancels its request', async () => {
@@ -14408,7 +14607,6 @@ describe('Low light', () => {
     function patchSnapshot(lowlight: 'done' | 'waiting'): AppSnapshot {
       const snapshot = dimSnapshot(true);
       snapshot.engine!.features.push('patch_preview');
-      snapshot.settings.preview_patch_shown = true;
       snapshot.settings.step_stages = [stored()];
       const step = (kind: string, state: 'done' | 'waiting') => ({
         kind,
@@ -14437,6 +14635,7 @@ describe('Low light', () => {
 
     it('input at 70 asks within 100 ms with the strength and stageLimit 1, and saves nothing', async () => {
       const user = await mountWith(patchSnapshot('done'));
+      await openPatchPreview(user);
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
       api.requestPatchPreview.mockClear();
       await user.click(value()!);
@@ -14453,6 +14652,7 @@ describe('Low light', () => {
 
     it('sends at most one request every 100 ms and the last one always', async () => {
       const user = await mountWith(patchSnapshot('done'));
+      await openPatchPreview(user);
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
       api.requestPatchPreview.mockClear();
       await user.click(value()!);
@@ -14470,6 +14670,7 @@ describe('Low light', () => {
 
     it('asks for nothing on input while the photo is not analysed yet', async () => {
       const user = await mountWith(patchSnapshot('waiting'));
+      await openPatchPreview(user);
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
       api.requestPatchPreview.mockClear();
       await user.click(value()!);
@@ -14481,6 +14682,7 @@ describe('Low light', () => {
 
     it('on change the setting is saved and the next request has no stageLimit', async () => {
       const user = await mountWith(patchSnapshot('done'));
+      await openPatchPreview(user);
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
       await user.click(value()!);
       await fireEvent.input(slider(), { target: { value: '70' } });
@@ -15297,10 +15499,10 @@ describe('Dust & scratches', () => {
     expect(value()!.title).toBe('Available when the job finishes.');
   });
 
-  it('the preview patch runs the repair, stops while painting and asks again for new paint', async () => {
+  it('the preview patch runs the repair, painting closes it for good and a reopened one asks for the new paint', async () => {
     const snapshot = ticked(scratchedSnapshot([1]));
-    snapshot.settings.preview_patch_shown = true;
     const user = await mountWith(snapshot);
+    await openPatchPreview(user);
     await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
     const first = api.requestPatchPreview.mock.calls[0][0];
     expect((first.input as StartBatchInput).step_stages).toEqual([{ step: 'repair' }]);
@@ -15308,14 +15510,19 @@ describe('Dust & scratches', () => {
     await waitFor(() => expect(toolbar()).toBeTruthy());
     await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
     await press('Escape');
-    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(2));
-    // The host saved more paint: the same plan with a new mask asks again.
+    await waitFor(() => expect(toolbar()).toBeNull());
+    // Painting started and ended: the preview is closed and nothing asks again by itself.
+    const button = screen.getByRole('button', { name: 'Preview' });
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    // The host saved more paint; the reopened preview asks with the new mask.
     const painted = ticked(scratchedSnapshot([2]));
-    painted.settings.preview_patch_shown = true;
     painted.media[0].repair_rev = 2;
     api.refreshSnapshot.mockResolvedValue(structuredClone(painted));
     (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
-    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(3), {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
+    await openPatchPreview(user);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(2), {
       timeout: 2000,
     });
   });

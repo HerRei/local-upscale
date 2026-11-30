@@ -37,6 +37,7 @@ const fix = (page: Page, name: string) =>
 
 type Region = { x: number; y: number; width: number; height: number };
 type Request = {
+  mediaId: string;
   slot: string;
   region: Region;
   force: boolean;
@@ -312,28 +313,6 @@ test.describe('preview patch', () => {
     await expect(patchTab(page)).toBeFocused();
   });
 
-  test('a job hides the patch and it returns when the job is done', async ({ page }) => {
-    await openApp(page, { ...patchScenario, startRuns: true });
-    await turnOn(page);
-    await expect.poll(async () => (await requests(page)).length).toBe(1);
-    await showPane(page, 'enhance');
-    await page.locator('.status-actions button.primary.start').click();
-    await showPane(page, 'preview');
-    await expect(patchTab(page)).toHaveCount(0);
-    await expect(frame(page)).toHaveCount(0);
-    await expect(previewButton(page)).toBeDisabled();
-    await expect(previewButton(page)).toHaveAttribute('title', 'Available when the job finishes.');
-    await emit(page, 'worker-message', {
-      type: 'job_completed',
-      data: { job_id: 'job-photo-1', output_path: '/fixture/results/job-photo-1.png' },
-    });
-    await expect(previewButton(page)).toBeEnabled();
-    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
-    await expect(patchTab(page)).toBeVisible();
-    await expect(frame(page)).toBeVisible();
-    await expect.poll(async () => (await requests(page)).length).toBe(2);
-  });
-
   test('the host waits: Update preview asks again and forces the run', async ({ page }) => {
     await openApp(page, {
       ...patchScenario,
@@ -383,7 +362,7 @@ test.describe('preview patch', () => {
     await expect.poll(async () => (await requests(page)).length).toBeGreaterThan(before);
   });
 
-  test('Settings Off hides the button and the patch', async ({ page }) => {
+  test('the Settings row writes its value and the preview stays available', async ({ page }) => {
     await openApp(page, patchScenario);
     await turnOn(page);
     await emit(page, 'native-menu-action', 'app.settings');
@@ -397,15 +376,14 @@ test.describe('preview patch', () => {
       'Update when I click',
       'Off',
     ]);
-    await row.selectOption('off');
+    await row.selectOption('manual');
     expect(await hostCalls(page, 'set_preference')).toContainEqual(
-      expect.objectContaining({ args: { name: 'preview_patch', value: 'off' } }),
+      expect.objectContaining({ args: { name: 'preview_patch', value: 'manual' } }),
     );
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await showPane(page, 'preview');
-    await expect(previewButton(page)).toHaveCount(0);
-    await expect(patchTab(page)).toHaveCount(0);
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('See it on this photo from a fix popover turns the patch on at that fix', async ({
@@ -490,10 +468,125 @@ test.describe('preview patch', () => {
       })
       .toEqual([{ fix: 'noise', model_id: 'scunet_color_real_psnr' }]);
   });
+});
 
-  test('a video shows its first frame with the This frame label', async ({ page }) => {
+test.describe('preview patch, lifecycle', () => {
+  const setPreferences = async (page: Page) =>
+    (await hostCalls(page, 'set_preference')).map(
+      (call) => call.args as { name: string; value: unknown },
+    );
+
+  test('a saved "shown" is written back to false at start and no preview opens', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...patchScenario,
+      settings: { ...patchScenario.settings, preview_patch_shown: true },
+    });
+    await showPane(page, 'preview');
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect
+      .poll(async () => await setPreferences(page))
+      .toContainEqual({ name: 'preview_patch_shown', value: false });
+    await page.waitForTimeout(700);
+    await expect(patchTab(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
+    expect(await requests(page)).toHaveLength(0);
+  });
+
+  test('an answer that arrives after closing shows nothing', async ({ page }) => {
+    await openApp(page, { ...patchScenario, patch: { delayMs: 500 } });
+    await turnOn(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    await previewButton(page).click();
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect
+      .poll(async () => (await hostCalls(page, 'cancel_patch_preview')).map((call) => call.args))
+      .toContainEqual({ slot: 'a' });
+    // Longer than both steps take: nothing comes back onto the photo.
+    await page.waitForTimeout(1500);
+    await expect(frame(page)).toHaveCount(0);
+    await expect(patchTab(page)).toHaveCount(0);
+    expect(await requests(page)).toHaveLength(1);
+    await expect
+      .poll(async () => (await setPreferences(page)).at(-1))
+      .toEqual({
+        name: 'preview_patch_shown',
+        value: false,
+      });
+  });
+
+  test('an answer for the first photo shows nothing on the second', async ({ page }) => {
+    await openApp(page, { ...patchScenario, photos: 2, patch: { delayMs: 500 } });
+    await turnOn(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    expect((await requests(page))[0].mediaId).toBe('photo-1');
+    await showPane(page, 'media');
+    await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
+    await showPane(page, 'preview');
+    await expect.poll(async () => (await requests(page)).at(-1)?.mediaId).toBe('photo-2');
+    // Photo 1's run was replaced; whatever the frame shows now comes from photo 2's own run.
+    await expect(frame(page).locator('img')).toHaveCount(0);
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    expect((await requests(page)).filter((request) => request.mediaId === 'photo-2')).toHaveLength(
+      1,
+    );
+  });
+
+  test('a job closes the preview and no request follows job_completed', async ({ page }) => {
+    await openApp(page, { ...patchScenario, startRuns: true });
+    await turnOn(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    await showPane(page, 'enhance');
+    await page.locator('.status-actions button.primary.start').click();
+    await showPane(page, 'preview');
+    await expect(patchTab(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
+    await expect(previewButton(page)).toBeDisabled();
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect(previewButton(page)).toHaveAttribute('title', 'Available when the job finishes.');
+    expect(await setPreferences(page)).toContainEqual({
+      name: 'preview_patch_shown',
+      value: false,
+    });
+    await emit(page, 'worker-message', {
+      type: 'job_completed',
+      data: { job_id: 'job-photo-1', output_path: '/fixture/results/job-photo-1.png' },
+    });
+    await expect(previewButton(page)).toBeEnabled();
+    // It does not come back by itself: not pressed, no tab, no frame, and no new request.
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await page.waitForTimeout(900);
+    await expect(patchTab(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
+    expect(await requests(page)).toHaveLength(1);
+  });
+
+  test('a request the host refuses shows as failed and Try again asks once more', async ({
+    page,
+  }) => {
+    await openApp(page, { ...patchScenario, patch: { reject: 'That file has moved.' } });
+    await turnOn(page);
+    const state = patchTab(page).getByRole('status');
+    await expect(state).toContainText('Preview failed.');
+    await expect(state.getByText('Preview failed.')).toHaveAttribute(
+      'title',
+      /That file has moved\./,
+    );
+    await expect(chips(page).getByRole('button')).toHaveText(['Original']);
+    const before = (await hostCalls(page, 'request_patch_preview')).length;
+    await state.getByRole('button', { name: 'Try again' }).click();
+    await expect
+      .poll(async () => (await hostCalls(page, 'request_patch_preview')).length)
+      .toBeGreaterThan(before);
+  });
+
+  test('a video has no Preview button and asks for nothing, with a working player', async ({
+    page,
+  }) => {
     await openApp(page, {
       ...video,
+      videoSource: true,
       worker: 'ready',
       features: FEATURES,
       installed: [QUICK, NOISE],
@@ -506,22 +599,16 @@ test.describe('preview patch', () => {
         output_scale: 1,
         fix_stages: NOISE_STAGES,
         fixes: ['noise'],
+        preview_patch_shown: true,
       },
     });
     await showPane(page, 'preview');
-    await expect(previewButton(page)).toHaveAttribute(
-      'title',
-      'Show what the ticked fixes do on a part of this frame',
-    );
-    await previewButton(page).click();
-    const label = patchTab(page).getByText('This frame', { exact: true });
-    await expect(label).toBeVisible();
-    await expect(label).toHaveAttribute(
-      'title',
-      'Stabilise, De-flicker, added frames and sound cannot be shown on one frame.',
-    );
-    await expect.poll(async () => (await requests(page)).length).toBe(1);
-    expect((await requests(page))[0]).toMatchObject({ slot: 'a' });
+    // The source player is up, as the real host gives it.
+    await expect(page.locator('video').first()).toBeAttached();
+    await expect(previewButton(page)).toHaveCount(0);
+    await page.waitForTimeout(700);
+    await expect(patchTab(page)).toHaveCount(0);
+    expect(await requests(page)).toHaveLength(0);
   });
 });
 

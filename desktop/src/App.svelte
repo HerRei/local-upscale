@@ -2060,6 +2060,7 @@
           updateSettings({ video_hdr_mode: 'tone_map' });
         }
         booting = false;
+        void settlePatchPreferences();
         await subscribe(() => api.listenForWorker(handleWorkerMessage));
         if (disposed) return;
         const checkUpdatesAtLaunch =
@@ -4114,6 +4115,9 @@
   const patchLatest: Record<PatchSlot, PatchWanted | null> = { a: null, b: null };
   // Set by Download and preview: the request that follows the install must run, not wait.
   let patchForceNext = false;
+  // A request the host refused: shown as that slot's failed state until the next request.
+  let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
+  const patchSentCount: Record<PatchSlot, number> = { a: 0, b: 0 };
   type PatchSlot = 'a' | 'b';
   type PatchWanted = {
     mediaId: string;
@@ -4131,23 +4135,24 @@
   let patchBPick: PatchReplace | null = null;
   let patchSide: PatchSlot = 'a';
   const patchSeen = { pick: '', shown: false };
-  $: patchSetting = snapshot.settings.preview_patch ?? 'auto';
-  $: patchShown = snapshot.settings.preview_patch_shown ?? false;
+  // The preview is a tool that is opened and left: it is window state, never saved, and it is
+  // not offered for a video (the player takes the still picture's place).
+  let patchOn = false;
+  $: patchShown = patchOn;
   $: patchAvailable =
     Boolean(snapshot.engine?.features.includes('patch_preview')) &&
-    patchSetting !== 'off' &&
-    (settings.task === 'upscale' ||
-      settings.task === 'denoise' ||
-      (settings.task === 'video' && !usingTemporalVideo));
-  // The file the patch is cut from: a photo, or a frame-by-frame video's first frame.
-  $: patchMedia =
-    patchAvailable && selectedMedia?.kind === (settings.task === 'video' ? 'video' : 'image')
-      ? selectedMedia
-      : undefined;
+    (settings.task === 'upscale' || settings.task === 'denoise');
+  // The file the patch is cut from.
+  $: patchMedia = patchAvailable && selectedMedia?.kind === 'image' ? selectedMedia : undefined;
   $: patchJobBusy =
     Boolean(snapshot.runtime.active_job_id) ||
     startingJob ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
+  // A job that starts or waits, a task without the preview, painting and the Compare tab end
+  // it. It does not come back when the job is done.
+  $: if (patchOn && (patchJobBusy || !patchAvailable || paintingRepair || mainTab === 'compare')) {
+    closePatch();
+  }
   $: patchPlan = patchPlanEntries(plan, settings);
   // A step's own bundle (Reflections' size) is the missing model of its chip too.
   $: patchMissingStage = plan.find(
@@ -4163,7 +4168,7 @@
   $: patchRegion = patchMedia ? (patchRegions[patchMedia.id] ?? null) : null;
   $: patchActive =
     patchAvailable &&
-    patchShown &&
+    patchOn &&
     !patchJobBusy &&
     patchMedia?.probe_status === 'ready' &&
     patchPlan.length > 0 &&
@@ -4294,6 +4299,53 @@
         }
       : null;
 
+  function openPatch(): void {
+    if (patchOn) return;
+    patchOn = true;
+    void queuePatchShown(true);
+  }
+
+  /** Ends the preview: both slots and their timers stop, a comparison and any error end. */
+  function closePatch(): void {
+    const wasOn = patchOn;
+    patchOn = false;
+    patchBPick = null;
+    patchForceNext = false;
+    for (const slot of ['a', 'b'] as const) syncPatch(slot, null, '');
+    if (wasOn) void queuePatchShown(false);
+  }
+
+  // The host keeps one saved value for the preview. Writes go one after the other and only the
+  // newest value is sent once the one before has answered, so a late "false" cannot follow a
+  // newer "true".
+  let patchWriteNext: boolean | null = null;
+  let patchWriteLast: boolean | null = null;
+  let patchWriting = false;
+  async function queuePatchShown(value: boolean): Promise<void> {
+    patchWriteNext = value;
+    if (patchWriting) return;
+    patchWriting = true;
+    try {
+      while (patchWriteNext !== null) {
+        const next: boolean = patchWriteNext;
+        patchWriteNext = null;
+        if (next === patchWriteLast) continue;
+        patchWriteLast = next;
+        await setPreference('preview_patch_shown', next);
+      }
+    } finally {
+      patchWriting = false;
+    }
+  }
+
+  /** Once, at start: a preview left open is closed, and the two retired Settings values move. */
+  async function settlePatchPreferences(): Promise<void> {
+    const stored = snapshot.settings;
+    if (stored.preview_patch_shown) await queuePatchShown(false);
+    if (stored.preview_patch === 'off') await setPreference('preview_patch', 'manual');
+    else if (stored.preview_patch === 'live') await setPreference('preview_patch', 'auto');
+  }
+
   /** The library's `Try on this photo`: the candidate for the slot the library was opened for. */
   async function tryOnPhoto(model: CatalogModel, fix: string): Promise<void> {
     if (!patchMedia || !patchAvailable) return;
@@ -4317,6 +4369,38 @@
   let patchLinkOffer: 'photo' | 'example' | '';
   $: patchLinkOffer = patchAvailable ? (patchMedia ? 'photo' : 'example') : '';
 
+  /** The host's answer for a slot, or a failed state when the host refused the request. */
+  function patchAnswer(
+    answer: PatchState | undefined,
+    error: string,
+    mediaId: string | undefined,
+    region: PatchRegion | null,
+  ): PatchState | null {
+    if (error && mediaId) {
+      return {
+        state: 'failed',
+        media_id: mediaId,
+        region,
+        estimate_seconds: 0,
+        error,
+        steps: [],
+      };
+    }
+    return answer ?? null;
+  }
+  $: patchAnswerA = patchAnswer(
+    snapshot.runtime.patches?.a,
+    patchErrors.a,
+    patchMedia?.id,
+    patchRegion,
+  );
+  $: patchAnswerB = patchAnswer(
+    snapshot.runtime.patches?.b,
+    patchErrors.b,
+    patchMedia?.id,
+    patchRegion,
+  );
+
   function sendPatch(request: PatchWanted, force: boolean): void {
     const { slot } = request;
     if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
@@ -4324,6 +4408,8 @@
     if (!api.isTauri()) return;
     const forced = force || patchForceNext;
     patchForceNext = false;
+    const sentAt = ++patchSentCount[slot];
+    if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
     api
       .requestPatchPreview({
         mediaId: request.mediaId,
@@ -4334,7 +4420,13 @@
         stageLimit: request.stageLimit ?? null,
         force: forced,
       })
-      .catch((error) => console.error('Could not ask for the preview patch', error));
+      .catch((error) => {
+        console.error('Could not ask for the preview patch', error);
+        // Only the newest request of a slot says what is on screen.
+        if (patchOn && sentAt === patchSentCount[slot]) {
+          patchErrors = { ...patchErrors, [slot]: String(error) };
+        }
+      });
   }
 
   const PATCH_DRAG_INTERVAL = 100;
@@ -4361,6 +4453,7 @@
   ): void {
     patchLatest[slot] = request;
     if (!request) {
+      if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
       if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
       patchTimers[slot] = undefined;
       if (patchKeys[slot] && api.isTauri()) {
@@ -6013,10 +6106,10 @@
           dropping={filesDragging}
           {patchAvailable}
           {patchShown}
-          setPatchShown={(shown) => void setPreference('preview_patch_shown', shown)}
+          setPatchShown={(shown) => (shown ? openPatch() : closePatch())}
           {patchJobBusy}
-          patch={snapshot.runtime.patches?.a ?? null}
-          patchB={patchCompare ? (snapshot.runtime.patches?.b ?? null) : null}
+          patch={patchAnswerA}
+          patchB={patchCompare ? patchAnswerB : null}
           {patchCompare}
           bind:patchSide
           {useCandidate}

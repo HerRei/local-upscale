@@ -170,6 +170,8 @@ export interface Scenario {
   patch?: {
     delayMs?: number;
     fail?: string;
+    /** The host refuses `request_patch_preview` with this message (a file that moved, say). */
+    reject?: string;
     missing?: number;
     /** The seconds the button says for Reflections under Automatic; none until measured. */
     reflectionSeconds?: number;
@@ -1534,6 +1536,7 @@ function hostScript(scenario: Scenario): void {
       }
       case 'request_patch_preview': {
         if (!snapshot.runtime.patches) return null;
+        if (scenario.patch?.reject) throw scenario.patch.reject;
         const slot = args.slot as string;
         const patches = snapshot.runtime.patches;
         stopPatch(slot);
