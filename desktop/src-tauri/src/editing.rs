@@ -96,6 +96,19 @@ pub fn runs_on_cpu(model_id: &str) -> bool {
         .any(|id| id == model_id)
 }
 
+/// Whether the edit an `edit_job_request`'s data asks for runs on the CPU on every computer:
+/// a catalog bundle by its `cpu_only`, your own files by their family's.
+pub fn request_runs_on_cpu(data: &serde_json::Value) -> bool {
+    match data["model_id"].as_str() {
+        Some(CUSTOM_EDIT_MODEL_ID) => data["family"]
+            .as_str()
+            .and_then(find_family_spec)
+            .is_some_and(|spec| spec.cpu_only),
+        Some(model_id) => runs_on_cpu(model_id),
+        None => false,
+    }
+}
+
 pub fn find_family_spec(id: &str) -> Option<&'static EditFamilySpec> {
     CUSTOM_EDIT_FAMILIES.iter().find(|spec| spec.id == id)
 }
@@ -1063,6 +1076,27 @@ mod tests {
             .count();
         assert_eq!(flagged, 1);
         assert!(json[0].get("cpu_only").is_none());
+    }
+
+    #[test]
+    fn an_edit_request_runs_on_the_cpu_for_the_mage_bundle_and_your_own_mage_files() {
+        use serde_json::json;
+        assert!(request_runs_on_cpu(
+            &json!({"model_id": "mage_flow_edit_turbo_q6_k"})
+        ));
+        assert!(request_runs_on_cpu(
+            &json!({"model_id": CUSTOM_EDIT_MODEL_ID, "family": "mage-flow-edit-turbo"})
+        ));
+        assert!(!request_runs_on_cpu(
+            &json!({"model_id": CUSTOM_EDIT_MODEL_ID, "family": "qwen-image-edit-2511"})
+        ));
+        assert!(!request_runs_on_cpu(
+            &json!({"model_id": CUSTOM_EDIT_MODEL_ID})
+        ));
+        assert!(!request_runs_on_cpu(
+            &json!({"model_id": "qwen_edit_2511_q4_k_m"})
+        ));
+        assert!(!request_runs_on_cpu(&json!({})));
     }
 
     #[test]

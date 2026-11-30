@@ -156,10 +156,8 @@ fn workload(run: &FinishedRun, device: &str) -> Option<Workload> {
     let request: Value = serde_json::from_str(&run.request_json).ok()?;
     let data = &request["data"];
     // An edit model that runs on the CPU on every computer takes the same time on any GPU.
-    let cpu_edit = request["type"] == "edit_job_request"
-        && data["model_id"]
-            .as_str()
-            .is_some_and(crate::editing::runs_on_cpu);
+    let cpu_edit =
+        request["type"] == "edit_job_request" && crate::editing::request_runs_on_cpu(data);
     if !cpu_edit && data["device"].as_str() != Some(device) {
         return None;
     }

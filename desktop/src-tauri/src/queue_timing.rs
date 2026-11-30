@@ -224,7 +224,7 @@ fn edit_profile(message: &Value, width: u32, height: u32) -> (String, f64) {
     }
     let (out_width, out_height) =
         edit_dimensions(width, height, u32::try_from(limit).unwrap_or(u32::MAX));
-    let on_cpu = crate::editing::runs_on_cpu(model_id);
+    let on_cpu = crate::editing::request_runs_on_cpu(data);
     let placement = |field: &str| {
         if on_cpu {
             "auto"
@@ -428,6 +428,15 @@ mod tests {
         let on_mac = work_profile(&qwen.to_string(), 4000, 3000, 0, "").0;
         qwen["data"]["device"] = json!("cuda:0");
         assert_ne!(on_mac, work_profile(&qwen.to_string(), 4000, 3000, 0, "").0);
+        // Your own Mage files run on the CPU too, by their family.
+        let own = |device: &str| {
+            let mut request: Value = serde_json::from_str(&edit(None, 4, 512)).unwrap();
+            request["data"]["model_id"] = json!(crate::editing::CUSTOM_EDIT_MODEL_ID);
+            request["data"]["family"] = json!("mage-flow-edit-turbo");
+            request["data"]["device"] = json!(device);
+            work_profile(&request.to_string(), 4000, 3000, 0, "").0
+        };
+        assert_eq!(own("mps"), own("cuda:0"));
     }
 
     #[test]
