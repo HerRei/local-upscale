@@ -206,3 +206,7 @@ ModelSpeedsRequest
 # Catalog weight measured against Real-ESRGAN x4 (task M0): exported with the catalog by
 # asdict and read by the model library's time estimate.
 relative_time
+
+# tile_statistics.TileStatistics swaps a model's nn.GroupNorm layers to its shared-statistics
+# subclass in place by assigning the instance's class.
+__class__
