@@ -5514,3 +5514,92 @@ fn a_portable_copy_without_any_engine_waits_for_one_instead_of_failing() {
         )
     );
 }
+
+#[test]
+fn the_engines_photo_check_answers_reach_suggestions() {
+    let directory = tempfile::tempdir().unwrap();
+    let state =
+        Arc::new(AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap());
+    let photo = directory.path().join("photo.jpg");
+    std::fs::write(&photo, "a photo").unwrap();
+    state.grants.grant_media_file(&photo);
+    {
+        let database = lock(&state.database).unwrap();
+        database
+            .insert_media("photo", photo.to_str().unwrap(), "photo.jpg", "image")
+            .unwrap();
+        database
+            .update_media_probe(
+                photo.to_str().unwrap(),
+                "image",
+                4000,
+                3000,
+                1,
+                0.0,
+                0.0,
+                "",
+                "",
+                "",
+                true,
+                "",
+            )
+            .unwrap();
+    }
+    {
+        let mut settings = lock(&state.settings).unwrap();
+        settings.suggestions = true;
+        settings.task = "upscale".into();
+        settings.content = "photo".into();
+        settings.quality = "best".into();
+        settings.output_scale = 4;
+    }
+    let (sender, sent) = std::sync::mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "engine_info",
+            json!({"protocol_version": 1, "minimum_protocol_version": 1, "engine_id": "e",
+                "engine_version": "1", "features": ["diagnosis"], "model_formats": [],
+                "video_engines": []}),
+        ),
+    )
+    .unwrap();
+    crate::autopilot::request_checked(&state, "photo").unwrap();
+    let request: Value = sent
+        .try_iter()
+        .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+        .find(|message| message["type"] == "diagnose_request")
+        .unwrap();
+    let data = &request["data"];
+    let metadata = std::fs::metadata(&photo).unwrap();
+    let modified = metadata
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as i64;
+    #[cfg(unix)]
+    let (inode, device) = {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.ino(), metadata.dev())
+    };
+    #[cfg(not(unix))]
+    let (inode, device) = (7_u64, 8_u64);
+    apply_worker_envelope(
+        &state,
+        &envelope(
+            "diagnosis",
+            json!({"request_id": data["request_id"], "generation": data["generation"],
+                "media_path": data["media_path"], "file_identity": {"size": metadata.len(),
+                "modified": modified, "inode": inode, "device": device}, "schema": 1,
+                "preprocessing": "p1", "model_id": "", "calibration": "c1",
+                "defects": {"noise": {"severity": 0.8, "level": "strong", "sure": true}},
+                "regions": [], "elapsed_seconds": 0.2}),
+        ),
+    )
+    .unwrap();
+    let plan = state.snapshot().unwrap().runtime.autopilot.unwrap();
+    assert_eq!(plan.check, "checked");
+    assert_eq!(plan.findings[0].level, "strong");
+}

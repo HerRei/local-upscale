@@ -50,6 +50,24 @@ Compatibility rules:
   jobs under that request: one per catalog model, the newest when several backends ran it.
   A pair measured together (a model with its face model) and a custom checkpoint are left
   out. A request the schema refuses, or a missing record, answers with an empty list.
+- An engine that lists the feature `diagnosis` checks one photo for Suggestions
+  (`docs/design/autopilot.md`, section 8). `diagnose_request` carries `request_id` (a text the
+  host chooses), `generation` (the host's count of its requests), `media_path`, and optionally
+  `frame_index` (-1, a photo; frames are not checked yet), `model_id` and `model_path` together
+  (the catalog's check model; without them the engine checks with its rules and loads no
+  file), `max_crops` (1 to 9), `threads` (1 to 4) and `low_priority` (a job uses the GPU). The
+  check runs on a thread of its own on the CPU, beside the job loop, so it never waits behind a
+  job. The engine holds one waiting request: a newer one replaces it, and the replaced one is
+  answered `diagnosis_cancelled`; a check that is running finishes. Every request ends in
+  exactly one of three answers: `diagnosis` (`request_id`, `generation`, `media_path`,
+  `file_identity` with `size`, `modified` in nanoseconds since 1970, `inode` and `device` of
+  the file as it was opened, `schema`, `preprocessing`, `model_id` (empty for the rules),
+  `calibration`, `defects`, `regions`, `elapsed_seconds`), `diagnosis_failed` (`request_id`,
+  `generation`, `media_path`, `reason`, `error_message`) or `diagnosis_cancelled`
+  (`request_id`, `generation`). A model file is checked against the catalog's size and SHA-256
+  before anything loads it. A file that changed while it was checked is answered
+  `diagnosis_failed` with reason `changed`. No picture is sent back, and no error text names the
+  photo.
 - Arbitrary worker stdout is never interpreted as a shell command.
 - Model paths and media bytes stay on the local machine.
 - Catalog-pinned checkpoints are verified by size and SHA-256. A custom

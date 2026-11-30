@@ -65,6 +65,14 @@ def test_macho_tree_excludes_build_tool_fixtures(tmp_path: Path):
 
 def test_release_metadata_is_synchronized():
     assert public_beta.check(f"v{VERSION}", ROOT) == VERSION
+    table = json.loads(
+        (ROOT / "desktop/src-tauri/resources/autopilot.json").read_text(encoding="utf-8")
+    )
+    if table["measured"] is not True:
+        # Suggestions' pilot table is not measured, and no release ships it.
+        with pytest.raises(ValueError, match="autopilot.json is not measured yet"):
+            release_version.check(f"v{VERSION}", ROOT)
+        return
     assert release_version.check(f"v{VERSION}", ROOT) == VERSION
 
 

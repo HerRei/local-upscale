@@ -105,6 +105,7 @@ impl Harness {
             },
             input,
             replace: None,
+            alternative: None,
             stage_limit: None,
             force: false,
         }
