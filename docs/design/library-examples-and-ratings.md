@@ -348,7 +348,8 @@ Values:
 | `hat` | `hat_s_x4`, `hat_l_x4_imagenet` | `Small`, `Large` |
 | `hat_face` | `hat_s_x4_face`, `hat_l_x4_face` | `Small`, `Large` |
 | `localsr_photo` | `localsr_quick_x4_v1`, `localsr_best_x4_v1` | `Small`, `Medium` |
-| `seedvr2_3b` (exists) | `seedvr2_3b`, `seedvr2_3b_fp8` | `Full detail`, `Compact` |
+| `seedvr2_3b` (exists) | `seedvr2_3b`, `seedvr2_3b_fp8`, `seedvr2_3b_q4` | `Full detail`, `Compact`, `Light` |
+| `seedvr2_7b` | `seedvr2_7b_q4`, `seedvr2_7b_sharp_q4` | `Balanced`, `High detail` |
 | `kandinsky_imagesr_2` (when merged) | `…_bf16`, `…_q8` | `Full detail`, `Compact` |
 | edit families, WindowSeat | by `quantization` | `editVariantName`, no new field |
 
@@ -405,7 +406,7 @@ every model a recipe matches. What the example pane relies on:
 | The 4× photo upscalers (`photo-upscale`) | all of them, and Kandinsky (`before_name: "photo-upscale"`) |
 | The illustration upscalers | all three |
 | The denoisers | all three |
-| A family (`hat`, `localsr_photo`, `seedvr2_3b`, each edit family, WindowSeat) | all members: `--check` fails otherwise |
+| A family (`hat`, `localsr_photo`, `seedvr2_3b`, `seedvr2_7b`, each edit family, WindowSeat) | all members: `--check` fails otherwise |
 | The Lightning add-on and the model it ran with | both: `edit-speed` gets `before_name: "edit"` |
 | The Colour fix and the edit models | the same source photo; the crops differ and need not match |
 

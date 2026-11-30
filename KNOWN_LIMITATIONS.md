@@ -75,6 +75,10 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   seconds per new frame, 5.6 GiB of graphics memory and 6.6 GiB of system memory (Full detail
   15.4 GiB, FP8 9.1 GiB of system memory at the same graphics memory). Those are single
   measurements of one clip length and output size, not a guarantee for yours.
+  The 7B Q4 and 7B Sharp Q4 sizes (4.8 GB each) need more: on the same RX 9060 XT and plan, a
+  1080p clip ran within an 8 GiB graphics-memory cap and needed 11.3 GiB of system memory, at
+  TODO(7b-measure) seconds per new frame. A 16 GB Mac has not been measured with them
+  (TODO(7b-measure)).
 - On AMD graphics cards (ROCm) the first SeedVR2 run at a new size compiles GPU kernels, which
   takes several minutes: a SeedVR2 photo took 673 seconds the first time and 34 seconds after,
   on a 16 GB RX 9060 XT. Later runs at that size are fast, so do not cancel a job that looks

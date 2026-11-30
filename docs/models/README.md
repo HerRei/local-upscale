@@ -167,6 +167,15 @@ high-resolution clip fits in memory. On AMD graphics cards (ROCm) the
 first run at a new size compiles GPU kernels for several minutes (a photo took 673 seconds
 the first time and 34 seconds after, on an RX 9060 XT); later runs are fast.
 
+**SeedVR2 7B Q4 and 7B Sharp Q4** are the larger SeedVR2 model as 4.8 GB Q4_K_M
+downloads. 7B Sharp is ByteDance's crisper checkpoint of the same 7B model; both
+need the same memory. On an AMD RX 9060 XT (16 GB) with the app's low-memory plan,
+7B Q4 ran a 1080p clip within an 8 GiB graphics-memory cap and needed 11.3 GiB of
+system memory (3B Q4: 6.6 GiB). Per frame it took TODO(7b-measure) seconds (3B Q4:
+about 22) and 7B Sharp TODO(7b-measure) seconds; against the 3B,
+TODO(7b-measure: what the comparison showed). Single measurements of one clip, not a
+guarantee for yours.
+
 Optional frame interpolation uses **RIFE 4.26**, a separate approximately 25 MB
 download, with the frame-by-frame engine. Its code and weights are MIT licensed;
 see [model licenses](../model-licenses.md) for the source and checkpoint details.
