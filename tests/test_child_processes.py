@@ -272,3 +272,104 @@ def test_set_low_priority_updates_self_and_running_children(tmp_path):
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT / "src")
     subprocess.run([sys.executable, "-c", code], env=env, check=True)
+
+
+def test_stop_process_tree_ends_a_program_that_ignores_terminate_and_its_child(tmp_path):
+    """The edit guard's sd-cli must not survive a guard that is killed instead of exiting."""
+    from localsr.core.child_processes import stop_process_tree
+
+    pid_file = tmp_path / "grandchild.pid"
+    parent_code = (
+        "import signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"child = subprocess.Popen(['sh', '-c', 'echo $$ > {pid_file}; exec sleep 300'])\n"
+        "time.sleep(300)\n"
+    )
+    parent = subprocess.Popen([sys.executable, "-c", parent_code])
+    grandchild = None
+    try:
+        grandchild = read_pid(pid_file)
+        stop_process_tree(parent)
+        assert parent.poll() is not None
+        import psutil
+
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and psutil.pid_exists(grandchild):
+            try:
+                if psutil.Process(grandchild).status() == psutil.STATUS_ZOMBIE:
+                    break
+            except psutil.NoSuchProcess:
+                break
+            time.sleep(0.05)
+        assert not psutil.pid_exists(grandchild) or (
+            psutil.Process(grandchild).status() == psutil.STATUS_ZOMBIE
+        )
+    finally:
+        if parent.poll() is None:
+            parent.kill()
+        if grandchild is not None:
+            try:
+                os.kill(grandchild, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
+def test_low_priority_switched_on_mid_edit_reaches_sd_cli_behind_the_guard(tmp_path):
+    """The worker starts the edit guard and the guard starts sd-cli: the switch has to reach
+    the grandchild, which does the work. Runs in a subprocess so the test runner keeps its own
+    priority."""
+    code = textwrap.dedent(
+        f"""
+        import hashlib, json, subprocess, sys, time
+        from pathlib import Path
+        from localsr.core.child_processes import set_low_priority, start, stop
+
+        pid_file = Path({str(tmp_path / "sd-cli.pid")!r})
+        fake = Path({str(tmp_path / "fake_sd_cli.py")!r})
+        fake.write_text(
+            "import os, pathlib, sys, time\\n"
+            "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\\n"
+            "time.sleep(300)\\n"
+        )
+        spec = json.dumps({{
+            "command": [sys.executable, str(fake), str(pid_file)],
+            "plan": {{"required_ram": 1, "reserve_ram": 1, "gpu_budget": 1 << 30,
+                      "max_dimension": 512, "process_limit": 1 << 60}},
+            "unified": False,
+            "swap_used": 0,
+        }}).encode()
+        spec_file = Path({str(tmp_path / "guard.json")!r})
+        spec_file.write_bytes(spec)
+        guard = start(
+            [sys.executable, "-m", "localsr.worker", "--edit-guard",
+             hashlib.sha256(spec).hexdigest(), str(spec_file)],
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+        def ps(pid, field):
+            return int(subprocess.check_output(["ps", "-o", field + "=", "-p", str(pid)], text=True))
+
+        try:
+            for _ in range(600):
+                if pid_file.exists() and pid_file.read_text().strip():
+                    break
+                time.sleep(0.05)
+            sd_cli = int(pid_file.read_text())
+            normal = ps(sd_cli, "pri" if sys.platform == "darwin" else "nice")
+            set_low_priority(True)
+            low = ps(sd_cli, "pri" if sys.platform == "darwin" else "nice")
+            if sys.platform == "darwin":
+                assert low < normal, (normal, low)
+            else:
+                assert low == 10, (normal, low)
+            if sys.platform == "darwin":
+                set_low_priority(False)
+                assert ps(sd_cli, "pri") == normal
+        finally:
+            guard.stdin.close()
+            stop(guard, grace=5.0)
+        """
+    )
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    subprocess.run([sys.executable, "-c", code], env=env, check=True, timeout=120)

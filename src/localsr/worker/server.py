@@ -70,6 +70,7 @@ from localsr.protocol.messages import (
     PatchCancelled,
     PatchFailed,
     ProtocolError,
+    RegionFailed,
     TileUpdate,
     VideoFrameCompleted,
     VideoFrameStarted,
@@ -82,11 +83,13 @@ from localsr.protocol.messages import (
 from localsr.worker.request_validation import (
     InvalidRequest,
     usable_job_id,
+    validate_benchmark_request,
     validate_edit_job,
     validate_image_job,
     validate_model_speeds_request,
     validate_patch_request,
     validate_probe,
+    validate_region_request,
     validate_video_job,
 )
 from localsr.worker.result_preview import ResultPreviewService
@@ -636,6 +639,34 @@ class WorkerServer:
         request_type = msg.get("type")
         data = msg.get("data", {})
         if request_type == "region_request":
+            try:
+                validate_region_request(data)
+            except InvalidRequest as error:
+                # Answer with the request's own identity so the host's crop does not wait
+                # for a reply; one without a usable identity has nothing to address.
+                if (
+                    isinstance(data, dict)
+                    and all(
+                        isinstance(data.get(k), str) for k in ("image_path", "slot", "target_id")
+                    )
+                    and all(
+                        isinstance(data.get(k), int) and not isinstance(data.get(k), bool)
+                        for k in ("generation", "request_id")
+                    )
+                ):
+                    send_message(
+                        RegionFailed(
+                            image_path=data["image_path"],
+                            slot=data["slot"],
+                            generation=data["generation"],
+                            target_id=data["target_id"],
+                            request_id=data["request_id"],
+                            error_message=str(error),
+                        )
+                    )
+                else:
+                    send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+                return
             self.compare_regions.submit(data)
             return
         if request_type == "region_clear":
@@ -1080,6 +1111,19 @@ class WorkerServer:
                             pass
 
                 elif req_type == "benchmark_request":
+                    try:
+                        validate_benchmark_request(data)
+                    except InvalidRequest as error:
+                        benchmark_id = usable_job_id(data)
+                        if benchmark_id:
+                            send_message(
+                                BenchmarkFailed(job_id=benchmark_id, error_message=str(error))
+                            )
+                        else:
+                            send_message(
+                                LogMessage(level="error", message=f"Protocol error: {error}")
+                            )
+                        continue
                     if self.active_job_id is not None:
                         send_message(
                             BenchmarkFailed(

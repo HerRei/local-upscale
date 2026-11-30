@@ -1523,6 +1523,8 @@ class ModelStore:
 
 _VERIFIED_FILE_HASHES: dict[str, tuple[tuple[int, int, int, int, int], str]] = {}
 _VERIFIED_HASHES_LOCK = threading.Lock()
+# One lock per file being hashed, so concurrent callers hash it once (guarded by the lock above).
+_HASHING_FILES: dict[str, threading.Lock] = {}
 
 
 def file_stamp(stat: os.stat_result) -> tuple[int, int, int, int, int]:
@@ -1562,8 +1564,14 @@ def verify_file_checksum(
     expected_sha256: str,
     *,
     expected_size: int | None = None,
+    on_block=None,
 ) -> bool:
-    """Verify a file's SHA-256 (and optional size), reusing a settled match for its stamp."""
+    """Verify a file's SHA-256 (and optional size), reusing a settled match for its stamp.
+
+    ``on_block(n)`` is called after each block read (``n`` bytes) while the file is hashed,
+    and about five times a second while another thread hashes the same file; it may raise
+    (InterruptedError on cancel). Threads asking for one file at the same time hash it once.
+    """
     candidate = Path(path)
     try:
         stat = candidate.stat()
@@ -1577,30 +1585,53 @@ def verify_file_checksum(
     stamp = file_stamp(stat)
     settled = is_settled_file(stat)
     expected = expected_sha256.lower()
+
+    def cached_verdict() -> bool | None:
+        with _VERIFIED_HASHES_LOCK:
+            cached = _VERIFIED_FILE_HASHES.get(key)
+            if settled and cached is not None and cached[0] == stamp:
+                return cached[1] == expected
+            if not settled:
+                _VERIFIED_FILE_HASHES.pop(key, None)
+        return None
+
+    verdict = cached_verdict()
+    if verdict is not None:
+        return verdict
     with _VERIFIED_HASHES_LOCK:
-        cached = _VERIFIED_FILE_HASHES.get(key)
-        if settled and cached is not None and cached[0] == stamp:
-            return cached[1] == expected
-        if not settled:
-            _VERIFIED_FILE_HASHES.pop(key, None)
+        in_flight = _HASHING_FILES.setdefault(key, threading.Lock())
+    while not in_flight.acquire(timeout=0.2):
+        if on_block is not None:
+            on_block(0)
     try:
-        actual = file_sha256(candidate)
-    except OSError:
-        return False
-    matched = actual == expected
-    with _VERIFIED_HASHES_LOCK:
-        if settled and matched:
-            _VERIFIED_FILE_HASHES[key] = (stamp, actual)
-        else:
-            _VERIFIED_FILE_HASHES.pop(key, None)
-    return matched
+        # Another thread may have hashed it while this one waited.
+        verdict = cached_verdict()
+        if verdict is not None:
+            return verdict
+        try:
+            actual = file_sha256(candidate, on_block=on_block)
+        except InterruptedError:
+            raise
+        except OSError:
+            return False
+        matched = actual == expected
+        with _VERIFIED_HASHES_LOCK:
+            if settled and matched:
+                _VERIFIED_FILE_HASHES[key] = (stamp, actual)
+            else:
+                _VERIFIED_FILE_HASHES.pop(key, None)
+        return matched
+    finally:
+        in_flight.release()
 
 
-def file_sha256(path: str | Path, chunk_size: int = 4 * 1024 * 1024) -> str:
+def file_sha256(path: str | Path, chunk_size: int = 4 * 1024 * 1024, on_block=None) -> str:
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
         for chunk in iter(lambda: stream.read(chunk_size), b""):
             digest.update(chunk)
+            if on_block is not None:
+                on_block(len(chunk))
     return digest.hexdigest()
 
 

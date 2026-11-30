@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -117,6 +118,18 @@ def main(args=None) -> int:
 
     threading.Thread(target=read_cancel, daemon=True).start()
     reset_dll_search()
+    # The worker terminates a guard that is slow to exit after a cancel. Python's default
+    # for SIGTERM ends the process without running ``finally``, which would leave sd-cli
+    # running on its own; treat it as a cancel instead. (Windows cannot catch terminate();
+    # the worker then ends the guard's children itself, see stop_process_tree.)
+    previous_handlers = {}
+    if threading.current_thread() is threading.main_thread():
+        for name in ("SIGTERM", "SIGHUP"):
+            number = getattr(signal, name, None)
+            if number is not None:
+                previous_handlers[number] = signal.signal(
+                    number, lambda _number, _frame: cancelled.set()
+                )
     process = None
     try:
         if cancelled.is_set():
@@ -175,6 +188,8 @@ def main(args=None) -> int:
     finally:
         if process is not None:
             stop_process(process)
+        for number, handler in previous_handlers.items():
+            signal.signal(number, handler)
 
 
 if __name__ == "__main__":

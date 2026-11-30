@@ -230,6 +230,8 @@ _VIDEO_JOB_SPEC = _compile_request_spec(_SCHEMA, "videoJobRequest")
 _EDIT_JOB_SPEC = _compile_request_spec(_SCHEMA, "editJobRequest")
 _MODEL_SPEEDS_SPEC = _compile_request_spec(_SCHEMA, "modelSpeedsRequest")
 _PATCH_SPEC = _compile_request_spec(_SCHEMA, "patchRequest")
+_REGION_SPEC = _compile_request_spec(_SCHEMA, "regionRequest")
+_BENCHMARK_SPEC = _compile_request_spec(_SCHEMA, "benchmarkRequest")
 _PATCH_REGION_SPEC = _compile_object_spec(
     _SCHEMA,
     _SCHEMA["$defs"]["patchRequest"]["allOf"][1]["properties"]["data"]["properties"]["region"],
@@ -435,6 +437,14 @@ def validate_patch_request(data: Any) -> None:
     except ValueError as error:
         raise InvalidRequest(str(error)) from None
     _check_stage_masks(data)
+
+
+def validate_region_request(data: Any) -> None:
+    _validate_object(data, _REGION_SPEC, "compare region request")
+
+
+def validate_benchmark_request(data: Any) -> None:
+    _validate_object(data, _BENCHMARK_SPEC, "benchmark request")
 
 
 def validate_probe(data: Any) -> None:
