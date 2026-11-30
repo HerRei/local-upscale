@@ -219,3 +219,69 @@ it('shows an engine waiting for its file list as waiting, with a check and the o
   expect(onDownload).not.toHaveBeenCalled();
   expect(onUse).not.toHaveBeenCalled();
 });
+
+it('lets a waiting engine that never gets its list be installed again and says why', async () => {
+  const engines = demoSnapshot().engines!;
+  engines.installed = [
+    {
+      id: 'windows-x86_64-cuda-070',
+      backend: 'cuda',
+      bundled: false,
+      active: false,
+      path: '',
+      awaiting_file_list: true,
+      file_list_error: 'Could not download its file list: network error',
+    },
+  ];
+  const onDownload = vi.fn();
+  const onRemove = vi.fn();
+  render(EngineManagerDialog, {
+    engines,
+    onDownload,
+    onRemove,
+    onUse: vi.fn(),
+    onRefreshCatalog: vi.fn(),
+    onClose: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onImport: vi.fn(),
+  });
+  const row = screen.getByText('NVIDIA CUDA').closest('li')!;
+  expect(within(row).getByRole('alert').textContent).toBe(
+    'Could not download its file list: network error',
+  );
+  expect(within(row).getByText(/before it starts it\./)).toBeTruthy();
+  // The host refuses to remove the engine it was told to use: no Remove to refuse.
+  expect(within(row).queryByRole('button', { name: 'Remove' })).toBeNull();
+  await userEvent.click(within(row).getByRole('button', { name: 'Download' }));
+  expect(onDownload).toHaveBeenCalledWith('cuda');
+});
+
+it('says the engine that came with the app runs while one of its kind waits for its list', () => {
+  // Windows CPU after an offline update from 0.6: the built-in CPU engine runs meanwhile.
+  const engines = demoSnapshot().engines!;
+  engines.installed.push({
+    id: 'windows-x86_64-cpu-070',
+    backend: 'cpu',
+    bundled: false,
+    active: false,
+    path: '',
+    awaiting_file_list: true,
+  });
+  render(EngineManagerDialog, {
+    engines,
+    onDownload: vi.fn(),
+    onRemove: vi.fn(),
+    onUse: vi.fn(),
+    onRefreshCatalog: vi.fn(),
+    onClose: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onImport: vi.fn(),
+  });
+  const row = screen.getByText('CPU').closest('li')!;
+  expect(within(row).getByText('Active')).toBeTruthy();
+  expect(
+    within(row).getByText(/until then it runs the engine that came with the app/),
+  ).toBeTruthy();
+  expect(within(row).queryByText(/before it starts it/)).toBeNull();
+  expect(within(row).queryByRole('button', { name: 'Remove' })).toBeNull();
+});

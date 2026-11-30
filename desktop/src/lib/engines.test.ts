@@ -233,6 +233,25 @@ describe('engine helpers', () => {
     expect(engineUsable({ ...waiting, awaiting_file_list: false })).toBe(true);
   });
 
+  it('offers no first-start download while an engine waits for its file list', () => {
+    const snapshot = demoSnapshot();
+    const waiting = {
+      ...snapshot.engines!,
+      bundled_backend: 'cuda',
+      installed: [
+        {
+          id: 'windows-x86_64-cuda-070',
+          backend: 'cuda',
+          bundled: false,
+          active: false,
+          path: '',
+          awaiting_file_list: true,
+        },
+      ],
+    };
+    expect(recommendedEngineOffer(waiting, snapshot.settings)).toBeNull();
+  });
+
   it('prefers a verified engine when an older install also needs reinstall', () => {
     const engines = structuredClone(demoSnapshot().engines!);
     engines.installed.push(

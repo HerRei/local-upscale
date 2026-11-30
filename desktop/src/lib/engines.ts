@@ -38,6 +38,8 @@ export interface EngineListRow {
   removable: boolean;
   recommended: boolean;
   sizeBytes: number;
+  /** The row's engine waits for its file list while the engine that came with the app runs. */
+  bundledRunsMeanwhile: boolean;
 }
 
 export function engineDisplayName(backend: string): string {
@@ -100,7 +102,11 @@ export function recommendedEngineOffer(
     );
   }
   if (settings.gpu_download_notice_dismissed) return null;
-  if (isGpuBackend(engines.bundled_backend) && !engines.installed.some(engineUsable)) {
+  // An engine that waits for its file list has its own row, with Check again and Download.
+  if (
+    isGpuBackend(engines.bundled_backend) &&
+    !engines.installed.some((item) => engineUsable(item) || item.awaiting_file_list)
+  ) {
     return engineOffer(
       engines,
       engines.bundled_backend,
@@ -165,10 +171,14 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
       engines.installed.find((item) => item.backend === backend);
     const catalogEntry = engines.catalog.find((entry) => entry.backend === backend);
     const installed = Boolean(installedEntry || catalogEntry?.installed);
-    const active =
-      !installedEntry?.needs_reinstall &&
-      !installedEntry?.awaiting_file_list &&
-      (engines.active_backend === backend || Boolean(installedEntry?.active));
+    const awaiting = Boolean(installedEntry?.awaiting_file_list);
+    const bundledRunsMeanwhile =
+      awaiting &&
+      engines.installed.some((item) => item.bundled && item.backend === backend && item.active);
+    const active = awaiting
+      ? bundledRunsMeanwhile
+      : !installedEntry?.needs_reinstall &&
+        (engines.active_backend === backend || Boolean(installedEntry?.active));
     const bundled = Boolean(installedEntry?.bundled);
     return {
       backend,
@@ -178,9 +188,13 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
       installed,
       active,
       bundled,
-      removable: Boolean(installedEntry && !installedEntry.bundled && !installedEntry.active),
+      // The host keeps the engine it was told to use; one that waits for its list usually is.
+      removable: Boolean(
+        installedEntry && !installedEntry.bundled && !installedEntry.active && !awaiting,
+      ),
       recommended: engines.recommendation.backend === backend,
       sizeBytes: catalogEntry?.size ?? 0,
+      bundledRunsMeanwhile,
     };
   });
 }

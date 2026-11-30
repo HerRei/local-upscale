@@ -3180,9 +3180,28 @@ fn an_engine_the_feed_cannot_vouch_for_is_marked_for_reinstallation_and_no_longe
         sha256: "0".repeat(64),
         signature: String::new(),
     };
+    state
+        .worker
+        .awaiting_file_list
+        .store(true, Ordering::SeqCst);
     assert!(anchor(vec![catalog_entry_with_list(id, unreachable)], id).is_empty());
     assert!(verified(id));
     assert_eq!(waiting(), vec![id.to_owned()]);
+    // The row says why, and the start tries again (and says why it still cannot).
+    let listed = |id: &str| {
+        let mut listed = list_installed_engines_for(&paths, &config, None, os, "x86_64");
+        show_file_list_errors(&state, &mut listed);
+        listed.into_iter().find(|engine| engine.id == id).unwrap()
+    };
+    let row = listed(id);
+    assert!(row.awaiting_file_list, "{row:?}");
+    assert!(
+        row.file_list_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with("Could not download its file list")),
+        "{row:?}"
+    );
+    assert!(!state.worker.awaiting_file_list.load(Ordering::SeqCst));
 
     // The feed it was read from names no such engine.
     assert!(anchor(
@@ -3204,6 +3223,12 @@ fn an_engine_the_feed_cannot_vouch_for_is_marked_for_reinstallation_and_no_longe
     assert_eq!(
         updates::active_engine_for_host(&paths, false, "compiled", os, "x86_64"),
         None
+    );
+    // Marked for reinstallation: no longer waiting, and its error is gone with the wait.
+    let row = listed(id);
+    assert!(
+        row.needs_reinstall && row.file_list_error.is_none(),
+        "{row:?}"
     );
 
     // The release's list, while a file differs from it.

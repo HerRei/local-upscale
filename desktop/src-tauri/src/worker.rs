@@ -3150,7 +3150,8 @@ pub(crate) fn bundled_engine_executable(app: &AppHandle) -> Option<PathBuf> {
             candidates.push(parent.join(executable_name));
         }
     }
-    candidates.into_iter().find(|path| path.is_file())
+    // On Windows CUDA, only the engine this version's installer named as the host's own.
+    crate::updates::trusted_bundled_engine(candidates.into_iter().find(|path| path.is_file()))
 }
 
 fn installed_worker_command(
@@ -3191,9 +3192,7 @@ fn resolve_worker_command(state: &AppState, app: &AppHandle) -> AppResult<Worker
     // After any explicit development worker, choose an engine or Python sources.
     let bundled = bundled_engine_executable(app);
     if state.worker.use_bundled_fallback.load(Ordering::SeqCst) && bundled.is_none() {
-        return Err(AppError::Worker(
-            "the bundled inference engine is missing".into(),
-        ));
+        return Err(AppError::Worker(NO_ENGINE.into()));
     }
     let selected = if state.worker.use_bundled_fallback.load(Ordering::SeqCst) {
         bundled.map(|path| (path, None))
@@ -3207,7 +3206,15 @@ fn resolve_worker_command(state: &AppState, app: &AppHandle) -> AppResult<Worker
             .awaiting_file_list
             .store(start.awaiting_file_list, Ordering::SeqCst);
         if start.awaiting_file_list {
-            return Err(AppError::Worker(ENGINE_AWAITS_FILE_LIST.into()));
+            // The check that just failed is named too, as the fallback below names it.
+            return Err(AppError::Worker(
+                if start.verification_failed {
+                    ENGINE_FAILED_AND_AWAITS_FILE_LIST
+                } else {
+                    ENGINE_AWAITS_FILE_LIST
+                }
+                .into(),
+            ));
         }
         let (choice, verification_failed) = (start.choice, start.verification_failed);
         if verification_failed && matches!(choice, Some((_, None))) {
@@ -3365,11 +3372,14 @@ fn set_worker_failure(state: &AppState, app: &AppHandle, detail: String) {
 pub(crate) const NO_ENGINE: &str =
     "the packaged application is missing its bundled inference engine";
 
-/// A start that runs nothing because the engine an update installed waits for its signed
-/// file list, and the engine beside the app may be an earlier version's
-/// (`updates::bundled_fallback_refused`).
+/// A start that runs nothing while the engine an update installed waits for its signed
+/// file list, and nothing else here may run (`updates::verified_worker_engine_start`).
 pub(crate) const ENGINE_AWAITS_FILE_LIST: &str =
     "the installed engine waits for its signed file list";
+
+/// The same, after another installed engine failed its check at this start.
+pub(crate) const ENGINE_FAILED_AND_AWAITS_FILE_LIST: &str =
+    "an installed engine failed verification, and the other waits for its signed file list";
 
 /// What the window says while the engine waits for its file list: online, the next read of
 /// the update feed fetches it and starts the engine; offline, an import brings it.
@@ -3379,11 +3389,14 @@ pub(crate) const AWAITING_FILE_LIST_DETAIL: &str =
      engine package with its .engine-files.json under Settings › Performance › Engine.";
 
 /// The status bar after the engine could not start when LocalSR opened: the worker state,
-/// the title and the detail. A portable copy without any engine is the Windows CUDA zip,
-/// whose engine is larger than one download may be: it waits for its engine, which the
-/// window offers to download and the Engine dialog imports, and is not broken.
+/// the title and the detail. Without any engine to start, a copy whose engine does not come
+/// in its package waits for one, which the window offers to download and the Engine dialog
+/// imports, and is not broken: the Windows CUDA zip (`portable`), whose engine is larger
+/// than one download may be, and an installed Windows CUDA build (`engine_outside_package`)
+/// that has no engine of its version it may run.
 pub(crate) fn start_failure(
     portable: bool,
+    engine_outside_package: bool,
     backend: &str,
     error: &AppError,
 ) -> (&'static str, &'static str, String) {
@@ -3398,10 +3411,28 @@ pub(crate) fn start_failure(
                 backend_name(backend)
             ),
         ),
+        AppError::Worker(message) if engine_outside_package && message == NO_ENGINE => (
+            "unavailable",
+            "No engine for this version",
+            format!(
+                "LocalSR has no {} engine of this version that it can start. Download it, or \
+                 import its files under Settings › Performance › Engine. Running this \
+                 version's installer again with its engine parts beside it installs it too.",
+                backend_name(backend)
+            ),
+        ),
         AppError::Worker(message) if message == ENGINE_AWAITS_FILE_LIST => (
             "unavailable",
             "Waiting for the engine's file list",
             AWAITING_FILE_LIST_DETAIL.to_owned(),
+        ),
+        AppError::Worker(message) if message == ENGINE_FAILED_AND_AWAITS_FILE_LIST => (
+            "unavailable",
+            "Waiting for the engine's file list",
+            format!(
+                "The selected engine failed verification and is not used. \
+                 {AWAITING_FILE_LIST_DETAIL}"
+            ),
         ),
         other => ("failed", "Engine unavailable", other.to_string()),
     }
@@ -3411,9 +3442,15 @@ pub(crate) fn start_failure(
 /// when it opens.
 pub(crate) fn start_or_report(state: &Arc<AppState>, app: &AppHandle) {
     if let Err(error) = start_worker(state.clone(), app.clone()) {
+        let config = crate::updates::UpdateConfig::load();
         let (worker, title, detail) = start_failure(
             state.paths.is_portable_copy(),
-            &crate::updates::UpdateConfig::load().backend,
+            crate::updates::bundled_engine_needs_name(
+                &config.engine_id,
+                &config.backend,
+                std::env::consts::OS,
+            ),
+            &config.backend,
             &error,
         );
         if let Ok(mut runtime) = state.runtime.lock() {
@@ -3425,9 +3462,10 @@ pub(crate) fn start_or_report(state: &Arc<AppState>, app: &AppHandle) {
     }
 }
 
-/// An engine received its signed file list. A start that waited for it starts now; an
-/// engine already running keeps running until its next start.
-pub(crate) fn start_after_file_list(state: &Arc<AppState>, app: &AppHandle) {
+/// A feed read settled the engines that waited for their signed file lists (kept a list, or
+/// marked an engine for reinstallation). A start that waited starts now, and says why if it
+/// still cannot; an engine already running keeps running until its next start.
+pub(crate) fn start_after_file_list(state: &Arc<AppState>, app: Option<&AppHandle>) {
     if !state
         .worker
         .awaiting_file_list
@@ -3435,8 +3473,10 @@ pub(crate) fn start_after_file_list(state: &Arc<AppState>, app: &AppHandle) {
     {
         return;
     }
-    let (state, app) = (state.clone(), app.clone());
-    tauri::async_runtime::spawn_blocking(move || start_or_report(&state, &app));
+    if let Some(app) = app {
+        let (state, app) = (state.clone(), app.clone());
+        tauri::async_runtime::spawn_blocking(move || start_or_report(&state, &app));
+    }
 }
 
 /// The name of an engine kind as the window writes it (`engineDisplayName`).

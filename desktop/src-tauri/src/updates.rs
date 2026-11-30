@@ -2399,25 +2399,45 @@ pub(crate) fn worker_engine_choice(
     )
 }
 
-/// Whether the engine beside the app is the engine a host built for `compiled_id` ships.
+/// Whether the engine beside the app must name the engine it is (`--install-engine` writes
+/// `engine_payload::BUNDLED_ENGINE_ID_FILE`) before a host built for `compiled_id` runs it.
 /// Every package carries its engine and an update replaces it, except the Windows CUDA
 /// installer (`external_engine` in ci/tauri-targets.json): it installs its engine from
-/// separate parts, and an update the updater manages keeps the engine an earlier version
-/// installed there (packaging/windows/engine-payload.nsh). A development build (no id)
-/// runs what it ships.
-pub(crate) fn bundled_engine_is_hosts(compiled_id: &str, backend: &str, os: &str) -> bool {
-    compiled_id.is_empty() || !(os == "windows" && backend == "cuda")
+/// separate parts, and an update the updater manages keeps the folder as an earlier version
+/// left it (packaging/windows/engine-payload.nsh). A development build (no id) runs what it
+/// ships.
+pub(crate) fn bundled_engine_needs_name(compiled_id: &str, backend: &str, os: &str) -> bool {
+    !compiled_id.is_empty() && os == "windows" && backend == "cuda"
 }
 
-/// Whether a start must not fall back to the engine beside the app: that engine need not be
-/// this host's (`bundled_engine_is_hosts`), and the active engine or the one this host was
-/// built for waits for its signed file list. After an update from 0.6 on Windows CUDA, the
-/// engine beside the app is still 0.6's, which would run in place of this version's engine
-/// and silently ignore what it does not know. The start then waits for the list instead.
-fn bundled_fallback_refused(paths: &crate::paths::AppPaths, host: &HostEngine) -> bool {
-    if bundled_engine_is_hosts(host.compiled_id, host.backend, host.os)
-        || crate::distribution::managed_by_store()
-    {
+/// Whether `executable`, the engine beside the app, is the engine this host was built for.
+/// On Windows CUDA only an engine this version's installer named with the host's id is: an
+/// unnamed one was left by an earlier installer, one with another id by another version.
+pub(crate) fn bundled_engine_is_hosts(executable: &Path, host: &HostEngine) -> bool {
+    !bundled_engine_needs_name(host.compiled_id, host.backend, host.os)
+        || executable
+            .parent()
+            .and_then(crate::engine_payload::bundled_engine_id)
+            .is_some_and(|id| id == host.compiled_id)
+}
+
+/// The engine beside the app if this host may run it (`bundled_engine_is_hosts`). Every
+/// start, the fallback after an installed engine failed, and the window use this.
+pub(crate) fn trusted_bundled_engine(executable: Option<PathBuf>) -> Option<PathBuf> {
+    let (compiled_id, backend) = compiled_engine();
+    let host = HostEngine {
+        compiled_id,
+        backend,
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+    };
+    executable.filter(|path| bundled_engine_is_hosts(path, &host))
+}
+
+/// Whether the active engine or the one this host was built for waits for its signed file
+/// list (`engine_awaits_file_list`).
+fn start_waits_for_file_list(paths: &crate::paths::AppPaths, host: &HostEngine) -> bool {
+    if crate::distribution::managed_by_store() {
         return false;
     }
     let active = fs::read_to_string(paths.next_root.join("active-engine.txt"))
@@ -2450,7 +2470,7 @@ pub(crate) fn worker_engine_choice_for(
         host.os,
         host.arch,
     );
-    let bundled = bundled.filter(|_| !bundled_fallback_refused(paths, host));
+    let bundled = bundled.filter(|path| bundled_engine_is_hosts(path, host));
     choose_worker_executable(
         &installed,
         active.as_deref(),
@@ -2461,7 +2481,7 @@ pub(crate) fn worker_engine_choice_for(
 }
 
 /// What a worker start found: the engine to run (none at all), whether an installed engine
-/// failed its check on the way, and whether nothing runs because an installed engine waits
+/// failed its check on the way, and whether nothing runs while an installed engine waits
 /// for its signed file list.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct EngineStart {
@@ -2470,6 +2490,7 @@ pub(crate) struct EngineStart {
     pub awaiting_file_list: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn verified_worker_engine_choice(
     paths: &crate::paths::AppPaths,
     bundled: Option<PathBuf>,
@@ -2506,16 +2527,15 @@ pub(crate) fn verified_worker_engine_start_for(
 ) -> EngineStart {
     let (installed, active, failed_id) =
         start_engine_candidates(paths, failed, host.compiled_id, host.os, host.arch);
-    let refused = bundled_fallback_refused(paths, host);
     let choice = choose_worker_executable(
         &installed,
         active.as_deref(),
         host.compiled_id,
         failed,
-        bundled.filter(|_| !refused),
+        bundled.filter(|path| bundled_engine_is_hosts(path, host)),
     );
     EngineStart {
-        awaiting_file_list: refused && choice.is_none(),
+        awaiting_file_list: choice.is_none() && start_waits_for_file_list(paths, host),
         choice,
         verification_failed: failed_id.is_some(),
     }

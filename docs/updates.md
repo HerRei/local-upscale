@@ -355,17 +355,29 @@ the host and compares the engine's files with the list; the file list in `meta.j
 still written, for older versions after a downgrade, but no check reads it.
 
 An engine installed by an earlier version has no list. It stays installed and selected
-but is not started until it has one; until then the bundled engine runs, except on Windows
-CUDA. There the engine beside the app is not part of the package
-(`external_engine` in `ci/tauri-targets.json`): a managed update keeps the one an earlier
-version installed in `$INSTDIR\engine`, so after an update from 0.6 it is 0.6's engine,
-which would run in place of this version's and drop the job fields it does not know. While
-the active engine or the one the host was built for waits for its list, a Windows CUDA
-start runs no engine (`updates::bundled_fallback_refused`); the status bar shows *Waiting for
-the engine's file list*, and the engine starts as soon as its list is kept. The Engine
-dialog lists such an engine as *Waiting for its file list*, not **Needs reinstall**, with
-*Check again* (a read of the feed) and, offline, the import of this version's engine
-package with its `.engine-files.json`. LocalSR fetches
+but is not started until it has one; until then the bundled engine runs. On Windows CUDA
+the engine beside the app is not part of the package (`external_engine` in
+`ci/tauri-targets.json`): the installer unpacks it from separate parts, and an update the
+updater manages keeps `$INSTDIR\engine` as an earlier version left it, so after an update
+from 0.6 it is 0.6's engine, which would drop the job fields it does not know. From 0.7.0
+the installer's `--install-engine` writes the manifest's engine id into the engine folder
+(`localsr-engine-id.txt`, `engine_payload::BUNDLED_ENGINE_ID_FILE`) before it renames the
+folder into place, and a Windows CUDA host runs that engine only when the id is the one it
+was built for (`updates::bundled_engine_is_hosts`). This one rule covers every start, the
+fallback after an installed engine failed and the fallback from an engine marked **Needs
+reinstall**. A fresh install or a manual reinstall is trusted; an unnamed folder (left by
+any earlier installer) is never run; an engine kept through a 0.7.x update the updater
+manages is trusted while the engine id is unchanged; a 0.6 installer swaps the whole
+folder and so drops the name. While the active engine or the one the host was built for
+waits for its list and nothing else may run, the status bar shows *Waiting for the engine's
+file list*; with no engine at all an installed Windows CUDA build shows *No engine for this
+version* with Download, import, or running this version's installer again with its parts.
+Every read of the feed that settles a waiting engine (its list kept, or the engine marked
+for reinstallation) starts the engine again. The Engine dialog lists such an engine as
+*Waiting for its file list*, not **Needs reinstall**, with *Check again* (a read of the
+feed), *Download*, why the last read did not bring the list, and, offline, the import of
+this version's engine package with its `.engine-files.json`; where the engine that came
+with the app runs meanwhile, it says so. LocalSR fetches
 the list that the feed names for that engine id and keeps it once the engine's files
 match it: at start, before an engine is chosen, when the launch check is allowed or the
 engine was installed by the update that just ran, and whenever the feed is read (update

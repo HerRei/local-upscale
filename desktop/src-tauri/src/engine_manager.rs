@@ -3,6 +3,7 @@
 //! offline payloads, switch between installed engines and remove unused ones.
 
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -55,6 +56,9 @@ pub struct EngineControl {
     status: Mutex<EngineDownloadStatus>,
     catalog: Mutex<Vec<VerifiedCatalogEntry>>,
     catalog_error: Mutex<Option<String>>,
+    /// Why the last feed read could not give an installed engine its signed file list, by
+    /// engine id; the Engine dialog shows it on that engine's row.
+    file_list_errors: Mutex<HashMap<String, String>>,
     #[cfg(test)]
     terminal_events: Mutex<Vec<EngineDownloadStatus>>,
 }
@@ -402,6 +406,7 @@ pub(crate) fn list_installed_engines_for(
                     .unwrap_or_default(),
                 needs_reinstall: !verified && !awaiting,
                 awaiting_file_list: awaiting,
+                file_list_error: None,
             });
         }
     }
@@ -422,6 +427,7 @@ pub(crate) fn list_installed_engines_for(
             bundled: true,
             needs_reinstall: false,
             awaiting_file_list: false,
+            file_list_error: None,
             active: active_id.is_none(),
             path: bundled_path
                 .map(|path| path.to_string_lossy().into_owned())
@@ -462,15 +468,7 @@ pub(crate) fn snapshot_for(
             engine.active = !engine.bundled && engine.id == *id;
         }
     }
-    // With an engine beside the app, no choice means the start waits for an installed
-    // engine's file list (updates::bundled_fallback_refused): nothing runs.
-    if worker_choice.is_none() && bundled_path.is_some() {
-        for engine in &mut installed {
-            if engine.bundled {
-                engine.active = false;
-            }
-        }
-    }
+    show_file_list_errors(state, &mut installed);
     if state.worker.use_bundled_fallback.load(Ordering::SeqCst)
         || matches!(worker_choice, Some((_, None)))
     {
@@ -484,6 +482,7 @@ pub(crate) fn snapshot_for(
                 bundled: true,
                 needs_reinstall: false,
                 awaiting_file_list: false,
+                file_list_error: None,
                 active: true,
                 path: bundled_path
                     .as_ref()
@@ -2156,6 +2155,29 @@ pub(crate) fn engines_without_file_list(
     ids
 }
 
+/// Each engine that waits for its signed file list names why the last feed read did not
+/// give it one.
+pub(crate) fn show_file_list_errors(state: &AppState, installed: &mut [InstalledEngine]) {
+    if let Ok(errors) = state.engines.file_list_errors.lock() {
+        for engine in installed
+            .iter_mut()
+            .filter(|engine| engine.awaiting_file_list)
+        {
+            engine.file_list_error = errors.get(&engine.id).cloned();
+        }
+    }
+}
+
+/// Remember (or, with `None`, forget) why engine `id` did not get its signed file list.
+fn note_file_list_error(state: &AppState, id: &str, error: Option<String>) {
+    if let Ok(mut errors) = state.engines.file_list_errors.lock() {
+        match error {
+            Some(error) => errors.insert(id.to_owned(), error),
+            None => errors.remove(id),
+        };
+    }
+}
+
 /// Fetch the signed file lists that the verified catalog `entries`, read from the feed just
 /// now, name for the installed engines `ids`, and keep each with its engine once the
 /// engine's files match it (updates::anchor_installed_engine). An engine the entries do
@@ -2192,6 +2214,7 @@ pub(crate) async fn anchor_installed_engines(
                     arch,
                 );
             }
+            note_file_list_error(state, &id, None);
             continue;
         };
         let Some(file) = entry.engine.files.clone() else {
@@ -2221,6 +2244,11 @@ pub(crate) async fn anchor_installed_engines(
             Ok(list) => list,
             Err(error) => {
                 eprintln!("LocalSR could not fetch the file list of engine {id}: {error}");
+                note_file_list_error(
+                    state,
+                    &id,
+                    Some(format!("Could not download its file list: {error}")),
+                );
                 continue;
             }
         };
@@ -2247,20 +2275,27 @@ pub(crate) async fn anchor_installed_engines(
         .map_err(|error| invalid(error.to_string()))
         .and_then(|result| result);
         match checked {
-            Ok(()) => anchored.push(id),
+            Ok(()) => {
+                note_file_list_error(state, &id, None);
+                anchored.push(id);
+            }
             Err(error) => {
                 eprintln!(
                     "LocalSR could not check engine {id} against its signed file list: {error}"
-                )
+                );
+                note_file_list_error(
+                    state,
+                    &id,
+                    Some(format!("Could not check it against its file list: {error}")),
+                );
             }
         }
     }
-    if !anchored.is_empty() {
-        if let Some(app) = app {
-            emit_state_changed(app);
-            worker::start_after_file_list(state, app);
-        }
+    if let Some(app) = app {
+        emit_state_changed(app);
     }
+    // Kept lists and engines marked for reinstallation alike settle a start that waited.
+    worker::start_after_file_list(state, app);
     anchored
 }
 

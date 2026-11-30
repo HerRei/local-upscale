@@ -162,10 +162,15 @@
               <p class="download-error" role="alert">{rowError}</p>
             {:else if row.installedEntry?.awaiting_file_list}
               <p class="engine-item-note">
-                LocalSR checks this engine against its signed file list before it starts it. Choose
-                Check again while online. Offline, import this version's engine package with its
-                .engine-files.json (Import engine from file…).
+                {row.bundledRunsMeanwhile
+                  ? 'LocalSR checks this engine against its signed file list before it uses it; until then it runs the engine that came with the app.'
+                  : 'LocalSR checks this engine against its signed file list before it starts it.'}
+                Choose Check again while online, or Download to install it again. Offline, import this
+                version's engine package with its .engine-files.json (Import engine from file…).
               </p>
+              {#if row.installedEntry.file_list_error}
+                <p class="download-error" role="alert">{row.installedEntry.file_list_error}</p>
+              {/if}
             {/if}
           </div>
           <div class="engine-item-actions">
@@ -190,6 +195,13 @@
                   class="button compact"
                   disabled={busy || processing || refreshingCatalog || !engines.configured}
                   on:click={onRefreshCatalog}>Check again</button
+                >
+                <button
+                  type="button"
+                  class="button compact"
+                  disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
+                  on:click={() => onDownload(row.backend)}
+                  >{rowError && failingAction === 'download' ? 'Try again' : 'Download'}</button
                 >
               {:else if !row.active}
                 <button

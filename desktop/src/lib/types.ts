@@ -836,6 +836,8 @@ export interface InstalledEngine {
   needs_reinstall?: boolean;
   /** Installed by an earlier version; not started until its signed file list is kept. */
   awaiting_file_list?: boolean;
+  /** Why the last read of the update feed did not give it its list. */
+  file_list_error?: string | null;
 }
 
 export interface EngineRecommendation {

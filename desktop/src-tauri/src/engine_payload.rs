@@ -335,20 +335,44 @@ pub(crate) fn sha256_reader(reader: &mut impl Read) -> io::Result<(u64, String)>
     Ok((size, hex))
 }
 
+/// The file in an engine folder the installer unpacked (`--install-engine`) that names the
+/// engine id of its manifest. A Windows CUDA host runs the engine beside it only when this
+/// names the engine the host was built for (`updates::bundled_engine_is_hosts`): an update
+/// the updater manages keeps that folder as an earlier version left it. Every install swaps
+/// the whole folder, so an install that writes no name (an older version's) drops it.
+pub const BUNDLED_ENGINE_ID_FILE: &str = "localsr-engine-id.txt";
+
+/// The engine id the installer wrote into `engine_dir`, if it wrote one.
+pub fn bundled_engine_id(engine_dir: &Path) -> Option<String> {
+    let path = engine_dir.join(BUNDLED_ENGINE_ID_FILE);
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > 512 {
+        return None;
+    }
+    let id = fs::read_to_string(path).ok()?.trim().to_owned();
+    crate::updates::safe_id(&id).then_some(id)
+}
+
+/// The installer's install (`--install-engine`): the engine, named by its manifest's id.
 pub fn install(manifest_path: &Path, source: &Path, destination: &Path) -> io::Result<()> {
-    install_manifest(&fs::read(manifest_path)?, source, destination)
+    install_parts(&fs::read(manifest_path)?, source, destination, true).map(|_| ())
 }
 
 /// Install from manifest bytes the caller has verified, so a manifest file replaced
 /// after verification is never read.
-pub fn install_manifest(manifest: &[u8], source: &Path, destination: &Path) -> io::Result<()> {
-    install_manifest_with_files(manifest, source, destination).map(|_| ())
-}
-
 pub fn install_manifest_with_files(
     manifest: &[u8],
     source: &Path,
     destination: &Path,
+) -> io::Result<Vec<InstalledEngineFile>> {
+    install_parts(manifest, source, destination, false)
+}
+
+fn install_parts(
+    manifest: &[u8],
+    source: &Path,
+    destination: &Path,
+    name_engine: bool,
 ) -> io::Result<Vec<InstalledEngineFile>> {
     let manifest = parse_manifest(manifest)?;
     let parent = parent_folder(destination).ok_or_else(|| invalid("missing engine parent"))?;
@@ -489,6 +513,14 @@ pub fn install_manifest_with_files(
         if count != manifest.file_count || bytes != manifest.unpacked_bytes || !has_worker(&staging)
         {
             return Err(invalid("engine archive is incomplete"));
+        }
+        if let Some(id) = manifest.engine_id.as_deref().filter(|_| name_engine) {
+            let marker = staging.join(BUNDLED_ENGINE_ID_FILE);
+            if fs::symlink_metadata(&marker).is_ok() {
+                return Err(invalid("the engine archive names its own engine id file"));
+            }
+            fs::write(&marker, id)?;
+            update_storage::sync_file(&marker)?;
         }
         // The new engine is on disk before it is renamed into place and the old one goes.
         for folder in &folders {
