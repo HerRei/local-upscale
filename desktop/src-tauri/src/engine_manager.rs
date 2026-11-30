@@ -357,6 +357,9 @@ pub(crate) fn list_installed_engines_for(
 ) -> Vec<InstalledEngine> {
     let managed_by_store = crate::distribution::managed_by_store();
     let active_id = active_engine_id(paths, managed_by_store, &config.engine_id);
+    let selected_id = fs::read_to_string(paths.next_root.join("active-engine.txt"))
+        .ok()
+        .map(|raw| raw.trim().to_owned());
     let bundled_backend = effective_bundled_backend(config);
     let mut installed = Vec::new();
     let engines_root = paths.next_root.join("engines");
@@ -398,6 +401,7 @@ pub(crate) fn list_installed_engines_for(
                 );
             installed.push(InstalledEngine {
                 active: verified && active_id.as_deref() == Some(id.as_str()),
+                selected: awaiting && selected_id.as_deref() == Some(id.as_str()),
                 id,
                 backend,
                 bundled: false,
@@ -428,6 +432,7 @@ pub(crate) fn list_installed_engines_for(
             needs_reinstall: false,
             awaiting_file_list: false,
             file_list_error: None,
+            selected: false,
             active: active_id.is_none(),
             path: bundled_path
                 .map(|path| path.to_string_lossy().into_owned())
@@ -483,6 +488,7 @@ pub(crate) fn snapshot_for(
                 needs_reinstall: false,
                 awaiting_file_list: false,
                 file_list_error: None,
+                selected: false,
                 active: true,
                 path: bundled_path
                     .as_ref()
@@ -1282,6 +1288,7 @@ pub(crate) fn remove_engine_in(
         fs::remove_dir_all(&backup)?;
     }
     fs::remove_dir_all(&engine_root)?;
+    note_file_list_error(state, id, None);
     let updates_root = state.paths.next_root.join("updates");
     let cache_root = updates_root.join("engine-cache");
     let cache = cache_root.join(id);

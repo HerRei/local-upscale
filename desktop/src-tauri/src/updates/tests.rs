@@ -3334,6 +3334,7 @@ fn a_windows_cuda_host_does_not_run_the_engine_beside_it_while_its_own_waits_for
         backend: "cuda",
         os: "windows",
         arch: "x86_64",
+        store: false,
     };
     let start =
         verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), &host);
@@ -3396,6 +3397,7 @@ fn every_other_host_runs_the_engine_its_package_carries_while_an_engine_waits() 
             backend,
             os,
             arch: "x86_64",
+            store: false,
         };
         let start = verified_worker_engine_start_for(
             &paths,
@@ -3425,6 +3427,7 @@ fn every_other_host_runs_the_engine_its_package_carries_while_an_engine_waits() 
         backend: "",
         os: "windows",
         arch: "x86_64",
+        store: false,
     };
     let start =
         verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), &host);
@@ -3482,7 +3485,7 @@ fn only_the_editions_marked_external_engine_need_their_engine_named() {
         let backend = target["update"]["backend"].as_str().unwrap();
         let external = target["external_engine"].as_bool().unwrap_or(false);
         assert_eq!(
-            bundled_engine_needs_name("some-id", backend, os),
+            bundled_engine_needs_name("some-id", backend, os, false),
             external,
             "{}",
             target["id"]
@@ -3508,6 +3511,7 @@ const CUDA_HOST: HostEngine<'static> = HostEngine {
     backend: "cuda",
     os: "windows",
     arch: "x86_64",
+    store: false,
 };
 
 #[test]
@@ -3573,4 +3577,18 @@ fn a_windows_cuda_host_never_runs_an_engine_beside_it_that_its_installer_did_not
             None
         );
     }
+}
+
+#[test]
+fn a_store_package_runs_its_own_unnamed_engine() {
+    // scripts/prepare_windows_msix.py copies the engine into the package as it is built; the
+    // Store installs and updates the package whole, so nothing is left from another version.
+    let root = tempfile::tempdir().unwrap();
+    let bundled = engine_beside_the_app(root.path(), None);
+    let store = HostEngine {
+        store: true,
+        ..CUDA_HOST
+    };
+    assert!(bundled_engine_is_hosts(&bundled, &store));
+    assert!(!bundled_engine_is_hosts(&bundled, &CUDA_HOST));
 }

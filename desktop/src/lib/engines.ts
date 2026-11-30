@@ -188,9 +188,12 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
       installed,
       active,
       bundled,
-      // The host keeps the engine it was told to use; one that waits for its list usually is.
+      // The host keeps the waiting engine it was told to use; others can go.
       removable: Boolean(
-        installedEntry && !installedEntry.bundled && !installedEntry.active && !awaiting,
+        installedEntry &&
+        !installedEntry.bundled &&
+        !installedEntry.active &&
+        !(awaiting && installedEntry.selected),
       ),
       recommended: engines.recommendation.backend === backend,
       sizeBytes: catalogEntry?.size ?? 0,

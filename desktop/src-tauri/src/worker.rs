@@ -222,15 +222,35 @@ fn bundled_fallback_id(installed_id: Option<&str>, bundled_available: bool) -> O
     installed_id.filter(|_| bundled_available)
 }
 
+/// Where to turn when an installed engine fails and no engine beside the app may take over
+/// (on Windows CUDA, only the one this version's installer named may).
+const INSTALLED_ENGINE_FAILED_HINT: &str =
+    "Verify it or download it again under Settings › Performance › Engine.";
+
+/// The status after the engine stopped too often: an installed engine with nothing to fall
+/// back to points to the Engine settings.
+fn repeated_stop_detail(installed_failed: bool, bundled_available: bool) -> String {
+    if installed_failed && !bundled_available {
+        format!("The installed engine repeatedly stopped. {INSTALLED_ENGINE_FAILED_HINT}")
+    } else {
+        "The inference engine repeatedly stopped. Try again, or restart LocalSR.".into()
+    }
+}
+
 fn spawn_failure_fallback<'a>(
     installed_id: Option<&'a str>,
     bundled_available: bool,
     error: &str,
 ) -> AppResult<&'a str> {
     bundled_fallback_id(installed_id, bundled_available).ok_or_else(|| {
-        AppError::Worker(format!(
-            "could not start the LocalSR inference engine: {error}"
-        ))
+        AppError::Worker(if installed_id.is_some() {
+            format!(
+                "could not start the LocalSR inference engine: {error}. \
+                 {INSTALLED_ENGINE_FAILED_HINT}"
+            )
+        } else {
+            format!("could not start the LocalSR inference engine: {error}")
+        })
     })
 }
 
@@ -657,6 +677,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             .as_deref()
             .filter(|_| !state.worker.engine_ready_seen.load(Ordering::SeqCst));
         let finished_job = state.worker.finished_job.swap(false, Ordering::SeqCst);
+        let bundled_available = bundled_engine_executable(&app).is_some();
         if let Some(delay) = restart_delay(
             &state.worker.restart_count,
             engine_started.elapsed(),
@@ -682,9 +703,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             if let Err(error) = start_worker(state.clone(), app.clone()) {
                 give_up_on_engine(&state, &app, error.to_string());
             }
-        } else if let Some(id) =
-            bundled_fallback_id(failed_to_start, bundled_engine_executable(&app).is_some())
-        {
+        } else if let Some(id) = bundled_fallback_id(failed_to_start, bundled_available) {
             if let Err(error) = activate_bundled_fallback(&state, id) {
                 give_up_on_engine(&state, &app, error.to_string());
                 return;
@@ -708,7 +727,10 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             give_up_on_engine(
                 &state,
                 &app,
-                "The inference engine repeatedly stopped. Try again, or restart LocalSR.".into(),
+                repeated_stop_detail(
+                    specification.installed_engine_id.is_some(),
+                    bundled_available,
+                ),
             );
         }
     });
@@ -3421,19 +3443,29 @@ pub(crate) fn start_failure(
                 backend_name(backend)
             ),
         ),
-        AppError::Worker(message) if message == ENGINE_AWAITS_FILE_LIST => (
-            "unavailable",
-            "Waiting for the engine's file list",
-            AWAITING_FILE_LIST_DETAIL.to_owned(),
-        ),
-        AppError::Worker(message) if message == ENGINE_FAILED_AND_AWAITS_FILE_LIST => (
-            "unavailable",
-            "Waiting for the engine's file list",
-            format!(
-                "The selected engine failed verification and is not used. \
-                 {AWAITING_FILE_LIST_DETAIL}"
-            ),
-        ),
+        AppError::Worker(message)
+            if message == ENGINE_AWAITS_FILE_LIST
+                || message == ENGINE_FAILED_AND_AWAITS_FILE_LIST =>
+        {
+            let failed = if message == ENGINE_FAILED_AND_AWAITS_FILE_LIST {
+                "The selected engine failed verification and is not used. "
+            } else {
+                ""
+            };
+            // Only an installed Windows CUDA build has an installer that brings its engine;
+            // elsewhere the engine that came with the app runs meanwhile.
+            let installer = if engine_outside_package && !portable {
+                " Running this version's installer again with its engine parts beside it \
+                 installs the engine too."
+            } else {
+                ""
+            };
+            (
+                "unavailable",
+                "Waiting for the engine's file list",
+                format!("{failed}{AWAITING_FILE_LIST_DETAIL}{installer}"),
+            )
+        }
         other => ("failed", "Engine unavailable", other.to_string()),
     }
 }
@@ -3449,6 +3481,7 @@ pub(crate) fn start_or_report(state: &Arc<AppState>, app: &AppHandle) {
                 &config.engine_id,
                 &config.backend,
                 std::env::consts::OS,
+                crate::distribution::managed_by_store(),
             ),
             &config.backend,
             &error,

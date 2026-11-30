@@ -838,6 +838,8 @@ export interface InstalledEngine {
   awaiting_file_list?: boolean;
   /** Why the last read of the update feed did not give it its list. */
   file_list_error?: string | null;
+  /** A waiting engine the host was told to use; it keeps it and refuses Remove. */
+  selected?: boolean;
 }
 
 export interface EngineRecommendation {

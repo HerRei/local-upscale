@@ -3552,3 +3552,46 @@ fn the_waiting_notice_names_the_offline_import() {
         "{notice}"
     );
 }
+
+#[test]
+fn a_waiting_engine_that_is_not_selected_can_be_removed_and_the_selected_one_cannot() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let os = host_test_os();
+    let config = UpdateConfig {
+        public_key: crate::engine_files::test_signing::public_key(),
+        feed: "https://example.test/feed.json".into(),
+        backend: "cpu".into(),
+        engine_id: "compiled".into(),
+        kind: "native".into(),
+    };
+    // Two engines an earlier version installed; the second is the one now selected.
+    engine_from_an_earlier_version(&paths.next_root, "linux-x86_64-rocm-064", os);
+    engine_from_an_earlier_version(&paths.next_root, "linux-x86_64-rocm-070", os);
+    let listed = list_installed_engines_for(&paths, &config, None, os, "x86_64");
+    let entry = |id: &str| {
+        listed
+            .iter()
+            .find(|engine| engine.id == id)
+            .unwrap()
+            .clone()
+    };
+    assert!(entry("linux-x86_64-rocm-064").awaiting_file_list);
+    assert!(!entry("linux-x86_64-rocm-064").selected);
+    assert!(entry("linux-x86_64-rocm-070").selected);
+
+    remove_engine_in(&state, None, &config, "linux-x86_64-rocm-064").unwrap();
+    assert!(!paths
+        .next_root
+        .join("engines/linux-x86_64-rocm-064")
+        .exists());
+    let error = remove_engine_in(&state, None, &config, "linux-x86_64-rocm-070")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("currently active engine"), "{error}");
+    assert!(paths
+        .next_root
+        .join("engines/linux-x86_64-rocm-070")
+        .exists());
+}

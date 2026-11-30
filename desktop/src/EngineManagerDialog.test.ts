@@ -230,6 +230,7 @@ it('lets a waiting engine that never gets its list be installed again and says w
       active: false,
       path: '',
       awaiting_file_list: true,
+      selected: true,
       file_list_error: 'Could not download its file list: network error',
     },
   ];
@@ -266,6 +267,7 @@ it('says the engine that came with the app runs while one of its kind waits for 
     active: false,
     path: '',
     awaiting_file_list: true,
+    selected: true,
   });
   render(EngineManagerDialog, {
     engines,
@@ -284,4 +286,31 @@ it('says the engine that came with the app runs while one of its kind waits for 
   ).toBeTruthy();
   expect(within(row).queryByText(/before it starts it/)).toBeNull();
   expect(within(row).queryByRole('button', { name: 'Remove' })).toBeNull();
+});
+
+it('offers Remove for a waiting engine the host was not told to use', async () => {
+  // An old engine folder of several GB that will never get its list, offline.
+  const engines = demoSnapshot().engines!;
+  engines.installed.push({
+    id: 'windows-x86_64-directml-064',
+    backend: 'directml',
+    bundled: false,
+    active: false,
+    path: '',
+    awaiting_file_list: true,
+  });
+  const onRemove = vi.fn();
+  render(EngineManagerDialog, {
+    engines,
+    onRemove,
+    onDownload: vi.fn(),
+    onUse: vi.fn(),
+    onRefreshCatalog: vi.fn(),
+    onClose: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onImport: vi.fn(),
+  });
+  const row = screen.getByText('DirectML').closest('li')!;
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+  expect(onRemove).toHaveBeenCalledWith('windows-x86_64-directml-064');
 });

@@ -363,7 +363,8 @@ from 0.6 it is 0.6's engine, which would drop the job fields it does not know. F
 the installer's `--install-engine` writes the manifest's engine id into the engine folder
 (`localsr-engine-id.txt`, `engine_payload::BUNDLED_ENGINE_ID_FILE`) before it renames the
 folder into place, and a Windows CUDA host runs that engine only when the id is the one it
-was built for (`updates::bundled_engine_is_hosts`). This one rule covers every start, the
+was built for (`updates::bundled_engine_is_hosts`); a Microsoft Store package, which the
+Store replaces whole, is exempt. This one rule covers every start, the
 fallback after an installed engine failed and the fallback from an engine marked **Needs
 reinstall**. A fresh install or a manual reinstall is trusted; an unnamed folder (left by
 any earlier installer) is never run; an engine kept through a 0.7.x update the updater

@@ -1455,6 +1455,10 @@ pub struct InstalledEngine {
     /// Why the last read of the update feed did not give it its list, while it waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_list_error: Option<String>,
+    /// A waiting engine `active-engine.txt` names: kept (Remove refuses it) until it has its
+    /// list or another engine is chosen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
 }
 
 impl InstalledEngine {

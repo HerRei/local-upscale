@@ -2395,6 +2395,7 @@ pub(crate) fn worker_engine_choice(
             backend,
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
+            store: crate::distribution::managed_by_store(),
         },
     )
 }
@@ -2406,15 +2407,22 @@ pub(crate) fn worker_engine_choice(
 /// separate parts, and an update the updater manages keeps the folder as an earlier version
 /// left it (packaging/windows/engine-payload.nsh). A development build (no id) runs what it
 /// ships.
-pub(crate) fn bundled_engine_needs_name(compiled_id: &str, backend: &str, os: &str) -> bool {
-    !compiled_id.is_empty() && os == "windows" && backend == "cuda"
+/// A Microsoft Store package (`store`) carries its engine and the Store replaces the package
+/// whole (scripts/prepare_windows_msix.py), so it never needs the name.
+pub(crate) fn bundled_engine_needs_name(
+    compiled_id: &str,
+    backend: &str,
+    os: &str,
+    store: bool,
+) -> bool {
+    !store && !compiled_id.is_empty() && os == "windows" && backend == "cuda"
 }
 
 /// Whether `executable`, the engine beside the app, is the engine this host was built for.
 /// On Windows CUDA only an engine this version's installer named with the host's id is: an
 /// unnamed one was left by an earlier installer, one with another id by another version.
 pub(crate) fn bundled_engine_is_hosts(executable: &Path, host: &HostEngine) -> bool {
-    !bundled_engine_needs_name(host.compiled_id, host.backend, host.os)
+    !bundled_engine_needs_name(host.compiled_id, host.backend, host.os, host.store)
         || executable
             .parent()
             .and_then(crate::engine_payload::bundled_engine_id)
@@ -2430,6 +2438,7 @@ pub(crate) fn trusted_bundled_engine(executable: Option<PathBuf>) -> Option<Path
         backend,
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
+        store: crate::distribution::managed_by_store(),
     };
     executable.filter(|path| bundled_engine_is_hosts(path, &host))
 }
@@ -2455,6 +2464,8 @@ pub(crate) struct HostEngine<'a> {
     pub backend: &'a str,
     pub os: &'a str,
     pub arch: &'a str,
+    /// A Microsoft Store package: its engine comes with the package, never named.
+    pub store: bool,
 }
 
 pub(crate) fn worker_engine_choice_for(
@@ -2515,6 +2526,7 @@ pub(crate) fn verified_worker_engine_start(
             backend,
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
+            store: crate::distribution::managed_by_store(),
         },
     )
 }

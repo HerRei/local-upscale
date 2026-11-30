@@ -3160,6 +3160,44 @@ fn bundled_failure_cannot_fallback_again() {
 }
 
 #[test]
+fn an_installed_engine_with_nothing_to_fall_back_to_points_to_verify_or_download() {
+    let error = spawn_failure_fallback(Some("installed"), false, "spawn failed")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("spawn failed"), "{error}");
+    assert!(
+        error.contains("Verify it or download it again under Settings › Performance › Engine."),
+        "{error}"
+    );
+    // Without an installed engine there is nothing to verify.
+    let error = spawn_failure_fallback(None, false, "spawn failed")
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("Verify"), "{error}");
+    assert!(repeated_stop_detail(true, false).contains("Verify it or download it again"));
+    assert_eq!(
+        repeated_stop_detail(false, true),
+        "The inference engine repeatedly stopped. Try again, or restart LocalSR."
+    );
+}
+
+#[test]
+fn a_windows_cuda_installation_waiting_for_its_list_names_the_installer_as_a_way_out() {
+    let waiting = AppError::Worker(ENGINE_AWAITS_FILE_LIST.into());
+    let installer = "Running this version's installer again with its engine parts beside it";
+    let (_, _, detail) = start_failure(false, true, "cuda", &waiting);
+    assert!(detail.contains(installer), "{detail}");
+    // The CUDA zip has no installer; other editions run the built-in engine meanwhile.
+    for (portable, outside) in [(true, true), (false, false)] {
+        let (_, _, detail) = start_failure(portable, outside, "cuda", &waiting);
+        assert!(!detail.contains(installer), "{detail}");
+    }
+    let failed = AppError::Worker(ENGINE_FAILED_AND_AWAITS_FILE_LIST.into());
+    let (_, _, detail) = start_failure(false, true, "cuda", &failed);
+    assert!(detail.contains(installer), "{detail}");
+}
+
+#[test]
 fn fallback_keeps_restart_count() {
     let directory = tempfile::tempdir().unwrap();
     let state = AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap();
@@ -5248,7 +5286,7 @@ fn an_installed_windows_cuda_build_without_an_engine_it_may_run_offers_download_
         ("unavailable", "Waiting for the engine's file list")
     );
     assert!(detail.starts_with("The selected engine failed verification and is not used."));
-    assert!(detail.ends_with(AWAITING_FILE_LIST_DETAIL));
+    assert!(detail.contains(AWAITING_FILE_LIST_DETAIL));
 }
 
 #[test]
