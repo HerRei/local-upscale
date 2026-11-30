@@ -148,7 +148,13 @@ def _identity_engine_and_adapter():
 
 
 def _run_identity_job(
-    tmp_path: Path, source_path: Path, output_path: Path, fmt: str, bit_depth: int
+    tmp_path: Path,
+    source_path: Path,
+    output_path: Path,
+    fmt: str,
+    bit_depth: int,
+    *,
+    preserve_metadata: bool = True,
 ):
     engine, adapter, _ = _identity_engine_and_adapter()
     scratch = tmp_path / "scratch"
@@ -178,7 +184,7 @@ def _run_identity_job(
         "halo": 8,
         "precision": "fp32",
         "jpeg_quality": 98,
-        "preserve_metadata": True,
+        "preserve_metadata": preserve_metadata,
         "safe_memory": False,
         "preview_enabled": False,
         "output_scale": 1,
@@ -792,3 +798,52 @@ def test_read_png_16_handles_filters_colour_types_adam7_and_non_ascii_paths(tmp_
     p8 = tmp_path / "eight.png"
     Image.new("RGB", (4, 4), (10, 20, 30)).save(p8)
     assert read_png_16(p8) is None
+
+
+def test_16bit_wide_gamut_output_keeps_its_profile_when_metadata_is_off(tmp_path):
+    """With "Preserve safe metadata and colour profile" off, the 16-bit output (which keeps the
+    source's colour space) was saved untagged, so every viewer read Adobe RGB numbers as sRGB."""
+    wide_icc = _wide_rgb_profile(1.0)
+    src_arr = np.full((6, 8, 3), 20000, dtype=np.uint16)
+    src_arr[0, 0] = (1000, 40000, 30000)
+    src_png = tmp_path / "wide.png"
+    src_png.write_bytes(_encode_png(src_arr, color_type=2, bit_depth=16, icc_profile=wide_icc))
+    for fmt in ("png", "tif"):
+        out = tmp_path / f"wide_off.{fmt}"
+        _run_identity_job(tmp_path, src_png, out, fmt, 16, preserve_metadata=False)
+        with Image.open(out) as saved:
+            assert saved.info.get("icc_profile") == wide_icc, fmt
+    # An sRGB source is the untagged default: nothing to embed, as with 8 bits.
+    srgb_png = tmp_path / "srgb.png"
+    srgb_png.write_bytes(
+        _encode_png(src_arr, color_type=2, bit_depth=16, icc_profile=_srgb_bytes())
+    )
+    out = tmp_path / "srgb_off.png"
+    _run_identity_job(tmp_path, srgb_png, out, "png", 16, preserve_metadata=False)
+    with Image.open(out) as saved:
+        assert "icc_profile" not in saved.info
+    kept = tmp_path / "srgb_on.png"
+    _run_identity_job(tmp_path, srgb_png, kept, "png", 16, preserve_metadata=True)
+    with Image.open(kept) as saved:
+        assert saved.info.get("icc_profile")
+
+
+@pytest.mark.parametrize("fmt", ["png", "tif"])
+def test_a_grey_16bit_scans_profile_is_not_embedded_in_the_rgb_output(tmp_path, fmt):
+    """The output always has three colour planes; a grey profile in it is an invalid file."""
+    ramp = np.linspace(1000, 60000, 64, dtype=np.uint16)
+    pixels = np.broadcast_to(ramp, (16, 64)).copy()
+    src = tmp_path / "scan.png"
+    src.write_bytes(_encode_png(pixels, color_type=0, bit_depth=16, icc_profile=_grey_profile(1.0)))
+    out = tmp_path / f"grey_out.{fmt}"
+    emitted = _run_identity_job(tmp_path, src, out, fmt, 16)
+    with Image.open(out) as saved:
+        icc = saved.info.get("icc_profile")
+        if icc:  # whatever is embedded must be an RGB profile
+            space = ImageCms.ImageCmsProfile(io.BytesIO(icc)).profile.xcolor_space.strip()
+            assert space != "GRAY"
+        assert not icc
+    from localsr.protocol.messages import JobCompleted
+
+    done = next(message for message in emitted if isinstance(message, JobCompleted))
+    assert "grey colour profile" in done.notes

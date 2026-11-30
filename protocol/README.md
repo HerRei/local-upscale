@@ -38,6 +38,10 @@ Compatibility rules:
   is taken by the worker's main loop like a job, so it never overlaps one, and
   `cancel_request` with the `patch_id` stops it. A `patch_request` still waiting when a
   newer one for the same `slot` arrives is dropped and answered with `patch_cancelled`.
+  `may_run_tiles` (default true) says whether Reflections' tiles may run for the request: the
+  host sets it false under Automatic unless the person asked for the update. A step that needs
+  a tile the engine no longer holds (its idle release drops them) then ends the run with
+  `patch_completed` and `stale: true`; the steps before it were answered.
 - An engine that lists the feature `model_speeds` answers `model_speeds_request`
   (`request_id`, `device`, `precision`, `neural_engine`: the three values the next job would
   carry) with `model_speeds` (`request_id`, `speeds`). Each speed is `model_id`, `unit`

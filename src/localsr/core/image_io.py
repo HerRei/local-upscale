@@ -990,6 +990,35 @@ class ImageManager:
                 pass
             raise
 
+    def _profile_for_16bit_output(
+        self, icc_profile: bytes | None, preserve_metadata: bool
+    ) -> bytes | None:
+        """The colour profile a 16-bit output carries.
+
+        A 16-bit photo keeps the colour space of its source (the 8-bit path converts to sRGB
+        on load), so its numbers mean something only with the source's profile: it is
+        embedded even when the metadata is not kept, unless the profile is sRGB, which an
+        untagged picture already means. A grey profile cannot describe the RGB planes the
+        output always has; embedding it made an invalid file, so it is left out and said.
+        """
+        if not icc_profile:
+            return None
+        try:
+            profile = ImageCms.ImageCmsProfile(io.BytesIO(icc_profile))
+            space = str(profile.profile.xcolor_space).strip()
+            description = str(ImageCms.getProfileDescription(profile))
+        except (ImageCms.PyCMSError, OSError, ValueError):
+            return icc_profile if preserve_metadata else None
+        if space == "GRAY":
+            self.notes.append(
+                "The grey colour profile of the source cannot describe a colour picture, so "
+                "the 16-bit output has none."
+            )
+            return None
+        if preserve_metadata or "srgb" not in description.lower():
+            return icc_profile
+        return None
+
     def _save_16bit_from_writer(
         self,
         *,
@@ -1044,7 +1073,7 @@ class ImageManager:
 
         exif_dict: dict[int, Any] | None = None
         exif_bytes: bytes | None = None
-        icc = icc_profile if preserve_metadata else None
+        icc = self._profile_for_16bit_output(icc_profile, preserve_metadata)
         if preserve_metadata:
             exif_dict = {**safe_exif, 274: 1, 40962: target_w, 40963: target_h}
             exif = Image.Exif()

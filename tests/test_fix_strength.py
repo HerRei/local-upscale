@@ -233,3 +233,94 @@ def test_a_skipped_video_fix_is_not_mixed(tmp_path):
     source, result = _video_run(tmp_path, "unstable", **config)
     for original, out in zip(source, result, strict=True):
         assert np.array_equal(original, out)
+
+
+def test_blending_rounds_to_the_nearest_level_like_every_other_output():
+    """The 8-bit mix truncated: 39.7 % of the pixels of a Light fix came out one level darker."""
+    from localsr.core.face_compositing import blend_with_alpha
+
+    fix = np.full((3, 1, 4), 255, dtype=np.uint8)
+    original = np.array([[[0, 1, 2, 3]]] * 3, dtype=np.uint8)
+    mixed = blend_with_alpha(fix, original, np.asarray(0.4, dtype=np.float32))
+    exact = original + 0.4 * (fix.astype(np.float64) - original)
+    assert mixed.dtype == np.uint8
+    assert np.array_equal(mixed, np.rint(exact).astype(np.uint8))
+    assert mixed[0, 0].tolist() == [102, 103, 103, 104]  # truncation gave 102, 102, 103, 103
+
+
+class _InvertingWriter:
+    def __init__(self, array):
+        self.array, self.shape = array, array.shape
+
+    def get_array(self):
+        return self.array
+
+    def cleanup(self):
+        pass
+
+
+class _InvertingFix:
+    def process_image(self, **kwargs):
+        pixels = kwargs["img_data"]["tensor"].clamp(0, 1).mul(255).round().byte().numpy()
+        kwargs["progress_callback"](1, 1, kwargs["tile_size"])
+        return _InvertingWriter(255 - pixels)
+
+    def release_model(self, path=None):
+        pass
+
+    def release_models_except(self, keep):
+        pass
+
+
+class _SameSizeAdapter:
+    allow_unverified_checkpoints = False
+
+    def inspect(self, path):
+        from localsr.core.model_adapter import NormalizedModelInfo
+
+        return NormalizedModelInfo("Test", 1, 3, 3, True, False, 1, 1, path, [])
+
+    def release(self):
+        pass
+
+
+def test_a_same_size_fix_at_light_strength_is_the_rounded_mix(tmp_path):
+    from localsr.worker.server import WorkerServer
+
+    rgb = np.random.default_rng(5).integers(0, 256, (40, 60, 3), dtype=np.uint8)
+    Image.fromarray(rgb).save(tmp_path / "input.png")
+    model = str(tmp_path / "noise.pth")
+    data = {
+        "job_id": "strength-job",
+        "image_path": str(tmp_path / "input.png"),
+        "model_path": model,
+        "output_path": str(tmp_path / "output.png"),
+        "scratch_directory": str(tmp_path / "scratch"),
+        "output_format": "png",
+        "device": "cpu",
+        "precision": "fp32",
+        "tile_size": 64,
+        "halo": 8,
+        "jpeg_quality": 98,
+        "preserve_metadata": True,
+        "safe_memory": True,
+        "output_scale": 1,
+        "preview_enabled": False,
+        "stages": [
+            {
+                "kind": "restore",
+                "role": "primary",
+                "fix": "noise",
+                "model_id": "test_noise",
+                "model_path": model,
+                "params": {"strength": 0.4},
+            }
+        ],
+    }
+    server = WorkerServer()
+    server.model_adapter = _SameSizeAdapter()
+    server.engine = _InvertingFix()
+    server._run_job(data["job_id"], data)
+    saved = np.asarray(Image.open(data["output_path"]).convert("RGB")).astype(np.int32)
+    expected = np.rint(rgb + 0.4 * ((255 - rgb.astype(np.float64)) - rgb)).astype(np.int32)
+    assert np.array_equal(saved, expected)

@@ -1106,6 +1106,53 @@ def test_moving_the_square_inside_a_tile_runs_nothing(harness, glass):
     assert len(glass.commands) == 3
 
 
+def test_a_request_that_may_not_run_tiles_is_answered_stale_after_the_idle_release(harness, glass):
+    """The idle release drops Reflections' tiles without a message, so the host can believe a
+    square sits inside held tiles and ask for it under Automatic. Running WindowSeat then took
+    minutes without the click the design requires: the engine answers stale instead."""
+    stage = _dereflect_stage(harness)
+    square = {"x": 40, "y": 30, "width": 192, "height": 192}
+    first = harness.run([stage], device="mps", region=square)
+    assert [m["data"]["cached"] for m in _done(first)] == [False]
+    assert len(glass.commands) == 1
+    # Held tile, tiles not allowed: nothing runs, nothing is stale.
+    held = harness.run([stage], device="mps", region=square, may_run_tiles=False)
+    assert _types(held)[-1] == "patch_completed" and not held[-1]["data"]["stale"]
+    assert len(glass.commands) == 1
+    # The engine's idle release.
+    harness.server._idle_since = 0.0
+    harness.server._release_when_idle(worker_server.IDLE_RELEASE_SECONDS + 1)
+    # The square moved inside the tile the host believes held (the picture of the first square
+    # is cached as a whole, so the same square would be answered from it).
+    moved = {"x": 300, "y": 400, "width": 192, "height": 192}
+    stale = harness.run([stage], device="mps", region=moved, may_run_tiles=False)
+    assert _types(stale)[-1] == "patch_completed" and stale[-1]["data"]["stale"] is True
+    assert _done(stale) == [] and len(glass.commands) == 1  # no tile ran
+    # Allowed (Update preview, or the Always setting): it runs, and is not stale.
+    allowed = harness.run([stage], device="mps", region=moved, may_run_tiles=True)
+    assert _types(allowed)[-1] == "patch_completed" and not allowed[-1]["data"]["stale"]
+    assert len(_done(allowed)) == 1 and len(glass.commands) == 2
+    # A request without the field (an older host) keeps running them.
+    harness.server._release_lowlight_analyses()
+    other = {"x": 200, "y": 200, "width": 192, "height": 192}
+    assert len(_done(harness.run([stage], device="mps", region=other))) == 1
+    assert len(glass.commands) == 3
+
+
+def test_stale_ends_the_run_after_the_steps_that_do_not_need_tiles(harness, glass):
+    """A step before Reflections is answered; the run stops at Reflections."""
+    stages = [_fix(harness.noise), _dereflect_stage(harness)]
+    messages = harness.run(
+        stages,
+        device="mps",
+        may_run_tiles=False,
+        region={"x": 40, "y": 30, "width": 192, "height": 192},
+    )
+    assert [m["data"]["stage_index"] for m in _done(messages)] == [0]
+    assert messages[-1]["type"] == "patch_completed" and messages[-1]["data"]["stale"] is True
+    assert len(glass.commands) == 0
+
+
 def test_the_dereflect_square_runs_the_runtime_with_no_engine_model_loaded(
     monkeypatch, harness, glass
 ):

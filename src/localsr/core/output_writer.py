@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 import warnings
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -26,6 +26,19 @@ def default_work_directory() -> Path:
     return base / "LocalSR" / "work"
 
 
+# The host's scratch folder for one job, directly in the output's folder (cancellation.rs).
+HOST_SCRATCH_PREFIX = ".localsr-job-"
+
+
+def is_unsafe_work_directory(resolved: PurePath) -> bool:
+    """Whether ``resolved`` is too close to a root to clean: the root itself, or a folder
+    directly in it. The host's own scratch folder is the one exception, so a photo saved to
+    ``E:\\`` (scratch ``E:\\.localsr-job-<id>``) can run."""
+    if resolved == type(resolved)(resolved.anchor):
+        return True
+    return len(resolved.parts) < 3 and not resolved.name.startswith(HOST_SCRATCH_PREFIX)
+
+
 def cleanup_stale_work_files(
     directory: str | os.PathLike | None = None, max_age_hours: int = 48
 ) -> int:
@@ -37,7 +50,7 @@ def cleanup_stale_work_files(
         resolved = root.resolve(strict=True)
     except OSError:
         return 0
-    if resolved == Path(resolved.anchor) or len(resolved.parts) < 3:
+    if is_unsafe_work_directory(resolved):
         raise ValueError("refusing to clean an unsafe LocalSR work directory")
     cutoff = time.time() - max(1, max_age_hours) * 3600
     removed = 0

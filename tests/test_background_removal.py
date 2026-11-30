@@ -221,3 +221,198 @@ def test_background_handler_checks_cancellation_before_and_after_inference(monke
     assert checks == ["check", "check"]
     assert result.shape == (5, 7)
     assert bool(torch.all((result >= 0) & (result <= 1)))
+
+
+MPS_OUT_OF_MEMORY = (
+    "MPS backend out of memory (MPS allocated: 2.56 GiB, other allocations: 114.66 MiB, "
+    "max allowed: 3.31 GiB). Tried to allocate 784.00 MiB on shared pool."
+)
+
+
+class _StepRunner:
+    """The two methods that run a model step, on an engine that records its loads."""
+
+    def __init__(self, handler_log):
+        from localsr.worker.image_job import ImageJobRunner
+
+        self.loads = []
+        self.handler_log = handler_log
+        self.logged = []
+        self.engine = self
+        self.model_adapter = self
+        self.active_model = object()
+        self._load_and_run_step_on = lambda *a: ImageJobRunner._load_and_run_step_on(self, *a)
+        self.run = lambda *a: ImageJobRunner._load_and_run_model_step(self, *a)
+
+    def _log(self, message):
+        self.logged.append(message)
+
+    def _check_cancelled(self):
+        pass
+
+    def inspect(self, _path):
+        return None
+
+    def release(self):
+        pass
+
+    def release_model(self, _path):
+        pass
+
+    def load_model(self, path, device, precision, info, safe_memory=False):
+        import torch
+
+        self.loads.append((device, precision))
+        return torch.device(device.partition(":")[0]), (
+            torch.float16 if precision == "fp16" else torch.float32
+        )
+
+
+def _run_step(monkeypatch, step_id, device, precision, handler):
+    from localsr.core.pipeline import PipelineStage
+    from localsr.worker import image_job
+
+    flushed = []
+    monkeypatch.setattr(image_job, "free_device_memory_now", flushed.append)
+    runner = _StepRunner(handler)
+    monkeypatch.setitem(image_job.IMAGE_MODEL_STEP_HANDLERS, step_id, handler)
+    stage = PipelineStage(kind=step_id, step_id=step_id, model_id="m", model_path="m.safetensors")
+    notes: list[str] = []
+    data = {"device": device, "precision": precision, "safe_memory": True}
+    try:
+        result = runner.run({}, stage, 0, data, None, notes)
+    except RuntimeError as error:
+        result = error
+    return runner, result, notes, flushed
+
+
+def test_remove_background_on_a_small_mac_retries_on_the_cpu(monkeypatch):
+    """An 8 GB Mac gives the GPU about 3.3 GiB, which the 1024 px pass can overrun even in FP16
+    (3.3 GiB measured): the matte is then made on the CPU instead of failing the photo."""
+    seen = []
+
+    def handler(_runner, image, _stage, _index, _data, _progress, _notes, model):
+        seen.append((model.device.type, model.precision))
+        if model.device.type == "mps":
+            raise RuntimeError(MPS_OUT_OF_MEMORY)
+        return "matte"
+
+    runner, result, notes, flushed = _run_step(
+        monkeypatch, "remove_background", "mps", "auto", handler
+    )
+    import torch
+
+    assert result == "matte"
+    assert runner.loads == [("mps", "fp16"), ("cpu", "fp32")]
+    assert seen == [("mps", torch.float16), ("cpu", torch.float32)]
+    assert flushed == ["mps"]
+    assert notes == ["Remove background ran on the CPU: the graphics memory was not enough for it."]
+
+
+def test_the_cpu_retry_gives_up_when_the_cpu_runs_out_too(monkeypatch):
+    def handler(*_args):
+        raise RuntimeError(MPS_OUT_OF_MEMORY)
+
+    runner, result, _notes, _flushed = _run_step(
+        monkeypatch, "remove_background", "mps", "auto", handler
+    )
+    assert isinstance(result, RuntimeError) and "out of memory" in str(result)
+    assert runner.loads == [("mps", "fp16"), ("cpu", "fp32")]
+
+
+def test_only_a_full_graphics_allocator_is_retried_on_the_cpu(monkeypatch):
+    def broken(*_args):
+        raise RuntimeError("the matte has the wrong shape")
+
+    runner, result, notes, _ = _run_step(monkeypatch, "remove_background", "mps", "auto", broken)
+    assert str(result) == "the matte has the wrong shape" and len(runner.loads) == 1 and not notes
+
+    def full(*_args):
+        raise RuntimeError(MPS_OUT_OF_MEMORY)
+
+    # Low light has its own memory handling; a CPU device has nothing to retry on.
+    runner, result, _, _ = _run_step(monkeypatch, "lowlight", "mps", "auto", full)
+    assert isinstance(result, RuntimeError) and len(runner.loads) == 1
+    runner, result, _, _ = _run_step(monkeypatch, "remove_background", "cpu", "auto", full)
+    assert isinstance(result, RuntimeError) and runner.loads == [("cpu", "auto")]
+
+
+@pytest.mark.parametrize(
+    ("device", "precision", "expected"),
+    [
+        ("mps", "auto", "fp16"),
+        ("mps", "fp32", "fp32"),
+        ("mps", "fp16", "fp16"),
+        ("cuda:0", "auto", "auto"),
+        ("cpu", "auto", "auto"),
+        ("directml:0", "auto", "auto"),
+    ],
+)
+def test_remove_background_runs_in_fp16_on_the_apple_gpu_when_precision_is_auto(
+    device, precision, expected
+):
+    from localsr.worker.image_job import step_precision
+
+    data = {"device": device, "precision": precision}
+    assert step_precision("remove_background", data) == expected
+    assert step_precision("lowlight", data) == precision
+
+
+def test_background_handler_feeds_the_model_in_its_own_precision():
+    from types import SimpleNamespace
+
+    import torch
+
+    from localsr.worker import image_job
+
+    seen = []
+
+    def module(x):
+        seen.append(x.dtype)
+        return x[:, :1]
+
+    model = image_job.StepModel("", None, module, torch.device("cpu"), torch.float16)
+    matte = image_job._run_background_stage(
+        SimpleNamespace(_check_cancelled=lambda: None),
+        {"tensor": torch.ones((3, 5, 7))},
+        None,
+        0,
+        {},
+        None,
+        [],
+        model,
+    )
+    assert seen == [torch.float16] and matte.dtype == torch.float32
+
+
+@pytest.mark.skipif(not REAL_CHECKPOINT.is_file(), reason="BiRefNet checkpoint not cached locally")
+@pytest.mark.skipif(not __import__("torch").backends.mps.is_available(), reason="needs Apple GPU")
+def test_real_birefnet_fp16_matte_matches_fp32_on_the_apple_gpu():
+    from types import SimpleNamespace
+
+    import torch
+    from safetensors.torch import load_file
+
+    from localsr.image_models.birefnet import load_birefnet_descriptor
+    from localsr.worker.image_job import StepModel, _run_background_stage
+
+    state = load_file(str(REAL_CHECKPOINT))
+    source = torch.rand((3, 1024, 1024), generator=torch.Generator().manual_seed(3)) * 0.2 + 0.7
+    yy, xx = torch.meshgrid(torch.arange(1024), torch.arange(1024), indexing="ij")
+    source[:, (xx - 480).square() + (yy - 540).square() <= 250**2] = 0.15
+    mattes = {}
+    for dtype in (torch.float32, torch.float16):
+        model = load_birefnet_descriptor(state).eval().to("mps", dtype)
+        mattes[dtype] = _run_background_stage(
+            SimpleNamespace(_check_cancelled=lambda: None),
+            {"tensor": source},
+            None,
+            0,
+            {},
+            None,
+            [],
+            StepModel("", None, model, torch.device("mps"), dtype),
+        )
+    wide, half = mattes[torch.float32], mattes[torch.float16]
+    inside = ((wide > 0.5) & (half > 0.5)).sum() / ((wide > 0.5) | (half > 0.5)).sum()
+    assert inside > 0.995 and (wide - half).abs().mean() < 0.005

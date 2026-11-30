@@ -1260,3 +1260,92 @@ fn reflections_wait_for_a_click_and_a_kept_tile_costs_nothing() {
     job_dispatched(&harness.state);
     assert_eq!(at(0, 400, false).state, "stale");
 }
+
+fn reflections_request(harness: &Harness, force: bool, x: u32, y: u32) -> Value {
+    let mut ask = harness.ask("a", with_dereflect(input()));
+    ask.region = PatchRegion {
+        x,
+        y,
+        width: 384,
+        height: 384,
+    };
+    ask.force = force;
+    request_checked(&harness.state, ask).unwrap();
+    harness.messages().pop().unwrap()
+}
+
+#[test]
+fn a_request_allows_reflections_tiles_only_when_the_setting_or_a_click_does() {
+    let harness = dereflect_harness();
+    measured(&harness, 1.0, 1.0);
+    // Update preview (forced) under Automatic: allowed.
+    let forced = reflections_request(&harness, true, 0, 0);
+    assert_eq!(forced["data"]["may_run_tiles"], true);
+    harness.stage_done("a", 0, false, 12.0);
+    // The host believes the tile held, so Automatic runs the square by itself: not allowed to
+    // run a tile if the engine no longer has it.
+    let by_itself = reflections_request(&harness, false, 0, 400);
+    assert_eq!(by_itself["data"]["may_run_tiles"], false);
+    // Always update by itself: the person chose it.
+    harness.mode("live");
+    assert_eq!(
+        reflections_request(&harness, false, 0, 400)["data"]["may_run_tiles"],
+        true
+    );
+    harness.mode("manual");
+    assert_eq!(
+        reflections_request(&harness, true, 0, 400)["data"]["may_run_tiles"],
+        true
+    );
+}
+
+#[test]
+fn a_stale_answer_makes_the_host_forget_the_tiles_and_wait_for_the_click() {
+    let harness = dereflect_harness();
+    measured(&harness, 1.0, 1.0);
+    let at = |x: u32, y: u32, force: bool| {
+        let mut ask = harness.ask("a", with_dereflect(input()));
+        ask.region = PatchRegion {
+            x,
+            y,
+            width: 384,
+            height: 384,
+        };
+        ask.force = force;
+        request_checked(&harness.state, ask).unwrap();
+        harness.patch("a")
+    };
+    assert_eq!(at(0, 0, true).state, "running");
+    harness.stage_done("a", 0, false, 12.0);
+    // The idle release dropped the tiles; the host does not know, and runs the square.
+    assert_eq!(at(0, 400, false).state, "running");
+    assert!(!lock(&harness.state.patch).unwrap().tiles.is_empty());
+    let patch_id = lock(&harness.state.patch).unwrap().a.patch_id.clone();
+    let step_running = WorkerEnvelope {
+        message_type: "patch_stage".into(),
+        data: json!({"patch_id": patch_id, "stage_index": 0, "stage_count": 3, "state": "running"}),
+    };
+    apply_message(&harness.state, &step_running).unwrap();
+    // The engine answers stale: it ran nothing.
+    let stale = WorkerEnvelope {
+        message_type: "patch_completed".into(),
+        data: json!({"patch_id": patch_id, "elapsed_seconds": 0.1, "stale": true}),
+    };
+    apply_message(&harness.state, &stale).unwrap();
+    let patch = harness.patch("a");
+    assert_eq!(patch.state, "stale");
+    assert!(patch.steps.iter().all(|step| step.state != "running"));
+    assert!(lock(&harness.state.patch).unwrap().tiles.is_empty());
+    assert!(!lock(&harness.state.patch).unwrap().a.running);
+    // The next square waits for the click again, like any square whose tile is not held.
+    assert_eq!(at(0, 400, false).state, "stale");
+    // A completed run that is not stale still ends ready.
+    assert_eq!(at(0, 400, true).state, "running");
+    let patch_id = lock(&harness.state.patch).unwrap().a.patch_id.clone();
+    let done = WorkerEnvelope {
+        message_type: "patch_completed".into(),
+        data: json!({"patch_id": patch_id, "elapsed_seconds": 0.1, "stale": false}),
+    };
+    apply_message(&harness.state, &done).unwrap();
+    assert_eq!(harness.patch("a").state, "ready");
+}

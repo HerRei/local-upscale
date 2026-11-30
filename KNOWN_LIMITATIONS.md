@@ -224,7 +224,13 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   a JPEG or HEIC choice is saved as PNG, and the Output line says so. The preview patch cannot
   show transparency: its Background chip says *This step changes transparency, which the preview
   patch cannot show.* A recipe does not save the
-  Backgr. choice.
+  Backgr. choice. The matte is one fixed 1024 × 1024 pass, whatever the photo's size. On the
+  Apple GPU it runs in FP16 with Auto precision (measured on an M1 Pro: the same matte to within
+  0.0002 mean alpha difference, 3.4 GiB held by the driver against 6.2 GiB in FP32, 14 % faster).
+  A Mac with 8 GB gives LocalSR's GPU memory about 3.3 GiB (2.8 GiB with Safe memory mode), so
+  there the pass sometimes does not fit; LocalSR then makes the matte on the CPU in FP32 and says
+  so in the job's notes. That takes about 12 s on an M1 Pro and about 6 GiB of memory, so
+  a Mac with 8 GB is slow while it runs; close other apps first.
 - **SeedVR2 Light** (SeedVR2-3B Q4, Labs) is the smallest of the three SeedVR2 sizes and is for
   video only. It is a 2.0 GB download, against 3.4 GB for Compact (FP8). The catalog asks for 8 GB
   of graphics memory or a Mac with 16 GB; Compact asks for 12 GB or a Mac with 24 GB, and Full

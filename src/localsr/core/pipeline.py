@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from .image_formats import require_ordinary_source
+from .memory_errors import Refusal
 from .model_catalog import PHOTO_CATALOG_BY_ID
 from .steps import (
     DEFAULT_FIX_ORDER,
@@ -69,6 +70,12 @@ class PipelineStageError(RuntimeError):
         self.stage = stage
         label = stage.model_id or stage.step_id or stage.kind
         super().__init__(f"{stage.kind} stage ({label}) failed: {message}")
+
+    def __str__(self) -> str:
+        # A refusal is written for the status line: "upscale stage (kandinsky_imagesr_2_q8)
+        # failed:" in front of it only hides what to change.
+        cause = self.__cause__
+        return str(cause) if isinstance(cause, Refusal) else super().__str__()
 
 
 @dataclass(frozen=True)

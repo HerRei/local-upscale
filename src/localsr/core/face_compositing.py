@@ -67,7 +67,7 @@ def blend_with_alpha(
         return blended.clip(0.0, 1.0).astype(np.float32)
     if np.uint16 in (foreground.dtype, background.dtype):
         return np.rint(blended).clip(0, 65535).astype(np.uint16)
-    return blended.clip(0, 255).astype(np.uint8)
+    return np.rint(blended).clip(0, 255).astype(np.uint8)
 
 
 def classify_tile(

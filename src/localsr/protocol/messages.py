@@ -857,6 +857,10 @@ class PatchRequest:
     padding: int = 32
     output_scale: int | None = None
     neural_engine: bool = True
+    # Whether the engine may run Reflections' tiles for this request. The host sets it from
+    # the preview setting (not under Automatic, unless the person clicked Update preview); a
+    # request that would need a tile the engine no longer holds is then answered stale.
+    may_run_tiles: bool = True
 
     def to_json(self) -> str:
         return json.dumps({"type": "patch_request", "data": asdict(self)})
@@ -892,6 +896,10 @@ class PatchStage:
 class PatchCompleted:
     patch_id: str
     elapsed_seconds: float
+    # The run stopped before a step that needs Reflections' tiles, which the engine no longer
+    # holds (its idle release, or a job, dropped them), and the request did not allow it to
+    # run them: the host shows Update preview. The steps before it were answered.
+    stale: bool = False
 
     def to_json(self) -> str:
         return json.dumps({"type": "patch_completed", "data": asdict(self)})

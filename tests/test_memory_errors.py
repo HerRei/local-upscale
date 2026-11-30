@@ -253,3 +253,24 @@ def test_another_step_keeps_the_tile_advice():
     wrapped = PipelineStageError(stage, MPS_TEXT)
     wrapped.__cause__ = RuntimeError(MPS_TEXT)
     assert "Turn on Safe memory mode" in failure_fields(wrapped, None)["error_message"]
+
+
+def test_reflections_refusal_keeps_its_own_sentence_and_other_failures_keep_the_prefix():
+    from localsr.core.dereflect import DereflectRefused
+
+    stage = PipelineStage("dereflect", "windowseat_q2", "/b", step_id="dereflect")
+    sentence = (
+        "Reflections needs about 4.2 GB of free memory, and 3.1 GB is free now. Close other "
+        "apps and start again, or choose a smaller size in the Reflections row."
+    )
+    refused = DereflectRefused(sentence)
+    assert isinstance(refused, MemoryError)  # still a MemoryError for the callers that catch it
+    wrapped = PipelineStageError(stage, str(refused))
+    wrapped.__cause__ = refused
+    assert str(wrapped) == sentence
+    assert failure_fields(wrapped, "/out/photo.png")["error_message"] == sentence
+
+    other = RuntimeError("the matte has the wrong shape")
+    plain = PipelineStageError(stage, str(other))
+    plain.__cause__ = other
+    assert str(plain) == "dereflect stage (windowseat_q2) failed: the matte has the wrong shape"

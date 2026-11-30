@@ -230,7 +230,8 @@
               "tile_size": { "type": "integer", "minimum": 32, "maximum": 2048 },
               "halo": { "type": "integer", "minimum": 0, "maximum": 256 },
               "neural_engine": { "type": "boolean" },
-              "safe_memory": { "type": "boolean" }
+              "safe_memory": { "type": "boolean" },
+              "may_run_tiles": { "type": "boolean" }
             },
             "additionalProperties": false
           }

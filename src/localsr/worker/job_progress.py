@@ -31,6 +31,17 @@ MAX_CALIBRATION = 5.0
 # A stage with at least this many tiles leaves its first tile out of the measured speed: the
 # first tile carries warm-up (compiling, caches) that does not grow with the image.
 WARMUP_TILE_MIN_TILES = 3
+# Models that make one pass at a fixed size whatever the photo's size: the work of a stage of
+# theirs is that pass (in pixels), not the photo's pixels.
+FIXED_PASS_PIXELS = {"DDColor": 512 * 512, "BiRefNet": 1024 * 1024}
+# A stage that took less than this did nothing (a step set to strength 0, say), so it says
+# nothing about its speed.
+MIN_LEARNED_SECONDS = 0.05
+
+
+def _fixed_pass(model: Any) -> int | None:
+    """The pixels of ``model``'s one fixed-size pass, or None for a model that follows the photo."""
+    return FIXED_PASS_PIXELS.get(model.architecture) if model else None
 
 
 def _subject(stage: PipelineStage) -> str:
@@ -95,6 +106,12 @@ class ImageJobProgress:
         self.expected_seconds = 0.0
         # Set while a step reports its own pieces (`pieces`): what one is expected to take.
         self.piece_seconds: float | None = None
+        # How much of the stage's work (its output pixels) a reported tile pixel counts for:
+        # Kandinsky's tiles overlap, so their boxes add up to more than the picture.
+        self.tile_work_scale = 1.0
+        # The running stage's own clock, for a stage that reports no tiles (`work_finished`).
+        self.stage_started_at: float | None = None
+        self.work_finished_at: float | None = None
         self._reset_measurement()
 
     def _reset_measurement(self) -> None:
@@ -116,8 +133,8 @@ class ImageJobProgress:
             model = CATALOG_BY_ID.get(stage.model_id)
             if stage.kind == "upscale":
                 current *= upscale * upscale
-            fixed = bool(model and model.architecture == "DDColor")
-            work = 512 * 512 if fixed else current
+            fixed = _fixed_pass(model)
+            work = fixed or current
             units.append(1.0 if fixed else current / 1e6)
             # The catalog time factor is already used for video stage timing; benchmark
             # references measure hardware, not relative speeds of individual models.
@@ -167,8 +184,15 @@ class ImageJobProgress:
         self.stage_pixels_total = 0
         self.remaining_time = None
         self.piece_seconds = None
+        self.tile_work_scale = 1.0
+        self.stage_started_at = self.clock()
+        self.work_finished_at = None
         self._reset_measurement()
         self.emit_start(index, stage)
+
+    def work_finished(self) -> None:
+        """The running stage's work is done (its picture is still to be encoded and sent)."""
+        self.work_finished_at = self.clock()
 
     def emit_start(self, index: int, stage: PipelineStage) -> None:
         self.emit(
@@ -202,28 +226,36 @@ class ImageJobProgress:
         what was expected of it. A stage that was cut short, restarted at a smaller tile
         size or did no tiled work leaves nothing."""
         measurable, self.measurable = self.measurable, False
-        if (
-            not measurable
-            or self.rate is not None
-            or self.speed_table is None
-            or self.first_started_at is None
-            or self.done_tiles == 0
-        ):
+        if not measurable or self.rate is not None or self.speed_table is None:
             return
-        if self.done_tiles >= WARMUP_TILE_MIN_TILES:
-            seconds = self.last_done_at - self.first_done_at
-            pixels = self.done_pixels - self.first_done_pixels
-        else:
-            seconds = self.last_done_at - self.first_started_at
-            pixels = self.done_pixels
         stage = self.pipeline.stages[index]
         model = CATALOG_BY_ID.get(stage.model_id)
-        fixed = bool(model and model.architecture == "DDColor")
-        units = 1.0 if fixed else pixels / 1e6
-        if self.active_span > 1:
-            # Its tile events mix the primary's and the faces', so the planned work stands,
-            # less the share of it the measured stretch left out.
-            units = self.work_units[index] * pixels / self.done_pixels
+        fixed = _fixed_pass(model)
+        if self.done_tiles == 0:
+            # A step that reports no tiles (Reflections, Remove background, Low light, Dust &
+            # scratches) is timed from its start to the end of its work: the photo's pixels
+            # in, or one run for a fixed-size pass.
+            if self.stage_started_at is None:
+                return
+            end = self.work_finished_at if self.work_finished_at is not None else self.clock()
+            seconds = end - self.stage_started_at
+            units = 1.0 if fixed else self.work_units[index]
+            if seconds < MIN_LEARNED_SECONDS:
+                return
+        else:
+            if self.first_started_at is None:
+                return
+            if self.done_tiles >= WARMUP_TILE_MIN_TILES:
+                seconds = self.last_done_at - self.first_done_at
+                pixels = self.done_pixels - self.first_done_pixels
+            else:
+                seconds = self.last_done_at - self.first_started_at
+                pixels = self.done_pixels
+            units = 1.0 if fixed else pixels / 1e6
+            if self.active_span > 1:
+                # Its tile events mix the primary's and the faces', so the planned work stands,
+                # less the share of it the measured stretch left out.
+                units = self.work_units[index] * pixels / self.done_pixels
         if seconds <= 0 or units <= 0:
             return
         seconds_per_unit = seconds / units
@@ -272,7 +304,7 @@ class ImageJobProgress:
         weights = self.weights
         active_weight = sum(weights[self.active_index : self.active_index + self.active_span])
         completed_weight = sum(weights[: self.active_index]) + fraction * active_weight
-        percentage = completed_weight / max(sum(weights), 1) * 100.0
+        percentage = completed_weight / (sum(weights) or 1.0) * 100.0
         if self.active_index + self.active_span < stage_count or completed < total:
             percentage = min(percentage, math.nextafter(100.0, 0.0))
         percentage = max(self.last_percentage, min(100.0, percentage))
@@ -419,7 +451,7 @@ class ImageJobProgress:
             if self.remaining_time is not None:
                 self.remaining_time.restart(self.clock(), self.stage_pixels_total)
         elif phase == "completed" and tile is not None:
-            pixels = int(tile.out_w) * int(tile.out_h)
+            pixels = round(int(tile.out_w) * int(tile.out_h) * self.tile_work_scale)
             self.stage_pixels_done += pixels
             if self.done_tiles == 0:
                 self.first_done_at, self.first_done_pixels = self.clock(), pixels

@@ -351,3 +351,102 @@ def test_a_face_stage_is_measured_together_with_its_primary(tmp_path):
     assert second.weights_in_seconds
     # 16 MP at 0.5 s/MP is the primary's share; the face stage rides inside it.
     assert second.weights == pytest.approx([8.0, 0.0])
+
+
+# ----- steps that report no tiles ---------------------------------------------------------------
+
+
+def _tileless_job(table, stages, primary, *, megapixels=(4000, 3000), upscale=1):
+    now = [500.0]
+    messages: list = []
+    progress = ImageJobProgress(
+        "job",
+        ImagePipeline(stages, primary),
+        "mps",
+        messages.append,
+        Mock(),
+        clock=lambda: now[0],
+        speed_table=table,
+    )
+    progress.configure_work(*megapixels, upscale)
+    return progress, now, messages
+
+
+def _run_tileless(progress, now, index, stage, seconds, *, pieces=0):
+    """A stage that reports no tile events (Reflections' own pieces at most), then ends."""
+    progress.start(index, stage)
+    for done in range(pieces):
+        now[0] += seconds / pieces
+        progress.update(done + 1, pieces, 768)
+    if not pieces:
+        now[0] += seconds
+    progress.work_finished()
+    now[0] += 1.5  # the stage's picture is encoded and sent afterwards: not the stage's time
+    progress.complete(index, stage)
+
+
+REFLECTIONS = PipelineStage("dereflect", "windowseat_q2", "/b/windowseat", step_id="dereflect")
+
+
+def test_reflections_teaches_its_speed_and_the_next_job_weighs_it_right(tmp_path):
+    """A step with no tile events never taught the table anything: Reflections held 5.9 % of
+    the bar for 320 s and time left read 0."""
+    table = table_at(tmp_path)
+    stages = (REFLECTIONS, PipelineStage("upscale", "span_photo_x4", "/m/up.pth", role="primary"))
+    first, now, _ = _tileless_job(table, stages, 1, upscale=4)
+    _run_tileless(first, now, 0, REFLECTIONS, 320.0, pieces=2)
+    entry = next(entry for entry in table._load().values() if entry["subject"] == "windowseat_q2")
+    assert entry["seconds"] == pytest.approx(320.0 / 12.0)  # seconds per megapixel of the photo
+
+    table.record("span_photo_x4", "mps", "float16", "mps|", 1.3 / (944 * 630 * 16 / 1e6))
+    second, _now, _messages = _tileless_job(table, stages, 1, upscale=4)
+    assert second.weights_in_seconds
+    assert second.weights[0] == pytest.approx(320.0)
+    share = second.weights[0] / sum(second.weights) * 100.0
+    assert share > 50.0  # the expected 320 s, not a pixel-count share of 5.9 %
+
+
+def test_remove_background_is_one_fixed_size_pass_whatever_the_photo(tmp_path):
+    table = table_at(tmp_path)
+    cutout = PipelineStage(
+        "remove_background", "birefnet_general", "/m/b.safetensors", step_id="remove_background"
+    )
+    progress, now, _ = _tileless_job(table, (cutout,), None, megapixels=(1920, 2880))
+    _run_tileless(progress, now, 0, cutout, 2.0)
+    entry = table._load().popitem()[1]
+    assert entry["subject"] == "birefnet_general" and entry["seconds"] == pytest.approx(2.0)
+
+    # A photo five times the size: the same two seconds, not five times as many.
+    bigger, _, _ = _tileless_job(table, (cutout,), None, megapixels=(6000, 4500))
+    assert bigger.weights_in_seconds and bigger.weights == [pytest.approx(2.0)]
+
+
+def test_a_step_that_did_nothing_teaches_nothing(tmp_path):
+    table = table_at(tmp_path)
+    stage = PipelineStage("lowlight", "cidnet_lowlight", "/m/l.safetensors", step_id="lowlight")
+    progress, now, _ = _tileless_job(table, (stage,), None)
+    _run_tileless(progress, now, 0, stage, 0.0)
+    assert table._load() == {}
+
+
+def test_a_job_expected_to_take_under_a_second_still_reaches_100_percent(tmp_path):
+    """With weights in seconds, dividing by max(sum, 1) capped a 0.25 s job at 25 %."""
+    table = table_at(tmp_path)
+    for model in ("noise_model", "upscale_model"):
+        table.record(model, "cpu", "float32", "cpu|", 0.05)
+    stages = (
+        PipelineStage("restore", "noise_model", "/m/n.pth", role="fix", fix="noise"),
+        PipelineStage("upscale", "upscale_model", "/m/u.pth", role="primary"),
+    )
+    messages: list = []
+    progress = ImageJobProgress(
+        "job", ImagePipeline(stages, 1), "cpu", messages.append, Mock(), speed_table=table
+    )
+    progress.configure_work(1000, 1000, 2)
+    assert progress.weights_in_seconds and sum(progress.weights) < 1.0
+    for index, stage in enumerate(stages):
+        progress.start(index, stage)
+        for done in range(1, 5):
+            progress.update(done, 4, 256)
+        progress.complete(index, stage)
+    assert progress.last_percentage == 100.0

@@ -17,6 +17,7 @@ from typing import Any
 
 import numpy as np
 
+from localsr.core.memory_errors import Refusal
 from localsr.core.model_catalog import (
     PHOTO_CATALOG_BY_ID,
     CatalogPhotoModel,
@@ -46,7 +47,7 @@ _stores: dict[str, ModelStore] = {}
 _stores_lock = threading.Lock()
 
 
-class KandinskyRefused(ValueError):
+class KandinskyRefused(Refusal, ValueError):
     """The job cannot run here; the message says why and what to change."""
 
 
@@ -110,6 +111,26 @@ def _dtypes(kind: str, precision: str, quantized: bool) -> tuple[str, str]:
     return (MPS_DTYPE, MPS_DTYPE) if kind == "mps" else ("bf16", "bf16")
 
 
+def _release_cuda_cache(device: str) -> None:
+    """Hand the allocator's unused blocks of a CUDA or ROCm GPU back to the driver.
+
+    The driver counts the blocks PyTorch keeps after a released model as used, so the check
+    that reads the free memory would refuse a job that fits (a second job after one that ran
+    another model, on a 16 GB card, saw about 7 GiB free of the 11.5 GiB it needs).
+    """
+    import gc
+
+    import torch
+
+    gc.collect()
+    index = torch.device(device).index
+    if index is None:
+        torch.cuda.empty_cache()
+    else:
+        with torch.cuda.device(index):
+            torch.cuda.empty_cache()
+
+
 def admit(
     model: CatalogPhotoModel,
     device: str,
@@ -154,6 +175,7 @@ def admit(
             )
     elif kind == "cuda" and loaded_on != torch.device(device):
         if cuda_free is None:
+            _release_cuda_cache(device)
             cuda_free = int(torch.cuda.mem_get_info(torch.device(device))[0])
         if cuda_free < model.peak_vram_bytes:
             raise KandinskyRefused(
@@ -313,6 +335,27 @@ class _TileBox:
     out_h: int
 
 
+def tile_work_scale(height: int, width: int, factor: int, tile_size: int) -> float:
+    """How much of the picture one pixel of a reported tile box is worth.
+
+    The pipeline's 1024 px boxes overlap their neighbours by a quarter, so the boxes of all
+    tiles add up to more than the output. Counting their areas as they are would bring the
+    progress bar to 100 % at about half the tiles; scaled by this, they add up to the
+    output's area exactly.
+    """
+    from localsr.image_models.kandinsky_sr import plan_tiles
+
+    plan = plan_tiles(height, width, factor, tile_size=tile_size)
+    out_width, out_height = plan.output_width, plan.output_height
+    boxes = sum(
+        (min(left * factor + tile_size, out_width) - min(left * factor, out_width))
+        * (min(top * factor + tile_size, out_height) - min(top * factor, out_height))
+        for top in plan.tops
+        for left in plan.lefts
+    )
+    return out_width * out_height / boxes if boxes else 1.0
+
+
 def _store_rows(target: np.ndarray, top: int, pixels: Any) -> None:
     """Write finished rows (3, n, W float 0..1) into an 8- or 16-bit output, rounded as every
     LocalSR output is."""
@@ -340,7 +383,9 @@ def run_into(
     """Run ``pipeline`` over ``image`` (C, H, W float) into ``target`` (3, H*f, W*f).
 
     Returns the finished rows as (x, y, width, height) boxes and the tile count. A stop raises
-    InterruptedError with ``finished`` and ``total`` attributes for a partial save.
+    InterruptedError with ``finished`` and ``total`` attributes for a partial save. Each band
+    of finished rows (one tile row's) comes as one box per tile column, so the boxes count the
+    tiles that were kept, as every other tiled stop does.
     """
     from localsr.image_models.kandinsky_sr import plan_tiles
 
@@ -348,9 +393,14 @@ def run_into(
     plan = plan_tiles(height, width, factor, tile_size=pipeline.tile_size)
     finished: list[tuple[int, int, int, int]] = []
 
+    edges = [min(left * factor, width * factor) for left in plan.lefts] + [width * factor]
+
     def rows(done) -> None:
         _store_rows(target, done.top, done.pixels)
-        finished.append((0, done.top, int(done.pixels.shape[2]), int(done.pixels.shape[1])))
+        height_done = int(done.pixels.shape[1])
+        for left, right in zip(edges, edges[1:], strict=False):
+            if right > left:
+                finished.append((left, done.top, right - left, height_done))
 
     def tile_done(done) -> None:
         if on_tile_done is None:

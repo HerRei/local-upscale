@@ -28,7 +28,8 @@ _EDIT_OUT_OF_MEMORY = re.compile(
 # The step id of Reflections (dereflect.STEP_ID), which runs in the editing runtime.
 DEREFLECT_STEP = "dereflect"
 # The step id of Remove background: BiRefNet makes the matte in one forward pass at a fixed
-# 1024 px (about 6 GiB), whatever the photo's size, tile size or output scale.
+# 1024 px (about 3.4 GiB in FP16, 6 GiB in FP32), whatever the photo's size, tile size or
+# output scale. A job that still does not fit on the GPU is retried on the CPU first.
 BACKGROUND_STEP = "remove_background"
 BACKGROUND_OUT_OF_MEMORY_MESSAGE = (
     "Remove background ran out of graphics memory. Close other apps that use the GPU and "
@@ -39,6 +40,11 @@ EDIT_OUT_OF_MEMORY_MESSAGE = (
     "Not enough memory for this size. Choose a smaller size or let LocalSR "
     "place the models automatically."
 )
+
+
+class Refusal(Exception):
+    """A refusal whose text is written for the status line (what is missing and what to
+    change). A stage that fails with one shows that text as it is, without the stage's name."""
 
 
 class DeviceOutOfMemoryError(RuntimeError):
@@ -144,6 +150,7 @@ def memory_failure_message(
 
 __all__ = [
     "DeviceOutOfMemoryError",
+    "Refusal",
     "EDIT_OUT_OF_MEMORY_MESSAGE",
     "EditMemoryStop",
     "is_device_out_of_memory",

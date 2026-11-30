@@ -30,7 +30,7 @@ from localsr.core.grain import add_grain
 from localsr.core.image_io import ImageManager, require_output_format
 from localsr.core.inference import InferenceEngine, UnstableRestorationError
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
-from localsr.core.memory_errors import is_out_of_memory
+from localsr.core.memory_errors import is_device_out_of_memory, is_out_of_memory
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
 from localsr.core.model_catalog import CATALOG_BY_ID
 from localsr.core.output_publish import DiscardOnStop
@@ -98,6 +98,18 @@ class _SaveTask:
     log: Callable[[str], None]
 
 
+def _alpha_plane_8bit(alpha: Any) -> Image.Image:
+    """An alpha plane as the 8-bit "L" plane of a step picture. A 16-bit plane (a 16-bit job's)
+    is scaled, not converted: Pillow's conversion clips every value above 255, which made
+    the step picture opaque wherever the alpha was not nearly transparent."""
+    if getattr(alpha, "mode", "L") == "L":
+        return alpha
+    array = np.asarray(alpha)
+    if array.dtype == np.uint16:
+        return Image.fromarray(np.rint(array / 257.0).astype(np.uint8), mode="L")
+    return alpha.convert("L")
+
+
 class StepFiles:
     """Full-size pictures of the steps before the main model, written one PNG per step on a
     background thread so the next step starts at once (the idea of ``SavePipeline``)."""
@@ -148,7 +160,7 @@ class StepFiles:
                 array = np.repeat(array, 3, axis=0)
             picture = Image.fromarray(np.ascontiguousarray(array[:3].transpose(1, 2, 0)))
             if alpha is not None:
-                plane = alpha.convert("L") if getattr(alpha, "mode", "L") != "L" else alpha
+                plane = _alpha_plane_8bit(alpha)
                 if plane.size != picture.size:
                     plane = plane.resize(picture.size, Image.Resampling.BILINEAR)
                 picture.putalpha(plane)
@@ -666,7 +678,7 @@ def _run_background_stage(runner, image, _stage, _index, _data, _progress, _note
     size = rgb.shape[-2:]
     rgb = F.interpolate(
         rgb, size=(BIREFNET_INPUT_SIZE, BIREFNET_INPUT_SIZE), mode="bilinear", align_corners=False
-    ).to(device=model.device)
+    ).to(device=model.device, dtype=model.precision)
     mean = rgb.new_tensor((0.485, 0.456, 0.406)).view(1, 3, 1, 1)
     std = rgb.new_tensor((0.229, 0.224, 0.225)).view(1, 3, 1, 1)
     with torch.inference_mode():
@@ -674,6 +686,48 @@ def _run_background_stage(runner, image, _stage, _index, _data, _progress, _note
         matte = logits.sigmoid().float().cpu()
     runner._check_cancelled()
     return F.interpolate(matte, size=size, mode="bilinear", align_corners=False)[0, 0]
+
+
+# Steps whose model is run again on the CPU when the graphics memory is not enough: Remove
+# background is one 1024 px pass that no tile size, output scale or Safe memory setting makes
+# smaller, and a Mac with 8 GB allows the GPU about 3.3 GiB (see KNOWN_LIMITATIONS.md).
+CPU_RETRY_STEPS = frozenset({"remove_background"})
+# Steps that run in FP16 on the Apple GPU when the precision is Auto. Measured on an M1 Pro with
+# the real BiRefNet weights on six CC0 photos: the matte is the FP32 one to within 0.00017 mean
+# |alpha difference| (edge band 0.011, IoU 0.9996 and up), in about half the memory (3.4 GiB
+# against 6.2 GiB held by the driver) and 14 % faster.
+HALF_ON_APPLE_GPU_STEPS = frozenset({"remove_background"})
+
+
+def _is_accelerator(device: str) -> bool:
+    """Whether a device id names a GPU PyTorch allocates on (the CPU needs no retry)."""
+    return device.partition(":")[0] in {"mps", "cuda", "xpu"}
+
+
+def step_precision(step_id: str, data: Mapping[str, Any]) -> str:
+    """The precision a step's model is loaded with: Auto runs the steps in
+    ``HALF_ON_APPLE_GPU_STEPS`` in FP16 on the Apple GPU, anything else is as chosen."""
+    precision = str(data["precision"])
+    if (
+        precision == "auto"
+        and step_id in HALF_ON_APPLE_GPU_STEPS
+        and str(data["device"]).partition(":")[0] == "mps"
+    ):
+        return "fp16"
+    return precision
+
+
+def free_device_memory_now(device: str) -> None:
+    """Flush the allocator's cache of ``device`` whatever it holds (``free_device_memory`` waits
+    for a good many cached bytes)."""
+    import torch
+
+    from localsr.core import lowlight
+
+    try:
+        lowlight.free_device_memory(torch.device(device))
+    except (RuntimeError, ValueError):
+        gc.collect()
 
 
 # What one part of Low light is expected to take until the parts have been timed.
@@ -1129,6 +1183,7 @@ class ImageJobRunner:
                 result = IMAGE_STEP_HANDLERS[stage.step_id](
                     self, image, stage, index, data, progress, notes
                 )
+            progress.work_finished()
             skipped_note: str | None = None
             if step is not None and step.output_alpha:
                 output_image = _with_matte(image, result, stage, data)
@@ -1244,8 +1299,8 @@ class ImageJobRunner:
     ) -> Any:
         """Run a step stage's model with the device's cached memory handed back first.
 
-        A step is one big forward pass (Remove background needs about 6 GiB at its 1024 px)
-        and the allocator keeps the blocks it used. Left alone, the next step or job in the
+        A step is one big forward pass (Remove background holds about 6 GiB in FP32 and 3.4 GiB
+        in FP16 at its 1024 px) and the allocator keeps the blocks it used. Left alone, the next step or job in the
         same worker finds the device's allowance full of blocks that do not fit its request,
         and runs out of memory while nothing is in use. The blocks of this step go back
         when the job has finished (``_free_after_steps``), not while the photo waits.
@@ -1261,6 +1316,40 @@ class ImageJobRunner:
             free_device_memory(device)
 
     def _load_and_run_model_step(
+        self,
+        image: dict[str, Any],
+        stage: PipelineStage,
+        index: int,
+        data: Mapping[str, Any],
+        progress: ImageJobProgress,
+        notes: list[str],
+    ) -> Any:
+        """Run a step stage's model on the chosen device. A step that is allowed a second try
+        and runs out of graphics memory there is run again on the CPU in FP32."""
+        retry = stage.step_id in CPU_RETRY_STEPS and _is_accelerator(str(data["device"]))
+        try:
+            return self._load_and_run_step_on(
+                image,
+                stage,
+                index,
+                {**data, "precision": step_precision(stage.step_id, data)},
+                progress,
+                notes,
+            )
+        except Exception as error:  # noqa: BLE001 - only a full graphics allocator is retried
+            if not retry or not is_device_out_of_memory(error):
+                raise
+            self._log(f"{stage.kind} stage ran out of graphics memory; trying the CPU.")
+        free_device_memory_now(str(data["device"]))
+        notes.append(
+            f"{step_registry.STEPS_BY_ID[stage.step_id].label} ran on the CPU: "
+            "the graphics memory was not enough for it."
+        )
+        return self._load_and_run_step_on(
+            image, stage, index, {**data, "device": "cpu", "precision": "fp32"}, progress, notes
+        )
+
+    def _load_and_run_step_on(
         self,
         image: dict[str, Any],
         stage: PipelineStage,
@@ -1444,19 +1533,14 @@ class ImageJobRunner:
                     image, primary, info, data, progress, keep_partial=self.keep_partial
                 )
                 self._register_writer(resources, writer, kept_writer)
-            if primary.mask_path or stage_strength(primary) < 1.0:
-                blended = writer.get_array()
-                if stage_strength(primary) < 1.0:
-                    blended = apply_strength(stage_strength(primary), image["tensor"], blended)
-                if primary.mask_path:
-                    blended = _apply_stage_mask(primary, image["tensor"], blended)
-                target = getattr(writer, "mmap", None)
-                if target is not None:
-                    target[:] = blended
-                    target.flush()
-                else:
-                    writer.get_array()[:] = blended
+            self._mix_primary(primary, image, writer)
         except TilesStopped as stopped:
+            # The finished tiles are saved as the whole result would be: at the asked strength
+            # and inside the mask (the rest of the picture is filled from the input).
+            try:
+                self._mix_primary(primary, image, stopped.writer)
+            except Exception as error:  # noqa: BLE001 - the stop keeps what it can
+                self._log(f"The finished part could not be mixed at its strength: {error}")
             stopped.info = info
             raise
         except InterruptedError:
@@ -1467,6 +1551,24 @@ class ImageJobRunner:
         if face is not None:
             progress.complete(pipeline.primary_index + 1, face)
         return writer, info
+
+    @staticmethod
+    def _mix_primary(primary: PipelineStage, image: dict[str, Any], writer: Any) -> None:
+        """Mix the main model's output with its input at the stage's strength and inside its
+        mask, in the output as it is held."""
+        if not (primary.mask_path or stage_strength(primary) < 1.0):
+            return
+        blended = writer.get_array()
+        if stage_strength(primary) < 1.0:
+            blended = apply_strength(stage_strength(primary), image["tensor"], blended)
+        if primary.mask_path:
+            blended = _apply_stage_mask(primary, image["tensor"], blended)
+        target = getattr(writer, "mmap", None)
+        if target is not None:
+            target[:] = blended
+            target.flush()
+        else:
+            writer.get_array()[:] = blended
 
     def _kandinsky_primary(
         self,
@@ -1546,6 +1648,9 @@ class ImageJobRunner:
                 status=status,
             )
             self._check_cancelled()
+            progress.tile_work_scale = kandinsky_sr.tile_work_scale(
+                height, width, factor, network.tile_size
+            )
             _, total = kandinsky_sr.run_into(
                 network,
                 tensor,

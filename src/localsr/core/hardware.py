@@ -54,11 +54,8 @@ def cpu_supports_avx2() -> bool:
 
 
 def cpu_memory_format() -> torch.memory_format:
-    """Use NCHW on pre-AVX2 CPUs so PULSE does not hit FBGEMM crashes."""
-    # Pre-AVX2 x86 CPUs lack FBGEMM support and crash in channels_last; NCHW is
-    # always safe and matches InferenceEngine's production tensor layout.
-    if not cpu_supports_avx2():
-        return torch.contiguous_format
+    """NCHW on every CPU: it matches InferenceEngine's production tensor layout, and pre-AVX2
+    x86 CPUs lack FBGEMM support and crash in channels_last (PULSE)."""
     return torch.contiguous_format
 
 

@@ -37,6 +37,7 @@ import numpy as np
 from PIL import Image
 
 from localsr.core.edit_memory import GIB, MAC_TIERS, EditMemory, EditPlan, reserve_for
+from localsr.core.memory_errors import Refusal
 
 STEP_ID = "dereflect"
 # The engine feature the step needs (the registry's), listed only by `feature_available`.
@@ -300,6 +301,10 @@ def _sizes(model: dict) -> dict[str, int]:
     return {entry["role"]: int(entry["size_bytes"]) for entry in model["files"]}
 
 
+class DereflectRefused(Refusal, MemoryError):
+    """Reflections does not fit in the memory this computer has free; the text says what to do."""
+
+
 def plan_dereflect(model: dict, memory: EditMemory) -> EditPlan:
     """Admission for one tile, as an EditPlan for the edit guard.
 
@@ -308,17 +313,17 @@ def plan_dereflect(model: dict, memory: EditMemory) -> EditPlan:
     measurement does not run there. Beside a dedicated GPU the card must have the catalog's
     ``min_vram_gb`` and at least ``MIN_FREE_VRAM`` free; weights beyond the free memory stream
     from system memory, and the VAE runs on the GPU when it fits beside the transformer.
-    Raises MemoryError with the sentence to show.
+    Raises DereflectRefused (a MemoryError) with the sentence to show.
     """
     sizes = _sizes(model)
     name = model.get("name", "This size")
     if memory.unified:
         if model["model_id"] not in UNIFIED_PEAKS:
-            raise MemoryError(f"{name} has not been measured on a Mac yet.")
+            raise DereflectRefused(f"{name} has not been measured on a Mac yet.")
         required = unified_required(model["model_id"])
         reserve = reserve_for(memory.total_ram, True)
         if memory.free_ram - reserve < required:
-            raise MemoryError(
+            raise DereflectRefused(
                 f"Reflections needs about {required / GIB:.1f} GB of free memory, and "
                 f"{max(0, memory.free_ram - reserve) / GIB:.1f} GB is free now. Close other "
                 "apps and start again, or choose a smaller size in the Reflections row."
@@ -332,12 +337,12 @@ def plan_dereflect(model: dict, memory: EditMemory) -> EditPlan:
         )
     minimum = int(model.get("min_vram_gb") or 0)
     if memory.gpu_total + 256 * 1024**2 < minimum * GIB:
-        raise MemoryError(f"{name} needs a graphics card with {minimum} GB of memory.")
+        raise DereflectRefused(f"{name} needs a graphics card with {minimum} GB of memory.")
     gpu_reserve = max(1 * GIB, int(memory.gpu_total * 0.08))
     budget = min(int(memory.gpu_total * 0.90), memory.gpu_free - gpu_reserve)
     resident = sizes["diffusion"] + DISCRETE_ACTIVATIONS
     if budget < MIN_FREE_VRAM:
-        raise MemoryError(
+        raise DereflectRefused(
             f"Reflections needs about {resident / GIB:.1f} GB of free graphics memory, and "
             f"{max(0, memory.gpu_free) / GIB:.1f} GB is free now. Close other apps that use the "
             "graphics card and start again, or choose a smaller size in the Reflections row."
@@ -348,7 +353,7 @@ def plan_dereflect(model: dict, memory: EditMemory) -> EditPlan:
     # stream; the mapped weights themselves are file cache the system can drop.
     required = int(((sizes.get("vae", 0) if vae == "cpu" else 0) + DISCRETE_ACTIVATIONS) * 1.1)
     if memory.free_ram - reserve < required:
-        raise MemoryError(
+        raise DereflectRefused(
             f"Reflections needs about {required / GIB:.1f} GB of free memory, and "
             f"{max(0, memory.free_ram - reserve) / GIB:.1f} GB is free now. Close other apps "
             "and start again."

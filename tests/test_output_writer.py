@@ -100,3 +100,27 @@ def test_stale_cleanup_never_follows_a_linked_reflections_folder(tmp_path):
 
     cleanup_stale_work_files(work, max_age_hours=48)
     assert (elsewhere / "keep.png").exists()
+
+
+def test_a_drive_root_is_unsafe_but_the_hosts_scratch_folder_in_it_is_not():
+    """An output folder at E:\\ makes the host's scratch E:\\.localsr-job-<id>, two path parts:
+    every photo job there failed with "refusing to clean an unsafe LocalSR work directory"."""
+    from pathlib import PurePosixPath, PureWindowsPath
+
+    from localsr.core.output_writer import is_unsafe_work_directory
+
+    job = ".localsr-job-0b8b2b39-6c1f-4d54-8f0e-5a5f2e2b8c11"
+    assert not is_unsafe_work_directory(PureWindowsPath("E:\\") / job)
+    assert not is_unsafe_work_directory(PureWindowsPath("E:\\Photos") / job)
+    assert not is_unsafe_work_directory(
+        PureWindowsPath("\\\\?\\E:\\") / job
+    )  # as resolve() spells it
+    assert not is_unsafe_work_directory(PurePosixPath("/") / job)
+    # The root itself and any other folder directly in it stay refused.
+    assert is_unsafe_work_directory(PureWindowsPath("E:\\"))
+    assert is_unsafe_work_directory(PureWindowsPath("\\\\?\\E:\\"))
+    assert is_unsafe_work_directory(PureWindowsPath("E:\\Photos"))
+    assert is_unsafe_work_directory(PureWindowsPath("E:\\") / "localsr-job-x")
+    assert is_unsafe_work_directory(PurePosixPath("/"))
+    assert is_unsafe_work_directory(PurePosixPath("/tmp"))
+    assert not is_unsafe_work_directory(PureWindowsPath("C:\\Users\\a\\AppData\\Local\\work"))

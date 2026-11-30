@@ -221,6 +221,9 @@ class _NullProgress:
     def complete(self, *_args: Any, **_kwargs: Any) -> None:
         pass
 
+    def work_finished(self) -> None:
+        pass
+
     def update(self, *_args: Any, **_kwargs: Any) -> None:
         pass
 
@@ -311,6 +314,11 @@ def _nearest_index(count: int, source_count: int, start: int, stop: int) -> np.n
     return np.minimum(cells, count - 1)
 
 
+class PatchStale(Exception):
+    """A step needs Reflections' tiles, the engine no longer holds them and the request did
+    not allow it to run them: the run ends there, answered stale."""
+
+
 class PatchRunner:
     def __init__(
         self,
@@ -337,6 +345,7 @@ class PatchRunner:
             emit_preview=lambda _packet: None,
         )
         self.source: _Source | None = None
+        self.may_run_tiles = True
 
     def _collect(self, message: WorkerMessage) -> None:
         # The only message a step function sends that matters here is the one that says a fix
@@ -359,6 +368,7 @@ class PatchRunner:
         region = data["region"]
         region_key = tuple(int(region[name]) for name in ("x", "y", "width", "height"))
         padding = int(data.get("padding", 32))
+        self.may_run_tiles = bool(data.get("may_run_tiles", True))
         identity = _file_identity(path)
         base_key = (identity, frame, region_key, padding)
         keys = [self._stage_key(chip, job, pipeline) for chip in chips]
@@ -436,6 +446,13 @@ class PatchRunner:
                 self.cache.put((*base_key, tuple(keys[: index + 1])), done)
                 finished.append(done)
                 self._announce(patch_id, index, stage_count, done, cached=not ran or done.reused)
+        except PatchStale:
+            self.emit(
+                PatchCompleted(
+                    patch_id=patch_id, elapsed_seconds=time.monotonic() - started_at, stale=True
+                )
+            )
+            return
         finally:
             self.source = None
         self.emit(PatchCompleted(patch_id=patch_id, elapsed_seconds=time.monotonic() - started_at))
@@ -817,6 +834,11 @@ class PatchRunner:
             else:
                 self.cache.dereflect.move_to_end(keys[index])
                 outputs[index] = found
+        if todo and not self.may_run_tiles:
+            # The host believed the engine still held these tiles (the idle release and a job
+            # drop them without a message): running them takes minutes, which only a click on
+            # Update preview or the Always setting allows.
+            raise PatchStale
         if todo:
             from localsr.worker.image_job import release_for_native_runtime
 

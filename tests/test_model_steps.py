@@ -508,3 +508,38 @@ def test_the_registry_keeps_models_and_alpha_on_step_stages_only():
         assert is_step_stage(step)
     assert is_model_step_stage(CUTOUT) and not is_model_step_stage(KEY)
     assert not is_step_stage(replace(CUTOUT, model_task=None))
+
+
+def test_a_16_bit_jobs_step_picture_keeps_the_alpha_the_step_made(tmp_path, monkeypatch):
+    """The step picture's alpha went through Pillow's I;16 -> L conversion, which clips: every
+    value above 255 came out opaque, whatever the matte."""
+    from localsr.core.image_io_16bit import write_png_16
+
+    step = _register_key(monkeypatch)
+    source_path, rgba = _source(tmp_path)
+    write_png_16(source_path, rgba.astype(np.uint16) * 257)
+    data = _job(
+        tmp_path,
+        [{"kind": step.id, "step": step.id, "params": {"floor": 0.2}}],
+        output_scale=1,
+        bit_depth=16,
+    )
+    data["stage_picture_max_dimension"] = 64
+    data["stage_results_directory"] = str(tmp_path / "steps")
+    _run_fake(tmp_path, data)
+    with Image.open(tmp_path / "steps" / "0.png") as picture:
+        assert picture.mode == "RGBA"
+        alpha = np.asarray(picture.getchannel("A")).astype(np.float64)
+    height, width = rgba.shape[:2]
+    expected = np.broadcast_to(np.linspace(0.2, 1.0, width), (height, width)) * rgba[..., 3]
+    assert np.max(np.abs(alpha - expected)) <= 2
+    assert alpha.min() < 100  # not clipped to opaque
+
+
+def test_an_8_bit_step_picture_alpha_is_unchanged():
+    from localsr.worker.image_job import _alpha_plane_8bit
+
+    plane = Image.fromarray(np.arange(16, dtype=np.uint8).reshape(4, 4))
+    assert _alpha_plane_8bit(plane) is plane
+    wide = Image.fromarray(np.array([[0, 257, 65535]], dtype=np.uint16))
+    assert np.asarray(_alpha_plane_8bit(wide)).tolist() == [[0, 1, 255]]

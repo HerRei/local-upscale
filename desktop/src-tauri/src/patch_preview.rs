@@ -697,6 +697,9 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
             "halo": input.halo,
             "neural_engine": input.neural_engine,
             "safe_memory": input.safe_memory,
+            // Reflections' tiles take minutes: under Automatic only the click on `Update
+            // preview` allows them, so a tile the engine no longer holds ends the run stale.
+            "may_run_tiles": ask.force || mode != "auto",
         }
     });
     let run = !wait && sent > 0;
@@ -815,13 +818,29 @@ pub(crate) fn apply_message(
         }
         "patch_completed" => {
             book.slot(slot).running = false;
+            // The engine stopped before a Reflections step whose tiles it no longer holds (its
+            // idle release drops them without a message) and was not allowed to run them: the
+            // host forgets the tiles it believed held, so the next request waits for the click.
+            let engine_dropped_tiles = data["stale"].as_bool().unwrap_or(false);
+            if engine_dropped_tiles {
+                book.tiles.clear();
+                book.analyses.clear();
+            }
             if patch.state == "running" {
-                patch.state = if book.slot(slot).rest_waits {
+                patch.state = if engine_dropped_tiles || book.slot(slot).rest_waits {
                     "stale"
                 } else {
                     "ready"
                 }
                 .into();
+                if engine_dropped_tiles {
+                    patch.estimate_seconds = 0.0;
+                    for step in &mut patch.steps {
+                        if step.state == "running" {
+                            step.state = "waiting".into();
+                        }
+                    }
+                }
             }
         }
         "patch_failed" => {

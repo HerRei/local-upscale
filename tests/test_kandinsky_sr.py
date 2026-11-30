@@ -309,9 +309,13 @@ def test_run_into_keeps_finished_rows_for_a_partial_save():
             StubPipeline(), torch.rand(3, 50, 70), 4, 4, target,
             on_tile_done=done, cancel_event=cancel,
         )  # fmt: skip
-    # Six tiles make a row; the seventh starts the second, so the first rows are final.
-    assert stopped.value.finished == [(0, 0, 280, 48)]
-    assert stopped.value.total == 24
+    # Six tiles make a row; the seventh starts the second, so the first rows are final. They
+    # come as one box per tile of that row: the status line counts the boxes as kept tiles.
+    assert stopped.value.finished == [
+        (0, 0, 48, 48), (48, 0, 48, 48), (96, 0, 48, 48),
+        (144, 0, 48, 48), (192, 0, 24, 48), (216, 0, 64, 48),
+    ]  # fmt: skip
+    assert len(stopped.value.finished) == 6 and stopped.value.total == 24
     assert target[:, :48].any() and not target[:, 48:].any()
 
 
@@ -936,3 +940,132 @@ def test_a_video_job_refuses_kandinsky(capsys):
             "device": "mps", "stages": [stage]}  # fmt: skip
     with pytest.raises(ValueError, match="runs on photos only"):
         server._run_video_job("v1", data)
+
+
+def test_a_stop_in_the_third_tile_row_keeps_two_rows_of_tiles_and_says_so(tmp_path, monkeypatch):
+    """The host prints "kept {len(finished_tiles)} of {total_tiles} tiles": fourteen tiles ran,
+    the first two rows of six are final, so twelve of 24 were kept, not "1 of 24"."""
+    source = tmp_path / "in.png"
+    write_photo(source)
+    cancel = threading.Event()
+
+    class StopsLater(StubPipeline):
+        def infer_tile(self, pixels, timestep, index):
+            if self.calls == 14:  # the stop is seen before the next tile: 14 ran
+                cancel.set()
+            return super().infer_tile(pixels, timestep, index)
+
+    runner, emitted, _ = make_runner(
+        monkeypatch, tmp_path, StopsLater(), keep_partial=lambda: True, cancel=cancel
+    )
+    runner.run("k1", job_data(tmp_path, source, scale=4))
+    completed = [m for m in emitted if isinstance(m, JobCompleted)][0]
+    # Tile rows of six: the third row's start made the first two rows final.
+    assert completed.partial and completed.total_tiles == 24
+    assert len(completed.finished_tiles) == 12
+    covered = sum(w * h for _x, _y, w, h in completed.finished_tiles)
+    assert covered == 280 * 96 and all(box[1] < 96 for box in completed.finished_tiles)
+
+
+def test_the_bar_follows_kandinsky_tiles_not_their_overlapping_boxes(tmp_path, monkeypatch):
+    """Each tile box overlaps its neighbours by a quarter, so adding their areas against the
+    output's brought the bar to 100 % at about half the tiles (29 / 58 / 88 / 100 ...)."""
+    from localsr.worker import job_progress
+
+    source = tmp_path / "in.png"
+    write_photo(source, width=70, height=50)
+    clock = [1000.0]
+    real_init = job_progress.ImageJobProgress.__init__
+
+    def init(self, *args, **kwargs):
+        real_init(self, *args, clock=lambda: clock[0], **kwargs)
+
+    monkeypatch.setattr(job_progress.ImageJobProgress, "__init__", init)
+
+    class Timed(StubPipeline):
+        def infer_tile(self, pixels, timestep, index):
+            clock[0] += 30.0
+            return super().infer_tile(pixels, timestep, index)
+
+    runner, emitted, _ = make_runner(monkeypatch, tmp_path, Timed())
+    runner.run("k1", job_data(tmp_path, source, scale=2))
+    total = E.plan_tiles(50, 70, 2, tile_size=64).count
+    bars = [m.percentage for m in emitted if isinstance(m, ProgressUpdate)][-total:]
+    assert len(bars) == total and total >= 4
+    assert bars == sorted(bars)
+    # Only the last tile reaches 100 %, and the bar is about where the tile count is.
+    assert all(bar < 99.0 for bar in bars[:-1]) and bars[-1] == 100.0
+    for done, bar in enumerate(bars, start=1):
+        assert abs(bar - 100.0 * done / total) < 12.0
+
+
+def test_tile_work_scale_makes_the_overlapping_boxes_add_up_to_the_picture():
+    for height, width, factor in ((50, 70, 2), (50, 70, 4), (40, 40, 1), (300, 500, 2)):
+        plan = E.plan_tiles(height, width, factor, tile_size=64)
+        out_w, out_h = plan.output_width, plan.output_height
+        boxes = [
+            (min(left * factor + 64, out_w) - min(left * factor, out_w))
+            * (min(top * factor + 64, out_h) - min(top * factor, out_h))
+            for top in plan.tops
+            for left in plan.lefts
+        ]
+        scale = kandinsky_sr.tile_work_scale(height, width, factor, 64)
+        assert sum(boxes) * scale == pytest.approx(out_w * out_h)
+        if plan.count > 1:
+            assert scale < 1.0
+
+
+def test_a_gpu_admission_reads_the_free_memory_after_emptying_the_cache(monkeypatch):
+    """A released model's blocks stay in PyTorch's cache, which the driver counts as used: the
+    second Kandinsky job on a 16 GB card saw about 7 GiB free of the 11.5 GiB it needs."""
+    from contextlib import contextmanager
+
+    held = {"cached": 9 * GIB}  # a card of 16 GiB with nothing else on it
+    calls: list = []
+
+    @contextmanager
+    def on_device(index):
+        calls.append(("device", index))
+        yield
+
+    def empty_cache():
+        calls.append("empty_cache")
+        held["cached"] = 0
+
+    monkeypatch.setattr(torch.cuda, "device", on_device)
+    monkeypatch.setattr(torch.cuda, "empty_cache", empty_cache)
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    monkeypatch.setattr(
+        torch.cuda, "mem_get_info", lambda _device: (16 * GIB - held["cached"], 16 * GIB)
+    )
+    admitted = kandinsky_sr.admit(BF16, "cuda:1", "auto")
+    assert admitted.device == torch.device("cuda:1")
+    assert calls == [("device", 1), "empty_cache"]
+    # A reading the caller supplies is used as it is.
+    calls.clear()
+    kandinsky_sr.admit(Q8, "cuda:0", "auto", cuda_free=10 * GIB, cuda_bf16=True)
+    assert calls == []
+
+
+def test_a_refusal_reaches_the_status_line_without_the_stage_prefix(tmp_path, monkeypatch):
+    """ "upscale stage (kandinsky_imagesr_2_q8) failed: ..." in front of a sentence that
+    already says what to change only hid it."""
+    from localsr.core.disk_space import failure_fields
+
+    source = tmp_path / "in.png"
+    write_photo(source)
+    runner, _, _ = make_runner(monkeypatch, tmp_path, StubPipeline())
+    sentence = (
+        "Kandinsky ImageSR 2.0 Q8 needs a Mac with at least 16 GB of memory; this one has 8 GB."
+    )
+
+    def refuse(model, device, precision, **_):
+        raise kandinsky_sr.KandinskyRefused(sentence)
+
+    monkeypatch.setattr(kandinsky_sr, "admit", refuse)
+    data = job_data(tmp_path, source)
+    with pytest.raises(PipelineStageError) as failed:
+        runner.run("k1", data)
+    assert str(failed.value) == sentence
+    assert failure_fields(failed.value, data["output_path"])["error_message"] == sentence
+    assert failed.value.stage.model_id == Q8.model_id  # the job's log still knows the stage

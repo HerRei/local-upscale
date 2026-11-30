@@ -22,7 +22,9 @@ class BiRefNetDescriptor:
     scale = 1
     input_channels = 3
     output_channels = 1
-    supports_half = False
+    # FP16 gives the same matte in half the memory on the Apple GPU (measured: see
+    # worker/image_job.py HALF_ON_APPLE_GPU_STEPS); Auto chooses it there, the CPU stays FP32.
+    supports_half = True
     size_requirements = SimpleNamespace(minimum=0, multiple_of=1, square=False)
 
     def __init__(self, model):
