@@ -53,12 +53,8 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
-from PIL import Image, ImageCms, UnidentifiedImageError
-
-from localsr.core import diagnosis_measures as measures
 from localsr.core.image_formats import (
     PILLOW_INPUT_FORMATS,
     is_raw_input,
@@ -67,6 +63,12 @@ from localsr.core.image_formats import (
     require_ordinary_source,
 )
 from localsr.core.pixel_budget import TOO_LARGE_MESSAGE, require_pixel_budget
+
+if TYPE_CHECKING:
+    import numpy as np
+    from PIL import Image
+
+    from localsr.core import diagnosis_measures as measures
 
 SCHEMA = 1
 PREPROCESSING = "p1"
@@ -80,32 +82,26 @@ LEVELS = ("none", "slight", "clear", "strong")
 # Why a check could not be made (`reason` of `diagnosis_failed`).
 REASONS = ("unsupported", "unreadable", "missing", "changed", "model")
 
-_ORIENTATION_METHODS = {
-    2: Image.Transpose.FLIP_LEFT_RIGHT,
-    3: Image.Transpose.ROTATE_180,
-    4: Image.Transpose.FLIP_TOP_BOTTOM,
-    5: Image.Transpose.TRANSPOSE,
-    6: Image.Transpose.ROTATE_270,
-    7: Image.Transpose.TRANSVERSE,
-    8: Image.Transpose.ROTATE_90,
+_ORIENTATION_NAMES = {
+    2: "FLIP_LEFT_RIGHT",
+    3: "ROTATE_180",
+    4: "FLIP_TOP_BOTTOM",
+    5: "TRANSPOSE",
+    6: "ROTATE_270",
+    7: "TRANSVERSE",
+    8: "ROTATE_90",
 }
 # EXIF: the Exif sub-directory, PhotographicSensitivity (ISO) and ISOSpeed.
 _EXIF_IFD, _ISO_TAG, _ISO_SPEED_TAG = 0x8769, 0x8827, 0x8833
 # The quantisation tables of the JPEG standard (Annex K), natural order, as Pillow gives them.
 _BASE_TABLES = (
-    np.array(
-        [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55]
-        + [14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62]
-        + [18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92]
-        + [49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99],
-        dtype=np.float64,
-    ),
-    np.array(
-        [17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99]
-        + [24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99]
-        + [99] * 32,
-        dtype=np.float64,
-    ),
+    (16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55)
+    + (14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62)
+    + (18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92)
+    + (49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99),
+    (17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99)
+    + (24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99)
+    + (99,) * 32,
 )
 _HDR_PROFILE = re.compile(r"\bPQ\b|HLG|2100", re.IGNORECASE)
 
@@ -134,6 +130,8 @@ class Calibration:
     network: dict[str, dict[str, Any]]  # by model SHA-256
 
     def severity(self, curve: str, raw: float) -> float:
+        import numpy as np
+
         knots = self.curves[curve]
         return float(np.interp(raw, [k[0] for k in knots], [k[1] for k in knots]))
 
@@ -195,6 +193,8 @@ def table_quality(quantization: dict[int, Any] | None) -> int | None:
     tables (not a JPEG)."""
     if not quantization:
         return None
+    import numpy as np
+
     tables = [np.asarray(quantization[k], dtype=np.float64) for k in sorted(quantization)[:2]]
     if any(t.size != 64 or (t <= 0).any() for t in tables):
         return None
@@ -203,6 +203,7 @@ def table_quality(quantization: dict[int, Any] | None) -> int | None:
         scale = 5000.0 / quality if quality < 50 else 200.0 - 2.0 * quality
         error = 0.0
         for table, base in zip(tables, _BASE_TABLES, strict=False):
+            base = np.asarray(base, dtype=np.float64)
             scaled = np.clip(np.floor((base * scale + 50.0) / 100.0), 1, 255)
             error += float(np.mean(np.abs(np.log(table) - np.log(scaled))))
         if error < best_error:
@@ -278,6 +279,8 @@ def _box_wide_or_hdr(stream: io.BufferedReader) -> str | None:
 def _profile_is_hdr(profile: bytes | None) -> bool:
     if not profile:
         return False
+    from PIL import ImageCms
+
     try:
         description = ImageCms.getProfileDescription(ImageCms.ImageCmsProfile(io.BytesIO(profile)))
     except (ImageCms.PyCMSError, OSError, ValueError):
@@ -312,7 +315,7 @@ class _Photo:
 def _identity(stat: os.stat_result) -> dict[str, int]:
     return {
         "size": int(stat.st_size),
-        "modified": int(stat.st_mtime_ns // 1_000_000_000),
+        "modified": int(stat.st_mtime_ns),
         "inode": int(stat.st_ino),
         "device": int(stat.st_dev),
     }
@@ -331,7 +334,19 @@ def _unreadable_message(path: str) -> str:
     return f"{Path(path).name} is damaged or is not a picture format LocalSR can read."
 
 
+def _orientation_method(orientation: int):
+    """Pillow's transpose for an EXIF orientation, None for 1 (as shown already)."""
+    from PIL import Image
+
+    name = _ORIENTATION_NAMES.get(orientation)
+    return getattr(Image.Transpose, name) if name else None
+
+
 def _open(path: str, stop: Callable[[], None]) -> _Photo:
+    from PIL import Image, UnidentifiedImageError
+
+    from localsr.core import diagnosis_measures as measures
+
     if is_video_input(path):
         raise DiagnosisUnsupported("unsupported", "Videos are not checked yet.")
     if is_raw_input(path):
@@ -422,6 +437,10 @@ def _open(path: str, stop: Callable[[], None]) -> _Photo:
 
 def _maps(photo: _Photo) -> tuple[np.ndarray, np.ndarray]:
     """Brightness and clipped share, reduced by `MAP_FACTOR`, as shown."""
+    import numpy as np
+
+    from localsr.core import diagnosis_measures as measures
+
     luma = photo.image.convert("L")
     clipped = luma.point(
         [255 if v <= measures.CLIP_LOW or v >= measures.CLIP_HIGH else 0 for v in range(256)]
@@ -429,7 +448,7 @@ def _maps(photo: _Photo) -> tuple[np.ndarray, np.ndarray]:
     small = luma.reduce(measures.MAP_FACTOR)
     small_clipped = clipped.reduce(measures.MAP_FACTOR)
     del luma, clipped
-    method = _ORIENTATION_METHODS.get(photo.orientation)
+    method = _orientation_method(photo.orientation)
     if method is not None:
         small, small_clipped = small.transpose(method), small_clipped.transpose(method)
     return (
@@ -442,6 +461,8 @@ class _ToSrgb:
     """Converts crops through the photo's embedded profile to sRGB, building the transform once."""
 
     def __init__(self, profile: bytes | None) -> None:
+        from PIL import ImageCms
+
         self.source = None
         self.transform = None
         if not profile:
@@ -455,6 +476,8 @@ class _ToSrgb:
             self.source = None
 
     def __call__(self, crop: Image.Image) -> Image.Image:
+        from PIL import ImageCms
+
         if self.source is not None:
             try:
                 if crop.mode == "RGB":
@@ -472,8 +495,12 @@ class _ToSrgb:
 
 
 def _cut(photo: _Photo, places: list[measures.Crop]) -> list[np.ndarray]:
+    import numpy as np
+
+    from localsr.core import diagnosis_measures as measures
+
     stored_w, stored_h = photo.image.size
-    method = _ORIENTATION_METHODS.get(photo.orientation)
+    method = _orientation_method(photo.orientation)
     to_srgb = _ToSrgb(photo.profile)
     crops = []
     for place in places:
@@ -499,6 +526,8 @@ class _Reading:
 
 
 def _rules(crops: list[np.ndarray], places: list[measures.Crop], threads: int) -> _Reading:
+    from localsr.core import diagnosis_measures as measures
+
     lumas = [measures.luma_of(crop) for crop in crops]
     profiles = [
         measures.grid_profile(luma, place.x, place.y)
@@ -565,6 +594,8 @@ def _session(model_path: str, sha256: str, threads: int):
 
 
 def _network_input(crops: list[np.ndarray], batch: Any) -> np.ndarray:
+    import numpy as np
+
     planes = []
     for crop in crops:
         size = crop.shape[0]
@@ -580,6 +611,8 @@ def _network_input(crops: list[np.ndarray], batch: Any) -> np.ndarray:
 
 
 def _network(crops: list[np.ndarray], model_path: str, sha256: str, threads: int) -> _Reading:
+    import numpy as np
+
     session = _session(model_path, sha256, threads)
     inputs = session.get_inputs()
     if len(inputs) != 1 or inputs[0].name != "crops":
@@ -617,6 +650,8 @@ def _network(crops: list[np.ndarray], model_path: str, sha256: str, threads: int
 
 
 def _spread(values: list[float]) -> float:
+    import numpy as np
+
     if len(values) < 2:
         return 0.0
     q75, q25 = np.percentile(values, [75, 25])
@@ -636,6 +671,8 @@ def _defects(
     iso: int | None,
     variance_max: dict[str, float] | None,
 ) -> tuple[dict[str, Any], dict[str, list[float]]]:
+    import numpy as np
+
     def curve(name: str, raw: float) -> float:
         knots = curves[name]
         return float(np.interp(raw, [k[0] for k in knots], [k[1] for k in knots]))
@@ -731,6 +768,8 @@ def measure_photo(
         raise ValueError("threads must be at least 1.")
     if model_path is not None and not model_sha256:
         raise ValueError("A model needs its SHA-256.")
+    from localsr.core import diagnosis_measures as measures
+
     stop = _stopper(cancel)
     stop()
     path = os.fspath(path)

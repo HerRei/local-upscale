@@ -115,7 +115,7 @@ def test_stored_box_shows_the_same_pixels_as_the_oriented_photo(orientation):
     stored = Image.fromarray(
         np.random.default_rng(orientation).integers(0, 255, (50, 70, 3), dtype=np.uint8)
     )
-    method = diagnosis._ORIENTATION_METHODS.get(orientation)
+    method = diagnosis._orientation_method(orientation)
     shown = stored.transpose(method) if method is not None else stored
     box = (7, 11, 7 + 23, 11 + 23)
     expected = np.asarray(shown.crop(box))
@@ -255,7 +255,7 @@ def test_the_payload_is_the_diagnosis_message_of_the_design(clean_png):
     stat = os.stat(clean_png)
     assert result["file_identity"] == {
         "size": stat.st_size,
-        "modified": int(stat.st_mtime_ns // 1_000_000_000),
+        "modified": stat.st_mtime_ns,
         "inode": stat.st_ino,
         "device": stat.st_dev,
     }
@@ -462,15 +462,15 @@ def test_hdr_and_wide_heif_boxes_are_recognised():
 
 
 def test_an_hdr_colour_profile_is_recognised(monkeypatch):
-    monkeypatch.setattr(diagnosis.ImageCms, "ImageCmsProfile", lambda stream: object())
+    from PIL import ImageCms
+
+    monkeypatch.setattr(ImageCms, "ImageCmsProfile", lambda stream: object())
     for description, hdr in (
         ("Rec. 2100 PQ", True),
         ("ITU-R BT.2100 HLG", True),
         ("Display P3", False),
     ):
-        monkeypatch.setattr(
-            diagnosis.ImageCms, "getProfileDescription", lambda profile, d=description: d
-        )
+        monkeypatch.setattr(ImageCms, "getProfileDescription", lambda profile, d=description: d)
         assert diagnosis._profile_is_hdr(b"profile") is hdr
 
 
@@ -922,3 +922,38 @@ def test_every_refusal_names_one_of_the_known_reasons():
     assert diagnosis.REASONS == ("unsupported", "unreadable", "missing", "changed", "model")
     with pytest.raises(ValueError):
         diagnosis.DiagnosisUnsupported("broken", "A sentence.")
+
+
+# Imported when the engine lists its features: nothing heavy may load with the module.
+HEAVY_AT_IMPORT = (
+    "numpy",
+    "PIL",
+    "onnxruntime",
+    "torch",
+    "cv2",
+    "localsr.core.image_io",
+    "localsr.core.model_catalog",
+    "localsr.core.diagnosis_measures",
+)
+
+
+def test_importing_the_check_loads_nothing_heavy():
+    import subprocess
+    import sys
+
+    code = (
+        "import json, sys\n"
+        "import localsr.core.diagnosis\n"
+        f"targets = {HEAVY_AT_IMPORT!r}\n"
+        "print(json.dumps([m for m in targets if m in sys.modules]))\n"
+    )
+    root = Path(__file__).resolve().parents[1]
+    completed = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=dict(os.environ, PYTHONPATH=str(root / "src")),
+        timeout=60,
+        check=True,
+    )
+    assert json.loads(completed.stdout.strip()) == []
