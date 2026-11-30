@@ -200,6 +200,43 @@ describe('SettingsSheet', () => {
     }
   });
 
+  describe('the Preview on photo row', () => {
+    const row = () => screen.getByLabelText('Preview on photo') as HTMLSelectElement;
+
+    it('has two options, Automatic and When I click', () => {
+      renderSheet();
+      expect([...row().options].map((option) => option.textContent)).toEqual([
+        'Automatic',
+        'When I click',
+      ]);
+      expect([...row().options].map((option) => option.value)).toEqual(['auto', 'manual']);
+      expect(row().value).toBe('auto');
+    });
+
+    it('shows a stored off as When I click and a stored live as Automatic', () => {
+      const snapshot = demoSnapshot();
+      const first = renderSheet({ settings: { ...snapshot.settings, preview_patch: 'off' } });
+      expect(row().value).toBe('manual');
+      first.unmount();
+      const second = renderSheet({ settings: { ...snapshot.settings, preview_patch: 'live' } });
+      expect(row().value).toBe('auto');
+      second.unmount();
+      renderSheet({ settings: { ...snapshot.settings, preview_patch: 'manual' } });
+      expect(row().value).toBe('manual');
+    });
+
+    it('the description names Reflections and Kandinsky ImageSR', () => {
+      renderSheet();
+      const text = document.getElementById('settings-preview-patch-desc')?.textContent ?? '';
+      expect(text.replace(/\s+/g, ' ').trim()).toBe(
+        'Shows what the ticked fixes and the size do on a part of the open photo before you start. Automatic updates the square by itself when that takes about 5 seconds or less on this computer. It waits for a click when it takes longer, and for Reflections and Kandinsky ImageSR until they have been timed here.',
+      );
+      expect(text).toContain('Reflections');
+      expect(text).toContain('Kandinsky ImageSR');
+      expect(row().getAttribute('aria-describedby')).toBe('settings-preview-patch-desc');
+    });
+  });
+
   it('says in Privacy & updates that a portable copy is updated by hand', () => {
     const view = renderSheet({ section: 'privacy', portable: stick });
     expect(document.getElementById('settings-software-update-desc')?.textContent?.trim()).toBe(
@@ -241,18 +278,12 @@ describe('SettingsSheet', () => {
       await user.click(screen.getByRole('switch', { name: 'Show previews while a job runs' }));
       expect(props.updateSettings).toHaveBeenCalledWith({ enable_live_preview: false });
 
-      const patch = screen.getByLabelText('Preview fixes on your photo') as HTMLSelectElement;
-      expect([...patch.options].map((option) => option.textContent)).toEqual([
-        'Automatic',
-        'Always update by itself',
-        'Update when I click',
-        'Off',
-      ]);
+      const patch = screen.getByLabelText('Preview on photo') as HTMLSelectElement;
       expect(patch.value).toBe('auto');
       await user.selectOptions(patch, 'manual');
       expect(props.setPreference).toHaveBeenCalledWith('preview_patch', 'manual');
-      await user.selectOptions(patch, 'off');
-      expect(props.setPreference).toHaveBeenCalledWith('preview_patch', 'off');
+      await user.selectOptions(patch, 'auto');
+      expect(props.setPreference).toHaveBeenCalledWith('preview_patch', 'auto');
 
       await user.click(screen.getByRole('button', { name: 'Manage…' }));
       expect(props.onOpenIntegrations).toHaveBeenCalledTimes(1);

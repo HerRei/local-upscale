@@ -551,12 +551,20 @@
    */
   function openingView(region: PatchRegion): void {
     if (!selectedMedia) return;
-    const next = openingZoom(
-      { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
-      { width: stageWidth, height: stageHeight },
-      { width: canvasWidth, height: canvasHeight },
-      region.width,
+    centreSquare(
+      region,
+      openingZoom(
+        { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
+        { width: stageWidth, height: stageHeight },
+        { width: canvasWidth, height: canvasHeight },
+        region.width,
+      ),
     );
+  }
+
+  /** The viewer at `next` (relative to Fit), centred on the square. */
+  function centreSquare(region: PatchRegion, next: number): void {
+    if (!selectedMedia) return;
     const offsetX = ((region.x + region.width / 2) / selectedMedia.width - 0.5) * stageWidth;
     const offsetY = ((region.y + region.height / 2) / selectedMedia.height - 0.5) * stageHeight;
     zoom = next;
@@ -570,6 +578,11 @@
     );
     panX = bounded.x;
     panY = bounded.y;
+  }
+
+  /** `Zoom to N%`: the result's own pixels, centred on the square. */
+  function zoomToResult(next: number): void {
+    if (patchRegion) centreSquare(patchRegion, Math.max(minZoom, Math.min(maxZoom, next)));
   }
 
   /** The bar's Show square. */
@@ -1974,6 +1987,10 @@
             media={{ width: selectedMedia.width, height: selectedMedia.height }}
             stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
             {zoom}
+            canvas={{ width: canvasWidth, height: canvasHeight }}
+            stage={{ width: stageWidth, height: stageHeight }}
+            pan={{ x: panX, y: panY }}
+            onZoomTo={zoomToResult}
             region={patchRegion}
             showFrame={patchVisible}
             loadingPhoto={patchLoading}

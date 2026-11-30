@@ -12,9 +12,12 @@
   import { cropStyle } from './lib/compareRegions';
   import {
     matchedSteps,
+    frameOnScreen,
     movePatch,
     patchChips,
+    resultZoom,
     shownStep,
+    viewInsideFrame,
     type PatchArrow,
     type PatchPlanEntry,
   } from './lib/previewPatch';
@@ -24,6 +27,12 @@
   /** The viewer's own stage transform, so the frame zooms and pans with the photo. */
   export let stageStyle: string;
   export let zoom = 1;
+  /** The viewer's canvas, its fitted stage and its pan, to tell where the square is on screen. */
+  export let canvas = { width: 0, height: 0 };
+  export let stage = { width: 0, height: 0 };
+  export let pan = { x: 0, y: 0 };
+  /** The viewer zooms to this (relative to Fit) and centres on the square. */
+  export let onZoomTo: (zoom: number) => void = () => {};
   /** Where the patch is, in source pixels. */
   export let region: PatchRegion;
   /** The frame is drawn: its picture or the original can be placed on the photo. */
@@ -93,6 +102,15 @@
   $: picture = showOriginal ? null : (steps[shownIndex] ?? null);
   // The square is dashed while its picture is not of the current settings: while it waits for a
   // click, or while it runs and the picture on it is the last one of earlier settings.
+  // `Zoom to N%`: the pressed step is an upscale, and the viewer is below its own pixels.
+  $: pictureScale = picture && picture.kind === 'upscale' ? picture.width / shown.width : 0;
+  $: resultTarget = stage.width > 0 ? resultZoom(image, stage, pictureScale) : null;
+  $: zoomToPercent =
+    resultTarget !== null && zoom < resultTarget - 0.005 ? Math.round(resultTarget * 100) : null;
+  // `Inside the square`: the view lies wholly inside it, so no edge of its frame can be seen.
+  $: insideSquare =
+    canvas.width > 0 &&
+    viewInsideFrame(frameOnScreen(shown, image, stage, zoom, pan, canvas), canvas);
   $: waiting = current?.state === 'stale';
   $: olderPicture = picture !== null && picture.state !== 'done';
   $: keptPicture = steps.some((step) => step.url !== '' && step.state !== 'done');
@@ -234,6 +252,9 @@
   chips={barChips}
   state={barState}
   {outOfDate}
+  {insideSquare}
+  zoomTo={zoomToPercent}
+  onZoomTo={() => resultTarget !== null && onZoomTo(resultTarget)}
   {backTo}
   compare={barCompare}
   onPick={pick}

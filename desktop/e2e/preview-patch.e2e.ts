@@ -345,14 +345,9 @@ test.describe('preview patch', () => {
     await emit(page, 'native-menu-action', 'app.settings');
     const dialog = page.getByRole('dialog', { name: 'Settings' });
     await expect(dialog).toBeVisible();
-    const row = dialog.getByLabel('Preview fixes on your photo');
+    const row = dialog.getByLabel('Preview on photo');
     await expect(row).toHaveValue('auto');
-    await expect(row.locator('option')).toHaveText([
-      'Automatic',
-      'Always update by itself',
-      'Update when I click',
-      'Off',
-    ]);
+    await expect(row.locator('option')).toHaveText(['Automatic', 'When I click']);
     await row.selectOption('manual');
     expect(await hostCalls(page, 'set_preference')).toContainEqual(
       expect.objectContaining({ args: { name: 'preview_patch', value: 'manual' } }),
@@ -791,6 +786,45 @@ test.describe('preview patch, lifecycle', () => {
     } else {
       await expect(open).toHaveCount(0);
     }
+  });
+
+  test('Zoom to the result keeps the bar and the close control in place', async ({ page }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    const hud = page.getByRole('group', { name: 'Preview zoom' });
+    const zoomText = () => hud.locator('span').textContent();
+    await page.locator('.canvas-well').hover();
+    const before = parseInt((await zoomText()) ?? '0');
+    const close = patchBar(page).getByRole('button', { name: 'Close preview' });
+    const closeBefore = await box(close);
+    const barBefore = await box(patchBar(page));
+    // Not inside the square at the opening zoom, and the button names where it goes.
+    await expect(patchBar(page).getByText('Inside the square')).toHaveCount(0);
+    const zoom = patchBar(page).getByRole('button', { name: /^Zoom to \d+%$/ });
+    await expect(zoom).toBeVisible();
+    const target = parseInt(((await zoom.textContent()) ?? '').replace(/\D/g, ''));
+    expect(target).toBeGreaterThan(before);
+    await zoom.click();
+    await page.locator('.canvas-well').hover();
+    await expect.poll(async () => parseInt((await zoomText()) ?? '0')).toBe(target);
+    // The view lies inside the square, the button is gone, and the bar did not move.
+    await expect(patchBar(page).getByText('Inside the square')).toBeVisible();
+    await expect(zoom).toHaveCount(0);
+    expect(await box(close)).toEqual(closeBefore);
+    const barAfter = await box(patchBar(page));
+    expect(barAfter.x).toBe(barBefore.x);
+    expect(barAfter.y).toBe(barBefore.y);
+    // Pressing the 1× chip has no result zoom to offer.
+    await chips(page).getByRole('button', { name: 'Noise' }).click();
+    await expect(patchBar(page).getByRole('button', { name: /^Zoom to/ })).toHaveCount(0);
+    // Show square comes back out of the picture.
+    await patchBar(page).getByRole('button', { name: 'Show square' }).click();
+    await expect(patchBar(page).getByText('Inside the square')).toHaveCount(0);
   });
 
   test('P opens and closes the preview, and Esc closes it', async ({ page }) => {

@@ -273,6 +273,31 @@ describe('PatchBar', () => {
       expect(onPick).toHaveBeenCalledWith('noise');
     });
 
+    it('Zoom to names the percent it reaches and calls onZoomTo; it is absent without one', async () => {
+      const onZoomTo = vi.fn();
+      render(PatchBar, { chips: done(), zoomTo: 800, onZoomTo });
+      const button = screen.getByRole('button', { name: 'Zoom to 800%' });
+      await fireEvent.click(button);
+      expect(onZoomTo).toHaveBeenCalledTimes(1);
+      // After Show square, before ? and ✕.
+      expect(
+        controls(firstRow()).map(
+          (control) => control.getAttribute('aria-label') ?? control.textContent?.trim(),
+        ),
+      ).toEqual([
+        'Original',
+        'Noise',
+        '4×',
+        'Show square',
+        'Zoom to 800%',
+        'About Preview on photo',
+        'Close preview',
+      ]);
+      cleanup();
+      render(PatchBar, { chips: done(), zoomTo: null });
+      expect(screen.queryByRole('button', { name: /^Zoom to/ })).toBeNull();
+    });
+
     it('Show square has its title and calls onShowSquare', async () => {
       const onShowSquare = vi.fn();
       render(PatchBar, { chips: done(), onShowSquare });

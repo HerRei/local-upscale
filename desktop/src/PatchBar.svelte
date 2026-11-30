@@ -51,6 +51,9 @@
   /** The row that opened the preview, on the Viewer page at 1024 px: `Noise` or `Upscaler`. */
   export let backTo = '';
   export let onPick: (id: string) => void = () => {};
+  /** The percent the viewer zooms to for the result's own pixels, when the shown step is an upscale. */
+  export let zoomTo: number | null = null;
+  export let onZoomTo: () => void = () => {};
   export let onShowSquare: () => void = () => {};
   export let onMove: (key: PatchArrow, shift: boolean) => void = () => {};
   export let onUpdate: () => void = () => {};
@@ -131,6 +134,14 @@
       on:click={onShowSquare}
       on:keydown={squareKey}>Show square</button
     >
+    {#if zoomTo !== null}
+      <button
+        type="button"
+        class="patch-action"
+        title="One pixel of this step's picture for each screen pixel"
+        on:click={onZoomTo}>Zoom to {zoomTo}%</button
+      >
+    {/if}
     {#if backTo}
       <button type="button" class="patch-link patch-bar-back" on:click={onBack}
         >Back to {backTo}</button

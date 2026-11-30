@@ -5935,7 +5935,7 @@ label.setting-label {
 .patch-bar-square {
   margin-left: auto;
 }
-.patch-bar-square:has(+ .patch-bar-back) {
+.patch-bar-square:has(~ .patch-bar-back) {
   margin-left: 0;
 }
 .patch-bar-back {

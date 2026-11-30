@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   PATCH_SIZE,
+  frameOnScreen,
   matchedSteps,
   movePatch,
   openingZoom,
   patchChips,
+  resultZoom,
+  viewInsideFrame,
   patchPlanEntries,
   patchRequestKey,
   pickPatchRegion,
@@ -608,5 +611,56 @@ describe('placeRegion', () => {
       width: 200,
       height: 200,
     });
+  });
+});
+
+describe('resultZoom', () => {
+  const photo = { width: 6000, height: 4000 };
+  const fitted = { width: 768, height: 512 };
+
+  it('is the zoom at which one pixel of the result is one screen pixel', () => {
+    // 1:1 of the source is 7.8 times Fit; at 2× the result's pixels are twice that.
+    expect(resultZoom(photo, fitted, 2)).toBeCloseTo((6000 / 768) * 2, 5);
+  });
+
+  it('never exceeds the viewer`s maximum', () => {
+    // A 6000 px photo: the viewer goes to twice its source pixels, 15.6 times Fit.
+    expect(resultZoom(photo, fitted, 4)).toBeCloseTo(2 * (6000 / 768), 5);
+    expect(resultZoom({ width: 300000, height: 200000 }, fitted, 4)).toBe(64);
+  });
+
+  it('is null for a picture the size of the source, which 1:1 already shows', () => {
+    expect(resultZoom(photo, fitted, 1)).toBeNull();
+    expect(resultZoom(photo, fitted, 0.5)).toBeNull();
+  });
+});
+
+describe('frameOnScreen and viewInsideFrame', () => {
+  const image = { width: 2000, height: 1000 };
+  const stage = { width: 744, height: 372 };
+  const canvas = { width: 800, height: 600 };
+  const region = { x: 816, y: 304, width: 384, height: 384 };
+
+  it('places the square on the canvas for a zoom and a pan', () => {
+    const rect = frameOnScreen(region, image, stage, 1, { x: 0, y: 0 }, canvas);
+    // 384 of 2000 source pixels over 744 screen pixels; the stage is centred on (400, 300).
+    expect(rect.right - rect.left).toBeCloseTo(384 * (744 / 2000), 5);
+    expect(rect.left).toBeCloseTo(400 + (816 / 2000 - 0.5) * 744, 5);
+    expect(rect.top).toBeCloseTo(300 + (304 / 1000 - 0.5) * 372, 5);
+    const zoomed = frameOnScreen(region, image, stage, 2, { x: 10, y: -20 }, canvas);
+    expect(zoomed.right - zoomed.left).toBeCloseTo(2 * 384 * (744 / 2000), 5);
+    expect(zoomed.left).toBeCloseTo(400 + 10 + (816 / 2000 - 0.5) * 744 * 2, 5);
+  });
+
+  it('is inside only while no edge of the frame is in the canvas', () => {
+    const covers = { left: -50, top: -40, right: 900, bottom: 700 };
+    expect(viewInsideFrame(covers, canvas)).toBe(true);
+    // Any edge in view: not inside.
+    expect(viewInsideFrame({ ...covers, left: 10 }, canvas)).toBe(false);
+    expect(viewInsideFrame({ ...covers, right: 790 }, canvas)).toBe(false);
+    expect(viewInsideFrame({ ...covers, top: 5 }, canvas)).toBe(false);
+    expect(viewInsideFrame({ ...covers, bottom: 590 }, canvas)).toBe(false);
+    // A frame beside the canvas is not "inside" either.
+    expect(viewInsideFrame({ left: 1000, top: 0, right: 1400, bottom: 400 }, canvas)).toBe(false);
   });
 });

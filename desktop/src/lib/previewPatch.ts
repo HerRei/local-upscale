@@ -43,6 +43,52 @@ export function openingZoom(image: Size, fitted: Size, canvas: Size, square: num
   return Math.max(limits.min, Math.min(limits.max, limits.actual, roomZoom));
 }
 
+/**
+ * The zoom at which one pixel of an upscaled result is one screen pixel: the 1:1 zoom of the
+ * source times the step's scale, held to the viewer's ceiling. Null for a step that is not
+ * larger than the source, which 1:1 already shows.
+ */
+export function resultZoom(image: Size, fitted: Size, scale: number): number | null {
+  if (!(scale > 1)) return null;
+  const limits = zoomLimits(image, fitted);
+  return Math.min(limits.max, limits.actual * scale);
+}
+
+export interface ScreenRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Where the square is on the canvas (px from its top left), for the viewer's zoom and pan. */
+export function frameOnScreen(
+  region: PatchRegion,
+  image: Size,
+  stage: Size,
+  zoom: number,
+  pan: { x: number; y: number },
+  canvas: Size,
+): ScreenRect {
+  const width = stage.width * zoom;
+  const height = stage.height * zoom;
+  const left = canvas.width / 2 + pan.x + (region.x / image.width - 0.5) * width;
+  const top = canvas.height / 2 + pan.y + (region.y / image.height - 0.5) * height;
+  return {
+    left,
+    top,
+    right: left + (region.width / image.width) * width,
+    bottom: top + (region.height / image.height) * height,
+  };
+}
+
+/** The canvas lies wholly inside the square: no edge of its frame is in view. */
+export function viewInsideFrame(frame: ScreenRect, canvas: Size): boolean {
+  return (
+    frame.left < 0 && frame.top < 0 && frame.right > canvas.width && frame.bottom > canvas.height
+  );
+}
+
 /** Positions snap to 16 px and stay inside the picture. */
 export function snapRegion(
   region: Pick<PatchRegion, 'x' | 'y'> & Partial<PatchRegion>,

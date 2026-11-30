@@ -2669,6 +2669,66 @@ describe('Patch', () => {
     nav.remove();
   });
 
+  describe('Zoom to the result`s pixels and Inside the square', () => {
+    // The 4× step's picture is 1536 px for the 384 px square.
+    const fourTimes = () =>
+      patchState('ready', stepsOf(['done', 'done', 'done'], { 2: { width: 1536, height: 1536 } }));
+    const hudZoom = () =>
+      screen
+        .getByRole('group', { name: 'Preview zoom' })
+        .querySelector('span')
+        ?.textContent?.trim();
+    const zoomButton = () => screen.queryByRole('button', { name: /^Zoom to/ });
+
+    it('the button names the zoom it reaches and is absent at or above it', async () => {
+      await open({ patch: fourTimes() });
+      // 1:1 of this 2000 px photo is 269 %; the viewer stops at 800 %: 4× of 269 % is above that.
+      const button = screen.getByRole('button', { name: 'Zoom to 800%' });
+      expect(hudZoom()).toBe('100%');
+      await fireEvent.click(button);
+      expect(hudZoom()).toBe('800%');
+      expect(zoomButton()).toBeNull();
+    });
+
+    it('is absent for a 1× step and for the original', async () => {
+      await open({ patch: fourTimes() });
+      expect(zoomButton()).not.toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: 'Noise' }));
+      expect(zoomButton()).toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: 'Original' }));
+      expect(zoomButton()).toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: '4×' }));
+      expect(zoomButton()).not.toBeNull();
+    });
+
+    it('is absent while the step has no picture of its own size', async () => {
+      // Every step's picture is the square's size here: nothing larger to zoom to.
+      await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      expect(zoomButton()).toBeNull();
+    });
+
+    it('Inside the square shows only while no edge of the frame is in the canvas', async () => {
+      await open({ patch: fourTimes() });
+      expect(screen.queryByText('Inside the square')).toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: 'Zoom to 800%' }));
+      // The square is 1142 px on a 800 × 600 canvas, centred: its edges are out of sight.
+      expect(screen.getByText('Inside the square')).toBeTruthy();
+      await fireEvent.click(screen.getByRole('button', { name: 'Show square' }));
+      expect(screen.queryByText('Inside the square')).toBeNull();
+    });
+
+    it('zooms to the result centred on the square, whatever the view was', async () => {
+      const view = await open({ patch: fourTimes() });
+      const transform = () =>
+        view.container.querySelector<HTMLElement>('.image-stage')?.style.transform;
+      await fireEvent.click(screen.getByRole('button', { name: 'Show square' }));
+      const opened = transform();
+      await fireEvent.click(screen.getByRole('button', { name: 'Zoom to 800%' }));
+      expect(transform()).not.toBe(opened);
+      expect(transform()).toContain('scale(8)');
+    });
+  });
+
   it('14. the button reads Preview on photo and is pressed only while the bar exists', async () => {
     const view = await open({ patchShown: false });
     const get = () => screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
