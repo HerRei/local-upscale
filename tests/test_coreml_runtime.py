@@ -596,16 +596,21 @@ def test_desktop_names_the_same_core_ml_architectures_as_the_worker():
     def listed(name):
         return set(re.findall(r"'(\w+)'", re.search(rf"{name} = new Set\(\[(.*?)\]\)", source)[1]))
 
-    # The catalog names two Spandrel architectures differently.
-    catalog_name = {"ESRGAN": "RealESRGAN", "PLKSR": "RealPLKSR"}
+    # The catalog names two Spandrel architectures differently, and names one of them twice.
+    from localsr.core.inference import _GATE_ARCH_ALIASES
+
+    catalog = {model.architecture for model in CATALOG_BY_FILENAME.values()}
 
     def expected(unit):
-        return {catalog_name.get(a, a) for a, units in COMPUTE_UNITS.items() if units[0] == unit}
+        return {
+            name
+            for name in catalog
+            if COMPUTE_UNITS.get(_GATE_ARCH_ALIASES.get(name, name), (None,))[0] == unit
+        }
 
     assert listed("NEURAL_ENGINE_ARCHITECTURES") == expected(NEURAL_ENGINE)
     assert listed("CORE_ML_GPU_ARCHITECTURES") == expected(CORE_ML_GPU)
-    catalog = {model.architecture for model in CATALOG_BY_FILENAME.values()}
-    assert expected(NEURAL_ENGINE) | expected(CORE_ML_GPU) <= catalog
+    assert {_GATE_ARCH_ALIASES.get(name, name) for name in catalog} >= set(COMPUTE_UNITS)
 
 
 def test_protocol_carries_the_setting_and_the_status_message():

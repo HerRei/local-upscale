@@ -10,7 +10,7 @@
   } from './lib/dereflect';
   import { EDIT_FIT_LABELS, editDevice, editFamilyLabel, editVariantName } from './lib/editing';
   import type { EnhancePanelActions } from './lib/enhancePanel';
-  import { UNSTABLE_FIX_MODELS } from './lib/fixStages';
+  import { mayBeUnstable } from './lib/fixStages';
   import type { PlanState } from './lib/jobPlanClient';
   import { FIT_LABELS, displayName, frameRateChange, type PlanStage } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
@@ -194,7 +194,7 @@
     {@const meta =
       stage.kind === 'repair' ? (stage.model ? displayName(stage.model) : '') : modelMeta}
     {@const warning =
-      stage.model && UNSTABLE_FIX_MODELS.has(stage.model.model_id)
+      stage.model && mayBeUnstable(stage.model)
         ? stage.role === 'fix'
           ? 'Can add artifacts to sharp pictures and line art. Skipped if the result is unstable.'
           : 'Can add artifacts to sharp pictures and line art.'

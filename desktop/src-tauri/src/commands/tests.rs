@@ -145,6 +145,19 @@ fn multi_fix_requires_a_capable_engine_before_queueing() {
 }
 
 #[test]
+fn the_benchmark_is_sent_only_to_an_engine_that_lists_it() {
+    let mut engine: crate::types::EngineInfo = serde_json::from_value(json!({
+            "protocol_version":1,"minimum_protocol_version":1,"engine_id":"test","engine_version":"test",
+            "features":["image"],"model_formats":[],"video_engines":[]
+        })).unwrap();
+    assert!(benchmark_workload(None).is_err());
+    let refusal = benchmark_workload(Some(&engine)).unwrap_err().to_string();
+    assert!(refusal.contains("cannot run the benchmark"), "{refusal}");
+    engine.features.push("benchmark_v1".into());
+    assert_eq!(benchmark_workload(Some(&engine)).unwrap(), "v3");
+}
+
+#[test]
 fn output_bit_depth_16_requires_image_16bit_feature_and_png_or_tiff() {
     let mut options = input("upscale");
     options.output_bit_depth = 16;

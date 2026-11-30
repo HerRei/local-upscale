@@ -12,7 +12,6 @@ import {
   photoModelNeeds,
   photoModelRequirement,
   photoModelUnavailable,
-  photoModelsForJob,
 } from './photoBundles';
 import type { CapabilityInfo, DeviceInfo } from './types';
 
@@ -43,16 +42,6 @@ function capabilities(
 }
 
 describe('photo bundles', () => {
-  it('are upscale models of photos only', () => {
-    expect(photoModelsForJob(catalog, 'upscale').map((model) => model.model_id)).toEqual([
-      'kandinsky_imagesr_2_q8',
-      'kandinsky_imagesr_2_bf16',
-    ]);
-    for (const task of ['denoise', 'video', 'edit', ''] as const) {
-      expect(photoModelsForJob(catalog, task)).toEqual([]);
-    }
-  });
-
   it('read the saved creativity or the release default', () => {
     expect(creativityOf(undefined)).toBe(CREATIVITY_DEFAULT);
     expect(creativityOf({ creativity: 0 })).toBe(0);

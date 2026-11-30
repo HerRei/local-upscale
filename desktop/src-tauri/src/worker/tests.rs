@@ -1487,6 +1487,140 @@ fn a_queued_quick_edit_loads_the_lightning_file_installed_when_it_is_sent() {
     assert!(sent["data"].get("lightning_lora_path").is_none(), "{sent}");
 }
 
+/// A queued job whose feature the engine running now does not list is refused when it is
+/// sent, with the text of the queue-time check, and one the engine can run goes out with
+/// the field.
+#[test]
+fn a_queued_job_is_refused_when_the_engine_it_is_sent_to_lacks_its_feature() {
+    let directory = tempfile::tempdir().unwrap();
+    let runtime = directory.path().join("engine").join("sd-cli");
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    std::fs::write(&runtime, b"program").unwrap();
+    let runtime = std::fs::canonicalize(runtime).unwrap();
+    let edit = |extra: Value| {
+        let mut data = json!({"image_path": fixture("/in/q.png"), "model_id": "qwen_edit_2511_q2_k",
+            "runtime_path": runtime.to_string_lossy()});
+        data.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({"type": "edit_job_request", "data": data})
+    };
+    let weaker_fix = json!({"type": "job_request", "data": {
+        "image_path": fixture("/in/q.png"), "model_path": fixture("/models/span.pth"),
+        "stages": [
+            {"kind": "restore", "role": "fix", "fix": "noise", "model_id": "denoise_realplksr_1x",
+             "model_path": fixture("/models/span.pth"), "params": {"strength": 0.5}},
+            {"kind": "upscale", "role": "primary", "model_id": "localsr_quick_x4_v1",
+             "model_path": fixture("/models/span.pth")}
+        ]
+    }});
+    let kandinsky = json!({"type": "job_request", "data": {
+        "image_path": fixture("/in/q.png"), "model_path": "",
+        "stages": [{"kind": "upscale", "role": "primary",
+                    "model_id": "kandinsky_imagesr_2_q8", "model_path": ""}]
+    }});
+    let cases = [
+        (
+            "slow motion",
+            json!({"type": "video_job_request", "data": {
+                "video_path": fixture("/in/q.png"), "slow_motion": true}}),
+            "video_slow_motion",
+            "cannot make slow motion",
+        ),
+        (
+            "fix strength",
+            weaker_fix,
+            "fix_strength",
+            "cannot change a fix's strength",
+        ),
+        (
+            "Kandinsky",
+            kandinsky,
+            "image_kandinsky_sr",
+            "cannot run Kandinsky ImageSR",
+        ),
+        (
+            "edit placement",
+            edit(json!({"edit_text_encoder": "cpu"})),
+            "edit_placement",
+            "where the text encoder or VAE run",
+        ),
+        (
+            "edit VAE placement",
+            edit(json!({"edit_vae": "gpu"})),
+            "edit_placement",
+            "where the text encoder or VAE run",
+        ),
+        (
+            "edit memory limit",
+            edit(json!({"edit_vram_limit_mb": 8192})),
+            "edit_expert",
+            "edit memory or size overrides",
+        ),
+        (
+            "edit any size",
+            edit(json!({"edit_allow_any_size": true})),
+            "edit_expert",
+            "edit memory or size overrides",
+        ),
+    ];
+    for (index, (name, request, feature, text)) in cases.into_iter().enumerate() {
+        let prepare = |sub: &str, features: &[&str]| {
+            let state = queued(
+                &directory.path().join(format!("{index}{sub}")),
+                request.clone(),
+            );
+            *lock(&state.edit_runtime).unwrap() = runtime.to_string_lossy().into_owned();
+            lock(&state.engine).unwrap().as_mut().unwrap().features =
+                features.iter().map(|feature| feature.to_string()).collect();
+            if let Some(bundle) = lock(&state.catalog)
+                .unwrap()
+                .photo_models
+                .iter_mut()
+                .find(|model| model.model_id == "kandinsky_imagesr_2_q8")
+            {
+                let folder = state.model_root().join("kandinsky_imagesr_2");
+                std::fs::create_dir_all(&folder).unwrap();
+                bundle.installed = true;
+                bundle.installed_path = Some(folder.to_string_lossy().into_owned());
+            }
+            state.grants.grant_model_folder(&state.model_root());
+            state
+        };
+        let dispatch = |state: &Arc<AppState>| -> Option<Value> {
+            let (sender, receiver) = mpsc::channel();
+            *lock(&state.worker.sender).unwrap() = Some(sender);
+            begin_dispatch(state, false).unwrap();
+            let sent = receiver
+                .try_recv()
+                .ok()
+                .map(|line| serde_json::from_str(&line).unwrap());
+            lock(&state.worker.cancellation).unwrap().finish().unwrap();
+            sent
+        };
+        let base = [
+            "image",
+            "video",
+            "image_edit",
+            "edit_lightning",
+            "stage_params",
+        ];
+
+        // Queued for an engine that had the feature, sent to one that has not.
+        let state = prepare("a", &base);
+        assert!(dispatch(&state).is_none(), "{name}");
+        let jobs = lock(&state.database).unwrap().list_jobs().unwrap();
+        assert_eq!(jobs[0].status, "failed", "{name}");
+        assert!(jobs[0].error.contains(text), "{name}: {}", jobs[0].error);
+
+        // The engine that lists it gets the request with the field.
+        let mut features = base.to_vec();
+        features.push(feature);
+        let state = prepare("b", &features);
+        assert!(dispatch(&state).is_some(), "{name}: capable engine");
+    }
+}
+
 #[test]
 fn a_queued_video_runs_the_ffmpeg_the_settings_name_when_it_is_sent() {
     let directory = tempfile::tempdir().unwrap();
