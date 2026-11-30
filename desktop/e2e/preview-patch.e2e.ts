@@ -413,6 +413,16 @@ test.describe('preview patch', () => {
       .poll(async () => (await requests(page, 'b')).at(-1)?.replace)
       .toEqual({ slot: 'b', fix: 'noise', model_id: 'scunet_color_real_psnr' });
     expect(await requests(page, 'a')).not.toHaveLength(0);
+    await expect(chips(page).getByRole('button', { name: 'Noise' })).toHaveAttribute(
+      'title',
+      /^After Noise · /,
+    );
+    await chips(page).getByRole('button', { name: 'Noise' }).click();
+    await expect(chips(page).getByRole('button', { name: 'Noise' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(frame(page).locator('img')).toHaveCount(1);
 
     await page.keyboard.press('x');
     await expect(sides.nth(0)).toHaveAttribute('aria-pressed', 'true');
@@ -674,6 +684,42 @@ test.describe('preview patch, lifecycle', () => {
     await expect(frame(page)).not.toHaveClass(/dashed/);
     await expect(frame(page).locator('img')).not.toHaveAttribute('src', first!);
     await expect(patchBar(page).getByRole('status')).toHaveText('');
+  });
+
+  test('a changed setting dashes the picture and says Out of date at once, before the new run', async ({
+    page,
+  }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await showPane(page, 'enhance');
+    await page.getByRole('radio', { name: '2×', exact: true }).click();
+    await showPane(page, 'preview');
+    // The request waits 400 ms for more changes; the picture is of the old size from now on.
+    await expect(frame(page)).toHaveClass(/dashed/, { timeout: 250 });
+    await expect(patchBar(page).getByRole('status')).toContainText('Out of date', {
+      timeout: 250,
+    });
+    // The new picture lands and the square is solid again.
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await expect(patchBar(page).getByRole('status')).toHaveText('');
+  });
+
+  test('the help text of the bar is as wide as a paragraph needs and stays inside the canvas', async ({
+    page,
+  }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    await patchBar(page).getByRole('button', { name: 'About Preview on photo' }).hover();
+    const tip = patchBar(page).getByRole('tooltip');
+    await expect(tip).toBeVisible();
+    const text = await box(tip);
+    const canvas = await box(page.getByRole('application', { name: 'Media comparison canvas' }));
+    expect(text.width).toBeGreaterThan(220);
+    expect(text.x).toBeGreaterThanOrEqual(canvas.x);
+    expect(text.x + text.width).toBeLessThanOrEqual(canvas.x + canvas.width);
+    expect(text.y + text.height).toBeLessThanOrEqual(canvas.y + canvas.height);
   });
 
   /** The widest run of the frame's colour that a horizontal line across its left edge shows. */

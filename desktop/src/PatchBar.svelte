@@ -75,6 +75,15 @@
     chip.id === 'original' && !chip.title ? { ...chip, title: ORIGINAL_TITLE } : chip,
   );
 
+  let squareButton: HTMLButtonElement | undefined;
+
+  /** The button goes away once the zoom is reached: focus goes on to Show square, not to the page. */
+  function zoomed(event: MouseEvent): void {
+    const focused = event.currentTarget === document.activeElement;
+    onZoomTo();
+    if (focused) squareButton?.focus();
+  }
+
   function squareKey(event: KeyboardEvent): void {
     if (!ARROWS.includes(event.key)) return;
     event.preventDefault();
@@ -125,11 +134,14 @@
         <span class="patch-bar-running"
           ><span class="activity-dot" aria-hidden="true"></span>{state.text}</span
         >
+      {:else if outOfDate}
+        <span>Out of date</span>
       {/if}
     </span>
     <button
       type="button"
       class="patch-action patch-bar-square"
+      bind:this={squareButton}
       title="Brings the square into view. Arrow keys move it."
       on:click={onShowSquare}
       on:keydown={squareKey}>Show square</button
@@ -139,7 +151,7 @@
         type="button"
         class="patch-action"
         title="One pixel of this step's picture for each screen pixel"
-        on:click={onZoomTo}>Zoom to {zoomTo}%</button
+        on:click={zoomed}>Zoom to {zoomTo}%</button
       >
     {/if}
     {#if backTo}

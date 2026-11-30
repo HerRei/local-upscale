@@ -1580,7 +1580,8 @@ function hostScript(scenario: Scenario): void {
             (args.stageLimit === null || args.stageLimit === undefined) &&
             old?.url &&
             old.kind === step.kind &&
-            old.fix === step.fix
+            old.fix === step.fix &&
+            old.model_id === step.model_id
               ? { url: old.url, width: old.width, height: old.height, seconds: old.seconds }
               : { url: '', width: 0, height: 0, seconds: 0 };
           return remixed

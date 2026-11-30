@@ -4130,6 +4130,23 @@
   // A request the host refused: shown as that slot's failed state until the next request.
   let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
   const patchSentCount: Record<PatchSlot, number> = { a: 0, b: 0 };
+  // The picture on a slot is of earlier settings from the moment the wanted request differs from
+  // the last one the host answered, until the host has had time to report the new run.
+  const patchWantedKey: Record<PatchSlot, string> = { a: '', b: '' };
+  const patchAnsweredKey: Record<PatchSlot, string> = { a: '', b: '' };
+  const patchSettleTimers: Record<PatchSlot, ReturnType<typeof setTimeout> | undefined> = {
+    a: undefined,
+    b: undefined,
+  };
+  const PATCH_REPORT_DELAY = 300;
+  let patchPending: Record<PatchSlot, boolean> = { a: false, b: false };
+  function setPatchPending(slot: PatchSlot, pending: boolean): void {
+    if (patchPending[slot] !== pending) patchPending = { ...patchPending, [slot]: pending };
+  }
+  function markPatchPending(slot: PatchSlot): void {
+    const differs = patchWantedKey[slot] !== '' && patchWantedKey[slot] !== patchAnsweredKey[slot];
+    if (differs || !patchSettleTimers[slot]) setPatchPending(slot, differs);
+  }
   type PatchSlot = 'a' | 'b';
   type PatchWanted = {
     mediaId: string;
@@ -4151,9 +4168,11 @@
   // not offered for a video (the player takes the still picture's place).
   let patchOn = false;
   $: patchShown = patchOn;
+  let patchSettling = false;
   $: patchAvailable =
     Boolean(snapshot.engine?.features.includes('patch_preview')) &&
-    (settings.task === 'upscale' || settings.task === 'denoise');
+    (settings.task === 'upscale' || settings.task === 'denoise') &&
+    !patchSettling;
   // The file the patch is cut from.
   $: patchMedia = patchAvailable && selectedMedia?.kind === 'image' ? selectedMedia : undefined;
   $: patchJobBusy =
@@ -4275,6 +4294,23 @@
       renewed,
       patchDragReady.b,
     );
+  } else {
+    // The plan of a newer change is being worked out: what waits for its delay, and what was
+    // sent before, belongs to the settings that are going away.
+    holdPatch('a');
+    holdPatch('b');
+  }
+  function holdPatch(slot: PatchSlot): void {
+    patchLatest[slot] = null;
+    patchSentCount[slot]++;
+    // What is on the square is about to be of earlier settings.
+    if (patchWantedKey[slot]) setPatchPending(slot, true);
+    if (patchTimers[slot]) {
+      clearTimeout(patchTimers[slot]);
+      patchTimers[slot] = undefined;
+      // Never sent: the request is made again from the plan that follows.
+      patchKeys[slot] = '';
+    }
   }
   function patchSlotStage(fix: string): PlanStage | undefined {
     return plan.find((stage) =>
@@ -4312,6 +4348,8 @@
             ? displayName(patchSlotStage(patchBPick.fix)!.model!)
             : 'Current',
           bName: displayName(patchBModel),
+          fix: patchBPick.fix,
+          modelId: patchBPick.model_id,
         }
       : null;
 
@@ -4396,9 +4434,24 @@
   /** Once, at start: a preview left open is closed, and the two retired Settings values move. */
   async function settlePatchPreferences(): Promise<void> {
     const stored = snapshot.settings;
-    if (stored.preview_patch_shown) await queuePatchShown(false);
-    if (stored.preview_patch === 'off') await setPreference('preview_patch', 'manual');
-    else if (stored.preview_patch === 'live') await setPreference('preview_patch', 'auto');
+    if (
+      !stored.preview_patch_shown &&
+      stored.preview_patch !== 'off' &&
+      stored.preview_patch !== 'live'
+    ) {
+      return;
+    }
+    // No preview is offered while the old values are being written: a request must not reach the
+    // host under `off`, and a mode the user picks meanwhile is theirs.
+    patchSettling = true;
+    try {
+      if (stored.preview_patch_shown) await queuePatchShown(false);
+      const mode = snapshot.settings.preview_patch;
+      if (mode === 'off') await setPreference('preview_patch', 'manual');
+      else if (mode === 'live') await setPreference('preview_patch', 'auto');
+    } finally {
+      patchSettling = false;
+    }
   }
 
   /** The library's `Try on this photo`: the candidate for the slot the library was opened for. */
@@ -4465,6 +4518,7 @@
     const forced = force || patchForceNext;
     patchForceNext = false;
     const sentAt = ++patchSentCount[slot];
+    const sentKey = patchRequestKey(request);
     if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
     api
       .requestPatchPreview({
@@ -4475,6 +4529,16 @@
         replace: request.replace ?? null,
         stageLimit: request.stageLimit ?? null,
         force: forced,
+      })
+      .then(() => {
+        if (sentAt !== patchSentCount[slot]) return;
+        patchAnsweredKey[slot] = sentKey;
+        // The host reports the run a moment after it has answered.
+        clearTimeout(patchSettleTimers[slot]);
+        patchSettleTimers[slot] = setTimeout(() => {
+          patchSettleTimers[slot] = undefined;
+          markPatchPending(slot);
+        }, PATCH_REPORT_DELAY);
       })
       .catch((error) => {
         console.error('Could not ask for the preview patch', error);
@@ -4509,6 +4573,11 @@
   ): void {
     patchLatest[slot] = request;
     if (!request) {
+      patchWantedKey[slot] = '';
+      patchAnsweredKey[slot] = '';
+      clearTimeout(patchSettleTimers[slot]);
+      patchSettleTimers[slot] = undefined;
+      setPatchPending(slot, false);
       if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
       if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
       patchTimers[slot] = undefined;
@@ -4519,6 +4588,8 @@
       patchPlaces[slot] = '';
       return;
     }
+    patchWantedKey[slot] = patchRequestKey(request);
+    markPatchPending(slot);
     const key = `${patchRequestKey(request)}|${installed}`;
     if (key === patchKeys[slot]) return;
     if (request.stageLimit != null) {
@@ -4553,10 +4624,13 @@
   }
 
   function updatePatch(): void {
-    for (const slot of ['a', 'b'] as const) {
-      const request = patchLatest[slot];
-      if (request) sendPatch(request, true);
-    }
+    // A move the bar has just reported reaches the requests on the next update of the window.
+    void tick().then(() => {
+      for (const slot of ['a', 'b'] as const) {
+        const request = patchLatest[slot];
+        if (request) sendPatch(request, true);
+      }
+    });
   }
 
   async function downloadPatchModel(): Promise<void> {
@@ -6168,6 +6242,7 @@
           {patchJobBusy}
           patch={patchAnswerA}
           patchB={patchCompare ? patchAnswerB : null}
+          {patchPending}
           {patchCompare}
           bind:patchSide
           {useCandidate}

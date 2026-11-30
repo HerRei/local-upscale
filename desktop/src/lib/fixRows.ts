@@ -528,8 +528,9 @@ export function fixRowValueParts(
   const selection = settings.fix_stages.find((entry) => entry.fix === rowId);
   const strengthText = (name: string) => {
     if (!showChoice || !row.choice || !name) return '';
-    const amount = strengthOf(selection);
-    return amount < 1 ? strengthLabel(amount) : '';
+    const label = strengthLabel(strengthOf(selection));
+    // A stored amount that rounds to the Full stop reads as Full, which a row never prints.
+    return label === 'Full' ? '' : label;
   };
   const stage = plan.find((entry) => entry.fix === rowId);
   if (stage) {
