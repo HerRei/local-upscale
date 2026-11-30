@@ -445,14 +445,19 @@
   let patchPositions: Record<string, PatchRegion> = {};
   let patchPicked: string | null = null;
   // Not offered for a video: the player takes the still picture's place.
-  $: patchOffered = patchAvailable && !editing && selectedMedia?.kind === 'image';
+  // Nor while two saved results are compared: the square is cut from the photo itself.
+  $: patchOffered = patchAvailable && !editing && selectedMedia?.kind === 'image' && !pairShown;
   $: patchEmpty = patchPlan.length === 0;
   $: patchBlocked = processing || patchJobBusy;
+  // Pressed exactly while the bar is on screen.
+  $: patchPressed = patchBar;
   $: patchButtonTitle = patchBlocked
     ? 'Available when the job finishes.'
-    : patchEmpty
-      ? 'Tick a fix or choose a larger size first.'
-      : 'Show what the ticked fixes do on a part of this photo';
+    : patchPressed
+      ? 'Close the preview (P or Esc)'
+      : patchEmpty
+        ? 'Tick a fix or choose a larger size first.'
+        : 'Shows what the ticked fixes and the size do on a part of this photo (P)';
   $: patchRegion = selectedMedia ? (patchPositions[selectedMedia.id] ?? null) : null;
   $: patchState = patch && selectedMedia && patch.media_id === selectedMedia.id ? patch : null;
   $: patchStateB = patchB && selectedMedia && patchB.media_id === selectedMedia.id ? patchB : null;
@@ -469,6 +474,15 @@
     (!canCompare || comparisonView === 'original') &&
     patch?.state !== 'busy',
   );
+  // The preview ends by itself where the photo it is cut from is not what the viewer shows: a
+  // result view (Split, Enhanced), two saved results, or a mode that has no preview. It does
+  // not come back, and the user's choice is what shows.
+  $: if (
+    patchShown &&
+    (!patchOffered || (canCompare && comparisonView !== 'original') || pairShown)
+  ) {
+    setPatchShown(false);
+  }
   // A remembered "on" has no position yet for a file opened later.
   $: if (patchOffered && patchShown && selectedMedia && !patchPositions[selectedMedia.id]) {
     const first = startingPatchPosition(selectedMedia);
@@ -537,7 +551,7 @@
 
   /** Turning it on shows the Original, and at less than 1:1 zooms to the patch. */
   export function showPatch(): void {
-    if (!patchOffered || patchBlocked || patchEmpty || !selectedMedia) return;
+    if (!patchOffered || patchBlocked || patchEmpty || painting || !selectedMedia) return;
     let region: PatchRegion | null = patchPositions[selectedMedia.id] ?? null;
     if (!region) {
       region = startingPatchPosition(selectedMedia);
@@ -558,7 +572,7 @@
   }
 
   function togglePatch(): void {
-    if (patchShown) setPatchShown(false);
+    if (patchPressed) setPatchShown(false);
     else showPatch();
   }
 
@@ -607,6 +621,8 @@
   }
 
   $: if ((selectedMedia?.id ?? '') !== viewedMediaId) {
+    // Another file ends the preview; the first file shown does not count.
+    if (viewedMediaId !== '' && patchShown) setPatchShown(false);
     viewedMediaId = selectedMedia?.id ?? '';
     previewNaturalWidth = Math.max(1, selectedMedia?.width ?? 1);
     previewNaturalHeight = Math.max(1, selectedMedia?.height ?? 1);
@@ -1353,8 +1369,43 @@
     return event.key.toLowerCase() === 'm' && !event.metaKey && !event.ctrlKey && !event.altKey;
   }
 
+  /** Focus is in the viewer pane or on nothing: where the preview's own keys work. */
+  function focusInViewer(event: KeyboardEvent): boolean {
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || target === document.body || target === document.documentElement) return true;
+    if (target.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) {
+      return false;
+    }
+    return target.closest('.preview-pane') !== null;
+  }
+
+  /**
+   * `P` opens or closes the preview, Esc closes it. True when the key was taken. A tip, a
+   * popover or a dialog takes its Escape with preventDefault, and which listener of the window
+   * runs first depends on when each was mounted; so the Escape is judged once all have run.
+   */
+  function patchKey(event: KeyboardEvent): boolean {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return false;
+    const isP = event.key.toLowerCase() === 'p';
+    if (!isP && event.key !== 'Escape') return false;
+    if (event.defaultPrevented || !focusInViewer(event)) return false;
+    if (event.key === 'Escape') {
+      if (!patchPressed) return false;
+      setTimeout(() => {
+        if (!event.defaultPrevented && patchPressed) setPatchShown(false);
+      }, 0);
+      return false;
+    }
+    if (!patchPressed && !patchOffered) return false;
+    if (patchPressed) setPatchShown(false);
+    else showPatch();
+    event.preventDefault();
+    return true;
+  }
+
   function windowKeyDown(event: KeyboardEvent): void {
     if (paintsHere && paintKey(event)) return;
+    if (patchKey(event)) return;
     if (!canPeek || slowResult || !holdsOriginalKey(event)) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) return;
@@ -1591,18 +1642,19 @@
       <button
         type="button"
         class="patch-toggle"
-        class:on={patchShown}
-        aria-pressed={patchShown}
-        disabled={patchBlocked || patchEmpty}
+        aria-pressed={patchPressed}
+        disabled={patchBlocked || (patchEmpty && !patchPressed)}
         title={patchButtonTitle}
-        on:click={togglePatch}
+        on:click={togglePatch}>Preview on photo</button
       >
-        {#if patchShown}<span class="activity-dot" aria-hidden="true"></span>{/if}Preview
-      </button>
     {/if}
   {/snippet}
 
-  <div class="preview-header" class:has-steps={stepChips.length > 0} data-tauri-drag-region>
+  <div
+    class="preview-header"
+    class:has-steps={stepChips.length > 0 && !patchPressed}
+    data-tauri-drag-region
+  >
     <div class="header-file" data-tauri-drag-region>
       {#if selectedMedia}<span class="header-name"><FileName name={selectedMedia.name} /></span
         >{/if}<span class="header-size" data-tauri-drag-region
@@ -1613,6 +1665,9 @@
     </div>
     {#if painting}
       <!-- While painting the head names the photo only. -->
+    {:else if patchPressed}
+      <!-- While the preview is on, the bar has the steps; the head keeps the file and the button. -->
+      {@render patchButton()}
     {:else if stepChips.length > 0}
       <div class="header-steps" data-tauri-drag-region>
         <StepChips

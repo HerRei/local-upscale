@@ -1917,20 +1917,20 @@ describe('Patch', () => {
 
   it('1. shows the button for a photo with a plan, and hides it in Edit or without the feature', async () => {
     const view = await open({ patchShown: false });
-    expect(screen.getByRole('button', { name: 'Preview' }).getAttribute('aria-pressed')).toBe(
-      'false',
-    );
+    expect(
+      screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+    ).toBe('false');
     await view.rerender({ editing: true });
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
     await view.rerender({ editing: false, patchAvailable: false });
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
   });
 
   it('2. disables the button while a job runs and does not render the patch', async () => {
     const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
     expect(frame(view.container)).not.toBeNull();
     await view.rerender({ patchJobBusy: true });
-    const button = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+    const button = screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(button.title).toBe('Available when the job finishes.');
     expect(frame(view.container)).toBeNull();
@@ -1941,7 +1941,7 @@ describe('Patch', () => {
     const view = await open({ patchShown: false, resultPreview: 'data:image/png;base64,r' });
     // The window decides what a fit is worth; this 2000 px photo is shown at 744 px.
     await fireEvent.click(screen.getByRole('radio', { name: 'Split' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
     expect(view.setPatchShown).toHaveBeenCalledWith(true);
     expect(screen.getByRole('radio', { name: 'Original' }).getAttribute('aria-checked')).toBe(
       'true',
@@ -2162,16 +2162,227 @@ describe('Patch', () => {
     expect(within(group, '4×').getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('12. hides the patch in Split and brings it back with Original', async () => {
+  it('12. Split from the View menu closes the preview, and Split shows', async () => {
     const view = await open({
+      patchShown: false,
       patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
       resultPreview: 'data:image/png;base64,result',
-      patchShown: true,
     });
-    await fireEvent.click(screen.getByRole('radio', { name: 'Split' }));
-    expect(frame(view.container)).toBeNull();
-    await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(true);
+    await view.rerender({ patchShown: true });
     expect(frame(view.container)).not.toBeNull();
+    view.setPatchShown.mockClear();
+    (view.component as unknown as { setComparisonView: (view: string) => void }).setComparisonView(
+      'split',
+    );
+    await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
+    await view.rerender({ patchShown: false });
+    expect(bar()).toBeNull();
+    expect(frame(view.container)).toBeNull();
+    expect(screen.getByRole('radio', { name: 'Split' }).getAttribute('aria-checked')).toBe('true');
+    // Original from the menu keeps the preview.
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    view.setPatchShown.mockClear();
+    (view.component as unknown as { setComparisonView: (view: string) => void }).setComparisonView(
+      'original',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    (view.component as unknown as { setComparisonView: (view: string) => void }).setComparisonView(
+      'enhanced',
+    );
+    await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
+  });
+
+  it('14. the button reads Preview on photo and is pressed only while the bar exists', async () => {
+    const view = await open({ patchShown: false });
+    const get = () => screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
+    let button = get();
+    expect(button.textContent?.trim()).toBe('Preview on photo');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.querySelector('.activity-dot')).toBeNull();
+    expect(button.title).toBe(
+      'Shows what the ticked fixes and the size do on a part of this photo (P)',
+    );
+    expect(bar()).toBeNull();
+
+    await view.rerender({ patchShown: true });
+    expect(bar()).not.toBeNull();
+    button = get();
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.title).toBe('Close the preview (P or Esc)');
+
+    // A job: not pressed, no bar, disabled with its reason.
+    await view.rerender({ patchJobBusy: true });
+    expect(bar()).toBeNull();
+    button = get();
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe('Available when the job finishes.');
+    await view.rerender({ patchJobBusy: false, patchShown: false });
+
+    // Nothing to run: disabled and says what to do, until the preview is on; then it can close.
+    await view.rerender({ patchPlan: [] });
+    button = get();
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe('Tick a fix or choose a larger size first.');
+    await view.rerender({ patchShown: true });
+    expect(bar()).not.toBeNull();
+    button = get();
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.disabled).toBe(false);
+    await fireEvent.click(button);
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(false);
+  });
+
+  it('with a result in Split it is not pressed and one click opens the preview on Original', async () => {
+    const view = await open({
+      patchShown: false,
+      resultPreview: 'data:image/png;base64,result',
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    expect(screen.getByRole('radio', { name: 'Split' }).getAttribute('aria-checked')).toBe('true');
+    const button = screen.getByRole('button', { name: 'Preview on photo' });
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    await fireEvent.click(button);
+    expect(view.setPatchShown).toHaveBeenCalledTimes(1);
+    expect(view.setPatchShown).toHaveBeenCalledWith(true);
+    await view.rerender({ patchShown: true });
+    expect(
+      screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(bar()).not.toBeNull();
+    expect(frame(view.container)).not.toBeNull();
+    // The head has the file and the button only: no Steps chips, no view switch.
+    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+  });
+
+  it('while it is on, the head hides the Steps chips and the view switch, and they come back', async () => {
+    const stepChips = [
+      { id: 'a', label: 'JPEG' },
+      { id: 'b', label: '4×', pressed: true },
+    ];
+    const view = await open({
+      patchShown: false,
+      resultPreview: 'data:image/png;base64,result',
+      stepChips,
+    });
+    expect(screen.getByRole('group', { name: 'Result after each step' })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    expect(screen.queryByRole('group', { name: 'Result after each step' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Preview on photo' })).toBeTruthy();
+    await view.rerender({ patchShown: false });
+    expect(screen.getByRole('group', { name: 'Result after each step' })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy();
+  });
+
+  it('Esc closes with focus in the viewer and does nothing while a tip is open', async () => {
+    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    const later = () => new Promise((resolve) => setTimeout(resolve, 20));
+    // A tip of the bar takes the first Esc.
+    const tip = screen.getByRole('button', { name: 'About Preview on photo' });
+    await fireEvent.focus(tip);
+    await fireEvent.keyDown(tip, { key: 'Escape' });
+    await later();
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    // Focus in the viewer pane: closes.
+    const chip = screen.getByRole('button', { name: 'Noise' });
+    await fireEvent.keyDown(chip, { key: 'Escape' });
+    await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
+    expect(view.setPatchShown).toHaveBeenCalledTimes(1);
+    view.setPatchShown.mockClear();
+    // On nothing: closes.
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
+    view.setPatchShown.mockClear();
+    // Focus somewhere else in the app, in a field, or in a dialog: not ours.
+    const elsewhere = document.createElement('button');
+    const field = document.createElement('input');
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    const inDialog = document.createElement('button');
+    dialog.append(inDialog);
+    document.body.append(elsewhere, field, dialog);
+    for (const target of [elsewhere, field, inDialog]) {
+      await fireEvent.keyDown(target, { key: 'Escape' });
+    }
+    // A key another handler took, before or after ours.
+    const taken = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    taken.preventDefault();
+    chip.dispatchEvent(taken);
+    const lateTaken = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.addEventListener('keydown', (event) => event.preventDefault(), { once: true });
+    chip.dispatchEvent(lateTaken);
+    await later();
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    elsewhere.remove();
+    field.remove();
+    dialog.remove();
+  });
+
+  it('Esc does nothing while the preview is off', async () => {
+    const view = await open({ patchShown: false });
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+  });
+
+  it('P toggles and is ignored in a text field', async () => {
+    const view = await open({ patchShown: false });
+    await fireEvent.keyDown(document.body, { key: 'p' });
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(true);
+    view.setPatchShown.mockClear();
+    await view.rerender({ patchShown: true });
+    await fireEvent.keyDown(document.body, { key: 'P' });
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(false);
+    view.setPatchShown.mockClear();
+    const field = document.createElement('input');
+    const select = document.createElement('select');
+    document.body.append(field, select);
+    for (const target of [field, select]) await fireEvent.keyDown(target, { key: 'p' });
+    await fireEvent.keyDown(document.body, { key: 'p', metaKey: true });
+    await fireEvent.keyDown(document.body, { key: 'p', ctrlKey: true });
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    field.remove();
+    select.remove();
+  });
+
+  it('P does not open the preview with nothing to run, while a job runs or on a video', async () => {
+    const view = await open({ patchShown: false, patchPlan: [] });
+    await fireEvent.keyDown(document.body, { key: 'p' });
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    await view.rerender({ patchPlan: plan, patchJobBusy: true });
+    await fireEvent.keyDown(document.body, { key: 'p' });
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+  });
+
+  it('another file closes it', async () => {
+    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    // The first file shown does not count.
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    await view.rerender({ selectedMedia: { ...photo, id: 'second', name: 'second.jpg' } });
+    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+  });
+
+  it('a saved result pair closes it, and the button is not offered for the pair', async () => {
+    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    await view.rerender({
+      referenceIsResult: true,
+      resultPreview: 'data:image/png;base64,result',
+    });
+    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+    await view.rerender({ patchShown: false });
+    expect(bar()).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
   });
 });
 
@@ -2213,7 +2424,7 @@ describe('Patch, video', () => {
       patchPlan: [{ name: 'Noise' }, { name: '2×' }],
     });
     await waitFor(() => expect(view.container.querySelector('.canvas-well')).not.toBeNull());
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
     expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
     expect(view.container.querySelector('.patch-frame')).toBeNull();
   });
@@ -2308,7 +2519,7 @@ describe('painting Dust & scratches', () => {
       painting: true,
     });
     expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
     const paint = () => container.querySelector('.mask-paint');
     expect(paint()?.classList.contains('hidden')).toBe(false);
     await fireEvent.keyDown(window, { key: 'm' });

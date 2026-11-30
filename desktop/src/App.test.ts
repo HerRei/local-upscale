@@ -491,9 +491,13 @@ async function chooseTask(user: ReturnType<typeof userEvent.setup>, name: RegExp
 
 /** Presses the viewer's Preview button and waits until it reads pressed. */
 async function openPatchPreview(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  const button = screen.getByRole('button', { name: 'Preview' });
-  await user.click(button);
-  await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
+  await user.click(screen.getByRole('button', { name: 'Preview on photo' }));
+  // The head draws another button while the preview is on: ask again for it.
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+    ).toBe('true'),
+  );
   // Saving the choice makes the app ask the host for its state: let that answer come first, so
   // it cannot undo what a test changes next.
   await waitFor(() => expect(api.refreshSnapshot).toHaveBeenCalled());
@@ -13133,30 +13137,56 @@ describe('Patch', () => {
     expect(await screen.findByRole('dialog', { name: 'Model library' })).toBeTruthy();
   });
 
-  it('14. another file gets its own region and the request carries it', async () => {
+  it('14. another file closes it and no request goes out for the next one', async () => {
     const first = patchSnapshot([image('one', true), image('two')]);
     const user = await mountWith(first);
     await openPatchPreview(user);
     await waitFor(() => expect(sent().at(-1)).toMatchObject({ mediaId: 'one' }));
+    api.requestPatchPreview.mockClear();
+    api.setPreference.mockClear();
     const next = patchSnapshot([image('one'), image('two', true)]);
     api.refreshSnapshot.mockResolvedValue(structuredClone(next));
     (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
-    await waitFor(() => expect(sent().at(-1)).toMatchObject({ mediaId: 'two' }));
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+      ).toBe('false'),
+    );
+    await pause(700);
+    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    expect(document.querySelector('.patch-frame')).toBeNull();
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
   });
 
-  it('16. an empty plan disables the button, hides the patch and cancels the request', async () => {
+  it('16. an empty plan keeps the preview, says so, hides the frame and cancels the request', async () => {
     const user = await mountWith(patchSnapshot([image('photo', true)]));
     await openPatchPreview(user);
     await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    api.requestPatchPreview.mockClear();
     planFetch.mock.mockImplementation(async () => []);
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
-    await waitFor(() =>
-      expect((screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement).disabled).toBe(
-        true,
-      ),
-    );
     await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
-    expect(document.querySelector('.patch-frame')).toBeNull();
+    await waitFor(() => expect(document.querySelector('.patch-frame')).toBeNull());
+    const bar = screen.getByRole('group', { name: 'Preview on photo' });
+    expect(bar.querySelector('[role="status"]')?.textContent).toContain('Nothing to run.');
+    // Still pressed and able to close it; the frame and the requests stay away.
+    const button = screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.disabled).toBe(false);
+    await pause(700);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    await user.click(button);
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+      ).toBe('false'),
+    );
+    expect(
+      (screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
   });
 });
 
@@ -13172,7 +13202,8 @@ describe('Patch lifecycle', () => {
   }
 
   const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-  const previewButton = () => screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+  const previewButton = () =>
+    screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
   const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
   const queuedJob = (status: 'queued' | 'running') => ({
     id: 'job-1',
@@ -13273,9 +13304,9 @@ describe('Patch lifecycle', () => {
     );
     await user.click(screen.getByRole('button', { name: /^Upscale/ }));
     await pause(700);
-    expect(screen.getByRole('button', { name: 'Preview' }).getAttribute('aria-pressed')).toBe(
-      'false',
-    );
+    expect(
+      screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+    ).toBe('false');
     expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
   });
 
@@ -13284,6 +13315,9 @@ describe('Patch lifecycle', () => {
     let inFlight = 0;
     let overlapped = false;
     const written: unknown[] = [];
+    onTestFinished(() => {
+      api.setPreference.mockImplementation(async () => undefined);
+    });
     api.setPreference.mockImplementation(async (name: string, value: unknown) => {
       if (name !== 'preview_patch_shown') return;
       inFlight++;
@@ -13292,15 +13326,15 @@ describe('Patch lifecycle', () => {
       await pause(40);
       inFlight--;
     });
-    const button = previewButton();
-    await user.click(button);
-    await user.click(button);
-    await user.click(button);
+    // The head draws another button while the preview is on: ask again for it each time.
+    await user.click(previewButton());
+    await user.click(previewButton());
+    await user.click(previewButton());
     await waitFor(() => expect(written.length).toBeGreaterThan(0));
     await pause(300);
     expect(overlapped).toBe(false);
     expect(written.at(-1)).toBe(true);
-    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(previewButton().getAttribute('aria-pressed')).toBe('true');
   });
 
   it('a rejected request shows as failed with Try again', async () => {
@@ -13316,6 +13350,79 @@ describe('Patch lifecycle', () => {
     await waitFor(() => expect(screen.queryByText('Preview failed.')).toBeNull());
   });
 
+  /** Photo with a finished result, as after a job: the viewer opens in Split. */
+  function resultSnapshot(): AppSnapshot {
+    const snapshot = lifecycleSnapshot();
+    snapshot.jobs = [
+      {
+        id: 'done',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/photo_up.png',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    snapshot.runtime.last_output_path = '/out/photo_up.png';
+    snapshot.runtime.result_preview_data_url = 'data:image/jpeg;base64,result';
+    snapshot.runtime.comparison_pair = {
+      media_id: '',
+      generation: 0,
+      showing: { target_id: '', preview_data_url: '' },
+      against: { target_id: '', preview_data_url: '' },
+    };
+    api.listMediaResults.mockRejectedValue(new Error('history unavailable'));
+    return snapshot;
+  }
+
+  it('after a result one click opens the preview on Original; Split from the View menu closes it and requests stop', async () => {
+    const user = await mountWith(resultSnapshot());
+    expect(await screen.findByRole('slider', { name: 'Before and after comparison' })).toBeTruthy();
+    // Split shows, so the button is not pressed: no bar, no frame, no request.
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+
+    await openPatchPreview(user);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('group', { name: 'Preview on photo' })).toBeTruthy();
+    expect(screen.queryByRole('slider', { name: 'Before and after comparison' })).toBeNull();
+    expect(document.querySelector('.patch-frame')).not.toBeNull();
+
+    api.setPreference.mockClear();
+    api.cancelPatchPreview.mockClear();
+    api.requestPatchPreview.mockClear();
+    await chooseMenuItem('view.compare-split');
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+    expect(await screen.findByRole('slider', { name: 'Before and after comparison' })).toBeTruthy();
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    // Hidden means silent: a settings change asks for nothing.
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await pause(700);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+  });
+
+  it('Esc and P close and open the preview with focus on nothing', async () => {
+    const user = await mountWith(lifecycleSnapshot());
+    await user.keyboard('p');
+    await waitFor(() => expect(previewButton().getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    api.setPreference.mockClear();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(previewButton().getAttribute('aria-pressed')).toBe('false'));
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+  });
+
   it('a video has no Preview button and no request, also with a source player', async () => {
     const snapshot = lifecycleSnapshot([video('clip', true)], {
       task: 'video',
@@ -13326,7 +13433,7 @@ describe('Patch lifecycle', () => {
     });
     await mountWith(snapshot);
     await waitFor(() => expect(api.prepareVideoComparison).toHaveBeenCalled());
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
     await pause(600);
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
     expect(document.querySelector('.patch-frame')).toBeNull();
@@ -13448,7 +13555,7 @@ describe('Patch, two models', () => {
     api.requestPatchPreview.mockClear();
     // A settings change starts the 400 ms wait of both slots; closing ends it.
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
-    await user.click(screen.getByRole('button', { name: 'Preview' }));
+    await user.click(screen.getByRole('button', { name: 'Preview on photo' }));
     await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
     await new Promise((resolve) => setTimeout(resolve, 700));
@@ -15239,7 +15346,7 @@ describe('Dust & scratches', () => {
 
   it('ticking a photo without paint stores the step and opens painting with focus on Paint', async () => {
     const user = await mountWith(scratchedSnapshot());
-    expect(screen.getByRole('button', { name: 'Preview' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Preview on photo' })).toBeTruthy();
     await user.click(box()!);
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
@@ -15251,7 +15358,7 @@ describe('Dust & scratches', () => {
     const paint = within(toolbar()!).getByRole('radio', { name: 'Paint' });
     await waitFor(() => expect(document.activeElement).toBe(paint));
     expect(paint.getAttribute('aria-checked')).toBe('true');
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
     expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
     expect(value()!.textContent?.trim()).toBe('Paint…');
     expect(value()!.title).toBe('Paint over the marks on this photo');
@@ -15513,7 +15620,7 @@ describe('Dust & scratches', () => {
     await press('Escape');
     await waitFor(() => expect(toolbar()).toBeNull());
     // Painting started and ended: the preview is closed and nothing asks again by itself.
-    const button = screen.getByRole('button', { name: 'Preview' });
+    const button = screen.getByRole('button', { name: 'Preview on photo' });
     expect(button.getAttribute('aria-pressed')).toBe('false');
     // The host saved more paint; the reopened preview asks with the new mask.
     const painted = ticked(scratchedSnapshot([2]));

@@ -28,7 +28,8 @@ const patchScenario = {
 const tabKey = (browserName: string) =>
   browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
 
-const previewButton = (page: Page) => page.getByRole('button', { name: 'Preview', exact: true });
+const previewButton = (page: Page) =>
+  page.getByRole('button', { name: 'Preview on photo', exact: true });
 const patchBar = (page: Page) => page.getByRole('group', { name: 'Preview on photo' });
 const chips = (page: Page) => patchBar(page).getByRole('group', { name: 'Step the preview shows' });
 const frame = (page: Page) => page.getByTestId('patch-frame');
@@ -68,18 +69,21 @@ async function turnOn(page: Page) {
 }
 
 test.describe('preview patch', () => {
-  test('Preview turns the patch on, saves it and it stays on', async ({ page }) => {
+  test('Preview on photo opens the preview, it stays through other work, and the button closes it', async ({
+    page,
+  }) => {
     await openApp(page, patchScenario);
     await showPane(page, 'preview');
     const button = previewButton(page);
     await expect(button).toHaveAttribute('aria-pressed', 'false');
     await expect(button).toHaveAttribute(
       'title',
-      'Show what the ticked fixes do on a part of this photo',
+      'Shows what the ticked fixes and the size do on a part of this photo (P)',
     );
     await expect(patchBar(page)).toHaveCount(0);
     await button.click();
     await expect(button).toHaveAttribute('aria-pressed', 'true');
+    await expect(button).toHaveAttribute('title', 'Close the preview (P or Esc)');
     await expect(patchBar(page)).toBeVisible();
     await expect(frame(page)).toBeVisible();
     expect(await hostCalls(page, 'set_preference')).toContainEqual(
@@ -489,7 +493,7 @@ test.describe('preview patch, lifecycle', () => {
       });
   });
 
-  test('an answer for the first photo shows nothing on the second', async ({ page }) => {
+  test('a second photo has no square and no request', async ({ page }) => {
     await openApp(page, { ...patchScenario, photos: 2, patch: { delayMs: 500 } });
     await turnOn(page);
     await expect.poll(async () => (await requests(page)).length).toBe(1);
@@ -497,13 +501,43 @@ test.describe('preview patch, lifecycle', () => {
     await showPane(page, 'media');
     await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
     await showPane(page, 'preview');
+    // Another file ends the preview: no bar, no square, not pressed, and nothing is asked for.
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
+    await page.waitForTimeout(1200);
+    expect(await requests(page)).toHaveLength(1);
+    expect(await hostCalls(page, 'cancel_patch_preview')).not.toHaveLength(0);
+    // The button opens it on the second photo, with a square of its own.
+    await previewButton(page).click();
+    await expect(frame(page)).toBeVisible();
     await expect.poll(async () => (await requests(page)).at(-1)?.mediaId).toBe('photo-2');
-    // Photo 1's run was replaced; whatever the frame shows now comes from photo 2's own run.
-    await expect(frame(page).locator('img')).toHaveCount(0);
-    await expect(frame(page).locator('img')).toHaveCount(1);
-    expect((await requests(page)).filter((request) => request.mediaId === 'photo-2')).toHaveLength(
-      1,
-    );
+  });
+
+  test('P opens and closes the preview, and Esc closes it', async ({ page }) => {
+    await openApp(page, patchScenario);
+    await showPane(page, 'preview');
+    await page.locator('.canvas-well').hover();
+    await page.keyboard.press('p');
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
+    await expect(frame(page)).toBeVisible();
+    await page.keyboard.press('p');
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect(patchBar(page)).toHaveCount(0);
+    await page.keyboard.press('p');
+    await expect(patchBar(page)).toBeVisible();
+    // The tip of the bar takes the first Esc.
+    await patchBar(page).getByRole('button', { name: 'About Preview on photo' }).focus();
+    await expect(page.getByRole('tooltip')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('tooltip')).toBeHidden();
+    await expect(patchBar(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    // One request for each time it was opened, none for the time it was closed.
+    await page.waitForTimeout(700);
+    expect(await requests(page)).toHaveLength(2);
   });
 
   test('a job closes the preview and no request follows job_completed', async ({ page }) => {
@@ -533,6 +567,89 @@ test.describe('preview patch, lifecycle', () => {
     await expect(patchBar(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
     expect(await requests(page)).toHaveLength(1);
+  });
+
+  test('after a job with a result one click opens the preview', async ({ page }) => {
+    const job = 'job-photo-1';
+    const steps = [
+      { kind: 'restore', fix: 'jpeg', model_id: 'fbcnn_color' },
+      { kind: 'restore', fix: 'colour', model_id: 'ddcolor_modelscope' },
+      { kind: 'restore', fix: 'noise', model_id: 'scunet_color_real_gan' },
+      { kind: 'upscale', fix: '', model_id: 'span_photo_x4' },
+    ] as const;
+    await openApp(page, {
+      ...ready,
+      photos: 1,
+      running: true,
+      pairs: true,
+      features: [...FEATURES, 'stage_results'],
+      settings: {
+        ...ready.settings,
+        output_scale: 4,
+        fix_stages: steps
+          .filter((step) => step.fix)
+          .map((step) => ({ fix: step.fix, model_id: step.model_id })),
+      },
+      jobSteps: steps.map((step, index) => ({
+        ...step,
+        state: index === 0 ? ('running' as const) : ('waiting' as const),
+      })),
+    });
+    await showPane(page, 'preview');
+    for (const [index, step] of steps.entries()) {
+      const data = { job_id: job, stage_index: index, stage_count: steps.length };
+      await emit(page, 'worker-message', {
+        type: 'stage_started',
+        data: { ...data, step: step.kind, fix: step.fix },
+      });
+      await emit(page, 'worker-message', {
+        type: 'stage_result',
+        data: {
+          ...data,
+          step: step.kind,
+          fix: step.fix,
+          skipped: false,
+          note: '',
+          image_path: `/fixture/steps/${job}/${index}.png`,
+        },
+      });
+      await emit(page, 'worker-message', { type: 'stage_completed', data });
+    }
+    await emit(page, 'worker-message', {
+      type: 'job_completed',
+      data: { job_id: job, output_path: `/fixture/results/${job}.png` },
+    });
+    // The result opens in Split with its steps and its view switch; nothing asks for a preview.
+    const stepChips = page.getByRole('group', { name: 'Result after each step' });
+    const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+    await expect(stepChips).toBeVisible();
+    await expect(views.getByRole('radio', { name: 'Split' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await expect(previewButton(page)).toBeEnabled();
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await page.waitForTimeout(500);
+    expect(await requests(page)).toHaveLength(0);
+
+    // One click: the square, on the Original, and the head keeps the file and the button only.
+    await previewButton(page).click();
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
+    await expect(patchBar(page)).toBeVisible();
+    await expect(frame(page)).toBeVisible();
+    await expect(stepChips).toHaveCount(0);
+    await expect(views).toHaveCount(0);
+    await expect(page.getByRole('slider', { name: 'Before and after comparison' })).toHaveCount(0);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+
+    // Esc: gone, with the result's own controls back.
+    await page.locator('.canvas-well').hover();
+    await page.keyboard.press('Escape');
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect(stepChips).toBeVisible();
+    await expect(views).toBeVisible();
   });
 
   test('a request the host refuses shows as failed and Try again asks once more', async ({

@@ -137,7 +137,7 @@ for (const [width, height] of SIZES)
       await page.setViewportSize({ width, height });
       await openApp(page, scenario);
       await showPane(page, 'preview');
-      await page.getByRole('button', { name: 'Preview', exact: true }).click();
+      await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
       const bar = page.getByRole('group', { name: 'Preview on photo' });
       await expect(bar).toBeVisible();
       await expect(

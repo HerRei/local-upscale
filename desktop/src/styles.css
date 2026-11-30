@@ -1990,6 +1990,10 @@ input:focus-visible {
   top: 14px;
   pointer-events: none;
 }
+/* The preview's bar sits where this label is and names what shows with its own chips. */
+.canvas-well:has(.patch-bar) .original-chip {
+  display: none;
+}
 .step-label {
   position: absolute;
   z-index: 6;
@@ -5761,18 +5765,13 @@ label.setting-label {
   color: var(--text);
 }
 .patch-toggle[aria-pressed='true'] {
+  border-color: var(--accent);
   background: var(--raised);
   color: var(--text);
 }
 .patch-toggle:disabled {
   cursor: default;
   opacity: 0.4;
-}
-.patch-toggle .activity-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
 }
 .patch-layer {
   position: absolute;

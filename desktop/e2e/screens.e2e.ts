@@ -760,7 +760,7 @@ test.describe('screens @visual', () => {
   const finishedPatch = async (page: Page) => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
-    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
     await expect(
       page.getByRole('group', { name: 'Preview on photo' }).getByRole('button', { name: '4×' }),
     ).toHaveAttribute('aria-pressed', 'true');
@@ -773,6 +773,30 @@ test.describe('screens @visual', () => {
     await shoot(page, 'patch-ready');
   });
 
+  test('the preview patch after a job with a result: the head keeps the file and the button', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...stepsScenario,
+      features: [...(ready.features ?? []), 'patch_preview'],
+      finished: true,
+      outputs: { 1: [{ id: 'job-steps', label: 'SPAN ×4', quality: 'Quick', seconds: 40 }] },
+      lastSteps: {
+        job_id: 'job-steps',
+        media_id: 'photo-1',
+        steps: stepKinds.map((step, index) => ({ ...step, state: 'done', kept: index < 3 })),
+      },
+    });
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await showPane(page, 'preview');
+    await expect(page.getByRole('group', { name: 'Result after each step' })).toBeVisible();
+    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
+    await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
+    await expect(page.getByRole('group', { name: 'Result after each step' })).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    await shoot(page, 'patch-after-job');
+  });
+
   test('the preview patch waiting for a click', async ({ page }) => {
     await openApp(page, {
       ...patchScenario,
@@ -780,7 +804,7 @@ test.describe('screens @visual', () => {
     });
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
-    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
     await expect(page.getByRole('button', { name: /^Update preview/ })).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-update');
@@ -794,7 +818,7 @@ test.describe('screens @visual', () => {
     });
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
-    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
     const bar = page.getByRole('group', { name: 'Preview on photo' });
     await expect(bar.getByRole('button', { name: /^Update preview/ })).toBeVisible();
     await expect(
