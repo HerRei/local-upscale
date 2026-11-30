@@ -45,18 +45,11 @@ impl PluginToken {
         Self::parse(text).expect("a test token is 64 lowercase hex digits")
     }
 
-    /// Whether `claimed` is this token. Every byte is compared, whatever differs first, so
-    /// the time taken says nothing about how much of a guess was right.
+    /// Whether `claimed` is this token, compared in constant time (`subtle`).
     pub fn matches(&self, claimed: &str) -> bool {
+        use subtle::ConstantTimeEq;
         let (expected, claimed) = (self.0.as_bytes(), claimed.as_bytes());
-        if expected.len() != claimed.len() {
-            return false;
-        }
-        let difference = expected
-            .iter()
-            .zip(claimed)
-            .fold(0u8, |difference, (a, b)| difference | (a ^ b));
-        std::hint::black_box(difference) == 0
+        expected.len() == claimed.len() && bool::from(expected.ct_eq(claimed))
     }
 }
 
@@ -66,31 +59,77 @@ pub fn account_folder() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("LocalSR").join("next"))
 }
 
-/// The token in `next_root`, or `None` when there is none or it is damaged.
+/// Open without following a link at the name: a link is refused (macOS, Linux) or opened as
+/// itself, which is not a plain file (Windows).
+fn open_no_follow(options: &mut fs::OpenOptions, path: &Path) -> std::io::Result<fs::File> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    options.open(path)
+}
+
+/// On macOS and Linux: the file belongs to this user and nobody else may read or write it.
+/// On Windows the profile folder is the user's own.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn private_to_user(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    metadata.mode() & 0o077 == 0 && metadata.uid() == user
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn private_to_user(_metadata: &fs::Metadata) -> bool {
+    true
+}
+
+/// The token in `next_root`, or `None` when there is none, it is damaged, it is a link, or
+/// (macOS, Linux) someone else owns it or may read it. Checked on the open file.
 pub fn load(next_root: &Path) -> Option<PluginToken> {
-    let path = next_root.join(TOKEN_FILE);
-    let metadata = fs::symlink_metadata(&path).ok()?;
-    if !metadata.file_type().is_file() || metadata.len() > 1024 {
+    use std::io::Read;
+    let file = open_no_follow(
+        fs::OpenOptions::new().read(true),
+        &next_root.join(TOKEN_FILE),
+    )
+    .ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > 1024 || !private_to_user(&metadata) {
         return None;
     }
-    PluginToken::parse(&fs::read_to_string(&path).ok()?)
+    let mut text = String::new();
+    file.take(1024).read_to_string(&mut text).ok()?;
+    PluginToken::parse(&text)
 }
 
 /// The token in `next_root`, made the first time: random, and readable only by the user
-/// on macOS and Linux (on Windows the profile folder is the user's own). A damaged file is
-/// replaced. When two starts make one at the same moment, both use the file that was kept.
+/// on macOS and Linux (on Windows the profile folder is the user's own). A damaged, linked or
+/// readable-by-others file is replaced. The new token is written to a file of its own and then
+/// linked to the token's name, which fails when another start published one meanwhile: that
+/// one is kept, and both starts use it.
 pub fn ensure(next_root: &Path) -> Option<PluginToken> {
     if let Some(token) = load(next_root) {
         return Some(token);
     }
     let path = next_root.join(TOKEN_FILE);
     match fs::symlink_metadata(&path) {
-        // Damaged, or not a plain file: removed (a link itself, never what it points to).
+        // Unusable: removed (a link itself, never what it points to).
         Ok(_) => fs::remove_file(&path).ok()?,
         Err(error) if error.kind() == ErrorKind::NotFound => {}
         Err(_) => return None,
     }
     let token = random_token()?;
+    let temporary = next_root.join(format!(
+        ".{TOKEN_FILE}.{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -98,12 +137,14 @@ pub fn ensure(next_root: &Path) -> Option<PluginToken> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    match options.open(&path) {
-        Ok(mut file) => {
-            file.write_all(token.0.as_bytes())
-                .and_then(|()| file.sync_all())
-                .ok()?;
-        }
+    let written = open_no_follow(&mut options, &temporary).and_then(|mut file| {
+        file.write_all(token.0.as_bytes())?;
+        file.sync_all()
+    });
+    let published = written.and_then(|()| fs::hard_link(&temporary, &path));
+    let _ = fs::remove_file(&temporary);
+    match published {
+        Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
         Err(_) => return None,
     }
@@ -176,6 +217,38 @@ mod tests {
             assert_ne!(made, PluginToken::for_test(&"a".repeat(64)));
             assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "a".repeat(64));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_token_others_can_read_is_not_used_and_is_replaced() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(TOKEN_FILE);
+        fs::write(&path, "a".repeat(64)).unwrap();
+        for mode in [0o644, 0o640, 0o604, 0o660] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(load(folder.path()), None, "{mode:o}");
+        }
+        let made = ensure(folder.path()).unwrap();
+        assert_ne!(made, PluginToken::for_test(&"a".repeat(64)));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn making_the_token_keeps_one_that_exists_and_leaves_no_temporary_file() {
+        let folder = tempfile::tempdir().unwrap();
+        let first = ensure(folder.path()).unwrap();
+        // A later start keeps the token that is there.
+        assert_eq!(ensure(folder.path()), Some(first));
+        let names: Vec<_> = fs::read_dir(folder.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [TOKEN_FILE]);
     }
 
     #[test]

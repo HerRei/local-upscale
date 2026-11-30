@@ -198,7 +198,8 @@ pub fn run() {
         }
         policy = launch_policy();
     }
-    let initial_intent = launch::parse_os_arguments(env::args_os().skip(1), &cwd, &policy).intent;
+    let initial_intents =
+        launch::parse_os_arguments(env::args_os().skip(1), &cwd, &policy).intents();
 
     // A crash during an executable swap is rolled back before anything opens the profile.
     if updates::recover_interrupted_update() {
@@ -209,7 +210,7 @@ pub fn run() {
         engine_payload::recover_beside(&executable);
     }
 
-    let application = match build_application(initial_intent, parsed.smoke_test) {
+    let application = match build_application(initial_intents, parsed.smoke_test) {
         Ok(application) => application,
         Err(error) if hand_off::is_hand_off_failure(&error) => {
             recover_from_failed_hand_off(&error, restarted)
@@ -253,8 +254,8 @@ pub fn run() {
                     };
                     let state = state.inner().clone();
                     let policy = launch_policy();
-                    let intent = launch::intent_for_opened_paths(&paths, &policy);
-                    enqueue_launch_intent(&app, &state, intent, &policy);
+                    let intents = launch::intents_for_opened_paths(&paths, &policy);
+                    enqueue_launch_intents(&app, &state, intents, &policy);
                 });
             } else if let Ok(mut early) = EARLY_OPENED_PATHS.lock() {
                 early.push(paths);
@@ -308,7 +309,10 @@ fn run_immediate_action(action: ImmediateAction) -> Option<i32> {
 
 /// The app. Build it at most once per process: the event loop it creates cannot be
 /// created again (see `hand_off`).
-fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::Result<tauri::App> {
+fn build_application(
+    initial_intents: Vec<LaunchIntent>,
+    smoke_test: bool,
+) -> tauri::Result<tauri::App> {
     let context = app_context();
     tauri::Builder::default()
         // This plugin must be registered first. A second file-manager launch
@@ -337,22 +341,17 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
                 &app.package_info().version.to_string(),
             );
             let policy = launch_policy();
-            if !initial_intent.is_empty() {
-                let mut intent = initial_intent.clone();
-                state.grants.grant_launch_files(&intent.files);
-                run_report::handle_launch(&state, &mut intent, &policy);
+            for intent in initial_intents.clone() {
+                let intent = accept_launch_intent(&state, intent, &policy);
                 lock(&state.launch_intents)?.push(intent);
             }
             #[cfg(target_os = "macos")]
             if let Ok(mut early) = EARLY_OPENED_PATHS.lock() {
                 for paths in early.drain(..) {
-                    let mut intent = launch::intent_for_opened_paths(&paths, &policy);
-                    if intent.is_empty() {
-                        continue;
+                    for intent in launch::intents_for_opened_paths(&paths, &policy) {
+                        let intent = accept_launch_intent(&state, intent, &policy);
+                        lock(&state.launch_intents)?.push(intent);
                     }
-                    state.grants.grant_launch_files(&intent.files);
-                    run_report::handle_launch(&state, &mut intent, &policy);
-                    lock(&state.launch_intents)?.push(intent);
                 }
             }
             app.manage(state.clone());
@@ -549,7 +548,7 @@ fn single_instance(identifier: &str) -> tauri::plugin::TauriPlugin<tauri::Wry> {
             let policy = launch_policy();
             let parsed = parse_forwarded_arguments(argv, &cwd, &policy);
             if parsed.action == ImmediateAction::Run {
-                enqueue_launch_intent(&app, &state, parsed.intent, &policy);
+                enqueue_launch_intents(&app, &state, parsed.intents(), &policy);
             }
         });
     });
@@ -595,22 +594,37 @@ fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str, policy: &LaunchPolicy
     launch::parse_os_arguments(arguments, Path::new(cwd), policy)
 }
 
-fn enqueue_launch_intent(
-    app: &tauri::AppHandle,
+/// Grant a launch's files and set up its output folders and result file. A run file's files
+/// are granted one by one, never as a folder, even if one has become a folder since.
+fn accept_launch_intent(
     state: &Arc<AppState>,
     mut intent: LaunchIntent,
     policy: &LaunchPolicy,
-) {
-    if intent.is_empty() {
-        focus_main_window(app);
-        return;
+) -> LaunchIntent {
+    if intent.from_request_file {
+        state.grants.grant_media_files(&intent.files);
+    } else {
+        state.grants.grant_launch_files(&intent.files);
     }
-    state.grants.grant_launch_files(&intent.files);
     run_report::handle_launch(state, &mut intent, policy);
-    if let Ok(mut pending) = state.launch_intents.lock() {
-        pending.push(intent);
+    intent
+}
+
+fn enqueue_launch_intents(
+    app: &tauri::AppHandle,
+    state: &Arc<AppState>,
+    intents: Vec<LaunchIntent>,
+    policy: &LaunchPolicy,
+) {
+    if !intents.is_empty() {
+        for intent in intents {
+            let intent = accept_launch_intent(state, intent, policy);
+            if let Ok(mut pending) = state.launch_intents.lock() {
+                pending.push(intent);
+            }
+        }
+        let _ = app.emit("launch-intent-available", ());
     }
-    let _ = app.emit("launch-intent-available", ());
     focus_main_window(app);
 }
 

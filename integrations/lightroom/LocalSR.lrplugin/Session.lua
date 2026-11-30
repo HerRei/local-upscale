@@ -72,16 +72,29 @@ function Session.run(deps, options)
   end
   local written, writeMessage = deps.writeText(runFile, RunFile.serialize(request))
   if not written then
+    deps.deleteFile(runFile)
     return { outcome = 'invalid', imported = 0, problems = problems, message = writeMessage or 'The request file could not be written.' }
+  end
+
+  -- The request carries LocalSR's token: it is deleted as soon as LocalSR has answered, and
+  -- on every way out that ends the wait.
+  local requestDeleted = false
+  local function deleteRequest()
+    if not requestDeleted then
+      requestDeleted = true
+      deps.deleteFile(runFile)
+    end
   end
 
   progress.setCaption('Opening LocalSR\226\128\166')
   local commands, commandMessage = Launch.commands(deps.platform, runFile, options.appPath)
   if not commands then
+    deleteRequest()
     return { outcome = 'launch-failed', imported = 0, problems = problems, message = commandMessage }
   end
   local launched, launchMessage = Launch.run(deps.execute, commands)
   if not launched then
+    deleteRequest()
     return { outcome = 'launch-failed', imported = 0, problems = problems, message = launchMessage }
   end
 
@@ -99,7 +112,7 @@ function Session.run(deps, options)
         elseif not Results.isImportable(item.output) then
           problems[#problems + 1] = { source = item.source, message = Results.unsupportedMessage(item.output) }
         else
-          local ok, message = deps.importResult(input.photo, item.output, stack)
+          local ok, message = deps.importResult(input.photo, Paths.plain(item.output), stack)
           if ok then
             importedCount = importedCount + 1
           else
@@ -117,6 +130,7 @@ function Session.run(deps, options)
     now = deps.now,
     isCancelled = function() return progress.isCanceled() end,
     onUpdate = function(current)
+      deleteRequest()
       local summary = Report.summarize(current)
       progress.setPortion(summary.ended, summary.total)
       if current.state == 'waiting' then
@@ -127,6 +141,7 @@ function Session.run(deps, options)
       importUsable(current)
     end,
   }, { ackTimeout = options.ackTimeout, poll = options.poll })
+  deleteRequest()
 
   if outcome == 'cancelled' then
     return { outcome = outcome, imported = importedCount, problems = problems,
@@ -148,7 +163,6 @@ function Session.run(deps, options)
       deps.deleteFile(input.path)
     end
   end
-  deps.deleteFile(runFile)
   deps.deleteFile(resultFile)
 
   local message = importedCount .. ' of ' .. #inputs .. ' photos enhanced.'

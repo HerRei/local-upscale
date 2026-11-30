@@ -99,3 +99,15 @@ test('the plugin token is read from LocalSR\'s profile, and anything else is no 
   });
   assert.equal(await missing.readToken(), null);
 });
+
+test('the token is looked for in the Local AppData folder the environment names', async () => {
+  const urls = [];
+  const adapter = createAdapter({
+    photoshop: { app: {}, core: {}, action: {} },
+    uxp: { shell: {}, storage: { localFileSystem: { getEntryWithUrl: async (url) => { urls.push(url); throw new Error('none'); } } } },
+    os: { platform: () => 'win32', homedir: () => 'C:\\Users\\me' },
+    env: { LOCALAPPDATA: 'E:\\Local' },
+  });
+  assert.equal(await adapter.readToken(), null);
+  assert.deepEqual(urls, ['file:/E:/Local/LocalSR/next/plugin-token']);
+});

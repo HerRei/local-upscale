@@ -41,6 +41,8 @@ minisign-verify = "0.3"
 # Already built for rustls; used directly for HMAC-SHA256 and random keys.
 ring = "0.17"
 semver = "1"
+# Already built for the digest crates: the constant-time comparison of the plugin token.
+subtle = "2.6"
 tempfile = "3.23.0"
 tauri-plugin-dialog = "2.8.4"
 # Already built for tauri-plugin-dialog, with its features: the system message a portable

@@ -54,6 +54,10 @@ pub struct ResultUi {
     pub recipe_name: String,
     #[serde(default)]
     pub fixes: Vec<String>,
+    /// The result went to an output folder a launch asked for (`run_report.rs`); a retry
+    /// never goes there again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub launch_folder: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]

@@ -914,6 +914,7 @@ pub fn build_start_input(
             content: settings.content.clone(),
             recipe_name: request.recipe_name.to_owned(),
             fixes: settings.fixes.clone(),
+            launch_folder: false,
         }),
         media_ids: request.media_ids.clone(),
         launch_ids: Vec::new(),

@@ -5,31 +5,35 @@ const { MAX_RECIPE_NAME } = require('./runfile');
 
 /**
  * LocalSR's profile folder: the one an installed copy uses. A portable copy keeps its own
- * beside itself, which the plugin cannot find.
+ * beside itself, which the plugin cannot find. On Windows `localAppData` (the LOCALAPPDATA
+ * folder, when the runtime tells it) wins over the default under the home folder.
  */
-function profileFolder(platform, home) {
-  if (platform === 'win32') return `${home.replace(/[\\/]+$/, '')}\\AppData\\Local\\LocalSR\\next`;
+function profileFolder(platform, home, localAppData) {
+  if (platform === 'win32') {
+    const base = localAppData || `${home.replace(/[\\/]+$/, '')}\\AppData\\Local`;
+    return `${base.replace(/[\\/]+$/, '')}\\LocalSR\\next`;
+  }
   if (platform === 'darwin') return `${home.replace(/\/+$/, '')}/Library/Application Support/LocalSR/next`;
   return null;
 }
 
-function inProfile(platform, home, name) {
-  const folder = profileFolder(platform, home);
+function inProfile(platform, home, localAppData, name) {
+  const folder = profileFolder(platform, home, localAppData);
   if (!folder) return null;
   return `${folder}${platform === 'win32' ? '\\' : '/'}${name}`;
 }
 
 /** Where LocalSR keeps its settings. */
-function settingsPath(platform, home) {
-  return inProfile(platform, home, 'settings.json');
+function settingsPath(platform, home, localAppData) {
+  return inProfile(platform, home, localAppData, 'settings.json');
 }
 
 /**
  * Where LocalSR keeps the token that the plugin copies into its run files (LocalSR makes it
  * the first time it starts; docs/design/adobe-plugins.md, "Security").
  */
-function tokenPath(platform, home) {
-  return inProfile(platform, home, 'plugin-token');
+function tokenPath(platform, home, localAppData) {
+  return inProfile(platform, home, localAppData, 'plugin-token');
 }
 
 /** The names of the saved recipes, in LocalSR's order. Anything unreadable gives none. */

@@ -200,35 +200,63 @@ Lightroom or Photoshop.
 
 **The plugin token.** An installed LocalSR makes a random 256-bit secret the first time it
 starts, in its profile folder beside `settings.json` (`LocalSR/next/plugin-token`; on macOS and
-Linux readable only by the user, on Windows inside the user's own `AppData\Local`). The plugins
-read it, as they read the recipe names, and copy it into each run file as `plugin_token`. The
-host compares it with the file in constant time (`plugin_token.rs`) and reads the file again for
-every launch. A portable copy never makes a token (its data folder can be prepared by someone
-else, and the plugins do not look there); it accepts the account's token when an installed
-LocalSR made one.
+Linux readable only by the user, on Windows inside the user's own Local AppData). It is written
+to a file of its own (created new, 0600) and then linked to the token's name, which fails when
+another start published one meanwhile; that one is kept. On macOS and Linux a token file that
+someone else owns, that others may read or write, or that is a link is not used and is made
+anew; this is checked on the opened file. The plugins read it, as they read the recipe names
+(on Windows from the Local AppData folder the environment names, where the runtime tells it),
+and copy it into each run file as `plugin_token`. The host compares it in constant time
+(`subtle`, `plugin_token.rs`) and reads the file again for every launch. A portable copy never
+makes a token (its data folder can be prepared by someone else, and the plugins do not look
+there); it accepts the account's token when an installed LocalSR made one.
+
+The plugins write the run file into a session folder of their own in the user's temporary
+folder (Lightroom sets it to 0700 on macOS; UXP's temporary folder is the plugin's own) and
+delete it as soon as LocalSR's progress file appears, and on every other way out of the wait
+(LocalSR could not be opened, no answer, stopped, a newer file version), so the token does not
+stay on disk in a request.
+
+**One request per file.** Each run file is a request of its own: it is never merged with the
+other files of a command line or of a macOS open event, or with another run file. Its launch id
+is bound to its own files, its caps apply to it alone, and its progress file covers only its
+files. The window starts a launch's files by the media ids the host returns for them
+(`add_media`), never by comparing the paths it sent with the canonical paths the list keeps
+(on Windows `\\?\C:\…`), and a request none of whose files could be added starts nothing
+(never what is selected). An Edit start goes through the same launch-id check as any other.
 
 - **With the token** a run file is a request from a program running as the user: it may set
   `auto_start`, a preset or recipe, output folders and a result file, within the limits below.
-- **Without it** (missing or wrong) a run file only adds its files to the media list, as opening
-  those files with LocalSR does (the same media grants, `grant_launch_files`). No recipe or
-  preset, no output folder, no result file, no start; a launch that contains such a file never
-  starts by itself, even if its command line said `--auto-start`. The window says: "This
-  request file does not carry LocalSR's plugin token, so only its files were added. Nothing was
-  started, and no output folder or progress file from it is used."
+- **Without it** (missing, wrong, or of the wrong type) a run file only adds its files to the
+  media list: files that exist and are regular files, each granted as a single file. No
+  recipe or preset, no output folder, no result file, no start. The version, the files and the
+  token are read first and the other fields one by one after, so a field of the wrong type
+  never hides that the request was unsigned. The window says: "This request file does not carry
+  LocalSR's plugin token, so only its files were added. Nothing was started, and no output
+  folder or progress file from it is used." When its files could not be added (the queue is
+  busy, a file is not media), it says that instead, with the reason.
 
 **Limits that hold even with the token** (they keep a mistake or a stolen token small):
 
-- Network and device paths (`\\server\share`, `\\?\UNC\…`, `\\.\…`, `//server/share`) are
-  dropped from their text before any filesystem call (`grants::is_local`), in `files`,
-  `output_dir` and `result_file`; a run file that is itself on a share is not read.
-- A folder in `files` is dropped: a run file names files, so it cannot grant a whole folder
-  (`/` used to grant the whole disk as media).
+- Every path of a request, signed or not, is checked by its text before any filesystem call
+  (`launch::plain_path`), in `files`, `output_dir` and `result_file`, and the run file's own
+  path: no network or device prefix (`\\server\share`, `\\?\UNC\…`, `\\.\…`,
+  `//server/share`), no drive-relative path (`C:photo.tif`), no `:` after the drive (an
+  alternate data stream), no name ending in a dot or a space, and no reserved Windows device
+  name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, also with an extension such
+  as `NUL.tif`). The check runs on every platform.
+- A folder in `files` is dropped, and a request's files are granted one by one
+  (`grant_media_files`), never as a folder: one that becomes a folder after it was read grants
+  nothing inside it.
+- A run file is read once, from one open file, and never past 4 MiB: one that grows while it is
+  read is refused like a large one.
 - Output folders: see decision 3. They are made only when the launch's own start begins, used by
   that start only, and granted to nothing else; `/`, a drive, the home folder, hidden folders and
   system folders are refused.
 - The result file: only in the run file's folder or the temporary folder, only with the
   `.localsr-result.json` name, never written through a link (see "Result file").
-- At most 1000 files and 100 output folders per run file.
+- At most 1000 files and 100 output folders per run file, checked for each file on its own
+  before anything is queued.
 - Reading a request (the run file, its files and folders) happens on a thread of its own, one
   request after another, never on the window's thread (`lib.rs`, `on_launch_thread`). The
   request a fresh start brings is read before the window exists.
@@ -243,11 +271,26 @@ LocalSR made one.
   start of several files turns on batch mode; both are saved, as the same choice made by hand
   or through the Finder and Explorer actions is. Making them hold for that run only would need
   a run-only copy of the settings through the window's start path; not done in this version.
-- A link swapped into place between the check of an output folder and its use can still
-  redirect that use (the same limit `grants.rs` documents); the folder is checked again, by its
-  resolved path, when the start makes it.
-- A retry on the CPU of a job whose result went to a launch's folder is refused, because that
-  folder is not an output grant of the session.
+- All checks work on paths, not on open folders. Someone who can already write in the user's
+  folders can swap a folder of the request (or one above it, or one above the progress file) for
+  a link or a junction between the check and the use: when the start makes an output folder,
+  while a queued job waits, or between two writes of the progress file. The folder is checked
+  again, by its resolved path, when the start makes it, which narrows that window but does not
+  close it; closing it needs handle-relative file access (`openat`-style) through the engine's
+  output path as well. This needs local write access to the user's folders, which is outside the
+  threat model above (a file that arrives from elsewhere).
+- A path that looks local can still lead off the computer: a drive letter mapped to a network
+  share, or a local link to one. Only the text is checked before the first filesystem call.
+- A signed request may choose an output folder that is hidden by attribute but not by name, such
+  as `AppData` under the home folder on Windows: the plugin's user chose it, and only names
+  starting with `.` or `$` and the listed system folders are refused.
+- A retry on the CPU of a job whose result went to a launch's folder is refused with a message
+  (the job is marked in its `ui_json`); the photo is started again instead.
+- The request a fresh start brings is read on the main thread, before the window exists, and the
+  window's own `add_media` checks its files on the command's thread, as for any opened file.
+- When several launches arrive within a moment, the window collects their files into one start
+  (as it does for a multi-selection in Finder or Explorer); each launch's output folders still go
+  only to its own files, but the settings are the last ones applied.
 
 **Why the file association stays.** The association is what lets Photoshop's UXP open LocalSR
 at all (it cannot pass arguments). With the token, a run file from a download is no more than
@@ -320,10 +363,10 @@ Verified here, without the Adobe apps:
   nested, relative paths, per-file folders, too many files or folders), the macOS open-document
   path, the report composition and file replacement, the queue query, and the per-file output
   folder in the start command (`cargo test`). The example run and result files are shared with the plugin tests.
-- Lua (LuaJIT, 62 tests): the JSON reader and writer, argument and path quoting for macOS and
+- Lua (LuaJIT, 66 tests): the JSON reader and writer, argument and path quoting for macOS and
   Windows, the run file and the token, the launch commands, the result file reader and the wait
   loop, result matching, and the whole sequence against a stubbed Lightroom and a stubbed LocalSR.
-- JavaScript (Node's test runner, 47 tests): the same for UXP, a check of `manifest.json` against
+- JavaScript (Node's test runner, 51 tests): the same for UXP, a check of `manifest.json` against
   our reading of the manifest v5 rules, and the Photoshop calls against a stubbed Photoshop.
 - Security (`cargo test`): a run file without the token or with a wrong one only adds its files;
   network, device and folder entries are dropped; refused output folders (`/`, home, hidden,

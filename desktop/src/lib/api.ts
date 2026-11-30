@@ -141,7 +141,8 @@ export async function chooseCustomModel(): Promise<string | null> {
   return invoke<string | null>('choose_custom_model');
 }
 
-export const addMedia = (paths: string[], replace: boolean): Promise<void> =>
+/** Adds media; resolves with the ids of the items for `paths` (added or already listed). */
+export const addMedia = (paths: string[], replace: boolean): Promise<string[]> =>
   invoke('add_media', { paths, replace });
 export const selectMedia = (id: string): Promise<void> => invoke('select_media', { id });
 export const removeMedia = (id: string): Promise<void> => invoke('remove_media', { id });

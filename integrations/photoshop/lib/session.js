@@ -46,8 +46,20 @@ async function enhanceDocument(deps, options) {
   await deps.writeText(runFile, serializeRunFile(request));
 
   status('Opening LocalSR…', 0);
+  // The request carries LocalSR's token: it is deleted as soon as LocalSR has answered, and
+  // on every way out that ends the wait.
+  let requestDeleted = false;
+  const deleteRequest = async () => {
+    if (requestDeleted) return;
+    requestDeleted = true;
+    await deps.cleanup([runFile]);
+  };
+
   const launched = await deps.launch(runFile);
-  if (!launched.ok) return { outcome: 'launch-failed', opened: [], problems: [], message: launched.message };
+  if (!launched.ok) {
+    await deleteRequest();
+    return { outcome: 'launch-failed', opened: [], problems: [], message: launched.message };
+  }
 
   status('Waiting for LocalSR…', 0);
   const watched = await watchReport({
@@ -58,6 +70,7 @@ async function enhanceDocument(deps, options) {
     ackTimeoutMs: options.ackTimeoutMs,
     pollMs: options.pollMs,
     onUpdate: (report) => {
+      void deleteRequest();
       const summary = summarize(report);
       status(
         report.state === 'waiting'
@@ -67,6 +80,7 @@ async function enhanceDocument(deps, options) {
       );
     },
   });
+  await deleteRequest();
 
   if (watched.outcome === 'cancelled') {
     return { outcome: 'cancelled', opened: [], problems: [], message: 'Stopped waiting. LocalSR keeps working on the image; its result is in the folder shown in LocalSR.' };

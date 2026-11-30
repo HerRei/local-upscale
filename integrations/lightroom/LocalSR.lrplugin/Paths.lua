@@ -32,10 +32,22 @@ function Paths.extension(path)
   return extension and extension:lower() or ''
 end
 
+--- A Windows path in its plain form: LocalSR may report the extended form `\\?\C:\...`
+--- (or `\\?\UNC\server\share\...`), which Lightroom does not take.
+function Paths.plain(path)
+  if path:sub(1, 8):upper() == '\\\\?\\UNC\\' then
+    return '\\\\' .. path:sub(9)
+  elseif path:sub(1, 4) == '\\\\?\\' then
+    return path:sub(5)
+  end
+  return path
+end
+
 --- Windows paths compare without regard to case or slash style; others compare exactly
 --- (apart from doubled slashes).
 function Paths.same(a, b)
   local function normalise(path)
+    path = Paths.plain(path)
     local slashed = path:gsub('\\', '/'):gsub('/+', '/')
     if Paths.isWindowsPath(path) then
       return slashed:lower()

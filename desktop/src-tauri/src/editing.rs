@@ -214,6 +214,9 @@ pub struct StartEditInput {
     /// Absent or empty means `[media_id]`.
     #[serde(default)]
     pub media_ids: Vec<String>,
+    /// The launches whose own automatic start this is (`StartBatchInput::launch_ids`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_ids: Vec<String>,
     pub model_id: String,
     pub prompt: String,
     pub runtime_path: String,
@@ -1386,6 +1389,7 @@ mod tests {
         let mut input = StartEditInput {
             media_id: "image".into(),
             media_ids: Vec::new(),
+            launch_ids: Vec::new(),
             model_id: model.model_id.clone(),
             prompt: "Replace the background.".into(),
             runtime_path: "sd-cli".into(),

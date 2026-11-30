@@ -32,6 +32,13 @@ test('paths compare like the file system on each platform', function()
   eq(Paths.same('/tmp//a.tif', '/tmp/a.tif'), true)
 end)
 
+test('the extended Windows form LocalSR may report is the plain path', function()
+  eq(Paths.plain('\\\\?\\C:\\Photos\\a_upscaled_4x.png'), 'C:\\Photos\\a_upscaled_4x.png')
+  eq(Paths.plain('\\\\?\\UNC\\server\\share\\a.png'), '\\\\server\\share\\a.png')
+  eq(Paths.plain('/Users/me/a.png'), '/Users/me/a.png')
+  eq(Paths.same('\\\\?\\C:\\Temp\\A.tif', 'c:/temp/a.tif'), true)
+end)
+
 test('safe file names', function()
   eq(Paths.safeFileName('Holiday: 1/2.psd'), 'Holiday_ 1_2')
   eq(Paths.safeFileName('   ...  '), 'photo')

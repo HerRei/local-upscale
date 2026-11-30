@@ -4598,7 +4598,7 @@
     if (!ids.length) return;
     downloadedNote = '';
     if (settings.task === 'edit') {
-      await startEdit(ids);
+      await startEdit(ids, false, launchIds);
       return;
     }
     if (exportNeedsExternalFFmpeg(settings, snapshot.capabilities)) {
@@ -4652,7 +4652,7 @@
    * One edit per photo, in list order. The worker rechecks memory before each one loads the
    * bundle. `rest` continues the last batch (`Edit the other 3`), which keeps its record.
    */
-  async function startEdit(ids: string[], rest = false): Promise<void> {
+  async function startEdit(ids: string[], rest = false, launchIds: string[] = []): Promise<void> {
     if (!editModel || !editingDevice || !ids.length) return;
     rememberedFailureIds = [];
     startingJob = true;
@@ -4661,6 +4661,7 @@
       await api.startEdit({
         ...makeEditInput(ids[0], editModel, editingDevice.id),
         media_ids: ids,
+        ...(launchIds.length ? { launch_ids: launchIds } : {}),
       });
       if (!(rest && editBatch)) {
         editBatch =
@@ -5145,9 +5146,33 @@
 
   async function applyLaunchIntent(intent: LaunchIntent): Promise<void> {
     const previousIds = new Set(snapshot.media.map((media) => media.id));
+    // The host names the items it added or found for the request's files: their paths in the
+    // list are canonical and need not be spelled as the request spelled them.
+    let addedIds: string[] = [];
+    let addError: unknown = null;
     if (intent.files.length) {
-      await api.addMedia(intent.files, false);
+      try {
+        addedIds = await api.addMedia(intent.files, false);
+      } catch (error) {
+        addError = error;
+      }
       page = 'preview';
+      await refresh();
+    }
+    if (intent.untrusted_run_file && (addError !== null || !addedIds.length)) {
+      showModal(
+        'Request file opened',
+        `This request file does not carry LocalSR’s plugin token, so nothing was started. Its files could not be added${addError === null ? '.' : `: ${String(addError)}`}`,
+      );
+      return;
+    }
+    if (addError !== null) throw addError;
+    const added = snapshot.media.filter((media) => !previousIds.has(media.id));
+    const requested = intent.files.length
+      ? snapshot.media.filter((media) => addedIds.includes(media.id))
+      : added;
+    if (requested.length) {
+      await api.selectMedia(requested[0].id);
       await refresh();
     }
     if (intent.untrusted_run_file) {
@@ -5155,14 +5180,7 @@
         'Request file opened',
         'This request file does not carry LocalSR’s plugin token, so only its files were added. Nothing was started, and no output folder or progress file from it is used.',
       );
-    }
-    const added = snapshot.media.filter((media) => !previousIds.has(media.id));
-    const requested = intent.files.length
-      ? snapshot.media.filter((media) => intent.files.includes(media.path))
-      : added;
-    if (requested.length) {
-      await api.selectMedia(requested[0].id);
-      await refresh();
+      return;
     }
 
     // Native/file-manager launches must reconcile persisted task state even
@@ -5185,6 +5203,7 @@
     await api.saveSettings(snapshot.settings);
 
     if (!intent.auto_start) return;
+    // A request whose files could not be added starts nothing, never what is selected now.
     const candidates = intent.files.length
       ? requested
       : settings.batch_mode

@@ -77,7 +77,9 @@ appears in Photoshop. A layer is placed as a smart object scaled to fit the canv
 
 Photos go from the Adobe app to LocalSR on your computer, in a temporary folder that the
 plugin deletes when the run is finished. Nothing is sent over the network; neither plugin
-collects data. They write one small request file and read one progress file in that folder.
+collects data. They write one small request file and read one progress file in that folder;
+the request file, which carries the plugin token, is deleted as soon as LocalSR has answered,
+or when the plugin stops waiting.
 
 ## For developers
 

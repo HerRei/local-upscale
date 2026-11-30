@@ -32,7 +32,7 @@ results are outside UXP's sandbox) and `launchProcess.extensions: [".localsr-run
 cd integrations/photoshop && node --test tests/*.test.js
 ```
 
-47 tests: paths for both systems, the request file and LocalSR's plugin token, the progress
+51 tests: paths for both systems, the request file and LocalSR's plugin token, the progress
 file and the wait loop (with a fake clock), the recipe list, the whole round trip against a fake Photoshop and
 LocalSR, the Photoshop calls against stubs, and a check of `manifest.json` against the
 manifest v5 rules as we read them (`tests/manifest_check.js`; not Adobe's validator).

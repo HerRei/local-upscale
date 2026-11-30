@@ -164,11 +164,12 @@ pub(crate) fn start_edit_checked(
     // Every photo is checked before anything is queued: one that cannot run refuses the batch.
     let photos = edit_photos(state, &input.photo_ids())?;
     let directory = prepare_output_directory(state, &input.output_directory)?;
-    check_room_for_ending(
-        &directory,
-        EDIT_NAME_ENDING.len() + 8,
-        platform_path_limit(),
-    )?;
+    // Photos that a launch (a plugin) asked to be saved in a folder of their own go there,
+    // checked as in `start_jobs_checked`.
+    let launch_folders = launch_output_directories(state, &input.photo_ids(), &input.launch_ids)?;
+    for folder in std::iter::once(&directory).chain(launch_folders.values()) {
+        check_room_for_ending(folder, EDIT_NAME_ENDING.len() + 8, platform_path_limit())?;
+    }
     let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
     // One job per photo in list order, each with its own id and output name, in one
     // transaction: all of them are queued or none.
@@ -177,7 +178,8 @@ pub(crate) fn start_edit_checked(
             .iter()
             .map(|media| -> AppResult<NewJob> {
                 let id = Uuid::new_v4().to_string();
-                let output = edit_output_path(&directory, &media.path, &id, platform_path_limit());
+                let folder = launch_folders.get(&media.id).unwrap_or(&directory);
+                let output = edit_output_path(folder, &media.path, &id, platform_path_limit());
                 let request = build_edit_request(
                     &id,
                     &media.path,
@@ -195,6 +197,7 @@ pub(crate) fn start_edit_checked(
                     id,
                     media_id: media.id.clone(),
                     request_json: serde_json::to_string(&request)?,
+                    // No mark for a launch's folder: an edit is never retried on the CPU.
                     ui_json: String::new(),
                 })
             })
@@ -531,21 +534,34 @@ pub fn add_media(
     app: AppHandle,
     paths: Vec<String>,
     replace: bool,
-) -> AppResult<()> {
+) -> AppResult<Vec<String>> {
     crate::updates::ensure_not_installing(&state)?;
     let _scheduler = lock(&state.scheduler)?;
-    for encoded in add_media_checked(&state, paths, replace)? {
+    let (to_probe, ids) = add_media_with_ids(&state, paths, replace)?;
+    for encoded in to_probe {
         let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
     }
     emit_state_changed(&app);
-    Ok(())
+    Ok(ids)
 }
 
+#[cfg(test)]
 pub(crate) fn add_media_checked(
     state: &AppState,
     paths: Vec<String>,
     replace: bool,
 ) -> AppResult<Vec<String>> {
+    Ok(add_media_with_ids(state, paths, replace)?.0)
+}
+
+/// Adds the media and returns the paths to probe and the ids of every added or already listed
+/// item, in order: the window starts a launch's files by these ids, never by comparing the
+/// paths it sent with the canonical paths the list keeps.
+fn add_media_with_ids(
+    state: &AppState,
+    paths: Vec<String>,
+    replace: bool,
+) -> AppResult<(Vec<String>, Vec<String>)> {
     crate::updates::ensure_not_installing(state)?;
     if paths.len() > MAX_MEDIA_ITEMS {
         return Err(AppError::Validation(
@@ -564,6 +580,7 @@ pub(crate) fn add_media_checked(
 
     let mut granted = Vec::with_capacity(normalized.len());
     let mut to_probe = Vec::new();
+    let mut ids = Vec::with_capacity(normalized.len());
     for (path, kind) in normalized {
         let encoded = path.to_string_lossy().into_owned();
         let name = path
@@ -571,14 +588,15 @@ pub(crate) fn add_media_checked(
             .and_then(|value| value.to_str())
             .unwrap_or("Media")
             .to_owned();
-        if lock(&state.database)?.insert_media(
-            &Uuid::new_v4().to_string(),
-            &encoded,
-            &name,
-            kind,
-        )? {
+        let id = Uuid::new_v4().to_string();
+        let database = lock(&state.database)?;
+        if database.insert_media(&id, &encoded, &name, kind)? {
             to_probe.push(encoded);
+            ids.push(id);
+        } else if let Some(existing) = database.get_media_by_path(&encoded)? {
+            ids.push(existing.id);
         }
+        drop(database);
         granted.push(path);
     }
     if replace {
@@ -586,7 +604,7 @@ pub(crate) fn add_media_checked(
     } else {
         state.grants.grant_media_files(&granted);
     }
-    Ok(to_probe)
+    Ok((to_probe, ids))
 }
 
 /// Adds a finished result as a new input and selects it. The result is named the way Reveal
@@ -1775,7 +1793,10 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     let output_directory = prepare_output_directory(state, &input.output_directory)?;
     check_output_room(&output_directory, &input, platform_path_limit())?;
     // Files that a launch (a plugin) asked to be saved in a folder of their own go there.
-    let launch_folders = launch_output_directories(state, &input)?;
+    let launch_folders = launch_output_directories(state, &input.media_ids, &input.launch_ids)?;
+    for folder in launch_folders.values() {
+        check_output_room(folder, &input, platform_path_limit())?;
+    }
     let selection = resolve_model_selection(state, &input)?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     let media = {
@@ -1883,6 +1904,11 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     }
     refuse_when_disk_is_short(&input, &selection, &runnable[0].0, &output_directory)?;
     let engine = lock(&state.engine)?.clone();
+    // A job whose result goes to a launch's folder is marked, so a retry never goes there.
+    let launch_ui_json = ui_json(Some(&ResultUi {
+        launch_folder: true,
+        ..input.ui.clone().unwrap_or_default()
+    }))?;
     let ui_json = ui_json(input.ui.as_ref())?;
     let media_ids: Vec<&str> = runnable.iter().map(|(item, ..)| item.id.as_str()).collect();
     lock(&state.database)?.admit_jobs(&media_ids, |reserved| {
@@ -1891,7 +1917,8 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             .map(
                 |(item, photo_input, photo_selection)| -> AppResult<NewJob> {
                     let job_id = Uuid::new_v4().to_string();
-                    let directory = launch_folders.get(&item.id).unwrap_or(&output_directory);
+                    let launch_folder = launch_folders.get(&item.id);
+                    let directory = launch_folder.unwrap_or(&output_directory);
                     let output = unique_output_path(directory, &item.path, photo_input, reserved);
                     let message = build_job_message_for_engine(
                         &job_id,
@@ -1906,7 +1933,11 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                         id: job_id,
                         media_id: item.id.clone(),
                         request_json: serde_json::to_string(&message)?,
-                        ui_json: ui_json.clone(),
+                        ui_json: if launch_folder.is_some() {
+                            launch_ui_json.clone()
+                        } else {
+                            ui_json.clone()
+                        },
                     })
                 },
             )
@@ -2448,6 +2479,13 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         .filter(|path| !path.trim().is_empty())
         .ok_or_else(|| AppError::Validation("The failed job has no output path.".into()))?
         .to_owned();
+    let from_launch =
+        serde_json::from_str::<ResultUi>(&source.ui_json).is_ok_and(|ui| ui.launch_folder);
+    if from_launch {
+        return Err(AppError::Validation(
+            "This job saved its result in the folder a plugin asked for, which is used only once. Start the photo again, from the plugin or in LocalSR.".into(),
+        ));
+    }
     let output_path = Path::new(&original_output);
     let output_parent = output_path
         .parent()
@@ -7150,12 +7188,13 @@ pub(crate) fn patch_plan(
 /// now; it must still resolve to the same place, so a link put there since is refused.
 fn launch_output_directories(
     state: &AppState,
-    input: &StartBatchInput,
+    media_ids: &[String],
+    launch_ids: &[String],
 ) -> AppResult<std::collections::HashMap<String, PathBuf>> {
     let paths = {
         let database = lock(&state.database)?;
-        let mut paths = Vec::with_capacity(input.media_ids.len());
-        for id in &input.media_ids {
+        let mut paths = Vec::with_capacity(media_ids.len());
+        for id in media_ids {
             if let Some(media) = database.get_media(id)? {
                 paths.push((id.clone(), media.path));
             }
@@ -7163,7 +7202,7 @@ fn launch_output_directories(
         paths
     };
     let asked = state.run_outputs.take(
-        &input.launch_ids,
+        launch_ids,
         &paths
             .iter()
             .map(|(_, path)| path.clone())
@@ -7172,9 +7211,7 @@ fn launch_output_directories(
     let mut folders = std::collections::HashMap::new();
     for (id, path) in paths {
         if let Some(folder) = asked.get(&path) {
-            let prepared = prepare_launch_folder(folder)?;
-            check_output_room(&prepared, input, platform_path_limit())?;
-            folders.insert(id, prepared);
+            folders.insert(id, prepare_launch_folder(folder)?);
         }
     }
     Ok(folders)

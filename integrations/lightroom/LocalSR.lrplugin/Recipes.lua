@@ -6,18 +6,22 @@ local RunFile = require 'RunFile'
 local Recipes = {}
 
 --- LocalSR's profile folder: the one an installed copy uses. A portable copy keeps its own
---- beside itself, which the plug-in cannot find. `home` is the user's home folder.
-function Recipes.profileFolder(platform, home)
+--- beside itself, which the plug-in cannot find. `home` is the user's home folder;
+--- `localAppData` the Local AppData folder the environment names on Windows (LOCALAPPDATA),
+--- which wins over the default under the home folder.
+function Recipes.profileFolder(platform, home, localAppData)
   if platform == 'win' then
-    return (home:gsub('[\\/]+$', '')) .. '\\AppData\\Local\\LocalSR\\next'
+    local base = (type(localAppData) == 'string' and localAppData ~= '') and localAppData
+      or (home:gsub('[\\/]+$', '') .. '\\AppData\\Local')
+    return (base:gsub('[\\/]+$', '')) .. '\\LocalSR\\next'
   elseif platform == 'mac' then
     return (home:gsub('/+$', '')) .. '/Library/Application Support/LocalSR/next'
   end
   return nil
 end
 
-local function inProfile(platform, home, name)
-  local folder = Recipes.profileFolder(platform, home)
+local function inProfile(platform, home, localAppData, name)
+  local folder = Recipes.profileFolder(platform, home, localAppData)
   if folder == nil then
     return nil
   end
@@ -25,14 +29,14 @@ local function inProfile(platform, home, name)
 end
 
 --- Where LocalSR keeps its settings.
-function Recipes.settingsPath(platform, home)
-  return inProfile(platform, home, 'settings.json')
+function Recipes.settingsPath(platform, home, localAppData)
+  return inProfile(platform, home, localAppData, 'settings.json')
 end
 
 --- Where LocalSR keeps the token that the plug-in copies into its run files (LocalSR makes
 --- it the first time it starts; docs/design/adobe-plugins.md, "Security").
-function Recipes.tokenPath(platform, home)
-  return inProfile(platform, home, 'plugin-token')
+function Recipes.tokenPath(platform, home, localAppData)
+  return inProfile(platform, home, localAppData, 'plugin-token')
 end
 
 --- The names of the saved recipes, in LocalSR's order, once each; only names LocalSR can

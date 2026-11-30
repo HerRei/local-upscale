@@ -9,7 +9,11 @@ const { fitPercent, placeDescriptor } = require('./placement');
 const { settingsPath, tokenPath } = require('./recipes');
 const { parseToken } = require('./runfile');
 
-function createAdapter({ photoshop, uxp, os }) {
+// The environment, where the runtime offers one: on Windows it names the Local AppData folder.
+const runtimeEnv = typeof process !== 'undefined' && process && process.env ? process.env : {};
+
+function createAdapter({ photoshop, uxp, os, env = runtimeEnv }) {
+  const localAppData = env.LOCALAPPDATA || '';
   const { app, core, action } = photoshop;
   const fs = uxp.storage.localFileSystem;
 
@@ -21,7 +25,7 @@ function createAdapter({ photoshop, uxp, os }) {
 
     /** The saved recipe names' source text, or null when the settings file is not there. */
     async readSettingsText() {
-      const path = settingsPath(os.platform(), os.homedir());
+      const path = settingsPath(os.platform(), os.homedir(), localAppData);
       if (!path) return null;
       try {
         const entry = await entryAt(path);
@@ -33,7 +37,7 @@ function createAdapter({ photoshop, uxp, os }) {
 
     /** LocalSR's plugin token, or null when LocalSR has not made one (or it is unreadable). */
     async readToken() {
-      const path = tokenPath(os.platform(), os.homedir());
+      const path = tokenPath(os.platform(), os.homedir(), localAppData);
       if (!path) return null;
       try {
         const entry = await entryAt(path);

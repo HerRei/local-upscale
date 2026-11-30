@@ -95,6 +95,10 @@ pub struct LaunchIntent {
     /// which names this id (`StartBatchInput::launch_ids`); no other start uses them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
+    /// The request came from a run file: its files are granted as single files only, never
+    /// as a folder (`GrantRegistry::grant_media_files`).
+    #[serde(skip)]
+    pub from_request_file: bool,
 }
 
 impl LaunchIntent {
@@ -226,50 +230,6 @@ pub fn usable_output_folder(path: &Path, policy: &LaunchPolicy) -> bool {
     !hidden(&names) && !SYSTEM_FOLDERS.contains(&first.to_lowercase().as_str())
 }
 
-/// A file of a run file: its path, or its path and the folder its result goes to.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum RunFileEntry {
-    Path(String),
-    WithFolder { path: String, output_dir: String },
-}
-
-impl RunFileEntry {
-    fn path(&self) -> &str {
-        match self {
-            Self::Path(path) | Self::WithFolder { path, .. } => path,
-        }
-    }
-
-    fn output_dir(&self) -> Option<&str> {
-        match self {
-            Self::Path(_) => None,
-            Self::WithFolder { output_dir, .. } => Some(output_dir),
-        }
-    }
-}
-
-/// The content of a run file. Unknown fields are ignored, so a later version can add some.
-#[derive(Debug, Default, Deserialize)]
-struct RunFile {
-    version: u32,
-    #[serde(default)]
-    files: Vec<RunFileEntry>,
-    #[serde(default)]
-    preset: Option<String>,
-    #[serde(default)]
-    recipe: Option<String>,
-    #[serde(default)]
-    auto_start: bool,
-    #[serde(default)]
-    result_file: Option<String>,
-    #[serde(default)]
-    output_dir: Option<String>,
-    /// The profile's plugin token (`plugin_token.rs`), copied in by a plugin.
-    #[serde(default)]
-    plugin_token: Option<String>,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ImmediateAction {
     #[default]
@@ -280,10 +240,24 @@ pub enum ImmediateAction {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedLaunch {
+    /// The files and flags of the command line itself.
     pub intent: LaunchIntent,
+    /// One request per run file, never merged with the command line or with each other.
+    pub requests: Vec<LaunchIntent>,
     pub action: ImmediateAction,
     pub smoke_test: bool,
     pub headless_smoke_test: bool,
+}
+
+impl ParsedLaunch {
+    /// Every request of the launch that asks for something: the command line's, then one
+    /// per run file.
+    pub fn intents(self) -> Vec<LaunchIntent> {
+        std::iter::once(self.intent)
+            .chain(self.requests)
+            .filter(|intent| !intent.is_empty())
+            .collect()
+    }
 }
 
 pub fn parse_os_arguments<I>(arguments: I, cwd: &Path, policy: &LaunchPolicy) -> ParsedLaunch
@@ -298,9 +272,9 @@ where
 }
 
 /// The request in a command line. The flags are trusted as the command line is (whoever
-/// can start a program can do more than this); a run file among the arguments is trusted
-/// only with the plugin token in `policy`. A launch that opened a run file without it never
-/// starts by itself.
+/// can start a program can do more than this) and apply to its own files only. Each run file
+/// among the arguments is a request of its own (`ParsedLaunch::requests`), trusted only with
+/// the plugin token in `policy`.
 pub fn parse_arguments(arguments: &[String], cwd: &Path, policy: &LaunchPolicy) -> ParsedLaunch {
     let mut parsed = ParsedLaunch::default();
     let mut index = 0;
@@ -308,7 +282,7 @@ pub fn parse_arguments(arguments: &[String], cwd: &Path, policy: &LaunchPolicy) 
     while index < arguments.len() {
         let value = &arguments[index];
         if positional_only {
-            push_file(&mut parsed.intent, value, cwd, policy);
+            push_file(&mut parsed, value, cwd, policy);
         } else {
             match value.as_str() {
                 "--" => positional_only = true,
@@ -338,13 +312,10 @@ pub fn parse_arguments(arguments: &[String], cwd: &Path, policy: &LaunchPolicy) 
                     }
                 }
                 value if value.starts_with('-') => {}
-                value => push_file(&mut parsed.intent, value, cwd, policy),
+                value => push_file(&mut parsed, value, cwd, policy),
             }
         }
         index += 1;
-    }
-    if parsed.intent.untrusted_run_file {
-        parsed.intent.auto_start = false;
     }
     parsed
 }
@@ -370,6 +341,9 @@ fn set_result_file(intent: &mut LaunchIntent, value: &str, base: &Path, policy: 
         return;
     }
     let path = absolute(value, base);
+    if !plain_path(&path.to_string_lossy()) {
+        return;
+    }
     let named_for_it = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -393,7 +367,8 @@ fn output_folder(value: &str, base: &Path, policy: &LaunchPolicy) -> Option<Stri
         return None;
     }
     let path = absolute(value, base);
-    usable_output_folder(&path, policy).then(|| path.to_string_lossy().into_owned())
+    (plain_path(&path.to_string_lossy()) && usable_output_folder(&path, policy))
+        .then(|| path.to_string_lossy().into_owned())
 }
 
 fn absolute(value: &str, base: &Path) -> PathBuf {
@@ -410,108 +385,201 @@ fn is_run_file(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case(RUN_FILE_EXTENSION))
 }
 
-/// Add what a run file asks for to `intent`. A file that cannot be read, is too large, is
-/// not JSON, is of another version or names too many files or folders adds nothing: the
-/// request is then empty, and LocalSR only comes to the front.
+/// Whether a path from a request names a plain local file or folder by its text alone, so that
+/// nothing reaches the filesystem for one that does not: no network share or device prefix
+/// (`grants::is_local`), no drive-relative path (`C:photo.tif`), no `:` after the drive (an
+/// alternate data stream), no name ending in a dot or a space, and no reserved Windows device
+/// name (`CON`, `NUL`, `COM1`, `LPT1`, …, also with an extension). Checked on every platform,
+/// as the same request file can be read on either.
+pub fn plain_path(text: &str) -> bool {
+    if text.is_empty() || text.contains('\0') || !grants::is_local(text) {
+        return false;
+    }
+    let rest = text.strip_prefix(r"\\?\").unwrap_or(text);
+    let bytes = rest.as_bytes();
+    let rest = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        if !matches!(bytes.get(2), Some(b'\\' | b'/')) {
+            return false;
+        }
+        &rest[2..]
+    } else {
+        rest
+    };
+    rest.split(['/', '\\'])
+        .filter(|name| !name.is_empty() && *name != "." && *name != "..")
+        .all(|name| {
+            !name.contains(':') && !name.ends_with(['.', ' ']) && !reserved_device_name(name)
+        })
+}
+
+fn reserved_device_name(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches(' ')
+        .to_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|number| {
+            matches!(
+                number,
+                "0" | "1"
+                    | "2"
+                    | "3"
+                    | "4"
+                    | "5"
+                    | "6"
+                    | "7"
+                    | "8"
+                    | "9"
+                    | "\u{b9}"
+                    | "\u{b2}"
+                    | "\u{b3}"
+            )
+        })
+    })
+}
+
+/// The bytes of a run file, read once from one open file and never more than the limit: a
+/// file that grows while it is read is refused like a large one.
+fn read_run_file(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_RUN_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_RUN_FILE_BYTES).then_some(bytes)
+}
+
+/// The request a run file holds, as a request of its own. A file that cannot be read, is too
+/// large, is not JSON, is of another version, or names too many files or folders asks for
+/// nothing: LocalSR only comes to the front.
 ///
-/// Without the plugin token (`policy`) only its files are added, as if they had been opened
-/// with LocalSR: no recipe or preset, no output folder, no result file, no start. A network
-/// or device path is dropped from its text, before anything touches it, and so is a folder.
-fn apply_run_file(intent: &mut LaunchIntent, path: &Path, policy: &LaunchPolicy) {
-    if !grants::is_local(&path.to_string_lossy()) {
-        return;
-    }
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return;
+/// The version, the files and the token are read first; the other fields only with the token,
+/// each on its own, so a field of the wrong type is ignored, not the request. Without the
+/// plugin token (`policy`) only the files are added, as if they had been opened with
+/// LocalSR: no recipe or preset, no output folder, no result file, no start
+/// (`push_request_entry` says which files).
+fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
+    let mut intent = LaunchIntent {
+        from_request_file: true,
+        ..LaunchIntent::default()
     };
-    if !metadata.is_file() || metadata.len() > MAX_RUN_FILE_BYTES {
-        return;
+    if !plain_path(&path.to_string_lossy()) {
+        return LaunchIntent::default();
     }
-    let Ok(bytes) = std::fs::read(path) else {
-        return;
+    let Some(run) = read_run_file(path)
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+    else {
+        return LaunchIntent::default();
     };
-    let Ok(run) = serde_json::from_slice::<RunFile>(&bytes) else {
-        return;
+    let Some(entries) = run["files"].as_array() else {
+        return LaunchIntent::default();
     };
-    if run.version != 1 || run.files.len() > MAX_RUN_FILE_ENTRIES {
-        return;
+    if run["version"].as_u64() != Some(1) || entries.len() > MAX_RUN_FILE_ENTRIES {
+        return LaunchIntent::default();
     }
+    // A file is a path, or an object with the path and the folder its result goes to.
+    let entries: Vec<(Option<&str>, Option<&str>)> = entries
+        .iter()
+        .map(|entry| match entry {
+            serde_json::Value::String(path) => (Some(path.as_str()), None),
+            other => (other["path"].as_str(), other["output_dir"].as_str()),
+        })
+        .collect();
     // Relative paths in the file are relative to the file, not to the working directory.
     let base = path.parent().unwrap_or_else(|| Path::new("."));
-    if !policy.trusts(run.plugin_token.as_deref()) {
+    if !policy.trusts(run["plugin_token"].as_str()) {
         intent.untrusted_run_file = true;
-        for entry in &run.files {
-            push_run_file_entry(intent, entry.path(), base);
+        for (file, _) in &entries {
+            if let Some(file) = file {
+                push_request_entry(&mut intent, file, base);
+            }
         }
-        return;
+        return intent;
     }
-    let folders: HashSet<&str> = run
-        .files
+    let folders: HashSet<&str> = entries
         .iter()
-        .filter_map(RunFileEntry::output_dir)
-        .chain(run.output_dir.as_deref())
+        .filter_map(|(_, folder)| *folder)
+        .chain(run["output_dir"].as_str())
         .collect();
     if folders.len() > MAX_RUN_FILE_FOLDERS {
-        return;
+        return LaunchIntent::default();
     }
-    for entry in &run.files {
-        let Some(file) = push_run_file_entry(intent, entry.path(), base) else {
+    for (file, folder) in &entries {
+        let Some(file) = file.and_then(|file| push_request_entry(&mut intent, file, base)) else {
             continue;
         };
-        if let Some(folder) = entry
-            .output_dir()
-            .and_then(|folder| output_folder(folder, base, policy))
-        {
+        if let Some(folder) = folder.and_then(|folder| output_folder(folder, base, policy)) {
             intent.output_dirs.insert(file, folder);
         }
     }
-    if let Some(preset) = &run.preset {
-        set_preset(intent, preset);
+    // A request none of whose files can be used asks for nothing: it must not start or
+    // set up what is selected now.
+    if intent.files.is_empty() {
+        return LaunchIntent::default();
     }
-    if let Some(recipe) = &run.recipe {
-        set_recipe(intent, recipe);
+    if let Some(preset) = run["preset"].as_str() {
+        set_preset(&mut intent, preset);
     }
-    if let Some(result_file) = &run.result_file {
-        set_result_file(intent, result_file, base, policy);
+    if let Some(recipe) = run["recipe"].as_str() {
+        set_recipe(&mut intent, recipe);
     }
-    if let Some(folder) = run
-        .output_dir
-        .as_deref()
+    if let Some(result_file) = run["result_file"].as_str() {
+        set_result_file(&mut intent, result_file, base, policy);
+    }
+    if let Some(folder) = run["output_dir"]
+        .as_str()
         .and_then(|folder| output_folder(folder, base, policy))
     {
         intent.output_dir = Some(folder);
     }
-    intent.auto_start |= run.auto_start;
+    intent.auto_start = run["auto_start"].as_bool().unwrap_or(false);
+    intent
 }
 
-/// A file named in a run file: a local path that is not a folder.
-fn push_run_file_entry(intent: &mut LaunchIntent, value: &str, base: &Path) -> Option<String> {
-    if !grants::is_local(value) || absolute(value, base).is_dir() {
+/// A file named in a run file: a plain local path (`plain_path`), never a folder. A request
+/// without the token may name only files that exist; one with the token may also name a file
+/// that is not there (the result file then reports it as not found).
+fn push_request_entry(intent: &mut LaunchIntent, value: &str, base: &Path) -> Option<String> {
+    let path = absolute(value, base);
+    if !plain_path(value) || !plain_path(&path.to_string_lossy()) {
+        return None;
+    }
+    let usable = match std::fs::metadata(&path) {
+        Ok(metadata) => metadata.is_file(),
+        Err(_) => !intent.untrusted_run_file,
+    };
+    if !usable {
         return None;
     }
     push_plain_file(intent, value, base)
 }
 
-/// The request for files the system opened with LocalSR (macOS hands them over as events,
-/// without arguments).
+/// The requests for files the system opened with LocalSR (macOS hands them over as events,
+/// without arguments): the plain files together, each run file on its own.
 #[cfg(any(target_os = "macos", test))]
-pub fn intent_for_opened_paths(paths: &[PathBuf], policy: &LaunchPolicy) -> LaunchIntent {
-    let mut intent = LaunchIntent::default();
+pub fn intents_for_opened_paths(paths: &[PathBuf], policy: &LaunchPolicy) -> Vec<LaunchIntent> {
+    let mut parsed = ParsedLaunch::default();
     for path in paths {
-        push_file(&mut intent, &path.to_string_lossy(), Path::new("/"), policy);
+        push_file(&mut parsed, &path.to_string_lossy(), Path::new("/"), policy);
     }
-    if intent.untrusted_run_file {
-        intent.auto_start = false;
-    }
-    intent
+    parsed.intents()
 }
 
-fn push_file(intent: &mut LaunchIntent, value: &str, cwd: &Path, policy: &LaunchPolicy) {
+fn push_file(parsed: &mut ParsedLaunch, value: &str, cwd: &Path, policy: &LaunchPolicy) {
     let path = absolute(value, cwd);
     if is_run_file(&path) {
-        apply_run_file(intent, &path, policy);
+        parsed.requests.push(request_of_run_file(&path, policy));
     } else {
-        push_plain_file(intent, value, cwd);
+        push_plain_file(&mut parsed.intent, value, cwd);
     }
 }
 
@@ -604,6 +672,17 @@ mod tests {
             parse_arguments(arguments, Path::new(cwd), &trusted())
         }
 
+        /// The one request of a launch that opened one run file (empty when it asked nothing).
+        fn request(parsed: ParsedLaunch) -> LaunchIntent {
+            assert!(parsed.intent.is_empty(), "{:?}", parsed.intent);
+            assert_eq!(parsed.requests.len(), 1);
+            parsed.requests.into_iter().next().unwrap()
+        }
+
+        fn request_of(run: &str) -> LaunchIntent {
+            request(parse(&[run.to_owned()], "/"))
+        }
+
         fn write_run_file(directory: &Path, name: &str, contents: &str) -> String {
             let path = directory.join(name);
             std::fs::write(&path, contents).unwrap();
@@ -617,6 +696,21 @@ mod tests {
                 name,
                 &format!(r#"{{"version":1,"plugin_token":"{TOKEN}",{fields}}}"#),
             )
+        }
+
+        fn photo(directory: &Path, name: &str) -> String {
+            let path = directory.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"x").unwrap();
+            path.to_string_lossy().into_owned()
+        }
+
+        fn trusted_intent(files: &[&str]) -> LaunchIntent {
+            LaunchIntent {
+                files: files.iter().map(|file| (*file).to_owned()).collect(),
+                from_request_file: true,
+                ..LaunchIntent::default()
+            }
         }
 
         #[test]
@@ -666,7 +760,7 @@ mod tests {
             assert_eq!(parsed.intent.output_dir, None);
             assert_eq!(parsed.intent.files.len(), 1);
             let parsed = parse(&strings(&["--result-file"]), "/w");
-            assert!(parsed.intent.is_empty());
+            assert!(parsed.intents().is_empty());
         }
 
         #[test]
@@ -692,8 +786,9 @@ mod tests {
             );
             let parsed = parse(&[run], "/elsewhere");
             let base = folder.path();
+            assert_eq!(parsed.action, ImmediateAction::Run);
             assert_eq!(
-                parsed.intent,
+                request(parsed),
                 LaunchIntent {
                     files: vec![
                         "/photos/a b.tif".to_owned(),
@@ -708,27 +803,30 @@ mod tests {
                             .into_owned()
                     ),
                     output_dir: Some(base.join("results").to_string_lossy().into_owned()),
-                    ..LaunchIntent::default()
+                    ..trusted_intent(&[])
                 }
             );
-            assert_eq!(parsed.action, ImmediateAction::Run);
         }
 
         /// A downloaded run file names the user's own folders relative to Downloads.
         #[test]
         fn a_run_file_without_the_token_only_adds_its_files() {
-            let folder = tempfile::tempdir().unwrap();
-            let fields = r#""files":["../Pictures/a.tif",{"path":"b.tif","output_dir":"../Dropbox/Shared"}],
+            let home = tempfile::tempdir().unwrap();
+            let downloads = home.path().join("Downloads");
+            std::fs::create_dir(&downloads).unwrap();
+            photo(home.path(), "Pictures/a.tif");
+            photo(&downloads, "b.tif");
+            let fields = r#""files":["../Pictures/a.tif",{"path":"b.tif","output_dir":"../Dropbox/Shared"},"missing.tif"],
                 "preset":"best","recipe":"Portraits","auto_start":true,
                 "result_file":"r.localsr-result.json","output_dir":"../Dropbox/Shared""#;
             let cases = [
                 write_run_file(
-                    folder.path(),
+                    &downloads,
                     "none.localsr-run",
                     &format!(r#"{{"version":1,{fields}}}"#),
                 ),
                 write_run_file(
-                    folder.path(),
+                    &downloads,
                     "wrong.localsr-run",
                     &format!(
                         r#"{{"version":1,"plugin_token":"{}",{fields}}}"#,
@@ -736,25 +834,31 @@ mod tests {
                     ),
                 ),
                 write_run_file(
-                    folder.path(),
+                    &downloads,
                     "short.localsr-run",
                     &format!(r#"{{"version":1,"plugin_token":"0123",{fields}}}"#),
                 ),
+                // A token of the wrong type, and privileged fields of the wrong type.
+                write_run_file(
+                    &downloads,
+                    "typed.localsr-run",
+                    r#"{"version":1,"plugin_token":7,"files":["../Pictures/a.tif",{"path":"b.tif","output_dir":3}],
+                    "auto_start":"yes","preset":["best"],"result_file":{}}"#,
+                ),
             ];
             for run in cases {
-                let parsed = parse(std::slice::from_ref(&run), "/");
-                let base = folder.path();
                 assert_eq!(
-                    parsed.intent,
+                    request_of(&run),
                     LaunchIntent {
                         files: vec![
-                            base.join("../Pictures/a.tif")
+                            downloads
+                                .join("../Pictures/a.tif")
                                 .to_string_lossy()
                                 .into_owned(),
-                            base.join("b.tif").to_string_lossy().into_owned(),
+                            downloads.join("b.tif").to_string_lossy().into_owned(),
                         ],
                         untrusted_run_file: true,
-                        ..LaunchIntent::default()
+                        ..trusted_intent(&[])
                     },
                     "{run}"
                 );
@@ -762,32 +866,74 @@ mod tests {
         }
 
         #[test]
-        fn a_profile_without_a_token_trusts_no_run_file() {
-            let folder = tempfile::tempdir().unwrap();
-            let run = trusted_run(
-                folder.path(),
-                "job.localsr-run",
-                r#""files":["/p/a.tif"],"auto_start":true"#,
-            );
-            let mut policy = trusted();
-            policy.token = None;
-            let parsed = parse_arguments(&[run], Path::new("/"), &policy);
-            assert!(parsed.intent.untrusted_run_file);
-            assert!(!parsed.intent.auto_start);
-        }
-
-        #[test]
-        fn a_run_file_without_the_token_also_stops_a_start_asked_for_on_the_command_line() {
+        fn an_unsigned_request_whose_files_cannot_be_added_still_says_so() {
             let folder = tempfile::tempdir().unwrap();
             let run = write_run_file(
                 folder.path(),
                 "x.localsr-run",
-                r#"{"version":1,"files":["/p/a.tif"]}"#,
+                r#"{"version":1,"files":["missing.tif"],"auto_start":true}"#,
             );
-            let parsed = parse(&["--auto-start".into(), run, "/p/b.tif".into()], "/");
-            assert_eq!(parsed.intent.files, ["/p/a.tif", "/p/b.tif"]);
-            assert!(!parsed.intent.auto_start);
-            assert!(parsed.intent.untrusted_run_file);
+            let intent = request_of(&run);
+            assert!(intent.files.is_empty());
+            assert!(intent.untrusted_run_file);
+            assert!(!intent.is_empty());
+        }
+
+        #[test]
+        fn a_profile_without_a_token_trusts_no_run_file() {
+            let folder = tempfile::tempdir().unwrap();
+            let file = photo(folder.path(), "a.tif");
+            let run = trusted_run(
+                folder.path(),
+                "job.localsr-run",
+                &format!(r#""files":[{}],"auto_start":true"#, serde_json::json!(file)),
+            );
+            let mut policy = trusted();
+            policy.token = None;
+            let intent = request(parse_arguments(&[run], Path::new("/"), &policy));
+            assert!(intent.untrusted_run_file);
+            assert!(!intent.auto_start);
+        }
+
+        #[test]
+        fn each_run_file_is_a_request_of_its_own_and_never_joins_the_command_line() {
+            let folder = tempfile::tempdir().unwrap();
+            let a = trusted_run(
+                folder.path(),
+                "a.localsr-run",
+                r#""files":["/p/a.tif"],"auto_start":true,"output_dir":"/Users/me/A""#,
+            );
+            let b = trusted_run(folder.path(), "b.localsr-run", r#""files":["/p/b.tif"]"#);
+            let unsigned = write_run_file(
+                folder.path(),
+                "c.localsr-run",
+                &format!(
+                    r#"{{"version":1,"files":[{}]}}"#,
+                    serde_json::json!(photo(folder.path(), "c.tif"))
+                ),
+            );
+            let parsed = parse(
+                &[
+                    "--auto-start".into(),
+                    "--output-dir".into(),
+                    "/Users/me/CLI".into(),
+                    a,
+                    b,
+                    unsigned,
+                    "/p/d.tif".into(),
+                ],
+                "/",
+            );
+            assert_eq!(parsed.intent.files, ["/p/d.tif"]);
+            assert!(parsed.intent.auto_start);
+            let requests = parsed.requests;
+            assert_eq!(requests.len(), 3);
+            assert_eq!(requests[0].files, ["/p/a.tif"]);
+            assert!(requests[0].auto_start);
+            assert_eq!(requests[0].output_dir.as_deref(), Some("/Users/me/A"));
+            assert_eq!(requests[1], trusted_intent(&["/p/b.tif"]));
+            assert!(requests[2].untrusted_run_file && !requests[2].auto_start);
+            assert_eq!(requests[2].output_dir, None);
         }
 
         #[test]
@@ -801,15 +947,64 @@ mod tests {
                 "output_dir":"\\\\?\\UNC\\server\\share\\out",
                 "result_file":"//server/share/x.localsr-result.json","auto_start":true"#,
             );
-            let parsed = parse(&[run], "/");
-            assert_eq!(parsed.intent.files, ["/p/c.tif"]);
-            assert_eq!(parsed.intent.output_dir, None);
-            assert!(parsed.intent.output_dirs.is_empty());
-            assert_eq!(parsed.intent.result_file, None);
+            let intent = request_of(&run);
+            assert_eq!(intent.files, ["/p/c.tif"]);
+            assert_eq!(intent.output_dir, None);
+            assert!(intent.output_dirs.is_empty());
+            assert_eq!(intent.result_file, None);
 
             // A run file that is itself on a share is not read at all.
-            let parsed = parse(&["//server/share/job.localsr-run".into()], "/");
-            assert!(parsed.intent.is_empty());
+            assert!(request_of("//server/share/job.localsr-run").is_empty());
+        }
+
+        #[test]
+        fn device_names_drive_relative_paths_streams_and_trailing_dots_are_refused() {
+            for refused in [
+                "NUL.tif",
+                "con",
+                "Aux.png",
+                "COM1.jpg",
+                "lpt9.tif",
+                "com\u{b9}.tif",
+                "nul .tif",
+                "C:foo.tif",
+                "a.tif:stream",
+                "/p/a.tif:Zone.Identifier",
+                "dir. /c.tif",
+                "d.tif ",
+                "e.tif.",
+                r"\\.\pipe\x",
+                r"\\?\UNC\server\share\a.tif",
+                "/p/a\0.tif",
+            ] {
+                assert!(!plain_path(refused), "{refused:?}");
+            }
+            for allowed in [
+                "/Users/me/a.tif",
+                "../Pictures/a.tif",
+                "./a.tif",
+                r"C:\Photos\a.tif",
+                "C:/Photos/a.tif",
+                r"\\?\C:\Photos\a.tif",
+                "/p/console.tif",
+                "/p/COM10.tif",
+                "/p/NULL.tif",
+                "/p/.hidden.tif",
+            ] {
+                assert!(plain_path(allowed), "{allowed:?}");
+            }
+            let folder = tempfile::tempdir().unwrap();
+            let run = trusted_run(
+                folder.path(),
+                "p1.localsr-run",
+                r#""files":["NUL.tif","con","COM1.jpg","C:foo.tif","a.tif:stream","dir. /c.tif","d.tif ",
+                    {"path":"/p/ok.tif","output_dir":"/Users/me/out."}],
+                "result_file":"nul.localsr-result.json""#,
+            );
+            let intent = request_of(&run);
+            assert_eq!(intent.files, ["/p/ok.tif"]);
+            assert!(intent.output_dirs.is_empty());
+            assert_eq!(intent.result_file, None);
         }
 
         #[test]
@@ -823,14 +1018,45 @@ mod tests {
                     r#"{"version":1,"files":["/","."]}"#,
                 ),
             ] {
-                assert!(
-                    parse(std::slice::from_ref(&run), "/")
-                        .intent
-                        .files
-                        .is_empty(),
-                    "{run}"
-                );
+                assert!(request_of(&run).files.is_empty(), "{run}");
             }
+        }
+
+        /// The request's files are granted one by one: one that has become a folder since
+        /// grants nothing below it.
+        #[test]
+        fn a_request_entry_that_becomes_a_folder_grants_nothing_inside_it() {
+            let folder = tempfile::tempdir().unwrap();
+            let root = std::fs::canonicalize(folder.path()).unwrap();
+            let entry = photo(&root, "photo.tif");
+            let run = write_run_file(
+                &root,
+                "p6.localsr-run",
+                &format!(r#"{{"version":1,"files":[{}]}}"#, serde_json::json!(entry)),
+            );
+            let intent = request_of(&run);
+            assert!(intent.from_request_file);
+            std::fs::remove_file(&entry).unwrap();
+            std::fs::create_dir(&entry).unwrap();
+            let secret = Path::new(&entry).join("secret.png");
+            std::fs::write(&secret, b"x").unwrap();
+            let registry = crate::grants::GrantRegistry::default();
+            registry.grant_media_files(&intent.files);
+            assert!(registry.check_media_input(&secret).is_err());
+            assert!(registry.check_media_folder(Path::new(&entry)).is_err());
+        }
+
+        #[test]
+        fn a_signed_request_none_of_whose_files_can_be_used_asks_for_nothing() {
+            let folder = tempfile::tempdir().unwrap();
+            let run = trusted_run(
+                folder.path(),
+                "p10.localsr-run",
+                r#""files":["//server/share/a.tif","/"],"auto_start":true,"preset":"best""#,
+            );
+            assert!(request_of(&run).is_empty());
+            let parsed = parse(&[run], "/");
+            assert!(parsed.intents().is_empty());
         }
 
         #[test]
@@ -848,9 +1074,7 @@ mod tests {
                         serde_json::json!(value)
                     ),
                 );
-                parse_arguments(&[run], Path::new("/"), &policy)
-                    .intent
-                    .result_file
+                request(parse_arguments(&[run], Path::new("/"), &policy)).result_file
             };
             let beside = folder.path().join("p.localsr-result.json");
             assert_eq!(
@@ -925,11 +1149,11 @@ mod tests {
                     {"path":"/p/c.tif","output_dir":"/Users/me/Pictures"}],
                 "output_dir":"/etc","auto_start":true"#,
             );
-            let parsed = parse(&[run], "/");
-            assert_eq!(parsed.intent.files.len(), 3);
-            assert_eq!(parsed.intent.output_dir, None);
+            let intent = request_of(&run);
+            assert_eq!(intent.files.len(), 3);
+            assert_eq!(intent.output_dir, None);
             assert_eq!(
-                parsed.intent.output_dirs,
+                intent.output_dirs,
                 BTreeMap::from([("/p/c.tif".to_owned(), "/Users/me/Pictures".to_owned())])
             );
         }
@@ -945,13 +1169,13 @@ mod tests {
                 "many.localsr-run",
                 &format!(r#""files":{},"auto_start":true"#, serde_json::json!(files)),
             );
-            assert!(parse(&[run], "/").intent.is_empty());
+            assert!(request_of(&run).is_empty());
             let untrusted = write_run_file(
                 folder.path(),
                 "many-untrusted.localsr-run",
                 &serde_json::json!({ "version": 1, "files": files }).to_string(),
             );
-            assert!(parse(&[untrusted], "/").intent.is_empty());
+            assert!(request_of(&untrusted).is_empty());
 
             let folders: Vec<serde_json::Value> = (0..=MAX_RUN_FILE_FOLDERS)
                 .map(|index| {
@@ -969,7 +1193,7 @@ mod tests {
                     serde_json::json!(folders)
                 ),
             );
-            assert!(parse(&[run], "/").intent.is_empty());
+            assert!(request_of(&run).is_empty());
 
             let enough: Vec<String> = (0..MAX_RUN_FILE_ENTRIES)
                 .map(|index| format!("/p/{index}.tif"))
@@ -979,24 +1203,20 @@ mod tests {
                 "enough.localsr-run",
                 &format!(r#""files":{}"#, serde_json::json!(enough)),
             );
-            assert_eq!(parse(&[run], "/").intent.files.len(), MAX_RUN_FILE_ENTRIES);
+            assert_eq!(request_of(&run).files.len(), MAX_RUN_FILE_ENTRIES);
         }
 
         #[test]
-        fn a_run_file_is_found_by_its_extension_in_any_case_and_beside_other_arguments() {
+        fn a_run_file_is_found_by_its_extension_in_any_case() {
             let folder = tempfile::tempdir().unwrap();
             let run = trusted_run(
                 folder.path(),
                 "JOB.LOCALSR-RUN",
                 r#""files":["/p/a.png"],"auto_start":true"#,
             );
-            let parsed = parse(
-                &["--preset".into(), "quick".into(), run, "/p/b.png".into()],
-                "/",
-            );
-            assert_eq!(parsed.intent.files, vec!["/p/a.png", "/p/b.png"]);
-            assert_eq!(parsed.intent.preset.as_deref(), Some("quick"));
-            assert!(parsed.intent.auto_start);
+            let intent = request_of(&run);
+            assert_eq!(intent.files, vec!["/p/a.png"]);
+            assert!(intent.auto_start);
         }
 
         #[test]
@@ -1011,6 +1231,10 @@ mod tests {
                 ("nover.localsr-run", r#"{"files":["/p/a.png"]}"#.into()),
                 ("array.localsr-run", "[1,2]".into()),
                 (
+                    "nofiles.localsr-run",
+                    format!(r#"{{"version":1,"plugin_token":"{TOKEN}","files":"/p/a.png"}}"#),
+                ),
+                (
                     "huge.localsr-run",
                     format!(
                         r#"{{"version":1,"files":["/p/a.png"],"pad":"{}"}}"#,
@@ -1020,12 +1244,34 @@ mod tests {
             ];
             for (name, contents) in cases {
                 let run = write_run_file(folder.path(), name, &contents);
-                let parsed = parse(&[run], "/");
-                assert!(parsed.intent.is_empty(), "{name}");
+                assert!(request_of(&run).is_empty(), "{name}");
             }
             let missing = folder.path().join("gone.localsr-run");
-            let parsed = parse(&[missing.to_string_lossy().into_owned()], "/");
-            assert!(parsed.intent.is_empty());
+            assert!(request_of(&missing.to_string_lossy()).is_empty());
+        }
+
+        #[test]
+        fn a_run_file_is_read_up_to_the_limit_and_no_further() {
+            let folder = tempfile::tempdir().unwrap();
+            let exact = folder.path().join("exact");
+            std::fs::write(
+                &exact,
+                vec![b' '; usize::try_from(MAX_RUN_FILE_BYTES).unwrap()],
+            )
+            .unwrap();
+            assert_eq!(
+                read_run_file(&exact).map(|bytes| bytes.len() as u64),
+                Some(MAX_RUN_FILE_BYTES)
+            );
+            let over = folder.path().join("over");
+            std::fs::write(
+                &over,
+                vec![b' '; usize::try_from(MAX_RUN_FILE_BYTES).unwrap() + 1],
+            )
+            .unwrap();
+            assert_eq!(read_run_file(&over), None);
+            // Not a regular file (a device that never ends): refused before reading.
+            assert_eq!(read_run_file(Path::new("/dev/zero")), None);
         }
 
         #[test]
@@ -1044,11 +1290,11 @@ mod tests {
                     serde_json::to_string(&inner).unwrap()
                 ),
             );
-            let parsed = parse(&[outer], "/");
+            let intent = request_of(&outer);
             // The inner file is only a path to look at as media; it is not read as a request.
-            assert_eq!(parsed.intent.files, vec![inner]);
-            assert_eq!(parsed.intent.result_file, None);
-            assert!(!parsed.intent.auto_start);
+            assert_eq!(intent.files, vec![inner]);
+            assert_eq!(intent.result_file, None);
+            assert!(!intent.auto_start);
         }
 
         /// The example the plugins' tests also use (`integrations/contract`): the file the
@@ -1057,14 +1303,9 @@ mod tests {
         fn the_example_run_file_of_the_plugins_is_read_as_documented() {
             let example = Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../integrations/contract/example.localsr-run");
-            let parsed = parse(&[example.to_string_lossy().into_owned()], "/");
             assert_eq!(
-                parsed.intent,
+                request_of(&example.to_string_lossy()),
                 LaunchIntent {
-                    files: vec![
-                        "/Users/me/Pictures/2026/IMG_0001.tif".to_owned(),
-                        "/tmp/LocalSR-1/IMG_0002.tif".to_owned()
-                    ],
                     preset: Some("best".into()),
                     recipe: None,
                     auto_start: true,
@@ -1074,35 +1315,44 @@ mod tests {
                         "/tmp/LocalSR-1/IMG_0002.tif".to_owned(),
                         "/Users/me/Pictures/2026".to_owned()
                     )]),
-                    ..LaunchIntent::default()
+                    ..trusted_intent(&[
+                        "/Users/me/Pictures/2026/IMG_0001.tif",
+                        "/tmp/LocalSR-1/IMG_0002.tif"
+                    ])
                 }
             );
         }
 
         #[test]
-        fn files_opened_by_the_system_include_run_files() {
+        fn files_opened_by_the_system_keep_each_run_file_apart() {
             let folder = tempfile::tempdir().unwrap();
             let run = trusted_run(
                 folder.path(),
                 "x.localsr-run",
                 r#""files":["/p/a.png"],"auto_start":true"#,
             );
-            let intent = intent_for_opened_paths(
-                &[PathBuf::from(run), PathBuf::from("/p/b.png")],
-                &trusted(),
-            );
-            assert_eq!(intent.files, vec!["/p/a.png", "/p/b.png"]);
-            assert!(intent.auto_start);
-
             let untrusted = write_run_file(
                 folder.path(),
                 "y.localsr-run",
-                r#"{"version":1,"files":["/p/c.png"],"auto_start":true}"#,
+                &format!(
+                    r#"{{"version":1,"files":[{}],"auto_start":true}}"#,
+                    serde_json::json!(photo(folder.path(), "c.png"))
+                ),
             );
-            let intent = intent_for_opened_paths(&[PathBuf::from(untrusted)], &trusted());
-            assert_eq!(intent.files, vec!["/p/c.png"]);
-            assert!(!intent.auto_start);
-            assert!(intent.untrusted_run_file);
+            let intents = intents_for_opened_paths(
+                &[
+                    PathBuf::from(run),
+                    PathBuf::from("/p/b.png"),
+                    PathBuf::from(untrusted),
+                ],
+                &trusted(),
+            );
+            assert_eq!(intents.len(), 3);
+            assert_eq!(intents[0].files, vec!["/p/b.png"]);
+            assert!(!intents[0].from_request_file);
+            assert_eq!(intents[1].files, vec!["/p/a.png"]);
+            assert!(intents[1].auto_start);
+            assert!(intents[2].untrusted_run_file && !intents[2].auto_start);
         }
     }
 

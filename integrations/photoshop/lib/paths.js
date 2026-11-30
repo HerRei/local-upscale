@@ -30,9 +30,19 @@ function safeFileName(name, fallback = 'photo') {
   return cleaned || fallback;
 }
 
+/**
+ * A Windows path in its plain form: LocalSR may report the extended form `\\?\C:\...` (or
+ * `\\?\UNC\server\share\...`), which UXP's file URLs cannot carry.
+ */
+function plainPath(path) {
+  if (/^\\\\\?\\UNC\\/i.test(path)) return `\\\\${path.slice(8)}`;
+  if (path.startsWith('\\\\?\\')) return path.slice(4);
+  return path;
+}
+
 /** The `file:` URL that UXP's `getEntryWithUrl` takes for a native path. */
 function toFileUrl(path) {
-  const slashed = path.replace(/\\/g, '/');
+  const slashed = plainPath(path).replace(/\\/g, '/');
   const encoded = slashed
     .split('/')
     .map((part) => encodeURIComponent(part).replace(/%3A/gi, ':'))
@@ -42,7 +52,8 @@ function toFileUrl(path) {
 
 /** The same path as the host writes it, compared the way the file system compares. */
 function samePath(a, b) {
-  const normalise = (path) => {
+  const normalise = (original) => {
+    const path = plainPath(original);
     const slashed = path.replace(/\\/g, '/').replace(/\/+/g, '/');
     return isWindowsPath(path) ? slashed.toLowerCase() : slashed;
   };
@@ -57,4 +68,5 @@ module.exports = {
   safeFileName,
   toFileUrl,
   samePath,
+  plainPath,
 };

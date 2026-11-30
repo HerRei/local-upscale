@@ -150,6 +150,8 @@ export interface StartEditInput {
   media_id: string;
   /** The photos of a batch, edited one after another in this order; absent is `[media_id]`. */
   media_ids?: string[];
+  /** The launches whose own automatic start this is (`LaunchIntent.launch_id`). */
+  launch_ids?: string[];
   model_id: string;
   prompt: string;
   runtime_path: string;

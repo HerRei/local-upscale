@@ -55,7 +55,9 @@ local function world(options)
             if options.failSecond and index == 2 then
               items[#items + 1] = { source = source, status = 'failed', progress = 0, output = '', error = 'Out of memory', partial = false }
             else
-              items[#items + 1] = { source = source, status = 'completed', progress = 100, output = dir .. '/' .. name .. '_upscaled_4x.' .. (options.extension or 'png'), error = '', partial = false }
+              local output = dir .. '/' .. name .. '_upscaled_4x.' .. (options.extension or 'png')
+              if options.verbatim then output = '\\\\?\\' .. output end
+              items[#items + 1] = { source = source, status = 'completed', progress = 100, output = output, error = '', partial = false }
             end
           else
             items[#items + 1] = { source = source, status = host_step == 1 and 'waiting' or 'running', progress = 50, output = '', error = '', partial = false }
@@ -89,6 +91,12 @@ local function run(w, extra)
   local options = { photos = photos, source = 'edits', placement = 'beside', stack = true, choice = { kind = 'preset', value = 'best' }, appPath = '', poll = 1, ackTimeout = 5, token = string.rep('ab', 32) }
   for key, value in pairs(extra or {}) do options[key] = value end
   return Session.run(w.deps, options)
+end
+
+local function deletes(log)
+  local found = {}
+  for _, line in ipairs(log) do if line:sub(1, 7) == 'delete ' then found[#found + 1] = line end end
+  return found
 end
 
 local function has(log, prefix)
@@ -178,26 +186,26 @@ test('photos that cannot be prepared are listed, and if none can be nothing is l
   H.truthy(not has(w.log, 'execute'))
 end)
 
-test('if LocalSR cannot be opened nothing is waited for and no file is deleted', function()
+test('if LocalSR cannot be opened nothing is waited for and only the request is deleted', function()
   local w = world({ exit = 1 })
   local result = run(w)
   eq(result.outcome, 'launch-failed')
   H.truthy(result.message:find('could not be started'))
-  H.truthy(not has(w.log, 'delete'))
+  eq(deletes(w.log), { 'delete /tmp/LocalSR-1/request.localsr-run' })
 end)
 
 test('a LocalSR that never answers ends the wait and leaves the files alone', function()
   local w = world({ host = 'silent' })
   local result = run(w)
   eq(result.outcome, 'no-answer')
-  H.truthy(not has(w.log, 'delete'))
+  eq(deletes(w.log), { 'delete /tmp/LocalSR-1/request.localsr-run' })
 end)
 
 test('stopping the wait keeps the files, because LocalSR may still be reading them', function()
   local stopped = world({ cancelAfter = 2 })
   local second = run(stopped)
   eq(second.outcome, 'cancelled')
-  H.truthy(not has(stopped.log, 'delete'))
+  eq(deletes(stopped.log), { 'delete /tmp/LocalSR-1/request.localsr-run' })
 end)
 
 test('the user is told the path is the problem when it cannot be quoted', function()
@@ -224,4 +232,22 @@ test('more photos than LocalSR takes at once are refused before anything is laun
   eq(result.outcome, 'invalid')
   H.truthy(result.message:find('1000'))
   H.truthy(not has(w.log, 'execute'))
+end)
+
+test('the request, which carries the token, is deleted as soon as LocalSR has answered', function()
+  local w = world()
+  run(w)
+  local deleted, firstImport
+  for index, line in ipairs(w.log) do
+    if line == 'delete /tmp/LocalSR-1/request.localsr-run' and not deleted then deleted = index end
+    if line:sub(1, 7) == 'import ' and not firstImport then firstImport = index end
+  end
+  H.truthy(deleted and firstImport and deleted < firstImport, 'deleted before the first import')
+end)
+
+test('a result in the extended Windows form is imported by its plain path', function()
+  local w = world({ verbatim = true })
+  local result = run(w)
+  eq(result.imported, 2)
+  eq(w.imported[1].path, '/Users/me/2026/IMG_0001_upscaled_4x.png')
 end)

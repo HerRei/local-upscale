@@ -27,6 +27,12 @@ test('safeFileName drops the extension and what a file system refuses', () => {
   assert.ok(safeFileName('x'.repeat(500)).length <= 120);
 });
 
+test('the extended Windows form LocalSR may report is converted at the boundary', () => {
+  assert.equal(toFileUrl('\\\\?\\C:\\Users\\me\\a b.png'), 'file:/C:/Users/me/a%20b.png');
+  assert.equal(toFileUrl('\\\\?\\UNC\\server\\share\\a.png'), toFileUrl('\\\\server\\share\\a.png'));
+  assert.equal(samePath('\\\\?\\C:\\Temp\\A.tif', 'c:/temp/a.tif'), true);
+});
+
 test('file URLs for both systems', () => {
   assert.equal(toFileUrl('/Users/me/My Photos/a b.tif'), 'file:/Users/me/My%20Photos/a%20b.tif');
   assert.equal(toFileUrl('C:\\Users\\me\\Temp\\a.tif'), 'file:/C:/Users/me/Temp/a.tif');

@@ -50,7 +50,7 @@ function world({ launch = { ok: true }, host = 'works', token = TOKEN } = {}) {
       log.push(`place ${path}`);
     },
     async cleanup(paths) {
-      log.push(`cleanup ${paths.length}`);
+      log.push(`cleanup ${paths.join(' ')}`);
       for (const path of paths) files.delete(path);
     },
     async sleep(ms) {
@@ -72,6 +72,16 @@ function world({ launch = { ok: true }, host = 'works', token = TOKEN } = {}) {
   return { deps, files, log };
 }
 
+const REQUEST = 'cleanup /tmp/session/request.localsr-run';
+const cleanups = (log) => log.filter((line) => line.startsWith('cleanup '));
+
+test('the request, which carries the token, is deleted as soon as LocalSR has answered', async () => {
+  const { deps, log } = world();
+  await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document' });
+  const deleted = log.indexOf(REQUEST);
+  assert.ok(deleted > -1 && deleted < log.findIndex((line) => line.startsWith('open ')));
+});
+
 test('the open document goes out, comes back as a new document, and the temporary files go', async () => {
   const { deps, log, files } = world();
   const statuses = [];
@@ -89,7 +99,7 @@ test('the open document goes out, comes back as a new document, and the temporar
     output_dir: '/tmp/session/results',
   });
   assert.equal(log.at(-2), 'open /tmp/session/results/Holiday_upscaled_4x.png');
-  assert.equal(log.at(-1), 'cleanup 3');
+  assert.equal(log.at(-1), 'cleanup /tmp/session/Holiday.tif /tmp/session/request.localsr-run /tmp/session/progress.localsr-result.json');
   assert.equal(files.has('/tmp/session/Holiday.tif'), false);
   assert.ok(statuses.some((text) => text.includes('50%')));
 });
@@ -110,27 +120,28 @@ test('a failed run tells why and keeps nothing open', async () => {
   assert.ok(!log.some((line) => line.startsWith('open ')));
 });
 
-test('if LocalSR cannot be opened nothing is waited for', async () => {
+test('if LocalSR cannot be opened nothing is waited for and only the request is deleted', async () => {
   const { deps, log } = world({ launch: { ok: false, message: 'No application' } });
   const result = await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document' });
   assert.equal(result.outcome, 'launch-failed');
   assert.equal(result.message, 'No application');
-  assert.ok(!log.some((line) => line.startsWith('cleanup')));
+  assert.deepEqual(cleanups(log), [REQUEST]);
 });
 
-test('a LocalSR that never answers ends the wait and leaves the files alone', async () => {
+test('a LocalSR that never answers ends the wait and deletes only the request', async () => {
   const { deps, log } = world({ host: 'silent' });
   const result = await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document', ackTimeoutMs: 3000, pollMs: 1000 });
   assert.equal(result.outcome, 'no-answer');
-  assert.ok(!log.some((line) => line.startsWith('cleanup')));
+  assert.deepEqual(cleanups(log), [REQUEST]);
 });
 
-test('stopping the wait keeps the files, because LocalSR may still be reading them', async () => {
+test('stopping the wait keeps the exported copy, because LocalSR may still be reading it', async () => {
   const { deps, log } = world();
   let polls = 0;
   const result = await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document', isCancelled: () => ++polls > 1 });
   assert.equal(result.outcome, 'cancelled');
-  assert.ok(!log.some((line) => line.startsWith('cleanup') || line.startsWith('open ')));
+  assert.ok(!log.some((line) => line.startsWith('open ')));
+  assert.ok(cleanups(log).every((line) => line === REQUEST));
 });
 
 test('an error in Photoshop reaches the caller before LocalSR is involved', async () => {

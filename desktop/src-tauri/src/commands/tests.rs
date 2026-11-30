@@ -1000,6 +1000,7 @@ fn model_trials_queue_ordinary_jobs_in_order_named_by_model() {
         content: "photo".into(),
         recipe_name: "Mine".into(),
         fixes: vec![],
+        launch_folder: false,
     });
     let jobs = admit_model_trials(&state, "media", &ids, &base).unwrap();
     assert_eq!(jobs.len(), 3);
@@ -3705,6 +3706,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                 crate::editing::StartEditInput {
                     media_id: "media".into(),
                     media_ids: Vec::new(),
+                    launch_ids: Vec::new(),
                     model_id: edit_model.model_id.clone(),
                     prompt: "Brighten".into(),
                     runtime_path: String::new(),
@@ -3729,6 +3731,7 @@ fn ungranted_paths_are_refused_for_every_path_taking_command() {
                 crate::editing::StartEditInput {
                     media_id: "media".into(),
                     media_ids: Vec::new(),
+                    launch_ids: Vec::new(),
                     model_id: edit_model.model_id.clone(),
                     prompt: "Brighten".into(),
                     runtime_path: ungranted_exe.to_string_lossy().into_owned(),
@@ -4411,6 +4414,7 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
         crate::editing::StartEditInput {
             media_id: "m1".into(),
             media_ids: Vec::new(),
+            launch_ids: Vec::new(),
             model_id: "__custom__".into(),
             prompt: "Add snow".into(),
             runtime_path: String::new(),
@@ -4497,6 +4501,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
     let make_input = |te: &str, vae: &str| crate::editing::StartEditInput {
         media_id: "m1".into(),
         media_ids: Vec::new(),
+        launch_ids: Vec::new(),
         model_id: edit_model.model_id.clone(),
         prompt: "Add snow".into(),
         runtime_path: String::new(),
@@ -4548,6 +4553,34 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
     let latest: Value = serde_json::from_str(&next.request_json).unwrap();
     assert_eq!(latest["data"]["edit_text_encoder"], "cpu");
     assert_eq!(latest["data"]["edit_vae"], "gpu");
+
+    // A plugin launch's own start in Edit saves in the folder that launch asked for.
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&next.id, "completed", "", "")
+        .unwrap();
+    let folder = fs::canonicalize(dir.path()).unwrap().join("plugin-results");
+    state.run_outputs.register_for_test(
+        "launch-e",
+        &crate::run_report::Source {
+            given: photo.to_string_lossy().into_owned(),
+            canonical: Some(photo.to_string_lossy().into_owned()),
+        },
+        &folder,
+    );
+    let mut launched = make_input("auto", "auto");
+    launched.launch_ids = vec!["launch-e".into()];
+    start_edit_checked(&state, launched).unwrap();
+    let edited = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    assert!(
+        edited.request_json.contains(folder.to_str().unwrap()),
+        "{}",
+        edited.request_json
+    );
 }
 
 #[test]
@@ -4618,6 +4651,7 @@ fn a_quick_edit_queues_only_with_the_engine_feature_and_the_installed_lightning_
     let input = |speed: &str| crate::editing::StartEditInput {
         media_id: "m1".into(),
         media_ids: Vec::new(),
+        launch_ids: Vec::new(),
         model_id: qwen.model_id.clone(),
         prompt: "Remove the scratches".into(),
         runtime_path: String::new(),
@@ -4763,6 +4797,7 @@ fn your_own_edit_model_starts_in_best_and_never_in_quick() {
     let input = |speed: &str| crate::editing::StartEditInput {
         media_id: "m1".into(),
         media_ids: Vec::new(),
+        launch_ids: Vec::new(),
         model_id: crate::editing::CUSTOM_EDIT_MODEL_ID.into(),
         prompt: "Remove the scratches".into(),
         runtime_path: String::new(),
@@ -5007,6 +5042,7 @@ fn edit_expert_settings_validate_and_flow_from_settings_to_request() {
     let base_input = || crate::editing::StartEditInput {
         media_id: "m1".into(),
         media_ids: Vec::new(),
+        launch_ids: Vec::new(),
         model_id: edit_model.model_id.clone(),
         prompt: "Add snow".into(),
         runtime_path: String::new(),
@@ -5417,6 +5453,30 @@ fn retry_job_on_cpu_queues_only_the_failed_job_on_cpu_without_changing_device_id
     // Retrying a job that is not failed is rejected.
     let err = retry_job_on_cpu_checked(&state, &queued.id).unwrap_err();
     assert!(err.to_string().contains("failed"));
+
+    // A job whose result went to the folder a plugin's launch asked for is not retried
+    // there, even though that folder is also an output folder of the session here.
+    lock(&state.database)
+        .unwrap()
+        .finish_job(&queued.id, "failed", "", "x")
+        .unwrap();
+    let launched = Uuid::new_v4().to_string();
+    {
+        let db = lock(&state.database).unwrap();
+        db.admit_jobs(&[media_id.as_str()], |_| {
+            Ok(vec![NewJob {
+                id: launched.clone(),
+                media_id: media_id.clone(),
+                request_json: request_json.clone(),
+                ui_json: r#"{"launch_folder":true}"#.into(),
+            }])
+        })
+        .unwrap();
+        db.finish_job(&launched, "failed", "", "GPU driver reset")
+            .unwrap();
+    }
+    let error = retry_job_on_cpu_checked(&state, &launched).unwrap_err();
+    assert!(error.to_string().contains("plugin"), "{error}");
 }
 
 #[test]
@@ -6740,6 +6800,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
     let catalog_edit_input = crate::editing::StartEditInput {
         media_id: "media".into(),
         media_ids: Vec::new(),
+        launch_ids: Vec::new(),
         model_id: "qwen_edit_2511_q2_k".into(),
         prompt: "Replace the sky with sunset clouds.".into(),
         runtime_path: "/bin/sd-cli".into(),
@@ -6763,6 +6824,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
     let custom_edit_input = crate::editing::StartEditInput {
         media_id: "media".into(),
         media_ids: Vec::new(),
+        launch_ids: Vec::new(),
         model_id: "__custom__".into(),
         prompt: "Make it warmer.".into(),
         runtime_path: "/bin/sd-cli".into(),
@@ -7580,6 +7642,7 @@ fn estimate_edit_needs_two_runs() {
     let input = |speed: &str, steps: u32| crate::editing::StartEditInput {
         media_id: "c".into(),
         media_ids: Vec::new(),
+        launch_ids: Vec::new(),
         model_id: "qwen_edit_2511_q2_k".into(),
         prompt: "Warmer light".into(),
         runtime_path: String::new(),
@@ -9011,6 +9074,7 @@ pub(crate) mod edit_batches {
         crate::editing::StartEditInput {
             media_id: ids.first().copied().unwrap_or("a").into(),
             media_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            launch_ids: Vec::new(),
             model_id: "qwen_edit_2511_q2_k".into(),
             prompt: "Add natural colour".into(),
             runtime_path: String::new(),
@@ -9993,14 +10057,14 @@ fn files_a_launch_gave_a_folder_are_saved_there_once_by_its_own_start_and_the_ot
 
     // The folder is made only now, when the launch's own start begins.
     assert!(!results.exists());
-    let first = launch_output_directories(&state, &input).unwrap();
+    let first = launch_output_directories(&state, &input.media_ids, &input.launch_ids).unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first["m"], fs::canonicalize(&results).unwrap());
     // No grant for the session: nothing else may write there.
     assert!(state.grants.check_output_folder(&results).is_err());
     // Used once.
     input.media_ids = vec!["m".into()];
-    let again = launch_output_directories(&state, &input).unwrap();
+    let again = launch_output_directories(&state, &input.media_ids, &input.launch_ids).unwrap();
     assert!(again.is_empty());
 }
 
@@ -10011,15 +10075,19 @@ fn a_start_by_hand_never_uses_the_folder_a_launch_asked_for_and_drops_it() {
     let (state, results, _) = launch_with_folder(&root);
     let mut input = input("upscale");
     input.media_ids = vec!["m".into()];
-    assert!(launch_output_directories(&state, &input)
-        .unwrap()
-        .is_empty());
+    assert!(
+        launch_output_directories(&state, &input.media_ids, &input.launch_ids)
+            .unwrap()
+            .is_empty()
+    );
     assert!(!results.exists());
     // The launch's own start after that goes where the user set, too.
     input.launch_ids = vec!["launch-1".into()];
-    assert!(launch_output_directories(&state, &input)
-        .unwrap()
-        .is_empty());
+    assert!(
+        launch_output_directories(&state, &input.media_ids, &input.launch_ids)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -10031,9 +10099,11 @@ fn removing_the_media_drops_the_folder_a_launch_asked_for() {
     let mut input = input("upscale");
     input.media_ids = vec!["m".into()];
     input.launch_ids = vec!["launch-1".into()];
-    assert!(launch_output_directories(&state, &input)
-        .unwrap()
-        .is_empty());
+    assert!(
+        launch_output_directories(&state, &input.media_ids, &input.launch_ids)
+            .unwrap()
+            .is_empty()
+    );
 
     let second = tempfile::tempdir().unwrap();
     let (state, _, canonical) = launch_with_folder(&std::fs::canonicalize(second.path()).unwrap());
@@ -10056,5 +10126,34 @@ fn a_link_put_in_place_of_a_launch_folder_before_the_start_is_refused() {
     let mut input = input("upscale");
     input.media_ids = vec!["m".into()];
     input.launch_ids = vec!["launch-1".into()];
-    assert!(launch_output_directories(&state, &input).is_err());
+    assert!(launch_output_directories(&state, &input.media_ids, &input.launch_ids).is_err());
+}
+
+#[test]
+fn adding_media_returns_the_ids_of_new_and_listed_items_whatever_the_spelling() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(&directory.path().join("app"))).unwrap();
+    // The temporary folder is reached through a link on macOS (/var -> /private/var): the
+    // list keeps the canonical path, which differs from the one asked for.
+    let first = directory.path().join("a.png");
+    let second = directory.path().join("b.png");
+    fs::write(&first, b"x").unwrap();
+    fs::write(&second, b"x").unwrap();
+    state.grants.grant_media_files(&[&first, &second]);
+    let (_, ids) =
+        add_media_with_ids(&state, vec![first.to_string_lossy().into_owned()], false).unwrap();
+    assert_eq!(ids.len(), 1);
+    let (to_probe, again) = add_media_with_ids(
+        &state,
+        vec![
+            second.to_string_lossy().into_owned(),
+            first.to_string_lossy().into_owned(),
+        ],
+        false,
+    )
+    .unwrap();
+    assert_eq!(to_probe.len(), 1);
+    assert_eq!(again.len(), 2);
+    assert_eq!(again[1], ids[0]);
+    assert_ne!(again[0], ids[0]);
 }

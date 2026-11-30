@@ -15,6 +15,12 @@ test('where LocalSR keeps the plugin token: beside its settings', () => {
   assert.equal(tokenPath('linux', '/home/me'), null);
 });
 
+test('on Windows the Local AppData folder from the environment wins over the default', () => {
+  assert.equal(tokenPath('win32', 'C:\\Users\\me', 'E:\\Profiles\\me\\Local\\'), 'E:\\Profiles\\me\\Local\\LocalSR\\next\\plugin-token');
+  assert.equal(settingsPath('win32', 'C:\\Users\\me', ''), 'C:\\Users\\me\\AppData\\Local\\LocalSR\\next\\settings.json');
+  assert.equal(settingsPath('darwin', '/Users/me', 'E:\\L'), '/Users/me/Library/Application Support/LocalSR/next/settings.json');
+});
+
 test('recipe names come out in order, once each, and only the ones LocalSR can match', () => {
   const text = JSON.stringify({
     schema_version: 2,

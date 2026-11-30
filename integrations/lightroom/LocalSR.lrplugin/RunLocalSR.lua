@@ -49,9 +49,14 @@ local function writeText(path, text)
   return true
 end
 
+-- Windows names the Local AppData folder in the environment; it may not be under the home.
+-- Read only where Lightroom's Lua offers the call (its SDK does not promise getenv).
+local getenv = rawget(os, 'getenv')
+local localAppData = WIN_ENV and type(getenv) == 'function' and getenv('LOCALAPPDATA') or nil
+
 local function savedRecipeNames()
   local home = LrPathUtils.getStandardFilePath('home')
-  local path = Recipes.settingsPath(platform, home)
+  local path = Recipes.settingsPath(platform, home, localAppData)
   local text = path and readText(path)
   return text and Recipes.names(text) or {}
 end
@@ -59,7 +64,7 @@ end
 -- The token LocalSR keeps in its profile; run files without it only add their files.
 local function pluginToken()
   local home = LrPathUtils.getStandardFilePath('home')
-  local path = Recipes.tokenPath(platform, home)
+  local path = Recipes.tokenPath(platform, home, localAppData)
   local text = path and readText(path)
   return text and RunFile.parseToken(text) or nil
 end
@@ -68,6 +73,12 @@ local function newSessionFolder()
   local name = 'LocalSR-' .. tostring(os.time()) .. '-' .. tostring(math.random(1000, 9999))
   local folder = LrPathUtils.child(LrPathUtils.getStandardFilePath('temp'), name)
   LrFileUtils.createAllDirectories(folder)
+  -- The request written here carries LocalSR's token: only the user may read the folder.
+  -- (On Windows the temporary folder is the user's own.)
+  local quoted = not WIN_ENV and Paths.quote(folder, 'mac')
+  if quoted then
+    LrTasks.execute('chmod 700 ' .. quoted)
+  end
   return folder
 end
 
