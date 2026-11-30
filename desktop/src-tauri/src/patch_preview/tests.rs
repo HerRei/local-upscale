@@ -674,6 +674,107 @@ fn picture_path(harness: &Harness, url: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn later_steps_keep_their_last_picture_until_the_new_one_lands() {
+    let harness = Harness::new();
+    request_checked(&harness.state, harness.ask("a", two_fixes())).unwrap();
+    for index in 0..3 {
+        harness.stage_done("a", index, false, 1.0 + index as f64);
+    }
+    let before = harness.patch("a").steps.clone();
+    assert!(before
+        .iter()
+        .all(|step| step.state == "done" && !step.url.is_empty()));
+    // The size changes: nothing is shown any more, and the new run starts from the first step.
+    let mut input = two_fixes();
+    input.output_scale = 2;
+    // Forced, so the run starts whatever its predicted time (the size is not measured yet).
+    let mut ask = harness.ask("a", input);
+    ask.force = true;
+    request_checked(&harness.state, ask).unwrap();
+    let patch = harness.patch("a");
+    assert_eq!(patch.state, "running");
+    for (index, step) in patch.steps.iter().enumerate() {
+        // Waiting for its new picture, with the last one still there.
+        assert_eq!(step.state, "waiting", "step {index}");
+        assert_eq!(step.url, before[index].url, "step {index}");
+        assert_eq!((step.width, step.height), (384, 384));
+        assert!(picture_path(&harness, &step.url).is_file());
+    }
+    // A new picture replaces the kept one, whose file goes; the others stay.
+    harness.stage_done("a", 0, false, 9.0);
+    let patch = harness.patch("a");
+    assert_eq!(patch.steps[0].state, "done");
+    assert_ne!(patch.steps[0].url, before[0].url);
+    assert!(!picture_path(&harness, &before[0].url).exists());
+    assert_eq!(patch.steps[1].url, before[1].url);
+    assert!(picture_path(&harness, &before[1].url).is_file());
+    assert!(picture_path(&harness, &before[2].url).is_file());
+}
+
+#[test]
+fn a_kept_picture_is_only_for_the_same_photo_place_and_step() {
+    let harness = Harness::new();
+    request_checked(&harness.state, harness.ask("a", two_fixes())).unwrap();
+    for index in 0..3 {
+        harness.stage_done("a", index, false, 1.0 + index as f64);
+    }
+    let before = harness.patch("a").steps.clone();
+
+    // Another place: pictures of the old square are of no use, and their files go.
+    let mut ask = harness.ask("a", two_fixes());
+    ask.region.x = 320;
+    request_checked(&harness.state, ask).unwrap();
+    let moved = harness.patch("a");
+    assert!(moved.steps.iter().all(|step| step.url.is_empty()));
+    for step in &before {
+        assert!(!picture_path(&harness, &step.url).exists());
+    }
+}
+
+#[test]
+fn a_picture_does_not_cross_to_another_step_when_a_fix_is_taken_away() {
+    let harness = Harness::new();
+    request_checked(&harness.state, harness.ask("a", two_fixes())).unwrap();
+    for index in 0..3 {
+        harness.stage_done("a", index, false, 1.0 + index as f64);
+    }
+    let before = harness.patch("a").steps.clone();
+    // JPEG is unticked: Noise is the first step now, and the upscale the second.
+    request_checked(&harness.state, harness.ask("a", input())).unwrap();
+    let patch = harness.patch("a");
+    assert_eq!(patch.steps.len(), 2);
+    assert!(
+        patch.steps.iter().all(|step| step.url.is_empty()),
+        "{patch:?}"
+    );
+    for step in &before {
+        assert!(!picture_path(&harness, &step.url).exists());
+    }
+}
+
+#[test]
+fn a_slider_request_keeps_no_later_picture() {
+    let harness = lowlight_harness();
+    request_checked(
+        &harness.state,
+        harness.ask("a", with_lowlight(input(), 0.5)),
+    )
+    .unwrap();
+    for index in 0..3 {
+        harness.stage_done("a", index, false, 1.0);
+    }
+    let mut ask = harness.ask("a", with_lowlight(input(), 0.6));
+    ask.stage_limit = Some(1);
+    request_checked(&harness.state, ask).unwrap();
+    let patch = harness.patch("a");
+    // Low light is mixed again from its picture; the steps after it show nothing old, so the
+    // window follows the slider's step.
+    assert!(!patch.steps[0].url.is_empty());
+    assert!(patch.steps[1].url.is_empty());
+    assert!(patch.steps[2].url.is_empty());
+}
+
+#[test]
 fn a_new_lowlight_strength_is_a_mix() {
     let harness = lowlight_harness();
     request_checked(

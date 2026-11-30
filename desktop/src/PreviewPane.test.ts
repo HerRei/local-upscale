@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
+import { pickPatchRegion } from './lib/previewPatch';
 import PreviewPane from './PreviewPane.svelte';
 import type { MediaItem, WorkerEnvelope } from './lib/types';
 
@@ -1966,10 +1967,160 @@ describe('Patch', () => {
       expect(chip('JPEG').querySelector('.activity-dot')).toBeNull();
       await vi.advanceTimersByTimeAsync(3000);
       expect(bar()!.querySelector('[role="status"]')!.textContent?.trim()).toBe('Noise · 3 s');
-      expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
+      // The picture on the square is the finished first step's: of the current settings.
+      expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('Out of date shows while waiting and while running with a kept picture', async () => {
+    const status = () => bar()!.querySelector('[role="status"]')!.textContent!.replace(/\s+/g, ' ');
+    // Waiting for a click with the last picture of the earlier settings kept on the 4× step.
+    const kept = stepsOf(['done', 'done', 'waiting'], {
+      2: { url: 'asset://old-4x.png', seconds: 1 },
+    });
+    const view = await open({
+      patch: patchState('stale', kept, { estimate_seconds: 12 }),
+    });
+    expect(status()).toContain('Out of date');
+    expect(status()).toContain('Update preview · about 10 s');
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
+    // The kept 4× picture is the one on the square.
+    expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+      'asset://old-4x.png',
+    );
+
+    // Waiting with nothing kept: dashed, the original or the finished steps, and no Out of date.
+    await view.rerender({
+      patch: patchState('stale', stepsOf(['done', 'done', 'waiting']), { estimate_seconds: 12 }),
+    });
+    expect(status()).not.toContain('Out of date');
+    expect(status()).toContain('Update preview');
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
+
+    // Running with the older picture kept: Out of date, then the step and its seconds.
+    await view.rerender({
+      patch: patchState(
+        'running',
+        stepsOf(['done', 'done', 'running'], { 2: { url: 'asset://old-4x.png' } }),
+      ),
+    });
+    expect(status()).toMatch(/^ ?Out of date · .*4× · \d+ s$/);
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
+
+    // Running with no older picture: no Out of date, and the finished step's picture is solid.
+    await view.rerender({ patch: patchState('running', stepsOf(['done', 'done', 'running'])) });
+    expect(status()).not.toContain('Out of date');
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
+
+    // Done: solid, nothing said.
+    await view.rerender({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    expect(status().trim()).toBe('');
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
+  });
+
+  it('a step of another model does not give its picture to the chip', async () => {
+    const view = await open({
+      patchPlan: [
+        { name: 'JPEG', key: 'jpeg', modelId: 'm0' },
+        { name: 'Noise', key: 'noise', modelId: 'changed' },
+        { name: '4×', key: 'upscale', modelId: 'm2' },
+      ],
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    // The picture of step 2 is the old model's: its chip waits, and so does the 4× after it
+    // only if its own entry differs; here the 4× matches and its picture shows.
+    expect(within(chipsGroup(), 'Noise').title).toBe('');
+    expect(within(chipsGroup(), 'JPEG').title).toBe('After JPEG · 2.1 s');
+    expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+      'asset://step2.png',
+    );
+  });
+
+  it('a removed fix leaves no picture under the next chip', async () => {
+    // The plan was JPEG, Noise, 4×; JPEG was unticked and the answer still describes the old plan.
+    const view = await open({
+      patchPlan: [
+        { name: 'Noise', key: 'noise', modelId: 'm1' },
+        { name: '4×', key: 'upscale', modelId: 'm2' },
+      ],
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    expect(within(chipsGroup(), 'Noise').title).toBe('');
+    expect(within(chipsGroup(), '4×').title).toBe('');
+    // No chip has a picture: the square shows the original.
+    expect(frame(view.container)?.querySelector('img')).toBeNull();
+  });
+
+  it('the bar offers Back to the row that opened it and Open Enhance for a step that needs a file', async () => {
+    const patchBack = vi.fn();
+    const patchOpenEnhance = vi.fn();
+    const view = await open({
+      patchBackTo: 'Noise',
+      patchBack,
+      patchOpenEnhanceOffered: true,
+      patchOpenEnhance,
+      patchPlan: [plan[0], { ...plan[1], needsPanel: true }, plan[2]],
+      patch: patchState('ready', stepsOf(['done', 'missing', 'waiting'])),
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to Noise' }));
+    expect(patchBack).toHaveBeenCalledTimes(1);
+    expect(bar()!.querySelector('[role="status"]')!.textContent).toContain('Noise needs your file');
+    await fireEvent.click(screen.getByRole('button', { name: 'Open Enhance' }));
+    expect(patchOpenEnhance).toHaveBeenCalledTimes(1);
+    // On the three-pane layout there is neither.
+    await view.rerender({ patchBackTo: '', patchOpenEnhanceOffered: false });
+    expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open Enhance' })).toBeNull();
+  });
+
+  it('with nothing to run the bar shows the panel`s own line', async () => {
+    await open({
+      patchPlan: [],
+      patch: null,
+      patchEmptyReason: 'Nothing to run. Paint over the marks first, or pick another fix.',
+    });
+    expect(bar()!.querySelector('[role="status"]')!.textContent).toContain(
+      'Nothing to run. Paint over the marks first, or pick another fix.',
+    );
+  });
+
+  it('the first position of a file comes from its own pixels, not from the picture still shown', async () => {
+    const pixels = new Uint8ClampedArray(128 * 64 * 4).fill(128);
+    // A textured cell far from the middle, so a pick differs from the centre.
+    for (let y = 4; y < 20; y += 1) {
+      for (let x = 100; x < 116; x += 1) {
+        if ((x + y) % 2 === 0) {
+          const at = 4 * (y * 128 + x);
+          pixels[at] = pixels[at + 1] = pixels[at + 2] = 255;
+        }
+      }
+    }
+    const complete = vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(2000);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(1000);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+      getImageData: () => ({ data: pixels }),
+    } as unknown as CanvasRenderingContext2D);
+    expect(complete).toBeDefined();
+    const picked = pickPatchRegion(
+      { width: 128, height: 64, data: pixels },
+      { width: 2000, height: 1000 },
+    );
+    expect(picked).not.toEqual(region);
+
+    const first = await open({ patchShown: false });
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    expect(first.patchMoved).toHaveBeenLastCalledWith('photo', picked);
+    first.unmount();
+
+    // The shared element still holds another file's picture: the centre, not a guess from it.
+    const second = await open({ patchShown: false });
+    document.querySelector('.source-image')?.setAttribute('src', 'data:image/jpeg;base64,other');
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    expect(second.patchMoved).toHaveBeenLastCalledWith('photo', region);
   });
 
   it('5. presses the newest chip and places its picture with the region crop', async () => {
@@ -1996,7 +2147,7 @@ describe('Patch', () => {
       patch: patchState('stale', stepsOf(['done', 'done', 'waiting']), { estimate_seconds: 12 }),
     });
     expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
-    await fireEvent.click(screen.getByRole('button', { name: 'Update preview · about 12 s' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Update preview · about 10 s' }));
     expect(view.updatePatch).toHaveBeenCalledTimes(1);
   });
 

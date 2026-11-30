@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   PATCH_SIZE,
+  matchedSteps,
   movePatch,
   openingZoom,
   patchChips,
@@ -137,6 +138,65 @@ describe('previewPatch', () => {
     expect(shownStep(steps.slice(1), 'jpeg')).toBe(0);
     expect(shownStep([steps[0], steps[2]], 'noise')).toBe(0);
     expect(shownStep([step({ state: 'waiting' })], null)).toBe(-1);
+  });
+
+  it('a step of another model does not give its picture to the chip', () => {
+    // The Noise model was changed: the host's picture is the old model's.
+    const chips = patchChips(
+      state([
+        step({ fix: 'jpeg', model_id: 'fbcnn', state: 'done', url: 'a.png', seconds: 1 }),
+        step({ fix: 'noise', model_id: 'old_denoiser', state: 'done', url: 'b.png', seconds: 1 }),
+      ]),
+      [
+        { name: 'JPEG', key: 'jpeg', modelId: 'fbcnn' },
+        { name: 'Noise', key: 'noise', modelId: 'new_denoiser' },
+      ],
+    );
+    expect(chips.map((chip) => chip.state)).toEqual(['original', 'done', 'waiting']);
+    expect(chips[2].title).toBe('');
+    const steps = matchedSteps(
+      state([step({ fix: 'noise', model_id: 'old_denoiser', state: 'done', url: 'b.png' })]),
+      [{ name: 'Noise', key: 'noise', modelId: 'new_denoiser' }],
+    );
+    expect(steps[0].url).toBe('');
+    expect(steps[0].state).toBe('waiting');
+  });
+
+  it('a removed fix leaves no picture under the next chip', () => {
+    // The plan was JPEG, Noise, 4×; JPEG was unticked and the answer is still the old one.
+    const old = state([
+      step({ fix: 'jpeg', model_id: 'j', state: 'done', url: 'j.png', seconds: 1 }),
+      step({ fix: 'noise', model_id: 'n', state: 'done', url: 'n.png', seconds: 1 }),
+      step({ kind: 'upscale', model_id: 'u', state: 'done', url: 'u.png', seconds: 1 }),
+    ]);
+    const plan = [
+      { name: 'Noise', key: 'noise', modelId: 'n' },
+      { name: '4×', key: 'upscale', modelId: 'u' },
+    ];
+    const chips = patchChips(old, plan);
+    expect(chips.map((chip) => chip.state)).toEqual(['original', 'waiting', 'waiting']);
+    expect(chips.map((chip) => chip.id)).toEqual(['original', 'noise', 'upscale']);
+    const steps = matchedSteps(old, plan);
+    expect(steps.map((entry) => entry.url)).toEqual(['', '']);
+    expect(shownStep(steps, null)).toBe(-1);
+  });
+
+  it('a step without a known key or model still counts, as before', () => {
+    const chips = patchChips(
+      state([step({ fix: 'noise', model_id: 'n', state: 'done', seconds: 1 })]),
+      [{ name: 'Noise' }],
+    );
+    expect(chips[1].state).toBe('done');
+  });
+
+  it('shownStep keeps the last picture of a step that waits for its new one', () => {
+    const steps = [
+      step({ fix: 'noise', state: 'done', url: 'n.png' }),
+      step({ kind: 'upscale', state: 'waiting', url: 'u-old.png' }),
+    ];
+    // The 4× picture of the earlier settings stays on the square, dashed, until the new one lands.
+    expect(shownStep(steps, null)).toBe(1);
+    expect(shownStep([step({ kind: 'upscale', state: 'waiting', url: '' })], null)).toBe(-1);
   });
 
   it('shownStep keeps showing a step the host mixes again with its last picture', () => {

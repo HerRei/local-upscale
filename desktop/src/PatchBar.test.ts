@@ -72,9 +72,14 @@ describe('PatchBar', () => {
         outOfDate: true,
         onUpdate,
       });
-      expect(status()).toBe('Out of date Update preview · about 12 s');
-      await fireEvent.click(screen.getByRole('button', { name: 'Update preview · about 12 s' }));
+      expect(status()).toBe('Out of date Update preview · about 10 s');
+      await fireEvent.click(screen.getByRole('button', { name: 'Update preview · about 10 s' }));
       expect(onUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it('a long wait reads as minutes, not as 320 s', () => {
+      render(PatchBar, { chips: done(), state: { kind: 'waiting', seconds: 320 } });
+      expect(status()).toBe('Update preview · about 5:20');
     });
 
     it('waiting with no kept picture and no time: only the button', () => {
@@ -233,7 +238,7 @@ describe('PatchBar', () => {
         'Original',
         'Noise',
         '4×',
-        'Update preview · about 12 s',
+        'Update preview · about 10 s',
         'Show square',
         'Back to Noise',
         'About Preview on photo',

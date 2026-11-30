@@ -27,7 +27,12 @@ export const ESTIMATE_DELAY_MS = 400;
 export function createStartEstimate<Input = StartBatchInput>(
   fetchSeconds: StartFetcher<Input> = estimateStart as unknown as StartFetcher<Input>,
   delayMs: number = ESTIMATE_DELAY_MS,
-): { seconds: Readable<number | null>; want(wanted: StartWanted<Input> | null): void } {
+): {
+  seconds: Readable<number | null>;
+  want(wanted: StartWanted<Input> | null): void;
+  /** Ends the pending request and ignores any answer still on its way. */
+  dispose(): void;
+} {
   const store = writable<number | null>(null);
   const seconds: Readable<number | null> = { subscribe: store.subscribe };
   let current: number | null = null;
@@ -67,7 +72,14 @@ export function createStartEstimate<Input = StartBatchInput>(
     }, delayMs);
   }
 
-  return { seconds, want };
+  function dispose(): void {
+    generation += 1;
+    clearTimeout(timer);
+    timer = undefined;
+    lastKey = null;
+  }
+
+  return { seconds, want, dispose };
 }
 
 /** The estimate of the edits Start would queue, one per photo, answered by the host. */

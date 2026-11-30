@@ -83,4 +83,23 @@ describe('createStartEstimate', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(get(seconds)).toBe(12);
   });
+  it('dispose cancels a request still waiting and drops an answer still on its way', async () => {
+    const fetcher = vi.fn(async () => 40);
+    const waiting = createStartEstimate(fetcher, 400);
+    waiting.want(wanted(2));
+    waiting.dispose();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetcher).not.toHaveBeenCalled();
+
+    let finish: (value: number) => void = () => undefined;
+    const slow = vi.fn(() => new Promise<number>((resolve) => (finish = resolve)));
+    const flying = createStartEstimate(slow, 10);
+    flying.want(wanted(2));
+    await vi.advanceTimersByTimeAsync(20);
+    expect(slow).toHaveBeenCalledTimes(1);
+    flying.dispose();
+    finish(99);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get(flying.seconds)).toBeNull();
+  });
 });

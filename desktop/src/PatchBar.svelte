@@ -7,7 +7,7 @@
     | { kind: 'idle' }
     /** A step runs. `text` is `4× · 3 s`. */
     | { kind: 'running'; text: string }
-    /** The host waits for a click; `seconds` is 0 when no time is known. */
+    /** The host waits for a click; `seconds` is 0 when no time is known, else shown as `about 5:20`. */
     | { kind: 'waiting'; seconds: number }
     /** A step's model is not downloaded; `size` is `30 MB`, or empty when not known. */
     | { kind: 'missing'; size: string }
@@ -37,6 +37,7 @@
    */
   import HelpTip from './HelpTip.svelte';
   import StepChips from './StepChips.svelte';
+  import { formatEta } from './lib/eta-display';
   import type { StepChip } from './lib/jobSteps';
 
   export let chips: StepChip[] = [];
@@ -112,7 +113,9 @@
       {:else if state.kind === 'waiting'}
         {#if outOfDate}<span>Out of date</span>{/if}
         <button type="button" class="patch-action" on:click={onUpdate}
-          >Update preview{state.seconds ? ` · about ${state.seconds} s` : ''}</button
+          >Update preview{formatEta(state.seconds)
+            ? ` · about ${formatEta(state.seconds)}`
+            : ''}</button
         >
       {:else if state.kind === 'running'}
         {#if outOfDate}<span>Out of date ·</span>{/if}

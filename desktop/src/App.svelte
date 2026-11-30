@@ -2022,6 +2022,13 @@
     };
     const unlisteners: (() => void)[] = [];
     let disposed = false;
+    const compactQuery =
+      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1279px)') : null;
+    const syncCompact = (): void => {
+      compactLayout = Boolean(compactQuery?.matches);
+    };
+    syncCompact();
+    compactQuery?.addEventListener?.('change', syncCompact);
     async function subscribe(register: () => Promise<() => void>): Promise<void> {
       if (disposed) return;
       const unlisten = await register();
@@ -2121,6 +2128,10 @@
       if (autoStartTimer) clearTimeout(autoStartTimer);
       for (const timer of Object.values(patchTimers)) if (timer) clearTimeout(timer);
       if (etaTimer) clearInterval(etaTimer);
+      // A pending run-time request must not reach the host once the window is gone.
+      startEstimate.dispose();
+      editEstimate.dispose();
+      compactQuery?.removeEventListener?.('change', syncCompact);
       for (const unlisten of unlisteners) unlisten();
     };
   });
@@ -4304,6 +4315,44 @@
         }
       : null;
 
+  // Below 1280 px each pane is a page of its own. The preview then offers a way back to the
+  // row that opened it, and to the panel for a step that needs a file.
+  let compactLayout = false;
+  // The key of the row that opened the preview (`noise`, `upscale`), until it closes.
+  let patchOpener = '';
+  const PATCH_ROW_LABELS: Record<string, string> = {
+    lowlight: 'Low light',
+    dereflect: 'Reflections',
+    upscale: 'Upscaler',
+  };
+  function patchRowLabel(key: string): string {
+    return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
+  }
+  $: patchBackTo = compactLayout && patchOn ? patchRowLabel(patchOpener) : '';
+
+  /** `Back to Noise`: the Enhance page, with focus on the row the preview was opened from. */
+  async function backToPatchRow(): Promise<void> {
+    const key = patchOpener;
+    page = 'enhance';
+    await tick();
+    if (key === 'upscale') {
+      document
+        .querySelector<HTMLElement>(
+          'button[aria-label="Change the upscaler"], button[aria-label="Change the restore model"]',
+        )
+        ?.focus();
+      return;
+    }
+    const label = patchRowLabel(key);
+    const row = [...document.querySelectorAll('.fix-row')].find(
+      (entry) => entry.querySelector('.fix-name')?.textContent?.trim() === label,
+    );
+    // The value that opened the preview, else the row's checkbox.
+    (
+      row?.querySelector<HTMLElement>('.fix-value') ?? row?.querySelector<HTMLElement>('input')
+    )?.focus();
+  }
+
   function openPatch(): void {
     if (patchOn) return;
     patchOn = true;
@@ -4314,6 +4363,7 @@
   function closePatch(): void {
     const wasOn = patchOn;
     patchOn = false;
+    patchOpener = '';
     patchBPick = null;
     patchForceNext = false;
     for (const slot of ['a', 'b'] as const) syncPatch(slot, null, '');
@@ -4360,6 +4410,7 @@
     page = 'preview';
     await tick();
     previewPane?.showPatch();
+    if (patchOn) patchOpener = fix;
   }
 
   function useCandidate(): void {
@@ -4630,6 +4681,8 @@
   function seeFixOnPhoto(fix: FixKind | 'lowlight' | 'dereflect' | 'upscale'): void {
     page = 'preview';
     previewPane?.showPatchStep(fix);
+    // Only a preview that opened remembers the row (a refused one leaves nothing behind).
+    if (patchOn) patchOpener = fix;
   }
 
   async function start(mediaIds?: string[]): Promise<void> {
@@ -6121,6 +6174,11 @@
           endCandidate={() => (patchBPick = null)}
           {patchPlan}
           {patchDownloadSize}
+          patchEmptyReason={nothingToRunReason}
+          {patchBackTo}
+          patchBack={() => void backToPatchRow()}
+          patchOpenEnhanceOffered={compactLayout}
+          patchOpenEnhance={() => (page = 'enhance')}
           patchMoved={(mediaId, region) => (patchRegions = { ...patchRegions, [mediaId]: region })}
           {updatePatch}
           downloadPatchModel={() => void downloadPatchModel()}

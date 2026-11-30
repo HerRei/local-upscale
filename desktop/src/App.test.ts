@@ -11321,6 +11321,19 @@ describe('Enhance panel foot', () => {
     expect(input.task).toBe('upscale');
   });
 
+  it('a window closed before the run-time request is due never asks the host', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    Object.assign(snapshot.settings, { task: 'upscale', quality: 'quick', fixes: ['noise'] });
+    api.estimateStart.mockResolvedValue(40);
+    await mountWith(snapshot);
+    const foot = document.querySelector('.panel-foot') as HTMLElement;
+    await within(foot).findByText(/Upscale/);
+    expect(api.estimateStart).not.toHaveBeenCalled();
+    cleanup();
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(api.estimateStart).not.toHaveBeenCalled();
+  });
+
   it('shows no time while the host has no estimate or fails', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     Object.assign(snapshot.settings, { task: 'upscale', quality: 'quick', fixes: ['noise'] });
@@ -13421,6 +13434,49 @@ describe('Patch lifecycle', () => {
       expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
     );
     await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+  });
+
+  it('on a page of its own, the preview opened from a row says Back to it, and goes there with focus on it', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({
+        matches: true,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      })),
+    );
+    const snapshot = lifecycleSnapshot([image('photo', true)], {
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      fixes: ['noise'],
+    });
+    const user = await mountWith(snapshot);
+    const popover = await openFixPopover(user, 'Noise');
+    await user.click(within(popover).getByRole('button', { name: 'See it on this photo' }));
+    const back = await screen.findByRole('button', { name: 'Back to Noise' });
+    await user.click(back);
+    await waitFor(() =>
+      expect(document.querySelector('.compact-nav button.active')?.textContent).toBe('Enhance'),
+    );
+    await waitFor(() =>
+      expect(document.activeElement?.closest('.fix-row')?.textContent).toContain('Noise'),
+    );
+    // Closed, it forgets the row: opened with the button there is no Back.
+    await user.click(screen.getByRole('button', { name: 'Close preview' }));
+    await user.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await screen.findByRole('group', { name: 'Preview on photo' });
+    expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
+  });
+
+  it('on the three-pane layout there is no Back to', async () => {
+    const snapshot = lifecycleSnapshot([image('photo', true)], {
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      fixes: ['noise'],
+    });
+    const user = await mountWith(snapshot);
+    const popover = await openFixPopover(user, 'Noise');
+    await user.click(within(popover).getByRole('button', { name: 'See it on this photo' }));
+    await screen.findByRole('group', { name: 'Preview on photo' });
+    expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
   });
 
   it('a video has no Preview button and no request, also with a source player', async () => {

@@ -297,7 +297,7 @@ test.describe('preview patch', () => {
     });
     await turnOn(page);
     const update = patchBar(page).getByRole('button', { name: /^Update preview/ });
-    await expect(update).toHaveText('Update preview · about 12 s');
+    await expect(update).toHaveText('Update preview · about 10 s');
     // The frame is dashed while its picture is older than the settings.
     await expect(frame(page)).toHaveClass(/dashed/);
     expect((await requests(page)).at(-1)!.force).toBe(false);
@@ -657,6 +657,142 @@ test.describe('preview patch, lifecycle', () => {
     await expect(frame(page).locator('img')).toHaveCount(1);
   });
 
+  test('a changed plan keeps the last picture, dashed, until the new one lands', async ({
+    page,
+  }) => {
+    await openApp(page, { ...patchScenario, patch: { delayMs: 600 } });
+    await turnOn(page);
+    // The first run ends: the 4× picture is of the current settings, solid.
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await expect(patchBar(page).getByRole('status')).toHaveText('');
+    const first = await frame(page).locator('img').getAttribute('src');
+    // 2× instead of 4×: the plan changes behind the square.
+    await showPane(page, 'enhance');
+    await page.getByRole('radio', { name: '2×', exact: true }).click();
+    await showPane(page, 'preview');
+    // While the new run works, the 4× picture of the earlier settings stays, dashed, and says so.
+    await expect(frame(page)).toHaveClass(/dashed/);
+    await expect(frame(page).locator('img')).toHaveAttribute('src', first!);
+    await expect(patchBar(page).getByRole('status')).toContainText('Out of date');
+    // The new picture replaces it and the line turns solid.
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await expect(frame(page).locator('img')).not.toHaveAttribute('src', first!);
+    await expect(patchBar(page).getByRole('status')).toHaveText('');
+  });
+
+  /** The widest run of the frame's colour that a horizontal line across its left edge shows. */
+  async function lineWidth(page: Page): Promise<number> {
+    const square = await box(frame(page));
+    const accent = await frame(page).evaluate(
+      (element) => getComputedStyle(element, '::after').borderTopColor,
+    );
+    const shot = (await page.screenshot()).toString('base64');
+    return await page.evaluate(
+      async ({ shot, accent, left, top, height }) => {
+        const [r, g, b] = (accent.match(/[\d.]+/g) ?? []).map(Number);
+        const image = await createImageBitmap(
+          await (await fetch(`data:image/png;base64,${shot}`)).blob(),
+        );
+        const canvas = new OffscreenCanvas(image.width, image.height);
+        const context = canvas.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        let widest = 0;
+        // Rows in the middle half of the left edge: a dashed line has gaps, a row may miss it.
+        for (let y = Math.round(top + height * 0.25); y < top + height * 0.75; y += 1) {
+          const row = context.getImageData(Math.round(left) - 8, y, 16, 1).data;
+          let run = 0;
+          let best = 0;
+          for (let x = 0; x < 16; x += 1) {
+            const near =
+              Math.abs(row[4 * x] - r) +
+                Math.abs(row[4 * x + 1] - g) +
+                Math.abs(row[4 * x + 2] - b) <
+              90;
+            run = near ? run + 1 : 0;
+            best = Math.max(best, run);
+          }
+          widest = Math.max(widest, best);
+        }
+        return widest;
+      },
+      { shot, accent, left: square.x, top: square.y, height: square.height },
+    );
+  }
+
+  for (const [name, settings] of [
+    ['solid', {}],
+    ['dashed', { preview_patch: 'manual' }],
+  ] as const)
+    test(`the frame line is 1 px at the 24 MP opening zoom: ${name}`, async ({ page }) => {
+      await openApp(page, {
+        ...patchScenario,
+        photoSize: { width: 6000, height: 4000 },
+        settings: { ...patchScenario.settings, ...settings },
+      });
+      await turnOn(page);
+      await expect(frame(page)).toBeVisible();
+      if (name === 'dashed') await expect(frame(page)).toHaveClass(/dashed/);
+      const hud = page.getByRole('group', { name: 'Preview zoom' });
+      await page.locator('.canvas-well').hover();
+      await expect
+        .poll(async () => parseInt((await hud.locator('span').textContent()) ?? '0'))
+        .toBeGreaterThan(500);
+      await page.mouse.move(0, 0);
+      const width = await lineWidth(page);
+      expect(width).toBeGreaterThanOrEqual(1);
+      expect(width).toBeLessThanOrEqual(3);
+    });
+
+  test('Back to Noise returns to the Enhance page with focus on the Noise row', async ({
+    page,
+  }) => {
+    test.skip(!test.info().project.name.endsWith('-1024'), 'one page at a time below 1280 px');
+    await openApp(page, patchScenario);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await fix(page, 'Noise').locator('../..').locator('.fix-value').click();
+    await page
+      .getByRole('group', { name: 'Noise options' })
+      .getByRole('button', { name: 'See it on this photo' })
+      .click();
+    await expect(patchBar(page)).toBeVisible();
+    const back = patchBar(page).getByRole('button', { name: 'Back to Noise' });
+    await expect(back).toBeVisible();
+    await back.click();
+    await expect(fix(page, 'Noise')).toBeVisible();
+    await expect(fix(page, 'Noise').locator('../..').locator('.fix-value')).toBeFocused();
+    // The preview is still on when the viewer comes back.
+    await showPane(page, 'preview');
+    await expect(patchBar(page)).toBeVisible();
+    // Opened with the button, it has no row to go back to.
+    await previewButton(page).click();
+    await previewButton(page).click();
+    await expect(patchBar(page)).toBeVisible();
+    await expect(patchBar(page).getByRole('button', { name: /^Back to/ })).toHaveCount(0);
+  });
+
+  test('the bar names the file a model needs, and leads to the panel when it is a page of its own', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...patchScenario,
+      installed: [QUICK],
+      needsFile: [NOISE],
+      patch: { missing: 0 },
+    });
+    await turnOn(page);
+    await expect(patchBar(page).getByRole('status')).toContainText('Noise needs your file');
+    await expect(patchBar(page).getByRole('button', { name: /^Download/ })).toHaveCount(0);
+    const open = patchBar(page).getByRole('button', { name: 'Open Enhance' });
+    if (test.info().project.name.endsWith('-1024')) {
+      await open.click();
+      await expect(fix(page, 'Noise')).toBeVisible();
+    } else {
+      await expect(open).toHaveCount(0);
+    }
+  });
+
   test('P opens and closes the preview, and Esc closes it', async ({ page }) => {
     await openApp(page, patchScenario);
     await showPane(page, 'preview');
@@ -1014,7 +1150,7 @@ test.describe('preview patch, Reflections', () => {
     await turnOn(page);
     await expect(chips(page).getByRole('button')).toHaveText(['Original', 'Reflections', '4×']);
     const update = patchBar(page).getByRole('button', { name: /^Update preview/ });
-    await expect(update).toHaveText('Update preview · about 14 s');
+    await expect(update).toHaveText('Update preview · about 15 s');
     await expect(frame(page)).toHaveClass(/dashed/);
     // The step never runs by itself under Automatic: the request waits and asks for no force.
     expect((await requests(page)).every((request) => !request.force)).toBe(true);
@@ -1117,7 +1253,7 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
     ).toEqual({ creativity: 8 });
     await expect(frame(page)).toHaveClass(/dashed/);
     await expect(patchBar(page).getByRole('button', { name: /^Update preview/ })).toHaveText(
-      'Update preview · about 36 s',
+      'Update preview · about 35 s',
     );
   });
 

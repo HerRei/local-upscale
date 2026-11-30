@@ -93,6 +93,8 @@ export interface Scenario {
   >;
   /** Catalog model ids marked as installed. */
   installed?: string[];
+  /** Catalog model ids that are not installed and that LocalSR may not download itself. */
+  needsFile?: string[];
   settings?: Record<string, unknown>;
   /** Saved recipes the host lists. */
   recipes?: Record<string, unknown>[];
@@ -692,6 +694,12 @@ function hostScript(scenario: Scenario): void {
       ].find((m: Json) => m.model_id === id);
       if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
       model.installed = true;
+    }
+    for (const id of scenario.needsFile ?? []) {
+      const model = s.catalog.models.find((m: Json) => m.model_id === id);
+      if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
+      model.installed = false;
+      model.automated_download_allowed = false;
     }
     if (scenario.relativeTime) {
       // A scenario that sets weights sets all of them: the others have none, so the library
@@ -1564,6 +1572,17 @@ function hostScript(scenario: Scenario): void {
             old.model_id === step.model_id &&
             old.url &&
             ['done', 'running'].includes(old.state);
+          // The host keeps the last picture of a step that is still to run (same photo, place and
+          // step, and not for a slider's request): the window shows it dashed until the new one
+          // lands (patch_preview.rs, request_checked).
+          const kept =
+            samePlace &&
+            (args.stageLimit === null || args.stageLimit === undefined) &&
+            old?.url &&
+            old.kind === step.kind &&
+            old.fix === step.fix
+              ? { url: old.url, width: old.width, height: old.height, seconds: old.seconds }
+              : { url: '', width: 0, height: 0, seconds: 0 };
           return remixed
             ? { ...old, ...step, state: 'running' }
             : {
@@ -1580,10 +1599,7 @@ function hostScript(scenario: Scenario): void {
                     ))
                     ? 'missing'
                     : 'waiting',
-                url: '',
-                width: 0,
-                height: 0,
-                seconds: 0,
+                ...kept,
                 note: '',
               };
         });

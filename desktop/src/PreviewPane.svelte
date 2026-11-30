@@ -136,6 +136,14 @@
   /** The plan line's names, one per step; empty when nothing would run. */
   export let patchPlan: PatchPlanEntry[] = [];
   export let patchDownloadSize = '';
+  /** The panel's line for a plan with nothing in it. */
+  export let patchEmptyReason = '';
+  /** The row that opened the preview, when the Enhance panel is a page of its own (`Noise`). */
+  export let patchBackTo = '';
+  export let patchBack: () => void = () => {};
+  /** The Enhance panel is a page of its own: a step that needs a file can lead there. */
+  export let patchOpenEnhanceOffered = false;
+  export let patchOpenEnhance: () => void = () => {};
   /** The patch moved (and once for a file's first position): ask for a new preview. */
   export let patchMoved: (mediaId: string, region: PatchRegion) => void = () => {};
   export let updatePatch: () => void = () => {};
@@ -498,9 +506,15 @@
     }
   }
 
-  function sourcePixels() {
+  function sourcePixels(media: MediaItem) {
     const img = sourceImg;
     if (!img || !img.complete || img.naturalWidth < 2 || img.naturalHeight < 2) return null;
+    // The element is shared by every file: while it still holds the picture of another one, its
+    // pixels say nothing about this photo.
+    if (img.getAttribute('src') !== displayedSourcePreview) return null;
+    if (Math.abs(img.naturalWidth / img.naturalHeight / (media.width / media.height) - 1) > 0.02) {
+      return null;
+    }
     try {
       const factor = Math.min(1, 128 / Math.max(img.naturalWidth, img.naturalHeight));
       const width = Math.max(2, Math.round(img.naturalWidth * factor));
@@ -521,7 +535,7 @@
   function startingPatchPosition(media: MediaItem): PatchRegion | null {
     if (media.width <= 0 || media.height <= 0) return null;
     const image = { width: media.width, height: media.height };
-    const pixels = sourcePixels();
+    const pixels = sourcePixels(media);
     return pixels ? pickPatchRegion(pixels, image) : centreRegion(image);
   }
 
@@ -1973,6 +1987,11 @@
             bind:picked={patchPicked}
             {holdingOriginal}
             downloadSize={patchDownloadSize}
+            emptyReason={patchEmptyReason || undefined}
+            backTo={patchBackTo}
+            onBack={patchBack}
+            openEnhance={patchOpenEnhanceOffered}
+            onOpenEnhance={patchOpenEnhance}
             onMove={movePatchTo}
             onUpdate={updatePatch}
             onDownload={downloadPatchModel}

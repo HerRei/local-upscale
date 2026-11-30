@@ -724,6 +724,29 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                 }
             }
         }
+        // The steps still to run keep their last picture, which the window shows dashed until the
+        // new one lands (`apply_done` replaces it and removes its file). Only for the same photo
+        // and place and the same step at that place: a picture never moves to another step. A
+        // slider asks for the steps up to its own alone, and then the later ones show nothing.
+        let same_place = ask.stage_limit.is_none()
+            && patch.media_id == ask.media_id
+            && patch.region.as_ref() == Some(&ask.region);
+        if same_place {
+            for (index, step) in steps.iter_mut().enumerate().skip(shown) {
+                if !step.url.is_empty() || step.state != "waiting" {
+                    continue;
+                }
+                let Some(old) = patch.steps.get(index) else {
+                    continue;
+                };
+                if !old.url.is_empty() && old.kind == step.kind && old.fix == step.fix {
+                    step.url.clone_from(&old.url);
+                    step.width = old.width;
+                    step.height = old.height;
+                    step.seconds = old.seconds;
+                }
+            }
+        }
         let kept: Vec<&str> = steps.iter().map(|step| step.url.as_str()).collect();
         let stale: Vec<String> = patch
             .steps

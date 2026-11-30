@@ -5792,12 +5792,26 @@ label.setting-label {
 .patch-frame {
   position: absolute;
   box-sizing: border-box;
-  /* The line stays 1 px on screen at every zoom. */
-  border: calc(1px / var(--zoom, 1)) solid var(--accent);
-  box-shadow: 0 0 0 calc(1px / var(--zoom, 1)) rgba(0, 0, 0, 0.55);
   pointer-events: none;
 }
-.patch-frame.dashed {
+/* The line is 1 px on the screen at every zoom. A border inside the zoomed stage would be rounded
+   up to a whole pixel before the zoom applies (8 px at 800 %), so the line is drawn on a box
+   made `--zoom` times larger and scaled back down: its own pixels are screen pixels. */
+.patch-frame::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: calc(100% * var(--zoom, 1));
+  height: calc(100% * var(--zoom, 1));
+  box-sizing: border-box;
+  border: 1px solid var(--accent);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+  transform: scale(calc(1 / var(--zoom, 1)));
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.patch-frame.dashed::after {
   border-style: dashed;
 }
 .patch-frame img {

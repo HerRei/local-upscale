@@ -11,6 +11,7 @@
   import type { StepChip } from './lib/jobSteps';
   import { cropStyle } from './lib/compareRegions';
   import {
+    matchedSteps,
     movePatch,
     patchChips,
     shownStep,
@@ -47,6 +48,12 @@
   export let downloadSize = '';
   /** The panel's line for a plan with nothing in it. */
   export let emptyReason = 'Nothing to run. Pick what to fix, or choose a larger size.';
+  /** The row that opened the preview on a page of its own (1024 px): the bar names it. */
+  export let backTo = '';
+  export let onBack: () => void = () => {};
+  /** The Enhance panel is a page of its own: a step that needs a file can lead there. */
+  export let openEnhance = false;
+  export let onOpenEnhance: () => void = () => {};
   export let onMove: (region: PatchRegion) => void = () => {};
   /** `Update preview`: ask again and run even when the host would wait. */
   export let onUpdate: () => void = () => {};
@@ -78,13 +85,19 @@
     current.region.width === shown.width,
   );
   $: failed = current?.state === 'failed';
-  $: steps = current?.steps ?? [];
+  $: steps = failed ? [] : matchedSteps(current, plan);
   $: chips = failed ? patchChips(null, []) : patchChips(current, plan);
   $: pickedOriginal = picked === 'original';
   $: shownIndex = pickedOriginal ? -1 : shownStep(steps, picked);
   $: showOriginal = holdingOriginal || moving !== null || !pictureHere || shownIndex < 0;
   $: picture = showOriginal ? null : (steps[shownIndex] ?? null);
-  $: dashed = current?.state === 'stale' || current?.state === 'running';
+  // The square is dashed while its picture is not of the current settings: while it waits for a
+  // click, or while it runs and the picture on it is the last one of earlier settings.
+  $: waiting = current?.state === 'stale';
+  $: olderPicture = picture !== null && picture.state !== 'done';
+  $: keptPicture = steps.some((step) => step.url !== '' && step.state !== 'done');
+  $: dashed = waiting || (current?.state === 'running' && olderPicture);
+  $: outOfDate = waiting ? keptPicture : current?.state === 'running' && olderPicture;
   $: runningIndex = steps.findIndex((step) => step.state === 'running');
   $: nextIndex =
     runningIndex >= 0 ? runningIndex : steps.findIndex((step) => step.state === 'waiting');
@@ -163,7 +176,7 @@
     if (plan.length === 0) return { kind: 'empty', reason: emptyReason };
     if (missingIndex >= 0 && current?.state !== 'running') {
       return missingEntry?.needsPanel
-        ? { kind: 'needsFile', name: missingEntry.name, openEnhance: false }
+        ? { kind: 'needsFile', name: missingEntry.name, openEnhance }
         : { kind: 'missing', size: downloadSize };
     }
     if (current?.state === 'stale') return { kind: 'waiting', seconds: staleSeconds };
@@ -220,6 +233,8 @@
 <PatchBar
   chips={barChips}
   state={barState}
+  {outOfDate}
+  {backTo}
   compare={barCompare}
   onPick={pick}
   {onShowSquare}
@@ -228,6 +243,8 @@
   {onDownload}
   {onRetry}
   {onClose}
+  {onBack}
+  {onOpenEnhance}
   onSide={(next) => (side = next)}
   {onUseB}
   {onKeepA}

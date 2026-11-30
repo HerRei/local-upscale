@@ -153,6 +153,10 @@ export interface PatchPlanEntry {
   modelName?: string;
   /** The model needs a licence tick or an own file, which only the panel can give. */
   needsPanel?: boolean;
+  /** The step's key (`patchStepKey` of the host's step): the fix, or the kind. */
+  key?: string;
+  /** The model the plan runs for the step, when it has one. */
+  modelId?: string;
 }
 
 const VIDEO_ONLY_KINDS: ReadonlySet<PlanStage['kind']> = new Set([
@@ -188,6 +192,9 @@ export function patchPlanEntries(
           ? DEREFLECT_FAMILY.label
           : undefined,
     needsPanel: !stage.installed && stage.needsFile ? true : undefined,
+    key: stage.fix ?? stage.kind,
+    modelId:
+      stage.model?.model_id ?? stage.photoModel?.model_id ?? stage.editModel?.model_id ?? undefined,
   }));
 }
 
@@ -217,18 +224,19 @@ export function patchChips(
   const chips: PatchChip[] = [
     { id: 'original', index: -1, label: 'Original', state: 'original', disabled: false, title: '' },
   ];
+  const steps = matchedSteps(state, plan);
   plan.forEach((entry, index) => {
-    const step = state?.steps[index];
-    const id = step ? patchStepKey(step) : `step-${index}`;
-    const stepState = step?.state ?? 'waiting';
+    const step = steps[index];
+    const id = patchStepKey(step) || `step-${index}`;
+    const stepState = step.state;
     let label = entry.name;
     let title = '';
     if (stepState === 'missing') {
       label = `↓ ${entry.name}`;
       title = `${entry.modelName ?? entry.name} is not downloaded.`;
     } else if (stepState === 'skipped') {
-      title = step?.note ?? '';
-    } else if (stepState === 'done' && step?.seconds) {
+      title = step.note;
+    } else if (stepState === 'done' && step.seconds) {
       title = `After ${entry.name} · ${seconds(step.seconds)} s`;
     }
     chips.push({
@@ -244,11 +252,43 @@ export function patchChips(
 }
 
 /**
- * Whether a step has a picture to show: it is done, or the host mixes it again (a new strength)
- * and it keeps its last picture until the new one lands.
+ * The host's steps lined up with the plan: a step counts for the plan's step at its place only
+ * when its key and model are the plan's. While the plan settles after a fix was removed or a
+ * model was changed, the answer still describes the old plan; its picture then does not sit
+ * under another name, and the step waits.
+ */
+export function matchedSteps(
+  state: PatchState | null | undefined,
+  plan: PatchPlanEntry[],
+): PatchStep[] {
+  return plan.map((entry, index) => {
+    const step = state?.steps[index];
+    const sameKey = !entry.key || !step || patchStepKey(step) === entry.key;
+    const sameModel = !entry.modelId || !step?.model_id || step.model_id === entry.modelId;
+    if (step && sameKey && sameModel) return step;
+    return {
+      kind: entry.key ?? '',
+      fix: '',
+      model_id: entry.modelId ?? '',
+      state: 'waiting',
+      url: '',
+      width: 0,
+      height: 0,
+      seconds: 0,
+      note: '',
+    };
+  });
+}
+
+/**
+ * Whether a step has a picture to show: it is done, or it keeps the last picture of earlier
+ * settings (mixed again with a new strength, or waiting for its new one) until that lands.
  */
 function hasPicture(step: PatchStep): boolean {
-  return step.state === 'done' || (step.state === 'running' && Boolean(step.url));
+  return (
+    step.state === 'done' ||
+    (Boolean(step.url) && (step.state === 'running' || step.state === 'waiting'))
+  );
 }
 
 /**
