@@ -50,14 +50,6 @@ export const GENERATIVE_BLURB = 'add detail of their own · much slower';
 export const GENERATIVE_TIP =
   'Generative: the model draws the picture anew from the photo and adds fine detail of its own: single hairs, skin, fabric. The detail is made up to fit the photo, not recovered from it, so the result is less true to the original than the models above give. Faces are redrawn too and are not the real people. Much slower, and it needs several GB of memory. Not on the CPU. Still experimental (Labs).';
 
-/** Photo bundles offered as upscale models: photos in Upscale only. */
-export function photoModelsForJob(
-  catalog: Pick<CatalogManifest, 'photo_models'>,
-  task: TaskKind | '',
-): CatalogVideoModel[] {
-  return task === 'upscale' ? (catalog.photo_models ?? []) : [];
-}
-
 /** The creativity the next start sends: the saved one, the release default without one. */
 export function creativityOf(primaryParams: Record<string, number> | undefined): number {
   const value = primaryParams?.[CREATIVITY_PARAM];

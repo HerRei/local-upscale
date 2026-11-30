@@ -1362,11 +1362,13 @@ def test_desktop_names_the_same_npu_architectures_as_the_worker():
     listed = set(
         re.findall(r"'(\w+)'", re.search(r"NPU_ARCHITECTURES = new Set\(\[(.*?)\]\)", source)[1])
     )
-    # The catalog names two Spandrel architectures differently.
-    catalog_name = {"ESRGAN": "RealESRGAN", "PLKSR": "RealPLKSR"}
-    expected = {catalog_name.get(name, name) for name in NPU_ARCHITECTURES}
+    # The catalog names two Spandrel architectures differently, and names one of them twice.
+    from localsr.core.inference import _GATE_ARCH_ALIASES
+
+    catalog = {model.architecture for model in CATALOG_BY_FILENAME.values()}
+    expected = {name for name in catalog if _GATE_ARCH_ALIASES.get(name, name) in NPU_ARCHITECTURES}
     assert listed == expected
-    assert expected <= {model.architecture for model in CATALOG_BY_FILENAME.values()}
+    assert {_GATE_ARCH_ALIASES.get(name, name) for name in catalog} >= set(NPU_ARCHITECTURES)
 
 
 def test_openvino_discovery_that_crashed_the_engine_is_skipped_from_then_on(monkeypatch, tmp_path):

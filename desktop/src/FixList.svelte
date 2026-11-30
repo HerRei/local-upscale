@@ -2,7 +2,7 @@
   import { onDestroy } from 'svelte';
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
-  import { UNSTABLE_FIX_MODELS } from './lib/fixStages';
+  import { mayBeUnstable } from './lib/fixStages';
   import {
     DEREFLECT_FAMILY,
     DEREFLECT_FEATURE,
@@ -707,7 +707,7 @@
             <span>Model</span><strong>{model ? displayName(model) : value}</strong>
           </div>
           {#if meta}<p class="fix-pop-note">{meta}</p>{/if}
-          {#if model && UNSTABLE_FIX_MODELS.has(model.model_id)}<p class="fix-pop-note">
+          {#if model && mayBeUnstable(model)}<p class="fix-pop-note">
               Can add artifacts to sharp pictures and line art. Skipped if the result is unstable.
             </p>{/if}
           {#if row.id === 'colour'}<p class="fix-pop-note">

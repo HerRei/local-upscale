@@ -2,9 +2,16 @@ import { fixesOf, presetMayPick, rankForQuality, rightsAllowPreset } from './pla
 import { DEFAULT_FIX_ORDER, FIX_ROW_LABELS, fixDefaultStageKind } from './steps';
 import type { AppSnapshot, CatalogModel, FixKind, FixStageSelection, Quality } from './types';
 /**
- * Fix models that can produce unstable results. The engine skips these before an upscale.
+ * Architectures whose output the engine checks before it clips it, and rejects when it is
+ * unstable (`validate_raw` in `src/localsr/core/inference.py`; fixStages.test.ts reads the
+ * engine's list). A fix before the upscale that is rejected is skipped, with a note.
  */
-export const UNSTABLE_FIX_MODELS = new Set(['nafnet_gopro_deblur']);
+export const UNSTABLE_FIX_ARCHITECTURES = new Set(['NAFNet', 'SPAN']);
+
+/** A fix model that can produce unstable results, by the architecture the engine checks. */
+export function mayBeUnstable(model: Pick<CatalogModel, 'architecture' | 'native_scale'>): boolean {
+  return model.native_scale === 1 && UNSTABLE_FIX_ARCHITECTURES.has(model.architecture);
+}
 
 export { DEFAULT_FIX_ORDER, FIX_ROW_LABELS };
 

@@ -9,6 +9,9 @@ use std::sync::{atomic::Ordering, Mutex};
 pub(crate) trait Backend: Send {
     fn acquire(&mut self);
     fn release(&mut self);
+    /// Asked again while the assertion is wanted and held: a backend whose assertion can end
+    /// on its own (macOS's caffeinate) takes it up again here.
+    fn keep(&mut self) {}
 }
 
 struct Inner<B: Backend> {
@@ -43,7 +46,9 @@ impl<B: Backend> AwakeGuard<B> {
         let Ok(mut inner) = self.inner.lock() else {
             return;
         };
-        if want && !inner.held {
+        if want && inner.held {
+            inner.backend.keep();
+        } else if want {
             inner.backend.acquire();
             inner.held = true;
         } else if !want && inner.held {
@@ -159,6 +164,15 @@ mod os {
         pub(crate) fn child_pid(&self) -> Option<u32> {
             self.child.as_ref().map(Child::id)
         }
+
+        /// Ends the child as if something outside LocalSR had killed it.
+        #[cfg(test)]
+        pub(crate) fn kill_child(&mut self) {
+            if let Some(child) = self.child.as_mut() {
+                child.kill().unwrap();
+                child.wait().unwrap();
+            }
+        }
     }
 
     impl Backend for OsBackend {
@@ -188,6 +202,11 @@ mod os {
                     }
                 }
             }
+        }
+
+        fn keep(&mut self) {
+            // caffeinate may have been killed from outside: start it again.
+            self.acquire();
         }
 
         fn release(&mut self) {
@@ -547,6 +566,32 @@ mod tests {
     }
 
     #[test]
+    fn a_held_assertion_is_kept_again_each_time_it_is_still_wanted() {
+        #[derive(Default)]
+        struct Ending {
+            calls: Arc<Mutex<Vec<&'static str>>>,
+        }
+        impl Backend for Ending {
+            fn acquire(&mut self) {
+                self.calls.lock().unwrap().push("acquire");
+            }
+            fn release(&mut self) {
+                self.calls.lock().unwrap().push("release");
+            }
+            fn keep(&mut self) {
+                self.calls.lock().unwrap().push("keep");
+            }
+        }
+        let backend = Ending::default();
+        let calls = backend.calls.clone();
+        let guard = AwakeGuard::new(backend);
+        guard.update(true, true);
+        guard.update(true, true);
+        guard.update(false, true);
+        assert_eq!(*calls.lock().unwrap(), vec!["acquire", "keep", "release"]);
+    }
+
+    #[test]
     fn releases_on_drop_only_when_held() {
         let held_calls = Arc::new(Mutex::new(Vec::new()));
         let held_guard = AwakeGuard::new(FakeBackend {
@@ -652,6 +697,23 @@ mod tests {
         guard.update(false, true);
         assert!(guard.with_backend(|backend| backend.child_pid()).is_none());
         assert!(wait_for_exit(pid));
+
+        // caffeinate killed from outside while held: the next ask starts it again.
+        let guard = StayAwake::default();
+        guard.update(true, true);
+        let first = guard
+            .with_backend(|backend| backend.child_pid())
+            .expect("caffeinate child pid");
+        guard.with_backend(|backend| backend.kill_child());
+        assert!(wait_for_exit(first));
+        guard.update(true, true);
+        let second = guard
+            .with_backend(|backend| backend.child_pid())
+            .expect("caffeinate child pid after the restart");
+        assert_ne!(first, second);
+        assert!(crate::process_tree::process_is_running(second));
+        guard.update(false, true);
+        assert!(wait_for_exit(second));
 
         let drop_guard = StayAwake::default();
         drop_guard.update(true, true);

@@ -406,18 +406,20 @@ pub(crate) fn lightning_lora_path(state: &AppState, family: &str) -> AppResult<P
 /// The engine feature for `speed` and `lightning_lora_path` on an edit request.
 pub(crate) const EDIT_LIGHTNING_FEATURE: &str = "edit_lightning";
 
+const EDIT_PLACEMENT_FEATURE: &str = "edit_placement";
+const EDIT_EXPERT_FEATURE: &str = "edit_expert";
+const EDIT_PLACEMENT_UNSUPPORTED: &str = "This engine does not support choosing where the text encoder or VAE run. Update LocalSR or leave them on Auto.";
+const EDIT_EXPERT_UNSUPPORTED: &str = "This engine does not support edit memory or size overrides. Update LocalSR or leave them on automatic.";
+
 fn validate_edit_placement_engine(
     input: &crate::editing::StartEditInput,
     engine: Option<&crate::types::EngineInfo>,
 ) -> AppResult<()> {
     let uses_override = input.edit_text_encoder != "auto" || input.edit_vae != "auto";
     if uses_override
-        && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == "edit_placement"))
+        && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == EDIT_PLACEMENT_FEATURE))
     {
-        return Err(AppError::Validation(
-            "This engine does not support choosing where the text encoder or VAE run. Update LocalSR or leave them on Auto."
-                .into(),
-        ));
+        return Err(AppError::Validation(EDIT_PLACEMENT_UNSUPPORTED.into()));
     }
     Ok(())
 }
@@ -442,12 +444,9 @@ fn validate_edit_expert(
         }
     }
     if (vram_limit_mb != 0 || allow_any_size)
-        && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == "edit_expert"))
+        && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == EDIT_EXPERT_FEATURE))
     {
-        return Err(AppError::Validation(
-            "This engine does not support edit memory or size overrides. Update LocalSR or leave them on automatic."
-                .into(),
-        ));
+        return Err(AppError::Validation(EDIT_EXPERT_UNSUPPORTED.into()));
     }
     Ok(())
 }
@@ -2042,8 +2041,66 @@ pub(crate) fn queued_request_refusal(state: &AppState, request_json: &str) -> Op
     if !queued_paths_allowed(state, &request) {
         return Some(QUEUED_PATH_NOT_ALLOWED);
     }
+    if let Some(reason) = queued_engine_refusal(state, &request) {
+        return Some(reason);
+    }
     (!queued_checkpoint_still_approved(state, &request))
         .then_some("Confirm your own model again in the model library before running this job.")
+}
+
+/// A queued request that asks for something the engine running now does not list: the
+/// engine may have been switched since the job was queued, and an engine without the feature
+/// would drop the field and run the job without it (or refuse the whole request). The same
+/// checks as at queue time (`validate_slow_motion_engine`, `validate_stage_params_engine`,
+/// `validate_photo_bundle_engine`, `validate_edit_placement_engine`, `validate_edit_expert`),
+/// read from the request as it will be sent.
+fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static str> {
+    let Ok(engine) = lock(&state.engine) else {
+        return Some(QUEUED_JOB_CANNOT_RUN);
+    };
+    let has = |feature: &str| {
+        engine
+            .as_ref()
+            .is_some_and(|engine| engine.features.iter().any(|f| f == feature))
+    };
+    let data = &request["data"];
+    match request["type"].as_str() {
+        Some("video_job_request") => (data["slow_motion"].as_bool() == Some(true)
+            && !has(SLOW_MOTION_FEATURE))
+        .then_some(SLOW_MOTION_UNSUPPORTED),
+        Some("edit_job_request") => {
+            let placed = |key: &str| data[key].as_str().is_some_and(|value| value != "auto");
+            if (placed("edit_text_encoder") || placed("edit_vae")) && !has(EDIT_PLACEMENT_FEATURE) {
+                return Some(EDIT_PLACEMENT_UNSUPPORTED);
+            }
+            let expert = data["edit_vram_limit_mb"]
+                .as_u64()
+                .is_some_and(|mb| mb != 0)
+                || data["edit_allow_any_size"].as_bool() == Some(true);
+            (expert && !has(EDIT_EXPERT_FEATURE)).then_some(EDIT_EXPERT_UNSUPPORTED)
+        }
+        Some("job_request") => {
+            let stages: Vec<&Value> = data["stages"].as_array().into_iter().flatten().collect();
+            let weakened = stages.iter().any(|stage| {
+                stage["fix"].is_string()
+                    && stage["params"][FIX_STRENGTH_PARAM]
+                        .as_f64()
+                        .is_some_and(|strength| strength < 1.0)
+            });
+            if weakened && !has(FIX_STRENGTH_FEATURE) {
+                return Some(FIX_STRENGTH_UNSUPPORTED);
+            }
+            let bundle = lock(&state.catalog).ok().is_some_and(|catalog| {
+                stages.iter().any(|stage| {
+                    stage["model_id"]
+                        .as_str()
+                        .is_some_and(|id| crate::catalog::photo_model(&catalog, id).is_some())
+                })
+            });
+            (bundle && !has(PHOTO_BUNDLE_FEATURE)).then_some(PHOTO_BUNDLE_UNSUPPORTED)
+        }
+        _ => None,
+    }
 }
 
 const QUEUED_JOB_CANNOT_RUN: &str = "This job cannot run. Add it to the queue again.";
@@ -3353,6 +3410,23 @@ fn benchmark_preset_candidates(models: &[CatalogModel]) -> Vec<(&'static str, &C
     picks
 }
 
+/// The engine feature that runs the benchmark. Every engine that lists it answers the
+/// workload `BENCHMARK_WORKLOAD`; the engine lists no feature of its own for a newer
+/// workload, so the benchmark is offered only with this one, never sent to an engine that
+/// would not take the request.
+const BENCHMARK_FEATURE: &str = "benchmark_v1";
+const BENCHMARK_WORKLOAD: &str = "v3";
+
+fn benchmark_workload(engine: Option<&crate::types::EngineInfo>) -> AppResult<&'static str> {
+    if engine.is_some_and(|engine| engine.features.iter().any(|f| f == BENCHMARK_FEATURE)) {
+        Ok(BENCHMARK_WORKLOAD)
+    } else {
+        Err(AppError::Validation(
+            "This engine cannot run the benchmark. Update LocalSR.".into(),
+        ))
+    }
+}
+
 #[tauri::command]
 pub fn start_benchmark(
     state: State<'_, Arc<AppState>>,
@@ -3375,6 +3449,7 @@ pub fn start_benchmark(
         ));
     }
     let _requested_device = input.and_then(|value| value.device);
+    let workload = benchmark_workload(lock(&state.engine)?.as_ref())?;
     let installed_models = {
         let catalog = lock(&state.catalog)?;
         let candidates = benchmark_preset_candidates(&catalog.models);
@@ -3409,7 +3484,7 @@ pub fn start_benchmark(
         "model_path": primary["model_path"],
         "model_id": primary["model_id"],
         "model_name": primary["model_name"],
-        "workload": "v3",
+        "workload": workload,
         "device": "all",
         "models": installed_models,
     }});
@@ -5512,6 +5587,8 @@ fn validate_bit_depth_engine(
 const PRIMARY_PARAMS_STEP: &str = "upscale";
 /// The engine feature that runs photo bundles (Kandinsky ImageSR).
 pub(crate) const PHOTO_BUNDLE_FEATURE: &str = "image_kandinsky_sr";
+const PHOTO_BUNDLE_UNSUPPORTED: &str =
+    "This engine cannot run Kandinsky ImageSR. Update LocalSR or choose another model.";
 /// Kandinsky ImageSR's creativity (`steps.json`): it changes the picture, never the work.
 pub(crate) const CREATIVITY_PARAM: &str = "creativity";
 
@@ -5566,10 +5643,7 @@ fn validate_photo_bundle_engine(
     if crate::catalog::photo_model(catalog, &input.model_id).is_some()
         && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == PHOTO_BUNDLE_FEATURE))
     {
-        return Err(AppError::Validation(
-            "This engine cannot run Kandinsky ImageSR. Update LocalSR or choose another model."
-                .into(),
-        ));
+        return Err(AppError::Validation(PHOTO_BUNDLE_UNSUPPORTED.into()));
     }
     Ok(())
 }
@@ -5602,6 +5676,8 @@ pub(crate) const FIX_STRENGTH_PARAM: &str = "strength";
 /// costs no new run of the model, in the preview patch or in a job's time.
 pub(crate) const LOWLIGHT_STRENGTH_PARAM: &str = "lowlight_strength";
 const FIX_STRENGTH_FEATURE: &str = "fix_strength";
+const FIX_STRENGTH_UNSUPPORTED: &str =
+    "This engine cannot change a fix's strength. Update LocalSR.";
 
 /// The fix's strength when it asks for less than the whole fix. An older engine would run
 /// the whole fix and ignore the number, so it is refused before the job is queued.
@@ -5623,9 +5699,7 @@ fn validate_stage_params_engine(
         .any(|stage| fix_strength_below_full(stage).is_some())
         && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == FIX_STRENGTH_FEATURE))
     {
-        return Err(AppError::Validation(
-            "This engine cannot change a fix's strength. Update LocalSR.".into(),
-        ));
+        return Err(AppError::Validation(FIX_STRENGTH_UNSUPPORTED.into()));
     }
     validate_stage_params_engine_for(
         stages
@@ -5809,6 +5883,7 @@ fn validate_fix_selections(stages: &[crate::types::FixStageSelection]) -> AppRes
 
 /// The engine feature that plays added frames as slow motion.
 const SLOW_MOTION_FEATURE: &str = "video_slow_motion";
+const SLOW_MOTION_UNSUPPORTED: &str = "This engine cannot make slow motion. Update LocalSR.";
 
 fn validate_slow_motion_engine(
     input: &StartBatchInput,
@@ -5817,9 +5892,7 @@ fn validate_slow_motion_engine(
     if input.video_slow_motion
         && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == SLOW_MOTION_FEATURE))
     {
-        return Err(AppError::Validation(
-            "This engine cannot make slow motion. Update LocalSR.".into(),
-        ));
+        return Err(AppError::Validation(SLOW_MOTION_UNSUPPORTED.into()));
     }
     Ok(())
 }

@@ -782,9 +782,9 @@ pub fn send(state: &AppState, message: &Value) -> AppResult<()> {
 
 /// The most queued photos one image batch request carries (the engine's limit too).
 const MAX_BATCH_PHOTOS: usize = 64;
-/// Catalog architectures the Neural Engine runs (SPAN, RRDBNet, FBCNN). The engine
-/// checks again and runs any photo it cannot batch as an ordinary job.
-const BATCH_ARCHITECTURES: [&str; 3] = ["SPAN", "RealESRGAN", "FBCNN"];
+/// Catalog architectures the Neural Engine runs (SPAN, RRDBNet under both catalog names,
+/// FBCNN). The engine checks again and runs any photo it cannot batch as an ordinary job.
+const BATCH_ARCHITECTURES: [&str; 4] = ["SPAN", "ESRGAN", "RealESRGAN", "FBCNN"];
 
 #[derive(Clone, Copy)]
 enum BatchPolicy {
