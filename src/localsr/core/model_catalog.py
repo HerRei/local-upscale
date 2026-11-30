@@ -18,6 +18,9 @@ CATALOG_BASE_URL = (
 )
 HAT_SOURCE_URL = "https://github.com/XPixelGroup/HAT"
 PROJECT_URL = "https://github.com/HerRei/local-upscale"
+_RAWFORGE_URL = "https://github.com/rymuelle/RawForge"
+_RAWFORGE_ONNX = f"{_RAWFORGE_URL}/releases/download/onnx_v1.0.0/"
+_RAWFORGE_AUTHOR = "Ryan Mueller · RawForge"
 
 LICENSE_URLS: dict[str, str] = {
     "Apache-2.0": "https://www.apache.org/licenses/LICENSE-2.0",
@@ -57,6 +60,9 @@ class ModelPurpose(StrEnum):
     INPAINT = "inpaint"
     # Brightens dark photos (Low light, Labs); never a fix, upscaler or preset choice.
     LOWLIGHT = "lowlight"
+    # Denoises the sensor data of a camera RAW file (RAW denoise, Labs); never a fix, upscaler
+    # or preset choice.
+    RAWDENOISE = "rawdenoise"
 
 
 class QualityTier(IntEnum):
@@ -925,6 +931,91 @@ MODEL_CATALOG = (
         # does not. Where the model runs on the CPU, the window checks the system memory
         # instead (`LOWLIGHT_CPU_MEMORY` in fixRows.ts).
         vram_estimate_mb=7450,
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="rawdenoise_treenet_light",
+        name="TreeNet Light",
+        role="Cleans noise in the RAW data of Bayer cameras (Quick)",
+        stage="rawdenoise",
+        filename="treenet_denoise_light.onnx",
+        description=(
+            "The light TreeNet denoiser for RAW denoise: it cleans the sensor data of a camera "
+            "RAW file before the photo is developed, and keeps more shadow and fine detail than "
+            "denoising the developed picture. The faster of the two Bayer sizes."
+        ),
+        size_bytes=1_510_483,
+        sha256="082612f3de352af7353cb3de893f8dd876b8cb942c53cf5c5f8ab4ae2cc9bf78",
+        # RawForge's onnx_v1.0.0 release asset ShadowWeightedL1_light.onnx (TreeNetDenoiseLight).
+        # The author confirmed in rymuelle/RawForge#15 (2026-11-08) that the repository's MIT
+        # licence covers the weights; see docs/model-licenses.md for the open training-data item.
+        download_url=_RAWFORGE_ONNX + "ShadowWeightedL1_light.onnx",
+        architecture="TreeNet",
+        native_scale=1,
+        purposes=(ModelPurpose.RAWDENOISE,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.FAST,
+        recommended_halo=32,
+        source_url=_RAWFORGE_URL,
+        license_name="MIT",
+        author=_RAWFORGE_AUTHOR,
+        family="treenet",
+        variant="Light",
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="rawdenoise_treenet_heavy",
+        name="TreeNet Heavy",
+        role="Cleans noise in the RAW data of Bayer cameras (Best)",
+        stage="rawdenoise",
+        filename="treenet_denoise_heavy.onnx",
+        description=(
+            "The heavy TreeNet denoiser for RAW denoise. It keeps visibly more fine structure "
+            "than the light one on sharp subjects and takes about five times as long."
+        ),
+        size_bytes=21_863_084,
+        sha256="0074e2f7bec359c613305811c2c4e7123f738010fb3a98ce67044c48ecfc0129",
+        # ShadowWeightedL1_24_deep_500.onnx (TreeNetDenoiseHeavy), same release.
+        download_url=_RAWFORGE_ONNX + "ShadowWeightedL1_24_deep_500.onnx",
+        architecture="TreeNet",
+        native_scale=1,
+        purposes=(ModelPurpose.RAWDENOISE,),
+        quality_tier=QualityTier.MAXIMUM,
+        speed_tier=SpeedTier.SLOW,
+        recommended_halo=32,
+        source_url=_RAWFORGE_URL,
+        license_name="MIT",
+        author=_RAWFORGE_AUTHOR,
+        family="treenet",
+        variant="Heavy",
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="rawdenoise_treenet_xtrans",
+        name="TreeNet X-Trans",
+        role="Cleans noise in the RAW data of Fujifilm X-Trans cameras",
+        stage="rawdenoise",
+        filename="treenet_denoise_xtrans.onnx",
+        description=(
+            "The TreeNet denoiser for Fujifilm X-Trans RAW files, which RAW denoise uses for them "
+            "whichever Bayer size is chosen. Install it beside the others."
+        ),
+        size_bytes=9_996_092,
+        sha256="51c47cfcda0170ebb8d83ee76b92748016cb81a85ab811ab92af1cd0e1a20f55",
+        # RawForge's onnx_v1.0.0 release asset xtrans_fixed_exposure_no_conditioning_400.onnx
+        # (TreeNetDenoiseXTrans).
+        download_url=_RAWFORGE_ONNX + "xtrans_fixed_exposure_no_conditioning_400.onnx",
+        architecture="TreeNet",
+        native_scale=1,
+        purposes=(ModelPurpose.RAWDENOISE,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url=_RAWFORGE_URL,
+        license_name="MIT",
+        author=_RAWFORGE_AUTHOR,
+        family="treenet",
+        variant="X-Trans",
         preset_eligible=False,
     ),
 )

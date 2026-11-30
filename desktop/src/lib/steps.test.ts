@@ -116,11 +116,24 @@ describe('step registry', () => {
     expect(grain.media).toEqual(['image']);
     expect(grain.supports_mask).toBe(true);
     expect(grain.required_feature).toBe('image_grain');
-    expect(STEPS.filter((step) => step.dev_only).map((step) => step.id)).toEqual(['grain']);
-    // grain, deinterlace, stabilise, repair, dereflect, lowlight and remove_background.
-    expect(STEP_LIMITS.max_step_stages).toBe(7);
+    // RAW denoise stays hidden until the owner ships it (its models' licence is open).
+    expect(STEPS.filter((step) => step.dev_only).map((step) => step.id)).toEqual([
+      'raw_denoise',
+      'grain',
+    ]);
+    // grain, deinterlace, stabilise, repair, dereflect, lowlight, remove_background and raw_denoise.
+    expect(STEP_LIMITS.max_step_stages).toBe(8);
     for (const id of ['upscale', 'noise', 'face_restore', 'deflicker', 'edit', 'missing']) {
       expect(stepStage(id)).toBeUndefined();
+    }
+    // RAW denoise runs before every other step stage, brings its own model task and takes an ISO.
+    const raw = stepStage('raw_denoise')!;
+    expect(raw.placement).toBe('before_fixes');
+    expect(raw.step.model_task).toBe('rawdenoise');
+    expect(raw.step.required_feature).toBe('image_raw_denoise');
+    expect(validateStageParams('raw_denoise', { iso: 6400 })).toBeNull();
+    for (const bad of [{ iso: 0 }, { iso: 1_000_001 }, { iso: 2.5 }, { gain: 1 }]) {
+      expect(validateStageParams('raw_denoise', bad)).not.toBeNull();
     }
     expect(validateStageParams('grain', { strength: 100, seed: 2147483647 })).toBeNull();
     for (const bad of [{ strength: 101 }, { strength: -1 }, { strength: 2.5 }, { seed: -1 }]) {

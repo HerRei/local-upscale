@@ -58,10 +58,12 @@ _LOWLIGHT_ANALYSES_KEPT = 2
 # nothing: twice the 16 tiles of the largest grid.
 _DEREFLECT_TILES_KEPT = 32
 LOWLIGHT_STEP = "lowlight"
+RAW_DENOISE_STEP = "raw_denoise"
 
 FACE_NOTE = "Face restoration is not shown in the preview patch."
 MASK_NOTE = "A masked step is not shown in the preview patch."
 ALPHA_NOTE = "This step changes transparency, which the preview patch cannot show."
+RAW_DENOISE_NOTE = "RAW denoise happens as the photo is opened, so it shows only after Start."
 
 
 def _strength_of(chip: PipelineStage | None) -> float:
@@ -675,6 +677,8 @@ class PatchRunner:
             return MASK_NOTE
         if step is not None and step.output_alpha:
             return ALPHA_NOTE
+        if step is not None and step.id == RAW_DENOISE_STEP:
+            return RAW_DENOISE_NOTE
         return ""
 
     @staticmethod

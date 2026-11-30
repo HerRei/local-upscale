@@ -1685,7 +1685,8 @@ mod tests {
             let excluded = model.model_id.contains("dat2")
                 || model.model_id == "birefnet_general"
                 || model.model_id == "migan"
-                || model.model_id == "cidnet_lowlight";
+                || model.model_id == "cidnet_lowlight"
+                || model.model_id.starts_with("rawdenoise_treenet_");
             assert_eq!(model.preset_eligible, !excluded, "{}", model.model_id);
             let mut older = entry.clone();
             older.as_object_mut().unwrap().remove("preset_eligible");

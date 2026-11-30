@@ -267,6 +267,42 @@ they take about ten times as long as Best. A model pinned to Best by the user is
   upscaler or a preset choice. Its training data (the generalization set of the paper's
   repository) was not re-checked.
 
+### TreeNet Light, Heavy and X-Trans (`rawdenoise_treenet_light`, `rawdenoise_treenet_heavy`, `rawdenoise_treenet_xtrans`) · Labs
+
+- Source: [rymuelle/RawForge](https://github.com/rymuelle/RawForge) (RawRefinery), code under the
+  MIT License (copyright 2025 rymuelle). Assets of its release
+  [`onnx_v1.0.0`](https://github.com/rymuelle/RawForge/releases/tag/onnx_v1.0.0) (published
+  2026-04-17): `ShadowWeightedL1_light.onnx` (`1,510,483` bytes), `ShadowWeightedL1_24_deep_500.onnx`
+  (`21,863,084`) and `xtrans_fixed_exposure_no_conditioning_400.onnx` (`9,996,092`), saved as
+  `treenet_denoise_light.onnx`, `treenet_denoise_heavy.onnx` and `treenet_denoise_xtrans.onnx`.
+- SHA-256: Light `082612f3de352af7353cb3de893f8dd876b8cb942c53cf5c5f8ab4ae2cc9bf78`, Heavy
+  `0074e2f7bec359c613305811c2c4e7123f738010fb3a98ce67044c48ecfc0129`, X-Trans
+  `51c47cfcda0170ebb8d83ee76b92748016cb81a85ab811ab92af1cd0e1a20f55` (the digests GitHub shows
+  for the release assets agree). The downloads are pinned by size and SHA-256 and come straight
+  from the release; the author's own RSA signature files next to them are not used. GitHub lets a
+  release's owner replace an asset, which the pin would catch but not survive: mirroring the three
+  files with the MIT notice under HerRei/localsr-models is possible and is proposed in
+  [releasing.md](releasing.md), not done.
+- **Licence of the weights.** The repository contains only a code licence. The author answered a
+  user's question in [RawForge issue #15](https://github.com/rymuelle/RawForge/issues/15#issuecomment-6728062172)
+  on 2026-11-08: "Yes, they are covered by the MIT license. Please make use of them!", asked for
+  `ShadowWeightedL1.onnx` and the X-Trans model of this release. That is a written statement by the
+  rights holder, in a third party's thread and not in the repository. A request to put a licence
+  note in the repository and to name all TreeNet files (this release's Light and Heavy files were not
+  named in #15) is drafted and waits for the owner to post it.
+- **Open item: training data.** The RawForge README thanks the Raw Natural Image Noise Dataset
+  (RawNIND, Brummer and De Vleeschouwer, Open Data @ UCLouvain) and NAFNet. RawNIND is licensed
+  **CC BY-SA 4.0**. Whether a network trained on share-alike images is an adaptation of them, so that
+  the share-alike term would reach the weights, is not settled by the author's MIT statement and is
+  not a legal opinion we can give. The same question applies to every model trained on RawNIND,
+  including RawNIND's own UtNet2 (README: weights "dual licensed GPL3 + CC-BY-4.0"; the author
+  wrote in `storytold/lightcraft#1760` that they may be shipped with attribution), which is why
+  neither is shipped yet. The owner decides, after the README note or the reply to the draft issue.
+- Run by LocalSR itself on ONNX Runtime's CPU provider (`core/raw_denoise.py`), from the published
+  input description; no RawForge code is used. The RAW denoise step (Labs, development only for now)
+  is the only user; none of the three is a fix, an upscaler or a preset choice. Attribution:
+  "TreeNet by Ryan Mueller (RawForge), MIT".
+
 ### Kandinsky ImageSR 2.0 (`kandinsky_imagesr_2_q8`, `kandinsky_imagesr_2_bf16`) · Labs
 
 - Source: [kandinskylab/kandinsky-image-sr](https://github.com/kandinskylab/kandinsky-image-sr)

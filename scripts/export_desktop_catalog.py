@@ -63,6 +63,10 @@ def build_manifest() -> dict:
         # labs); `rights_status` is what the checkpoint's terms allow. Presets
         # may use Labs models whose rights are verified, never the reverse.
         entry["support_tier"] = "labs" if model.commercial_use_status != "allowed" else "supported"
+        if ModelPurpose.RAWDENOISE in model.purposes:
+            # RAW denoise is a Labs step: new, measured on a few files, and a licence still to
+            # be confirmed in writing (docs/model-licenses.md).
+            entry["support_tier"] = "labs"
         if ModelPurpose.LOWLIGHT in model.purposes:
             # Low light is a Labs step: measured on one machine, and the most memory of a fix.
             entry["support_tier"] = "labs"

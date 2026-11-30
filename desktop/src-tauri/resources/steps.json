@@ -6,7 +6,7 @@
     "max_fix_stages": 4,
     "max_image_pipeline_stages": 6,
     "max_recipe_stages": 6,
-    "max_step_stages": 7,
+    "max_step_stages": 8,
     "max_upscale_prefix_stages": 4,
     "max_video_upscale_prefix_stages": 3,
     "multi_fix_feature": "image_multi_fix",
@@ -780,6 +780,49 @@
       "short_name": "",
       "stage_kind": null,
       "stage_label": "Stabilising",
+      "supports_mask": false
+    },
+    {
+      "dev_only": true,
+      "fix_chip_order": null,
+      "fix_kind": null,
+      "id": "raw_denoise",
+      "in_image_pipeline": true,
+      "in_recipe_stages": false,
+      "is_fix_stage": false,
+      "label": "RAW noise",
+      "media": [
+        "image"
+      ],
+      "model_task": "rawdenoise",
+      "native_bundle": false,
+      "needs_model": true,
+      "order": 1,
+      "output_alpha": false,
+      "parameters": [
+        {
+          "choices": [],
+          "default": null,
+          "int_choices": [],
+          "kind": "int",
+          "maximum": 1000000,
+          "minimum": 1,
+          "name": "iso",
+          "nullable": true,
+          "required": false,
+          "ui_default": null,
+          "ui_maximum": null,
+          "ui_minimum": null
+        }
+      ],
+      "phase": "cleanup",
+      "required_feature": "image_raw_denoise",
+      "requires_mask": false,
+      "role": null,
+      "row_label": "",
+      "short_name": "",
+      "stage_kind": null,
+      "stage_label": "Cleaning RAW noise",
       "supports_mask": false
     },
     {

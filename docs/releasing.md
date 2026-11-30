@@ -16,6 +16,17 @@ the readiness register; `python scripts/check_beta_readiness.py
 --require-beta-ready` reports the gates that are still open. Tags with a hyphen
 are published as prereleases.
 
+## Release checks that wait for the owner
+
+- **RAW denoise (Labs, `dev_only` in `core/steps.py`).** The step and its three TreeNet models
+  (`rawdenoise_treenet_*`, MIT) ship hidden. Do not remove `dev_only` from the `raw_denoise` step, and
+  do not announce it, until the owner has decided to ship it. He decides after (a) a licence note in
+  the RawForge repository or a reply to the draft issue (`Notes/070-work/rawdenoise/issue-rawforge.md`)
+  covering all TreeNet files, and (b) a reply on the RawNIND CC BY-SA training-data question, which
+  `docs/model-licenses.md` records as an open item. If he ships it: remove `dev_only`, decide whether
+  to mirror the three files under HerRei/localsr-models (MIT allows it with the notice), add the
+  step to the release notes and `THIRD_PARTY_NOTICES.md`, and run `scripts/export_desktop_steps.py`.
+
 ## Release train
 
 Every 14 days `release-train.yml` opens a `Version X` PR made by

@@ -86,8 +86,11 @@ def _camera_wb(raw: Any) -> tuple[float, float, float]:
 
 
 def _cfa_kind(pattern: np.ndarray) -> str:
+    """ "bayer" for a 2x2 repeat of one red, two green and one blue site (a monochrome or
+    four-colour sensor is "other"), "xtrans" for the 6x6 repeat, else "other"."""
     if pattern.shape == (2, 2):
-        return "bayer"
+        colours = sorted(int(value) for value in pattern.flatten())
+        return "bayer" if colours in ([0, 1, 1, 2], [0, 1, 2, 3]) else "other"
     if pattern.shape == (6, 6):
         return "xtrans"
     return "other"

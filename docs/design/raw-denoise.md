@@ -1,12 +1,28 @@
 # RAW-domain denoise
 
-Design for LocalSR 0.7.0 or later, on `w/070-rawdenoise` (from `rc/0.7.0` at `0f316f46`). Nothing in
-this document is switched on: there is no step, no catalog entry and no window change until a model's
-licence is confirmed in writing (see "Licences"). What exists now is the model-independent half in
-`src/localsr/core/raw_develop.py`, with tests in `tests/test_raw_develop.py`. Paths are relative to the
-repository root. The measurements were made on 2026-11-30: first on an M1 Pro with 16 GB (full pictures), then
+Design and state for LocalSR 0.7.0 or later, on `w/070-rawdenoise`. The groundwork (`core/raw_develop.py`) is
+committed as `012be044`; phase 2 wires it as a real step with TreeNet on ONNX Runtime
+(`core/raw_denoise.py`). **The step is `dev_only`: it runs only with `LOCALSR_DEV_STEPS=1`, and nothing in a
+release build shows or offers it until the owner decides to ship it**, which waits for the licence answers
+(see "Licences" and the release check in `docs/releasing.md`). Paths are relative to the repository root.
+The measurements were made on 2026-11-30 and 2026-12-01: first on an M1 Pro with 16 GB (full pictures), then
 reproduced on window crops and the synthetic set on the Linux box ddp (CPU only) after the Mac ran out of memory and
-its scratch files were lost. No absolute times are written here (shared, throttled machines); picture quality and sizes are not affected by that.
+its scratch files were lost; the size and memory runs are ddp CPU. No absolute times are written here (shared, throttled
+machines); picture quality and sizes are not affected by that.
+
+## State of the implementation
+
+| Part | Where | State |
+| --- | --- | --- |
+| Registry step `raw_denoise` (phase `cleanup`, order 1, model task `rawdenoise`, feature `image_raw_denoise`, parameter `iso`, `dev_only`) | `core/steps.py`, `steps.json` | done |
+| Catalog: TreeNet Light, Heavy, X-Trans (pinned size and SHA-256, MIT, Labs, never a preset pick) | `core/model_catalog.py`, `model-catalog.json`, `docs/model-licenses.md` | done |
+| Engine: the TreeNet runner, the Malvar demosaic, X-Trans routing, every fallback | `core/raw_denoise.py` | done, 38 tests |
+| Decode hook: the step replaces the LibRaw develop of its photo; notes for what it could not do | `ImageManager.load(raw_denoise=...)`, `ImageJobRunner.run` | done |
+| Host: the generic model-step plumbing (plan row, download on Start, stage model path); the model is refused as an upscaler, fix or Restore model | `job_plan.rs`, `plan.ts`, `commands.rs` | no new code beyond the purpose name |
+| Preview patch: shows "RAW denoise happens as the photo is opened, so it shows only after Start" | `worker/patch_preview.py` | done (see "Preview") |
+| Window: no Svelte code; the plan row and library entry come from the registry and catalog | | UI needs list in the report |
+| X-Trans model download with a Fuji photo | host | **not done**: see "X-Trans" |
+| Mirror of the three ONNX files under HerRei/localsr-models | | proposed, owner's call |
 
 ## What it is
 
@@ -49,14 +65,26 @@ should leave Noise unticked by default when RAW denoise is on and say so. Low li
 after it: brightening a noisy dark photo first amplifies the noise the denoiser would have removed at the
 right level. Blur, JPEG artifacts, Colour and the upscale follow as they do for any photo.
 
-Registry. When a model is cleared: a `StepDefinition` `raw_denoise` with `needs_model=True` and a new
-`model_task` `rawdenoise`, `media=("image",)`, a `required_feature` the engine lists only when the model's
-runtime is present, and a phase that sorts before `cleanup` (a new phase `decode` is the clean way; the
-registry sorts by phase order). The stage carries no pixels: the worker reads the setting before it opens
-the file, so `ImageJobRunner` takes it out of `stages[]` and passes it to `ImageManager.load`. The host
-plans it only for RAW sources (`is_raw_input` in `desktop/src-tauri`, as `repair` and
-`remove_background` plan only for their media). Model parameters (ISO for TreeNet, strength) are
-`StepParameter`s, validated by the three validators from `steps.json` with no per-step code.
+Registry (built). A `StepDefinition` `raw_denoise` with `needs_model=True`, `model_task="rawdenoise"`,
+`media=("image",)`, `required_feature="image_raw_denoise"`, `dev_only=True`, phase `cleanup` and order 1, so it sorts
+before every other step stage (no new phase was needed). It is an ordinary model step stage to the host: the
+plan row, the download on Start, `model_id` and the installed `model_path` on the stage all come from the
+existing machinery, and `step_stages` carries it like Low light. It differs in the worker: the stage carries no
+pixels, so `ImageJobRunner.run` takes it out of the stage loop, starts its progress row, and hands
+a `RawDenoiseRequest` (model, optional ISO, progress and stop callbacks) to `ImageManager.load`, which develops
+a RAW photo through `core/raw_denoise.py` instead of LibRaw. `_engine_model` leaves it out of the engine's
+model cache (its model is an ONNX file, not a checkpoint), as it does for Reflections and Dust & scratches.
+The host plans it for every photo of a batch; the worker notes "RAW denoise applies to camera RAW files only"
+on a photo that is not RAW. Its one parameter, `iso`, is optional: the file's EXIF
+when Pillow can read it (DNG, NEF, CR2 here), else 3200. It is a `StepParameter`, validated by the three
+validators from `steps.json`. One bug was found on the way: `InterruptedError` is an `OSError` without an
+errno, so `ImageManager.load` turned a stop during any decode into "damaged or not a picture format"; it now
+passes through (`_is_decode_failure`), with a test.
+
+Quick and Best: the step takes whichever TreeNet size the stage names. The preset layer
+should preselect `rawdenoise_treenet_light` for Quick and `rawdenoise_treenet_heavy` for Best (`raw_denoise.BAYER_MODELS`
+lists both; the catalog marks the sizes `variant` Light and Heavy); with no choice the host's model-step rule
+applies. That preselection belongs to the Enhance-panel and preset work and is not made here.
 
 ## Reading the file (done)
 
@@ -94,13 +122,18 @@ R, G1, G2, B at half size; `unpack_bayer` is its inverse.
 * **Camera matrix**: the Bayer UtNet2 works in camera RGB and needs no matrix, which is why it copes with
   cameras that have none. TreeNet needs `xyz_to_camera` to reach linear Rec.2020 and back; with `None` it
   is not used for that file. `develop_linear` needs only `camera_to_srgb`.
-* **X-Trans (6x6)**: three options, to be decided when a model is cleared and with the model on the table.
-  (1) `linear_camera_rgb`: LibRaw demosaics, a model for demosaiced RGB denoises it (RawNIND's linear
-  Rec.2020 UtNet2, RawForge's X-Trans TreeNet). Implemented and used for the X-Trans evaluation. (2) Re-mosaic
-  the LibRaw result to RGGB of the same size and use the Bayer model. Reported by third parties in a
-  neighbouring project to score within 0.002 MS-SSIM of (1) on ten X-T1 scenes with a correct matrix; the RawNIND
-  author expects it to be worse in principle because it correlates the noise. Not implemented. (3) Nothing:
-  an X-Trans file takes today's path. (1) is the default plan.
+* **X-Trans (6x6)**: built as option (1): LibRaw demosaics (`linear_camera_rgb`), the camera RGB goes to the X-Trans
+  TreeNet model (static 256 px windows, batch 1, no conditioning), and `develop_linear` develops the result. The
+  engine finds the X-Trans model **in the folder of the model the stage names** (the catalog stores all three
+  TreeNet files in one folder) and checks it against the catalog's size and SHA-256; with it missing, the photo
+  is developed the ordinary way and the note says "TreeNet X-Trans is not installed, and this camera's RAW files
+  need it. Download it in the Model Library." A user who names the X-Trans model itself for an X-Trans photo gets
+  the same route, and naming it for a Bayer photo is refused with a note. **Not built: the host downloading the X-Trans
+  model on its own** when a Fuji file is queued. The host cannot tell X-Trans from Bayer by extension (`.raf` is X-Trans on
+  the X series and Bayer on the GFX), so the clean place is the engine: it would report the file's layout in the
+  scan the host already does (Scan row) or the plan would add the 10 MB model for any `.raf`. Until then the three
+  models are installed together from the Model Library. Alternatives (re-mosaic to RGGB and use the Bayer model;
+  an X-Trans file takes the ordinary develop) stay as noted above and were not built.
 * **Output colour space and depth**: linear camera RGB goes to sRGB (D65) with the BT.709 curve
   (`gamma (2.222, 4.5)`) and LibRaw's automatic brightness, at 16 bits, which is what `_develop_raw` produces
   now. `develop_linear` takes the matrix from the metadata, so the colour-management wave can ask for a wider
@@ -136,30 +169,65 @@ tile the picture and nothing is blended (no accumulator, no weight map). It refl
 pass over the whole picture for a filter whose reach is within the halo, shows seams when the halo is too
 small, and hands the model only the window size it accepts.
 
-Memory for a picture of N megapixels, float32 (24 MP):
+Measured on the Linux box (ddp CPU, ONNX Runtime 1.32, 24 threads shared with other jobs, whole process from `read_raw` to the 16-bit
+sRGB picture, peak resident memory of the process):
 
-| Buffer | Size | At 24 MP |
-| --- | --- | --- |
-| mosaic `uint16` | 2 N MB | 48 MB |
-| normalised mosaic `float32` | 4 N MB | 96 MB |
-| demosaiced input, 3 channels `float32` | 12 N MB | 288 MB |
-| model output, 3 channels `float32` | 12 N MB | 288 MB |
-| developed `uint16` | 6 N MB | 144 MB |
+| Photo | Model | Time | Peak memory |
+| --- | --- | --- | --- |
+| Nikon D5600, 24.2 MP | Light | 16 s | 592 MB |
+| Nikon D5600, 24.2 MP | Heavy | 84 s | 716 MB |
+| Nikon D850, 45.7 MP | Light | 119 s | 1029 MB |
+| Nikon D850, 45.7 MP | Heavy | 594 s | 1104 MB |
+| Sony A7R IV, 61.0 MP | any | refused at once with the 60 MP note | 413 MB (the mosaic read) |
 
-Peak about 30 N MB beyond the model: 0.7 GB at 24 MP, 1.8 GB at 60 MP. The normalised mosaic and the input can
-be freed once the output exists, and `develop_linear` works in bands of 512 rows. Proposal: the step runs up to
-60 MP; above that it takes today's path with a note (`MAX_INPUT_PIXELS` is 178 MP and a 100 MP medium-format
-file would need 3 GB). A fixed 256 or 512 px window keeps the model's own activation memory
-independent of the picture.
+The 24 MP and 45 MP Light runs were not made under equal conditions: the box's load average was 58 during the second, so its seven-fold
+time for 1.9 times the pixels is mostly the load; Heavy took 5 times Light in both pairs, the one comparison that is not affected.
+Read the times as rough (ddp CPU, shared), never as a promise; no absolute time is written into the catalog or the plan.
+Memory is the reliable number: **about 25 to 30 MB per megapixel plus 0.1 GB**, which puts the 60 MP cap at about 1.9 GB.
+That is much less than the first estimate (30 bytes per photosite beyond the model, 0.7 GB at 24 MP) because the shipped path keeps
+the demosaiced input and the network's output in float16 (6 bytes per photosite each) and frees the mosaic once the input is built.
+
+What is held at once (bytes per photosite): the mosaic `uint16` (2) and its normalised `float32` copy (4) while the input is built; then the
+input (6, float16) and the output (6, float16); the camera-RGB conversion is done in place, in bands of 512 rows; the developed `uint16` picture (6,
+or 3 for 8 bits) is made band by band. Float16 holds the values in [0, 1] to about 0.05 %, which is below one level of an 8-bit picture and
+below the network's own float16 output; a 16-bit result has no more precision than that.
+
+Windows are 256 px with a 32 px halo discarded, so 192 px centres tile the picture; the first estimate for the time left before windows are timed is
+`raw_denoise.SECONDS_PER_WINDOW`. Equivalence with the evaluation's blended 25 % overlap tiles is in "Parity" below.
+
+Proposal kept: the step runs up to 60 MP; above that it takes today's path with a note (`MAX_INPUT_PIXELS` is 178 MP; a 100 MP file would need
+about 2.6 GB and 100 MP of windows at Heavy's speed, which is not a Labs-sized wait). Checked on a real 61 MP file.
+
+
+Not measured yet: the same runs on a Mac, whose CPU is the engine's only route for this step (ONNX Runtime's CPU provider, as for MI-GAN and the audio
+models; the Core ML provider takes 21 of 560 nodes of the Light graph and was no faster on a 512 px window when tried, and the DirectML and OpenVINO providers
+LocalSR uses are for the Spandrel models it converts to ONNX itself, a path TreeNet's float16 graphs do not take). A script for a quiet window is
+in the lane's notes (`tools/mac-quiet-window.sh`): it interleaves Light, Heavy, Light, Heavy on a 24 MP and a 45 MP file under the Mac heavy-job lock and
+checks the Core ML provider once.
+
+### Parity with the evaluation harness
+
+The numbers in "Measurements" came from a harness with OpenCV's Malvar filters and RawForge-style blended 25 % overlap tiles. The shipped
+path (numpy filters, 256 px windows with a 32 px discarded halo) was compared with it on one 512 px window of the D5600 file with the Light model
+(ddp CPU, `tools/parity.py` in the lane notes): the networks' input differs by at most 2.4e-4 in the interior (float16 rounding; mean 1.5e-5), and the
+border by up to 0.41, where OpenCV's default mirror puts a photosite of the wrong colour next to the edge and numpy's reflection keeps every
+colour right. The denoised output differs by a mean of 8.7e-4 (maximum 0.10 at isolated pixels) in the interior: **54.3 dB** against the blended
+tiles. So the evaluation's pictures and the step's pictures are the same to well below a visible difference.
 
 ## Preview
 
-The preview decode (`preview_dimension`) uses LibRaw's half-size development, which cannot show denoising. For
-the patch preview and the compare view the step needs the same crop run on full resolution: cut the mosaic at
-even offsets (`read_raw` once, slice the crop plus one halo), run the model on it, develop with `white` from a
-whole-picture estimate (`auto_white_point` of the half-size linear picture, which is cheap), and for a model
-that needs a gain match (UtNet2) use a gain estimated once per file on a handful of fixed windows. Until
-that is built, a RAW file with RAW denoise on shows today's preview with the step marked "applies on Start".
+**Decision: the preview patch shows RAW denoise only after Start**, and says so (`RAW_DENOISE_NOTE` in
+`worker/patch_preview.py`: "RAW denoise happens as the photo is opened, so it shows only after Start."). The
+patch machinery runs each step on the already decoded picture; this step is the decode.
+
+A crop path is cheap enough to build later, and what it would take is known: the preview decode uses LibRaw's
+half-size development, which cannot show denoising, so the patch would read the mosaic once per photo
+(`read_raw`, cached), cut the crop at even offsets plus one window of context, run the network on that (a 512 px
+patch is nine 256 px windows: under a second for Light on the Linux box's CPU, a few seconds on a Mac's), and develop it
+with `white` from a whole-picture estimate (`auto_white_point` of the half-size linear picture, one cheap LibRaw
+call, cached with the mosaic) so the patch has the tone the job will have. The costs are the cached mosaic (2 bytes per
+photosite) and a second decode path in the patch worker; the benefit is that the Compare and patch views could
+show the step. It is left out for now because the window work (rows, preview, compare) is being redone elsewhere.
 
 ## Model contracts
 
@@ -175,15 +243,17 @@ Both are written from the published descriptions of the models' inputs, not from
 | Cost | 55 GMAC/MP (paper, Table II) | 220 GMAC/MP | Light 1.5 MB, Heavy 21.9 MB |
 | Licence | CC-BY-4.0 + GPL-3.0, stated in a README line and a comment; asked about in the drafts | same | MIT, stated by the author in an issue comment |
 
-A model's wrapper would implement `prepare(data) -> array`, `window`, `halo`, `run(window) -> window` and
-`finish(output, data) -> linear camera RGB`; `read_raw`, `apply_in_windows` and `develop_linear` do the rest.
-That interface is not coded: with no model cleared there is nothing to run it against, and a protocol
-written without one is a guess.
+The TreeNet runner is `core/raw_denoise.py`: `bayer_input` (matrix, demosaic, clip, float16), a `_Network` around the
+ONNX session (float16 windows in and out, `cond` fed only to graphs that have it), `apply_in_windows` (256 px windows,
+32 px halo discarded: 192 px centres), `camera_from_output` and `develop_linear`. UtNet2 would be a second
+runner with the same shape (`prepare`, a window function, `finish`); it is not built, because its licence is not
+confirmed and it should not be written against a guess.
 
-**ISO** for TreeNet comes from EXIF. The Pillow in this tree reads it from the DNG, NEF and CR2 test files and
-fails on the CR3, RAF, RW2 and ARW ones (`UnidentifiedImageError`), so the engine would have to read it another way
-(exiftool is not shipped) or estimate it from the file's noise (a noise against signal fit of the mosaic,
-as `noisefit` does in the evaluation) or use a fixed middle value. Measured sensitivity is in the next section.
+**ISO** for TreeNet comes from the step's `iso` parameter, else from EXIF (`_exif_iso`, ISOSpeedRatings in the Exif block),
+else 3200. The Pillow in this tree reads it from the DNG, NEF and CR2 test files and fails on the CR3, RAF, RW2 and ARW
+ones (`UnidentifiedImageError`); those photos get the middle value, which is safe because moving the ISO fed to the network
+160-fold changed the result by only 4 to 12 % (measured, next section). Reading the ISO from the other containers, or estimating it from the
+noise (a noise against signal fit, as `noisefit` does in the evaluation), would make the default better and is not built.
 
 ## Highlights
 
@@ -317,10 +387,12 @@ Nothing ships. State on 2026-11-30:
   answer for twenty days. The darktable model repository lists these weights as GPL-3.0. What is missing: a
   statement that CC-BY-4.0 alone is enough, that an independent implementation may load the weights, and
   whether the dataset's CC BY-SA 4.0 reaches the weights. A draft comment is in the lane's scratch folder.
-* **RawForge TreeNet weights**: the code is MIT; the author answered "Yes, they are covered by the MIT license.
-  Please make use of them!" in `rymuelle/RawForge#15` (2026-11-08) for ShadowWeightedL1 and the X-Trans
-  model; nothing in the repository says so, and the training data (RawNIND, CC BY-SA 4.0, thanked in the
-  README) is not discussed. A draft issue is in the scratch folder.
+* **RawForge TreeNet weights**: the code is MIT; the author answered "Yes, they are covered by the MIT license. Please make use of them!" in
+  `rymuelle/RawForge#15` (2026-11-08) for ShadowWeightedL1 and the X-Trans model; nothing in the repository says so, the Light and Heavy
+  files are not named there, and the training data (RawNIND, CC BY-SA 4.0, thanked in the README) is not discussed. The catalog entries cite the
+  statement (`docs/model-licenses.md`, with the link and the quote), pin each file by size and SHA-256 (the digests GitHub shows for the release assets
+  agree) and download straight from the release `onnx_v1.0.0`, whose asset URLs are stable; a mirror under HerRei/localsr-models (MIT allows it with the notice)
+  would remove the dependence on the author not replacing an asset and is proposed in `docs/releasing.md`. A draft issue is in the lane's notes folder.
 * **Training data**: RawNIND is CC BY-SA 4.0 (Dataverse). Whether a trained network is an adaptation of the images under
   share-alike is unsettled. The paper adds 561 clean Bayer images from raw.pixls.us (CC0 per sample) and
   11,815 clean Bayer images from the authors' collection for pre-training.
@@ -367,18 +439,24 @@ those numbers is not shipped.
 
 ## What the window needs (for the designer)
 
-Not built. When a model is cleared:
+Nothing is hand-built. The plan row (label "RAW noise", stage label "Cleaning RAW noise"), the model's download on Start and its
+Library entry (Labs tag, MIT) already come from the registry and catalog once the engine lists `image_raw_denoise`
+(development builds only for now). What the designer still has to specify:
 
-* One row in the Fix list of a **RAW photo only** (hidden for JPEG, PNG, TIFF, HEIC, video), named for what it
-  does, for example `RAW noise`, with the Labs tag until it has been seen on more cameras.
-* Values: off, and a strength. For TreeNet the author's CLI has `lumi` and `chroma` blends from 0 to 1; if the
-  model is UtNet2 there is no strength, so the row is an on/off. The popover for a strength is the slider row
-  Low light uses.
-* **Noise** row: when RAW noise is on for a RAW photo, the Noise fix is off and says "done in RAW"; when the
-  file is not RAW the RAW row is absent.
-* States: "needs <model> (N MB)" with the download on Start like any model; "this camera is not supported yet"
-  for an X-Trans file with no X-Trans model, a file with no colour matrix or a file over 60 MP, shown in
-  the Plan sheet as the ordinary develop; a note on the result saying the denoise ran in RAW.
-* The compare view and patch preview show the effect only after Start until the crop path in "Preview" exists.
-* Suggested copy for the row's help: "Cleans the sensor data before the photo is developed. Works on camera RAW
-  files only and replaces the Noise fix for them."
+* **A row** in the Fix list of a photo, **shown only when the photo is a camera RAW file** (`is_raw_input`), named for what it does ("RAW noise"),
+  with the Labs tag. Ticking it adds the step stage `{step: "raw_denoise", model_id}` to `step_stages`; the stage runs first.
+* **The model choice follows the Quality preset:** Quick preselects TreeNet Light (`rawdenoise_treenet_light`), Best preselects
+  TreeNet Heavy (`rawdenoise_treenet_heavy`), the row's Change offers the two. TreeNet X-Trans is never chosen by hand
+  (it is used automatically for Fuji X-Trans photos) but must be installed with the others.
+* **ISO** is not asked for. An optional "ISO" field in the row's popover (`params.iso`, 1 to 1,000,000, empty means automatic)
+  is possible; its only effect is a mild strength, so it can wait.
+* **Noise row:** when RAW noise is ticked for a RAW photo, the Noise fix is off and says "done in RAW"; for a non-RAW photo the RAW row is absent
+  (the worker notes "RAW denoise applies to camera RAW files only" if a batch mixes both).
+* **States** (the engine's notes, shown with the result): "RAW denoise was not applied: <reason>" for an X-Trans photo without the X-Trans model,
+  a camera whose colour matrix LocalSR does not know, a sensor layout it does not support, a photo over 60 MP, a model that failed its
+  check or could not run; the photo is then developed the ordinary way. A running step reports "Cleaning RAW noise: N of M"
+  (windows of 192 px). The plan sheet needs no estimate text beyond the generic one until speeds are measured.
+* **Preview and Compare:** the patch preview shows "RAW denoise happens as the photo is opened, so it shows only after Start." (decision above);
+  the Compare view of the finished result shows it.
+* **Suggested copy** for the row's help: "Cleans the sensor data of a camera RAW file before the photo is developed. Works on RAW files only
+  and replaces the Noise fix for them."

@@ -218,3 +218,7 @@ unpack_bayer
 linear_camera_rgb
 develop_linear
 apply_in_windows
+
+# RAW denoise: the number of windows a photo takes, asserted by the tests and kept beside the
+# window constants it follows.
+window_count

@@ -51,8 +51,11 @@ def test_catalog_has_pinned_optional_downloads():
         "birefnet_general",
         "migan",
         "cidnet_lowlight",
+        "rawdenoise_treenet_light",
+        "rawdenoise_treenet_heavy",
+        "rawdenoise_treenet_xtrans",
     ]
-    assert len({model.filename for model in MODEL_CATALOG}) == 23
+    assert len({model.filename for model in MODEL_CATALOG}) == 26
     upstream_hat = [
         model
         for model in MODEL_CATALOG

@@ -8,6 +8,7 @@ import tempfile
 import threading
 import warnings
 import zlib
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageCms, ImageOps, TiffImagePlugin, UnidentifiedImageError
 
+from localsr.core import raw_denoise as raw_denoise_module
 from localsr.core.image_formats import (
     PILLOW_INPUT_FORMATS,
     is_raw_input,
@@ -50,7 +52,12 @@ def _is_decode_failure(error: BaseException) -> bool:
     errno and keeps its own message; the libraries' decode failures carry none.
     """
     if isinstance(error, OSError):
-        return error.errno is None and not isinstance(error, UnreadableImageError)
+        # A stop (RAW denoise checks for one between windows) is not a damaged file.
+        return (
+            error.errno is None
+            and not isinstance(error, UnreadableImageError)
+            and not isinstance(error, InterruptedError)
+        )
     return isinstance(error, (SyntaxError, EOFError, zlib.error, struct.error))
 
 
@@ -441,6 +448,23 @@ def _develop_raw(path: str, output_bps: int = 8, *, preview_dimension: int | Non
         raise
 
 
+RAW_DENOISE_NOT_RAW = (
+    "RAW denoise applies to camera RAW files only; this photo was not changed by it."
+)
+
+
+def _exif_iso(exif: Any) -> int | None:
+    """The ISO a photo's EXIF names (ISOSpeedRatings, in the Exif block), or None."""
+    try:
+        value = exif.get_ifd(0x8769).get(0x8827)
+        if isinstance(value, tuple):
+            value = value[0] if value else None
+        iso = int(value) if value is not None else 0
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return iso if iso > 0 else None
+
+
 def _picture_of_planes(planes: np.ndarray) -> Image.Image:
     """An RGB picture of a (3, H, W) result, copied in strips.
 
@@ -468,11 +492,39 @@ class ImageManager:
         self.original_mode = "RGB"
         # What loading and saving left out or changed that the user should know about.
         self.notes: list[str] = []
+        # RAW denoise's request for the next load, and the ISO the file's EXIF names.
+        self._raw_denoise: raw_denoise_module.RawDenoiseRequest | None = None
+        self._exif_iso: int | None = None
         self.alpha_channel = None
         # A grey source has no colour, so save() keeps only the luma a model returns.
         self.grayscale = False
 
-    def load(self, path: str, *, bit_depth: int = 8) -> dict:
+    def _develop(self, path: str, output_bps: int = 8) -> Any:
+        """A RAW photo as sRGB pixels: denoised in the RAW domain when the job asks for it and
+        the photo allows it, else developed by LibRaw as before."""
+        request = self._raw_denoise
+        if request is None:
+            return _develop_raw(path, output_bps)
+        if request.iso is None and self._exif_iso is not None:
+            request = replace(request, iso=self._exif_iso)
+        try:
+            return raw_denoise_module.develop(path, request, output_bps=output_bps)
+        except raw_denoise_module.Unavailable as reason:
+            self.notes.append(f"RAW denoise was not applied: {reason}")
+        except InterruptedError:
+            raise
+        except (OSError, RuntimeError, ValueError, MemoryError) as error:
+            first = str(error).split("\n", 1)[0][:200] or type(error).__name__
+            self.notes.append(f"RAW denoise was not applied; it could not run: {first}")
+        return _develop_raw(path, output_bps)
+
+    def load(
+        self,
+        path: str,
+        *,
+        bit_depth: int = 8,
+        raw_denoise: raw_denoise_module.RawDenoiseRequest | None = None,
+    ) -> dict:
         """
         Loads an image safely.
         - Applies EXIF orientation.
@@ -481,7 +533,12 @@ class ImageManager:
         - Returns a dict containing the tensor and metadata.
         A file that cannot be decoded raises UnreadableImageError, whatever library it came
         from; the library's own message stays as the chained cause.
+        A camera RAW file is developed by LibRaw, or, with ``raw_denoise``, denoised in the
+        RAW domain first (core/raw_denoise.py); a file that step cannot take is developed the
+        ordinary way and `notes` says why.
         """
+        self._raw_denoise = raw_denoise
+        self._exif_iso = None
         try:
             return self._load(path, bit_depth=bit_depth)
         except Exception as error:
@@ -495,6 +552,8 @@ class ImageManager:
         self.alpha_channel = None
         self.grayscale = False
         is_raw = is_raw_input(path)
+        if self._raw_denoise is not None and not is_raw:
+            self.notes.append(RAW_DENOISE_NOT_RAW)
 
         # Pillow can read metadata from many DNG containers even though it cannot
         # reliably develop their sensor data. Metadata extraction therefore stays
@@ -549,6 +608,7 @@ class ImageManager:
             exif_data = metadata_img.getexif() if metadata_img is not None else None
             if exif_data is not None:
                 orientation = int(exif_data.get(274, 1) or 1)
+                self._exif_iso = _exif_iso(exif_data)
                 # 274 is Orientation.
                 # Descriptive authorship/time tags only. Dimension and
                 # orientation tags are regenerated from the actual output.
@@ -591,7 +651,7 @@ class ImageManager:
                         path, preview_dimension=preview_dimension
                     )
                 else:
-                    rgb = _develop_raw(path)
+                    rgb = self._develop(path)
                 img = Image.fromarray(rgb)
                 converted_icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
             finally:
@@ -705,7 +765,7 @@ class ImageManager:
         """Load 16-bit RAW, PNG, TIFF, or float/wide grey without 8-bit truncation."""
         if is_raw:
             try:
-                rgb = _develop_raw(path, output_bps=16)
+                rgb = self._develop(path, output_bps=16)
                 converted_icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
             finally:
                 if metadata_img is not None:

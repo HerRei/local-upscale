@@ -6627,6 +6627,11 @@ fn validate_model_for_task(model: &CatalogModel, task: &str) -> AppResult<()> {
             "the Low light model cannot be used as the primary model".into(),
         ));
     }
+    if model.purposes.iter().any(|purpose| purpose == "rawdenoise") {
+        return Err(AppError::Validation(
+            "the RAW denoise models cannot be used as the primary model".into(),
+        ));
+    }
     if model.purposes.iter().any(|purpose| purpose == "face") {
         return Err(AppError::Validation(
             "face checkpoints cannot be used as the primary model".into(),

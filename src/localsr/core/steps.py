@@ -399,6 +399,29 @@ STEPS: tuple[StepDefinition, ...] = (
         ),
     ),
     StepDefinition(
+        # RAW denoise (Labs): the first step of a camera RAW photo. It replaces the LibRaw develop
+        # that opens the file (the worker hands it to the loader, core/raw_denoise.py), so it
+        # runs before everything and takes the place of the Noise fix for that photo. The engine
+        # runs its models (TreeNet on ONNX Runtime) itself. `dev_only` until the weights'
+        # licence is settled in writing (docs/model-licenses.md).
+        id="raw_denoise",
+        media=("image",),
+        phase="cleanup",
+        order=1,
+        needs_model=True,
+        in_image_pipeline=True,
+        label="RAW noise",
+        stage_label="Cleaning RAW noise",
+        required_feature="image_raw_denoise",
+        model_task="rawdenoise",
+        dev_only=True,
+        parameters=(
+            # The photo's ISO when the file does not say (or says it where LocalSR cannot read
+            # it); left out, the engine reads the file and uses 3200 when it cannot.
+            StepParameter(name="iso", kind="int", minimum=1, maximum=1_000_000, nullable=True),
+        ),
+    ),
+    StepDefinition(
         id="repair",
         media=("image",),
         phase="cleanup",

@@ -95,6 +95,11 @@ own terms; this file is a distribution notice, not a replacement for their licen
   optional download pinned by size and SHA-256 from Fediory/HVI-CIDNet-Generalization on Hugging
   Face, not included in installers, and run through Spandrel's HVI-CIDNet architecture. Source:
   https://github.com/Fediory/HVI-CIDNet.
+- **TreeNet RAW denoise models** (RAW denoise, Labs, development only until the owner ships it): MIT,
+  copyright 2025 rymuelle (RawForge); optional downloads pinned by size and SHA-256 from the
+  `onnx_v1.0.0` release of https://github.com/rymuelle/RawForge, not included in installers, run
+  by LocalSR on ONNX Runtime. Their training data (RawNIND, CC BY-SA 4.0) is an open item in
+  `docs/model-licenses.md`.
 - **Kandinsky ImageSR 2.0** (Labs photo model): pipeline and baked transformer code adapted
   from kandinsky-image-sr 1.1.1, MIT, copyright 2026 kandinskylab and 2026 gen-ai-team, vendored
   in `src/localsr/image_models/kandinsky_sr` with its `LICENSE` and `NOTICE.md`; it builds on the

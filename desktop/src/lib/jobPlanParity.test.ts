@@ -1182,6 +1182,68 @@ function buildCorpus(): ParityCase[] {
     });
   }
 
+  // RAW denoise (Labs, development only) brings an ONNX model of its own: its row waits for the
+  // download like a fix's; it runs before every other step stage (Dust & scratches, Low light),
+  // alone at Same size, never on a video; the Heavy size is a different row's model.
+  const rawDenoise = { step: 'raw_denoise', model_id: 'rawdenoise_treenet_light' };
+  const rawDenoiseCases: [string, Partial<UiSettings>, string[], string[]][] = [
+    ['missing', { task: 'upscale', step_stages: [rawDenoise] }, [], []],
+    ['installed', { task: 'upscale', step_stages: [rawDenoise] }, [], ['rawdenoise_treenet_light']],
+    [
+      'heavy-with-iso',
+      {
+        task: 'upscale',
+        step_stages: [
+          { step: 'raw_denoise', model_id: 'rawdenoise_treenet_heavy', params: { iso: 6400 } },
+        ],
+      },
+      [],
+      ['rawdenoise_treenet_heavy'],
+    ],
+    [
+      'with-repair-and-lowlight',
+      {
+        task: 'upscale',
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        fixes: ['noise'],
+        step_stages: [
+          { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.5 } },
+          repair,
+          rawDenoise,
+        ],
+      },
+      ['repair'],
+      ['rawdenoise_treenet_light', 'cidnet_lowlight'],
+    ],
+    [
+      'restore-alone',
+      {
+        task: 'denoise',
+        selected_model_id: '',
+        output_scale: 1,
+        fix_stages: [],
+        fixes: [],
+        step_stages: [rawDenoise],
+      },
+      [],
+      ['rawdenoise_treenet_light'],
+    ],
+    [
+      'video',
+      { task: 'video', selected_video_model_id: 'frame_by_frame', step_stages: [rawDenoise] },
+      [],
+      ['rawdenoise_treenet_light'],
+    ],
+  ];
+  for (const [tag, patch, maskedSteps, installed] of rawDenoiseCases) {
+    push(`raw-denoise-${tag}`, {
+      maskedSteps,
+      features: ['image_raw_denoise', 'image_lowlight', 'image_repair'],
+      settingsPatch: { selected_model_id: 'span_photo_x4', output_scale: 4, ...patch },
+      installedIds: ['span_photo_x4', 'denoise_realplksr_1x', 'birefnet_general', ...installed],
+    });
+  }
+
   // 15. Kandinsky ImageSR (Labs), a photo bundle: its row downloads all its files; Upscale runs
   // it at every scale up to 4×, 1× included; its creativity rides the start input in Upscale
   // and nowhere else; before a fix and with Faces asked for, its row is the same.
@@ -1293,6 +1355,7 @@ describe('job_plan parity corpus', () => {
         'repair',
         'dereflect',
         'lowlight',
+        'raw_denoise',
         'deinterlace',
         'stabilise',
         'test_cutout',

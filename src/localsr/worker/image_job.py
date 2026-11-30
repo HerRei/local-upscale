@@ -23,7 +23,7 @@ import psutil
 from PIL import Image
 
 import localsr.core.steps as step_registry
-from localsr.core import kandinsky_sr, repair
+from localsr.core import kandinsky_sr, raw_denoise, repair
 from localsr.core.disk_space import failure_fields, require_image_room
 from localsr.core.face_compositing import blend_with_alpha, load_mask
 from localsr.core.grain import add_grain
@@ -502,11 +502,13 @@ def _run_fix_model_stage(
 
 def _engine_model(stage: PipelineStage) -> bool:
     """Whether the inference engine loads the stage's model. A step that runs without a model
-    and may name one (Dust & scratches) runs it on ONNX Runtime itself, and a step whose model
-    is a native bundle (Reflections) runs it in the editing runtime."""
+    and may name one (Dust & scratches) runs it on ONNX Runtime itself, a step whose model
+    is a native bundle (Reflections) runs it in the editing runtime, and RAW denoise runs its
+    ONNX model while the photo is decoded."""
     step = step_registry.STEPS_BY_ID.get(stage.step_id)
     return bool(stage.model_path) and (
-        step is None or (step.needs_model and not step.native_bundle)
+        step is None
+        or (step.needs_model and not step.native_bundle and step.id != raw_denoise.STEP_ID)
     )
 
 
@@ -945,10 +947,26 @@ class ImageJobRunner:
                 self._check_cancelled()
                 self._log("Loading image...")
                 manager = ImageManager()
+                # RAW denoise is the decode of a camera RAW photo, not a stage on its pixels.
+                raw_index, raw_stage = next(
+                    (
+                        (position, stage)
+                        for position, stage in enumerate(pipeline.preprocess_stages)
+                        if stage.step_id == raw_denoise.STEP_ID
+                    ),
+                    (None, None),
+                )
+                raw_request = None
+                if raw_stage is not None:
+                    progress.start(raw_index, raw_stage)
+                    raw_request = self._raw_denoise_request(raw_stage, progress)
                 image = manager.load(
                     data["image_path"],
                     **({"bit_depth": 16} if bit_depth == 16 else {}),
+                    **({"raw_denoise": raw_request} if raw_request is not None else {}),
                 )
+                if raw_stage is not None:
+                    progress.complete(raw_index, raw_stage)
                 height, width = image["tensor"].shape[-2:]
                 progress.configure_work(width, height, primary_scale(pipeline, data))
                 self._log("Starting inference pipeline...")
@@ -965,6 +983,8 @@ class ImageJobRunner:
                 ):
                     step_files = StepFiles(str(data["stage_results_directory"]), self._log)
                 for index, stage in enumerate(pipeline.preprocess_stages):
+                    if stage.step_id == raw_denoise.STEP_ID:
+                        continue
                     working_image = self._run_stage(
                         working_image,
                         stage,
@@ -1090,6 +1110,30 @@ class ImageJobRunner:
             if step_files is not None and not step_files.finished:
                 step_files.discard()
             self._free_after_steps()
+
+    def _raw_denoise_request(
+        self, stage: PipelineStage, progress: ImageJobProgress
+    ) -> raw_denoise.RawDenoiseRequest:
+        """The loader's request for the job's RAW denoise stage: its model, the ISO the user set,
+        and progress and stop callbacks that work like any step's."""
+        iso = resolved_step_params(stage.step_id, stage.params)["iso"]
+        seconds = raw_denoise.SECONDS_PER_WINDOW.get(stage.model_id, 0.3)
+
+        def report(done: int, total: int) -> None:
+            progress.pieces(
+                done,
+                total,
+                seconds_each=seconds,
+                detail=f"Cleaning RAW noise: {done} of {total}",
+            )
+
+        return raw_denoise.RawDenoiseRequest(
+            model_id=stage.model_id,
+            model_path=stage.model_path,
+            iso=None if iso is None else int(iso),
+            progress=report,
+            should_stop=self.cancel_event.is_set,
+        )
 
     def _take_engine_notes(self) -> list[str]:
         """What the engine's backends said about the route they took, once per job."""
