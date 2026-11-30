@@ -1104,3 +1104,40 @@ def test_moving_the_square_inside_a_tile_runs_nothing(harness, glass):
     harness.server._release_lowlight_analyses()
     harness.run([stage], device="mps", region={"x": 200, "y": 200, "width": 192, "height": 192})
     assert len(glass.commands) == 3
+
+
+def test_the_dereflect_square_runs_the_runtime_with_no_engine_model_loaded(
+    monkeypatch, harness, glass
+):
+    """As in a job (_run_dereflect_stage): the runtime gets the memory, so the upscaler the last
+    square kept loaded and the Colour model the patches keep are let go first; the admission
+    counts them as other apps' memory otherwise. The upscaler loads again after the tiles."""
+    from localsr.core import dereflect
+
+    seen: list[tuple[list[str], str | None]] = []
+    original = dereflect.run_tiles
+
+    def recording(*args, **kwargs):
+        seen.append((list(harness.engine._loaded_models), harness.server.patch_cache.colour_model))
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(dereflect, "run_tiles", recording)
+    stages = [_dereflect_stage(harness), _upscale(harness.up2)]
+    first = harness.run(
+        stages, device="mps", output_scale=2, region={"x": 40, "y": 30, "width": 192, "height": 192}
+    )
+    assert _types(first)[-1] == "patch_completed"
+    assert harness.up2 in harness.engine._loaded_models
+    harness.server.patch_cache.colour_model = harness.jpeg
+    loads = harness.loads
+    # Onto the second tile: Reflections runs again, then the upscaler.
+    moved = harness.run(
+        stages,
+        device="mps",
+        output_scale=2,
+        region={"x": 1100, "y": 500, "width": 192, "height": 192},
+    )
+    assert _types(moved)[-1] == "patch_completed"
+    assert seen[-1] == ([], None)
+    assert harness.loads > loads
+    assert harness.up2 in harness.engine._loaded_models

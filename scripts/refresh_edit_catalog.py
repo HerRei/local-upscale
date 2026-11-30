@@ -492,6 +492,9 @@ def main():
             ],
             "default_steps": 4,
             "cfg_scale": 1.0,
+            # Its diffusion transformer gave blank output on Metal and noise on Vulkan (RX
+            # 9060 XT); CUDA and ROCm are unverified. edit_memory.runs_on_cpu reads this.
+            "cpu_only": True,
             "author": "Microsoft",
             "license_name": "MIT",
             "license_url": "https://github.com/microsoft/Mage/blob/main/LICENSE",

@@ -203,7 +203,12 @@ These apply to v0.6.3-beta. Please read them before starting a long job.
   configurations are validated at 512 px on the 16 GB M1 Pro: FLUX.2 klein 4B
   Q4_0 (about two minutes per edit with other apps open, without swapping) and
   Mage-Flow-Edit-Turbo Q6_K (about 96 s on the CPU backend because Metal
-  produces blank white output for its diffusion transformer). FLUX.2 klein Q8_0,
+  produces blank white output for its diffusion transformer). Mage-Flow runs on
+  the CPU on Windows and Linux too, with NVIDIA and AMD graphics: under Vulkan on
+  an AMD RX 9060 XT its GPU output was a collage of faces and noise instead of the
+  edited photo, and CUDA and ROCm have not been verified. It then needs system
+  memory instead of graphics memory, and takes longer than a GPU edit (a 512 px edit took
+  about a minute on a 24-core Intel Core Ultra 7 270K Plus). FLUX.2 klein Q8_0,
   the Qwen bundles and larger edit sizes have not run on real hardware yet; their
   memory profiles are estimates. Up to v0.1.5-beta the memory guard misread free
   memory on Macs and refused edits that fit.

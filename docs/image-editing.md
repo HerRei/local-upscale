@@ -147,7 +147,7 @@ Default maximum edit size: 512 px below 36 GiB of unified memory, 768 px below
 The app always defaults to a 512 px edit, even on larger hardware; larger sizes
 are explicit choices. A 16 GB Mac starts on FLUX.2 klein 4B; Mage-Flow-Edit-Turbo
 and Qwen Image Edit 2511 Q2_K are extra options for 16 GB Macs, Mage-Flow-Edit-Turbo also
-for 8 GB GPUs. Below 16 GiB the app shows
+beside a dedicated GPU, where it runs on the CPU from system memory. Below 16 GiB the app shows
 the smallest bundle, says why it cannot start, and the worker refuses to load it.
 Each model carries its own step count (40 for the Qwen editors, 4 for FLUX.2
 klein and Mage-Flow-Edit-Turbo) and guidance; **Steps** under Advanced overrides it for the chosen model
@@ -213,9 +213,14 @@ you put them.
 - CPU offload, mapped weights, disabled prefetch, two CPU threads, Flash
   Attention and tiled VAE encoding/decoding are enabled. Edit 2511 explicitly enables
   `qwen_image_zero_cond_t=true`, as required by the runtime's model documentation.
-  On Apple Silicon Macs, Mage-Flow-Edit-Turbo runs on the CPU backend (`--backend cpu`
-  with default physical-core threading) instead of Metal because the pinned Metal
-  backend produces all-white output for its diffusion transformer.
+  Mage-Flow-Edit-Turbo runs on the CPU backend (`--backend cpu` with default
+  physical-core threading) on every computer: the pinned Metal backend produces
+  all-white output for its diffusion transformer, the Vulkan backend produced a
+  collage of noise on an AMD RX 9060 XT, and CUDA and ROCm are unverified. The
+  catalog marks the bundle `cpu_only` (also an own-files Mage-Flow bundle), the
+  text encoder and VAE placement settings do not apply, and admission beside a
+  dedicated GPU counts every part, the transformer included, in system memory
+  and none in VRAM.
 - A small supervisor checks free memory, pressure, swap growth and the native
   process's memory every 250 ms and names the reason when it stops an edit. On a
   Mac, compressing memory and some swapping are how macOS makes room, and

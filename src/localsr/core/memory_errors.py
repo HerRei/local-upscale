@@ -25,6 +25,8 @@ _EDIT_OUT_OF_MEMORY = re.compile(
     r"|not enough memory|cannot allocate memory|bad_alloc",
     re.IGNORECASE,
 )
+# The step id of Reflections (dereflect.STEP_ID), which runs in the editing runtime.
+DEREFLECT_STEP = "dereflect"
 EDIT_OUT_OF_MEMORY_MESSAGE = (
     "Not enough memory for this size. Choose a smaller size or let LocalSR "
     "place the models automatically."
@@ -100,6 +102,13 @@ def memory_failure_message(
         if raw or gave_up is not None or _EDIT_OUT_OF_MEMORY.search(str(error)):
             return EDIT_OUT_OF_MEMORY_MESSAGE
         return None
+    if gave_up is not None and gave_up.step == DEREFLECT_STEP:
+        # Reflections runs fixed 768 px tiles in the editing runtime: Safe memory mode, the
+        # tile size and the output scale change nothing there, its size in the row does.
+        if isinstance(gave_up, EditMemoryStop):
+            return str(gave_up)
+        what = "memory" if gave_up.device_type == "cpu" else "graphics memory"
+        return f"Reflections ran out of {what}. Choose a smaller size in the Reflections row."
     if not raw and gave_up is None:
         return None
     if gave_up is not None and gave_up.device_type == "cpu":

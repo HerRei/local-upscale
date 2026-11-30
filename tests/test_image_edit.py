@@ -68,7 +68,12 @@ def test_mac_tiers_are_sensible_for_the_bigger_models():
     assert tiers["qwen_edit_2511_q3_k_s"] == 24, "the unmeasured 3-bit editor keeps its estimate"
 
 
-@pytest.mark.parametrize("selected", image_edit.edit_catalog(), ids=lambda m: m["model_id"])
+@pytest.mark.parametrize(
+    "selected",
+    # A CPU-only bundle uses no VRAM (test_mage_beside_a_dedicated_gpu_...).
+    [m for m in image_edit.edit_catalog() if not m.get("cpu_only")],
+    ids=lambda m: m["model_id"],
+)
 def test_gpu_profiles_allow_driver_overhead_and_keep_vram_reserve(selected):
     capacity = selected["min_vram_gb"]
     memory = EditMemory(
@@ -557,7 +562,7 @@ def test_native_command_preserves_quantization_and_model_specific_configuration(
     assert "--type" not in command  # Never expand a GGUF bundle into float weights.
     assert "--disable-prefetch" in command and "--mmap" in command
     assert command[command.index("--max-vram") + 1] == "6.00"
-    if family == "mage-flow-edit-turbo" and backend == "MPS":
+    if family == "mage-flow-edit-turbo":
         assert command[command.index("--backend") + 1] == "cpu"
         assert "--threads" not in command
     else:
@@ -1373,9 +1378,6 @@ def test_runtime_probe_runs_once_per_runtime_and_timeouts_are_explained(tmp_path
         ("flux2_klein_4b_q8_0", 12, 512, ("gpu", "gpu", False)),
         ("flux2_klein_4b_q8_0", 12, 768, ("gpu", "gpu", False)),
         ("flux2_klein_4b_q8_0", 24, 1024, ("gpu", "gpu", False)),
-        ("mage_flow_edit_turbo_q6_k", 8, 512, ("cpu", "gpu", True)),
-        ("mage_flow_edit_turbo_q6_k", 12, 768, ("gpu", "gpu", False)),
-        ("mage_flow_edit_turbo_q6_k", 24, 1024, ("gpu", "gpu", False)),
         ("qwen_edit_2511_q2_k", 8, 512, ("cpu", "cpu", True)),
         ("qwen_edit_2511_q2_k", 12, 768, ("cpu", "gpu", True)),
         ("qwen_edit_2511_q2_k", 24, 1024, ("gpu", "gpu", False)),
@@ -1613,11 +1615,11 @@ def test_plan_edit_placement_overrides_and_refusals():
     with pytest.raises(MemoryError, match="text encoder"):
         plan_edit(qwen_q2, gpu_12, text_encoder="gpu")
 
-    # Forced GPU on Mage-Flow + unified memory refuses (Metal output is blank).
+    # Mage-Flow runs on the CPU (blank output on Metal): a GPU placement is not used.
     mage = model("Q6_K", "mage-flow-edit-turbo")
     mac_16 = EditMemory(16 * GIB, 14 * GIB, unified=True)
-    with pytest.raises(MemoryError, match="Mage-Flow"):
-        plan_edit(mage, mac_16, vae="gpu")
+    forced = plan_edit(mage, mac_16, text_encoder="gpu", vae="gpu")
+    assert (forced.text_encoder, forced.vae, forced.offload) == ("cpu", "cpu", True)
 
     # Forced GPU on unified memory that exceeds working set refuses.
     flux_q8 = model("Q8_0", "flux2-klein-4b")
@@ -1762,7 +1764,6 @@ def test_12gb_card_runs_flux_klein_q4_at_1024_all_on_gpu():
         ("flux2_klein_4b_q4_0", 8.0, 768, 768, ("cpu", "gpu", True)),
         ("flux2_klein_4b_q8_0", 8.0, 1024, 768, ("cpu", "gpu", True)),
         ("flux2_klein_4b_q8_0", 7.0, 1024, 512, ("cpu", "gpu", True)),
-        ("mage_flow_edit_turbo_q6_k", 8.0, 1024, 768, ("cpu", "gpu", True)),
         ("qwen_edit_2511_q2_k", 8.0, 1024, 512, ("cpu", "cpu", True)),
     ],
 )
@@ -2050,3 +2051,168 @@ def test_allow_any_size_does_not_lift_the_mac_limits():
     mac_24 = EditMemory(24 * GIB, 20 * GIB, unified=True)
     assert plan_edit(qwen_q2, mac_24, 1024, allow_any_size=True) == plan_edit(qwen_q2, mac_24, 1024)
     assert plan_edit(qwen_q2, mac_24, 1024, allow_any_size=True).max_dimension == 512
+
+
+def test_a_runtime_crash_gives_one_plain_line_and_keeps_the_runtime_output_in_the_log(
+    monkeypatch, tmp_path
+):
+    """sd-cli's last lines name model files and folders: they belong in the log, the status
+    line says what stopped and what to do."""
+    output = b"".join(
+        f"[ERROR] ggml.c:{line}: failed in /Users/someone/models/qwen.gguf\n".encode()
+        for line in range(14)
+    )
+
+    class CrashedProcess:
+        def __init__(self, command, **_kwargs):
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(output)
+            self.returncode = 3
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", CrashedProcess)
+    logged: list[str] = []
+    with pytest.raises(RuntimeError) as caught:
+        image_edit.run_guarded(
+            ["sd-cli"],
+            GPU_PLAN,
+            GPU_HOST,
+            tmp_path,
+            threading.Event(),
+            on_line=lambda _line: None,
+            on_wait=lambda: None,
+            what="Removing reflections",
+            log=logged.append,
+        )
+    message = str(caught.value)
+    assert message == (
+        "Removing reflections stopped unexpectedly (exit 3). Try again; if it keeps "
+        "happening, use Help > Report a problem."
+    )
+    assert "\n" not in message and "/Users/" not in message
+    assert len(logged) == 1 and "exit 3" in logged[0]
+    assert "ggml.c:13: failed in /Users/someone/models/qwen.gguf" in logged[0]
+
+
+# ------------------------------------------------- Mage-Flow runs on the CPU on every GPU
+
+
+def test_the_catalog_says_which_models_run_on_the_cpu():
+    """Mage-Flow's diffusion transformer gave blank output on Metal and a collage of noise on
+    an RX 9060 XT (Vulkan); CUDA and ROCm are unverified. The catalog carries the rule, for
+    LocalSR's bundle and for own files of that family."""
+    from localsr.core.edit_memory import runs_on_cpu
+
+    assert [m["model_id"] for m in image_edit.edit_catalog() if runs_on_cpu(m)] == [
+        "mage_flow_edit_turbo_q6_k"
+    ]
+    assert image_edit.CUSTOM_EDIT_FAMILIES["mage-flow-edit-turbo"]["cpu_only"] is True
+
+
+@pytest.mark.parametrize(
+    "device,backend,rocm",
+    [("mps", "", False), ("cuda:0", "", False), ("cuda:0", "", True), ("cuda:1", "VULKAN", False)],
+)
+def test_mage_runs_on_the_cpu_backend_on_every_gpu_backend(device, backend, rocm):
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    files = {entry["role"]: Path("/models") / entry["filename"] for entry in mage["files"]}
+    plan = EditPlan(16 * GIB, 4 * GIB, 6 * GIB, 512, 16 * GIB, "cpu", "cpu", True)
+    command = image_edit.build_edit_command(
+        "/runtime/sd-cli",
+        mage,
+        files,
+        "ref.png",
+        "out.png",
+        "Add snow",
+        plan,
+        device,
+        4,
+        42,
+        (512, 384),
+        rocm=rocm,
+        backend=backend,
+        gpu_override="Vulkan1" if backend else None,
+    )
+    assert command[command.index("--backend") + 1] == "cpu"
+    assert image_edit.placement_note(mage, plan, device) == (
+        "Diffusion model, text encoder, and VAE ran on the CPU."
+    )
+
+
+def test_mage_beside_a_dedicated_gpu_is_admitted_on_system_memory_not_vram():
+    from localsr.core.edit_memory import estimate_edit_memory
+
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    # A 4 GB card would be refused for any GPU edit; the CPU run needs none of it.
+    roomy = EditMemory(64 * GIB, 60 * GIB, gpu_total=4 * GIB, gpu_free=3 * GIB)
+    plan = plan_edit(mage, roomy, 1024, text_encoder="gpu", vae="gpu")
+    assert (plan.text_encoder, plan.vae) == ("cpu", "cpu")
+    assert plan.max_dimension == 1024
+    # The transformer lives in system memory too, as on a Mac.
+    assert plan.required_ram == estimate_edit_memory(mage, True, 1024)
+    assert plan.reserve_ram == reserve_for(64 * GIB)
+    assert plan.process_limit >= plan.required_ram
+    # Less free memory picks a smaller size, then refuses with what it needs.
+    needed_512 = estimate_edit_memory(mage, True, 512)
+    tight = EditMemory(
+        32 * GIB, needed_512 + reserve_for(32 * GIB) + GIB, gpu_total=16 * GIB, gpu_free=16 * GIB
+    )
+    assert plan_edit(mage, tight, 1024).max_dimension == 512
+    with pytest.raises(MemoryError, match="available"):
+        plan_edit(mage, EditMemory(16 * GIB, 6 * GIB, gpu_total=16 * GIB, gpu_free=16 * GIB), 512)
+
+
+def test_a_mage_edit_on_a_vulkan_pc_runs_on_the_cpu_without_picking_a_gpu(monkeypatch, tmp_path):
+    from PIL import Image
+
+    mage = model("Q6_K", "mage-flow-edit-turbo")
+    request = {
+        "job_id": "mage-edit",
+        "model_id": mage["model_id"],
+        "prompt": "Add snow.",
+        "device": "cuda:0",
+        "edit_text_encoder": "gpu",
+        "runtime_path": str(tmp_path / "sd-cli"),
+        "bundle_dir": str(tmp_path),
+        "image_path": str(tmp_path / "source.png"),
+        "output_path": str(tmp_path / "output.png"),
+        "scratch_directory": str(tmp_path / "scratch"),
+    }
+    (tmp_path / "scratch").mkdir()
+    (tmp_path / "runtime.json").write_text('{"backend": "VULKAN"}')
+    Image.new("RGB", (128, 96)).save(request["image_path"])
+    monkeypatch.setattr(image_edit, "check_runtime", lambda _: tmp_path / "sd-cli")
+    monkeypatch.setattr(
+        image_edit,
+        "verify_bundle",
+        lambda *_: {entry["role"]: Path(entry["filename"]) for entry in mage["files"]},
+    )
+    monkeypatch.setattr(
+        image_edit, "resolve_edit_gpu", lambda *_: pytest.fail("a CPU edit picks no GPU")
+    )
+    captured = []
+
+    class FixtureProcess:
+        def __init__(self, command, **_kwargs):
+            native = json.loads(Path(command[-1]).read_text())["command"]
+            captured.append(native)
+            Image.new("RGB", (128, 96), "blue").save(native[native.index("-o") + 1])
+            self.stdin = io.BytesIO()
+            self.stdout = io.BytesIO(b"")
+            self.returncode = 0
+
+        def poll(self):
+            return self.returncode
+
+    monkeypatch.setattr(image_edit.subprocess, "Popen", FixtureProcess)
+    messages = []
+    # 2 GB of VRAM free would be too little for a GPU edit of this bundle at any size.
+    memory = EditMemory(64 * GIB, 56 * GIB, gpu_total=8 * GIB, gpu_free=2 * GIB)
+    image_edit.run_edit_job(request, threading.Event(), messages.append, sampler=lambda _: memory)
+    native = captured[0]
+    assert native[native.index("--backend") + 1] == "cpu"
+    completed = json.loads(messages[-1].to_json())
+    assert completed["type"] == "job_completed"
+    assert completed["data"]["notes"].startswith("Diffusion model, text encoder, and VAE ran on")

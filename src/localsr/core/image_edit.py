@@ -30,6 +30,7 @@ from localsr.core.edit_memory import (
     minimum_vram_gb,
     plan_edit,
     read_edit_memory,
+    runs_on_cpu,
     with_addon,
 )
 from localsr.core.image_formats import PILLOW_INPUT_FORMATS
@@ -79,6 +80,8 @@ CUSTOM_EDIT_FAMILIES: dict[str, dict] = {
         "roles": ("diffusion", "text_encoder", "vision", "vae"),
         "default_steps": 4,
         "cfg_scale": 1.0,
+        # As the catalog's bundle (edit_memory.runs_on_cpu).
+        "cpu_only": True,
     },
 }
 
@@ -273,6 +276,8 @@ def custom_edit_model(data: dict) -> dict:
         "cfg_scale": spec["cfg_scale"],
         "terms_acceptance_required": False,
     }
+    if spec.get("cpu_only"):
+        model["cpu_only"] = True
     model["min_unified_memory_gb"] = minimum_unified_memory_gb(model)
     model["min_vram_gb"] = minimum_vram_gb(model)
     return model
@@ -532,7 +537,7 @@ def edit_dimensions(width: int, height: int, limit: int) -> tuple[int, int]:
 
 
 def placement_note(model: dict, plan: EditPlan, device: str) -> str:
-    if model["family"] == "mage-flow-edit-turbo" and device == "mps":
+    if runs_on_cpu(model):
         return "Diffusion model, text encoder, and VAE ran on the CPU."
     if plan.text_encoder == "gpu" and plan.vae == "gpu":
         return "Text encoder and VAE ran on the GPU."
@@ -573,10 +578,10 @@ def build_edit_command(
     gpu = gpu_override or (
         "MTL0" if device == "mps" else f"{gpu_kind}{device.partition(':')[2] or '0'}"
     )
-    # The pinned Metal backend produces blank white output for Mage-Flow's
-    # diffusion transformer on Apple Silicon, whereas full CPU with default
-    # physical-core threading finishes a 512 px edit in ~96 s.
-    use_cpu = model["family"] == "mage-flow-edit-turbo" and device == "mps"
+    # A CPU-only bundle (Mage-Flow: blank output on Metal, noise on Vulkan) runs entirely on
+    # the CPU backend; with default physical-core threading a 512 px Mage-Flow edit takes
+    # about 96 s on an M1 Pro.
+    use_cpu = runs_on_cpu(model)
     te_backend = gpu if plan.text_encoder == "gpu" else "cpu"
     vae_backend = gpu if plan.vae == "gpu" else "cpu"
     width, height = dimensions
@@ -643,6 +648,7 @@ def run_guarded(
     on_wait,
     step: str = "edit",
     what: str = "Editing",
+    log=None,
 ) -> None:
     """Run one native sd-cli command under the edit guard (worker/edit_guard.py).
 
@@ -651,7 +657,9 @@ def run_guarded(
     when this worker's pipe closes, or on ``cancel``. ``on_line`` gets every log line,
     ``on_wait`` is called about twice a second while the command runs. Raises
     InterruptedError on cancel, EditMemoryStop or DeviceOutOfMemoryError when memory ran
-    short, and RuntimeError on any other failure; ``what`` starts those messages.
+    short, and RuntimeError on any other failure; ``what`` starts those messages. The
+    runtime's last lines, which name files and folders, go to ``log`` and the error's cause,
+    never into its message.
     """
     specification = work / "guard.json"
     payload = json.dumps(
@@ -727,7 +735,13 @@ def run_guarded(
                 raise DeviceOutOfMemoryError(
                     EDIT_OUT_OF_MEMORY_MESSAGE, device_type=device_type, step=step
                 ) from RuntimeError(f"{what} stopped (exit {process.returncode}). {detail}")
-            raise RuntimeError(f"{what} stopped (exit {process.returncode}). {detail}")
+            failure = f"{what} stopped (exit {process.returncode}). Last runtime output:\n{detail}"
+            if log is not None:
+                log(failure)
+            raise RuntimeError(
+                f"{what} stopped unexpectedly (exit {process.returncode}). Try again; if it "
+                "keeps happening, use Help > Report a problem."
+            ) from RuntimeError(failure)
     finally:
         if process.stdin and not process.stdin.closed:
             process.stdin.close()
@@ -892,7 +906,8 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
             data.get("seed", 42),
             dimensions,
             backend=backend,
-            gpu_override=resolve_edit_gpu(runtime, device, backend),
+            # A CPU-only bundle needs no GPU, nor a Vulkan listing that names one.
+            gpu_override=None if runs_on_cpu(model) else resolve_edit_gpu(runtime, device, backend),
             cfg_scale=addon["cfg_scale"] if addon else None,
         )
         run_guarded(
@@ -903,6 +918,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
             cancel,
             on_line=tracker.feed,
             on_wait=lambda: report(force=True),
+            log=lambda message: emit(LogMessage(level="warning", message=message)),
         )
         if not result.is_file():
             raise RuntimeError("The editing runtime returned no image.")

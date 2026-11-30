@@ -736,6 +736,21 @@ def _run_lowlight_stage(runner, image, stage, _index, data, progress, _notes, mo
     return {**image, "tensor": result}
 
 
+def release_for_native_runtime(engine) -> None:
+    """Let go of every model the engine holds, and of the device memory PyTorch keeps cached,
+    before the native editing runtime runs: it takes most of the memory, and its admission
+    counts what is still held as other apps' memory (as an edit does). The models of later
+    steps are loaded again when they run."""
+    import torch
+
+    engine.release_models_except(set())
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    elif torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+
+
 def _run_dereflect_stage(runner, image, stage, _index, data, progress, _notes):
     """Remove reflections with WindowSeat (core/dereflect.py): tile by tile in the engine's own
     editing runtime, under the edit guard, with the stage's bundle (``model_path`` is its
@@ -746,14 +761,7 @@ def _run_dereflect_stage(runner, image, stage, _index, data, progress, _notes):
     from localsr.core import dereflect
 
     picture = image["tensor"].detach().to("cpu", torch.float32).permute(1, 2, 0).numpy()
-    # The runtime takes most of the memory: nothing the engine loaded stays beside it (as an
-    # edit does). The models of later stages are loaded again when they run.
-    runner.engine.release_models_except(set())
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-    elif torch.backends.mps.is_available():
-        torch.mps.empty_cache()
+    release_for_native_runtime(runner.engine)
 
     def tiles(done: int, total: int) -> None:
         progress.update(done, total, dereflect.PROCESSING_RESOLUTION)

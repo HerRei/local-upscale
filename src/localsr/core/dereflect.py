@@ -535,6 +535,7 @@ class TileRunner:
     on_wait: Callable[[], None] = lambda: None
     on_line: Callable[[str], None] = lambda _line: None
     seconds: list[float] | None = None
+    log: Callable[[str], None] | None = None
 
     def __call__(self, index: int, tile: np.ndarray) -> np.ndarray:
         from localsr.core.image_edit import run_guarded
@@ -557,6 +558,7 @@ class TileRunner:
                 on_wait=self.on_wait,
                 step="dereflect",
                 what="Removing reflections",
+                log=self.log,
             )
             return read_tile(tile_out)
         finally:
@@ -587,13 +589,14 @@ def run_tiles(
     on_tile: Callable[[int], None] = lambda _index: None,
     on_wait: Callable[[], None] = lambda: None,
     sampler=None,
+    log: Callable[[str], None] | None = None,
 ) -> tuple[dict[int, np.ndarray], list[float]]:
     """The model's results for ``tiles`` ((index, 8-bit 768 px tile) pairs), one at a time.
 
     Memory is checked before anything is read, the bundle's files against the catalog's
     SHA-256 (once per file while it is unchanged), then memory again; each tile runs under the
-    edit guard. ``on_tile(index)`` follows each finished tile. Returns the results by index and
-    the seconds each tile took.
+    edit guard. ``on_tile(index)`` follows each finished tile; ``log`` gets the runtime's last
+    lines when a tile fails. Returns the results by index and the seconds each tile took.
     """
     from localsr.core.edit_memory import read_edit_memory
     from localsr.core.image_edit import resolve_edit_gpu, verify_bundle
@@ -617,7 +620,7 @@ def run_tiles(
     outputs: dict[int, np.ndarray] = {}
     with tempfile.TemporaryDirectory(prefix="localsr-dereflect-", dir=scratch) as work:
         runner = TileRunner(
-            runtime, files, plan, memory, gpu, Path(work), cancel, on_wait, seconds=seconds
+            runtime, files, plan, memory, gpu, Path(work), cancel, on_wait, seconds=seconds, log=log
         )
         for index, tile in tiles:
             outputs[index] = runner(index, tile)
@@ -662,6 +665,7 @@ def run_stage(
         on_tile=finished,
         on_wait=on_wait,
         sampler=sampler,
+        log=log,
     )
     result = compose(grid, work, dict(inputs), outputs, width, height)
     log(

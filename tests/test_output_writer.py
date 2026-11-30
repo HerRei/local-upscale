@@ -64,3 +64,37 @@ def test_stale_cleanup_is_bounded_by_name_age_and_exact_directory(tmp_path):
 def test_stale_cleanup_rejects_broad_root_target(tmp_path):
     with pytest.raises(ValueError, match="unsafe"):
         cleanup_stale_work_files(tmp_path.anchor)
+
+
+def test_stale_cleanup_sweeps_reflections_tile_folders_an_engine_crash_left(tmp_path):
+    """A patch's Reflections tiles live in a localsr-dereflect-* folder of the work directory
+    (dereflect.run_tiles); an engine that crashed mid-tile never removed it."""
+    work = tmp_path / "LocalSR" / "work"
+    expired = work / "localsr-dereflect-abc123"
+    fresh = work / "localsr-dereflect-def456"
+    unrelated = work / "keep-me-folder"
+    for folder in (expired, fresh, unrelated):
+        folder.mkdir(parents=True)
+        (folder / "tile-0.png").write_bytes(b"fixture")
+    old = time.time() - 72 * 3600
+    os.utime(expired, (old, old))
+
+    assert cleanup_stale_work_files(work, max_age_hours=48) == 1
+    assert not expired.exists()
+    assert fresh.exists()
+    assert unrelated.exists()
+
+
+def test_stale_cleanup_never_follows_a_linked_reflections_folder(tmp_path):
+    work = tmp_path / "LocalSR" / "work"
+    work.mkdir(parents=True)
+    elsewhere = tmp_path / "photos"
+    elsewhere.mkdir()
+    (elsewhere / "keep.png").write_bytes(b"fixture")
+    link = work / "localsr-dereflect-link"
+    link.symlink_to(elsewhere, target_is_directory=True)
+    old = time.time() - 72 * 3600
+    os.utime(link, (old, old), follow_symlinks=False)
+
+    cleanup_stale_work_files(work, max_age_hours=48)
+    assert (elsewhere / "keep.png").exists()

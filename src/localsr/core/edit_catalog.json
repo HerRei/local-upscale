@@ -420,6 +420,7 @@
     ],
     "default_steps": 4,
     "cfg_scale": 1.0,
+    "cpu_only": true,
     "author": "Microsoft",
     "license_name": "MIT",
     "license_url": "https://github.com/microsoft/Mage/blob/main/LICENSE",

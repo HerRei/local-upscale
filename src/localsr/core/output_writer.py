@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 import time
@@ -28,7 +29,8 @@ def default_work_directory() -> Path:
 def cleanup_stale_work_files(
     directory: str | os.PathLike | None = None, max_age_hours: int = 48
 ) -> int:
-    """Remove only expired LocalSR-owned memmaps from the exact work directory."""
+    """Remove only expired LocalSR-owned memmaps, and the Reflections tile folders
+    (dereflect.run_tiles) a crashed engine left, from the exact work directory."""
     root = Path(directory) if directory is not None else default_work_directory()
     try:
         root.mkdir(parents=True, exist_ok=True)
@@ -44,6 +46,19 @@ def cleanup_stale_work_files(
             if candidate.is_file() and candidate.stat().st_mtime < cutoff:
                 candidate.unlink()
                 removed += 1
+        except OSError:
+            continue
+    for candidate in resolved.glob("localsr-dereflect-*"):
+        try:
+            # A link is never followed: only a real folder LocalSR made is removed.
+            if (
+                candidate.is_symlink()
+                or not candidate.is_dir()
+                or candidate.lstat().st_mtime >= cutoff
+            ):
+                continue
+            shutil.rmtree(candidate)
+            removed += 1
         except OSError:
             continue
     return removed
