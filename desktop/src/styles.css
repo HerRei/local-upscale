@@ -5929,6 +5929,13 @@ label.setting-label {
   color: var(--secondary);
 }
 /* An empty status stays in the page for screen readers and takes no room. */
+/* The help text of the bar: its anchor is the two-icon cluster, so it needs a width of its own,
+   kept inside the canvas. */
+.patch-bar .help-tip-text {
+  right: 0;
+  left: auto;
+  width: min(340px, calc(100vw - 48px));
+}
 .patch-bar-state:empty {
   width: 0;
   margin-left: -10px;

@@ -223,6 +223,8 @@ pub(crate) fn cancel_checked(state: &AppState, slot: &str) -> AppResult<()> {
     let mut runtime = lock(&state.runtime)?;
     let mut book = lock(&state.patch)?;
     stop_run(state, book.slot(slot));
+    // A message the engine already sent for the stopped run must not reach the slot.
+    book.slot(slot).patch_id.clear();
     let patch = slot_state(&mut runtime, slot);
     if matches!(patch.state.as_str(), "running" | "stale") {
         patch.state = "idle".into();
@@ -739,7 +741,11 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                 let Some(old) = patch.steps.get(index) else {
                     continue;
                 };
-                if !old.url.is_empty() && old.kind == step.kind && old.fix == step.fix {
+                if !old.url.is_empty()
+                    && old.kind == step.kind
+                    && old.fix == step.fix
+                    && old.model_id == step.model_id
+                {
                     step.url.clone_from(&old.url);
                     step.width = old.width;
                     step.height = old.height;

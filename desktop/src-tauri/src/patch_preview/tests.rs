@@ -674,6 +674,37 @@ fn picture_path(harness: &Harness, url: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn a_picture_is_not_retained_for_a_different_model() {
+    let harness = Harness::new();
+    request_checked(&harness.state, harness.ask("a", input())).unwrap();
+    harness.stage_done("a", 0, false, 1.0);
+    assert!(!harness.patch("a").steps[0].url.is_empty());
+    let mut changed = input();
+    changed.fix_stages[0].model_id = "nafnet_sidd_width64".into();
+    {
+        let mut catalog = lock(&harness.state.catalog).unwrap();
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == "nafnet_sidd_width64")
+            .unwrap();
+        model.installed = true;
+        model.installed_path = Some(
+            harness
+                ._directory
+                .path()
+                .join("photo.png")
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+    request_checked(&harness.state, harness.ask("a", changed)).unwrap();
+    let step = harness.patch("a").steps[0].clone();
+    assert_eq!(step.model_id, "nafnet_sidd_width64");
+    assert!(step.url.is_empty(), "old picture retained: {}", step.url);
+}
+
+#[test]
 fn later_steps_keep_their_last_picture_until_the_new_one_lands() {
     let harness = Harness::new();
     request_checked(&harness.state, harness.ask("a", two_fixes())).unwrap();
@@ -1163,6 +1194,35 @@ fn cancelling_a_slot_stops_its_run() {
     assert_eq!(sent[0]["data"]["job_id"], id);
     assert_eq!(harness.patch("a").state, "idle");
     assert!(cancel_checked(&harness.state, "c").is_err());
+}
+
+#[test]
+fn a_late_message_of_a_cancelled_run_changes_nothing() {
+    let harness = Harness::new();
+    request_checked(&harness.state, harness.ask("a", input())).unwrap();
+    let patch_id = lock(&harness.state.patch)
+        .unwrap()
+        .slot("a")
+        .patch_id
+        .clone();
+    cancel_checked(&harness.state, "a").unwrap();
+    assert_eq!(harness.patch("a").state, "idle");
+    for (kind, data) in [
+        ("patch_started", json!({"patch_id": patch_id})),
+        (
+            "patch_stage",
+            json!({"patch_id": patch_id, "stage_index": 0, "stage_count": 2, "state": "running"}),
+        ),
+    ] {
+        let envelope = WorkerEnvelope {
+            message_type: kind.into(),
+            data,
+        };
+        apply_message(&harness.state, &envelope).unwrap();
+    }
+    let patch = harness.patch("a");
+    assert_eq!(patch.state, "idle", "a cancelled run started again");
+    assert!(patch.steps.iter().all(|step| step.state != "running"));
 }
 
 mod repair {

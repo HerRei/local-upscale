@@ -129,8 +129,17 @@
   export let patch: PatchState | null = null;
   /** Two models: variant B's state, the two names, and which side the frame shows. */
   export let patchB: PatchState | null = null;
-  export let patchCompare: { label?: string; aName: string; bName: string } | null = null;
+  export let patchCompare: {
+    label?: string;
+    aName: string;
+    bName: string;
+    /** The plan slot B replaces (`noise`, `upscale`) and the model it runs there. */
+    fix?: string;
+    modelId?: string;
+  } | null = null;
   export let patchSide: 'a' | 'b' = 'a';
+  /** The picture on a slot is of settings that have since changed; its new run is not reported yet. */
+  export let patchPending: { a: boolean; b: boolean } = { a: false, b: false };
   export let useCandidate: () => void = () => {};
   export let endCandidate: () => void = () => {};
   /** The plan line's names, one per step; empty when nothing would run. */
@@ -460,7 +469,9 @@
   let patchPicked: string | null = null;
   // Not offered for a video: the player takes the still picture's place.
   // Nor while two saved results are compared: the square is cut from the photo itself.
-  $: patchOffered = patchAvailable && !editing && selectedMedia?.kind === 'image' && !pairShown;
+  // Nor while a saved result in its own framing is shown: its pixels are not the photo's.
+  $: patchOffered =
+    patchAvailable && !editing && selectedMedia?.kind === 'image' && !pairShown && !singleFrame;
   $: patchEmpty = patchPlan.length === 0;
   $: patchBlocked = processing || patchJobBusy;
   // Pressed exactly while the bar is on screen.
@@ -482,7 +493,6 @@
   $: patchLoading = loading || !sourcePreview || selectedMedia?.probe_status !== 'ready';
   $: patchVisible = Boolean(
     patchBar &&
-    !patchEmpty &&
     !pairShown &&
     !patchLoading &&
     (!canCompare || comparisonView === 'original') &&
@@ -582,12 +592,15 @@
 
   /** `Zoom to N%`: the result's own pixels, centred on the square. */
   function zoomToResult(next: number): void {
-    if (patchRegion) centreSquare(patchRegion, Math.max(minZoom, Math.min(maxZoom, next)));
+    patchLayer?.flushMove();
+    const region = selectedMedia ? patchPositions[selectedMedia.id] : null;
+    if (region) centreSquare(region, Math.max(minZoom, Math.min(maxZoom, next)));
   }
 
-  /** The bar's Show square. */
+  /** The bar's Show square: the square as it is on screen, also while a move is still settling. */
   function showSquare(): void {
-    if (patchRegion) openingView(patchRegion);
+    const region = selectedMedia ? patchPositions[selectedMedia.id] : null;
+    if (region) openingView(region);
   }
 
   // What to put back when the user closes the preview: the file, its zoom and pan, the
@@ -602,6 +615,13 @@
   } | null = null;
   let paneRoot: HTMLElement | undefined;
   $: if (!patchShown) patchReturn = null;
+  // Each time the preview opens is a session; a callback queued for one does not act on the next.
+  let patchSession = 0;
+  let patchWasShown = false;
+  $: if (patchShown !== patchWasShown) {
+    patchWasShown = patchShown;
+    if (patchShown) patchSession += 1;
+  }
 
   /** Turning it on shows the Original, with the whole square in view, and focus on its chip. */
   export function showPatch(): void {
@@ -614,6 +634,8 @@
         patchMoved(selectedMedia.id, region);
       }
     }
+    // A photo whose size is not known has no place for the square yet: nothing opens.
+    if (!region) return;
     if (!patchPressed) {
       patchReturn = {
         mediaId: selectedMedia.id,
@@ -659,14 +681,14 @@
       panY = back.panY;
       comparisonView = back.view;
     }
-    void restoreFocus(back?.focus ?? null);
+    void restoreFocus(back?.focus ?? null, patchSession);
   }
 
-  async function restoreFocus(opener: Element | null): Promise<void> {
+  async function restoreFocus(opener: Element | null, session: number): Promise<void> {
     // The head draws another button once the preview is off: look for it after that.
     await tick();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    if (disposed) return;
+    if (disposed || session !== patchSession) return;
     if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
       opener.focus();
     } else if (!document.activeElement || document.activeElement === document.body) {
@@ -1455,6 +1477,13 @@
       updateComparisonFromPointer(event.clientX);
       return;
     }
+    // A press that has gone beyond the slop is a drag, also when it comes back to where it began.
+    if (
+      clickStart &&
+      Math.hypot(event.clientX - clickStart.x, event.clientY - clickStart.y) > CLICK_SLOP
+    ) {
+      clickStart = null;
+    }
     if (!dragging) return;
     const bounded = clampPan(
       {
@@ -1521,6 +1550,8 @@
 
   /** Focus is in the viewer pane or on nothing: where the preview's own keys work. */
   function focusInViewer(event: KeyboardEvent): boolean {
+    // A pane that is not on screen (another page of the narrow layout) takes no keys.
+    if (paneRoot && getComputedStyle(paneRoot).display === 'none') return false;
     const target = event.target instanceof Element ? event.target : null;
     if (!target || target === document.body || target === document.documentElement) return true;
     if (target.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) {
@@ -1542,8 +1573,9 @@
     if (event.defaultPrevented || !focusInViewer(event)) return false;
     if (event.key === 'Escape') {
       if (!patchPressed) return false;
+      const session = patchSession;
       setTimeout(() => {
-        if (!event.defaultPrevented && patchPressed) closeByUser();
+        if (session === patchSession && !event.defaultPrevented && patchPressed) closeByUser();
       }, 0);
       return false;
     }
@@ -1788,6 +1820,46 @@
     {/if}
   {/snippet}
 
+  {#snippet patchView()}
+    {#if patchBar && patchRegion && selectedMedia}
+      <PreviewPatch
+        bind:this={patchLayer}
+        media={{ width: selectedMedia.width, height: selectedMedia.height }}
+        stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+        {zoom}
+        canvas={{ width: canvasWidth, height: canvasHeight }}
+        stage={{ width: stageWidth, height: stageHeight }}
+        pan={{ x: panX, y: panY }}
+        onZoomTo={zoomToResult}
+        region={patchRegion}
+        showFrame={patchVisible}
+        loadingPhoto={patchLoading}
+        patch={patchState}
+        patchB={patchStateB}
+        pending={patchPending}
+        compare={patchCompare}
+        bind:side={patchSide}
+        onUseB={useCandidate}
+        onKeepA={endCandidate}
+        plan={patchPlan}
+        bind:picked={patchPicked}
+        {holdingOriginal}
+        downloadSize={patchDownloadSize}
+        emptyReason={patchEmptyReason || undefined}
+        backTo={patchBackTo}
+        onBack={patchBack}
+        openEnhance={patchOpenEnhanceOffered}
+        onOpenEnhance={patchOpenEnhance}
+        onMove={movePatchTo}
+        onUpdate={updatePatch}
+        onDownload={downloadPatchModel}
+        onRetry={updatePatch}
+        onShowSquare={showSquare}
+        onClose={closeByUser}
+      />
+    {/if}
+  {/snippet}
+
   {#snippet patchButton()}
     {#if patchOffered}
       <button
@@ -1981,42 +2053,7 @@
             missingSize={repairModelMissing}
           />
         {/if}
-        {#if patchBar && patchRegion && selectedMedia}
-          <PreviewPatch
-            bind:this={patchLayer}
-            media={{ width: selectedMedia.width, height: selectedMedia.height }}
-            stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
-            {zoom}
-            canvas={{ width: canvasWidth, height: canvasHeight }}
-            stage={{ width: stageWidth, height: stageHeight }}
-            pan={{ x: panX, y: panY }}
-            onZoomTo={zoomToResult}
-            region={patchRegion}
-            showFrame={patchVisible}
-            loadingPhoto={patchLoading}
-            patch={patchState}
-            patchB={patchStateB}
-            compare={patchCompare}
-            bind:side={patchSide}
-            onUseB={useCandidate}
-            onKeepA={endCandidate}
-            plan={patchPlan}
-            bind:picked={patchPicked}
-            {holdingOriginal}
-            downloadSize={patchDownloadSize}
-            emptyReason={patchEmptyReason || undefined}
-            backTo={patchBackTo}
-            onBack={patchBack}
-            openEnhance={patchOpenEnhanceOffered}
-            onOpenEnhance={patchOpenEnhance}
-            onMove={movePatchTo}
-            onUpdate={updatePatch}
-            onDownload={downloadPatchModel}
-            onRetry={updatePatch}
-            onShowSquare={showSquare}
-            onClose={closeByUser}
-          />
-        {/if}
+        {@render patchView()}
         {#if loading}<div class="pair-loading">
             <PreviewActivity media={selectedMedia} loading={loadingLabel} />
           </div>{/if}
@@ -2096,6 +2133,7 @@
             >
           </div>
         {/if}
+        {@render patchView()}
       {/if}
       {#each marks as { side, mark } (side)}
         {#if mark.tiles && !videoComparison}

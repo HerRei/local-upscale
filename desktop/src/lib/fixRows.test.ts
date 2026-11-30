@@ -333,6 +333,12 @@ describe('fixRows', () => {
         });
       });
 
+      it('adds no suffix for a stored strength that rounds to the Full stop', () => {
+        const near = withStrength({ strength: 0.997 });
+        expect(fixRowValue(row, [stage], near, [model], none, true)).toBe('RealPLKSR Denoise');
+        expect(fixRowValueParts(row, [stage], near, [model], none, true).strength).toBe('');
+      });
+
       it('has no download size, and no strength where the engine does not offer it', () => {
         const light = withStrength({ strength: 0.4 });
         expect(fixRowValue(row, [stage], light, [model], none, true)).not.toMatch(/MB|GB/);

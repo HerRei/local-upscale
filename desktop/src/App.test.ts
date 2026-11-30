@@ -13161,6 +13161,36 @@ describe('Patch', () => {
     expect(input.fix_stages.map((stage) => stage.fix).sort()).toEqual(['blur', 'colour', 'noise']);
   });
 
+  it('3. a request waiting out its delay does not go out while the plan for a newer change is worked out', async () => {
+    const user = await mountWith(patchSnapshot([image('photo', true)]));
+    await openPatchPreview(user);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    api.requestPatchPreview.mockClear();
+
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await pause(100);
+    // The second change: its plan is still being worked out when the first one's delay ends.
+    const baseImpl = planFetch.defaultImpl!;
+    let release: () => void = () => undefined;
+    planFetch.mock.mockImplementationOnce(
+      (snapshot, settings, options) =>
+        new Promise((resolve) => {
+          release = () => resolve(baseImpl(snapshot, settings, options));
+        }),
+    );
+    await user.click(screen.getByRole('checkbox', { name: 'Colour' }));
+    await pause(600);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    release();
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1), {
+      timeout: 2000,
+    });
+    await pause(600);
+    expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
+    const input = sent()[0].input as StartBatchInput;
+    expect(input.fix_stages.map((stage) => stage.fix).sort()).toEqual(['colour', 'noise']);
+  });
+
   it('13. the fix popover link turns the patch on; with a missing model it opens the library', async () => {
     const user = await mountWith(
       patchSnapshot([image('photo', true)], { preview_patch_shown: false }),
@@ -13210,7 +13240,7 @@ describe('Patch', () => {
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
   });
 
-  it('16. an empty plan keeps the preview, says so, hides the frame and cancels the request', async () => {
+  it('16. an empty plan keeps the preview and a solid square showing the original, says so and cancels the request', async () => {
     const user = await mountWith(patchSnapshot([image('photo', true)]));
     await openPatchPreview(user);
     await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
@@ -13218,10 +13248,15 @@ describe('Patch', () => {
     planFetch.mock.mockImplementation(async () => []);
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
-    await waitFor(() => expect(document.querySelector('.patch-frame')).toBeNull());
-    const bar = screen.getByRole('group', { name: 'Preview on photo' });
-    expect(bar.querySelector('[role="status"]')?.textContent).toContain('Nothing to run.');
-    // Still pressed and able to close it; the frame and the requests stay away.
+    const bar = await screen.findByRole('group', { name: 'Preview on photo' });
+    await waitFor(() =>
+      expect(bar.querySelector('[role="status"]')?.textContent).toContain('Nothing to run.'),
+    );
+    const square = document.querySelector('.patch-frame');
+    expect(square).not.toBeNull();
+    expect(square?.classList.contains('dashed')).toBe(false);
+    expect(square?.querySelector('img')).toBeNull();
+    // Still pressed and able to close it; no requests go out.
     const button = screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
     expect(button.getAttribute('aria-pressed')).toBe('true');
     expect(button.disabled).toBe(false);
@@ -13295,6 +13330,55 @@ describe('Patch lifecycle', () => {
     await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch: 'auto' }));
     await pause(300);
     expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch', expect.anything());
+  });
+
+  it('12. a stored live is not written over the mode the user picks while the first write is under way', async () => {
+    let release: () => void = () => undefined;
+    onTestFinished(() => {
+      api.setPreference.mockImplementation(async () => undefined);
+    });
+    api.setPreference.mockImplementation(async (name: string) => {
+      if (name === 'preview_patch_shown') {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+    });
+    const user = await mountWith(
+      lifecycleSnapshot([image('photo', true)], {
+        preview_patch_shown: true,
+        preview_patch: 'live',
+      }),
+    );
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    await chooseMenuItem('app.settings');
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+    await user.selectOptions(within(dialog).getByLabelText('Preview on photo'), 'manual');
+    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('preview_patch', 'manual'));
+    release();
+    await pause(300);
+    expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch', 'auto');
+  });
+
+  it('12. the preview is not offered until a stored off has been written as manual', async () => {
+    let release: () => void = () => undefined;
+    onTestFinished(() => {
+      api.setPreference.mockImplementation(async () => undefined);
+    });
+    api.setPreference.mockImplementation(async (name: string) => {
+      if (name === 'preview_patch') {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+    });
+    await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch: 'off' }));
+    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('preview_patch', 'manual'));
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
+    release();
+    await waitFor(() => expect(previewButton()).toBeTruthy());
   });
 
   it('a queued job closes the preview and it stays closed when the job is done', async () => {

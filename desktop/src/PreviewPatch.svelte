@@ -42,7 +42,16 @@
   export let patch: PatchState | null = null;
   /** Two models: variant B's state and the names of both sides; null without a comparison. */
   export let patchB: PatchState | null = null;
-  export let compare: { label?: string; aName: string; bName: string } | null = null;
+  /** Per slot: the picture is of earlier settings, and the host has not reported the new run. */
+  export let pending = { a: false, b: false };
+  export let compare: {
+    label?: string;
+    aName: string;
+    bName: string;
+    /** The plan slot B replaces (`noise`, `upscale`) and the model it runs there. */
+    fix?: string;
+    modelId?: string;
+  } | null = null;
   /** The side the frame shows. */
   export let side: 'a' | 'b' = 'a';
   export let onUseB: () => void = () => {};
@@ -83,6 +92,13 @@
   // Both sides draw the same plan; B differs in one model. The side shown owns the chips, the
   // picture and the state text.
   $: current = compare && side === 'b' ? patchB : patch;
+  // B runs the same plan with one model replaced: its picture there is B's, not A's.
+  $: slotPlan =
+    compare && side === 'b' && compare.fix && compare.modelId
+      ? plan.map((entry) =>
+          entry.key === compare.fix ? { ...entry, modelId: compare.modelId } : entry,
+        )
+      : plan;
   $: image = { width: Math.max(1, media.width), height: Math.max(1, media.height) };
   $: shown = moving ?? region;
   // A picture belongs to the position it was made for: while the patch moves, or the host has
@@ -94,8 +110,8 @@
     current.region.width === shown.width,
   );
   $: failed = current?.state === 'failed';
-  $: steps = failed ? [] : matchedSteps(current, plan);
-  $: chips = failed ? patchChips(null, []) : patchChips(current, plan);
+  $: steps = failed ? [] : matchedSteps(current, slotPlan);
+  $: chips = failed ? patchChips(null, []) : patchChips(current, slotPlan);
   $: pickedOriginal = picked === 'original';
   $: shownIndex = pickedOriginal ? -1 : shownStep(steps, picked);
   $: showOriginal = holdingOriginal || moving !== null || !pictureHere || shownIndex < 0;
@@ -114,8 +130,14 @@
   $: waiting = current?.state === 'stale';
   $: olderPicture = picture !== null && picture.state !== 'done';
   $: keptPicture = steps.some((step) => step.url !== '' && step.state !== 'done');
-  $: dashed = waiting || (current?.state === 'running' && olderPicture);
-  $: outOfDate = waiting ? keptPicture : current?.state === 'running' && olderPicture;
+  $: stalePicture =
+    (compare && side === 'b' ? pending.b : pending.a) &&
+    picture !== null &&
+    !loadingPhoto &&
+    !failed;
+  $: dashed = waiting || (current?.state === 'running' && olderPicture) || stalePicture;
+  $: outOfDate =
+    (waiting ? keptPicture : current?.state === 'running' && olderPicture) || stalePicture;
   $: runningIndex = steps.findIndex((step) => step.state === 'running');
   $: nextIndex =
     runningIndex >= 0 ? runningIndex : steps.findIndex((step) => step.state === 'waiting');
@@ -176,6 +198,16 @@
       moving = null;
       if (done) onMove(done);
     }, MOVE_DELAY);
+  }
+
+  /** A move still waiting out its delay is reported now: what the bar does next is for that square. */
+  export function flushMove(): void {
+    if (moveTimer === undefined) return;
+    clearTimeout(moveTimer);
+    moveTimer = undefined;
+    const done = moving;
+    moving = null;
+    if (done) onMove(done);
   }
 
   /** The square goes to `next`: it shows the original at once and the request follows. */
@@ -258,11 +290,20 @@
   {backTo}
   compare={barCompare}
   onPick={pick}
-  {onShowSquare}
+  onShowSquare={() => {
+    flushMove();
+    onShowSquare();
+  }}
   onMove={moveKey}
-  {onUpdate}
+  onUpdate={() => {
+    flushMove();
+    onUpdate();
+  }}
   {onDownload}
-  {onRetry}
+  onRetry={() => {
+    flushMove();
+    onRetry();
+  }}
   {onClose}
   {onBack}
   {onOpenEnhance}
