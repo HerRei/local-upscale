@@ -363,8 +363,11 @@ def test_the_exemplar_fill_continues_a_texture_and_leaves_known_pixels():
 def test_the_exemplar_fill_is_reproducible_by_seed_and_handles_the_edge():
     picture = _stripes()
     hole = _mask(160, 200, (0, 0, 30, 40))
+    picture[hole] = (1.0, 0.0, 0.0)
     first = exemplar_fill(picture, hole, seed=5)
     np.testing.assert_array_equal(first, exemplar_fill(picture, hole, seed=5))
+    np.testing.assert_array_equal(first[~hole], picture[~hole])
+    assert not np.any(np.all(first[hole] == (1.0, 0.0, 0.0), axis=1))
     assert np.isfinite(first).all()
 
 
@@ -631,3 +634,22 @@ def test_real_generative_fill_removes_an_object(tmp_path):
     )
     red = (result.picture[..., 0] > 0.8) & (result.picture[..., 1] < 0.2)
     assert red[mask].mean() < 0.02
+
+
+def test_auto_does_not_open_generative_for_thin_paint(tmp_path, monkeypatch):
+    monkeypatch.setattr(remove_generative, "working_side", lambda _: 512)
+    monkeypatch.setattr(
+        remove_generative, "open_fill", lambda *a, **k: pytest.fail("opened generative")
+    )
+    monkeypatch.setattr(remove_objects, "classic_fill", lambda *_: _constant_fill(0.3))
+    picture = np.zeros((120, 160, 3), np.uint8)
+    mask = np.zeros((120, 160), np.uint8)
+    mask[20:100, 50:52] = 255
+    _, messages = _job(
+        tmp_path,
+        monkeypatch,
+        picture,
+        mask,
+        {"model_id": "bundle", "model_path": str(tmp_path / "bundle")},
+    )
+    assert not [m for m in messages if m["type"] == "job_failed"], messages

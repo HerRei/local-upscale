@@ -41,6 +41,8 @@ FAMILIES: dict[str, dict] = {
 }
 # The runtime's latent grid: sizes are multiples of this.
 SIZE_MULTIPLE = 64
+# Six times the measured roughly 130 seconds for a 512 px window on an integrated GPU.
+WINDOW_DEADLINE_SECONDS = 6 * 130
 DISCRETE_ACTIVATIONS = int(1.0 * GIB)
 MIN_FREE_VRAM = 4 * GIB
 # Measured peak physical footprints of one window on a 16 GB M1 Pro (Metal, encoders and VAE on
@@ -219,7 +221,7 @@ def feature_available() -> bool:
     import sys
 
     from localsr.core.dereflect import bundled_runtime
-    from localsr.core.image_edit import check_runtime
+    from localsr.core.image_edit import check_runtime, supports_mask
 
     if sys.platform == "darwin" and not runs_on_unified_memory():
         return False
@@ -229,10 +231,10 @@ def feature_available() -> bool:
     if runtime is None:
         return False
     try:
-        check_runtime(str(runtime))
+        runtime = check_runtime(str(runtime))
     except (OSError, ValueError):
         return False
-    return True
+    return supports_mask(runtime)
 
 
 def write_inputs(window: np.ndarray, hole: np.ndarray, size, window_in: Path, mask_in: Path):
@@ -273,6 +275,8 @@ class GenerativeFill:
     on_wait: Callable[[], None] = lambda: None
     log: Callable[[str], None] | None = None
     seconds: list[float] | None = None
+    sampler: Callable[[str], EditMemory] | None = None
+    device: str = ""
 
     def __call__(self, window: np.ndarray, hole: np.ndarray, seed: int) -> np.ndarray:
         from localsr.core.image_edit import run_guarded
@@ -280,6 +284,9 @@ class GenerativeFill:
 
         if self.cancel.is_set():
             raise InterruptedError("Removing objects cancelled.")
+        if self.sampler is not None:
+            self.memory = self.sampler(self.device)
+            self.plan = plan_fill(self.bundle.entry, self.memory)
         height, width = hole.shape
         side = int(FAMILIES[self.bundle.family]["side"])
         size = work_size(width, height, side, SIZE_MULTIPLE)
@@ -310,6 +317,7 @@ class GenerativeFill:
                 step=TASK,
                 what="Removing objects",
                 log=self.log,
+                deadline_seconds=WINDOW_DEADLINE_SECONDS,
             )
             filled = read_output(out, size)
         finally:
@@ -338,7 +346,12 @@ def open_fill(
     show."""
     from localsr.core.dereflect import bundled_runtime, runtime_backend
     from localsr.core.edit_memory import read_edit_memory
-    from localsr.core.image_edit import check_runtime, resolve_edit_gpu, verify_bundle
+    from localsr.core.image_edit import (
+        check_runtime,
+        resolve_edit_gpu,
+        supports_mask,
+        verify_bundle,
+    )
 
     sample = sampler or read_edit_memory
     model = bundle_entry(model_id)
@@ -353,12 +366,24 @@ def open_fill(
     if runtime is None:
         raise ValueError("This engine has no editing runtime. Reinstall LocalSR.")
     runtime = check_runtime(str(runtime))
+    if not supports_mask(runtime):
+        raise ValueError("This editing runtime does not support a mask. Reinstall LocalSR.")
     files = verify_bundle(model, bundle_dir, cancel)
     memory = sample(device)
     plan = plan_fill(model, memory)
     gpu = resolve_edit_gpu(runtime, device, runtime_backend(runtime))
     return GenerativeFill(
-        runtime, Bundle(model, files), plan, memory, gpu, work, cancel, log=log, seconds=seconds
+        runtime,
+        Bundle(model, files),
+        plan,
+        memory,
+        gpu,
+        work,
+        cancel,
+        log=log,
+        seconds=seconds,
+        sampler=sample,
+        device=device,
     )
 
 

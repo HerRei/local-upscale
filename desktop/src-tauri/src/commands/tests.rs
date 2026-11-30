@@ -8139,6 +8139,51 @@ mod repair {
     }
 
     #[test]
+    fn drawing_new_paint_keeps_a_failed_jobs_retry_mask() {
+        let (_directory, state) = repairing_state();
+        set_step_strokes_checked(&state, "a", "remove", &[paint(10.0, 10.0)]).unwrap();
+        let old = step_mask_path(&state, "a", "remove", true)
+            .unwrap()
+            .unwrap();
+        let request = serde_json::json!({"type": "job_request", "data": {
+            "stages": [{"step": "remove", "mask_path": old.to_string_lossy()}]
+        }})
+        .to_string();
+        {
+            let db = lock(&state.database).unwrap();
+            db.insert_job("failed-remove", "a", &request).unwrap();
+            db.finish_job("failed-remove", "failed", "", "failed")
+                .unwrap();
+        }
+        set_step_strokes_checked(&state, "a", "remove", &[paint(20.0, 20.0)]).unwrap();
+        step_mask_path(&state, "a", "remove", true)
+            .unwrap()
+            .unwrap();
+        assert!(old.is_file(), "retry mask was deleted: {}", old.display());
+    }
+
+    #[test]
+    fn paint_saves_wait_for_job_admission() {
+        let (_directory, state) = repairing_state();
+        let scheduler = lock(&state.scheduler).unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker_state = Arc::clone(&state);
+        let worker = std::thread::spawn(move || {
+            let result =
+                set_step_strokes_checked(&worker_state, "a", "remove", &[paint(10.0, 10.0)]);
+            sent.send(result).unwrap();
+        });
+        let early = received.recv_timeout(std::time::Duration::from_millis(250));
+        drop(scheduler);
+        worker.join().unwrap();
+        assert!(
+            early.is_err(),
+            "paint was saved while admission held the scheduler"
+        );
+        received.recv().unwrap().unwrap();
+    }
+
+    #[test]
     fn a_removal_runs_before_the_repair_with_its_own_mask_and_names_the_result() {
         let (_directory, state) = repairing_state();
         lock(&state.engine)
@@ -8484,6 +8529,34 @@ mod repair {
         let plan = patch_plan(&state, input, &media).unwrap();
         assert!(plan.missing.is_empty());
         assert_eq!(plan.stages[0].model_path.as_deref(), Some(path.as_str()));
+    }
+
+    #[test]
+    fn patch_keeps_remove_without_resolving_its_model() {
+        let (_directory, state, _path) = repair_model_state(false);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .extend([
+                "image_remove_objects".into(),
+                "image_remove_objects_model".into(),
+            ]);
+        set_step_strokes_checked(&state, "a", "remove", &[paint(10.0, 10.0)]).unwrap();
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        let input = StartBatchInput {
+            media_ids: vec!["a".into()],
+            step_stages: vec![remove_step("gan")],
+            ..estimate_input(4)
+        };
+        let plan = patch_plan(&state, input, &media).unwrap();
+        assert!(plan.missing.is_empty(), "{:?}", plan.missing);
+        assert_eq!(plan.stages[0].step.as_deref(), Some("remove"));
     }
 
     #[test]

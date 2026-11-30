@@ -334,7 +334,9 @@ def _patch_vectors(padded: np.ndarray, ys: np.ndarray, xs: np.ndarray) -> np.nda
     return np.stack(rows, axis=1).reshape(len(ys), -1)
 
 
-def _initial_fill(level: _Level, rng: np.random.Generator) -> np.ndarray:
+def _initial_fill(
+    level: _Level, rng: np.random.Generator, check_cancelled: Callable[[], None]
+) -> np.ndarray:
     """The coarsest level filled from its edge inwards, one ring of hole pixels at a time
     (Criminisi, Pérez and Toyama's onion-peel order): each pixel of a ring takes the centre of
     the known patch closest to its own known pixels, searched over every known patch."""
@@ -367,6 +369,7 @@ def _initial_fill(level: _Level, rng: np.random.Generator) -> np.ndarray:
         padded = np.pad(out, ((RADIUS, RADIUS), (RADIUS, RADIUS), (0, 0)), mode="edge")
         padded_known = np.pad(known, RADIUS, mode="constant", constant_values=False)[..., None]
         for start in range(0, len(ring_ys), INITIAL_BATCH):
+            check_cancelled()
             ys = ring_ys[start : start + INITIAL_BATCH]
             xs = ring_xs[start : start + INITIAL_BATCH]
             patches = _patch_vectors(padded, ys, xs)
@@ -405,18 +408,27 @@ def exemplar_fill(
     hole = hole.astype(bool)
     if not hole.any():
         return picture.copy()
+    if hole.all():
+        raise ValueError("Classic fill needs some unmasked pixels in the window.")
     rng = np.random.default_rng(seed)
     if start is not None:
         levels = [_Level(np.where(hole[..., None], start, picture).astype(np.float32), hole)]
         estimate = levels[0].picture
     else:
         levels = _pyramid(picture, hole)
-        estimate = _initial_fill(levels[-1], rng)
+        estimate = _initial_fill(levels[-1], rng, check_cancelled)
     matches: tuple[np.ndarray, np.ndarray] | None = None
     for depth in range(len(levels) - 1, -1, -1):
         check_cancelled()
         level = levels[depth]
         height, width = level.hole.shape
+        if estimate.shape[:2] != (height, width):
+            import cv2
+
+            estimate = cv2.resize(estimate, (width, height), interpolation=cv2.INTER_LINEAR)
+            if estimate.ndim == 2:
+                estimate = estimate[..., None]
+        estimate = np.where(level.hole[..., None], estimate, level.picture).astype(np.float32)
         valid = _sources(level.hole)
         valid_ys, valid_xs = np.nonzero(valid)
         if not len(valid_ys):

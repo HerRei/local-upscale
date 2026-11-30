@@ -1292,3 +1292,29 @@ fn old_databases_gain_the_paint_columns() {
         Some("")
     );
 }
+
+#[test]
+fn adding_remove_columns_preserves_existing_repair_paint() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    let db = Database::open(&path).unwrap();
+    db.insert_media("m1", "/tmp/a.png", "a.png", "image")
+        .unwrap();
+    db.set_step_strokes("m1", "repair", "[{\"points\":[1,2]}]", 3)
+        .unwrap();
+    db.set_step_strokes("m1", "repair", "[{\"points\":[3,4]}]", 4)
+        .unwrap();
+    for column in ["remove_strokes", "remove_marks", "remove_rev"] {
+        db.connection
+            .execute(&format!("ALTER TABLE media DROP COLUMN {column}"), [])
+            .unwrap();
+    }
+    drop(db);
+    let reopened = Database::open(&path).unwrap();
+    let media = reopened.get_media("m1").unwrap().unwrap();
+    assert_eq!((media.repair_marks, media.repair_rev), (4, 2));
+    assert_eq!(
+        reopened.step_strokes("m1", "repair").unwrap().as_deref(),
+        Some("[{\"points\":[3,4]}]")
+    );
+}

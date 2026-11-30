@@ -171,8 +171,9 @@ def feather_weight(hole: np.ndarray, band: int) -> np.ndarray:
 
     if band <= 0:
         return hole.astype(np.float32)
-    outside = cv2.distanceTransform((~hole).astype(np.uint8), cv2.DIST_L2, 3)
+    outside = cv2.distanceTransform((~hole).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
     ramp = np.clip(1.0 - outside / float(band + 1), 0.0, 1.0)
+    ramp[outside > band] = 0
     # Smoothstep, so the fade has no visible edge of its own.
     return (ramp * ramp * (3.0 - 2.0 * ramp)).astype(np.float32)
 
@@ -182,8 +183,8 @@ def grow(hole: np.ndarray, band: int) -> np.ndarray:
 
     if band <= 0:
         return hole.copy()
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * band + 1, 2 * band + 1))
-    return cv2.dilate(hole.astype(np.uint8), kernel) > 0
+    distance = cv2.distanceTransform((~hole).astype(np.uint8), cv2.DIST_L2, cv2.DIST_MASK_PRECISE)
+    return distance <= band
 
 
 # The ring around a learned fill's hole whose difference to the photo is carried into the hole
@@ -207,8 +208,12 @@ def match_tone(fill: np.ndarray, window: np.ndarray, hole: np.ndarray) -> np.nda
     if not ring.any() or not hole.any():
         return fill
     small_w, small_h = work_size(width, height, TONE_SIDE)
-    difference = resize((window - fill).astype(np.float32), small_w, small_h)
-    small_hole = resize((~ring).astype(np.float32), small_w, small_h) > 0
+    coverage = resize(ring.astype(np.float32), small_w, small_h)
+    weighted = resize((window - fill).astype(np.float32) * ring[..., None], small_w, small_h)
+    difference = np.divide(
+        weighted, coverage[..., None], out=np.zeros_like(weighted), where=coverage[..., None] > 0
+    )
+    small_hole = coverage <= 0
     if small_hole.all():
         return fill
     unknown = small_hole.astype(np.uint8) * 255
@@ -352,56 +357,55 @@ def remove_objects(
         raise ValueError(f"This engine cannot remove objects with the {method} method.")
     if not 1 <= variations <= MAX_VARIATIONS:
         raise ValueError(f"Variations must be 1 to {MAX_VARIATIONS}.")
+    if not 0 <= seed <= 2_147_483_647 or seed + variations - 1 > 2_147_483_647:
+        raise ValueError("The seed and variations exceed the supported seed range.")
     mask = mask.astype(bool)
     if not mask.any():
         raise ValueError("Paint over the objects to remove first.")
     available = tuple(name for name in ("classic", "gan", "generative") if name in fills)
-    planned: list[tuple[Window, str]] = []
-    if method == "auto":
-        # Each object (a group of nearby marks) goes to the method its thickness asks for, and
-        # each method's objects get that method's windows.
-        by_method: dict[str, np.ndarray] = {}
-        for paint, box in _components(mask):
-            chosen = choose_method(hole_thickness(paint), available)
-            x0, y0, x1, y1 = box
-            target = by_method.setdefault(chosen, np.zeros_like(mask))
-            target[y0:y1, x0:x1] |= paint
-        for name, part in by_method.items():
-            planned += [
-                (window, name) for window in plan_windows(part, method_side(name, generative_side))
-            ]
-        planned.sort(key=lambda item: (item[0].marks[1], item[0].marks[0]))
-    else:
-        planned = [
-            (window, method) for window in plan_windows(mask, method_side(method, generative_side))
-        ]
-    count = variations if any(name == "generative" for _w, name in planned) else 1
+    groups = []
+    for paint, box in _components(mask):
+        name = choose_method(hole_thickness(paint), available) if method == "auto" else method
+        x0, y0, x1, y1 = box
+        component = np.zeros_like(mask)
+        component[y0:y1, x0:x1] = paint
+        windows = plan_windows(component, method_side(name, generative_side))
+        groups.append((box, paint, name, windows))
+    groups.sort(key=lambda group: (group[0][1], group[0][0]))
+    count = variations if any(name == "generative" for _, _, name, _ in groups) else 1
     outs = [picture.astype(np.float32, copy=True) for _ in range(count)]
-    todo = mask.copy()
-    total = len(planned)
+    total = sum(len(windows) for _, _, _, windows in groups)
     if report is not None:
         report(0, total)
     runs = 0
-    used = {name for _w, name in planned}
-    for index, (window, name) in enumerate(planned):
-        check_cancelled()
-        left, top, right, bottom = window.box
-        x0, y0, x1, y1 = window.marks
-        if not todo[y0:y1, x0:x1].any():
-            if report is not None:
-                report(index + 1, total)
-            continue
-        hole = todo[top:bottom, left:right].copy()
-        side = method_side(name, generative_side)
-        band = 0 if name == "classic" else band_for(window.box, side)
-        model_hole = grow(hole, band)
-        weight = feather_weight(hole, band)
-        filled = None
-        for variant in range(count):
-            # Only a generative fill varies with the seed; the others are filled once and the
-            # same fill goes into every variation.
-            if filled is None or name == "generative":
-                crop = np.ascontiguousarray(outs[variant][top:bottom, left:right])
+    used: set[str] = set()
+    for box, paint, name, windows in groups:
+        x0, y0, x1, y1 = box
+        component = np.zeros_like(mask)
+        component[y0:y1, x0:x1] = paint
+        # Predictions for one object share its original pixels. Average overlaps, then apply
+        # the feather once, so a crop edge cannot blend the same pixels a second time.
+        left = min(window.box[0] for window in windows)
+        top = min(window.box[1] for window in windows)
+        right = max(window.box[2] for window in windows)
+        bottom = max(window.box[3] for window in windows)
+        shape = (bottom - top, right - left)
+        weights = np.zeros(shape, np.float32)
+        strongest = np.zeros(shape, np.float32)
+        sums = [np.zeros((*shape, picture.shape[2]), np.float32) for _ in range(count)]
+        for window in windows:
+            check_cancelled()
+            wl, wt, wr, wb = window.box
+            hole = component[wt:wb, wl:wr]
+            side = method_side(name, generative_side)
+            band = 0 if name == "classic" else band_for(window.box, side)
+            model_hole = grow(hole, band)
+            weight = feather_weight(hole, band)
+            region = np.s_[wt - top : wb - top, wl - left : wr - left]
+            weights[region] += weight
+            np.maximum(strongest[region], weight, out=strongest[region])
+            for variant in range(count):
+                crop = np.ascontiguousarray(outs[variant][wt:wb, wl:wr])
                 filled = fills[name](crop, model_hole, seed + variant)
                 if filled.shape != crop.shape:
                     raise ValueError(
@@ -409,12 +413,16 @@ def remove_objects(
                     )
                 if name != "classic":
                     filled = match_tone(filled, crop, model_hole)
-                filled = np.clip(filled, 0.0, 1.0)
-            paste(outs[variant], filled, window.box, weight)
-        todo[top:bottom, left:right] &= ~hole
-        runs += 1
-        if report is not None:
-            report(index + 1, total)
+                sums[variant][region] += np.clip(filled, 0.0, 1.0) * weight[..., None]
+            used.add(name)
+            runs += 1
+            if report is not None:
+                report(runs, total)
+        for variant in range(count):
+            fill = np.divide(
+                sums[variant], weights[..., None], out=sums[variant], where=weights[..., None] > 0
+            )
+            paste(outs[variant], fill, (left, top, right, bottom), strongest)
     chosen = method if method != "auto" else "+".join(sorted(used)) or "classic"
     result = RemoveResult(outs[0], chosen, windows=runs)
     result.variations = [(seed + n, outs[n]) for n in range(1, count)]

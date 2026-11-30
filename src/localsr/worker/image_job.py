@@ -663,22 +663,45 @@ def _run_remove_stage(
         if model_path and model_id == repair.INPAINT_MODEL.model_id:
             opened = repair.stage_model(model_id, model_path)
             assert opened is not None
-            fills["gan"] = remove_objects.gan_fill(opened())
+            gan = None
+
+            def fill_gan(window, hole, seed):
+                nonlocal gan
+                if gan is None:
+                    gan = remove_objects.gan_fill(opened())
+                return gan(window, hole, seed)
+
+            fills["gan"] = fill_gan
         elif model_path:
-            release_for_native_runtime(runner.engine)
-            work = Path(
-                stack.enter_context(
-                    remove_generative.scratch_directory(data.get("scratch_directory") or None)
-                )
-            )
-            fills["generative"] = remove_generative.open_fill(
-                model_id,
-                Path(model_path),
-                str(data["device"]),
-                runner.cancel_event,
-                work,
-                log=runner._log,
-            )
+            generative = None
+
+            def open_generative():
+                nonlocal generative
+                if generative is None:
+                    release_for_native_runtime(runner.engine)
+                    work = Path(
+                        stack.enter_context(
+                            remove_generative.scratch_directory(
+                                data.get("scratch_directory") or None
+                            )
+                        )
+                    )
+                    generative = remove_generative.open_fill(
+                        model_id,
+                        Path(model_path),
+                        str(data["device"]),
+                        runner.cancel_event,
+                        work,
+                        log=runner._log,
+                    )
+                return generative
+
+            def fill_generative(window, hole, seed):
+                return open_generative()(window, hole, seed)
+
+            fills["generative"] = fill_generative
+            if method == "generative":
+                open_generative()
             generative_side = remove_generative.working_side(model_id)
         if method in ("gan", "generative") and method not in fills:
             raise ValueError(

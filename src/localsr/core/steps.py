@@ -735,4 +735,8 @@ def validate_step_params(step: StepDefinition, raw_params: object) -> dict[str, 
             raise ValueError(f"Missing required parameter {param.name!r} for {step.id} stage.")
     for key, value in params.items():
         _validate_param_value(step.id, by_name[key], value)
+    if step.id == "remove" and (
+        params.get("remove_seed", 0) + params.get("remove_variations", 1) - 1 > 2_147_483_647
+    ):
+        raise ValueError("The seed and variations exceed the supported seed range.")
     return params
