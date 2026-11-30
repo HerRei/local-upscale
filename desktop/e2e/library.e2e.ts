@@ -610,20 +610,30 @@ test.describe('Model library examples', () => {
     );
   });
 
-  test('a model without a picture, an edit model and an audio model show none and nothing broken', async ({
+  test('SeedVR2 and FlashVSR show their pictures, an edit model without one and an audio model show none, nothing broken', async ({
     page,
   }) => {
     await openApp(page, ready);
     const library = await openLibrary(page, /^Video/);
     await library.getByRole('button', { name: /^SeedVR2-3B — Labs/ }).click();
     await expect(library.getByRole('heading', { name: 'SeedVR2-3B — Labs' })).toBeVisible();
-    await expect(library.locator('.example-frame')).toHaveCount(0);
-    await expect(library.getByRole('button', { name: 'About this picture' })).toHaveCount(0);
+    await expect(library.locator('.example-frame img')).toHaveAttribute('src', /seedvr2-3b-after/);
+    await expect(library.getByRole('button', { name: 'About this picture' })).toBeVisible();
     await library.getByRole('button', { name: /^FlashVSR/ }).click();
     await expect(library.locator('.example-frame img')).toHaveAttribute(
       'src',
       /flashvsr-v11-after/,
     );
+    // Mage Flow Edit Turbo has no picture on purpose (its output was broken); audio has none.
+    await library.getByRole('button', { name: /^Edit with a prompt/ }).click();
+    await library.getByRole('button', { name: /^High detail\s*Q6_K/ }).click();
+    await expect(library.getByRole('heading', { name: /^Mage-Flow-Edit-Turbo/ })).toBeVisible();
+    await expect(library.locator('.example-frame')).toHaveCount(0);
+    await expect(library.getByRole('button', { name: 'About this picture' })).toHaveCount(0);
+    await library.getByRole('button', { name: /^Audio/ }).click();
+    await library.getByLabel('Models').getByRole('button').first().click();
+    await expect(library.locator('.example-frame')).toHaveCount(0);
+    await expect(library.getByRole('button', { name: 'About this picture' })).toHaveCount(0);
     // No broken image anywhere in the library.
     const broken = await library.evaluate(
       (root) =>

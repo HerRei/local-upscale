@@ -6,7 +6,13 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import ModelLibrary from './ModelLibrary.svelte';
 import { demoSnapshot } from './lib/demo';
-import { EXAMPLES, type ModelExampleEntry } from './lib/examples';
+import {
+  EXAMPLES,
+  exampleChoice,
+  subjectOfCatalog,
+  subjectOfEdit,
+  subjectOfVideo,
+} from './lib/examples';
 import type { ModelSpeedsAnswer } from './lib/modelTime';
 import type { AppSnapshot, ContentKind, Quality, TaskKind } from './lib/types';
 
@@ -759,8 +765,12 @@ describe('Examples', () => {
         ...snapshot.catalog.models,
         ...snapshot.catalog.video_models,
         ...snapshot.catalog.interpolation_models,
+        ...(snapshot.catalog.audio_models ?? []),
+        // Kandinsky ImageSR comes as a photo bundle, Reflections as a step's bundle.
+        ...(snapshot.catalog.photo_models ?? []),
         ...snapshot.edit.models,
         ...(snapshot.edit.addons ?? []),
+        ...(snapshot.edit.step_models ?? []),
       ].map((model) => model.model_id),
     );
     const files = new Set(
@@ -822,49 +832,58 @@ describe('Examples', () => {
     expect(within(detail).getByRole('img', { name: /enlarged 4 times/ })).toBeTruthy();
   });
 
-  /** Runs `body` with extra entries in the manifest (a heavy model's example is not made yet). */
-  function withExamples(extra: ModelExampleEntry[], body: () => void) {
-    EXAMPLES.push(...extra);
-    try {
-      body();
-    } finally {
-      EXAMPLES.splice(EXAMPLES.length - extra.length, extra.length);
-    }
-  }
-  const editExample = (modelId: string, patch: Partial<ModelExampleEntry> = {}) => {
-    const base = EXAMPLES.find((example) => example.model_id === 'ddcolor_modelscope')!;
-    return {
-      ...base,
-      id: modelId,
-      model_id: modelId,
-      kind: 'edit',
-      fix: undefined,
-      view: 'whole',
-      whole: undefined,
-      before: 'colour-whole-before.webp',
-      after: 'ddcolor-modelscope-whole-after.webp',
-      alt: `Example: an edit by ${modelId}`,
-      made: {
-        ...base.made,
-        notes: [],
-        prompt_title: 'Colour',
-        prompt: 'Colourise this photo.',
-      },
-      ...patch,
-    } as ModelExampleEntry;
-  };
-
   it('gives every model of the demo catalog a picture, a borrowed one, or none for a reason', () => {
     const snapshot = demoSnapshot();
-    const without = [
-      ...snapshot.catalog.models,
-      ...snapshot.catalog.video_models,
-      ...snapshot.catalog.interpolation_models,
-    ]
-      .filter((model) => !EXAMPLES.some((example) => example.model_id === model.model_id))
-      .map((model) => model.model_id);
-    // Made on a large GPU (recipe status heavy); `make_model_examples.py --list` names them.
-    expect(without.sort()).toEqual(['seedvr2_3b', 'seedvr2_3b_fp8', 'seedvr2_3b_q4']);
+    const models = [
+      ...snapshot.catalog.models.map((model) => [model.model_id, subjectOfCatalog(model)] as const),
+      ...[
+        ...snapshot.catalog.video_models,
+        ...snapshot.catalog.interpolation_models,
+        ...(snapshot.catalog.audio_models ?? []),
+        ...(snapshot.catalog.photo_models ?? []),
+      ].map((model) => [model.model_id, subjectOfVideo(model)] as const),
+      ...[
+        ...snapshot.edit.models,
+        ...(snapshot.edit.addons ?? []),
+        ...(snapshot.edit.step_models ?? []),
+      ].map((model) => [model.model_id, subjectOfEdit(model)] as const),
+    ];
+    const pool = models.map(([, subject]) => subject);
+    const ownless = models.filter(([id]) => !EXAMPLES.some((example) => example.model_id === id));
+    // Every heavy model has its own picture now. What is left lacks one for a reason.
+    expect(ownless.map(([id]) => id).sort()).toEqual([
+      'deepfilternet3', // audio: nothing to show
+      'dpdfnet8_48khz_hr', // audio
+      'kandinsky_imagesr_2_bf16', // borrows Q8's picture
+      'mage_flow_edit_turbo_q6_k', // its output was broken: deliberately no picture
+      'qwen_edit_2511_q5_k_m', // borrow the nearest Qwen size's
+      'qwen_edit_2511_q6_k',
+      'qwen_edit_2511_q8_0',
+    ]);
+    const choices = new Map(
+      ownless.map(([id, subject]) => [id, exampleChoice(subject, pool)] as const),
+    );
+    expect(
+      [...choices]
+        .filter(([, choice]) => !choice)
+        .map(([id]) => id)
+        .sort(),
+    ).toEqual([
+      'deepfilternet3',
+      'dpdfnet8_48khz_hr',
+      'mage_flow_edit_turbo_q6_k', // the only member of its family
+    ]);
+    for (const id of [
+      'kandinsky_imagesr_2_bf16',
+      'qwen_edit_2511_q5_k_m',
+      'qwen_edit_2511_q6_k',
+      'qwen_edit_2511_q8_0',
+    ]) {
+      expect(choices.get(id)).toMatchObject({ borrowed: true, via: 'family' });
+    }
+    expect(choices.get('kandinsky_imagesr_2_bf16')!.example.model_id).toBe(
+      'kandinsky_imagesr_2_q8',
+    );
   });
 
   it('flips HAT-S between its own picture and HAT-Large with a third segment', async () => {
@@ -1016,75 +1035,100 @@ describe('Examples', () => {
     );
   });
 
-  it('shows the example of a video model and of frame interpolation, and none for SeedVR2', () => {
+  it('shows the example of every video model and of frame interpolation', () => {
     const picture = (id: string) => {
       cleanup();
       renderLibrary(undefined, { select: id });
       return screen.getByLabelText('Model details');
     };
-    let detail = picture('flashvsr_v11');
-    expect(within(detail).getByText('Example · one video frame')).toBeTruthy();
-    expect(within(detail).getByRole('img')).toBeTruthy();
-    detail = picture('rife_4_26');
+    for (const [id, alt] of [
+      ['flashvsr_v11', /enlarged 4 times by FlashVSR v1\.1/],
+      ['seedvr2_3b', /enlarged 4 times by SeedVR2-3B/],
+      ['seedvr2_3b_fp8', /enlarged 4 times by SeedVR2-3B/],
+      ['seedvr2_3b_q4', /enlarged 4 times by SeedVR2-3B/],
+    ] as const) {
+      const detail = picture(id);
+      expect(within(detail).getByText('Example · one video frame')).toBeTruthy();
+      expect(within(detail).getByRole('img', { name: alt })).toBeTruthy();
+      expect(within(detail).getByRole('radiogroup', { name: 'Example picture' })).toBeTruthy();
+    }
+    const detail = picture('rife_4_26');
     expect(within(detail).getByText('Example · Frame interpolation')).toBeTruthy();
     expect(within(detail).getByRole('img')).toBeTruthy();
-    for (const id of ['seedvr2_3b', 'seedvr2_3b_fp8', 'seedvr2_3b_q4']) {
-      detail = picture(id);
-      expect(within(detail).queryByRole('img')).toBeNull();
-      expect(within(detail).queryByRole('radiogroup', { name: 'Example picture' })).toBeNull();
-    }
   });
 
   it('shows no picture for an audio model and none for an edit model without one', () => {
-    for (const id of ['qwen_edit_2511_q4_k_m', 'deepfilternet3']) {
+    // Mage Flow Edit Turbo has no example on purpose: its output was broken.
+    for (const id of ['mage_flow_edit_turbo_q6_k', 'deepfilternet3']) {
       cleanup();
       renderLibrary(undefined, { select: id });
       const detail = screen.getByLabelText('Model details');
       expect(within(detail).getByRole('heading', { level: 3 })).toBeTruthy();
       expect(within(detail).queryByRole('img')).toBeNull();
+      expect(within(detail).queryByRole('radiogroup', { name: 'Example picture' })).toBeNull();
     }
   });
 
   it('shows an edit model its picture with the prompt, and a size without one the nearest size', () => {
-    withExamples([editExample('qwen_edit_2511_q4_k_m')], () => {
-      renderLibrary(undefined, { select: 'qwen_edit_2511_q4_k_m' });
-      const detail = screen.getByLabelText('Model details');
-      expect(within(detail).getByText('Example · “Colour” prompt')).toBeTruthy();
-      expect(
-        within(detail).getByRole('img', { name: /an edit by qwen_edit_2511_q4_k_m/ }),
-      ).toBeTruthy();
+    renderLibrary(undefined, { select: 'qwen_edit_2511_q4_k_m' });
+    let detail = screen.getByLabelText('Model details');
+    expect(within(detail).getByText('Example · “Colour” prompt')).toBeTruthy();
+    expect(
+      within(detail).getByRole('img', {
+        name: /Colour edit prompt with Qwen Image Edit 2511 · Q4_K_M/,
+      }),
+    ).toBeTruthy();
+    // Q5_K_M, Q6_K and Q8_0 have no picture of their own: the nearest size's, named in the caption.
+    for (const id of ['qwen_edit_2511_q5_k_m', 'qwen_edit_2511_q6_k']) {
       cleanup();
-      renderLibrary(undefined, { select: 'qwen_edit_2511_q5_k_m' });
+      renderLibrary(undefined, { select: id });
+      detail = screen.getByLabelText('Model details');
+      expect(within(detail).getByText('Example made with Balanced · Q4_K_M')).toBeTruthy();
       expect(
-        within(screen.getByLabelText('Model details')).getByText(
-          'Example made with Balanced · Q4_K_M',
-        ),
+        within(detail).getByRole('img', { name: /with Qwen Image Edit 2511 · Q4_K_M/ }),
       ).toBeTruthy();
-    });
+    }
+    cleanup();
+    renderLibrary(undefined, { select: 'qwen_edit_2511_q3_k_s' });
+    detail = screen.getByLabelText('Model details');
+    expect(within(detail).queryByText(/^Example made with/)).toBeNull();
+    expect(within(detail).getByText('Example · “Colour” prompt')).toBeTruthy();
   });
 
   it('shows Prompt for an edit picture only, and flips Lightning against its model', async () => {
     const user = userEvent.setup();
-    const full = editExample('qwen_edit_2511_q4_k_m');
-    const lightning = editExample('qwen_edit_2511_lightning_4step', {
-      made: { ...full.made, base_model_id: 'qwen_edit_2511_q4_k_m' },
-    });
-    EXAMPLES.push(full, lightning);
-    try {
-      renderLibrary(undefined, { select: 'qwen_edit_2511_lightning_4step' });
-      const detail = screen.getByLabelText('Model details');
-      const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
-      expect(
-        within(group)
-          .getAllByRole('radio')
-          .map((radio) => radio.textContent),
-      ).toEqual(['Before', '4 steps', '40 steps']);
-      await user.click(within(detail).getByRole('button', { name: 'About this picture' }));
-      expect(within(detail).getByText('Colourise this photo.')).toBeTruthy();
-      expect(within(detail).getByText('Prompt')).toBeTruthy();
-    } finally {
-      EXAMPLES.splice(EXAMPLES.length - 2, 2);
-    }
+    const prompt = EXAMPLES.find(
+      (example) => example.model_id === 'qwen_edit_2511_lightning_4step',
+    )!.made.prompt!;
+    renderLibrary(undefined, { select: 'qwen_edit_2511_lightning_4step' });
+    const detail = screen.getByLabelText('Model details');
+    const group = within(detail).getByRole('radiogroup', { name: 'Example picture' });
+    expect(
+      within(group)
+        .getAllByRole('radio')
+        .map((radio) => radio.textContent),
+    ).toEqual(['Before', '4 steps', '40 steps']);
+    expect(within(detail).getByRole('img').getAttribute('src')).toContain(
+      'qwen-edit-2511-lightning-4step-after',
+    );
+    await user.click(within(group).getByRole('radio', { name: '40 steps' }));
+    expect(within(detail).getByRole('img').getAttribute('src')).toContain(
+      'qwen-edit-2511-q4-k-m-after',
+    );
+    await user.click(within(detail).getByRole('button', { name: 'About this picture' }));
+    expect(within(detail).getByText('Prompt')).toBeTruthy();
+    expect(within(detail).getByText(prompt)).toBeTruthy();
+    // A picture that is not an edit has no Prompt.
+    await user.click(screen.getByRole('button', { name: /^Upscale photos/ }));
+    await user.click(
+      within(screen.getByLabelText('Models')).getByRole('button', { name: /HAT-S ×4/ }),
+    );
+    await user.click(
+      within(screen.getByLabelText('Model details')).getByRole('button', {
+        name: 'About this picture',
+      }),
+    );
+    expect(within(screen.getByLabelText('Model details')).queryByText('Prompt')).toBeNull();
   });
 
   it('lets a fifth fact span both columns', () => {
