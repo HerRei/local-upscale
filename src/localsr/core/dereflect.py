@@ -305,10 +305,9 @@ def plan_dereflect(model: dict, memory: EditMemory) -> EditPlan:
     sizes = _sizes(model)
     name = model.get("name", "This size")
     if memory.unified:
-        peak = UNIFIED_PEAKS.get(model["model_id"])
-        if peak is None:
+        if model["model_id"] not in UNIFIED_PEAKS:
             raise MemoryError(f"{name} has not been measured on a Mac yet.")
-        required = int(peak * UNIFIED_MARGIN)
+        required = unified_required(model["model_id"])
         reserve = reserve_for(memory.total_ram, True)
         if memory.free_ram - reserve < required:
             raise MemoryError(
@@ -355,10 +354,18 @@ def runs_on_unified_memory() -> bool:
     return bool(UNIFIED_PEAKS)
 
 
+def unified_required(model_id: str) -> int:
+    """The free memory a measured size needs on a Mac, without the reserve for other apps:
+    its measured peak plus the margin. Admission uses it, and the catalog's
+    ``peak_unified_bytes`` is this number, so the window's fit labels read what the engine
+    asks for."""
+    return int(UNIFIED_PEAKS[model_id] * UNIFIED_MARGIN)
+
+
 def unified_memory_gb(model_id: str) -> int:
     """The smallest Mac whose idle memory (about 70 % free) holds a measured size's peak with
     the reserve for other apps: the catalog's ``min_unified_memory_gb``."""
-    required = int(UNIFIED_PEAKS[model_id] * UNIFIED_MARGIN)
+    required = unified_required(model_id)
     for tier in MAC_TIERS:
         if required + reserve_for(tier * GIB, True) <= 0.70 * tier * GIB:
             return tier

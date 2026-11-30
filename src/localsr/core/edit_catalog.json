@@ -45,7 +45,9 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 16,
-    "min_vram_gb": 8
+    "min_vram_gb": 8,
+    "peak_unified_bytes": 8006033787,
+    "peak_unified_quick_bytes": 9856949944
   },
   {
     "model_id": "qwen_edit_2511_q3_k_s",
@@ -93,7 +95,9 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 24,
-    "min_vram_gb": 12
+    "min_vram_gb": 12,
+    "peak_unified_bytes": 12191667283,
+    "peak_unified_quick_bytes": 14191645211
   },
   {
     "model_id": "qwen_edit_2511_q4_k_m",
@@ -141,7 +145,9 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 32,
-    "min_vram_gb": 16
+    "min_vram_gb": 16,
+    "peak_unified_bytes": 16620095366,
+    "peak_unified_quick_bytes": 18620073294
   },
   {
     "model_id": "qwen_edit_2511_q5_k_m",
@@ -189,7 +195,9 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 32,
-    "min_vram_gb": 20
+    "min_vram_gb": 20,
+    "peak_unified_bytes": 18581112710,
+    "peak_unified_quick_bytes": 20581090638
   },
   {
     "model_id": "qwen_edit_2511_q6_k",
@@ -237,7 +245,9 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 36,
-    "min_vram_gb": 20
+    "min_vram_gb": 20,
+    "peak_unified_bytes": 20588519712,
+    "peak_unified_quick_bytes": 22588497640
   },
   {
     "model_id": "qwen_edit_2511_q8_0",
@@ -285,7 +295,9 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 48,
-    "min_vram_gb": 24
+    "min_vram_gb": 24,
+    "peak_unified_bytes": 25988859782,
+    "peak_unified_quick_bytes": 27988837710
   },
   {
     "model_id": "flux2_klein_4b_q4_0",
@@ -326,7 +338,8 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 16,
-    "min_vram_gb": 8
+    "min_vram_gb": 8,
+    "peak_unified_bytes": 4847922846
   },
   {
     "model_id": "flux2_klein_4b_q8_0",
@@ -367,7 +380,8 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 16,
-    "min_vram_gb": 8
+    "min_vram_gb": 8,
+    "peak_unified_bytes": 6872198814
   },
   {
     "model_id": "mage_flow_edit_turbo_q6_k",
@@ -415,7 +429,8 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_unified_memory_gb": 16,
-    "min_vram_gb": 8
+    "min_vram_gb": 8,
+    "peak_unified_bytes": 5877274642
   },
   {
     "model_id": "qwen_edit_2511_lightning_4step",
@@ -527,7 +542,8 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_vram_gb": 12,
-    "min_unified_memory_gb": 24
+    "min_unified_memory_gb": 24,
+    "peak_unified_bytes": 10780475287
   },
   {
     "model_id": "windowseat_q2",
@@ -570,6 +586,7 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_vram_gb": 8,
-    "min_unified_memory_gb": 16
+    "min_unified_memory_gb": 16,
+    "peak_unified_bytes": 8426403711
   }
 ]

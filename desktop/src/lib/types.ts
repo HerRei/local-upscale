@@ -97,6 +97,14 @@ export interface EditModel {
   /** 0 on a step model that has not been measured on a Mac: it does not run there. */
   min_unified_memory_gb: number;
   min_vram_gb: number;
+  /**
+   * What a 512 px edit (a Reflections tile, on a step model) needs free on a Mac without the
+   * reserve for other apps, as the engine admits it; the catalog carries it. 0 on a step model
+   * not measured on a Mac.
+   */
+  peak_unified_bytes?: number;
+  /** The same with the speed add-on applied (Quick); absent where the family has none. */
+  peak_unified_quick_bytes?: number;
   default_steps: number;
   cfg_scale: number;
   author?: string;

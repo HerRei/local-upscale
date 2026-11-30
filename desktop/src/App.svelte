@@ -79,6 +79,7 @@
     editFitFor,
     editHardwareLabel,
     editModelFits,
+    editRunsQuick,
     editRecommendedSize,
     editSizeFor,
     editSpeed,
@@ -792,10 +793,13 @@
     settings.edit_model_id === '__custom__'
       ? (snapshot.edit.custom_model ?? undefined)
       : editModels.find((model) => model.model_id === settings.edit_model_id);
-  $: editFit = editModel ? editFitFor(editModel, snapshot.capabilities, editingDevice) : 'unknown';
   // Quick: the model's speed add-on, while the engine lists `edit_lightning`.
   $: editAddon = editSpeedAddon(editModel, snapshot.edit.addons, snapshot.engine?.features ?? []);
   $: editSpeedNow = editSpeed(settings, editModel, editAddon);
+  // Quick holds the add-on in memory too, so its fit is judged with the add-on's peak.
+  $: editFit = editModel
+    ? editFitFor(editModel, snapshot.capabilities, editingDevice, editSpeedNow === 'lightning')
+    : 'unknown';
   $: editExpertState = editExpert(
     settings,
     editModel,
@@ -2433,7 +2437,10 @@
     );
     // Keep the saved choice unless it cannot start here while another bundle can.
     if (current && (editModelFits(current, snapshot.capabilities, device) || !anyFits)) return;
-    const model = recommendAnyEditModel(snapshot.edit.models, snapshot.capabilities, device);
+    const features = snapshot.engine?.features ?? [];
+    const model = recommendAnyEditModel(snapshot.edit.models, snapshot.capabilities, device, (m) =>
+      editRunsQuick(snapshot.settings, m, snapshot.edit.addons, features),
+    );
     if (model && model.model_id !== current?.model_id)
       updateSettings({ edit_model_id: model.model_id, edit_steps: 0 });
   }

@@ -99,6 +99,7 @@
     editRecommendedSize,
     editRuntimeLabel,
     editSpeed,
+    editRunsQuick,
     editSpeedAddon,
     editVariantName,
   } from './lib/editing';
@@ -331,7 +332,14 @@
     editExpert(settings, selectedEdit, editGpu, snapshot.engine?.features ?? []),
     quickApplies && chosenEdit?.family === selectedEdit?.family ? chosenAddon : undefined,
   );
-  $: editFit = (model: EditModel) => editFitFor(model, snapshot.capabilities, editGpu);
+  // A model's fit counts the speed add-on's memory when its edits run Quick.
+  $: editFit = (model: EditModel) =>
+    editFitFor(
+      model,
+      snapshot.capabilities,
+      editGpu,
+      editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? []),
+    );
   $: installedVideoModels = videoModels.filter((model) => model.installed);
   $: installedInterpolationModels = interpolationModels.filter((model) => model.installed);
   $: installedAudioModels = audioModels.filter((model) => model.installed);

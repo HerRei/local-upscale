@@ -101,6 +101,15 @@ pub struct EditModel {
     pub min_unified_memory_gb: u64,
     #[serde(default)]
     pub min_vram_gb: u64,
+    /// What a 512 px edit (a Reflections tile on a step model) needs free on a Mac, without
+    /// the reserve for other apps, as the engine admits it (`edit_memory.unified_peak_bytes`,
+    /// `dereflect.unified_required`). 0 on a step model not measured on a Mac. The window's
+    /// fit labels read it; the catalog carries it, the host only works it out for custom files.
+    #[serde(default)]
+    pub peak_unified_bytes: u64,
+    /// The same with the speed add-on applied (Quick); None where the family has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_unified_quick_bytes: Option<u64>,
     #[serde(default = "default_steps")]
     pub default_steps: u32,
     #[serde(default = "default_cfg_scale")]
@@ -459,6 +468,7 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
     }
     let total_size_bytes = files.iter().map(|file| file.size_bytes).sum();
     let (min_unified_memory_gb, min_vram_gb) = custom_memory_tiers(&files);
+    let peak_unified_bytes = estimate_edit_memory(&files, true, 512);
     Some(EditModel {
         model_id: CUSTOM_EDIT_MODEL_ID.into(),
         kind: None,
@@ -470,6 +480,8 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
         files,
         min_unified_memory_gb,
         min_vram_gb,
+        peak_unified_bytes,
+        peak_unified_quick_bytes: None,
         default_steps: spec.default_steps,
         cfg_scale: spec.cfg_scale,
         author: String::new(),
@@ -1501,5 +1513,154 @@ mod tests {
             bytes.extend_from_slice(&tail);
             let _ = detect_gguf_edit_family_bytes(&bytes);
         }
+    }
+
+    fn memory_cases() -> serde_json::Value {
+        serde_json::from_str(include_str!(
+            "../../../tests/fixtures/edit_memory_cases.json"
+        ))
+        .unwrap()
+    }
+
+    /// The memory sizes of a case's files, as the engine's tests list them.
+    fn case_files(case: &serde_json::Value) -> Vec<ModelFile> {
+        use super::*;
+        case["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| ModelFile {
+                role: file["role"].as_str().unwrap().into(),
+                filename: String::new(),
+                size_bytes: file["size_bytes"].as_u64().unwrap(),
+                sha256: String::new(),
+                download_url: String::new(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_host_estimates_of_custom_files_agree_with_the_engine() {
+        use super::*;
+        let cases = memory_cases();
+        let tiers = |key: &str| -> Vec<u64> {
+            cases[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|value| value.as_u64().unwrap())
+                .collect()
+        };
+        assert_eq!(tiers("mac_tiers"), MAC_TIERS);
+        assert_eq!(tiers("gpu_tiers"), GPU_TIERS);
+        for case in cases["reserves"].as_array().unwrap() {
+            assert_eq!(
+                reserve_for(
+                    case["total"].as_u64().unwrap(),
+                    case["unified"].as_bool().unwrap()
+                ),
+                case["reserve"].as_u64().unwrap(),
+                "{case}"
+            );
+        }
+        let customs = cases["custom"].as_array().unwrap();
+        assert!(customs.len() >= 10);
+        for case in customs {
+            let files = case_files(case);
+            assert_eq!(
+                estimate_edit_memory(&files, true, 512),
+                case["peak_unified_bytes"].as_u64().unwrap(),
+                "{case}"
+            );
+            assert_eq!(
+                custom_memory_tiers(&files),
+                (
+                    case["min_unified_memory_gb"].as_u64().unwrap(),
+                    case["min_vram_gb"].as_u64().unwrap()
+                ),
+                "{case}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_catalog_carries_the_engines_peaks_to_the_window() {
+        use super::*;
+        let cases = memory_cases();
+        let catalog: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let peaks = cases["peaks"].as_object().unwrap();
+        let mut seen = 0;
+        for model in catalog
+            .iter()
+            .filter(|model| model.kind.as_deref() != Some(SPEED_ADDON_KIND))
+        {
+            let expected = &peaks[&model.model_id];
+            assert_eq!(
+                model.peak_unified_bytes,
+                expected["unified"].as_u64().unwrap_or(0),
+                "{}",
+                model.model_id
+            );
+            assert_eq!(
+                model.peak_unified_quick_bytes,
+                expected["quick"].as_u64(),
+                "{}",
+                model.model_id
+            );
+            // A step model has a Mac number exactly when it has a measured peak.
+            assert_eq!(
+                model.min_unified_memory_gb > 0,
+                model.peak_unified_bytes > 0,
+                "{}",
+                model.model_id
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, peaks.len());
+        // The window reads the same numbers back from the host's JSON.
+        let q6 = catalog
+            .iter()
+            .find(|model| model.model_id == "qwen_edit_2511_q6_k")
+            .unwrap();
+        let json = serde_json::to_value(q6).unwrap();
+        assert_eq!(json["peak_unified_bytes"], q6.peak_unified_bytes);
+        assert_eq!(
+            json["peak_unified_quick_bytes"],
+            q6.peak_unified_quick_bytes.unwrap()
+        );
+    }
+
+    #[test]
+    fn a_custom_model_carries_its_own_peak() {
+        use super::*;
+        let cases = memory_cases();
+        let case = &cases["custom"].as_array().unwrap()[0];
+        let dir = std::env::temp_dir().join(format!("localsr-edit-peak-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut paths = std::collections::BTreeMap::new();
+        for file in case["files"].as_array().unwrap() {
+            let role = file["role"].as_str().unwrap();
+            let path = dir.join(role);
+            // Sparse files: the sizes are what matters.
+            let handle = std::fs::File::create(&path).unwrap();
+            handle
+                .set_len(file["size_bytes"].as_u64().unwrap())
+                .unwrap();
+            paths.insert(role.to_string(), path.to_string_lossy().to_string());
+        }
+        let custom = CustomEditModel {
+            family: "qwen-image-edit-2511".into(),
+            diffusion_path: paths["diffusion"].clone(),
+            text_encoder_path: paths["text_encoder"].clone(),
+            vision_path: paths["vision"].clone(),
+            vae_path: paths["vae"].clone(),
+        };
+        let model = custom_edit_model(&custom).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            model.peak_unified_bytes,
+            case["peak_unified_bytes"].as_u64().unwrap()
+        );
+        assert_eq!(model.peak_unified_quick_bytes, None);
     }
 }
