@@ -3291,3 +3291,304 @@ fn whats_new_opens_the_offered_versions_release_notes() {
         "https://localsr.com/release-notes/"
     );
 }
+
+/// What a 0.6 updater leaves for engine `id`: the engine with the metadata 0.5.2 to 0.6
+/// write, active, and no signed file list.
+fn engine_from_a_0_6_update(next_root: &Path, id: &str, backend: &str, os: &str) {
+    let engine = next_root.join("engines").join(id).join("engine");
+    fs::create_dir_all(engine.join("_internal")).unwrap();
+    fs::write(engine.join(worker_executable_name()), b"worker").unwrap();
+    fs::write(engine.join("_internal/library.dll"), b"library").unwrap();
+    write_engine_meta(
+        next_root,
+        &EngineMeta {
+            id: id.into(),
+            backend: backend.into(),
+            os: os.into(),
+            arch: "x86_64".into(),
+            protocol_version: PROTOCOL_VERSION,
+            handshake_passed: true,
+            verified_install: true,
+            version: "0.7.0-beta".into(),
+            files: test_engine_files(next_root, id),
+        },
+    )
+    .unwrap();
+    fs::write(next_root.join("active-engine.txt"), id).unwrap();
+}
+
+#[test]
+fn a_windows_cuda_host_does_not_run_the_engine_beside_it_while_its_own_waits_for_its_list() {
+    // After a 0.6 update on Windows CUDA, the engine beside the app is the one the 0.6
+    // installer put there; this version's engine waits for its signed file list.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let id = "windows-x86_64-cuda-070";
+    engine_from_a_0_6_update(&paths.next_root, id, "cuda", "windows");
+    let bundled = root
+        .path()
+        .join("app/engine")
+        .join(worker_executable_name());
+    let host = HostEngine {
+        compiled_id: id,
+        backend: "cuda",
+        os: "windows",
+        arch: "x86_64",
+        store: false,
+    };
+    let start =
+        verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), &host);
+    assert_eq!(
+        start,
+        EngineStart {
+            choice: None,
+            verification_failed: false,
+            awaiting_file_list: true,
+        }
+    );
+    assert_eq!(
+        worker_engine_choice_for(&paths, Some(bundled.clone()), &HashSet::new(), &host),
+        None
+    );
+    // Neither marked for reinstallation nor deactivated: it waits.
+    assert!(engine_lacks_file_list(&paths.next_root, id));
+    assert!(
+        read_engine_meta(&paths.next_root, id)
+            .unwrap()
+            .verified_install
+    );
+    assert!(paths.next_root.join("active-engine.txt").exists());
+
+    // An active CUDA engine of an earlier download waits the same way.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    engine_from_a_0_6_update(
+        &paths.next_root,
+        "windows-x86_64-cuda-064",
+        "cuda",
+        "windows",
+    );
+    let start =
+        verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), &host);
+    assert!(start.choice.is_none() && start.awaiting_file_list);
+}
+
+#[test]
+fn every_other_host_runs_the_engine_its_package_carries_while_an_engine_waits() {
+    // The package carries the engine it was built with and an update replaces it.
+    for (backend, os) in [
+        ("cpu", "windows"),
+        ("directml", "windows"),
+        ("cpu", "linux"),
+        ("cuda", "linux"),
+        ("rocm", "linux"),
+        ("mps", "macos"),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(root.path());
+        let id = format!("{os}-x86_64-{backend}-070");
+        engine_from_a_0_6_update(&paths.next_root, &id, backend, os);
+        let bundled = root
+            .path()
+            .join("app/engine")
+            .join(worker_executable_name());
+        let host = HostEngine {
+            compiled_id: &id,
+            backend,
+            os,
+            arch: "x86_64",
+            store: false,
+        };
+        let start = verified_worker_engine_start_for(
+            &paths,
+            Some(bundled.clone()),
+            &mut HashSet::new(),
+            &host,
+        );
+        assert_eq!(
+            start.choice,
+            Some((bundled.clone(), None)),
+            "{backend} {os}"
+        );
+        assert!(!start.awaiting_file_list, "{backend} {os}");
+    }
+    // A development build runs what it ships.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    engine_from_a_0_6_update(
+        &paths.next_root,
+        "windows-x86_64-cuda-070",
+        "cuda",
+        "windows",
+    );
+    let bundled = root.path().join("worker");
+    let host = HostEngine {
+        compiled_id: "",
+        backend: "",
+        os: "windows",
+        arch: "x86_64",
+        store: false,
+    };
+    let start =
+        verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), &host);
+    assert_eq!(start.choice, Some((bundled, None)));
+}
+
+#[test]
+fn a_windows_cuda_host_with_its_own_engine_beside_it_runs_it_when_nothing_else_can() {
+    // A fresh install: nothing installed beside the data folder; the installer's engine runs.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let bundled = engine_beside_the_app(root.path(), Some(CUDA_HOST.compiled_id));
+    let start = verified_worker_engine_start_for(
+        &paths,
+        Some(bundled.clone()),
+        &mut HashSet::new(),
+        &CUDA_HOST,
+    );
+    assert_eq!(start.choice, Some((bundled.clone(), None)));
+    assert!(!start.awaiting_file_list);
+    // An engine marked for reinstallation no longer waits: the installer's engine runs.
+    engine_from_a_0_6_update(&paths.next_root, CUDA_HOST.compiled_id, "cuda", "windows");
+    mark_engine_without_list_for_reinstall(
+        &paths.next_root,
+        CUDA_HOST.compiled_id,
+        "cuda",
+        "windows",
+        "x86_64",
+    );
+    let start = verified_worker_engine_start_for(
+        &paths,
+        Some(bundled.clone()),
+        &mut HashSet::new(),
+        &CUDA_HOST,
+    );
+    assert_eq!(start.choice, Some((bundled.clone(), None)));
+    assert!(!start.awaiting_file_list);
+    // A 0.7.x update the updater manages keeps the folder: trusted while the id is the same.
+    let next = HostEngine {
+        compiled_id: "windows-x86_64-cuda-071",
+        ..CUDA_HOST
+    };
+    assert!(bundled_engine_is_hosts(&bundled, &CUDA_HOST));
+    assert!(!bundled_engine_is_hosts(&bundled, &next));
+}
+
+#[test]
+fn only_the_editions_marked_external_engine_need_their_engine_named() {
+    let registry: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../ci/tauri-targets.json")).unwrap();
+    let targets = registry["targets"].as_array().unwrap();
+    assert!(!targets.is_empty());
+    for target in targets {
+        let os = target["platform"].as_str().unwrap();
+        let backend = target["update"]["backend"].as_str().unwrap();
+        let external = target["external_engine"].as_bool().unwrap_or(false);
+        assert_eq!(
+            bundled_engine_needs_name("some-id", backend, os, false),
+            external,
+            "{}",
+            target["id"]
+        );
+    }
+}
+
+/// The engine folder an installer left beside the app, named `id` as 0.7.0's
+/// `--install-engine` names it, or unnamed as every earlier installer left it.
+fn engine_beside_the_app(root: &Path, id: Option<&str>) -> PathBuf {
+    let engine = root.join("app").join("engine");
+    fs::create_dir_all(&engine).unwrap();
+    let worker = engine.join(worker_executable_name());
+    fs::write(&worker, b"worker").unwrap();
+    if let Some(id) = id {
+        fs::write(engine.join("localsr-engine-id.txt"), id).unwrap();
+    }
+    worker
+}
+
+const CUDA_HOST: HostEngine<'static> = HostEngine {
+    compiled_id: "windows-x86_64-cuda-070",
+    backend: "cuda",
+    os: "windows",
+    arch: "x86_64",
+    store: false,
+};
+
+#[test]
+fn a_windows_cuda_host_runs_the_engine_its_own_installer_put_beside_it() {
+    // A manual reinstall of 0.7.0 over a copy whose active engine is an older list-less
+    // download: the installer's engine is this host's, and it runs.
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    engine_from_a_0_6_update(
+        &paths.next_root,
+        "windows-x86_64-cuda-064",
+        "cuda",
+        "windows",
+    );
+    let bundled = engine_beside_the_app(root.path(), Some(CUDA_HOST.compiled_id));
+    let start = verified_worker_engine_start_for(
+        &paths,
+        Some(bundled.clone()),
+        &mut HashSet::new(),
+        &CUDA_HOST,
+    );
+    assert_eq!(start.choice, Some((bundled.clone(), None)));
+    assert!(!start.awaiting_file_list);
+    assert_eq!(
+        worker_engine_choice_for(&paths, Some(bundled.clone()), &HashSet::new(), &CUDA_HOST),
+        Some((bundled, None))
+    );
+}
+
+#[test]
+fn a_windows_cuda_host_never_runs_an_engine_beside_it_that_its_installer_did_not_name() {
+    for name in [None, Some("windows-x86_64-cuda-064")] {
+        // Nothing installed beside the data folder, an engine marked for reinstallation:
+        // the unnamed or older engine beside the app stays unused all the same.
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(root.path());
+        let bundled = engine_beside_the_app(root.path(), name);
+        let start = verified_worker_engine_start_for(
+            &paths,
+            Some(bundled.clone()),
+            &mut HashSet::new(),
+            &CUDA_HOST,
+        );
+        assert_eq!(start.choice, None, "{name:?}");
+        assert!(!start.awaiting_file_list, "{name:?}");
+        engine_from_a_0_6_update(&paths.next_root, CUDA_HOST.compiled_id, "cuda", "windows");
+        mark_engine_without_list_for_reinstall(
+            &paths.next_root,
+            CUDA_HOST.compiled_id,
+            "cuda",
+            "windows",
+            "x86_64",
+        );
+        let start = verified_worker_engine_start_for(
+            &paths,
+            Some(bundled.clone()),
+            &mut HashSet::new(),
+            &CUDA_HOST,
+        );
+        assert_eq!(start.choice, None, "{name:?}");
+        assert_eq!(
+            worker_engine_choice_for(&paths, Some(bundled), &HashSet::new(), &CUDA_HOST),
+            None
+        );
+    }
+}
+
+#[test]
+fn a_store_package_runs_its_own_unnamed_engine() {
+    // scripts/prepare_windows_msix.py copies the engine into the package as it is built; the
+    // Store installs and updates the package whole, so nothing is left from another version.
+    let root = tempfile::tempdir().unwrap();
+    let bundled = engine_beside_the_app(root.path(), None);
+    let store = HostEngine {
+        store: true,
+        ..CUDA_HOST
+    };
+    assert!(bundled_engine_is_hosts(&bundled, &store));
+    assert!(!bundled_engine_is_hosts(&bundled, &CUDA_HOST));
+}

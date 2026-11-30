@@ -3160,6 +3160,44 @@ fn bundled_failure_cannot_fallback_again() {
 }
 
 #[test]
+fn an_installed_engine_with_nothing_to_fall_back_to_points_to_verify_or_download() {
+    let error = spawn_failure_fallback(Some("installed"), false, "spawn failed")
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("spawn failed"), "{error}");
+    assert!(
+        error.contains("Verify it or download it again under Settings › Performance › Engine."),
+        "{error}"
+    );
+    // Without an installed engine there is nothing to verify.
+    let error = spawn_failure_fallback(None, false, "spawn failed")
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("Verify"), "{error}");
+    assert!(repeated_stop_detail(true, false).contains("Verify it or download it again"));
+    assert_eq!(
+        repeated_stop_detail(false, true),
+        "The inference engine repeatedly stopped. Try again, or restart LocalSR."
+    );
+}
+
+#[test]
+fn a_windows_cuda_installation_waiting_for_its_list_names_the_installer_as_a_way_out() {
+    let waiting = AppError::Worker(ENGINE_AWAITS_FILE_LIST.into());
+    let installer = "Running this version's installer again with its engine parts beside it";
+    let (_, _, detail) = start_failure(false, true, "cuda", &waiting);
+    assert!(detail.contains(installer), "{detail}");
+    // The CUDA zip has no installer; other editions run the built-in engine meanwhile.
+    for (portable, outside) in [(true, true), (false, false)] {
+        let (_, _, detail) = start_failure(portable, outside, "cuda", &waiting);
+        assert!(!detail.contains(installer), "{detail}");
+    }
+    let failed = AppError::Worker(ENGINE_FAILED_AND_AWAITS_FILE_LIST.into());
+    let (_, _, detail) = start_failure(false, true, "cuda", &failed);
+    assert!(detail.contains(installer), "{detail}");
+}
+
+#[test]
 fn fallback_keeps_restart_count() {
     let directory = tempfile::tempdir().unwrap();
     let state = AppState::from_paths(crate::paths::AppPaths::under(directory.path())).unwrap();
@@ -5208,9 +5246,53 @@ mod edit_batches {
 }
 
 #[test]
+fn an_engine_waiting_for_its_file_list_says_how_to_get_it_online_and_offline() {
+    let waiting = AppError::Worker(ENGINE_AWAITS_FILE_LIST.into());
+    for portable in [false, true] {
+        let (worker, title, detail) = start_failure(portable, true, "cuda", &waiting);
+        assert_eq!(
+            (worker, title),
+            ("unavailable", "Waiting for the engine's file list")
+        );
+        assert!(detail.contains("Check for Updates…"), "{detail}");
+        assert!(
+            detail.contains(
+                "import this version's engine package with its .engine-files.json under \
+                 Settings › Performance › Engine"
+            ),
+            "{detail}"
+        );
+    }
+}
+
+#[test]
+fn an_installed_windows_cuda_build_without_an_engine_it_may_run_offers_download_or_import() {
+    let missing = AppError::Worker(NO_ENGINE.into());
+    let (worker, title, detail) = start_failure(false, true, "cuda", &missing);
+    assert_eq!(
+        (worker, title),
+        ("unavailable", "No engine for this version")
+    );
+    assert!(
+        detail.contains("Download it, or import its files under Settings › Performance › Engine.")
+    );
+    assert!(detail.contains("installer again with its engine parts beside it"));
+    assert!(!detail.contains("missing its bundled inference engine"));
+    // A start that also saw an engine fail its check says so before the wait.
+    let failed = AppError::Worker(ENGINE_FAILED_AND_AWAITS_FILE_LIST.into());
+    let (worker, title, detail) = start_failure(false, true, "cuda", &failed);
+    assert_eq!(
+        (worker, title),
+        ("unavailable", "Waiting for the engine's file list")
+    );
+    assert!(detail.starts_with("The selected engine failed verification and is not used."));
+    assert!(detail.contains(AWAITING_FILE_LIST_DETAIL));
+}
+
+#[test]
 fn a_portable_copy_without_any_engine_waits_for_one_instead_of_failing() {
     let missing = AppError::Worker(NO_ENGINE.into());
-    let (worker, title, detail) = start_failure(true, "cuda", &missing);
+    let (worker, title, detail) = start_failure(true, true, "cuda", &missing);
     assert_eq!((worker, title), ("unavailable", "No engine yet"));
     assert_eq!(
         detail,
@@ -5221,13 +5303,13 @@ fn a_portable_copy_without_any_engine_waits_for_one_instead_of_failing() {
     assert!(!detail.contains("missing its bundled inference engine"));
     // An installed copy without its engine is broken, and says so.
     assert_eq!(
-        start_failure(false, "cuda", &missing),
+        start_failure(false, false, "cuda", &missing),
         ("failed", "Engine unavailable", NO_ENGINE.to_owned())
     );
     // Any other failure of a portable copy is the error it is.
     let refused = AppError::Worker("could not start the bundled inference engine".into());
     assert_eq!(
-        start_failure(true, "cuda", &refused),
+        start_failure(true, true, "cuda", &refused),
         (
             "failed",
             "Engine unavailable",

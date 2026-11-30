@@ -22,6 +22,11 @@ export interface EngineOffer {
   message: string;
 }
 
+/** Whether an installed engine can be chosen and run now (the host's `InstalledEngine::usable`). */
+export function engineUsable(item: InstalledEngine | undefined): boolean {
+  return Boolean(item && !item.needs_reinstall && !item.awaiting_file_list);
+}
+
 export interface EngineListRow {
   backend: string;
   label: string;
@@ -33,6 +38,8 @@ export interface EngineListRow {
   removable: boolean;
   recommended: boolean;
   sizeBytes: number;
+  /** The row's engine waits for its file list while the engine that came with the app runs. */
+  bundledRunsMeanwhile: boolean;
 }
 
 export function engineDisplayName(backend: string): string {
@@ -95,9 +102,10 @@ export function recommendedEngineOffer(
     );
   }
   if (settings.gpu_download_notice_dismissed) return null;
+  // An engine that waits for its file list has its own row, with Check again and Download.
   if (
     isGpuBackend(engines.bundled_backend) &&
-    !engines.installed.some((item) => !item.needs_reinstall)
+    !engines.installed.some((item) => engineUsable(item) || item.awaiting_file_list)
   ) {
     return engineOffer(
       engines,
@@ -154,15 +162,23 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
   return sorted.map((backend) => {
     const installedEntry =
       engines.installed.find(
-        (item) => item.backend === backend && !item.bundled && !item.needs_reinstall,
+        (item) => item.backend === backend && !item.bundled && engineUsable(item),
+      ) ??
+      engines.installed.find(
+        (item) => item.backend === backend && !item.bundled && item.awaiting_file_list,
       ) ??
       engines.installed.find((item) => item.backend === backend && !item.bundled) ??
       engines.installed.find((item) => item.backend === backend);
     const catalogEntry = engines.catalog.find((entry) => entry.backend === backend);
     const installed = Boolean(installedEntry || catalogEntry?.installed);
-    const active =
-      !installedEntry?.needs_reinstall &&
-      (engines.active_backend === backend || Boolean(installedEntry?.active));
+    const awaiting = Boolean(installedEntry?.awaiting_file_list);
+    const bundledRunsMeanwhile =
+      awaiting &&
+      engines.installed.some((item) => item.bundled && item.backend === backend && item.active);
+    const active = awaiting
+      ? bundledRunsMeanwhile
+      : !installedEntry?.needs_reinstall &&
+        (engines.active_backend === backend || Boolean(installedEntry?.active));
     const bundled = Boolean(installedEntry?.bundled);
     return {
       backend,
@@ -172,9 +188,16 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
       installed,
       active,
       bundled,
-      removable: Boolean(installedEntry && !installedEntry.bundled && !installedEntry.active),
+      // The host keeps the waiting engine it was told to use; others can go.
+      removable: Boolean(
+        installedEntry &&
+        !installedEntry.bundled &&
+        !installedEntry.active &&
+        !(awaiting && installedEntry.selected),
+      ),
       recommended: engines.recommendation.backend === backend,
       sizeBytes: catalogEntry?.size ?? 0,
+      bundledRunsMeanwhile,
     };
   });
 }

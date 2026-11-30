@@ -176,3 +176,141 @@ it('shows size and time left while an engine downloads without Downloading… or
   expect(within(row).getByText('1.2 of 2.4 GB · about 3 min left')).toBeTruthy();
   expect(within(row).queryByText(/Downloading…|%/)).toBeNull();
 });
+
+it('shows an engine waiting for its file list as waiting, with a check and the offline import', async () => {
+  const engines = demoSnapshot().engines!;
+  engines.installed.push({
+    id: 'windows-x86_64-directml-070',
+    backend: 'directml',
+    bundled: false,
+    active: false,
+    path: '',
+    needs_reinstall: false,
+    awaiting_file_list: true,
+  });
+  const onDownload = vi.fn();
+  const onUse = vi.fn();
+  const onVerify = vi.fn();
+  const onRefreshCatalog = vi.fn();
+  render(EngineManagerDialog, {
+    engines,
+    onDownload,
+    onUse,
+    onVerify,
+    onRefreshCatalog,
+    onClose: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onRemove: vi.fn(),
+    onImport: vi.fn(),
+  });
+  const row = screen.getByText('DirectML').closest('li')!;
+  expect(within(row).getByText(/Waiting for its file list/)).toBeTruthy();
+  expect(within(row).queryByText(/Needs reinstall/)).toBeNull();
+  expect(within(row).queryByText('Active')).toBeNull();
+  expect(
+    within(row).getByText(
+      /import this version's engine package with its \.engine-files\.json \(Import engine from file…\)/,
+    ),
+  ).toBeTruthy();
+  expect(within(row).queryByRole('button', { name: 'Use' })).toBeNull();
+  expect(within(row).queryByRole('button', { name: /Verify/ })).toBeNull();
+  await userEvent.click(within(row).getByRole('button', { name: 'Check again' }));
+  expect(onRefreshCatalog).toHaveBeenCalled();
+  expect(onDownload).not.toHaveBeenCalled();
+  expect(onUse).not.toHaveBeenCalled();
+});
+
+it('lets a waiting engine that never gets its list be installed again and says why', async () => {
+  const engines = demoSnapshot().engines!;
+  engines.installed = [
+    {
+      id: 'windows-x86_64-cuda-070',
+      backend: 'cuda',
+      bundled: false,
+      active: false,
+      path: '',
+      awaiting_file_list: true,
+      selected: true,
+      file_list_error: 'Could not download its file list: network error',
+    },
+  ];
+  const onDownload = vi.fn();
+  const onRemove = vi.fn();
+  render(EngineManagerDialog, {
+    engines,
+    onDownload,
+    onRemove,
+    onUse: vi.fn(),
+    onRefreshCatalog: vi.fn(),
+    onClose: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onImport: vi.fn(),
+  });
+  const row = screen.getByText('NVIDIA CUDA').closest('li')!;
+  expect(within(row).getByRole('alert').textContent).toBe(
+    'Could not download its file list: network error',
+  );
+  expect(within(row).getByText(/before it starts it\./)).toBeTruthy();
+  // The host refuses to remove the engine it was told to use: no Remove to refuse.
+  expect(within(row).queryByRole('button', { name: 'Remove' })).toBeNull();
+  await userEvent.click(within(row).getByRole('button', { name: 'Download' }));
+  expect(onDownload).toHaveBeenCalledWith('cuda');
+});
+
+it('says the engine that came with the app runs while one of its kind waits for its list', () => {
+  // Windows CPU after an offline update from 0.6: the built-in CPU engine runs meanwhile.
+  const engines = demoSnapshot().engines!;
+  engines.installed.push({
+    id: 'windows-x86_64-cpu-070',
+    backend: 'cpu',
+    bundled: false,
+    active: false,
+    path: '',
+    awaiting_file_list: true,
+    selected: true,
+  });
+  render(EngineManagerDialog, {
+    engines,
+    onDownload: vi.fn(),
+    onRemove: vi.fn(),
+    onUse: vi.fn(),
+    onRefreshCatalog: vi.fn(),
+    onClose: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onImport: vi.fn(),
+  });
+  const row = screen.getByText('CPU').closest('li')!;
+  expect(within(row).getByText('Active')).toBeTruthy();
+  expect(
+    within(row).getByText(/until then it runs the engine that came with the app/),
+  ).toBeTruthy();
+  expect(within(row).queryByText(/before it starts it/)).toBeNull();
+  expect(within(row).queryByRole('button', { name: 'Remove' })).toBeNull();
+});
+
+it('offers Remove for a waiting engine the host was not told to use', async () => {
+  // An old engine folder of several GB that will never get its list, offline.
+  const engines = demoSnapshot().engines!;
+  engines.installed.push({
+    id: 'windows-x86_64-directml-064',
+    backend: 'directml',
+    bundled: false,
+    active: false,
+    path: '',
+    awaiting_file_list: true,
+  });
+  const onRemove = vi.fn();
+  render(EngineManagerDialog, {
+    engines,
+    onRemove,
+    onDownload: vi.fn(),
+    onUse: vi.fn(),
+    onRefreshCatalog: vi.fn(),
+    onClose: vi.fn(),
+    onCancelDownload: vi.fn(),
+    onImport: vi.fn(),
+  });
+  const row = screen.getByText('DirectML').closest('li')!;
+  await userEvent.click(within(row).getByRole('button', { name: 'Remove' }));
+  expect(onRemove).toHaveBeenCalledWith('windows-x86_64-directml-064');
+});

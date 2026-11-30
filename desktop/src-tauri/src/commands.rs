@@ -1758,45 +1758,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     {
         return Err(AppError::Validation("An update is being installed".into()));
     }
-    input.device = resolve_device(state, &input.device)?;
-    keep_alpha_output_format(&mut input);
-    keep_declared_primary_params(&*lock(&state.catalog)?, &mut input);
-    validate_start(&input, state)?;
-    validate_bit_depth_engine(&input, lock(&state.engine)?.as_ref())?;
-    validate_fix_engine(&input, lock(&state.engine)?.as_ref())?;
-    validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
-    validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
-    validate_photo_bundle_engine(
-        &*lock(&state.catalog)?,
-        &input,
-        lock(&state.engine)?.as_ref(),
-    )?;
-    let steps = crate::steps::registry();
-    if input.task == "video"
-        && input.video_interpolation != "off"
-        && !lock(&state.engine)?.as_ref().is_some_and(|engine| {
-            steps
-                .required_feature("interpolate")
-                .is_some_and(|required| engine.features.iter().any(|f| f == required))
-        })
-    {
-        return Err(AppError::Validation(
-            "This worker does not support frame interpolation. Update LocalSR or turn interpolation off.".into(),
-        ));
-    }
-    validate_slow_motion_engine(&input, lock(&state.engine)?.as_ref())?;
-    if input.task == "video"
-        && input.video_clean_audio
-        && !lock(&state.engine)?.as_ref().is_some_and(|engine| {
-            steps
-                .required_feature("audio_denoise")
-                .is_some_and(|required| engine.features.iter().any(|f| f == required))
-        })
-    {
-        return Err(AppError::Validation(
-            "This worker does not support audio cleanup. Update LocalSR or turn Clean up audio off.".into(),
-        ));
-    }
+    prepare_start_input(state, &mut input, StartScope::Job)?;
 
     // Do not hash the complete model library on the UI command path. A
     // SeedVR2 installation alone can exceed 6 GB; refreshing every catalog
@@ -2711,12 +2673,11 @@ fn trial_candidates(
             "Try others needs one selected image in Upscale or Restore.".into(),
         ));
     }
+    // The settings as Start checks them; each candidate is checked again with its own model.
+    let settings = base;
     let mut resolved = base.clone();
-    resolved.device = resolve_device(state, &base.device)?;
-    keep_alpha_output_format(&mut resolved);
+    prepare_start_input(state, &mut resolved, StartScope::Job)?;
     let base = &resolved;
-    validate_start(base, state)?;
-    validate_fix_engine(base, lock(&state.engine)?.as_ref())?;
     // The photo's own steps and the models they use, as Start queues the photo.
     let media = lock(&state.database)?
         .get_media(media_id)?
@@ -2764,7 +2725,9 @@ fn trial_candidates(
                 "{name} does not fix the selected problem."
             )));
         }
-        let mut input = base.clone();
+        // From the settings as sent: the main stage keeps only the parameters this model
+        // declares, as Start would keep them had this model been chosen.
+        let mut input = settings.clone();
         input.model_id = model_id.clone();
         if base.task == "denoise" {
             if let Some(last) = input.fix_stages.last_mut() {
@@ -2774,6 +2737,8 @@ fn trial_candidates(
         input.name_by_model = true;
         input.halo = base.halo.max(halo);
         input.allow_unsafe_pickle_model = false;
+        prepare_start_input(state, &mut input, StartScope::Job)
+            .map_err(|error| AppError::Validation(format!("{name}: {error}")))?;
         if *model_id != base.model_id {
             // Another model under the same settings is a custom choice, not
             // the Quick, Best or recipe pick that was showing.
@@ -2785,6 +2750,10 @@ fn trial_candidates(
         // Scale, the fix stage and the Faces companion are checked here, as
         // for any job; the candidate is refused rather than changed.
         let selection = resolve_model_selection(state, &input)
+            .and_then(|selection| {
+                validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
+                Ok(selection)
+            })
             .map_err(|error| AppError::Validation(format!("{name}: {error}")))?;
         if let ModelSelection::Image {
             path,
@@ -2963,11 +2932,9 @@ pub(crate) fn estimate_start_checked(
         return Ok(None);
     }
     input.media_ids.clone_from(&media_ids);
-    input.device = resolve_device(state, &input.device)?;
-    keep_alpha_output_format(&mut input);
-    keep_declared_primary_params(&*lock(&state.catalog)?, &mut input);
-    validate_start(&input, state)?;
+    prepare_start_input(state, &mut input, StartScope::Job)?;
     let selection = resolve_model_selection(state, &input)?;
+    validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     let engine = lock(&state.engine)?.clone();
     let features = engine_features(state)?;
     let mut media = Vec::with_capacity(media_ids.len());
@@ -5245,6 +5212,72 @@ fn keep_alpha_output_format(input: &mut StartBatchInput) {
     }
 }
 
+/// Which checks `prepare_start_input` runs: a job (queued, tried or timed) writes a file, the
+/// preview patch writes none, so its output folder, format and programs are not checked.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StartScope {
+    Job,
+    Patch,
+}
+
+/// The Start settings as every plan of them sees them: the device resolved, the output format
+/// kept for an alpha step, the main stage left with only the parameters its model declares,
+/// and the whole set checked against this build and the running engine. Start, Try others
+/// (once for the settings, again per candidate), the time estimate and the preview patch all
+/// come through here, so none of them sends the worker what Start would refuse. The resolved
+/// checkpoint is checked after the selection (`validate_checkpoint_engine`).
+fn prepare_start_input(
+    state: &AppState,
+    input: &mut StartBatchInput,
+    scope: StartScope,
+) -> AppResult<()> {
+    input.device = resolve_device(state, &input.device)?;
+    if scope == StartScope::Job {
+        keep_alpha_output_format(input);
+    }
+    keep_declared_primary_params(&*lock(&state.catalog)?, input);
+    match scope {
+        StartScope::Job => validate_start(input, state)?,
+        StartScope::Patch => validate_start_input(input, external_codecs_available(state))?,
+    }
+    validate_bit_depth_engine(input, lock(&state.engine)?.as_ref())?;
+    validate_fix_engine(input, lock(&state.engine)?.as_ref())?;
+    validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
+    validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
+    validate_photo_bundle_engine(
+        &*lock(&state.catalog)?,
+        input,
+        lock(&state.engine)?.as_ref(),
+    )?;
+    let steps = crate::steps::registry();
+    if input.task == "video"
+        && input.video_interpolation != "off"
+        && !lock(&state.engine)?.as_ref().is_some_and(|engine| {
+            steps
+                .required_feature("interpolate")
+                .is_some_and(|required| engine.features.iter().any(|f| f == required))
+        })
+    {
+        return Err(AppError::Validation(
+            "This worker does not support frame interpolation. Update LocalSR or turn interpolation off.".into(),
+        ));
+    }
+    validate_slow_motion_engine(input, lock(&state.engine)?.as_ref())?;
+    if input.task == "video"
+        && input.video_clean_audio
+        && !lock(&state.engine)?.as_ref().is_some_and(|engine| {
+            steps
+                .required_feature("audio_denoise")
+                .is_some_and(|required| engine.features.iter().any(|f| f == required))
+        })
+    {
+        return Err(AppError::Validation(
+            "This worker does not support audio cleanup. Update LocalSR or turn Clean up audio off.".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_start(input: &StartBatchInput, state: &AppState) -> AppResult<()> {
     validate_start_input(input, external_codecs_available(state))?;
     state.programs.check(&input.external_ffmpeg_path)?;
@@ -6962,18 +6995,7 @@ pub(crate) fn patch_plan(
             .step(&selection.step)
             .is_none_or(|step| step.media.iter().any(|media| media == "image"))
     });
-    input.device = resolve_device(state, &input.device)?;
-    keep_declared_primary_params(&*lock(&state.catalog)?, &mut input);
-    validate_start_input(&input, external_codecs_available(state))?;
-    validate_bit_depth_engine(&input, lock(&state.engine)?.as_ref())?;
-    validate_fix_engine(&input, lock(&state.engine)?.as_ref())?;
-    validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
-    validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
-    validate_photo_bundle_engine(
-        &*lock(&state.catalog)?,
-        &input,
-        lock(&state.engine)?.as_ref(),
-    )?;
+    prepare_start_input(state, &mut input, StartScope::Patch)?;
     // A step that needs paint gets the photo's mask, as the photo's job would.
     let input = input_for_photo(state, &input, media, true)?;
     let mut missing = Vec::new();

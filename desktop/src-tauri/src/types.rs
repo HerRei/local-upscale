@@ -1448,6 +1448,24 @@ pub struct InstalledEngine {
     pub active: bool,
     pub path: String,
     pub needs_reinstall: bool,
+    /// Installed by an earlier version and kept as it is until its signed file list is
+    /// fetched or imported (`updates::engine_awaits_file_list`); not started until then.
+    #[serde(default)]
+    pub awaiting_file_list: bool,
+    /// Why the last read of the update feed did not give it its list, while it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_list_error: Option<String>,
+    /// A waiting engine `active-engine.txt` names: kept (Remove refuses it) until it has its
+    /// list or another engine is chosen.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
+}
+
+impl InstalledEngine {
+    /// Whether the engine can be chosen and run now.
+    pub fn usable(&self) -> bool {
+        !self.needs_reinstall && !self.awaiting_file_list
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]

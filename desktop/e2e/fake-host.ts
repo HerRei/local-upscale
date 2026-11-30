@@ -99,6 +99,8 @@ export interface Scenario {
   worker?: 'ready' | 'unavailable';
   /** The host gave up restarting the engine and offers Try again. */
   engineGivenUp?: boolean;
+  /** Windows CUDA after an update from 0.6: this version's engine waits for its file list. */
+  engineAwaitingFileList?: boolean;
   features?: string[];
   /** With `features`: the video engines the worker lists (none unless named). */
   videoEngines?: string[];
@@ -838,6 +840,29 @@ function hostScript(scenario: Scenario): void {
         status_title: 'Engine unavailable',
         status_detail: 'The inference engine repeatedly stopped. Try again, or restart LocalSR.',
         engine_retry: true,
+      });
+    }
+    if (scenario.engineAwaitingFileList) {
+      Object.assign(s.runtime, {
+        worker: 'unavailable',
+        status_title: "Waiting for the engine's file list",
+        status_detail:
+          "LocalSR checks the engine this update installed against its signed file list before it starts it. Choose Check for Updates… while online. Offline, import this version's engine package with its .engine-files.json under Settings › Performance › Engine.",
+      });
+      Object.assign(s.engines, {
+        active_backend: 'cuda',
+        bundled_backend: 'cuda',
+        installed: [
+          {
+            id: 'windows-x86_64-cuda-070',
+            backend: 'cuda',
+            bundled: false,
+            active: false,
+            path: '',
+            needs_reinstall: false,
+            awaiting_file_list: true,
+          },
+        ],
       });
     }
     if (scenario.features) {
@@ -1780,6 +1805,8 @@ function hostScript(scenario: Scenario): void {
       case 'check_update':
       case 'check_update_at_launch':
         return updateStatus();
+      case 'refresh_engine_catalog':
+        return structuredClone(snapshot.engines.catalog);
       case 'retry_engine':
         Object.assign(snapshot.runtime, {
           worker: 'starting',

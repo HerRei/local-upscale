@@ -3,6 +3,7 @@
 //! offline payloads, switch between installed engines and remove unused ones.
 
 use std::{
+    collections::HashMap,
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
@@ -55,6 +56,9 @@ pub struct EngineControl {
     status: Mutex<EngineDownloadStatus>,
     catalog: Mutex<Vec<VerifiedCatalogEntry>>,
     catalog_error: Mutex<Option<String>>,
+    /// Why the last feed read could not give an installed engine its signed file list, by
+    /// engine id; the Engine dialog shows it on that engine's row.
+    file_list_errors: Mutex<HashMap<String, String>>,
     #[cfg(test)]
     terminal_events: Mutex<Vec<EngineDownloadStatus>>,
 }
@@ -353,6 +357,9 @@ pub(crate) fn list_installed_engines_for(
 ) -> Vec<InstalledEngine> {
     let managed_by_store = crate::distribution::managed_by_store();
     let active_id = active_engine_id(paths, managed_by_store, &config.engine_id);
+    let selected_id = fs::read_to_string(paths.next_root.join("active-engine.txt"))
+        .ok()
+        .map(|raw| raw.trim().to_owned());
     let bundled_backend = effective_bundled_backend(config);
     let mut installed = Vec::new();
     let engines_root = paths.next_root.join("engines");
@@ -384,15 +391,26 @@ pub(crate) fn list_installed_engines_for(
                 .or_else(|| (id == config.engine_id).then(|| config.backend.clone()))
                 .or_else(|| infer_backend_from_id(&id));
             let Some(backend) = backend else { continue };
+            let awaiting = !verified
+                && updates::engine_awaits_file_list(
+                    &paths.next_root,
+                    &id,
+                    &config.engine_id,
+                    os,
+                    arch,
+                );
             installed.push(InstalledEngine {
                 active: verified && active_id.as_deref() == Some(id.as_str()),
+                selected: awaiting && selected_id.as_deref() == Some(id.as_str()),
                 id,
                 backend,
                 bundled: false,
                 path: executable
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default(),
-                needs_reinstall: !verified,
+                needs_reinstall: !verified && !awaiting,
+                awaiting_file_list: awaiting,
+                file_list_error: None,
             });
         }
     }
@@ -405,13 +423,16 @@ pub(crate) fn list_installed_engines_for(
     if (has_bundled_binary || cfg!(debug_assertions))
         && !installed
             .iter()
-            .any(|item| item.id == bundled_id && !item.needs_reinstall)
+            .any(|item| item.id == bundled_id && item.usable())
     {
         installed.push(InstalledEngine {
             id: bundled_id,
             backend: bundled_backend,
             bundled: true,
             needs_reinstall: false,
+            awaiting_file_list: false,
+            file_list_error: None,
+            selected: false,
             active: active_id.is_none(),
             path: bundled_path
                 .map(|path| path.to_string_lossy().into_owned())
@@ -452,6 +473,7 @@ pub(crate) fn snapshot_for(
             engine.active = !engine.bundled && engine.id == *id;
         }
     }
+    show_file_list_errors(state, &mut installed);
     if state.worker.use_bundled_fallback.load(Ordering::SeqCst)
         || matches!(worker_choice, Some((_, None)))
     {
@@ -464,6 +486,9 @@ pub(crate) fn snapshot_for(
                 backend: effective_bundled_backend(config),
                 bundled: true,
                 needs_reinstall: false,
+                awaiting_file_list: false,
+                file_list_error: None,
+                selected: false,
                 active: true,
                 path: bundled_path
                     .as_ref()
@@ -503,7 +528,7 @@ pub(crate) fn snapshot_for(
                     parts_count: entry.engine.parts.len(),
                     installed: installed
                         .iter()
-                        .any(|item| item.id == entry.engine_id && !item.needs_reinstall),
+                        .any(|item| item.id == entry.engine_id && item.usable()),
                     active: active_engine_id == entry.engine_id,
                 })
                 .collect()
@@ -1160,11 +1185,11 @@ pub(crate) fn use_engine_for(
 
     let chosen = installed
         .iter()
-        .find(|item| item.backend == backend && !item.bundled && !item.needs_reinstall)
+        .find(|item| item.backend == backend && !item.bundled && item.usable())
         .or_else(|| {
             installed
                 .iter()
-                .find(|item| item.backend == backend && !item.needs_reinstall)
+                .find(|item| item.backend == backend && item.usable())
         })
         .ok_or_else(|| invalid(format!("The {backend} engine is not installed")))?;
 
@@ -1263,6 +1288,7 @@ pub(crate) fn remove_engine_in(
         fs::remove_dir_all(&backup)?;
     }
     fs::remove_dir_all(&engine_root)?;
+    note_file_list_error(state, id, None);
     let updates_root = state.paths.next_root.join("updates");
     let cache_root = updates_root.join("engine-cache");
     let cache = cache_root.join(id);
@@ -1904,7 +1930,7 @@ fn ensure_import_not_older(
 ) -> AppResult<()> {
     let installed = list_installed_engines_for(paths, config, bundled_path, os, arch);
     for item in installed {
-        if item.backend != backend || item.needs_reinstall {
+        if item.backend != backend || !item.usable() {
             continue;
         }
         let current_version = if item.bundled {
@@ -2128,24 +2154,35 @@ pub(crate) fn engines_without_file_list(
     let mut ids = Vec::new();
     for entry in entries.flatten() {
         let id = entry.file_name().to_string_lossy().into_owned();
-        if !safe_id(&id)
-            || !updates::engine_lacks_file_list(next_root, &id)
-            || engine_executable_path(next_root, &id).is_none()
-        {
-            continue;
-        }
-        let recorded = read_engine_meta(next_root, &id)
-            .is_some_and(|meta| meta.id == id && engine_meta_valid_for_host(&meta, os, arch));
-        let unrecorded = matches!(
-            fs::symlink_metadata(entry.path().join("meta.json")),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound
-        );
-        if recorded || (unrecorded && id == compiled_id) {
+        if updates::engine_awaits_file_list(next_root, &id, compiled_id, os, arch) {
             ids.push(id);
         }
     }
     ids.sort();
     ids
+}
+
+/// Each engine that waits for its signed file list names why the last feed read did not
+/// give it one.
+pub(crate) fn show_file_list_errors(state: &AppState, installed: &mut [InstalledEngine]) {
+    if let Ok(errors) = state.engines.file_list_errors.lock() {
+        for engine in installed
+            .iter_mut()
+            .filter(|engine| engine.awaiting_file_list)
+        {
+            engine.file_list_error = errors.get(&engine.id).cloned();
+        }
+    }
+}
+
+/// Remember (or, with `None`, forget) why engine `id` did not get its signed file list.
+fn note_file_list_error(state: &AppState, id: &str, error: Option<String>) {
+    if let Ok(mut errors) = state.engines.file_list_errors.lock() {
+        match error {
+            Some(error) => errors.insert(id.to_owned(), error),
+            None => errors.remove(id),
+        };
+    }
 }
 
 /// Fetch the signed file lists that the verified catalog `entries`, read from the feed just
@@ -2184,6 +2221,7 @@ pub(crate) async fn anchor_installed_engines(
                     arch,
                 );
             }
+            note_file_list_error(state, &id, None);
             continue;
         };
         let Some(file) = entry.engine.files.clone() else {
@@ -2213,6 +2251,11 @@ pub(crate) async fn anchor_installed_engines(
             Ok(list) => list,
             Err(error) => {
                 eprintln!("LocalSR could not fetch the file list of engine {id}: {error}");
+                note_file_list_error(
+                    state,
+                    &id,
+                    Some(format!("Could not download its file list: {error}")),
+                );
                 continue;
             }
         };
@@ -2239,19 +2282,27 @@ pub(crate) async fn anchor_installed_engines(
         .map_err(|error| invalid(error.to_string()))
         .and_then(|result| result);
         match checked {
-            Ok(()) => anchored.push(id),
+            Ok(()) => {
+                note_file_list_error(state, &id, None);
+                anchored.push(id);
+            }
             Err(error) => {
                 eprintln!(
                     "LocalSR could not check engine {id} against its signed file list: {error}"
-                )
+                );
+                note_file_list_error(
+                    state,
+                    &id,
+                    Some(format!("Could not check it against its file list: {error}")),
+                );
             }
         }
     }
-    if !anchored.is_empty() {
-        if let Some(app) = app {
-            emit_state_changed(app);
-        }
+    if let Some(app) = app {
+        emit_state_changed(app);
     }
+    // Kept lists and engines marked for reinstallation alike settle a start that waited.
+    worker::start_after_file_list(state, app);
     anchored
 }
 
@@ -2330,7 +2381,8 @@ pub(crate) fn engine_waiting_notice(
     (!ids.is_empty() && !allowed && asked).then(|| {
         "LocalSR checks the engine you installed earlier against its signed file list once \
          before it uses that engine again. Choose Check for Updates… once, then restart \
-         LocalSR."
+         LocalSR. Offline, import this version's engine package with its .engine-files.json \
+         under Settings › Performance › Engine."
             .to_owned()
     })
 }

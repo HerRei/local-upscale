@@ -100,21 +100,30 @@ fn packaged_worker_path() -> Result<PathBuf, String> {
     // names. Use the same compiled configuration as Tauri's resource resolver.
     let context = crate::compiled_context();
     let product_name = &context.package_info().name;
-    let bundled = worker_candidates(&executable, worker_name, appdir.as_deref(), product_name)
-        .into_iter()
-        .find(|path| path.is_file());
-    let selected = match crate::paths::AppPaths::discover() {
-        Ok(paths) => crate::updates::verified_worker_engine_choice(
-            &paths,
-            bundled,
-            &mut std::collections::HashSet::new(),
-        )
-        .0
-        .map(|(path, _)| path),
-        Err(_) => bundled,
+    // As a start chooses it: on Windows CUDA only the engine this version's installer named.
+    let bundled = crate::updates::trusted_bundled_engine(
+        worker_candidates(&executable, worker_name, appdir.as_deref(), product_name)
+            .into_iter()
+            .find(|path| path.is_file()),
+    );
+    let (selected, awaiting) = match crate::paths::AppPaths::discover() {
+        Ok(paths) => {
+            let start = crate::updates::verified_worker_engine_start(
+                &paths,
+                bundled,
+                &mut std::collections::HashSet::new(),
+            );
+            (start.choice.map(|(path, _)| path), start.awaiting_file_list)
+        }
+        Err(_) => (bundled, false),
     };
     selected.ok_or_else(|| {
-        "the installed desktop host is missing its bundled inference engine".to_owned()
+        if awaiting {
+            "the installed engine waits for its signed file list".to_owned()
+        } else {
+            "the installed desktop host has no inference engine of its version it may run"
+                .to_owned()
+        }
     })
 }
 

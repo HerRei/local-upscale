@@ -2,6 +2,7 @@
   import HelpTip from './HelpTip.svelte';
   import {
     engineListRows,
+    engineUsable,
     isGpuBackend,
     plainEngineError,
     type EngineListRow,
@@ -63,14 +64,16 @@
       row.sizeBytes > 0 ? formatBytes(row.sizeBytes) : '',
       row.installedEntry?.needs_reinstall
         ? 'Needs reinstall'
-        : row.bundled
-          ? 'Built in'
-          : row.installed
-            ? row.active
-              ? ''
-              : 'Installed'
-            : 'Not installed',
-      verified === row.backend && !row.installedEntry?.needs_reinstall ? 'Verified' : '',
+        : row.installedEntry?.awaiting_file_list
+          ? 'Waiting for its file list'
+          : row.bundled
+            ? 'Built in'
+            : row.installed
+              ? row.active
+                ? ''
+                : 'Installed'
+              : 'Not installed',
+      verified === row.backend && engineUsable(row.installedEntry) ? 'Verified' : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -157,6 +160,17 @@
               </p>
             {:else if rowError}
               <p class="download-error" role="alert">{rowError}</p>
+            {:else if row.installedEntry?.awaiting_file_list}
+              <p class="engine-item-note">
+                {row.bundledRunsMeanwhile
+                  ? 'LocalSR checks this engine against its signed file list before it uses it; until then it runs the engine that came with the app.'
+                  : 'LocalSR checks this engine against its signed file list before it starts it.'}
+                Choose Check again while online, or Download to install it again. Offline, import this
+                version's engine package with its .engine-files.json (Import engine from file…).
+              </p>
+              {#if row.installedEntry.file_list_error}
+                <p class="download-error" role="alert">{row.installedEntry.file_list_error}</p>
+              {/if}
             {/if}
           </div>
           <div class="engine-item-actions">
@@ -175,7 +189,21 @@
                 >{rowError ? 'Try again' : 'Download'}</button
               >
             {:else}
-              {#if !row.active}
+              {#if row.installedEntry?.awaiting_file_list}
+                <button
+                  type="button"
+                  class="button compact"
+                  disabled={busy || processing || refreshingCatalog || !engines.configured}
+                  on:click={onRefreshCatalog}>Check again</button
+                >
+                <button
+                  type="button"
+                  class="button compact"
+                  disabled={busy || processing || (!engines.configured && !row.catalogEntry)}
+                  on:click={() => onDownload(row.backend)}
+                  >{rowError && failingAction === 'download' ? 'Try again' : 'Download'}</button
+                >
+              {:else if !row.active}
                 <button
                   type="button"
                   class="button compact"
@@ -187,7 +215,7 @@
                   >{rowError && failingAction === 'use' ? 'Try again' : 'Use'}</button
                 >
               {/if}
-              {#if row.installedEntry && !row.bundled && !row.installedEntry.needs_reinstall}
+              {#if row.installedEntry && !row.bundled && engineUsable(row.installedEntry)}
                 {@const verifyId = row.installedEntry.id}
                 <button
                   type="button"
