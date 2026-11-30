@@ -1,6 +1,7 @@
 """Regression coverage for precision and image-sequence delivery."""
 
 import json
+import shutil
 import subprocess
 import threading
 from fractions import Fraction
@@ -20,10 +21,26 @@ def gradient():
 
 
 def probe_stream(path):
+    binary = shutil.which("ffprobe")
+    if binary is None:
+        with av.open(str(path)) as container:
+            context = container.streams.video[0].codec_context
+            frame = next(container.decode(video=0))
+            return {
+                "profile": context.profile,
+                "pix_fmt": frame.format.name,
+                "width": frame.width,
+                "height": frame.height,
+                "bits_per_raw_sample": str(frame.format.components[0].bits),
+                "color_space": "bt709" if frame.colorspace == 1 else None,
+                "color_transfer": "bt709" if frame.color_trc == 1 else None,
+                "color_primaries": "bt709" if frame.color_primaries == 1 else None,
+                "color_range": "tv" if frame.color_range == 1 else None,
+            }
     return json.loads(
         subprocess.check_output(
             [
-                "ffprobe",
+                binary,
                 "-v",
                 "error",
                 "-select_streams",
@@ -46,11 +63,21 @@ def luma_codes(path):
 
 
 def test_sdr_gradient_preserves_pipeline_precision(tmp_path):
-    import tifffile
-
-    source = tmp_path / "source"
-    source.mkdir()
-    tifffile.imwrite(source / "frame0001.tiff", gradient(), photometric="rgb")
+    source = tmp_path / "source.mkv"
+    # Supply a 10-bit SDR video even on a checkout whose pipeline can only export bytes.
+    with av.open(str(source), "w", format="matroska") as output:
+        stream = output.add_stream("ffv1", rate=24)
+        stream.width = stream.height = 64
+        stream.pix_fmt = "yuv444p10le"
+        context = stream.codec_context
+        context.color_primaries = context.color_trc = context.colorspace = context.color_range = 1
+        frame = av.VideoFrame.from_ndarray(gradient(), format="rgb48le").reformat(
+            format=stream.pix_fmt, dst_colorspace="ITU709", src_color_range=2, dst_color_range=1
+        )
+        frame.pts = 0
+        for packet in [*stream.encode(frame), *stream.encode()]:
+            output.mux(packet)
+    source_count = luma_codes(source)
     for depth in (8, 10):
         path = tmp_path / f"ramp-{depth}.mkv"
         run_video_job(
@@ -73,9 +100,11 @@ def test_sdr_gradient_preserves_pipeline_precision(tmp_path):
         )
     old_count = luma_codes(tmp_path / "ramp-8.mkv")
     new_count = luma_codes(tmp_path / "ramp-10.mkv")
-    print(f"gradient decoded luma codes: 8-bit={old_count}, 10-bit={new_count}")
+    print(
+        f"gradient decoded luma codes: source={source_count}, 8-bit={old_count}, 10-bit={new_count}"
+    )
     assert old_count <= 256
-    assert new_count > 800
+    assert new_count >= source_count - 5 > 800
     stream = probe_stream(tmp_path / "ramp-10.mkv")
     assert stream["pix_fmt"] == "yuv444p10le"
     assert stream["bits_per_raw_sample"] == "10"
@@ -153,15 +182,16 @@ def test_sequence_delivery_round_trip(tmp_path, codec, extension, pixel_format):
     assert second.is_file()
 
 
-def test_sequence_import_default_override_and_gap(tmp_path):
+@pytest.mark.parametrize("extension", ["png", "tiff"])
+def test_sequence_import_default_override_and_gap(tmp_path, extension):
     for number in (3, 4):
-        Image.new("RGB", (64, 64), (17, 31, 53)).save(tmp_path / f"take.{number:04}.png")
-    first = tmp_path / "take.0003.png"
+        Image.new("RGB", (64, 64), (17, 31, 53)).save(tmp_path / f"take.{number:04}.{extension}")
+    first = tmp_path / f"take.0003.{extension}"
     assert probe_video_preview(str(tmp_path))[0].fps == 24
     frames = list(decode_timed_frames(str(first), image_sequence=True, sequence_fps=30))
     assert len(frames) == 2 and frames[1].timestamp == Fraction(1, 30)
     assert frames[0].rgb[0, 0].tolist() == [17, 31, 53]
-    (tmp_path / "take.0004.png").rename(tmp_path / "take.0005.png")
+    (tmp_path / f"take.0004.{extension}").rename(tmp_path / f"take.0005.{extension}")
     with pytest.raises(ValueError, match=r"missing frame 0004"):
         probe_video_preview(str(first), image_sequence=True)
 
@@ -174,12 +204,16 @@ def test_sequence_import_default_override_and_gap(tmp_path):
     ],
 )
 def test_external_intermediate_profiles_and_decode(tmp_path, codec, container, profile, pix_fmt):
-    import shutil
-
     from localsr.core.external_ffmpeg import load_external_ffmpeg
 
-    external = load_external_ffmpeg(shutil.which("ffmpeg"))
+    binary = shutil.which("ffmpeg")
+    if binary is None:
+        pytest.skip("needs a user-installed FFmpeg")
+    external = load_external_ffmpeg(binary)
     assert external is not None
+    required = "libx265" if codec == "hevc" else "prores_ks"
+    if required not in external.encoders:
+        pytest.skip(f"installed FFmpeg lacks {required}")
     path = tmp_path / f"external.{container}"
     encode_video(
         [gradient()] * 2,
@@ -192,6 +226,21 @@ def test_external_intermediate_profiles_and_decode(tmp_path, codec, container, p
         container_format=container,
         external_ffmpeg=external,
     )
+    assert_main10_or_prores(path, profile, pix_fmt)
+
+
+def test_automatic_sdr_main10_avoids_an_old_macos_helper():
+    from localsr.core.media_bridge import MediaBridge, automatic_video_codec
+    from localsr.core.system_codecs import SystemCodecs
+
+    old_helper = MediaBridge(system=SystemCodecs("/unused", 1))
+    new_helper = MediaBridge(system=SystemCodecs("/unused", 2))
+    assert automatic_video_codec(old_helper, "mp4", "tone_map", 8) == "hevc"
+    assert automatic_video_codec(old_helper, "mp4", "tone_map", 10) == "av1"
+    assert automatic_video_codec(new_helper, "mp4", "tone_map", 10) == "hevc"
+
+
+def assert_main10_or_prores(path, profile, pix_fmt):
     stream = probe_stream(path)
     assert stream["profile"] == profile
     assert stream["pix_fmt"] == pix_fmt
@@ -199,11 +248,16 @@ def test_external_intermediate_profiles_and_decode(tmp_path, codec, container, p
         "bt709"
     ] * 3
     assert stream["color_range"] == "tv"
+    binary = shutil.which("ffmpeg")
+    if binary is None:
+        assert len(list(decode_timed_frames(str(path), high_depth=True))) == 2
+        assert luma_codes(path) > 256
+        return
     raw = subprocess.check_output(
-        ["ffmpeg", "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"]
+        [binary, "-v", "error", "-i", str(path), "-f", "rawvideo", "-pix_fmt", pix_fmt, "-"]
     )
-    samples = 64 * 64 * (3 if pix_fmt == "yuv420p10le" else 4)
-    assert len(raw) == samples * 2
+    samples_per_frame = 64 * 64 * (3 if pix_fmt == "yuv420p10le" else 4) // 2
+    assert len(raw) == 2 * samples_per_frame * np.dtype("<u2").itemsize
     assert np.unique(np.frombuffer(raw, "<u2")[: 64 * 64]).size > 256
 
 
@@ -305,19 +359,47 @@ def test_numbered_frames_discard_on_cancel_and_detect_missing_tail(tmp_path):
 
     with pytest.raises(InterruptedError):
         encode_video(
-            interrupted(), str(destination), fps=24, width=64, height=64,
-            video_codec="png16", container_format="sequence", cancel_event=cancel,
+            interrupted(),
+            str(destination),
+            fps=24,
+            width=64,
+            height=64,
+            video_codec="png16",
+            container_format="sequence",
+            cancel_event=cancel,
         )
     assert not destination.exists()
     assert list(tmp_path.iterdir()) == []
 
     encode_video(
-        [gradient()] * 2, str(destination), fps=24, width=64, height=64,
-        video_codec="tiff16", container_format="sequence",
+        [gradient()] * 2,
+        str(destination),
+        fps=24,
+        width=64,
+        height=64,
+        video_codec="tiff16",
+        container_format="sequence",
     )
     (destination / "frame_000002.tiff").unlink()
     with pytest.raises(ValueError, match="missing frame 000002"):
         probe_video_preview(str(destination))
+
+
+def test_sequence_manifest_detects_missing_first_frame(tmp_path):
+    destination = tmp_path / "delivery.frames"
+    encode_video(
+        [gradient()] * 2,
+        str(destination),
+        fps=24,
+        width=64,
+        height=64,
+        video_codec="png16",
+        container_format="sequence",
+    )
+    (destination / "frame_000001.png").unlink()
+    for source in (destination, destination / "frame_000002.png"):
+        with pytest.raises(ValueError, match="missing the first frame"):
+            probe_video_preview(str(source), image_sequence=True)
 
 
 def test_sequence_request_and_cli_options_accept_delivery_fields(tmp_path):
@@ -325,16 +407,83 @@ def test_sequence_request_and_cli_options_accept_delivery_fields(tmp_path):
     from localsr.protocol.messages import MediaProbeRequest
     from localsr.worker.request_validation import InvalidRequest, validate_probe
 
-    arguments = build_parser().parse_args([
-        "process", str(tmp_path), "--output", str(tmp_path / "exports"),
-        "--image-sequence", "--sequence-fps", "25", "--video-container", "sequence",
-        "--video-codec", "tiff16", "--video-bit-depth", "10",
-    ])
+    arguments = build_parser().parse_args(
+        [
+            "process",
+            str(tmp_path),
+            "--output",
+            str(tmp_path / "exports"),
+            "--image-sequence",
+            "--sequence-fps",
+            "25",
+            "--video-container",
+            "sequence",
+            "--video-codec",
+            "tiff16",
+            "--video-bit-depth",
+            "10",
+        ]
+    )
     _validate_automation_args(arguments)
     options = _processing_kwargs(arguments, "cpu")
     assert options["image_sequence"] and options["sequence_fps"] == 25
     assert options["video_codec"] == "tiff16" and options["video_bit_depth"] == 10
-    probe = json.loads(MediaProbeRequest(str(tmp_path), image_sequence=True, sequence_fps=25).to_json())
+    probe = json.loads(
+        MediaProbeRequest(str(tmp_path), image_sequence=True, sequence_fps=25).to_json()
+    )
     validate_probe(probe["data"])
     with pytest.raises(InvalidRequest):
         validate_probe({**probe["data"], "sequence_fps": 0})
+
+
+def test_worker_probes_sequence_and_exports_trim_with_its_source_rate(
+    tmp_path, monkeypatch, capsys
+):
+    from localsr.protocol.messages import MediaProbeRequest, VideoJobRequest
+    from localsr.worker.request_validation import validate_video_job
+    from localsr.worker.server import WorkerServer
+
+    source = tmp_path / "source"
+    source.mkdir()
+    for number in (1, 2):
+        Image.new("RGB", (64, 64), (number, 31, 53)).save(source / f"shot{number:04d}.png")
+    selected = str(source / "shot0001.png")
+    worker = WorkerServer()
+    destination = tmp_path / "export.frames"
+    request = VideoJobRequest(
+        job_id="sequence-export",
+        model_path="",
+        video_path=selected,
+        output_video_path=str(destination),
+        device="cpu",
+        precision="fp32",
+        tile_size=64,
+        halo=0,
+        container="sequence",
+        crf=18,
+        video_codec="png16",
+        fps=None,
+        safe_memory=True,
+        preview_enabled=False,
+        output_scale=1,
+        stages=[{"step": "deinterlace", "params": {"mode": "detect"}}],
+        image_sequence=True,
+        sequence_fps=30,
+        start_frame=1,
+        end_frame=1,
+    )
+    monkeypatch.setattr(worker, "reader_thread_func", lambda: None)
+    worker.message_queue.put(
+        json.loads(MediaProbeRequest(selected, image_sequence=True, sequence_fps=30).to_json())
+    )
+    worker.message_queue.put({"type": "shutdown_request", "data": {}})
+    worker.run()
+    responses = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    media = next(message["data"] for message in responses if message["type"] == "media_info")
+    assert (media["media_kind"], media["frame_count"], media["fps"]) == ("video", 2, 30)
+    data = json.loads(request.to_json())["data"]
+    validate_video_job(data)
+    WorkerServer()._run_video_job(request.job_id, data)
+    exported = list(decode_timed_frames(str(destination)))
+    assert len(exported) == 1 and exported[0].duration == Fraction(1, 30)
+    assert exported[0].rgb[0, 0].tolist() == [2, 31, 53]

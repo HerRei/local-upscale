@@ -2395,6 +2395,7 @@ class WorkerServer:
                 str(data.get("container", "mp4")),
                 # SDR to HDR writes HDR, so Automatic picks an HDR export.
                 "preserve" if converts_to_hdr else str(data.get("hdr_mode", "reject")),
+                int(data.get("video_bit_depth", 8)),
             )
             data = {**data, "video_codec": codec, "_automatic_codec": True}
             send_message(LogMessage(level="info", message=f"Automatic video format: {codec}"))

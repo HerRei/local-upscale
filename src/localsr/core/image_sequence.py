@@ -41,7 +41,7 @@ class ImageSequence:
     intervals: tuple[Fraction, ...] = ()
 
 
-def _frame_key(path: Path):
+def _frame_key(path: Path) -> tuple[tuple[str, str], str] | None:
     match = _NUMBERED.fullmatch(path.stem)
     if path.suffix.lower() in _EXTENSIONS and match is not None:
         return (match[1], path.suffix.lower()), match[2]
@@ -53,7 +53,7 @@ def _rate(value) -> Fraction:
         rate = Fraction(str(value))
         if not 0 < float(rate) <= 1000:
             raise ValueError
-        return rate.limit_denominator(100_000)
+        return rate.limit_denominator(100_000) or rate
     except (ValueError, ZeroDivisionError, OverflowError):
         raise ValueError(
             "Image sequence frame rate must be greater than 0 and at most 1000."
@@ -62,9 +62,10 @@ def _rate(value) -> Fraction:
 
 def open_sequence(path: str, sequence_fps: float | None = None) -> ImageSequence:
     source = Path(path)
-    folder = source if source.is_dir() else source.parent
-    selected = None if source.is_dir() else _frame_key(source)
-    if not source.is_dir() and (selected is None or source.is_symlink() or not source.is_file()):
+    is_folder = source.is_dir()
+    folder = source if is_folder else source.parent
+    selected = None if is_folder else _frame_key(source)
+    if not is_folder and (selected is None or source.is_symlink() or not source.is_file()):
         raise ValueError("Select a sequence folder or a numbered PNG or TIFF frame.")
     groups: dict[tuple[str, str], list[tuple[int, str, Path]]] = {}
     for file in folder.iterdir():
@@ -77,9 +78,8 @@ def open_sequence(path: str, sequence_fps: float | None = None) -> ImageSequence
         raise ValueError("No numbered PNG or TIFF frames were found in this folder.")
     if len(groups) != 1:
         raise ValueError("This folder has multiple sequences. Select the first frame of one.")
-    entries = sorted(next(iter(groups.values())))
-    if selected is not None and entries[0][2] != source:
-        raise ValueError(f"Select the first frame of this sequence ({entries[0][2].name}).")
+    group, numbered = next(iter(groups.items()))
+    entries = sorted(numbered)
     for (previous, digits, _), (number, _, file) in pairwise(entries):
         if number == previous:
             raise ValueError(f"Duplicate image sequence frame number in {file.name}.")
@@ -95,10 +95,18 @@ def open_sequence(path: str, sequence_fps: float | None = None) -> ImageSequence
             data = json.loads(sidecar.read_text(encoding="utf-8"))
             if not isinstance(data, dict):
                 raise ValueError
-            if data.get("first_frame", entries[0][2].name) == entries[0][2].name:
+            expected = data.get("first_frame", entries[0][2].name)
+            if not isinstance(expected, str) or Path(expected).name != expected:
+                raise ValueError
+            if expected == entries[0][2].name:
                 metadata = data
         except (OSError, ValueError) as error:
             raise ValueError(f"Cannot read image sequence metadata in {sidecar.name}.") from error
+        first = _frame_key(Path(expected))
+        if first is not None and first[0] == group and int(first[1]) < entries[0][0]:
+            raise ValueError(f"Image sequence is missing the first frame ({expected}).")
+    if selected is not None and entries[0][2] != source:
+        raise ValueError(f"Select the first frame of this sequence ({entries[0][2].name}).")
     recorded_count = metadata.get("frame_count")
     if type(recorded_count) is int and recorded_count > len(entries):
         last, digits, _ = entries[-1]
@@ -248,6 +256,8 @@ def export_sequence(
             if rgb.shape != (height, width, 3):
                 raise ValueError(f"Sequence frame {number} does not match {width}×{height} RGB.")
             if timed:
+                if item.duration <= 0:
+                    raise ValueError("Output frame durations must be positive.")
                 if origin is None:
                     origin = item.timestamp
                 if previous is not None:

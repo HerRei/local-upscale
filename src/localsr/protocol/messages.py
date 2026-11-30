@@ -171,9 +171,6 @@ class VideoJobRequest:
     target_resolution: int = 0
     video_low_memory: bool = True
     video_codec: str = "av1"
-    video_bit_depth: int = 8
-    image_sequence: bool = False
-    sequence_fps: float | None = None
     external_ffmpeg: str | None = None
     scratch_directory: str | None = None
     output_temporary_directory: str | None = None
@@ -204,6 +201,9 @@ class VideoJobRequest:
     hdr_mode: str = "reject"
     neural_engine: bool = True
     stages: list[dict[str, object]] | None = None
+    video_bit_depth: int = 8
+    image_sequence: bool = False
+    sequence_fps: float | None = None
 
     def to_json(self) -> str:
         return json.dumps({"type": "video_job_request", "data": asdict(self)})

@@ -67,6 +67,9 @@ class MediaBridge:
         hdr: bool = False,
         container: str = "mp4",
         video_bit_depth: int = 8,
+        size: tuple[int, int] | None = None,
+        fps: float = 0.0,
+        color: str = "",
     ) -> Provider:
         """The program that writes this export, or raise with the reason none can."""
         reasons: list[str] = []
@@ -78,10 +81,19 @@ class MediaBridge:
                     container=container,
                     **({"video_bit_depth": 10} if video_bit_depth == 10 else {}),
                 )
+                if (
+                    size is not None
+                    and video_codec in SYSTEM_OUTPUT_CODECS
+                    and not self.system.can_encode(video_codec, *size, fps=fps, color=color)
+                ):
+                    raise SystemCodecsError(
+                        f"This Mac cannot encode Apple ProRes at {size[0]}x{size[1]}. "
+                        "Choose HEVC or H.264."
+                    )
                 return self.system
             except SystemCodecsError as error:
                 reasons.append(str(error))
-        # MOV and ProRes are written by the system codecs only.
+        # The user's FFmpeg also writes the high-bit-depth MOV delivery formats.
         if self.user is not None and (
             video_codec == "prores_hq"
             or (container == "mov" and video_codec == "hevc" and video_bit_depth == 10)
@@ -145,7 +157,9 @@ def implicit_user_ffmpeg(*, refresh: bool = False) -> ExternalFFmpeg | None:
         return found
 
 
-def automatic_video_codec(bridge: MediaBridge | None, container: str, hdr_mode: str) -> str:
+def automatic_video_codec(
+    bridge: MediaBridge | None, container: str, hdr_mode: str, video_bit_depth: int = 8
+) -> str:
     """The fastest export this computer offers for the "Automatic" video format.
 
     The system's hardware HEVC encoder (macOS, MP4/MOV, SDR) receives frames as
@@ -154,7 +168,11 @@ def automatic_video_codec(bridge: MediaBridge | None, container: str, hdr_mode: 
     system = bridge.system if bridge is not None else None
     if system is not None and hdr_mode != "preserve":
         try:
-            system.encoder_for("hevc", container=container)
+            system.encoder_for(
+                "hevc",
+                container=container,
+                **({"video_bit_depth": 10} if video_bit_depth == 10 else {}),
+            )
         except SystemCodecsError:
             pass
         else:
@@ -243,20 +261,17 @@ def validate_export(
             "which is not selected. " + EXTERNAL_FFMPEG_HINT
         )
     try:
-        provider = bridge.export_provider(
-            video_codec, hdr=hdr, container=container, video_bit_depth=video_bit_depth
+        bridge.export_provider(
+            video_codec,
+            hdr=hdr,
+            container=container,
+            video_bit_depth=video_bit_depth,
+            size=size,
+            fps=fps,
+            color=color,
         )
     except ExternalFFmpegError as error:
         raise ValueError(str(error)) from error
-    if (
-        size is not None
-        and isinstance(provider, SystemCodecs)
-        and video_codec in SYSTEM_OUTPUT_CODECS
-    ):
-        if not provider.can_encode(video_codec, *size, fps=fps, color=color):
-            raise ValueError(
-                f"This Mac cannot encode Apple ProRes at {size[0]}x{size[1]}. Choose HEVC or H.264."
-            )
 
 
 def platform_label() -> str:
@@ -455,7 +470,12 @@ def transcode_output(
     if bridge is None:
         raise ExternalFFmpegError(EXTERNAL_FFMPEG_HINT)
     provider = bridge.export_provider(
-        video_codec, hdr=bool(hdr_format), container=container, video_bit_depth=video_bit_depth
+        video_codec,
+        hdr=bool(hdr_format),
+        container=container,
+        video_bit_depth=video_bit_depth,
+        size=(width, height),
+        fps=fps,
     )
     if isinstance(provider, ExternalFFmpeg):
         user_ffmpeg.transcode_output(

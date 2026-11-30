@@ -20,6 +20,16 @@ sources. The single source of truth is
 | Subtitles | SubRip, ASS/SSA, WebVTT, MP4 timed text | — |
 | Containers | MP4/MOV, MKV/WebM, AVI, MPEG-PS/TS, Ogg, WAV, FLAC, MP3, ASF (container only) | — |
 
+FFmpeg 8.1.2's `proresenc_kostya.c` and `dnxhdenc.c` are LGPL-2.1-or-later
+and neither appears in FFmpeg's GPL list. The bundle also requires a
+royalty-free or patent-expired format. Apple identifies FFmpeg ProRes as an
+unauthorized implementation, and Avid states that its VC-3 patent licensing
+applies to FFmpeg. The bundled allowlist excludes both codecs. The ProRes
+422 HQ export uses macOS AVFoundation or the user's own FFmpeg process.
+[FFmpeg 8.1.2 source](https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz),
+[Apple ProRes Authorized Products](https://support.apple.com/en-us/118584),
+[Avid DNx FAQ](https://developer.avid.com/dnx/faq.html)
+
 Audio that the output container accepts is **copied unchanged** (for example
 Opus, FLAC, MP3 or AC-3 into MP4). Other decodable audio is converted to Opus, or
 to 16-bit PCM in MOV, which holds neither Opus nor FLAC. A track LocalSR cannot

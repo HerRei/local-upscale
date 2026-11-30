@@ -955,7 +955,13 @@ def _external_export(
             "mkv"
             if not audio_source
             or _master_audio_copied(
-                external_ffmpeg, video_codec, container_format, hdr_format, video_bit_depth
+                external_ffmpeg,
+                video_codec,
+                container_format,
+                hdr_format,
+                video_bit_depth,
+                (width, height),
+                fps,
             )
             else None
         )
@@ -1015,7 +1021,13 @@ def _system_encodes(system, video_codec: str, container_format: str) -> bool:
 
 
 def _master_audio_copied(
-    external_ffmpeg, video_codec: str, container: str, hdr_format: str, video_bit_depth: int
+    external_ffmpeg,
+    video_codec: str,
+    container: str,
+    hdr_format: str,
+    video_bit_depth: int,
+    size: tuple[int, int],
+    fps: float,
 ) -> bool:
     """Whether the program that encodes the master reads its audio without decoding it."""
     from .external_ffmpeg import ExternalFFmpegError
@@ -1024,7 +1036,12 @@ def _master_audio_copied(
 
     try:
         provider = as_bridge(external_ffmpeg).export_provider(
-            video_codec, hdr=bool(hdr_format), container=container, video_bit_depth=video_bit_depth
+            video_codec,
+            hdr=bool(hdr_format),
+            container=container,
+            video_bit_depth=video_bit_depth,
+            size=size,
+            fps=fps,
         )
     except ExternalFFmpegError:
         return False
@@ -1167,6 +1184,7 @@ def encode_video(
             options.get("external_ffmpeg"),
             options.get("container_format", "mp4"),
             "preserve" if options.get("hdr_format") else "reject",
+            options.get("video_bit_depth", 8),
         )
     if (
         automatic_codec
@@ -1240,9 +1258,10 @@ def _encode_video(
     video_bit_depth: int = 8,
     ffv1_pixel_format: str | None = None,
 ) -> str:
-    """Encode an iterable of (rgb_uint8_HxWx3) frames into a video file.
+    """Encode H×W×3 RGB frames into a video file or sequence.
 
-    The enhanced picture is encoded to an app-owned temporary container, then
+    RGB samples can be bytes, 16-bit integers or normalized floats. The
+    enhanced picture is encoded to an app-owned temporary container, then
     remuxed with source audio/subtitles. Compatible audio streams are copied;
     audio the container cannot carry is converted to Opus (PCM in MOV). H.264/HEVC exports
     are delegated to the user's own FFmpeg from a lossless FFV1 master; with

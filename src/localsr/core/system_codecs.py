@@ -157,7 +157,7 @@ def _quality(crf: int) -> float:
 
 
 def _plane_geometry(width: int, height: int, pixel_format: str) -> list[tuple[int, int]]:
-    """Tight (row_bytes, rows) of the two planes of a packed nv12/p010le frame."""
+    """Tight (row_bytes, rows) of the two planes of an NV12, P010 or P210 frame."""
     bytes_per_sample = 1 if pixel_format == "nv12" else 2
     return [
         (width * bytes_per_sample, height),

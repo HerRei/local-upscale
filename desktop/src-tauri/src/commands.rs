@@ -595,10 +595,13 @@ pub(crate) fn add_media_checked(
 /// Returns the input's id and, when it is new, the path the engine has to probe.
 fn add_result_as_input(state: &AppState, requested: &str) -> AppResult<(String, Option<String>)> {
     let authorized = authorized_result(state, requested)?;
-    let kind = if crate::results::is_sequence_result(&authorized) {
+    let sequence = crate::results::is_sequence_result(&authorized);
+    let kind = if sequence {
         "video"
     } else {
-        media_kind(&authorized).ok_or_else(|| AppError::Validation("this file type cannot be used as an input".into()))?
+        media_kind(&authorized).ok_or_else(|| {
+            AppError::Validation("this file type cannot be used as an input".into())
+        })?
     };
     let encoded = authorized.to_string_lossy().into_owned();
     let database = lock(&state.database)?;
@@ -611,7 +614,7 @@ fn add_result_as_input(state: &AppState, requested: &str) -> AppResult<(String, 
                 .and_then(|value| value.to_str())
                 .unwrap_or("Media")
                 .to_owned();
-            if crate::results::is_sequence_result(&authorized) {
+            if sequence {
                 database.insert_image_sequence(&id, &encoded, &name, None)?;
             } else {
                 database.insert_media(&id, &encoded, &name, kind)?;
@@ -4219,8 +4222,7 @@ pub fn probe_path(state: State<'_, Arc<AppState>>, app: AppHandle, path: String)
 
 pub(crate) fn probe_path_checked(state: &AppState, path: &str) -> AppResult<(String, bool, bool)> {
     let last_output = lock(&state.runtime)?.last_output_path.clone();
-    // Only the recorded output itself, as the real path of one file: no other spelling,
-    // no link anywhere along it and no second name for another file.
+    // The recorded spelling must identify the result itself, including sequence folders.
     let is_last_output = !last_output.is_empty()
         && last_output == path
         && crate::results::ensure_not_linked(Path::new(path)).is_ok();
@@ -4242,7 +4244,7 @@ pub(crate) fn probe_path_checked(state: &AppState, path: &str) -> AppResult<(Str
             .as_ref()
             .is_some_and(|item| item.kind == "video")
             || media_kind(&canonical) == Some("video")
-            || (is_last_output && canonical.is_dir()),
+            || (is_last_output && crate::results::is_sequence_result(&canonical)),
     ))
 }
 

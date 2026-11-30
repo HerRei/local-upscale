@@ -293,6 +293,7 @@ def run_video_job(
                 config.external_ffmpeg,
                 config.container,
                 "preserve" if config.sdr_to_hdr is not None else config.hdr_mode,
+                config.video_bit_depth,
             ),
         )
 
@@ -316,7 +317,7 @@ def run_video_job(
         stream_video=True,
     ) as (frame_source, audio_source):
         return _run_video_job(
-            replace(config, video_path=frame_source, audio_path=audio_source),
+            replace(config, video_path=frame_source, audio_path=config.audio_path or audio_source),
             engine,
             cancel_event,
             frame_started_cb=frame_started_cb,
@@ -486,7 +487,7 @@ def _run_video_job(
 
     rate_unchanged = config.fps_override is None
     raw_audio_source = (
-        None
+        config.audio_path
         if isinstance(config.video_path, ImageSequence)
         else (config.audio_path or config.video_path)
     )
@@ -572,6 +573,9 @@ def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterla
     parity = stage.params.get("parity", "auto")
     add_note = getattr(engine, "add_note", None)
     note = add_note if callable(add_note) else (lambda _text: None)
+    if probe.codec == "image_sequence":
+        note("Image sequence kept progressive")
+        return None
     if mode in {"film", "detect"} and not inverse_telecine_available():
         raise ValueError(
             "This LocalSR build cannot undo a pulldown: its media runtime lacks FFmpeg's "

@@ -19,14 +19,14 @@ from av.bitstream import BitStreamFilterContext
 
 BUNDLED_OUTPUT_CODECS = ("av1", "vp9", "ffv1")
 EXTERNAL_OUTPUT_CODECS = ("h264", "hevc")
-# Apple ProRes is written only by macOS (AVFoundation), into MOV.
+# Apple ProRes uses macOS AVFoundation or, for 422 HQ, the user's FFmpeg.
 SYSTEM_OUTPUT_CODECS = ("prores", "prores_hq")
 SEQUENCE_OUTPUT_CODECS = ("png16", "tiff16")
 OUTPUT_CODECS = (
     BUNDLED_OUTPUT_CODECS + EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS + SEQUENCE_OUTPUT_CODECS
 )
 OUTPUT_CONTAINERS = ("mp4", "mkv", "mov", "sequence")
-# MOV is written by macOS only; it holds HEVC or ProRes.
+# MOV holds HEVC or ProRes.
 MOV_CODECS = ("hevc", "prores", "prores_hq")
 
 # Container names as PyAV/FFmpeg muxers know them.
@@ -88,9 +88,7 @@ def validate_output(
     """Reject codec/container combinations before any inference starts."""
     container = normalize_container(container)
     if video_codec not in OUTPUT_CODECS:
-        raise ValueError(
-            f"Unsupported video codec {video_codec!r}; choose AV1, VP9, FFV1, H.264, HEVC or ProRes."
-        )
+        raise ValueError(f"Unsupported video codec {video_codec!r}.")
     if container not in (*OUTPUT_CONTAINERS, "webm"):
         raise ValueError(f"Unsupported video container: {container}")
     if video_bit_depth not in {8, 10}:
@@ -100,7 +98,7 @@ def validate_output(
     if hdr and container == "sequence":
         raise ValueError("Image sequence export supports SDR only.")
     if video_codec == "h264" and video_bit_depth == 10:
-        raise ValueError("Choose HEVC, AV1, VP9 or FFV1 for 10-bit SDR.")
+        raise ValueError("Choose HEVC, AV1, VP9, FFV1 or ProRes 422 HQ for 10-bit SDR.")
     if video_codec == "prores" and video_bit_depth == 10:
         raise ValueError("Choose ProRes 422 HQ for high-bit-depth ProRes export.")
     if video_codec == "ffv1" and container != "mkv":

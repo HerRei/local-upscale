@@ -10071,3 +10071,33 @@ fn image_sequence_is_one_video_row_with_a_rate_override_in_the_worker_job() {
     assert_eq!(request["data"]["video_codec"], "png16");
     assert_eq!(request["data"]["video_bit_depth"], 10);
 }
+
+#[test]
+fn a_completed_sequence_folder_can_be_reimported_as_video() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _) = trial_state(directory.path(), 0, |_| false);
+    let folder = directory.path().join("restored.frames");
+    fs::create_dir(&folder).unwrap();
+    let folder = fs::canonicalize(folder).unwrap();
+    let path = folder.to_str().unwrap();
+    assert!(authorized_result(&state, path).is_err());
+    lock(&state.runtime).unwrap().last_output_path = path.into();
+    assert_eq!(
+        probe_path_checked(&state, path).unwrap(),
+        (path.to_owned(), false, true)
+    );
+
+    let (id, probe) = add_result_as_input(&state, path).unwrap();
+    assert_eq!(probe.as_deref(), Some(path));
+    let media = lock(&state.database)
+        .unwrap()
+        .get_media(&id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(media.kind, "video");
+    assert!(media.image_sequence);
+    assert_eq!(
+        worker::media_probe_request(&state, path)["data"]["image_sequence"],
+        true
+    );
+}

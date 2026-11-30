@@ -279,6 +279,8 @@
                 "generation": { "type": "integer", "minimum": 0 },
                 "target_id": { "type": "string" },
                 "max_dimension": { "type": "integer", "minimum": 64, "maximum": 2048 },
+                "image_sequence": { "type": "boolean", "default": false },
+                "sequence_fps": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1000 },
                 "external_ffmpeg": { "type": "string" }
               },
               "minProperties": 1,

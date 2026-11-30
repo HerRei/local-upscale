@@ -350,6 +350,10 @@ def check_absent_codecs():
         ("aac", "w"),
         ("aac", "r"),
         ("hevc", "r"),
+        ("prores_ks", "w"),
+        ("prores", "r"),
+        ("dnxhd", "w"),
+        ("dnxhd", "r"),
     ):
         try:
             av.codec.Codec(name, mode)

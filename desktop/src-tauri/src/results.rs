@@ -37,7 +37,9 @@ pub fn ensure_not_linked(path: &Path) -> crate::error::AppResult<()> {
 }
 
 pub(crate) fn is_sequence_result(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "frames") && path.is_dir()
+    path.extension()
+        .is_some_and(|extension| extension == "frames")
+        && path.is_dir()
 }
 
 /// The columns `summary_from_row` reads, in its order.
@@ -540,7 +542,8 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
         available: status == "completed"
             && !output_path.is_empty()
             && (Path::new(&output_path).is_file()
-                || (data["container"] == "sequence" && is_sequence_result(Path::new(&output_path)))),
+                || (data["container"] == "sequence"
+                    && is_sequence_result(Path::new(&output_path)))),
         status,
         kind: kind.into(),
         output_name: Path::new(&output_path)
