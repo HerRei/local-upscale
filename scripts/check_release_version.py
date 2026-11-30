@@ -10,6 +10,7 @@ import tomllib
 from pathlib import Path
 
 from check_public_beta import check as check_public_beta
+from export_autopilot import release_problems as autopilot_release_problems
 from release_targets import validate_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,6 +19,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def check(tag: str | None = None, root: Path = ROOT) -> str:
     with (root / "pyproject.toml").open("rb") as stream:
         version = str(tomllib.load(stream)["project"]["version"])
+    # Suggestions plan from a table the search measured; its unmeasured pilot never ships.
+    unmeasured = autopilot_release_problems(root / "desktop/src-tauri/resources/autopilot.json")
+    if unmeasured:
+        raise ValueError("Release version mismatch:\n- " + "\n- ".join(unmeasured))
     if re.fullmatch(r"\d+\.\d+\.\d+-beta(\.\d+)?", version):
         return check_public_beta(tag, root)
     expected_tag = f"v{version}"

@@ -652,6 +652,10 @@ pub struct UiSettings {
     /// The preview patch was turned on once, so it stays on.
     #[serde(default)]
     pub preview_patch_shown: bool,
+    /// Suggestions (Settings › Labs): `Check this photo` and the plan it suggests. Off until
+    /// the user turns it on.
+    #[serde(default)]
+    pub suggestions: bool,
 }
 
 pub const MAX_RECIPES: usize = 100;
@@ -891,6 +895,7 @@ impl Default for UiSettings {
             recipe_recent: Vec::new(),
             preview_patch: default_preview_patch(),
             preview_patch_shown: false,
+            suggestions: false,
         }
     }
 }
@@ -1010,6 +1015,98 @@ pub struct Patches {
     pub b: PatchState,
 }
 
+/// What Suggestions say about the selected photo (docs/design/autopilot.md, 8.3): the check's
+/// findings for the Found line, and the plan for the Suggested line. The window owns the words:
+/// it turns `check`, `state` and the reason codes into sentences.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotPlan {
+    /// A hash of the photo's identity, the settings revision, the table's version and the chosen
+    /// entry: what `use_suggestion` must name to apply this plan.
+    pub plan_id: String,
+    pub media_id: String,
+    /// The pressed Quality: `quick`, `best`, or `custom`, which gets no suggestion.
+    pub quality: String,
+    /// The planner table's data version, and whether the search measured it. A plan from an
+    /// unmeasured table carries the note `not_measured`.
+    pub data_version: String,
+    pub measured: bool,
+    /// The Found line: `not_offered`, `not_checked`, `checking`, `checked`, `failed`,
+    /// `unsupported`, `model_missing` or `unavailable` (the engine cannot check).
+    pub check: String,
+    /// Every defect the check looked for, sure or not; empty until checked.
+    pub findings: Vec<AutopilotFinding>,
+    /// The places checked, for the preview square's first position.
+    pub regions: Vec<AutopilotRegion>,
+    /// `suggest`, `matches` (the settings already do it), `nothing_at_quality` or `none`.
+    pub state: String,
+    /// Exactly what `use_suggestion` writes; present for `suggest` and `matches`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<AutopilotChange>,
+    pub reason: AutopilotReason,
+    /// Further sentences for the `?`: `also_found`, `not_measured`.
+    pub notes: Vec<AutopilotReason>,
+    /// The time the change adds, in the catalog's units (`relative_time` × megapixels); negative
+    /// when it replaces a slower model of the same fix.
+    pub added_cost: f64,
+    /// What the change needs downloaded before Start; `Use` never downloads.
+    pub download_bytes: u64,
+    /// The suggestion `Use` applied, for whichever photo; `Undo` reverts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied: Option<AutopilotApplied>,
+}
+
+/// One defect the check looked for. Only a sure `clear` or `strong` reaches the planner.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotFinding {
+    /// `noise` or `jpeg`.
+    pub defect: String,
+    /// `none`, `slight`, `clear` or `strong`.
+    pub level: String,
+    pub severity: f64,
+    pub sure: bool,
+    /// The evidence for the `?`, as the engine gave it (`iso`, `crops_over`, `table_quality`).
+    pub evidence: serde_json::Map<String, serde_json::Value>,
+}
+
+/// One place the check looked at, in source pixels, with its scores.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotRegion {
+    pub x: u32,
+    pub y: u32,
+    pub size: u32,
+    #[serde(default)]
+    pub noise: f64,
+    #[serde(default)]
+    pub jpeg: f64,
+}
+
+/// The one fix a suggestion changes: its tick, its model, its strength.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotChange {
+    pub fix: String,
+    pub model_id: String,
+    /// 0.4 Light, 0.7 Medium, 1.0 Full.
+    pub strength: f64,
+    /// `pin`: the model is the user's saved choice for this fix and Quality.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+}
+
+/// A reason code and its values; the window turns it into words.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotReason {
+    pub code: String,
+    pub args: BTreeMap<String, serde_json::Value>,
+}
+
+/// What `Use` wrote: the photo it was for and each field with the value it set.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct AutopilotApplied {
+    pub media_id: String,
+    pub plan_id: String,
+    pub fields: serde_json::Map<String, serde_json::Value>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct RuntimeStatus {
     #[serde(default)]
@@ -1085,6 +1182,9 @@ pub struct RuntimeStatus {
     /// The preview patch's two variants; present when the engine lists `patch_preview`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patches: Option<Patches>,
+    /// Suggestions for the selected photo (`autopilot.rs`); absent while they are switched off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autopilot: Option<AutopilotPlan>,
     /// The plan line's name of each of `job_steps`, for the status title.
     #[serde(skip)]
     pub job_step_names: Vec<String>,
@@ -1380,6 +1480,7 @@ impl Default for RuntimeStatus {
             job_steps: Vec::new(),
             last_steps: None,
             patches: None,
+            autopilot: None,
             job_step_names: Vec::new(),
             step_files_run: None,
         }

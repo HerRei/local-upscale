@@ -210,3 +210,12 @@ relative_time
 # tile_statistics.TileStatistics swaps a model's nn.GroupNorm layers to its shared-statistics
 # subclass in place by assigning the instance's class.
 __class__
+
+# Suggestions' photo check (protocol/messages.py): the request the Rust host builds, and the
+# fields of the answer the host reads from the JSON.
+DiagnoseRequest
+max_crops
+low_priority
+preprocessing
+defects
+regions

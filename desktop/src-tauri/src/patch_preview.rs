@@ -139,6 +139,9 @@ pub struct PatchAsk {
     pub region: PatchRegion,
     pub input: StartBatchInput,
     pub replace: Option<PatchReplace>,
+    /// Slot b only: the `plan_id` of the suggestion to show (Suggestions' `Preview`). The host
+    /// builds slot b's plan from slot a's input and that plan's change, never from the window.
+    pub alternative: Option<String>,
     pub stage_limit: Option<usize>,
     pub force: bool,
 }
@@ -153,6 +156,7 @@ pub async fn request_patch_preview(
     region: PatchRegion,
     input: StartBatchInput,
     replace: Option<PatchReplace>,
+    alternative: Option<String>,
     stage_limit: Option<usize>,
     force: bool,
 ) -> AppResult<()> {
@@ -167,6 +171,7 @@ pub async fn request_patch_preview(
                 region,
                 input,
                 replace,
+                alternative,
                 stage_limit,
                 force,
             },
@@ -483,6 +488,14 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
     }
 
     let mut input = ask.input;
+    if let Some(plan_id) = ask.alternative.as_deref() {
+        if ask.replace.is_some() {
+            return Err(AppError::Validation(
+                "The suggested plan is previewed in slot b, on its own.".into(),
+            ));
+        }
+        crate::autopilot::apply_alternative(state, slot, &ask.media_id, plan_id, &mut input)?;
+    }
     if let Some(replace) = ask.replace.as_ref().filter(|replace| replace.slot == slot) {
         apply_replace(&mut input, replace);
     }

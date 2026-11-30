@@ -405,6 +405,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
         runtime.engine_retry = false;
     }
     crate::patch_preview::engine_started(&state);
+    crate::autopilot::engine_started(&state);
     emit_state_changed(&app);
 
     thread::spawn(move || {
@@ -2121,6 +2122,7 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                 )));
             }
             state.worker.engine_ready_seen.store(true, Ordering::SeqCst);
+            crate::autopilot::engine_ready(state, &info);
             *lock(&state.engine)? = Some(info);
             {
                 let mut runtime = lock(&state.runtime)?;
@@ -2207,6 +2209,9 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
         "patch_started" | "patch_stage" | "patch_completed" | "patch_failed"
         | "patch_cancelled" => {
             crate::patch_preview::apply_message(state, envelope)?;
+        }
+        "diagnosis" | "diagnosis_failed" | "diagnosis_cancelled" => {
+            crate::autopilot::apply_message(state, envelope)?;
         }
         "region_ready" | "region_failed" => {
             let database = lock(&state.database)?;
