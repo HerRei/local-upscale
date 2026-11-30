@@ -682,6 +682,9 @@
   let preparingTotalBytes = 0;
   let preparingIds: string[] = [];
   let preparingPendingIds: string[] = [];
+  /** Set when a "Download …, then …" finished but the task or the pictures it was pressed for
+   *  changed meanwhile, so nothing started: the status line asks for Start instead. */
+  let downloadedNote = '';
   const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
   let libraryOpen = false;
   let libraryContext: {
@@ -781,6 +784,7 @@
     stopWasOn = now;
   }
   $: if (snapshot.runtime.active_job_id && !cancelling) stoppedNote = '';
+  $: if (snapshot.runtime.active_job_id || preparing) downloadedNote = '';
 
   /** Hardware and low priority chosen in Advanced for this session; Settings saves the
    * defaults. A new default in Settings ends the session choice for that setting. */
@@ -2140,14 +2144,20 @@
   // waits for a refresh of its own.
   let refreshesStarted = 0;
   let refreshShown = 0;
+  /** Counts the window's own settings writes. A refresh that a write overtook brings the
+   *  host's settings from before it, so it keeps the window's settings; the next refresh
+   *  brings the saved ones. */
+  let settingsWrites = 0;
 
   async function refresh(): Promise<void> {
     if (!api.isTauri()) return;
     const order = ++refreshesStarted;
+    const writesBefore = settingsWrites;
     try {
       const latest = await api.refreshSnapshot();
       if (order < refreshShown) return;
       refreshShown = order;
+      if (settingsWrites !== writesBefore) latest.settings = snapshot.settings;
       for (const media of latest.media) {
         const previous = snapshot.media.find((item) => item.id === media.id);
         if (media.probe_status === 'pending' && previous?.probe_status === 'pending') {
@@ -2310,7 +2320,9 @@
       return;
     }
 
-    discardRuntimePulse();
+    // Any other message (a download's progress comes every second) shows the pulse that
+    // waits first, so that it is neither lost nor applied after this message.
+    flushRuntimePulse();
 
     // A batch photo that ends off screen (it was saving) must not reset the one shown.
     const messageJob = String(message.data.job_id ?? '');
@@ -2416,15 +2428,18 @@
   function queueRuntimePulse(message: WorkerEnvelope): void {
     pendingRuntimePulse = message;
     if (runtimePulseTimer) return;
-    runtimePulseTimer = setTimeout(() => {
-      runtimePulseTimer = undefined;
-      const latest = pendingRuntimePulse;
-      pendingRuntimePulse = undefined;
-      if (!latest) return;
-      const jobId = String(latest.data.job_id ?? '');
-      if (jobId && jobId !== snapshot.runtime.active_job_id) return;
-      snapshot = applyWorkerEnvelope(snapshot, latest);
-    }, 100);
+    runtimePulseTimer = setTimeout(flushRuntimePulse, 100);
+  }
+
+  function flushRuntimePulse(): void {
+    if (runtimePulseTimer) clearTimeout(runtimePulseTimer);
+    runtimePulseTimer = undefined;
+    const latest = pendingRuntimePulse;
+    pendingRuntimePulse = undefined;
+    if (!latest) return;
+    const jobId = String(latest.data.job_id ?? '');
+    if (jobId && jobId !== snapshot.runtime.active_job_id) return;
+    snapshot = applyWorkerEnvelope(snapshot, latest);
   }
 
   function discardRuntimePulse(): void {
@@ -3042,6 +3057,10 @@
         stage.audioModel,
     );
     const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : startVerb);
+    // What the click was for. The panel stays open during the download (another model may be
+    // chosen), so the start afterwards runs only if the task, the scope and the pictures are
+    // still these; otherwise the status line asks for Start.
+    const pressedFor = startIntent();
     if (!(await downloadModels(targets, label))) return;
     // The plan the downloads changed (an installed add-on or step model is a stage of it)
     // must be the one `canStart` reads, or the job that was waiting for the last file never
@@ -3049,7 +3068,20 @@
     await tick();
     await planClient.settled();
     await tick();
+    if (startIntent() !== pressedFor) {
+      downloadedNote = 'Downloaded. Press Start.';
+      return;
+    }
     if (canStart) await start();
+  }
+
+  /** The task, scope and pictures a start would take now, as one comparable key. */
+  function startIntent(): string {
+    return JSON.stringify([
+      settings.task,
+      settings.batch_mode,
+      queueSelection.map((media) => media.id).sort(),
+    ]);
   }
 
   /** `Edit the other 3`: the photos of the last Edit batch that have no result yet. */
@@ -3112,6 +3144,7 @@
       }
     }
     snapshot = { ...snapshot, settings: next };
+    settingsWrites += 1;
     if (api.isTauri()) {
       void api
         .saveSettings(snapshot.settings)
@@ -3200,6 +3233,7 @@
         sessionChoice = kept;
       }
       snapshot = { ...snapshot, settings: { ...snapshot.settings, [name]: value } };
+      settingsWrites += 1;
       if (
         name === 'appearance' ||
         name === 'colour_blind_palette' ||
@@ -3980,8 +4014,25 @@
     termsAccepted = {};
   }
 
+  /** A preset, recipe or workflow changes the settings, which a run locks: nothing of it is
+   *  applied then (not even which recipe Update would save to), and the lock says why. */
+  function refusedWhileLocked(): boolean {
+    if (settingsLocked) showModal('Settings are locked', lockReason);
+    return settingsLocked;
+  }
+
   function applyPreset(kind: 'quick' | 'best'): void {
-    if (!settings.task || settings.task === 'edit') {
+    if (refusedWhileLocked()) return;
+    // Edit has its own Quick and Best (the Quality row), where the model offers them.
+    if (settings.task === 'edit' && editSpeedNow) {
+      updateSettings({ edit_speed: kind === 'quick' ? 'lightning' : 'full' });
+      return;
+    }
+    if (settings.task === 'edit') {
+      showModal('No Quick or Best here', 'This edit model has no Quick or Best.');
+      return;
+    }
+    if (!settings.task) {
       showModal('Choose a task', 'Choose a task before applying a preset.');
       return;
     }
@@ -4541,6 +4592,7 @@
     if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) return;
     const ids = mediaIds ?? queueSelection.map((media) => media.id);
     if (!ids.length) return;
+    downloadedNote = '';
     if (settings.task === 'edit') {
       await startEdit(ids);
       return;
@@ -4993,6 +5045,7 @@
   );
 
   function applyRecipe(recipe: Recipe): void {
+    if (refusedWhileLocked()) return;
     if (selectedMedia && (recipe.task === 'video') !== (selectedMedia.kind === 'video')) {
       showModal(
         'Recipe does not match this media',
@@ -5031,6 +5084,7 @@
   }
 
   function applyWorkflow(workflow: Workflow): void {
+    if (refusedWhileLocked()) return;
     if (selectedMedia && (workflow.media === 'video') !== (selectedMedia.kind === 'video')) {
       showModal(
         'Workflow does not match this media',
@@ -5242,7 +5296,7 @@
         const workflow = WORKFLOWS.find((candidate) => candidate.id === id);
         if (recipe) applyRecipe(recipe);
         else if (workflow) applyWorkflow(workflow);
-        else lastAppliedRecipeId = '';
+        else if (!refusedWhileLocked()) lastAppliedRecipeId = '';
         return;
       }
       switch (action) {
@@ -5421,6 +5475,7 @@
       return;
     }
     snapshot = { ...snapshot, settings: { ...snapshot.settings, external_ffmpeg_path: path } };
+    settingsWrites += 1;
     try {
       if (api.isTauri()) await api.saveSettings(snapshot.settings);
     } catch (error) {
@@ -6074,7 +6129,9 @@
                 !preparing &&
                 downloadFailureLine
               ? 'alert'
-              : undefined}
+              : downloadedNote
+                ? 'status'
+                : undefined}
           title={booting
             ? undefined
             : snapshot.runtime.active_job_id
@@ -6083,7 +6140,11 @@
                 ? downloadStatus?.names || undefined
                 : downloadFailureLine
                   ? downloadFailureLine.tooltip || undefined
-                  : stoppedNote || idleSummary || runningStatusDetail || undefined}
+                  : downloadedNote ||
+                    stoppedNote ||
+                    idleSummary ||
+                    runningStatusDetail ||
+                    undefined}
           >{#if booting}Starting the engine…{:else if snapshot.runtime.active_job_id}{activityDetail ||
               stoppedNote ||
               idleSummary ||
@@ -6092,7 +6153,10 @@
                 type="button"
                 on:click={() => openLibrary('browse', undefined, downloadFailureLine.modelId)}
                 >Open library</button
-              >{/if}{:else}{stoppedNote || idleSummary || runningStatusDetail}{/if}</span
+              >{/if}{:else}{downloadedNote ||
+              stoppedNote ||
+              idleSummary ||
+              runningStatusDetail}{/if}</span
         >
         {#if snapshot.runtime.active_job_id && downloadStatus}<span
             class="status-note"

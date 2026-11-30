@@ -164,6 +164,11 @@ pub(crate) fn start_edit_checked(
     // Every photo is checked before anything is queued: one that cannot run refuses the batch.
     let photos = edit_photos(state, &input.photo_ids())?;
     let directory = prepare_output_directory(state, &input.output_directory)?;
+    check_room_for_ending(
+        &directory,
+        EDIT_NAME_ENDING.len() + 8,
+        platform_path_limit(),
+    )?;
     let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
     // One job per photo in list order, each with its own id and output name, in one
     // transaction: all of them are queued or none.
@@ -172,11 +177,7 @@ pub(crate) fn start_edit_checked(
             .iter()
             .map(|media| -> AppResult<NewJob> {
                 let id = Uuid::new_v4().to_string();
-                let stem = Path::new(&media.path)
-                    .file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy();
-                let output = directory.join(format!("{stem}_localsr_edit_{}.png", &id[..8]));
+                let output = edit_output_path(&directory, &media.path, &id, platform_path_limit());
                 let request = build_edit_request(
                     &id,
                     &media.path,
@@ -2054,15 +2055,20 @@ pub(crate) fn queued_request_refusal(state: &AppState, request_json: &str) -> Op
 /// checks as at queue time (`validate_slow_motion_engine`, `validate_stage_params_engine`,
 /// `validate_photo_bundle_engine`, `validate_edit_placement_engine`, `validate_edit_expert`),
 /// read from the request as it will be sent.
+///
+/// Lock order: `catalog` before `engine` (`prepare_start_input` holds both in one statement).
+/// This check reads the engine's features into a copy and lets `engine` go before it takes
+/// `catalog`, so the two are never held in the other order.
 fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static str> {
-    let Ok(engine) = lock(&state.engine) else {
-        return Some(QUEUED_JOB_CANNOT_RUN);
-    };
-    let has = |feature: &str| {
+    let Ok(features) = lock(&state.engine).map(|engine| {
         engine
             .as_ref()
-            .is_some_and(|engine| engine.features.iter().any(|f| f == feature))
+            .map(|engine| engine.features.clone())
+            .unwrap_or_default()
+    }) else {
+        return Some(QUEUED_JOB_CANNOT_RUN);
     };
+    let has = |feature: &str| features.iter().any(|f| f == feature);
     let data = &request["data"];
     match request["type"].as_str() {
         Some("video_job_request") => (data["slow_motion"].as_bool() == Some(true)
@@ -3433,6 +3439,13 @@ pub fn start_benchmark(
     app: AppHandle,
     input: Option<StartBenchmarkInput>,
 ) -> AppResult<()> {
+    let _requested_device = input.and_then(|value| value.device);
+    start_benchmark_checked(&state)?;
+    emit_state_changed(&app);
+    Ok(())
+}
+
+fn start_benchmark_checked(state: &Arc<AppState>) -> AppResult<()> {
     let _scheduler = lock(&state.scheduler)?;
     if state
         .updates
@@ -3442,13 +3455,12 @@ pub fn start_benchmark(
         return Err(AppError::Validation("An update is being installed".into()));
     }
 
-    ensure_queue_idle(&state)?;
+    ensure_queue_idle(state)?;
     if lock(&state.runtime)?.worker != "ready" {
         return Err(AppError::Validation(
             "wait for the inference worker to become ready".into(),
         ));
     }
-    let _requested_device = input.and_then(|value| value.device);
     let workload = benchmark_workload(lock(&state.engine)?.as_ref())?;
     let installed_models = {
         let catalog = lock(&state.catalog)?;
@@ -3488,26 +3500,28 @@ pub fn start_benchmark(
         "device": "all",
         "models": installed_models,
     }});
-    lock(&state.worker.cancellation)?.prepare(&job_id, &mut message)?;
     {
+        // Lock order: cancellation before runtime. Busy is checked before `prepare`, which
+        // would otherwise replace a running benchmark's or batch's scratch bookkeeping.
+        let mut cancellation = lock(&state.worker.cancellation)?;
         let mut runtime = lock(&state.runtime)?;
-        if !runtime.active_job_id.is_empty() {
+        if !runtime.active_job_id.is_empty() || !runtime.active_batch_job_ids.is_empty() {
             return Err(AppError::Validation(
                 "wait for the current work to finish before benchmarking".into(),
             ));
         }
+        cancellation.prepare(&job_id, &mut message)?;
         runtime.begin_active_job(job_id.clone());
         runtime.status_title = "Benchmark preparing".into();
         runtime.status_detail = "Loading the LocalSR v3 benchmark workload.".into();
         runtime.progress = 0.0;
     }
-    if let Err(error) = worker::send(&state, &message) {
+    if let Err(error) = worker::send(state, &message) {
         lock(&state.worker.cancellation)?.finish()?;
         lock(&state.runtime)?.take_active_job();
         return Err(error);
     }
-    crate::stay_awake::sync(&state);
-    emit_state_changed(&app);
+    crate::stay_awake::sync(state);
     Ok(())
 }
 
@@ -5319,6 +5333,8 @@ fn prepare_start_input(
     validate_fix_engine(input, lock(&state.engine)?.as_ref())?;
     validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
     validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
+    // Lock order: `catalog` before `engine`. Both guards live to the end of this statement;
+    // nothing may take `catalog` while it holds `engine` (see `queued_engine_refusal`).
     validate_photo_bundle_engine(
         &*lock(&state.catalog)?,
         input,
@@ -7282,6 +7298,32 @@ fn unique_output_path_within(
     }
 }
 
+/// What an Edit result's name has after the source's stem, before the job id's first
+/// 8 characters.
+const EDIT_NAME_ENDING: &str = "_localsr_edit_.png";
+
+/// An Edit result: the source's stem, cut as Start cuts it so that the name and the whole
+/// path fit (`unique_output_path_within`), then `_localsr_edit_` and the job id's first
+/// 8 characters, which keep it unique.
+fn edit_output_path(
+    directory: &Path,
+    input_path: &str,
+    id: &str,
+    path_limit: Option<usize>,
+) -> PathBuf {
+    let stem = Path::new(input_path)
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let ending = format!("_localsr_edit_{}.png", &id[..8]);
+    let stem = fit_stem(&stem, MAX_FILE_NAME_BYTES.saturating_sub(ending.len()));
+    let stem = match path_limit.map(|limit| path_room(directory, limit)) {
+        Some(room) => fit_stem_units(stem, room.saturating_sub(ending.encode_utf16().count())),
+        None => stem,
+    };
+    directory.join(format!("{stem}{ending}"))
+}
+
 /// The longest file name file systems accept (APFS, ext4, NTFS and exFAT all allow 255
 /// bytes or characters). A name in UTF-8 that fits is short enough for each.
 const MAX_FILE_NAME_BYTES: usize = 255;
@@ -7351,12 +7393,21 @@ fn check_output_room(
     input: &StartBatchInput,
     path_limit: Option<usize>,
 ) -> AppResult<()> {
+    let (suffix, extension) = output_ending(input);
+    check_room_for_ending(directory, suffix.len() + 1 + extension.len(), path_limit)
+}
+
+/// `check_output_room` for a result name that ends in `ending` characters after the stem.
+fn check_room_for_ending(
+    directory: &Path,
+    ending: usize,
+    path_limit: Option<usize>,
+) -> AppResult<()> {
     let Some(limit) = path_limit else {
         return Ok(());
     };
-    let (suffix, extension) = output_ending(input);
     // The ending, a counter such as `_12`, and a stem worth reading.
-    let name = MIN_STEM_UNITS + suffix.len() + 1 + extension.len() + 4;
+    let name = MIN_STEM_UNITS + ending + 4;
     if path_room(directory, limit) < name.max(ENGINE_PATH_BELOW_FOLDER) {
         return Err(AppError::Validation(format!(
             "The folder {} has too long a path for LocalSR to save results in it: Windows limits a full path to {} characters. Choose a shorter output folder.",

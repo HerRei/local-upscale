@@ -12275,6 +12275,307 @@ describe('Download status bar, Start, and failures', () => {
   });
 });
 
+/** A host whose snapshot follows what the window saves and selects, as the real one does. */
+function followingHost(base: AppSnapshot): AppSnapshot {
+  const host = structuredClone(base);
+  api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+    host.settings = structuredClone(settings);
+  });
+  api.selectMedia.mockImplementation(async (id: string) => {
+    host.media = host.media.map((media) => ({ ...media, selected: media.id === id }));
+  });
+  api.refreshSnapshot.mockImplementation(async () => structuredClone(host));
+  return host;
+}
+
+describe('Download, then start: only what Start was pressed for', () => {
+  const BEST = 'realplksr_nomoswebphoto_x4';
+
+  /** One photo upscale whose Best model still needs its download, held open until `finish`. */
+  async function pressDownloadThenUpscale(media: MediaItem[], base?: AppSnapshot) {
+    const snapshot = base ?? readySnapshot(media);
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      batch_mode: false,
+      quality: 'best',
+      selected_model_id: BEST,
+    });
+    snapshot.catalog.models.find((model) => model.model_id === BEST)!.installed = false;
+    let finish!: () => void;
+    api.downloadModel.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          finish = () => resolve(undefined);
+        }),
+    );
+    const user = await mountWith(snapshot);
+    const host = followingHost(snapshot);
+    const only = screen.queryByRole('button', { name: /^Only this one$/ });
+    if (only) await user.click(only);
+    else
+      await user.click(screen.getByRole('button', { name: /^Download [\d.]+ MB, then upscale$/ }));
+    await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith(BEST, false));
+    const done = () => {
+      host.catalog.models.find((model) => model.model_id === BEST)!.installed = true;
+      finish();
+    };
+    return { user, host, done };
+  }
+
+  async function expectPressStart(): Promise<void> {
+    const note = () => document.querySelector('.status-detail')?.textContent;
+    // Whichever comes first: a start, or the line that asks for one.
+    await waitFor(() =>
+      expect(
+        api.startJobs.mock.calls.length + api.startEdit.mock.calls.length > 0 ||
+          note() === 'Downloaded. Press Start.',
+      ).toBe(true),
+    );
+    expect(api.startJobs).not.toHaveBeenCalled();
+    expect(api.startEdit).not.toHaveBeenCalled();
+    expect(note()).toBe('Downloaded. Press Start.');
+    expect(document.querySelector('.status-detail')?.getAttribute('role')).toBe('status');
+  }
+
+  it('starts the photo it was pressed for when nothing changed', async () => {
+    const { done } = await pressDownloadThenUpscale([image('first', true), image('second')]);
+    done();
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    const input = api.startJobs.mock.calls[0][0] as StartBatchInput;
+    expect(input.task).toBe('upscale');
+    expect(input.media_ids).toEqual(['first']);
+    expect(document.querySelector('.status-detail')?.textContent).not.toBe(
+      'Downloaded. Press Start.',
+    );
+  });
+
+  it('still starts after another model was chosen during the download', async () => {
+    const { user, done } = await pressDownloadThenUpscale([image('first', true)]);
+    await user.click(screen.getByRole('button', { name: 'Quick' }));
+    done();
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    const input = api.startJobs.mock.calls[0][0] as StartBatchInput;
+    expect(input.media_ids).toEqual(['first']);
+    expect(input.model_id).not.toBe(BEST);
+  });
+
+  it('does not upscale a photo selected during the download', async () => {
+    const { user, done } = await pressDownloadThenUpscale([image('first', true), image('second')]);
+    await user.click(screen.getByRole('button', { name: /^second\.png/ }));
+    done();
+    await expectPressStart();
+  });
+
+  it('does not start a video looked at during the download', async () => {
+    const { user, done } = await pressDownloadThenUpscale([image('photo', true), video('clip')]);
+    await user.click(screen.getByRole('button', { name: /^▶ clip\.mp4/ }));
+    done();
+    await expectPressStart();
+  });
+
+  it('does not start a half-typed edit after switching to Edit during the download', async () => {
+    const { user, done } = await pressDownloadThenUpscale([], editSnapshot(36));
+    await chooseTask(user, /^Edit$/);
+    await user.type(screen.getByLabelText('What to change'), 'Remove the');
+    done();
+    await expectPressStart();
+  });
+});
+
+describe('Presets, recipes and workflows while a run locks the settings', () => {
+  const MODEL = 'realesrgan_x4plus';
+
+  function runningSnapshot(): AppSnapshot {
+    const snapshot = readySnapshot([image('photo', true)]);
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'custom',
+      selected_model_id: MODEL,
+      output_scale: 4,
+      precision: 'fp32',
+      tile_size: 256,
+      halo: 32,
+      safe_memory: false,
+      recipe_pins: ['two'],
+    });
+    snapshot.recipes = [
+      {
+        id: 'two',
+        name: 'Half size',
+        task: 'upscale',
+        model_id: MODEL,
+        output_scale: 2,
+        tile_size: 256,
+        halo: 32,
+        precision: 'fp32',
+        safe_memory: false,
+      } as Recipe,
+    ];
+    snapshot.jobs = [
+      {
+        id: 'job-1',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 10,
+        output_path: '',
+        error: '',
+        created_at: Date.now(),
+        model_id: MODEL,
+        model_label: 'x',
+        elapsed_seconds: 0,
+      } as unknown as JobRecord,
+    ];
+    snapshot.runtime.active_job_id = 'job-1';
+    return snapshot;
+  }
+
+  async function expectLocked(): Promise<void> {
+    const dialog = await screen.findByRole('dialog', { name: 'Settings are locked' });
+    expect(dialog.textContent).toContain('Finish or cancel the run to change settings.');
+  }
+
+  it('a pinned recipe shortcut changes nothing, so Update never offers to overwrite the recipe', async () => {
+    const snapshot = runningSnapshot();
+    const user = await mountWith(snapshot);
+    const host = followingHost(snapshot);
+    api.saveSettings.mockClear();
+    await chooseMenuItem('preset.recipe.two');
+    await expectLocked();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'OK' }));
+    // The queue ends.
+    host.runtime.active_job_id = '';
+    host.jobs = host.jobs.map((job) => ({ ...job, status: 'completed', progress: 100 }));
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Recipes' })).toBeTruthy());
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    expect(screen.queryByRole('button', { name: 'Update “Half size”' })).toBeNull();
+    expect(api.saveRecipe).not.toHaveBeenCalled();
+  });
+
+  it('Quick, Best and a pinned workflow say why nothing changes', async () => {
+    const snapshot = runningSnapshot();
+    const user = await mountWith(snapshot);
+    followingHost(snapshot);
+    api.saveSettings.mockClear();
+    for (const action of ['preset.quick', 'preset.best', 'preset.recipe.workflow.old-scan']) {
+      await chooseMenuItem(action);
+      await expectLocked();
+      await user.click(screen.getByRole('button', { name: 'OK' }));
+    }
+    expect(api.saveSettings).not.toHaveBeenCalled();
+  });
+});
+
+describe('A refresh in flight and a newer settings change', () => {
+  it('keeps the change on screen and in the next save', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    const user = await mountWith(snapshot);
+    await waitFor(() => expect(api.listenForStateChange).toHaveBeenCalled());
+    const hostBefore = structuredClone(snapshot);
+    const saved = api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings | undefined;
+    if (saved) hostBefore.settings = structuredClone(saved);
+    // A refresh asked for just before the click; the host answers it after the click.
+    let answer!: (value: AppSnapshot) => void;
+    api.refreshSnapshot.mockImplementationOnce(
+      () =>
+        new Promise<AppSnapshot>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await waitFor(() => expect(answer).toBeTypeOf('function'));
+    api.saveSettings.mockClear();
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    expect((api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings).fixes).toEqual(['noise']);
+    answer(structuredClone(hostBefore));
+    await tick();
+    await tick();
+    expect((screen.getByRole('checkbox', { name: 'Noise' }) as HTMLInputElement).checked).toBe(
+      true,
+    );
+    await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
+    expect([...(api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings).fixes].sort()).toEqual([
+      'blur',
+      'noise',
+    ]);
+  });
+});
+
+describe('Job progress while a model downloads', () => {
+  it('shows the pulse that waits when a download message comes in, instead of dropping it', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.jobs = [
+      {
+        id: 'j1',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'running',
+        progress: 0,
+        output_path: '',
+        error: '',
+        created_at: 1,
+        model_id: 'localsr_quick_x4_v1',
+        model_label: 'Quick',
+      } as unknown as JobRecord,
+    ];
+    snapshot.runtime.active_job_id = 'j1';
+    await mountWith(snapshot);
+    const emitWorker = api.listenForWorker.mock.calls[0][0] as (message: WorkerEnvelope) => void;
+    const bar = () =>
+      document.querySelector('[aria-label="Job progress"]')?.getAttribute('aria-valuenow');
+    emitWorker({
+      type: 'progress',
+      data: { job_id: 'j1', percentage: 40, completed_tiles: 40, total_tiles: 100 },
+    });
+    // The host reports a download every second, so one always comes within the pulse's wait.
+    emitWorker({
+      type: 'download-progress',
+      data: {
+        model_id: 'seedvr2_3b',
+        downloaded_bytes: 4 * 1024 * 1024,
+        total_bytes: 3e9,
+        progress: 0.1,
+        phase: 'downloading',
+        received_bytes: 4 * 1024 * 1024,
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    await tick();
+    expect(bar()).toBe('40');
+  });
+});
+
+describe('Quick and Best shortcuts in Edit', () => {
+  const radio = (name: 'Quick' | 'Best') =>
+    within(screen.getByRole('radiogroup', { name: 'Quality' })).getByRole('radio', { name });
+
+  it('choose the Quality of an edit model that offers it', async () => {
+    const snapshot = qualitySnapshot(16, ['model', 'file']);
+    await mountWith(snapshot);
+    followingHost(snapshot);
+    expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
+    await chooseMenuItem('preset.best');
+    await waitFor(() => expect(radio('Best').getAttribute('aria-checked')).toBe('true'));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await chooseMenuItem('preset.quick');
+    await waitFor(() => expect(radio('Quick').getAttribute('aria-checked')).toBe('true'));
+  });
+
+  it('say the model has none, instead of asking for a task', async () => {
+    const snapshot = qualitySnapshot(16, ['model', 'file'], 'flux2_klein_4b_q4_0');
+    await mountWith(snapshot);
+    await chooseMenuItem('preset.quick');
+    const dialog = await screen.findByRole('dialog', { name: 'No Quick or Best here' });
+    expect(dialog.textContent).not.toContain('Choose a task');
+  });
+});
+
 describe('Step names', () => {
   it('shows the viewer label, status bar title and plan line marks for a four-step job running step 2, and hides label and marks when another file is selected', async () => {
     const first = image('photo', true);

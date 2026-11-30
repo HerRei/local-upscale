@@ -66,7 +66,7 @@ impl<B: Backend> AwakeGuard<B> {
         self.inner.lock().map(|inner| inner.held).unwrap_or(false)
     }
 
-    #[cfg(all(test, target_os = "macos"))]
+    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
     pub(crate) fn with_backend<R>(&self, f: impl FnOnce(&mut B) -> R) -> R {
         let mut inner = self.inner.lock().expect("stay_awake lock poisoned");
         f(&mut inner.backend)
@@ -347,6 +347,9 @@ mod os {
     enum Message {
         Set(bool),
         Stop,
+        /// The running systemd-inhibit's process id, for the tests.
+        #[cfg(test)]
+        Pid(Sender<Option<u32>>),
     }
 
     pub(crate) struct OsBackend {
@@ -383,6 +386,11 @@ mod os {
                                     stop_inhibit(active.take());
                                 }
                                 Message::Stop => break,
+                                #[cfg(test)]
+                                Message::Pid(reply) => {
+                                    let _ =
+                                        reply.send(active.as_ref().map(|(child, _)| child.id()));
+                                }
                             }
                         }
                         stop_inhibit(active.take());
@@ -393,6 +401,13 @@ mod os {
             }
             self.sender.as_ref()
         }
+
+        #[cfg(test)]
+        pub(crate) fn child_pid(&mut self) -> Option<u32> {
+            let (reply, answer) = mpsc::channel();
+            self.ensure_thread()?.send(Message::Pid(reply)).ok()?;
+            answer.recv().ok().flatten()
+        }
     }
 
     impl Backend for OsBackend {
@@ -400,6 +415,11 @@ mod os {
             if let Some(sender) = self.ensure_thread() {
                 let _ = sender.send(Message::Set(true));
             }
+        }
+
+        fn keep(&mut self) {
+            // systemd-inhibit may have ended or been killed: the thread starts it again.
+            self.acquire();
         }
 
         fn release(&mut self) {
@@ -662,6 +682,39 @@ mod tests {
                 Some(exec)
             );
         }
+    }
+
+    /// systemd-inhibit killed from outside while held: the next ask starts it again, as
+    /// caffeinate does on macOS. Needs systemd-inhibit and a login manager that grants it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_inhibitor_killed_while_held_is_started_again() {
+        let guard = StayAwake::default();
+        guard.update(true, true);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let Some(first) = guard.with_backend(|backend| backend.child_pid()) else {
+            eprintln!("skipped: systemd-inhibit is not available here");
+            return;
+        };
+        if !crate::process_tree::process_is_running(first) {
+            eprintln!("skipped: systemd-inhibit could not take the lock here");
+            return;
+        }
+        std::process::Command::new("kill")
+            .args(["-9", &first.to_string()])
+            .status()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut second = Some(first);
+        while std::time::Instant::now() < deadline && second == Some(first) {
+            guard.update(true, true);
+            second = guard.with_backend(|backend| backend.child_pid());
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let second = second.expect("systemd-inhibit after the restart");
+        assert_ne!(first, second, "systemd-inhibit was not started again");
+        assert!(crate::process_tree::process_is_running(second));
+        guard.update(false, true);
     }
 
     #[cfg(target_os = "macos")]

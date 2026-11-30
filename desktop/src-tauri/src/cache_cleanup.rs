@@ -164,6 +164,23 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
     for base in bases {
         found.extend(entries(base)?);
     }
+    if !clear {
+        // The start-up rule (age, size) never takes a preview the media list or the window
+        // still shows: unreferenced ones were swept when the app opened, so the rule would
+        // only ever hit thumbnails in use. Clear cache still removes them all.
+        let referenced = {
+            let database = lock(&state.database)?;
+            let runtime = lock(&state.runtime)?;
+            crate::preview_cache::referenced_paths(
+                &state.paths.preview_root,
+                &database,
+                Some(&runtime),
+            )?
+        };
+        found.retain(|entry| {
+            !fs::canonicalize(&entry.path).is_ok_and(|path| referenced.contains(&path))
+        });
+    }
     clean_entries(
         found,
         SystemTime::now(),
@@ -351,6 +368,58 @@ mod tests {
             .auto_cache_cleanup = true;
         cleanup_at_start_in(&state, &[dir.path().to_path_buf()]).unwrap();
         assert!(!program.exists());
+    }
+
+    /// B5: the start-up cleanup keeps a preview the media list still uses, however old, and
+    /// removes an old one nothing uses; Clear cache still removes both.
+    #[test]
+    fn startup_cleanup_keeps_previews_still_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(dir.path());
+        let state = crate::state::AppState::from_paths(paths.clone()).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(40 * 86400);
+        let mut saved = Vec::new();
+        for bytes in [b"used-thumb".as_slice(), b"loose-thumb".as_slice()] {
+            let url = crate::preview_cache::save_jpeg_bytes(&paths.preview_root, bytes).unwrap();
+            let file =
+                crate::preview_cache::confined_preview_path(&paths.preview_root, &url).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_accessed(old).set_modified(old))
+                .unwrap();
+            saved.push((url, file));
+        }
+        let (used_url, used_file) = &saved[0];
+        let (_, loose_file) = &saved[1];
+        {
+            let db = crate::state::lock(&state.database).unwrap();
+            db.insert_media("m1", "/a.png", "a.png", "image").unwrap();
+            db.update_media_probe(
+                "/a.png", "image", 100, 100, 1, 0.0, 0.0, used_url, "", "", true, "",
+            )
+            .unwrap();
+        }
+        crate::state::lock(&state.settings)
+            .unwrap()
+            .auto_cache_cleanup = true;
+        cleanup_at_start_in(&state, &[dir.path().to_path_buf()]).unwrap();
+        assert!(used_file.exists(), "a preview in use was deleted at start");
+        assert!(!loose_file.exists());
+        assert_eq!(
+            crate::state::lock(&state.database)
+                .unwrap()
+                .get_media("m1")
+                .unwrap()
+                .unwrap()
+                .preview_data_url,
+            *used_url
+        );
+
+        let remaining = guarded_cleanup(&state, &[dir.path().to_path_buf()], true).unwrap();
+        assert_eq!(remaining, 0);
+        assert!(!used_file.exists());
     }
 
     #[test]

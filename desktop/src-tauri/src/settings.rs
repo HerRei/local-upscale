@@ -139,7 +139,52 @@ fn parse_document(contents: &str) -> Option<SettingsDocument> {
         _ => return None,
     }
     pin_the_first_recipes_of_an_older_file(&mut value);
+    read_automatic_precision(&mut value);
     serde_json::from_value(value).ok()
+}
+
+/// The file field that says the precision is Automatic. LocalSR 0.6 accepts only fp32, fp16
+/// and bf16 and refuses every save and Start with "auto", so the file keeps 0.6's default
+/// (fp32) in `precision` and the choice here. 0.6 ignores the field and drops it when it
+/// saves, so the precision then chosen there is the one this version reads back.
+const AUTOMATIC_PRECISION: &str = "precision_automatic";
+/// What a file written for 0.6 holds in `precision` while the choice is Automatic.
+const PRECISION_FOR_OLDER_VERSIONS: &str = "fp32";
+
+/// The settings and each recipe, where `precision` is stored.
+fn precision_holders(value: &mut Value) -> Vec<&mut serde_json::Map<String, Value>> {
+    let mut holders = Vec::new();
+    for (key, entry) in value.as_object_mut().into_iter().flatten() {
+        match key.as_str() {
+            "ui" => holders.extend(entry.as_object_mut()),
+            "recipes" => holders.extend(
+                entry
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_object_mut),
+            ),
+            _ => {}
+        }
+    }
+    holders
+}
+
+fn write_automatic_precision(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if holder.get("precision").and_then(Value::as_str) == Some("auto") {
+            holder.insert("precision".into(), PRECISION_FOR_OLDER_VERSIONS.into());
+            holder.insert(AUTOMATIC_PRECISION.into(), Value::Bool(true));
+        }
+    }
+}
+
+fn read_automatic_precision(value: &mut Value) {
+    for holder in precision_holders(value) {
+        if holder.remove(AUTOMATIC_PRECISION) == Some(Value::Bool(true)) {
+            holder.insert("precision".into(), "auto".into());
+        }
+    }
 }
 
 /// Before pins, the Presets menu gave its shortcuts to the first recipes in storage order.
@@ -313,7 +358,9 @@ pub fn save(paths: &AppPaths, settings: &UiSettings, recipes: &[Recipe]) -> AppR
         ui,
         recipes: recipes.to_vec(),
     };
-    let bytes = serde_json::to_vec_pretty(&document)?;
+    let mut value = serde_json::to_value(&document)?;
+    write_automatic_precision(&mut value);
+    let bytes = serde_json::to_vec_pretty(&value)?;
     let temporary = paths.settings.with_extension("json.tmp");
     fs::write(&temporary, bytes)?;
     replace_settings_file(&temporary, &paths.settings)?;
@@ -1053,6 +1100,192 @@ mod precision_tests {
         fs::write(&paths.settings, saved_fp32.to_string()).unwrap();
         let (loaded, _) = load(&paths);
         assert_eq!(loaded.precision, "fp32");
+    }
+
+    /// What LocalSR 0.6.4's `validate_settings` (v0.6.4-beta, commands.rs:3613-3712) refuses
+    /// in the stored settings. 0.6.x runs it on every save and every Start, and a recipe's
+    /// values become the settings when it is applied there. A field 0.6.4 does not find
+    /// takes its own default, which passes.
+    fn refused_by_v064(ui: &Value) -> Vec<String> {
+        let text = |key: &str| ui.get(key).and_then(Value::as_str);
+        let number = |key: &str| ui.get(key).and_then(Value::as_u64);
+        let one_of = |key: &str, allowed: &[&str]| text(key).is_none_or(|v| allowed.contains(&v));
+        let within = |key: &str, range: std::ops::RangeInclusive<u64>| {
+            number(key).is_none_or(|v| range.contains(&v))
+        };
+        let mut refused = Vec::new();
+        let mut check = |ok: bool, what: &str| {
+            if !ok {
+                refused.push(what.to_owned());
+            }
+        };
+        let stages = ui["fix_stages"].as_array().cloned().unwrap_or_default();
+        let mut fixes = std::collections::HashSet::new();
+        check(
+            stages.len() <= 4
+                && stages.iter().all(|stage| {
+                    let fix = stage["fix"].as_str().unwrap_or_default();
+                    ["blur", "jpeg", "noise", "colour"].contains(&fix)
+                        && fixes.insert(fix.to_owned())
+                        && stage["model_id"].as_str().unwrap_or_default().len() <= 64
+                }),
+            "fix_stages",
+        );
+        check(
+            number("interface_scale").is_none_or(|v| [100, 110, 125].contains(&v)),
+            "interface_scale",
+        );
+        check(
+            one_of("task", &["", "upscale", "denoise", "edit", "video"]),
+            "task",
+        );
+        check(
+            one_of("video_task", &["", "upscale", "denoise"]),
+            "video_task",
+        );
+        check(
+            number("edit_max_dimension").is_none_or(|v| [512, 768, 1024].contains(&v))
+                && within("edit_steps", 0..=60)
+                && within("edit_seed", 0..=i32::MAX as u64)
+                && text("edit_model_id").is_none_or(|v| v.len() <= 64),
+            "edit",
+        );
+        let custom = &ui["custom_edit_model"];
+        check(
+            [
+                "diffusion_path",
+                "text_encoder_path",
+                "vision_path",
+                "vae_path",
+            ]
+            .iter()
+            .all(|key| custom[key].as_str().is_none_or(|v| v.len() <= 4096)),
+            "custom_edit_model",
+        );
+        let chips = ui["fixes"].as_array().cloned().unwrap_or_default();
+        check(
+            one_of("quality", &["", "quick", "best", "custom"])
+                && one_of("content", &["", "photo", "illustration"])
+                && chips.len() <= 5
+                && chips.iter().all(|fix| {
+                    ["noise", "jpeg", "blur", "colour", "faces"]
+                        .contains(&fix.as_str().unwrap_or_default())
+                })
+                && ui["preset_pins"]
+                    .as_object()
+                    .is_none_or(|pins| pins.len() <= 64),
+            "quality, content, fixes or preset_pins",
+        );
+        let mac = cfg!(target_os = "macos");
+        let format = text("output_format").unwrap_or("png");
+        let container = text("video_container").unwrap_or("mp4");
+        let codec = text("video_codec").unwrap_or("auto");
+        check(
+            ["png", "jpg", "tif", "webp"].contains(&format) || (format == "heic" && mac),
+            "output_format",
+        );
+        check(
+            ["mp4", "mkv"].contains(&container) || (container == "mov" && mac),
+            "video_container",
+        );
+        check(
+            ["auto", "av1", "vp9", "ffv1", "h264", "hevc"].contains(&codec)
+                || (codec == "prores" && mac),
+            "video_codec",
+        );
+        check(
+            one_of("video_hdr_mode", &["tone_map", "preserve"]),
+            "video_hdr_mode",
+        );
+        check(one_of("precision", &["fp32", "fp16", "bf16"]), "precision");
+        check(
+            one_of(
+                "video_interpolation",
+                &["off", "x2", "x4", "fps60", "fps120"],
+            ) && one_of(
+                "video_interpolation_order",
+                &["after_upscale", "before_upscale"],
+            ),
+            "video_interpolation",
+        );
+        check(codec != "ffv1" || container == "mkv", "ffv1 needs mkv");
+        check(
+            container != "mov" || ["hevc", "prores"].contains(&codec),
+            "mov holds hevc or prores",
+        );
+        check(codec != "prores" || container == "mov", "prores needs mov");
+        check(
+            text("external_ffmpeg_path").is_none_or(|v| v.len() <= 4096),
+            "external_ffmpeg_path",
+        );
+        check(
+            within("output_scale", 1..=8)
+                && within("tile_size", 32..=2048)
+                && within("halo", 0..=256)
+                && within("deflicker_window", 1..=9)
+                && within("video_crf", 0..=51)
+                && within("jpeg_quality", 1..=100)
+                && within("face_fidelity", 0..=100)
+                && number("video_target_resolution")
+                    .is_none_or(|v| [0, 256, 512, 720, 1080, 1440, 2160].contains(&v)),
+            "numeric ranges",
+        );
+        refused
+    }
+
+    fn recipe(id: &str, precision: &str) -> Recipe {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "task": "upscale", "model_id": "m", "output_scale": 2,
+            "tile_size": 256, "halo": 16, "precision": precision, "safe_memory": false
+        }))
+        .unwrap()
+    }
+
+    /// B14: going back to 0.6.x after 0.7.0 must not break every save and Start. Automatic
+    /// is stored as 0.6's fp32 plus a field only this version reads, for the settings and
+    /// for each recipe, and comes back as Automatic here.
+    #[test]
+    fn a_file_saved_with_automatic_precision_passes_the_v064_settings_rules() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (settings, _) = load(&paths);
+        assert_eq!(settings.precision, "auto");
+        let recipes = [recipe("a", "auto"), recipe("h", "fp16")];
+        save(&paths, &settings, &recipes).unwrap();
+
+        let written: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        assert_eq!(refused_by_v064(&written["ui"]), Vec::<String>::new());
+        for recipe in written["recipes"].as_array().unwrap() {
+            // Applying a recipe in 0.6.x copies its precision into the settings.
+            let mut applied = written["ui"].clone();
+            applied["precision"] = recipe["precision"].clone();
+            assert_eq!(refused_by_v064(&applied), Vec::<String>::new());
+        }
+
+        let (loaded, loaded_recipes) = load(&paths);
+        assert_eq!(loaded.precision, "auto");
+        assert_eq!(loaded_recipes[0].precision, "auto");
+        assert_eq!(loaded_recipes[1].precision, "fp16");
+    }
+
+    /// A file 0.6.x saved again has no Automatic field: the precision chosen there stays.
+    #[test]
+    fn a_precision_chosen_in_v06_after_a_downgrade_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(root.path());
+        let (settings, _) = load(&paths);
+        save(&paths, &settings, &[]).unwrap();
+        let mut written: Value =
+            serde_json::from_str(&fs::read_to_string(&paths.settings).unwrap()).unwrap();
+        // 0.6.x drops fields it does not know when it saves.
+        written["ui"]
+            .as_object_mut()
+            .unwrap()
+            .remove("precision_automatic");
+        written["ui"]["precision"] = "fp16".into();
+        fs::write(&paths.settings, written.to_string()).unwrap();
+        assert_eq!(load(&paths).0.precision, "fp16");
     }
 }
 

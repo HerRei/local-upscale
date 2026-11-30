@@ -1278,6 +1278,69 @@ fn a_dispatched_batch_shows_its_first_photo_and_keeps_the_others_queued() {
     lock(&state.worker.cancellation).unwrap().finish().unwrap();
 }
 
+/// B13: when the shown photo of a batch ends, its id is taken before the next photo is shown;
+/// a Start, Retry on CPU or Resume in that gap must not send another job over the batch.
+#[test]
+fn nothing_is_dispatched_between_the_shown_batch_photo_ending_and_the_next_one_showing() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    assert!(begin_dispatch(&state, true).unwrap());
+    assert!(receiver.try_recv().is_ok());
+    // The first half of the shown photo's end: the active id is gone, the batch is not.
+    apply_job_envelope(
+        &state,
+        &envelope(
+            "job_completed",
+            json!({"job_id": "a", "output_path": "/out/a.png"}),
+        ),
+    )
+    .unwrap();
+    assert!(lock(&state.runtime).unwrap().active_job_id.is_empty());
+    assert!(!begin_dispatch(&state, true).unwrap());
+    assert!(
+        receiver.try_recv().is_err(),
+        "a job was sent over the batch"
+    );
+    assert_eq!(
+        lock(&state.runtime).unwrap().active_batch_job_ids,
+        ["a", "b", "c"]
+    );
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+/// B13: a dispatcher that found the engine free and then waited for the cancellation lock
+/// checks again once it has it, instead of preparing over what started meanwhile.
+#[test]
+fn a_dispatcher_checks_again_after_waiting_for_the_cancellation_lock() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = batch_state(directory.path());
+    ready_for_batches(&state);
+    let (sender, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sender);
+    let held = lock(&state.worker.cancellation).unwrap();
+    let dispatcher = {
+        let state = Arc::clone(&state);
+        std::thread::spawn(move || begin_dispatch(&state, false).unwrap())
+    };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // Meanwhile a batch holds the engine, between two of its photos.
+    lock(&state.runtime).unwrap().active_batch_job_ids = vec!["x".into(), "y".into()];
+    drop(held);
+    assert!(!dispatcher.join().unwrap());
+    assert!(
+        receiver.try_recv().is_err(),
+        "a job was sent over the batch"
+    );
+    assert_eq!(status(&state, "a"), "queued");
+    assert_eq!(
+        lock(&state.runtime).unwrap().active_batch_job_ids,
+        ["x", "y"]
+    );
+}
+
 #[test]
 fn a_queued_job_naming_an_unapproved_checkpoint_fails_and_the_next_runs_without_the_permission() {
     let directory = tempfile::tempdir().unwrap();

@@ -5739,6 +5739,47 @@ fn benchmark_preset_candidates_pick_quick_and_best_from_catalog() {
     assert_eq!(picks[1].1.model_id, "realplksr_nomoswebphoto_x4");
 }
 
+/// B17: a second benchmark (or one asked for while a batch photo is between two pictures)
+/// is refused before it touches the running work's cancellation and scratch bookkeeping.
+#[test]
+fn a_benchmark_asked_for_while_work_runs_leaves_that_work_s_cancellation_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = Arc::new(AppState::from_paths(AppPaths::under(directory.path())).unwrap());
+    let checkpoint = directory.path().join("model.pth");
+    fs::write(&checkpoint, "weights").unwrap();
+    for model in &mut lock(&state.catalog).unwrap().models {
+        if model.model_id == "localsr_quick_x4_v1" {
+            model.installed = true;
+            model.installed_path = Some(checkpoint.to_string_lossy().into_owned());
+        }
+    }
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "0".into(),
+        features: vec![BENCHMARK_FEATURE.into()],
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    for (active, batch) in [("benchmark-running", vec![]), ("", vec!["b".to_string()])] {
+        {
+            let mut runtime = lock(&state.runtime).unwrap();
+            runtime.worker = "ready".into();
+            runtime.active_job_id = active.into();
+            runtime.active_batch_job_ids = batch;
+        }
+        lock(&state.worker.cancellation).unwrap().job_id = "running".into();
+        let error = start_benchmark_checked(&state).unwrap_err();
+        assert!(
+            error.to_string().contains("wait for the current work"),
+            "{error}"
+        );
+        assert_eq!(lock(&state.worker.cancellation).unwrap().job_id, "running");
+        assert_eq!(lock(&state.runtime).unwrap().active_job_id, active);
+    }
+}
+
 #[test]
 fn stage_params_and_masks_are_forwarded_and_gated_by_engine_feature() {
     use crate::types::FixStageSelection;
@@ -9008,6 +9049,66 @@ pub(crate) mod edit_batches {
             .collect()
     }
 
+    /// B17: an Edit result's name is cut as Start cuts it, so a long or CJK source name
+    /// does not fail at save after minutes of work.
+    #[test]
+    fn a_long_source_name_gets_an_edit_result_name_that_fits() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = edit_state(directory.path());
+        // 80 CJK characters: 240 bytes, a name the file system takes.
+        let stem = "写".repeat(80);
+        let path = directory.path().join(format!("{stem}.png"));
+        fs::write(&path, b"media").unwrap();
+        state.grants.grant_media_file(&path);
+        {
+            let path = path.to_string_lossy().into_owned();
+            let db = lock(&state.database).unwrap();
+            db.insert_media("long", &path, "long.png", "image").unwrap();
+            db.update_media_probe(&path, "image", 512, 512, 1, 0.0, 0.0, "", "", "", false, "")
+                .unwrap();
+        }
+        start_edit_checked(&state, edit_input(&["long"])).unwrap();
+        let (_, request) = queued(&state).pop().unwrap();
+        let output = PathBuf::from(request["data"]["output_path"].as_str().unwrap());
+        let name = output.file_name().unwrap().to_str().unwrap().to_owned();
+        assert!(
+            name.len() <= MAX_FILE_NAME_BYTES,
+            "{} bytes: {name}",
+            name.len()
+        );
+        let id = request["data"]["job_id"].as_str().unwrap();
+        assert!(name.starts_with("写写"), "{name}");
+        assert!(
+            name.ends_with(&format!("_localsr_edit_{}.png", &id[..8])),
+            "{name}"
+        );
+    }
+
+    /// Where paths are limited (Windows' MAX_PATH), an Edit result fits the whole path, and a
+    /// folder with no room for one is refused before anything is queued.
+    #[test]
+    fn an_edit_result_fits_a_limited_path_and_a_folder_without_room_is_refused() {
+        let folder = PathBuf::from(format!("C:\\{}", "f".repeat(150)));
+        let id = "0123456789abcdef";
+        let output = edit_output_path(
+            &folder,
+            &format!("/in/{}.png", "n".repeat(200)),
+            id,
+            Some(260),
+        );
+        let units = output.to_string_lossy().encode_utf16().count();
+        assert!(units < 260, "{units} units: {}", output.display());
+        assert!(output
+            .to_string_lossy()
+            .ends_with("_localsr_edit_01234567.png"));
+        assert!(check_room_for_ending(&folder, EDIT_NAME_ENDING.len() + 8, Some(260)).is_ok());
+        let deep = PathBuf::from(format!("C:\\{}", "f".repeat(220)));
+        let error = check_room_for_ending(&deep, EDIT_NAME_ENDING.len() + 8, Some(260))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("too long a path"), "{error}");
+    }
+
     #[test]
     fn three_photos_queue_three_edits_in_list_order_with_one_prompt_and_seed() {
         let directory = tempfile::tempdir().unwrap();
@@ -9557,6 +9658,40 @@ mod kandinsky {
             .iter()
             .find(|stage| stage["role"] == "primary")
             .unwrap()
+    }
+
+    /// Lock order (B6): `prepare_start_input` holds `catalog` and then takes `engine`, so the
+    /// send-time check of a queued bundle job must never wait for `catalog` while it holds
+    /// `engine`. Here the test holds `catalog`, the check runs on another thread, and `engine`
+    /// must stay free while that check waits; with the old order it stayed taken (a deadlock
+    /// with Start, the estimate or Try others).
+    #[test]
+    fn the_send_time_bundle_check_never_holds_the_engine_while_it_waits_for_the_catalog() {
+        let (_directory, state, _bundle) = kandinsky_state(true);
+        let request = serde_json::json!({
+            "type": "job_request",
+            "data": {"stages": [{"kind": "upscale", "role": "primary", "model_id": Q8}]},
+        });
+        std::thread::scope(|scope| {
+            let catalog = lock(&state.catalog).unwrap();
+            let check = scope.spawn(|| queued_engine_refusal(&state, &request));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            let mut engine_free = false;
+            while std::time::Instant::now() < deadline {
+                if state.engine.try_lock().is_ok() {
+                    engine_free = true;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            drop(catalog);
+            assert_eq!(check.join().unwrap(), None);
+            assert!(
+                engine_free,
+                "the check held engine while it waited for catalog"
+            );
+        });
     }
 
     #[test]

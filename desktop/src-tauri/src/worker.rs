@@ -973,8 +973,14 @@ std::thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
+/// Whether a job or photo batch holds the engine. A batch's ids stay set while the shown
+/// photo has ended and the next is not yet shown (`take_active_job`, then `leave_batch`).
+fn engine_busy(runtime: &RuntimeStatus) -> bool {
+    !runtime.active_job_id.is_empty() || !runtime.active_batch_job_ids.is_empty()
+}
+
 fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
-    if !lock(&state.runtime)?.active_job_id.is_empty() {
+    if engine_busy(&*lock(&state.runtime)?) {
         return Ok(Dispatch::Idle);
     }
     if state.worker.queue_paused.load(Ordering::SeqCst) {
@@ -1044,7 +1050,16 @@ fn dispatch_once(state: &Arc<AppState>, batches: bool) -> AppResult<Dispatch> {
     }
     crate::commands::withdraw_unapproved_checkpoint_permission(&mut message);
     let first = ids[0].clone();
-    let prepared = lock(&state.worker.cancellation)?.prepare(&first, &mut message);
+    let prepared = {
+        // Lock order: cancellation before runtime. The engine reader may hold `cancellation`
+        // while a job ends; once it lets go, a job or batch may hold the engine again, and
+        // `prepare` would replace that run's scratch bookkeeping.
+        let mut cancellation = lock(&state.worker.cancellation)?;
+        if engine_busy(&*lock(&state.runtime)?) {
+            return Ok(Dispatch::Idle);
+        }
+        cancellation.prepare(&first, &mut message)
+    };
     if let Err(error) = prepared {
         // The first job's output folder cannot be used (an ejected drive, a folder
         // that is read-only): that job fails on its own and must not hold up the queue.
