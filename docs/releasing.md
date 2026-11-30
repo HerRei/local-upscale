@@ -72,6 +72,14 @@ source, and writes `beta.json`, `release.json` and `SHA256SUMS` under
 entries: the updater strips the bundle name from every path, so a hidden
 `._LocalSR.app` entry becomes an empty path and the install fails.
 
+PyInstaller links each library of a package from the top of the engine folder
+(`libtorch_cpu.dylib` to `torch/lib/libtorch_cpu.dylib`). Tauri's bundler copies a link as a second
+file, and the engine payload has to archive it as a regular file (every updater since 0.4.0
+refuses another entry type), so the spec runs `scripts/collapse_engine_links.py` on macOS: it keeps
+one real file at the top, turns its rpath around, signs it ad hoc again and fails the build if a
+dependency stops resolving. `av/` and `cv2/` stay as they are because the codec policy judges
+them by their package path. Never put a symlink in the engine folder that ships as a tar.
+
 The disk image opens as one Finder window with LocalSR on the left, the
 Applications shortcut on the right and an arrow between them.
 `scripts/make_macos_dmg.py` builds it with dmgbuild (the `macos-release` extra:

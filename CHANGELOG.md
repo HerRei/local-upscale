@@ -2,6 +2,10 @@
 
 ## [0.7.0-beta] - Unreleased
 
+- **A smaller Mac download.** The Mac engine held PyTorch's and NumPy's largest libraries twice
+  (once where the package keeps them and once at the top of the engine folder), so every
+  installed copy took about 500 MB more disk and every download about 150 MB more. Each
+  library is now one file. Nothing else about the engine changes.
 - **Face models with unclear rights are gone.** The two face-tuned HAT checkpoints (HAT-S Face and
   HAT-L Face) are no longer in the model library, are never downloaded and no longer pair with a
   stock HAT model, because we could not verify the rights to their weights. A copy you downloaded

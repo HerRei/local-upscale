@@ -370,6 +370,23 @@ if sys.platform == "darwin" and find_spec("mlx") is not None:
     metallib.replace(internal / "mlx.metallib")
     print("Moved mlx.metallib next to the libmlx.dylib that Python loads")
 
+# PyInstaller collects a package's libraries where the package keeps them and links each from
+# the top of _internal (libtorch_cpu.dylib -> torch/lib/libtorch_cpu.dylib). The app bundler
+# copies a link as a second file, and the engine payload has to archive it as a regular file
+# (every updater since 0.4.0 refuses another entry type), so each large library was shipped
+# and installed twice: ~520 MB unpacked, ~150 MB compressed. scripts/collapse_engine_links.py
+# keeps one real file at the top, fixes its rpath and signature, and fails the build if a
+# dependency that resolved before does not any more.
+if sys.platform == "darwin":
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import collapse_engine_links
+
+    collapsed = collapse_engine_links.collapse_and_check(Path(DISTPATH) / "engine" / "_internal")
+    print(
+        f"Kept one file for {collapsed['moved']} libraries "
+        f"({collapsed['bytes'] / 1e6:.0f} MB not duplicated)"
+    )
+
 # Fail the build if any bundled media component falls outside the codec policy
 # (GPL/patent-licensed codecs such as x264, x265, H.264, HEVC or AAC). Private,
 # never-distributed preview builds may opt out explicitly.
