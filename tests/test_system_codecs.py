@@ -1042,13 +1042,13 @@ def route_bridge(request, kind: str | None) -> MediaBridge | None:
     return None
 
 
-def tone_source(tmp_path: Path, audio: str) -> Path:
+def tone_source(tmp_path: Path, audio: str, size: tuple[int, int] = (48, 32)) -> Path:
     """A VP9 clip with ``aac-mp4`` (AAC in MP4, which Matroska refuses by its MP4 tag),
     ``aac-mkv`` (AAC in Matroska, which the system codecs cannot read) or ``aac+opus`` (a
     44.1 kHz AAC main track, then a 48 kHz Opus track). LocalSR's runtime decodes no AAC."""
     from test_video_timing import ffmpeg
 
-    video = make_vfr(tmp_path / "video.mp4")
+    video = make_vfr(tmp_path / "video.mp4", width=size[0], height=size[1])
     tone = aac_tone(tmp_path / "tone.mp4")
     source = tmp_path / ("source.mkv" if audio == "aac-mkv" else "source.mp4")
     if audio == "aac+opus":
@@ -1151,7 +1151,9 @@ def test_master_route_keeps_copyable_audio(request, tmp_path, runtime, kind, tri
 
     from localsr.core.video_pipeline import VideoJobConfig, run_video_job
 
-    source = tone_source(tmp_path, "aac-mp4")
+    # libx265 3.5 (Ubuntu 24.04's FFmpeg) aborts on about half of its runs with frames
+    # smaller than one 64 px coding block; none at 64 x 64.
+    source = tone_source(tmp_path, "aac-mp4", size=(64, 64))
     warnings: list[str] = []
     result = run_video_job(
         VideoJobConfig(

@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.6.4-beta] - Unreleased
+## [0.6.4-beta] - 2026-11-30
 
 A hotfix for 0.6.3.
 
