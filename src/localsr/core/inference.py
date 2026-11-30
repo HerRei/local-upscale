@@ -15,6 +15,7 @@ import torch.nn.functional as F
 from .memory_errors import DeviceOutOfMemoryError
 from .model_catalog import file_stamp
 from .output_writer import OutputWriter
+from .tile_statistics import TileStatistics, has_group_norm, sample_tiles
 from .tiling import generate_tiles, make_tile
 
 
@@ -413,6 +414,8 @@ class InferenceEngine:
         # Neural Engine. Jobs set this from the user's setting; benchmarks
         # measure PyTorch and turn it off.
         self.neural_engine_enabled = True
+        # Whether the model the last load_model call set up runs as a PyTorch model.
+        self._torch_route = True
         self.status_callback: Callable[[str], None] | None = None
         # Sentences a backend wants on the finished result (a route it gave up).
         self.notes: list[str] = []
@@ -519,11 +522,19 @@ class InferenceEngine:
         if onnx_route is None and device.type == "mps" and self.neural_engine_enabled:
             from .coreml_runtime import coreml_units_for
 
-            coreml_units = coreml_units_for(architecture)
+            # A model that shares the photo's statistics runs on PyTorch: a compiled program
+            # cannot take them.
+            coreml_units = (
+                ()
+                if getattr(model_info, "shared_tile_statistics", False)
+                else coreml_units_for(architecture)
+            )
             if not coreml_units and architecture == "DDColor" and self.status_callback is not None:
                 self.status_callback(
                     "DDColor does not run on the Neural Engine, so it runs on the Apple GPU."
                 )
+        # Only a PyTorch model's group norms can be steered (not an ONNX or Core ML program).
+        self._torch_route = onnx_route is None and not coreml_units
         precision, auto_fp16 = resolve_precision(
             precision_str,
             "cpu" if onnx_route is not None else device.type,
@@ -1276,6 +1287,56 @@ class InferenceEngine:
             writer.cleanup()
             raise
 
+    def _group_statistics(self, model, model_info) -> TileStatistics | None:
+        """The statistics holder of a model that shares the photo's statistics across tiles
+        (the catalog says so) and runs on PyTorch, where its group norms can be steered."""
+        torch_model = model if isinstance(model, torch.nn.Module) else getattr(model, "model", None)
+        if (
+            not self._torch_route
+            or not getattr(model_info, "shared_tile_statistics", False)
+            or not isinstance(torch_model, torch.nn.Module)
+            or not has_group_norm(torch_model)
+        ):
+            return None
+        return TileStatistics(torch_model)
+
+    def _read_group_statistics(
+        self,
+        statistics: TileStatistics,
+        tiles: list,
+        img_tensor: torch.Tensor,
+        model_info,
+        device: torch.device,
+        precision: torch.dtype,
+        halo: int,
+        model,
+        cancel_event: threading.Event,
+    ) -> None:
+        """Run tiles spread over the photo to read its group-norm statistics, then let every
+        tile of the real run use them. The pictures of these tiles are discarded."""
+        statistics.collect()
+        try:
+            for tile in sample_tiles(tiles):
+                if cancel_event.is_set():
+                    raise InterruptedError("Cancelled")
+                try:
+                    self.run_tile(
+                        tile,
+                        img_tensor,
+                        model_info,
+                        device,
+                        precision,
+                        halo,
+                        model,
+                        cancel_event=cancel_event,
+                    )
+                except InterruptedError:
+                    raise InterruptedError("Cancelled") from None
+            statistics.freeze()
+        except BaseException:
+            statistics.local()
+            raise
+
     def process_image(
         self,
         img_data: dict,
@@ -1331,6 +1392,7 @@ class InferenceEngine:
             dtype=out_dtype,
             temporary_directory=temporary_directory,
         )
+        statistics = self._group_statistics(model, model_info)
         try:
             while current_tile_size >= min_tile_size:
                 try:
@@ -1338,6 +1400,18 @@ class InferenceEngine:
                     total_tiles = len(tiles)
                     self.prepare_tiles(current_tile_size, halo)
                     finished: list[tuple[int, int, int, int]] = []
+                    if statistics is not None and total_tiles > 1:
+                        self._read_group_statistics(
+                            statistics,
+                            tiles,
+                            img_tensor,
+                            model_info,
+                            device,
+                            precision,
+                            halo,
+                            model,
+                            cancel_event,
+                        )
 
                     for i, t in enumerate(tiles):
                         if cancel_event.is_set():
@@ -1444,3 +1518,6 @@ class InferenceEngine:
         except Exception:
             writer.cleanup()
             raise
+        finally:
+            if statistics is not None:
+                statistics.local()

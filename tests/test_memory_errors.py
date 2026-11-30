@@ -227,3 +227,29 @@ def test_reflections_running_out_names_the_reflections_size_not_tiles_or_scale(d
         f"Reflections ran out of {what}. Choose a smaller size in the Reflections row."
     )
     assert "during dereflect" not in message and "tile size" not in message
+
+
+def test_remove_background_does_not_advise_what_cannot_help_it():
+    """The matte is one fixed 1024 px pass: Safe memory mode gives the GPU a smaller share (and
+    made this step fail in a fresh worker), and tile size and output scale are not used."""
+    stage = PipelineStage(
+        kind="remove_background",
+        step_id="remove_background",
+        model_id="birefnet_general",
+        model_path="/birefnet.safetensors",
+    )
+    for raw in (RuntimeError(MPS_TEXT), RuntimeError(CUDA_TEXT)):
+        wrapped = PipelineStageError(stage, str(raw))
+        wrapped.__cause__ = raw
+        message = failure_fields(wrapped, None)["error_message"]
+        assert message.startswith("Remove background ran out of graphics memory.")
+        assert "Close other apps" in message
+        assert "Turn on Safe memory mode" not in message
+        assert_plain(message)
+
+
+def test_another_step_keeps_the_tile_advice():
+    stage = PipelineStage(kind="upscale", model_id="m", model_path="/m.pth", role="primary")
+    wrapped = PipelineStageError(stage, MPS_TEXT)
+    wrapped.__cause__ = RuntimeError(MPS_TEXT)
+    assert "Turn on Safe memory mode" in failure_fields(wrapped, None)["error_message"]

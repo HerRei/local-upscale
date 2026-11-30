@@ -27,6 +27,14 @@ _EDIT_OUT_OF_MEMORY = re.compile(
 )
 # The step id of Reflections (dereflect.STEP_ID), which runs in the editing runtime.
 DEREFLECT_STEP = "dereflect"
+# The step id of Remove background: BiRefNet makes the matte in one forward pass at a fixed
+# 1024 px (about 6 GiB), whatever the photo's size, tile size or output scale.
+BACKGROUND_STEP = "remove_background"
+BACKGROUND_OUT_OF_MEMORY_MESSAGE = (
+    "Remove background ran out of graphics memory. Close other apps that use the GPU and "
+    "try again. Safe memory mode, a smaller tile size or output scale do not help: the matte "
+    "is always made in one 1024 px pass."
+)
 EDIT_OUT_OF_MEMORY_MESSAGE = (
     "Not enough memory for this size. Choose a smaller size or let LocalSR "
     "place the models automatically."
@@ -111,6 +119,12 @@ def memory_failure_message(
         return f"Reflections ran out of {what}. Choose a smaller size in the Reflections row."
     if not raw and gave_up is None:
         return None
+    if not video and any(
+        getattr(getattr(link, "stage", None), "step_id", "") == BACKGROUND_STEP
+        for link in _chain(error)
+    ):
+        # Safe memory mode gives the GPU a smaller share, which this pass does not fit in.
+        return BACKGROUND_OUT_OF_MEMORY_MESSAGE
     if gave_up is not None and gave_up.device_type == "cpu":
         what = "LocalSR ran out of memory"
     else:

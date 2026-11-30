@@ -71,9 +71,10 @@ one. The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in par
   CUDA or ROCm. H.264, HEVC and AAC decode and encode through the system codecs
   ([media formats](licensing-media.md)).
 - **Neural Engine (Core ML).** On Apple Silicon, SPAN, Real-ESRGAN (RRDBNet) and
-  FBCNN run through Core ML on the Neural Engine, and RealPLKSR runs on the GPU
-  through Core ML, whose program is faster than MPS for it. Every other model keeps
-  MPS: HAT, SwinIR and NAFNet produce broken FP16 output and SCUNet does not convert.
+  FBCNN run through Core ML on the Neural Engine, and the RealPLKSR upscalers run on the GPU
+  through Core ML, whose program is faster than MPS for them. The RealPLKSR denoiser keeps
+  MPS, because its tiles share the whole photo's group-norm statistics, which a compiled
+  program cannot take. Every other model keeps MPS: HAT, SwinIR and NAFNet produce broken FP16 output and SCUNet does not convert.
   The first job with a model and tile size converts the checkpoint into an FP16 Core
   ML program (1 to 40 seconds and up to about 4 GB of memory for RealPLKSR on an M1
   Pro), compiles it and caches it in
