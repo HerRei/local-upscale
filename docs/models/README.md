@@ -121,8 +121,10 @@ at 768 × 768 and blended back with a triangular window. A photo whose short edg
 is enlarged to it first. The step runs in the editing runtime that comes with LocalSR, one run
 per tile, under the same memory guard as Edit, and needs a graphics card with 16 GB of memory
 for Large, 12 GB for Medium and 8 GB for Small (where part of the model streams from system
-memory). On a Mac, Small needs 16 GB of memory and Medium 24 GB (measured on an M1 Pro); Large
-has not been measured on a Mac and is not offered there. The result keeps the photo's size, bit
+memory). On a Mac, Small and Medium need 16 GB of memory (measured on a 16 GB M1 Pro: the runtime
+streams the weights from the file, so a tile took the same time with a memory limit of 2.1 and
+of 7.85 GB and LocalSR gives it 4.2 GB); Large has not been measured on a Mac and is not
+offered there. The result keeps the photo's size, bit
 depth, colour profile, metadata and transparency. Measured on a 16 GB RX 9060 XT: about 11 to 12
 seconds per tile with every size; on a 16 GB M1 Pro about 2 minutes 40 seconds per tile, most of
 it the VAE on the CPU.
@@ -169,12 +171,23 @@ the first time and 34 seconds after, on an RX 9060 XT); later runs are fast.
 
 **SeedVR2 7B Q4 and 7B Sharp Q4** are the larger SeedVR2 model as 4.8 GB Q4_K_M
 downloads. 7B Sharp is ByteDance's crisper checkpoint of the same 7B model; both
-need the same memory. On an AMD RX 9060 XT (16 GB) with the app's low-memory plan,
-7B Q4 ran a 1080p clip within an 8 GiB graphics-memory cap and needed 11.3 GiB of
-system memory (3B Q4: 6.6 GiB). Per frame it took TODO(7b-measure) seconds (3B Q4:
-about 22) and 7B Sharp TODO(7b-measure) seconds; against the 3B,
-TODO(7b-measure: what the comparison showed). Single measurements of one clip, not a
-guarantee for yours.
+need the same memory. The figures are single measurements of a short test clip at a 1080p
+target unless noted. On an AMD RX 9060 XT (16 GB) with the app's low-memory plan and a 29-frame
+clip, 7B Q4 needed 5.8 GiB of graphics memory (an 8 GiB cap holds) and 11.3 GiB of system
+memory (3B Q4: 5.6 and 7.1 GiB), and took 22.4 seconds per new frame (7B Sharp Q4: 22.7; 3B Q4:
+22.1), so on that card the larger model costs memory, not time. On a 16 GB Apple M1 Pro, with a
+13-frame clip of 480 × 270 pixels, both 7B sizes ran out of memory at 1080p. At 1280 × 720 they
+finished at about 51 seconds per new frame (3B Q4: 43 seconds), with a peak of 7.4 GiB and heavy
+swapping, and at 1600 × 900 the 7B took about 77 seconds per new frame with a peak of 9.3 GiB,
+also swapping heavily. The 3B Q4 at 1080p took about 93 seconds per new frame on that Mac
+(6.6 to 7.2 GiB; about 59 seconds per frame in an earlier 5-frame clip). The AMD seconds per frame
+are not the Mac's: different device and clip. LocalSR lists 24 GB as the smallest Mac for the 7B
+sizes; no 24 GB Mac was measured.
+
+Looking at 100 % crops of three frames (the 4th, 14th and 24th) of the 29-frame clip, input next
+to 3B, 7B and 7B Sharp: on this clip the 7B and the 3B look nearly the same, and 7B Sharp has
+slightly crisper edges. That is one clip and a small difference; the 7B sizes cost more download
+and memory, and on this clip bought little.
 
 Optional frame interpolation uses **RIFE 4.26**, a separate approximately 25 MB
 download, with the frame-by-frame engine. Its code and weights are MIT licensed;

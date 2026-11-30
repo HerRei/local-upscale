@@ -58,15 +58,22 @@ DISCRETE_ACTIVATIONS = int(0.66 * GIB)
 # The least free graphics memory the step starts with. Weights that do not fit stream from
 # system memory (--offload-to-cpu with --max-vram), slower: the Q8_0 master ran so on that card.
 MIN_FREE_VRAM = 4 * GIB
-# Peak physical footprint of sd-cli for one 768 px tile on a Mac with Apple silicon, per bundle.
-# Only measurements go here; a bundle without one does not run on a Mac, its catalog entry has
-# no min_unified_memory_gb, and with no entry at all the engine does not list the step there.
-# Measured on a 16 GB M1 Pro (Metal, VAE on the CPU, 29 November 2026): Q2 7.40-7.47 GiB over
-# eight tiles of five photos, about 161 s a tile (VAE encode 44 s, the model 44 s, decode 72 s);
-# Q3 9.56 GiB, 172 s. With the VAE on the GPU a tile took 668 s, so it stays on the CPU here.
+# The memory budget one 768 px tile runs with on a Mac with Apple silicon, per bundle: the
+# engine passes it to sd-cli as --max-vram (UNIFIED_MARGIN times it, 4.2 GiB), and sd-cli's peak
+# physical footprint follows it (within 0.05 GiB). It is not the bundle's own peak: the weights
+# stream from the memory-mapped file, so a smaller budget keeps fewer of them resident and
+# costs no time. Measured on a 16 GB M1 Pro (Metal, VAE on the CPU, 30 November 2026), budgets
+# from 2.1 to 7.85 GiB for Q2 and 3.15 to 9.6 GiB for Q3: a tile took 146 to 160 s at every
+# budget (VAE encode 44 s, the model 44 s, decode 72 s; with the VAE on the GPU 668 s, so it
+# stays on the CPU here) and the output tiles were byte-identical. At 7.85 GiB the Mac swapped
+# and its free memory fell to 13 %; at 4.2 it stayed at 21 % or more. The footprints of 7.47
+# GiB (Q2) and 9.56 GiB (Q3) measured on 29 November were those of an unlimited 10 GiB budget,
+# with all weights resident. Only a measured bundle goes here; a bundle without an entry does
+# not run on a Mac, its catalog entry has no min_unified_memory_gb, and with no entry at all the
+# engine does not list the step there.
 UNIFIED_PEAKS: dict[str, int] = {
-    "windowseat_q2": int(7.474 * GIB),
-    "windowseat_q3": int(9.562 * GIB),
+    "windowseat_q2": int(4.0 * GIB),
+    "windowseat_q3": int(4.0 * GIB),
 }
 UNIFIED_MARGIN = 1.05
 
@@ -296,11 +303,12 @@ def _sizes(model: dict) -> dict[str, int]:
 def plan_dereflect(model: dict, memory: EditMemory) -> EditPlan:
     """Admission for one tile, as an EditPlan for the edit guard.
 
-    On a Mac the bundle's measured peak (``UNIFIED_PEAKS``) and the usual reserve for other
-    apps must be free; a bundle without a measurement does not run there. Beside a dedicated
-    GPU the card must have the catalog's ``min_vram_gb`` and at least ``MIN_FREE_VRAM`` free;
-    weights beyond the free memory stream from system memory, and the VAE runs on the GPU when
-    it fits beside the transformer. Raises MemoryError with the sentence to show.
+    On a Mac the bundle's measured budget (``UNIFIED_PEAKS``, with its margin) and the usual
+    reserve for other apps must be free, and sd-cli runs with that budget; a bundle without a
+    measurement does not run there. Beside a dedicated GPU the card must have the catalog's
+    ``min_vram_gb`` and at least ``MIN_FREE_VRAM`` free; weights beyond the free memory stream
+    from system memory, and the VAE runs on the GPU when it fits beside the transformer.
+    Raises MemoryError with the sentence to show.
     """
     sizes = _sizes(model)
     name = model.get("name", "This size")
@@ -356,14 +364,14 @@ def runs_on_unified_memory() -> bool:
 
 def unified_required(model_id: str) -> int:
     """The free memory a measured size needs on a Mac, without the reserve for other apps:
-    its measured peak plus the margin. Admission uses it, and the catalog's
+    its measured budget plus the margin; the engine passes this as sd-cli's --max-vram. Admission uses it, and the catalog's
     ``peak_unified_bytes`` is this number, so the window's fit labels read what the engine
     asks for."""
     return int(UNIFIED_PEAKS[model_id] * UNIFIED_MARGIN)
 
 
 def unified_memory_gb(model_id: str) -> int:
-    """The smallest Mac whose idle memory (about 70 % free) holds a measured size's peak with
+    """The smallest Mac whose idle memory (about 70 % free) holds a measured size's budget with
     the reserve for other apps: the catalog's ``min_unified_memory_gb``."""
     required = unified_required(model_id)
     for tier in MAC_TIERS:

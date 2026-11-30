@@ -28,8 +28,8 @@
     "flux2_klein_4b_q8_0": {"unified": 6872198814, "quick": null},
     "mage_flow_edit_turbo_q6_k": {"unified": 5877274642, "quick": null},
     "windowseat_q4": {"unified": null, "quick": null},
-    "windowseat_q3": {"unified": 10780475287, "quick": null},
-    "windowseat_q2": {"unified": 8426403711, "quick": null}
+    "windowseat_q3": {"unified": 4509715660, "quick": null},
+    "windowseat_q2": {"unified": 4509715660, "quick": null}
   },
   "custom": [
     {"id": "custom_qwen_edit_2511_q2_k", "files": [{"role": "diffusion", "size_bytes": 7468022368}, {"role": "text_encoder", "size_bytes": 3015939072}, {"role": "vision", "size_bytes": 853119712}, {"role": "vae", "size_bytes": 253806246}], "peak_unified_bytes": 10265685485, "min_unified_memory_gb": 24, "min_vram_gb": 8},
@@ -61,7 +61,7 @@
     {"model_id": "flux2_klein_4b_q8_0", "ram_gb": 16, "quick": false, "fit": "runs"},
     {"model_id": "mage_flow_edit_turbo_q6_k", "ram_gb": 16, "quick": false, "fit": "runs"},
     {"model_id": "windowseat_q4", "ram_gb": 16, "quick": false, "fit": "too_heavy"},
-    {"model_id": "windowseat_q3", "ram_gb": 16, "quick": false, "fit": "too_heavy"},
+    {"model_id": "windowseat_q3", "ram_gb": 16, "quick": false, "fit": "runs"},
     {"model_id": "windowseat_q2", "ram_gb": 16, "quick": false, "fit": "runs"},
     {"model_id": "qwen_edit_2511_q2_k", "ram_gb": 24, "quick": false, "fit": "runs"},
     {"model_id": "qwen_edit_2511_q2_k", "ram_gb": 24, "quick": true, "fit": "runs"},

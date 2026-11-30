@@ -77,12 +77,12 @@
       "reason": ""
     },
     "nafnet_sidd_width64": {
-      "mps": null,
-      "mps_runs": 0,
+      "mps": 6.76,
+      "mps_runs": 3,
       "rocm": 6.39,
       "rocm_runs": 3,
-      "relative_time": 0.0,
-      "reason": "measured on the AMD GPU only (no Mac value)"
+      "relative_time": 6.6,
+      "reason": ""
     },
     "realesrgan_x2plus": {
       "mps": 1.25,

@@ -543,8 +543,8 @@
     "terms_acceptance_required": false,
     "automated_download_allowed": true,
     "min_vram_gb": 12,
-    "min_unified_memory_gb": 24,
-    "peak_unified_bytes": 10780475287
+    "min_unified_memory_gb": 16,
+    "peak_unified_bytes": 4509715660
   },
   {
     "model_id": "windowseat_q2",
@@ -588,6 +588,6 @@
     "automated_download_allowed": true,
     "min_vram_gb": 8,
     "min_unified_memory_gb": 16,
-    "peak_unified_bytes": 8426403711
+    "peak_unified_bytes": 4509715660
   }
 ]

@@ -500,7 +500,7 @@ describe('WindowSeat', () => {
     expect(document.body.textContent).not.toContain('WindowSeat');
   });
 
-  it('on a Mac says what Medium needs and that Large is not offered', async () => {
+  it('on a Mac says what Small and Medium need and that Large is not offered', async () => {
     const user = userEvent.setup();
     renderLibrary((snapshot) => {
       card(snapshot);
@@ -525,7 +525,7 @@ describe('WindowSeat', () => {
     ).toBeTruthy();
     expect(
       screen.getByRole('button', {
-        name: /^Medium\s*Q3\s*Needs a Mac with 24 GB of memory · Labs/,
+        name: /^Medium\s*Q3\s*Needs 16 GB of memory · Labs/,
       }),
     ).toBeTruthy();
     await user.click(

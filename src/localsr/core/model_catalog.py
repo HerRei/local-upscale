@@ -331,6 +331,7 @@ MODEL_CATALOG = (
         memory_factor=1.45,
         time_factor=1.25,
         speed_factor=0.50,
+        relative_time=6.6,
         vram_estimate_mb=4000,
     ),
     CatalogModel(
@@ -1131,8 +1132,13 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
     ),
     # The two 7B models are one family of their own (its folder holds the 7B files; the VAE
     # is the 3B family's VAE again, a second 0.5 GB copy for people who use both).
-    # TODO(7b-measure): min_unified_memory_gb and min_vram_gb below are provisional until
-    # tonight's measurements are in (tests/test_video_engine_scaffolding.py flags this).
+    # Measured on 30 November 2026, one 29-frame clip at a 1080p target. RX 9060 XT 16 GB with
+    # the app's low-memory plan: 5.76 GiB of graphics memory (7B Sharp 5.75; 3B Q4 5.56) and
+    # 11.3 GiB of system memory (3B Q4 7.1), so min_vram_gb 8 holds on that card. M1 Pro 16 GB:
+    # both 7B models ran out of memory at 1080p ("ran out of memory during enhancing" after
+    # about 85 s) and finished at 1280x720 (7.4 GiB peak, heavy swapping) and at 1600x900 (9.3
+    # GiB, heavy swapping). No 24 GB Mac was measured: min_unified_memory_gb 24 is the next size
+    # above the one that failed, not a measurement.
     CatalogVideoModel(
         model_id="seedvr2_7b_q4",
         variant="Balanced",
@@ -1159,11 +1165,11 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         license_name="Apache-2.0",
         author="ByteDance Seed · cmeka · AInVFX",
         source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
-        min_unified_memory_gb=24,  # TODO(7b-measure): placeholder
-        min_vram_gb=8,  # TODO(7b-measure): placeholder, 8 GiB cap held on an RX 9060 XT
+        min_unified_memory_gb=24,
+        min_vram_gb=8,
         temporal_window=9,
         temporal_overlap=2,
-        quality_tier=QualityTier.ULTRA,  # TODO(7b-measure): rate after the comparison
+        quality_tier=QualityTier.ULTRA,
         speed_tier=0,
     ),
     CatalogVideoModel(
@@ -1194,11 +1200,11 @@ VIDEO_MODEL_CATALOG: tuple[CatalogVideoModel, ...] = (
         license_name="Apache-2.0",
         author="ByteDance Seed · cmeka · AInVFX",
         source_url="https://huggingface.co/AInVFX/SeedVR2_comfyUI",
-        min_unified_memory_gb=24,  # TODO(7b-measure): placeholder
-        min_vram_gb=8,  # TODO(7b-measure): placeholder, 8 GiB cap held on an RX 9060 XT
+        min_unified_memory_gb=24,
+        min_vram_gb=8,
         temporal_window=9,
         temporal_overlap=2,
-        quality_tier=QualityTier.ULTRA,  # TODO(7b-measure): rate after the comparison
+        quality_tier=QualityTier.ULTRA,
         speed_tier=0,
     ),
     CatalogVideoModel(

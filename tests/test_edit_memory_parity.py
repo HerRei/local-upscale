@@ -113,7 +113,11 @@ def test_the_examples_of_the_review():
     assert peaks["qwen_edit_2511_q3_k_s"]["peak_unified_quick_bytes"] / GIB == pytest.approx(
         13.22, abs=0.01
     )
-    assert peaks["windowseat_q2"]["peak_unified_bytes"] / GIB == pytest.approx(7.85, abs=0.01)
+    # Reflections on a Mac: the 4.0 GiB budget the tile runs with plus the 5 % margin, for both
+    # sizes (a tile took the same time at budgets of 2.1 to 7.85 GiB on a 16 GB M1 Pro).
+    for model_id in ("windowseat_q2", "windowseat_q3"):
+        assert peaks[model_id]["peak_unified_bytes"] / GIB == pytest.approx(4.2, abs=0.01)
+        assert peaks[model_id]["min_unified_memory_gb"] == 16
 
 
 def test_the_host_cases_are_what_the_engine_admits_beside_a_dedicated_gpu():

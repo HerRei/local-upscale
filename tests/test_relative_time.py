@@ -180,3 +180,14 @@ def test_only_models_with_a_megapixel_speed_carry_a_relative_time() -> None:
     for model in MODEL_CATALOG:
         if not combine_script.has_megapixel_speed(model):
             assert model.relative_time == 0.0, model.model_id
+
+
+def test_nafnet_sidd_has_both_devices_measured_and_the_catalog_carries_their_mean() -> None:
+    """Measured on 30 November 2026: the Mac (MPS, Neural Engine off) ratio 6.76 and the AMD
+    ratio 6.39 are within 2x, so the catalog has their geometric mean, 6.6."""
+    entry = shipped()["nafnet_sidd_width64"]
+    assert entry["mps_runs"] == 3 and entry["rocm_runs"] == 3 and entry["reason"] == ""
+    assert entry["mps"] == pytest.approx(6.76, abs=0.01)
+    assert entry["rocm"] == pytest.approx(6.39, abs=0.01)
+    by_id = {model.model_id: model for model in MODEL_CATALOG}
+    assert by_id["nafnet_sidd_width64"].relative_time == 6.6 == entry["relative_time"]

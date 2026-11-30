@@ -114,7 +114,9 @@ with its Lightning add-on as well.
 The catalog also carries what the engine asks for on a Mac, so the window never works it out
 again: `peak_unified_bytes` (a 512 px edit without the reserve for other apps),
 `peak_unified_quick_bytes` (with the Lightning add-on) and, on a Reflections size measured on a
-Mac, the peak of one tile (`dereflect.unified_required`). The window's fit labels
+Mac, the memory budget one tile runs with (`dereflect.unified_required`; 4.2 GiB for Small and
+Medium: sd-cli's footprint follows the `--max-vram` the engine passes, and a tile took the same
+time at budgets of 2.1 to 7.85 GiB on a 16 GB M1 Pro). The window's fit labels
 (`editFitFor`) and the default model (`recommendAnyEditModel`) read them. After changing
 `edit_memory` or `dereflect.UNIFIED_PEAKS` run
 `PYTHONPATH=src .venv/bin/python scripts/refresh_edit_catalog.py --memory`, which rewrites the

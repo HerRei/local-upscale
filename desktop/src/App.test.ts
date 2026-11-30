@@ -14868,15 +14868,16 @@ describe('Reflections', () => {
   });
 
   describe('on a Mac', () => {
-    it('a 16 GB Mac ticks Small, with Medium and Large disabled and the Mac wording', async () => {
+    it('a 16 GB Mac ticks Medium, with Small enabled, Large disabled and the Mac wording', async () => {
       const user = await mountWith(glassMac(16));
       expect(box()!.disabled).toBe(false);
       await user.click(box()!);
-      await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q2')]));
+      await waitFor(() => expect(lastSteps()).toEqual([stored('windowseat_q3')]));
       await user.click(value()!);
-      expect(size('Small').getAttribute('aria-checked')).toBe('true');
-      expect(size('Medium').disabled).toBe(true);
-      expect(size('Medium').getAttribute('title')).toBe('Needs a Mac with 24 GB of memory.');
+      expect(size('Medium').getAttribute('aria-checked')).toBe('true');
+      expect(size('Small').disabled).toBe(false);
+      expect(size('Medium').disabled).toBe(false);
+      expect(size('Medium').getAttribute('title')).toContain('needs 16 GB of memory');
       // Large is not offered on a Mac at all.
       expect(size('Large').disabled).toBe(true);
       expect(size('Large').getAttribute('title')).toBe('Not offered on a Mac.');

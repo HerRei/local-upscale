@@ -280,3 +280,116 @@ def test_measure_reads_the_newest_speed_of_the_model_from_the_speed_table(tmp_pa
     assert (newest["seconds"], newest["backend"]) == (0.25, "mps")
     assert examples.measured_entry(table, "hat_s_x4") is None
     assert examples.measured_entry(tmp_path / "missing.json", "span_photo_x4") is None
+
+
+# --- --measure --------------------------------------------------------------------------------
+
+
+def _measure_without_running(monkeypatch, tmp_path, *extra: str) -> list[str]:
+    """`--measure --only span_photo_x4` over an empty models folder, with the worker, the
+    picture and the run stubbed out (the run fails at once). Returns the models downloaded."""
+    fetched: list[str] = []
+    monkeypatch.setattr(
+        examples, "download", lambda listed, model_dirs: fetched.append(listed.model_id)
+    )
+
+    class Idle:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+    def fail(*args, **kwargs):
+        raise examples.ExampleError("stub")
+
+    monkeypatch.setattr(examples, "Worker", Idle)
+    monkeypatch.setattr(examples, "source_path", lambda source, cache: tmp_path / "source.png")
+    monkeypatch.setattr(
+        examples,
+        "make_input",
+        lambda recipe, source_file: type("Picture", (), {"image": Image.new("RGB", (8, 8))})(),
+    )
+    monkeypatch.setattr(examples, "run_image", fail)
+    models = tmp_path / "models"
+    models.mkdir()
+    examples.main(
+        [
+            "--measure",
+            "--only",
+            "span_photo_x4",
+            "--models-dir",
+            str(models),
+            "--work-dir",
+            str(tmp_path / "work"),
+            "--device",
+            "cpu",
+            *extra,
+        ]
+    )
+    return fetched
+
+
+def test_measure_with_download_fetches_the_missing_models_before_measuring(
+    monkeypatch, tmp_path
+) -> None:
+    fetched = _measure_without_running(monkeypatch, tmp_path, "--download")
+    # The reference is measured with every model, so it is fetched too.
+    assert fetched == ["realesrgan_x4plus", "span_photo_x4"]
+
+
+def test_measure_without_download_fetches_nothing(monkeypatch, tmp_path) -> None:
+    assert _measure_without_running(monkeypatch, tmp_path) == []
+
+
+MEASURE_PS = [
+    "  101 /bin/zsh -l",
+    "  202 bash -c nice -n 10 .venv/bin/python scripts/make_model_examples.py --measure --repeat 3",
+    "  203 /usr/bin/ssh host python scripts/make_model_examples.py --measure",
+    "  204 tail -f logs/make_model_examples.py --measure.log",
+    "  205 uv run python scripts/make_model_examples.py --measure",
+    "  206 /usr/bin/python3 scripts/make_model_examples.py --check",
+    "  207 python -c print('scripts/make_model_examples.py --measure')",
+]
+
+
+def test_a_wrapping_shell_or_other_command_is_not_another_measuring_process() -> None:
+    assert examples.other_measuring_process(MEASURE_PS, own_pid=999) is False
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ".venv/bin/python scripts/make_model_examples.py --measure --wait-quiet",
+        "/opt/homebrew/bin/python3.14 -u /x/scripts/make_model_examples.py --repeat 3 --measure",
+        "/Library/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/"
+        "MacOS/Python scripts/make_model_examples.py --measure",
+    ],
+)
+def test_a_python_process_running_the_script_with_measure_is_one(command: str) -> None:
+    assert examples.other_measuring_process([*MEASURE_PS, f"  300 {command}"], own_pid=999)
+    # This process itself is never counted.
+    assert examples.other_measuring_process([*MEASURE_PS, f"  300 {command}"], own_pid=300) is False
+
+
+def test_quiet_load_is_not_held_up_by_the_shell_that_wraps_the_measurement(monkeypatch) -> None:
+    """The wrapping `bash -c "... make_model_examples.py --measure ..."` of this very run shows
+    the script and --measure in its command line; only a second python process is "busy"."""
+    ps = "\n".join(
+        ["  PID COMMAND", *MEASURE_PS, "  4242 python scripts/make_model_examples.py --measure"]
+    )
+    own = subprocess.CompletedProcess([], 0, stdout=ps, stderr="")
+    monkeypatch.setattr(examples.subprocess, "run", lambda *args, **kwargs: own)
+    monkeypatch.setattr(examples.os, "getloadavg", lambda: (0.5, 0.5, 0.5))
+    monkeypatch.setattr(examples.os, "getpid", lambda: 4242)
+
+    waits: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        waits.append(seconds)
+        assert len(waits) < 3, "still waiting for a process that is not another measurement"
+
+    monkeypatch.setattr(examples.time, "sleep", sleep)
+    assert examples.quiet_load() == 0.5
+    # Two quiet checks in a row, 30 s apart: one wait, not the endless wait of a busy machine.
+    assert waits == [30]

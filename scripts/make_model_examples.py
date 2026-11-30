@@ -1574,6 +1574,24 @@ def cpu_idle() -> float:
         return 0.0
 
 
+def other_measuring_process(ps_lines: list[str], own_pid: int) -> bool:
+    """Whether a ``ps -Ao pid,command`` listing has another python process running this script
+    with --measure. A shell or a wrapper whose command line only mentions the script (a
+    ``bash -c "python make_model_examples.py --measure"``, an ssh, a log tail) is not one, and
+    neither is this process (``own_pid``)."""
+    for line in ps_lines:
+        pid, _, command = line.strip().partition(" ")
+        if not pid.isdigit() or int(pid) == own_pid:
+            continue
+        words = command.split()
+        if not words or not Path(words[0]).name.lower().startswith("python"):
+            continue
+        script = next((word for word in words[1:] if not word.startswith("-")), "")
+        if Path(script).name == "make_model_examples.py" and "--measure" in words:
+            return True
+    return False
+
+
 def quiet_load() -> float:
     """Wait until the 1-minute load average is below LOAD_LIMIT twice in a row (30 s apart)
     and no other make_model_examples.py --measure runs; returns the load that let it go."""
@@ -1583,12 +1601,7 @@ def quiet_load() -> float:
         others = subprocess.run(
             ["/bin/ps", "-Ao", "pid,command"], capture_output=True, text=True
         ).stdout.splitlines()
-        busy = any(
-            "make_model_examples.py" in line
-            and "--measure" in line
-            and f" {os.getpid()} " not in f" {line} "
-            for line in others
-        )
+        busy = other_measuring_process(others, os.getpid())
         # On a Mac the load average also counts idle daemon threads: 4 to 6 with 70 % of
         # the CPU idle is a quiet machine, so a load under 6 with 65 % idle passes as well.
         quiet = load < LOAD_LIMIT or (load < 6.0 and cpu_idle() >= 65.0)
@@ -1619,13 +1632,15 @@ def measure(
     repeat: int = 1,
     gate: bool = False,
     json_out: Path | None = None,
+    fetch: bool = False,
 ) -> int:
     """Run each tiled model on its recipe's whole prepared picture ``repeat`` times and print
     the seconds per megapixel the worker's speed table learned, the backend it ran on and the
     ratio to Real-ESRGAN ×4 (the median of its runs). A fresh table per run, so every value is
     one measurement. With ``gate`` each run waits for a quiet machine (``quiet_load``). Writes
     no file but its work folder, and ``json_out`` (one JSON line per run) if given.
-    ``base`` is the reference model's run; each model's run is made from it."""
+    ``base`` is the reference model's run; each model's run is made from it. With ``fetch``
+    (--download) the models that are not in the models folders are downloaded first."""
     import statistics
 
     recipes = load_recipes()
@@ -1639,6 +1654,10 @@ def measure(
     ]
     reference = base.catalog[MEASURE_REFERENCE]
     tiled = [reference] + [item for item in tiled if item is not reference]
+    if fetch:
+        for item in tiled:
+            if located(item, base.model_dirs) is None:
+                download(item, base.model_dirs)
     table = base.work / "caches" / "speeds-measure.json"
     worker = Worker(base.work, base.model_dirs[0], speed_table=table)
     medians: dict[str, float] = {}
@@ -1803,7 +1822,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         global NEURAL_ENGINE
         NEURAL_ENGINE = args.neural_engine == "on"
-        return measure(chosen, base, sources, args.repeat, args.wait_quiet, args.json_out)
+        return measure(
+            chosen, base, sources, args.repeat, args.wait_quiet, args.json_out, args.download
+        )
     worker: Worker | None = None
     failed: list[str] = []
     try:

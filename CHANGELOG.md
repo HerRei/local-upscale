@@ -69,7 +69,7 @@
   three sizes, Small, Medium and Large (7.9, 10.2 and 13.5 GB), chosen in the row;
   LocalSR picks the largest one you already have that fits, else Medium where it fits,
   else Small, and downloads it with the first start that uses it. It needs a graphics card
-  with 8, 12 or 16 GB of memory, or a Mac with 16 GB (Small) or 24 GB (Medium); Large is
+  with 8, 12 or 16 GB of memory, or a Mac with 16 GB (Small and Medium); Large is
   not offered on a Mac. The model works on tiles of the photo at 768 px (most photos take
   two), so LocalSR keeps the photo's own pixels wherever the model changed little: on
   five test photos 77 to 101 % of the original's fine detail stays there, against 24 to

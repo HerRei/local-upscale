@@ -111,8 +111,8 @@ describe('reflections, the size a tick stores', () => {
     expect(dereflectFit(sizes(), none.capabilities, none.device)).toBe('some');
   });
 
-  it('on a Mac offers Small at 16 GB, Medium at 24 GB and never Large', () => {
-    expect(defaultOn(mac(16))).toBe('windowseat_q2');
+  it('on a Mac offers Small and Medium from 16 GB and never Large', () => {
+    expect(defaultOn(mac(16))).toBe('windowseat_q3');
     expect(defaultOn(mac(24))).toBe('windowseat_q3');
     expect(defaultOn(mac(64))).toBe('windowseat_q3');
     const big = mac(64);
@@ -120,11 +120,14 @@ describe('reflections, the size a tick stores', () => {
     expect(defaultOn(mac(8))).toBeUndefined();
   });
 
-  it("reads the engine's peak: Small is 7.85 GiB and runs on 16 GB, a bigger number is heavy", () => {
+  it("reads the engine's budget: 4.2 GiB for Small and Medium, runs on 16 GB, a bigger number is heavy", () => {
     const small = mac(16);
-    const [q2] = sizes();
-    expect(q2.peak_unified_bytes! / EDIT_GIB).toBeCloseTo(7.85, 2);
+    const [q2, q3] = sizes();
+    // The Mac budget a tile runs with (the same for both sizes), not a footprint of the weights.
+    expect(q2.peak_unified_bytes! / EDIT_GIB).toBeCloseTo(4.2, 2);
+    expect(q3.peak_unified_bytes! / EDIT_GIB).toBeCloseTo(4.2, 2);
     expect(dereflectSizeFit(q2, small.capabilities, small.device)).toBe('runs');
+    expect(dereflectSizeFit(q3, small.capabilities, small.device)).toBe('runs');
     const measuredHigher = { ...q2, peak_unified_bytes: 9 * EDIT_GIB };
     expect(dereflectSizeFit(measuredHigher, small.capabilities, small.device)).toBe('heavy');
   });
@@ -156,13 +159,13 @@ describe('reflections, where it can run', () => {
     const [small, medium, large] = sizes();
     expect(dereflectNeeds(large, card(16).device)).toBe('needs 16 GB of GPU memory');
     expect(dereflectNeeds(small, card(16).device)).toBe('needs 8 GB of GPU memory');
-    expect(dereflectNeeds(medium, mac(24).device)).toBe('needs 24 GB of memory');
+    expect(dereflectNeeds(medium, mac(16).device)).toBe('needs 16 GB of memory');
   });
 
   it('says what a size that does not fit needs, and that Large is not offered on a Mac', () => {
     const [small, medium, large] = sizes();
     expect(dereflectMissing(large, card(12).device)).toBe('Needs 16 GB of GPU memory');
-    expect(dereflectMissing(medium, mac(16).device)).toBe('Needs a Mac with 24 GB of memory');
+    expect(dereflectMissing(medium, mac(8).device)).toBe('Needs a Mac with 16 GB of memory');
     expect(dereflectMissing(large, mac(64).device)).toBe('Not offered on a Mac');
     expect(dereflectNeeds(large, mac(64).device)).toBe('is not offered on a Mac');
     expect(dereflectNeeds(small, mac(16).device)).toBe('needs 16 GB of memory');

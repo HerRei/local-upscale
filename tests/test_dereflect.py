@@ -242,11 +242,10 @@ def test_each_tile_is_shown_to_the_model_at_768_px_and_comes_back_at_the_photo_s
 # --- memory -----------------------------------------------------------------------------------
 
 
-def test_a_mac_runs_only_a_measured_size(monkeypatch):
+def test_a_mac_runs_only_a_measured_size():
     mac = EditMemory(16 * GIB, 12 * GIB, unified=True, obtainable_ram=12 * GIB)
     with pytest.raises(MemoryError, match="WindowSeat · Q4 has not been measured on a Mac"):
         dereflect.plan_dereflect(dereflect.bundle_entry("windowseat_q4"), mac)
-    monkeypatch.setattr(dereflect, "UNIFIED_PEAKS", {"windowseat_q2": int(8.2 * GIB)})
     plan = dereflect.plan_dereflect(_q2(), mac)
     assert (
         plan.max_dimension == 768
@@ -257,10 +256,42 @@ def test_a_mac_runs_only_a_measured_size(monkeypatch):
             "cpu",
         )
     )
-    busy = EditMemory(16 * GIB, 8 * GIB, unified=True, obtainable_ram=8 * GIB)
-    with pytest.raises(MemoryError, match=r"needs about 8\.6 GB of free memory, and 6\.0 GB"):
+    busy = EditMemory(16 * GIB, 5 * GIB, unified=True, obtainable_ram=5 * GIB)
+    with pytest.raises(MemoryError, match=r"needs about 4\.2 GB of free memory, and 3\.0 GB"):
         dereflect.plan_dereflect(_q2(), busy)
     assert dereflect.unified_memory_gb("windowseat_q2") == 16
+
+
+def test_a_mac_runs_a_tile_with_the_measured_budget_whatever_the_size(tmp_path):
+    """Measured on a 16 GB M1 Pro: sd-cli's footprint is the --max-vram budget the engine
+    passes, a tile takes as long at 2.1 GiB as at 7.85, and the weights stream from the mapped
+    file. So Small and Medium need the same 4.2 GiB free (4.0 GiB budget plus the margin), the
+    engine passes exactly that to sd-cli, and Medium fits a 16 GB Mac like Small."""
+    assert dereflect.UNIFIED_PEAKS == {"windowseat_q2": 4 * GIB, "windowseat_q3": 4 * GIB}
+    mac = EditMemory(16 * GIB, 12 * GIB, unified=True, obtainable_ram=12 * GIB)
+    files = {role: tmp_path / role for role in ("diffusion", "vae", "conditioning")}
+    for model_id in ("windowseat_q2", "windowseat_q3"):
+        assert dereflect.unified_required(model_id) == pytest.approx(4.2 * GIB, abs=64)
+        assert dereflect.unified_memory_gb(model_id) == 16
+        plan = dereflect.plan_dereflect(dereflect.bundle_entry(model_id), mac)
+        assert plan.required_ram == dereflect.unified_required(model_id)
+        assert plan.gpu_budget == plan.required_ram
+        command = dereflect.build_tile_command(
+            tmp_path / "sd-cli", files, tmp_path / "in.png", tmp_path / "out.png", plan, "MTL0"
+        )
+        assert command[command.index("--max-vram") + 1] == "4.20"
+    # With 2 GiB kept for other apps, 6.2 GiB free is enough and 6.1 is not, for either size.
+    for model_id, free, runs in (
+        ("windowseat_q3", 6.25, True),
+        ("windowseat_q3", 6.1, False),
+    ):
+        memory = EditMemory(16 * GIB, int(free * GIB), unified=True, obtainable_ram=int(free * GIB))
+        model = dereflect.bundle_entry(model_id)
+        if runs:
+            dereflect.plan_dereflect(model, memory)
+        else:
+            with pytest.raises(MemoryError, match="Reflections needs about 4.2 GB"):
+                dereflect.plan_dereflect(model, memory)
 
 
 def test_a_graphics_card_needs_the_size_and_4_gb_free():
@@ -415,10 +446,10 @@ def test_catalog_entries_are_no_edit_models():
         )
         assert model["family"] == "windowseat-reflection" and model["kind"] == "step_model"
         assert model["min_vram_gb"] == vram
-        # A Mac size only where a Mac was measured: Q2 on 16 GB, Q3 on 24 GB, Q4 nowhere yet.
+        # A Mac size only where a Mac was measured: Q2 and Q3 on 16 GB, Q4 nowhere yet.
         assert model.get("min_unified_memory_gb") == {
             "windowseat_q2": 16,
-            "windowseat_q3": 24,
+            "windowseat_q3": 16,
         }.get(model["model_id"])
         assert (model["license_name"], model["commercial_use_allowed"]) == ("Apache-2.0", True)
         assert model["attribution_required"] and model["automated_download_allowed"]
@@ -511,7 +542,7 @@ def install_stub_runtime(monkeypatch, tmp_path: Path) -> list[Path]:
     """A Mac with a measured Q2, the bundle's files taken as checked, the runtime as patched.
     Returns the folders the bundle was checked in."""
     runtime = _runtime(tmp_path, True)
-    monkeypatch.setattr(dereflect, "UNIFIED_PEAKS", {"windowseat_q2": int(8.2 * GIB)})
+    monkeypatch.setattr(dereflect, "UNIFIED_PEAKS", {"windowseat_q2": 4 * GIB})
     monkeypatch.setattr(dereflect, "require_runtime", lambda: runtime)
     checked = []
 
@@ -679,7 +710,7 @@ def test_too_little_free_memory_is_refused_before_loading(monkeypatch, tmp_path,
     monkeypatch.setattr(
         image_edit.subprocess, "Popen", lambda *a, **k: pytest.fail("no runtime may start")
     )
-    with pytest.raises(MemoryError, match="Reflections needs about 8.6 GB of free memory"):
+    with pytest.raises(MemoryError, match="Reflections needs about 4.2 GB of free memory"):
         dereflect.run_stage(
             np.zeros((800, 800, 3), np.float32),
             "windowseat_q2",

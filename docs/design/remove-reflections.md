@@ -19,8 +19,8 @@ change to the editing runtime was there, uncommitted: the options `--cond-file` 
 `scripts/build_edit_runtime.py` to the runtimes LocalSR builds itself, which are the Mac and
 Linux ones). The engine and the host have since landed (`3fee58be`), and this spec was
 corrected against them and against the measurements on 2026-11-29: tiles are squares of the
-photo's short edge (most photos take two), a Mac was measured, Small fits a 16 GB Mac, Medium
-needs 24 GB and Large is not offered on a Mac, the sizes read 7.9, 10.2 and 13.5 GB, and a tick
+photo's short edge (most photos take two), a Mac was measured, Small and Medium fit a 16 GB Mac
+(corrected again on 2026-11-30, see below) and Large is not offered on a Mac, the sizes read 7.9, 10.2 and 13.5 GB, and a tick
 stores Medium where Large would also fit. The names of the engine and the host:
 
 | | Name |
@@ -33,8 +33,11 @@ stores Medium where Large would also fit. The names of the engine and the host:
 
 Measured on 2026-11-28 (given to this spec, not run again for it), on a 16 GB RX 9060 XT, and
 on a 16 GB M1 Pro Mac. The card: about 12 seconds per tile. The Mac: Small (Q2) runs there, with
-the VAE on the CPU, in about 2 minutes 40 seconds per tile; Medium needs a Mac with 24 GB and
-Large is not offered on a Mac (`min_unified_memory_gb` arrives as 0, which means "not on a
+the VAE on the CPU, in about 2 minutes 40 seconds per tile. On 2026-11-30 the Mac was measured
+again with different memory budgets (2.1 to 7.85 GiB): sd-cli's footprint follows the `--max-vram`
+the engine passes, a tile took the same time (146 to 160 s) and came out byte-identical at every
+budget, so the 7.5 and 9.6 GiB of the first run were the footprints of an unlimited budget, and
+Small and Medium both run on a 16 GB Mac with 4.2 GiB. Large is not offered on a Mac (`min_unified_memory_gb` arrives as 0, which means "not on a
 Mac").
 
 | Size in the UI | Model | Download | Graphics memory | Per tile | Result |
@@ -102,7 +105,7 @@ the library (`src/ModelLibrary.svelte:987-1032`), tile progress with a remaining
 | Labs | The row carries the `Labs` tag; the library says `Labs` on the three sizes. | One convention (`enhance-panel.md:1038`). It is new, measured on one card and one Mac, and has known side effects. |
 | Where in the list | Second: after `Dust & scratches`, before `Low light`. Always shown, never behind `More fixes`. | The list is in run order (`fixRowOrder`, `fixRows.ts:378`); see "Order". If it were not a common row, it and `Colour` would be two hidden rows and `Colour` would move behind `More fixes (2)` (`splitFixRows`, `fixRows.ts`). |
 | Value | The model's name, `WindowSeat`, and the chosen size's download (` · 10.2 GB`) while it is not downloaded. | "A ticked row names its model" (the Fix tip, `FixList.svelte:292`). The size's name stays in the popover: `Large` beside `Reflections` would read as large reflections. |
-| Control | One: the model's size, `Small` / `Medium` / `Large`, three segments in the row's popover. | The three sizes take the same time and differ in download (7.9, 10.2, 13.5 GB), memory and, for Small, in the result (strong reflections can stay in part). Someone with a 16 GB card and a slow line must be able to take 7.9 GB in place of 13.5, and a 16 GB Mac can run only Small. Three segments in a row popover are what Stabilise has. |
+| Control | One: the model's size, `Small` / `Medium` / `Large`, three segments in the row's popover. | The three sizes take the same time and differ in download (7.9, 10.2, 13.5 GB), memory and, for Small, in the result (strong reflections can stay in part). Someone with a 16 GB card and a slow line must be able to take 7.9 GB in place of 13.5, and a 16 GB Mac runs Small and Medium. Three segments in a row popover are what Stabilise has. |
 | Size chosen on the tick | The largest size already downloaded that fits this computer; with none downloaded, Medium where it fits, else Small. Large stays selectable in the popover where it fits. Nothing changes it afterwards but the user. | A tick never asks for a download when a usable size is on disk. Without one, Medium: the owner decided that 10.2 GB is the right default and Large a choice (open question 2). On a 16 GB Mac Medium does not fit and Small is stored. |
 | No strength | No slider, no blend with the original. | Half a reflection is still a reflection: a blend brings back what was removed at half opacity. The model has no strength of its own. The result also can differ from the original a little in brightness, so a blend is not "less of the fix". |
 | No prompt, steps, seed | Not shown anywhere. | The model has none. |
@@ -322,8 +325,8 @@ follow without code of their own.
 | Popover head | `Reflections` |
 | Popover, model line | `Model` `WindowSeat` |
 | Segments | `Small`, `Medium`, `Large` (radios; the group's accessible name is `Model size`) |
-| Segment `title`, fits | `7.9 GB download · needs 8 GB of GPU memory · may remove strong reflections only partly` · `10.2 GB download · needs 12 GB of GPU memory` · `13.5 GB download · needs 16 GB of GPU memory`; `Installed` in place of the download once it is on disk; on a Mac `needs 16 GB of memory` for Small and `needs 24 GB of memory` for Medium; Large is not offered on a Mac |
-| Segment `title`, does not fit (disabled) | `Needs 16 GB of GPU memory.` · on a Mac `Needs a Mac with 24 GB of memory.` · Large, which has no Mac number: `Not offered on a Mac.` |
+| Segment `title`, fits | `7.9 GB download · needs 8 GB of GPU memory · may remove strong reflections only partly` · `10.2 GB download · needs 12 GB of GPU memory` · `13.5 GB download · needs 16 GB of GPU memory`; `Installed` in place of the download once it is on disk; on a Mac `needs 16 GB of memory` for Small and for Medium; Large is not offered on a Mac |
+| Segment `title`, does not fit (disabled) | `Needs 16 GB of GPU memory.` · on an 8 GB Mac `Needs a Mac with 16 GB of memory.` · Large, which has no Mac number: `Not offered on a Mac.` |
 | Popover, facts line | `Labs`, then `13.5 GB download` while missing, then `needs 16 GB of GPU memory`, joined with ` · ` as a fix's line is (`FixList.svelte:323-334`); on a Mac that it fits but mostly fills, `Needs most of the memory` (`EDIT_FIT_LABELS.heavy`, `editing.ts:86`); for a stored size that does not fit, `Too heavy for this computer` |
 | Popover, note | `Removes what the glass reflects: you, the room, buildings behind you. The brightness of the photo can change a little.` and, while Small is chosen, ` Small may remove strong reflections only partly.` |
 | Popover link | `See it on this photo`, when a photo is open and the preview patch is on offer |
@@ -343,16 +346,16 @@ follow without code of their own.
 | Patch button | `Update preview · about 14 s` · `Update preview` before a time is known · `Download 10.2 GB and preview` |
 | Engine, not enough free memory (suggested; shown in `Last error`) | `Reflections needs about 12.9 GB of free graphics memory, and 9.4 GB is free now. Close other apps that use the graphics card and start again, or choose a smaller size in the Reflections row.` |
 | Library, family head | `WindowSeat`, then `Removes reflections from photos taken through glass` |
-| Library row | name `Small`, `Medium` or `Large`, small `Q2`, `Q3` or `Q4`; second line `Needs 8 GB of GPU memory · Labs` (on a Mac `Needs 16 GB of memory`; when it does not fit `Needs a Mac with 24 GB`, as the edit rows, `ModelLibrary.svelte:1009-1015`); right the size and `Installed`, `Waiting`, `Downloading` or `Failed`; the pill `Chosen` on the size the ticked row uses |
+| Library row | name `Small`, `Medium` or `Large`, small `Q2`, `Q3` or `Q4`; second line `Needs 8 GB of GPU memory · Labs` (on a Mac `Needs 16 GB of memory`; when it does not fit `Needs a Mac with 16 GB`, as the edit rows, `ModelLibrary.svelte:1009-1015`); right the size and `Installed`, `Waiting`, `Downloading` or `Failed`; the pill `Chosen` on the size the ticked row uses |
 | Library details, head | `WindowSeat · Q4` (the catalog `name`); under it `Removes reflections · 3 files` |
 | Library details, text | `Removes reflections from photos taken through glass, for the Reflections fix. WindowSeat is an add-on by its authors for Qwen Image Edit 2509; LocalSR merged the two and made three sizes of the result. It works without a prompt. Small may remove strong reflections only partly.` |
-| Library facts | `Download` `13.5 GB` · `Needs` `16 GB GPU memory` (on a Mac `24 GB memory`) |
+| Library facts | `Download` `13.5 GB` · `Needs` `16 GB GPU memory` (on a Mac `16 GB memory`) |
 | Library details, list | License `Apache-2.0`, author and Source from the catalog; `Format` `GGUF Q4 · 3 files`; integrity and rights as an edit model; the `Labs` pill |
 | Library buttons | `Download 13.5 GB` · `✓ Installed · integrity checked before use` · `Remove from this computer`. No `Use for this job`. |
 | Library, under Remove while the ticked row uses this size | `Reflections uses this model. Removing it means downloading 13.5 GB again.` (the existing line, `ModelLibrary.svelte:2011-2013`) |
 | Library, `Installed` group | name `WindowSeat · Q4`, role `Removes reflections · 3 files` |
 | File name, alone at Same size | `IMG_2041_dereflected.jpg` |
-| `CHANGELOG.md`, 0.7.0 | `**Remove reflections (Labs).** A photo gets a Reflections row in the Fix list, after Dust & scratches. Tick it for a photo taken through glass (a shop window, a car window, a museum case, a picture frame): what the glass reflects is removed before the other fixes and the upscale, with WindowSeat. It needs no prompt. The model comes in three sizes, 7.9, 10.2 and 13.5 GB, chosen in the row; LocalSR picks the largest one you already have that fits, else Medium where it fits, else Small, and downloads it with the first start that uses it. Most photos take two tiles of about 12 seconds each on a 16 GB graphics card, and about 2 minutes 40 seconds each on a 16 GB Mac, where only Small runs (Medium needs 24 GB; Large is not offered on a Mac). The brightness of the photo can change a little, and Small may remove strong reflections only partly. The preview patch has a Reflections chip that updates when you click Update preview. On Mac and Linux, with a graphics card of 8 GB or more or a Mac with 16 GB; not on Windows yet. Not for video, and not saved in recipes.` |
+| `CHANGELOG.md`, 0.7.0 | `**Remove reflections (Labs).** A photo gets a Reflections row in the Fix list, after Dust & scratches. Tick it for a photo taken through glass (a shop window, a car window, a museum case, a picture frame): what the glass reflects is removed before the other fixes and the upscale, with WindowSeat. It needs no prompt. The model comes in three sizes, 7.9, 10.2 and 13.5 GB, chosen in the row; LocalSR picks the largest one you already have that fits, else Medium where it fits, else Small, and downloads it with the first start that uses it. Most photos take two tiles of about 12 seconds each on a 16 GB graphics card, and about 2 minutes 40 seconds each on a 16 GB Mac, where Small and Medium run (Large is not offered on a Mac). The brightness of the photo can change a little, and Small may remove strong reflections only partly. The preview patch has a Reflections chip that updates when you click Update preview. On Mac and Linux, with a graphics card of 8 GB or more or a Mac with 16 GB; not on Windows yet. Not for video, and not saved in recipes.` |
 
 Sizes read `7.9 GB`, `10.2 GB` and `13.5 GB`, as `formatBytes` prints them. Memory reads `16 GB of GPU
 memory`, the catalog's `min_vram_gb`, in the words the edit rows use; the measured 12.9 GiB
@@ -397,7 +400,7 @@ export function dereflectFit(models: readonly EditModel[], capabilities: Capabil
 /** Where it cannot run and what it needs, for the row's title and the Fix tip. */
 export function dereflectNeed(models: readonly EditModel[],
   device: DeviceInfo | undefined): { where: string; need: string };
-/** `needs 16 GB of GPU memory`, `needs 24 GB of memory` on a Mac. */
+/** `needs 16 GB of GPU memory`, `needs 16 GB of memory` on a Mac. */
 export function dereflectNeeds(model: EditModel, device: DeviceInfo | undefined): string;
 ```
 
@@ -707,7 +710,7 @@ Each ends with `./local-ci.sh frontend` green, and `rust` or `pytest` where it t
 | `dereflectSizeName`, `dereflectTech` | `Small` `Q2`, `Medium` `Q3`, `Large` `Q4` |
 | `dereflectDefault`, a 16 GiB card | `windowseat_q3` (Medium; Large stays a choice); with only `windowseat_q2` installed, `windowseat_q2`; with q2 and q3 installed, `windowseat_q3`; with q4 installed, `windowseat_q4` |
 | `dereflectDefault`, 12 GiB; 8 GiB; 6 GiB; no editing device | q3; q2; undefined; undefined |
-| `dereflectDefault` on a Mac | 16 GB: q2; 24 GB: q3; 64 GB: q3 (Large has no Mac number); 8 GB: undefined |
+| `dereflectDefault` on a Mac | 16 GB: q3; 24 GB: q3; 64 GB: q3 (Large has no Mac number); 8 GB: undefined |
 | `dereflectDefault`, a device without a memory reading | the largest |
 | `dereflectFit` | `some` at 8 GiB, `none` at 6 GiB and without a device |
 | `dereflectNeed` | the three forms of the Copy table: a card, a Mac, no device |
@@ -879,7 +882,7 @@ Each has a default the spec builds.
 2. **The size on the tick.** Decided by the owner: the largest size already installed that
    fits, else Medium where it fits, else Small (built). Large stays a choice in the popover.
 3. **Macs in 0.7.0.** Decided: the row follows the catalog's Mac numbers, which now exist
-   (Small 16 GB, Medium 24 GB, Large none).
+   (Small 16 GB, Medium 16 GB since the measurement of 2026-11-30, Large none).
 4. **Photos above 2900 px.** Closed: the authors' tiling (squares of the short edge) is used,
    and the engine keeps full detail outside the reflections, so no copy says "softer".
 5. **Windows.** Decided: no row in 0.7.0 (built).

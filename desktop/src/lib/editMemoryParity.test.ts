@@ -127,6 +127,6 @@ describe("the window reads the engine's edit memory numbers", () => {
       13.22,
       2,
     );
-    expect(editPeakEstimate(byId.get('windowseat_q2')!) / EDIT_GIB).toBeCloseTo(7.85, 2);
+    expect(editPeakEstimate(byId.get('windowseat_q2')!) / EDIT_GIB).toBeCloseTo(4.2, 2);
   });
 });

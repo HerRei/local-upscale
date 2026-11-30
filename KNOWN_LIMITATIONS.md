@@ -69,16 +69,22 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
 - Memory use depends on the model, the output size and the clip. 16 GB of GPU
   memory does not guarantee that a SeedVR2 job fits; the FP8 download is smaller,
   but the working memory is not. Try a short clip at a modest output size first.
-  The Light size (Q4, 2.0 GB) needs the least: in our tests (a 5-frame 1080p clip, VAE tile 128) it
-  gave the same result as Full detail, with a peak of 6.6 GiB on a 16 GB M1 Pro (about
-  59 seconds per frame) and, on a 16 GB RX 9060 XT with the app's low-memory plan, about 22
-  seconds per new frame, 5.6 GiB of graphics memory and 6.6 GiB of system memory (Full detail
-  15.4 GiB, FP8 9.1 GiB of system memory at the same graphics memory). Those are single
-  measurements of one clip length and output size, not a guarantee for yours.
-  The 7B Q4 and 7B Sharp Q4 sizes (4.8 GB each) need more: on the same RX 9060 XT and plan, a
-  1080p clip ran within an 8 GiB graphics-memory cap and needed 11.3 GiB of system memory, at
-  TODO(7b-measure) seconds per new frame. A 16 GB Mac has not been measured with them
-  (TODO(7b-measure)).
+  The Light size (Q4, 2.0 GB) needs the least: in our tests it gave the same result as Full
+  detail. On a 16 GB M1 Pro a 5-frame 1080p clip (VAE tile 128) peaked at 6.6 GiB and took about
+  59 seconds per frame; a 13-frame 1080p clip took about 93 seconds per new frame, peaked
+  at 6.6 to 7.2 GiB and swapped to disk. On a 16 GB RX 9060 XT with the app's low-memory plan a
+  29-frame 1080p clip took about 22 seconds per new frame, with 5.6 GiB of graphics memory and
+  7.1 GiB of system memory (in an earlier run Full detail needed 15.4 GiB and FP8 9.1 GiB of
+  system memory, at the same graphics memory). Those are single measurements of one clip length
+  and output size, not a guarantee for yours.
+  The 7B Q4 and 7B Sharp Q4 sizes (4.8 GB each) need more system memory. On the same RX 9060 XT
+  and plan, a 29-frame 1080p clip needed 5.8 GiB of graphics memory and 11.3 GiB of system
+  memory and took about 22.4 (7B Q4) and 22.7 (7B Sharp Q4) seconds per new frame, the 3B's
+  22.1. On a 16 GB M1 Pro both ran out of memory at 1080p (the job stopped after about 85
+  seconds; a 13-frame clip). At 1280 × 720 they finished at about 51 seconds per new frame
+  (3B Q4: 43 seconds) with a peak of 7.4 GiB and a lot of swapping, and at 1600 × 900 the 7B
+  took about 77 seconds per new frame with a peak of 9.3 GiB and heavy swapping. A Mac with
+  24 GB is listed as the smallest for them, but no 24 GB Mac was measured.
 - On AMD graphics cards (ROCm) the first SeedVR2 run at a new size compiles GPU kernels, which
   takes several minutes: a SeedVR2 photo took 673 seconds the first time and 34 seconds after,
   on a 16 GB RX 9060 XT. Later runs at that size are fast, so do not cancel a job that looks
@@ -175,13 +181,17 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   refused. It was measured on one card (a 16 GB RX 9060 XT, Linux, Vulkan): 11 to 15 seconds
   per tile, so 25 to 34 seconds for a photo of two tiles, with a peak of 7.8 GiB of graphics
   memory for Small, 9.9 GiB for Medium and 12.9 GiB for Large.
-  On a Mac it was measured on a 16 GB M1 Pro: Small runs on a Mac with 16 GB when about 10 GB
-  are free (7.5 GB for the runtime and LocalSR's 2 GB reserve for other apps), Medium needs a
-  Mac with 24 GB, and Large has not been measured on a Mac and is not offered there. A tile takes
-  about 2 minutes 40 seconds on that Mac, most of it the VAE, which runs on the CPU there (on the
-  GPU one tile took about ten minutes). The photo is worked on in the authors' tiles, squares of
-  its short edge with at most four along each side, each seen by the model at 768 px: most
-  photos take two tiles. The model's result is enlarged again for a photo larger than 768 px
+  On a Mac it was measured on a 16 GB M1 Pro: Small and Medium run on a Mac with 16 GB when
+  about 6.2 GB are free (4.2 GB for the runtime and LocalSR's 2 GB reserve for other apps). The
+  runtime streams the model's weights from the file on disk and keeps as much of them in memory
+  as LocalSR allows it; a tile took the same time (146 to 160 seconds) and came out
+  byte-identical with a limit of 2.1 and of 7.85 GB, so LocalSR gives it 4.2 GB. With 7.85 GB
+  the Mac began to swap and its free memory fell to 13 percent. Large has not been measured on
+  a Mac and is not offered there. A tile takes about 2 minutes 40 seconds on that Mac, most of
+  it the VAE, which runs on the CPU there (on the GPU one tile took about ten minutes). Only
+  the 16 GB M1 Pro was measured; the time on other Macs is not known. The photo is worked on
+  in the authors' tiles, squares of its short edge with at most four along each side, each seen
+  by the model at 768 px: most photos take two tiles. The model's result is enlarged again for a photo larger than 768 px
   on its short edge (a 12 MP photo of 4000 × 3000 is seen at about a quarter of its size), so
   LocalSR takes the photo's own pixels, minus the layer the model removed, wherever the model
   changed the picture by less than 3 levels, and the model's enlarged result where it changed it
