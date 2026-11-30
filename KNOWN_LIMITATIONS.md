@@ -69,7 +69,7 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
 - Memory use depends on the model, the output size and the clip. 16 GB of GPU
   memory does not guarantee that a SeedVR2 job fits; the FP8 download is smaller,
   but the working memory is not. Try a short clip at a modest output size first.
-  The Q4 size (2.0 GB) needs the least: in our tests (a 5-frame 1080p clip, VAE tile 128) it
+  The Light size (Q4, 2.0 GB) needs the least: in our tests (a 5-frame 1080p clip, VAE tile 128) it
   gave the same result as Full detail, with a peak of 6.6 GiB on a 16 GB M1 Pro (about
   59 seconds per frame) and, on a 16 GB RX 9060 XT with the app's low-memory plan, about 22
   seconds per new frame, 5.6 GiB of graphics memory and 6.6 GiB of system memory (Full detail
@@ -195,6 +195,28 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   whole tiles under its square and waits for Update preview under Automatic. WindowSeat was
   trained, according to its paper, on the authors' rendered scenes together with photos from
   COCO and academic reflection-removal datasets, whose terms LocalSR has not re-checked.
+- **Remove background** (BiRefNet; Result > Backgr. row, Remove) is for photos only, in
+  Upscale & restore: the row does not appear for video or Edit. An engine that cannot do
+  it says *This engine cannot remove backgrounds. Update LocalSR.* BiRefNet is a 444 MB
+  download with the first start that removes a background. It finds one main subject and makes
+  everything behind it transparent. It works the outline out at 1024 × 1024 pixels, so single
+  hairs and other very fine edges are not followed exactly; the outline is then enlarged with
+  the picture. The subject is found after Dust & scratches, Reflections and Low light, when they
+  are ticked, and before the other fixes and the upscale. Transparency needs PNG, TIFF or WebP:
+  a JPEG or HEIC choice is saved as PNG, and the Output line says so. The preview patch cannot
+  show transparency: its Background chip says *This step changes transparency, which the preview
+  patch cannot show.* A recipe does not save the
+  Backgr. choice.
+- **SeedVR2 Light** (SeedVR2-3B Q4, Labs) is the smallest of the three SeedVR2 sizes and is for
+  video only. It is a 2.0 GB download, against 3.4 GB for Compact (FP8). The catalog asks for 8 GB
+  of graphics memory or a Mac with 16 GB; Compact asks for 12 GB or a Mac with 24 GB, and Full
+  detail for 16 GB or a Mac with 16 GB. It runs on NVIDIA CUDA, AMD ROCm and Apple Metal, not on
+  DirectML, Intel or OpenVINO devices. The three sizes share one VAE file, which is downloaded
+  once. In our tests it gave the same result as Full detail, on one 5-frame 1080p clip; the speed
+  and memory measurements are under Time and memory. Video jobs can still take hours, working
+  memory depends on the output size, the clip length and offloading, and on AMD the first run at
+  a new size compiles GPU kernels for several minutes. SDR output only, and no frame
+  interpolation.
 
 ## Image editing
 
@@ -232,7 +254,8 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
 
 - No weights are bundled. Each model downloads from its author's release when
   you choose it, so the first use of a model needs a network connection. By
-  default, models are stored in `LocalSR/models`; you can move the model folder
+  default, models are stored in `LocalSR/models` (a portable copy keeps them in
+  `LocalSR-Data/models`); you can move the model folder
   to another drive under **Settings → Storage** (engine and temporary work files stay
   in the app folder).
 - Custom `.safetensors` checkpoints are accepted. Pickle-based `.pth`, `.pt` and
@@ -252,6 +275,18 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
 - Uninstalling the Store edition can delete its data folder, including settings
   and recipes. Back it up first; downloaded models live in the shared
   `LocalSR/models` folder and survive.
+- An engine can wait for its signed file list (new in v0.7.0-beta). LocalSR checks an installed
+  engine against a file list signed with the release key before it starts it, and an engine
+  installed by an earlier version has no list yet. The Engine dialog shows such an engine as
+  *Waiting for its file list*, and the status bar can say *Waiting for the engine's file list*.
+  On an installed Windows edition with the NVIDIA (CUDA) engine, nothing runs meanwhile when the
+  engine beside the app is not one this version's installer named (the case after an update from
+  0.6): until the list is fetched (Check for Updates…, or Check again in the Engine dialog),
+  imported (Import engine from file… with this version's engine package and its
+  `.engine-files.json`) or this version's installer is run again with its engine parts beside it,
+  jobs cannot start. When no engine of this version can start at all, the status bar says *No
+  engine for this version*. On the other editions the engine that came with the app runs
+  meanwhile, and the dialog says so.
 
 ### Portable copies (from v0.7.0-beta)
 

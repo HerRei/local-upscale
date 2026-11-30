@@ -47,7 +47,31 @@ Linux video playback uses a loopback media server with bounded file authorizatio
 this does not upload video to a remote service.
 
 The application identifier is `com.localsr.desktop.next` and its state lives under
-`LocalSR/next`. Models stay in the shared `LocalSR/models` cache.
+`LocalSR/next`. Models stay in the shared `LocalSR/models` cache. A portable copy keeps its
+models elsewhere (see below).
+
+## Portable copies
+
+A copy with the file `LocalSR-portable.txt` beside the app is portable
+(`desktop/src-tauri/src/portable_copy.rs`). The marker is in the `-portable.zip` downloads
+(`scripts/make_portable_zip.py`); `LocalSR.exe` sits beside it on Windows, the AppImage on Linux
+and `LocalSR.app` on macOS. Store and .deb installs are never portable.
+
+An installed copy keeps its models in `LocalSR/models`, under the account's local data folder.
+A portable copy keeps them in `models` inside the `LocalSR-Data` folder beside the app, with its
+settings, recipes, queue, engines, logs and caches (`AppPaths::laid_out`, `paths.rs`). It does
+not read the account's `LocalSR/models`, and the zip carries no model files: its models
+download into `LocalSR-Data/models`. Moving `LocalSR-Data` moves the models with it.
+
+The model folder can still be changed under Settings > Storage. A folder inside the portable
+folder is stored relative to `LocalSR-Data` and moves with the copy; a folder outside it is
+stored in full and does not travel (`portable_copy::stored_path`; the Settings text says so).
+The worker gets whichever folder is in use as `LOCALSR_MODEL_DIR` (`worker.rs`).
+
+A copy that cannot write to `LocalSR-Data` does not start, and never falls back to the
+account's folders. A model download over 4 GB is refused before it starts on a FAT32 drive
+(`disk_room.rs`); use exFAT or NTFS. Updates, engines and the Windows CUDA zip are covered in
+[Updates](../updates.md#portable-copies).
 
 ## Verification and limits
 

@@ -34,6 +34,31 @@ Each `StepDefinition` in `STEPS` declares:
 - `native_bundle`: the step's models are bundles of the editing catalog (`src/localsr/core/edit_catalog.json`, entries of kind `step_model` whose `task` is the step's `model_task`) that the native editing runtime runs, not models the engine loads. The host lists them as `EditSetup.step_models`, a job's entry names one by `model_id`, the plan row carries it as `edit_model_id` (TypeScript `editModel`) so it downloads with the start like Quick's add-on, and the stage is sent with the bundle's folder as `model_path`, resolved at start and again at send time (`installed_step_bundle` in `commands.rs`). The engine lists the step's feature only when its own runtime can run it. Only `dereflect` sets it.
 - `parameters`: `StepParameter` entries naming each parameter's type, default, choices, numeric bounds, `nullable`, and `required`.
 
+## Step order
+
+The registry orders steps by phase, in the order of `PHASES`, and then by `order` inside the phase. The host's Fix list sorts the same way (`fixRowOrder` in `desktop/src/lib/fixRows.ts`). Steps in the registry order:
+
+| Phase | Steps (`order`) |
+| --- | --- |
+| `audio` | `audio_denoise` (10) |
+| `geometry` | `deinterlace` (10), `stabilise` (20) |
+| `cleanup` | `repair` (3), `dereflect` (4), `lowlight` (5), `remove_background` (6) |
+| `restore` | `blur` (10), `jpeg` (20), `noise` (30), `colour` (40) |
+| `primary` | `restore` (10), `upscale` (20), `video` (30), `edit` (40) |
+| `face` | `face_restore` (10) |
+| `temporal` | `deflicker` (10), `interpolate` (20) |
+| `grade` | `grain` (10, `dev_only`) |
+| `encode` | none |
+
+`repair` is Dust & scratches, `dereflect` is Reflections, `lowlight` is Low light and `remove_background` is Remove background (the `label` of each step). A step stage whose phase comes before `primary` runs before the fixes, and one whose phase comes after `face` runs after the primary and Faces (`image_pipeline_stages`).
+
+The Fix list shows the steps that have a Fix row, in the same order (`fixRowOrder`, pinned in `desktop/src/lib/fixRows.test.ts`):
+
+- A photo: Dust & scratches (`repair`), Reflections (`dereflect`), Low light (`lowlight`), Blur, JPEG artifacts, Noise, Colour.
+- A video: Stabilise, Blur, Compression (`jpeg`), Noise, Colour, De-flicker.
+
+Some of these rows appear only when the engine lists the step's `required_feature`. `remove_background`, `deinterlace` and `face_restore` have no Fix row. `DEFAULT_FIX_ORDER` lists the fix kinds by `order`: `blur`, `jpeg`, `noise`, `colour`. `fix_chip_order` is a second number on the same steps (`noise` 1, `blur` 2, `jpeg` 3, `colour` 4, `faces` 5), exported to `steps.json` for the Fix chips.
+
 ## Adding a New Step
 
 1. Add a `StepDefinition` (and any `StepParameter` bounds/choices and `required_feature`) to `STEPS` in `src/localsr/core/steps.py`.
@@ -57,7 +82,7 @@ Each `StepDefinition` in `STEPS` declares:
 3. Register the handler in `IMAGE_MODEL_STEP_HANDLERS` (`src/localsr/worker/image_job.py`). It receives `(runner, image, stage, index, data, progress, notes, model)`, where `model` is a `StepModel` (path, inspected info, the module the engine loaded, device, precision); the runner loads the model as a fix's is and releases it after the stage.
 4. An `output_alpha` handler (with or without a model) returns a matte, height x width with values 0..1. The stage multiplies it into the image's alpha (a mask keeps the alpha outside it) and leaves the colour unchanged; the alpha follows later stages and is scaled with the image when it is saved. The host saves such a job as PNG when the chosen format is JPEG or HEIC, and the output line says so (`output_format_keeping_alpha` in `job_plan.rs`, `outputFormatKeepingAlpha` in `plan.ts`).
 5. A job may consist of step stages alone: Restore with nothing picked, or Upscale at 1x, runs them without a main model.
-6. `lowlight` (Low light, Labs, task `lowlight`, model `cidnet_lowlight`) is such a step: phase `cleanup`, order 4, after `repair` and before `remove_background`, so it runs before the fixes. Its parameter `lowlight_strength` (0 to 1, default 0.5) is applied after the model's one analysis of the photo (`core/lowlight.py`), so the preview patch keeps the analysis per photo and analysis size and answers a new strength with `cached: true`; the host leaves the parameter out of the patch's step base (`step_base`) and of the timing key (`work_profile`). A queued job is sent with the model path installed at dispatch (`refresh_step_models`, which covers every step stage that names a catalog model). A result of Low light alone at Same size ends in `_brightened`.
+6. `lowlight` (Low light, Labs, task `lowlight`, model `cidnet_lowlight`) is such a step: phase `cleanup`, order 5, after `repair` and `dereflect` and before `remove_background` (6), so it runs before the fixes. Its parameter `lowlight_strength` (0 to 1, default 0.5) is applied after the model's one analysis of the photo (`core/lowlight.py`), so the preview patch keeps the analysis per photo and analysis size and answers a new strength with `cached: true`; the host leaves the parameter out of the patch's step base (`step_base`) and of the timing key (`work_profile`). A queued job is sent with the model path installed at dispatch (`refresh_step_models`, which covers every step stage that names a catalog model). A result of Low light alone at Same size ends in `_brightened`.
 
 7. `dereflect` (Reflections, Labs, task `dereflect`, `native_bundle`) is the step whose models run in the editing runtime: phase `cleanup`, order 4, after `repair` and before `lowlight` (5) and `remove_background` (6). Its three sizes (`windowseat_q4`, `windowseat_q3`, `windowseat_q2`) are WindowSeat merged into Qwen-Image-Edit-2509 (`core/dereflect.py`). The engine works on the photo in the authors' tiles (`tile_grid`, recorded in `tests/fixtures/dereflect_grid.json` by `scripts/export_dereflect_grid.py` and mirrored by `desktop/src-tauri/src/dereflect.rs`), runs one `sd-cli --cond-file … --one-step` per tile under the edit guard, and lists the feature `image_dereflect` only when its bundled runtime's `--help` lists those options (LocalSR's runtime patch) and, on a Mac, a size has a measured peak (`UNIFIED_PEAKS`). A job with the step is counted in its tiles (`work_profile`) and never joins a photo batch; the preview patch runs the job's tiles under the square, keeps them, and under Automatic waits for a click while a tile has to run. A result of Reflections alone at Same size ends in `_dereflected`.
 

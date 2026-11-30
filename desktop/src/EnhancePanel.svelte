@@ -939,7 +939,7 @@
                 <div class="panel-key">
                   <span class="panel-label" title="Background">Backgr.</span><HelpTip
                     label="Background"
-                    text={`Remove makes everything behind the main subject transparent. The subject is found on the original picture, before the fixes and the upscale, and its outline is enlarged with the picture. The outline is worked out at 1024 × 1024 pixels, so single hairs and other very fine edges are not followed exactly. The result needs transparency: PNG, TIFF and WebP keep it, and a JPEG or HEIC choice is saved as PNG. BiRefNet does the work.${cutoutDownload ? ` The first use downloads ${cutoutDownload}.` : ''}`}
+                    text={`Remove makes everything behind the main subject transparent. The subject is found after Dust & scratches, Reflections and Low light, before the other fixes and the upscale, and its outline is enlarged with the picture. The outline is worked out at 1024 × 1024 pixels, so single hairs and other very fine edges are not followed exactly. The result needs transparency: PNG, TIFF and WebP keep it, and a JPEG or HEIC choice is saved as PNG. BiRefNet does the work.${cutoutDownload ? ` The first use downloads ${cutoutDownload}.` : ''}`}
                   />
                 </div>
                 <div
