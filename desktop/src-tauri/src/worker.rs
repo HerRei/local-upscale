@@ -351,7 +351,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             }
             let id = spawn_failure_fallback(
                 specification.installed_engine_id.as_deref(),
-                bundled_engine_executable(&app).is_some(),
+                compatible_bundled_engine_executable(&app).is_some(),
                 &error.to_string(),
             )?;
             activate_bundled_fallback(&state, id)?;
@@ -677,7 +677,7 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             .as_deref()
             .filter(|_| !state.worker.engine_ready_seen.load(Ordering::SeqCst));
         let finished_job = state.worker.finished_job.swap(false, Ordering::SeqCst);
-        let bundled_available = bundled_engine_executable(&app).is_some();
+        let bundled_available = compatible_bundled_engine_executable(&app).is_some();
         if let Some(delay) = restart_delay(
             &state.worker.restart_count,
             engine_started.elapsed(),
@@ -3191,6 +3191,10 @@ pub(crate) fn bundled_engine_executable(app: &AppHandle) -> Option<PathBuf> {
     crate::updates::trusted_bundled_engine(candidates.into_iter().find(|path| path.is_file()))
 }
 
+fn compatible_bundled_engine_executable(app: &AppHandle) -> Option<PathBuf> {
+    crate::updates::compatible_bundled_engine(bundled_engine_executable(app))
+}
+
 fn installed_worker_command(
     program: PathBuf,
     installed_engine_id: Option<String>,
@@ -3227,11 +3231,15 @@ fn resolve_worker_command(state: &AppState, app: &AppHandle) -> AppResult<Worker
         }
     }
     // After any explicit development worker, choose an engine or Python sources.
-    let bundled = bundled_engine_executable(app);
-    if state.worker.use_bundled_fallback.load(Ordering::SeqCst) && bundled.is_none() {
+    let bundled = compatible_bundled_engine_executable(app);
+    let cuda_blocked = crate::gpu_notice::engine_recommendation()
+        .cuda_fallback()
+        .is_some();
+    let use_bundled = state.worker.use_bundled_fallback.load(Ordering::SeqCst);
+    if use_bundled && bundled.is_none() && !cuda_blocked {
         return Err(AppError::Worker(NO_ENGINE.into()));
     }
-    let selected = if state.worker.use_bundled_fallback.load(Ordering::SeqCst) {
+    let selected = if use_bundled && bundled.is_some() {
         bundled.map(|path| (path, None))
     } else {
         let mut failed = lock(&state.worker.failed_engines)?.clone();
@@ -3273,6 +3281,9 @@ fn resolve_worker_command(state: &AppState, app: &AppHandle) -> AppResult<Worker
         ));
     }
 
+    if cuda_blocked {
+        return Err(AppError::Worker(NO_COMPATIBLE_ENGINE.into()));
+    }
     #[cfg(not(debug_assertions))]
     return Err(AppError::Worker(NO_ENGINE.into()));
 
@@ -3409,6 +3420,8 @@ fn set_worker_failure(state: &AppState, app: &AppHandle, detail: String) {
 pub(crate) const NO_ENGINE: &str =
     "the packaged application is missing its bundled inference engine";
 
+const NO_COMPATIBLE_ENGINE: &str = "no installed engine can run on this computer";
+
 /// A start that runs nothing while the engine an update installed waits for its signed
 /// file list, and nothing else here may run (`updates::verified_worker_engine_start`).
 pub(crate) const ENGINE_AWAITS_FILE_LIST: &str =
@@ -3438,6 +3451,23 @@ pub(crate) fn start_failure(
     error: &AppError,
 ) -> (&'static str, &'static str, String) {
     match error {
+        AppError::Worker(message) if message == NO_COMPATIBLE_ENGINE => {
+            let recommendation = crate::gpu_notice::engine_recommendation();
+            let reason = recommendation
+                .cuda_unavailable_reason
+                .as_deref()
+                .unwrap_or_default();
+            let action = if crate::distribution::managed_by_store() {
+                "Install the DirectML edition of LocalSR to use this card."
+            } else {
+                "Download or import an engine under Settings › Performance › Engine."
+            };
+            (
+                "unavailable",
+                "No compatible engine installed",
+                format!("{reason} {action}"),
+            )
+        }
         AppError::Worker(message) if portable && message == NO_ENGINE => (
             "unavailable",
             "No engine yet",

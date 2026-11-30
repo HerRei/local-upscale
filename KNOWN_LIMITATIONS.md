@@ -11,8 +11,12 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   labels it Labs), and
   DirectML's NAFNet denoising results still miss the accuracy tolerance. Intel XPU
   packages are held back; [Platforms](docs/platforms.md) explains why.
-- The CUDA edition needs an NVIDIA RTX 20 series or newer and driver 580 or
-  newer. On Windows, older NVIDIA cards can use DirectML.
+- The CUDA engine needs compute capability 7.5 or higher (Turing, including the
+  RTX 20 series) and NVIDIA driver 580 or newer. When the driver reports only
+  older NVIDIA cards, LocalSR skips CUDA and recommends DirectML on Windows or
+  CPU on Linux. If the copy has no compatible engine, download or import one
+  under **Settings → Performance → Engine**. Drivers that cannot report compute
+  capability leave the usual engine selection in place.
 - The CUDA and ROCm editions are several gigabytes and come in parts that must be
   downloaded into one folder (see the download page).
 - The macOS build is the most tested. The Windows and Linux packages pass the
@@ -348,10 +352,10 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   a portable copy has its own single-instance name, so it and an installed copy can run
   side by side, each with its own data.
 - The Windows CUDA zip holds no engine (over GitHub's 2 GB per file): on its first start
-  the status bar says *No engine yet*, and the window offers to download the CUDA engine
-  into `LocalSR-Data`; Settings > Performance > Engine > Change… imports the release's
-  engine files instead. The Linux zip is the CPU AppImage, which downloads the CUDA or
-  ROCm engine.
+  the window offers to download CUDA into `LocalSR-Data`, or DirectML when it
+  detects only older NVIDIA cards. Settings > Performance > Engine > Change…
+  also imports a compatible engine from the release files. The Linux zip is the
+  CPU AppImage and can download a compatible CUDA or ROCm engine.
 - A graphics engine you downloaded belongs to its version. After you move `LocalSR-Data`
   into a new version's zip, the copy keeps using it where the new version can run it and
   offers to download the engine of the new version (*Download* or *Not now*); an in-app

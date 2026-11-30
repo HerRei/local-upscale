@@ -9487,6 +9487,33 @@ describe('Engine manager UI and recommendation card', () => {
     expect(await screen.findByText(cardText)).toBeTruthy();
   });
 
+  it('explains why installed CUDA is unavailable and keeps removal available', async () => {
+    const snapshot = windowsCpuSnapshot();
+    const reason = 'The GeForce GTX 1070 cannot run this CUDA engine. Use DirectML.';
+    const engines = snapshot.engines!;
+    engines.recommendation = { backend: 'directml', cuda_unavailable_reason: reason };
+    engines.installed.push({
+      id: 'windows-x86_64-cuda-old',
+      backend: 'cuda',
+      bundled: false,
+      active: false,
+      path: '',
+      needs_reinstall: false,
+    });
+
+    const user = await mountWith(snapshot);
+    await chooseMenuItem('app.settings');
+    const settingsDialog = await screen.findByRole('dialog', { name: 'Settings' });
+    await user.click(within(settingsDialog).getByRole('tab', { name: 'Performance' }));
+    await user.click(within(settingsDialog).getByRole('button', { name: 'Change…' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Engine' });
+    expect(within(dialog).getByText(reason)).toBeTruthy();
+    const cuda = within(dialog).getByText('NVIDIA CUDA').closest('li')!;
+    expect(within(cuda).getByText('Unavailable on this computer')).toBeTruthy();
+    expect(within(cuda).queryByRole('button', { name: 'Use' })).toBeNull();
+    expect(within(cuda).getByRole('button', { name: 'Remove' })).toBeTruthy();
+  });
+
   it('shows fallback intro with HelpTip when no discrete GPU is recommended', async () => {
     const snapshot = windowsCpuSnapshot();
     snapshot.engines!.recommendation = { backend: 'cpu', adapter_name: null };

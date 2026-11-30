@@ -166,6 +166,28 @@ describe('engine helpers', () => {
     ).toBeNull();
   });
 
+  it('offers the compatible engine when a CUDA copy has no usable engine', () => {
+    const snapshot = demoSnapshot();
+    for (const [backend, name] of [
+      ['directml', 'DirectML'],
+      ['cpu', 'CPU'],
+    ]) {
+      const reason = `The GeForce GTX 1070 cannot run this CUDA engine. Download the ${name} engine.`;
+      const engines = {
+        ...snapshot.engines!,
+        active_backend: '',
+        bundled_backend: 'cuda',
+        installed: [],
+        offer_after_move: 'cuda',
+        recommendation: { backend, cuda_unavailable_reason: reason },
+      };
+      expect(recommendedEngineOffer(engines, snapshot.settings)).toMatchObject({
+        backend,
+        message: reason,
+      });
+    }
+  });
+
   it('orders rows and marks active, installed, removable, and recommended engines', () => {
     const engines = structuredClone(demoSnapshot().engines!);
     engines.installed.push({

@@ -1,7 +1,57 @@
-//! Detect a DirectX 12 graphics adapter on Windows CPU builds and build a
-//! short dismissable notice pointing to the GPU download that can use it.
+//! Detect GPU engine compatibility and recommend an engine for this computer.
 
 use crate::types::{CapabilityInfo, EngineRecommendation};
+
+// The Windows and Linux x86-64 locks pin PyTorch 2.13 +cu130, whose release
+// support matrix and our packaged worker smoke checks both start at Turing (sm_75).
+// https://github.com/pytorch/pytorch/blob/v2.13.0/RELEASE.md#pytorch-cuda-support-matrix
+#[cfg(any(windows, target_os = "linux", test))]
+const MIN_CUDA_COMPUTE_CAPABILITY: (u32, u32) = (7, 5);
+
+/// Returns the first card only when every reported card has a known, unsupported capability.
+#[cfg(any(windows, target_os = "linux", test))]
+fn unsupported_nvidia(output: &str, expected_cards: usize) -> Option<String> {
+    let mut first = None;
+    let mut count = 0;
+    for line in output.lines().filter(|line| !line.trim().is_empty()) {
+        let (name, cap) = line.rsplit_once(',')?;
+        let name = clean_adapter_name(name.trim().trim_matches('"'));
+        if name.is_empty() {
+            return None;
+        }
+        let (major, minor) = cap.trim().split_once('.')?;
+        let capability = (
+            major.trim().parse::<u32>().ok()?,
+            minor.trim().parse::<u32>().ok()?,
+        );
+        if capability >= MIN_CUDA_COMPUTE_CAPABILITY {
+            return None;
+        }
+        first.get_or_insert(name);
+        count += 1;
+    }
+    first.filter(|_| count >= expected_cards)
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+fn older_nvidia_recommendation(adapter_name: String, backend: &str) -> EngineRecommendation {
+    let (major, minor) = MIN_CUDA_COMPUTE_CAPABILITY;
+    let engine = if backend == "directml" {
+        "DirectML"
+    } else {
+        "CPU"
+    };
+    let reason = format!(
+        "Your NVIDIA graphics card ({adapter_name}) is below the compute capability \
+         {major}.{minor} required by LocalSR's CUDA engine (Turing, including RTX 20, \
+         or newer). Use the {engine} engine on this computer."
+    );
+    EngineRecommendation {
+        backend: backend.into(),
+        adapter_name: Some(adapter_name),
+        cuda_unavailable_reason: Some(reason),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuVendor {
@@ -132,6 +182,25 @@ pub fn detect_dxgi_adapters() -> Vec<DxgiAdapter> {
     Vec::new()
 }
 
+#[cfg(any(windows, test))]
+fn recommend_for_windows_outputs(
+    adapters: &[DxgiAdapter],
+    nvidia_smi_output: Option<&str>,
+) -> EngineRecommendation {
+    let nvidia_cards = adapters
+        .iter()
+        .filter(|adapter| {
+            !adapter.is_software && GpuVendor::from_pci_id(adapter.vendor_id) == GpuVendor::Nvidia
+        })
+        .count();
+    if let Some(name) =
+        nvidia_smi_output.and_then(|output| unsupported_nvidia(output, nvidia_cards))
+    {
+        return older_nvidia_recommendation(name, "directml");
+    }
+    recommend_for_dxgi_adapters(adapters)
+}
+
 /// Recommend an engine backend and adapter name from DXGI adapters on Windows.
 #[cfg(any(windows, test))]
 pub fn recommend_for_dxgi_adapters(adapters: &[DxgiAdapter]) -> EngineRecommendation {
@@ -139,6 +208,7 @@ pub fn recommend_for_dxgi_adapters(adapters: &[DxgiAdapter]) -> EngineRecommenda
         return EngineRecommendation {
             backend: "cpu".into(),
             adapter_name: None,
+            cuda_unavailable_reason: None,
         };
     };
     let backend = match GpuVendor::from_pci_id(adapter.vendor_id) {
@@ -149,6 +219,7 @@ pub fn recommend_for_dxgi_adapters(adapters: &[DxgiAdapter]) -> EngineRecommenda
     EngineRecommendation {
         backend: backend.into(),
         adapter_name: (backend != "cpu").then(|| clean_adapter_name(&adapter.name)),
+        cuda_unavailable_reason: None,
     }
 }
 
@@ -243,7 +314,8 @@ pub fn parse_lspci_gpus(output: &str) -> Vec<LinuxGpu> {
 #[cfg(any(target_os = "linux", test))]
 pub fn parse_nvidia_smi_name(output: &str) -> Option<String> {
     for line in output.lines() {
-        let cleaned = clean_adapter_name(line.trim());
+        let name = line.rsplit_once(',').map_or(line, |(name, _)| name);
+        let cleaned = clean_adapter_name(name.trim().trim_matches('"'));
         if !cleaned.is_empty() {
             return Some(cleaned);
         }
@@ -258,32 +330,45 @@ pub fn recommend_for_linux_outputs(
     nvidia_smi_output: Option<&str>,
 ) -> EngineRecommendation {
     let gpus = lspci_output.map(parse_lspci_gpus).unwrap_or_default();
+    let nvidia_cards = gpus
+        .iter()
+        .filter(|gpu| gpu.vendor == GpuVendor::Nvidia)
+        .count();
+    if let Some(name) =
+        nvidia_smi_output.and_then(|output| unsupported_nvidia(output, nvidia_cards))
+    {
+        return older_nvidia_recommendation(name, "cpu");
+    }
     let smi_name = nvidia_smi_output.and_then(parse_nvidia_smi_name);
     if let Some(name) = smi_name {
         return EngineRecommendation {
             backend: "cuda".into(),
             adapter_name: Some(name),
+            cuda_unavailable_reason: None,
         };
     }
     if let Some(nvidia) = gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Nvidia) {
         return EngineRecommendation {
             backend: "cuda".into(),
             adapter_name: Some(nvidia.name.clone()),
+            cuda_unavailable_reason: None,
         };
     }
     if let Some(amd) = gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Amd) {
         return EngineRecommendation {
             backend: "rocm".into(),
             adapter_name: Some(amd.name.clone()),
+            cuda_unavailable_reason: None,
         };
     }
     EngineRecommendation {
         backend: "cpu".into(),
         adapter_name: None,
+        cuda_unavailable_reason: None,
     }
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn run_tool_with_timeout(
     program: &str,
     args: &[&str],
@@ -292,7 +377,10 @@ fn run_tool_with_timeout(
     use std::io::Read;
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    crate::process_priority::configure_command(&mut command, false);
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -300,55 +388,106 @@ fn run_tool_with_timeout(
         .spawn()
         .ok()?;
     let stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.take(256 * 1024).read_to_end(&mut buf);
-        buf
-    });
     let start = std::time::Instant::now();
-    let success = loop {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        const MAX_OUTPUT: u64 = 256 * 1024;
+        let mut buf = Vec::new();
+        if stdout.take(MAX_OUTPUT + 1).read_to_end(&mut buf).is_ok()
+            && buf.len() as u64 <= MAX_OUTPUT
+        {
+            let _ = send.send(buf);
+        }
+    });
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if start.elapsed() < timeout => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(_) => {
+            _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                return None;
             }
         }
-    };
-    let bytes = reader.join().ok()?;
-    if !success {
-        return None;
     }
-    String::from_utf8(bytes).ok()
+    let bytes = receive
+        .recv_timeout(timeout.saturating_sub(start.elapsed()))
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-pub fn detect_engine_recommendation() -> EngineRecommendation {
+#[cfg(any(windows, target_os = "linux"))]
+fn probe_nvidia(timeout: std::time::Duration) -> Option<String> {
+    run_tool_with_timeout(
+        "nvidia-smi",
+        &["--query-gpu=name,compute_cap", "--format=csv,noheader"],
+        timeout,
+    )
+}
+
+pub(crate) fn engine_recommendation() -> &'static EngineRecommendation {
+    static DETECTED: std::sync::OnceLock<EngineRecommendation> = std::sync::OnceLock::new();
+    DETECTED.get_or_init(detect_engine_recommendation)
+}
+
+pub(crate) fn ensure_engine_supported(backend: &str) -> crate::error::AppResult<()> {
+    if backend == "cuda" {
+        if let Some(reason) = &engine_recommendation().cuda_unavailable_reason {
+            return Err(crate::error::AppError::Validation(reason.clone()));
+        }
+    }
+    Ok(())
+}
+
+fn detect_engine_recommendation() -> EngineRecommendation {
     #[cfg(windows)]
     {
-        recommend_for_dxgi_adapters(&detect_dxgi_adapters())
+        let adapters = detect_dxgi_adapters();
+        let smi = probe_nvidia(std::time::Duration::from_secs(2));
+        recommend_for_windows_outputs(&adapters, smi.as_deref())
     }
     #[cfg(target_os = "linux")]
     {
-        let timeout = std::time::Duration::from_secs(3);
+        let timeout = std::time::Duration::from_secs(2);
         let lspci = run_tool_with_timeout("lspci", &["-nn"], timeout);
         let has_nvidia = lspci.as_deref().is_some_and(|out| {
             parse_lspci_gpus(out)
                 .iter()
-                .any(|g| g.vendor == GpuVendor::Nvidia)
+                .any(|gpu| gpu.vendor == GpuVendor::Nvidia)
         });
         let smi = if lspci.is_none() || has_nvidia {
-            run_tool_with_timeout(
-                "nvidia-smi",
-                &["--query-gpu=name", "--format=csv,noheader"],
-                timeout,
-            )
+            let started = std::time::Instant::now();
+            let capabilities = probe_nvidia(timeout);
+            if capabilities.is_none() {
+                // Keep the name-only recommendation when an older driver cannot
+                // query capabilities, including when lspci is unavailable.
+                let names = timeout
+                    .checked_sub(started.elapsed())
+                    .and_then(|remaining| {
+                        run_tool_with_timeout(
+                            "nvidia-smi",
+                            &["--query-gpu=name", "--format=csv,noheader"],
+                            remaining,
+                        )
+                    });
+                if let Some(name) = names
+                    .as_deref()
+                    .into_iter()
+                    .flat_map(str::lines)
+                    .map(clean_adapter_name)
+                    .find(|name| !name.is_empty())
+                {
+                    return EngineRecommendation {
+                        backend: "cuda".into(),
+                        adapter_name: Some(name),
+                        ..EngineRecommendation::default()
+                    };
+                }
+            }
+            capabilities
         } else {
             None
         };
@@ -359,6 +498,7 @@ pub fn detect_engine_recommendation() -> EngineRecommendation {
         EngineRecommendation {
             backend: "mps".into(),
             adapter_name: None,
+            cuda_unavailable_reason: None,
         }
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -366,6 +506,7 @@ pub fn detect_engine_recommendation() -> EngineRecommendation {
         EngineRecommendation {
             backend: "cpu".into(),
             adapter_name: None,
+            cuda_unavailable_reason: None,
         }
     }
 }
@@ -773,6 +914,7 @@ mod tests {
             EngineRecommendation {
                 backend: "cuda".into(),
                 adapter_name: Some("NVIDIA GeForce RTX 4070".into()),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -788,6 +930,7 @@ mod tests {
             EngineRecommendation {
                 backend: "directml".into(),
                 adapter_name: Some("AMD Radeon RX 7900 XT".into()),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -803,6 +946,7 @@ mod tests {
             EngineRecommendation {
                 backend: "directml".into(),
                 adapter_name: Some("Intel Arc A770 Graphics".into()),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -818,6 +962,7 @@ mod tests {
             EngineRecommendation {
                 backend: "cpu".into(),
                 adapter_name: None,
+                cuda_unavailable_reason: None,
             }
         );
     }
@@ -834,6 +979,7 @@ mod tests {
             EngineRecommendation {
                 backend: "cuda".into(),
                 adapter_name: Some("NVIDIA GeForce RTX 4070".into()),
+                cuda_unavailable_reason: None,
             }
         );
         // Without nvidia-smi, falls back to the parsed lspci NVIDIA adapter name.
@@ -842,6 +988,7 @@ mod tests {
             EngineRecommendation {
                 backend: "cuda".into(),
                 adapter_name: Some("NVIDIA Corporation AD104 [GeForce RTX 4070]".into()),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -856,6 +1003,7 @@ mod tests {
                 adapter_name: Some(
                     "Advanced Micro Devices, Inc. [AMD/ATI] Navi 44 [Radeon RX 9060 XT]".into()
                 ),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -869,6 +1017,7 @@ mod tests {
             EngineRecommendation {
                 backend: "cpu".into(),
                 adapter_name: None,
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -878,6 +1027,7 @@ mod tests {
             EngineRecommendation {
                 backend: "cuda".into(),
                 adapter_name: Some("NVIDIA GeForce RTX 3080".into()),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -887,8 +1037,67 @@ mod tests {
             EngineRecommendation {
                 backend: "cpu".into(),
                 adapter_name: None,
+                cuda_unavailable_reason: None,
             }
         );
+    }
+
+    #[test]
+    fn older_nvidia_windows_recommends_directml_with_a_reason() {
+        let adapters = [DxgiAdapter {
+            name: "NVIDIA GeForce GTX 1070".into(),
+            vendor_id: 0x10DE,
+            dedicated_video_memory: 8 << 30,
+            is_software: false,
+            supports_d3d12: true,
+        }];
+        let recommendation =
+            recommend_for_windows_outputs(&adapters, Some(" NVIDIA  GeForce GTX 1070 , 6 . 1 "));
+        assert_eq!(recommendation.backend, "directml");
+        let reason = recommendation.cuda_unavailable_reason.unwrap();
+        assert!(reason.contains("NVIDIA GeForce GTX 1070"));
+        assert!(reason.contains("7.5"));
+        assert!(reason.contains("DirectML"));
+
+        for output in [
+            None,
+            Some("NVIDIA GeForce GTX 1070, N/A"),
+            Some("NVIDIA RTX 2080, 7.5"),
+            Some("NVIDIA GeForce GTX 1070, 6.1\r\nNVIDIA RTX 2080, 7.5\r\n"),
+            Some("NVIDIA GeForce GTX 1070, 6.1\nNVIDIA GPU, N/A"),
+        ] {
+            let recommendation = recommend_for_windows_outputs(&adapters, output);
+            assert_eq!(recommendation.backend, "cuda", "{output:?}");
+            assert!(recommendation.cuda_unavailable_reason.is_none());
+        }
+        let two_adapters = [adapters[0].clone(), adapters[0].clone()];
+        assert_eq!(
+            recommend_for_windows_outputs(&two_adapters, Some("GTX 1070, 6.1")).backend,
+            "cuda"
+        );
+    }
+
+    #[test]
+    fn nvidia_capabilities_require_every_card_to_be_known_and_old() {
+        assert_eq!(
+            unsupported_nvidia(" GTX 1070 , 6.1 \n Tesla V100, 7.0\n", 0).as_deref(),
+            Some("GTX 1070")
+        );
+        assert_eq!(
+            unsupported_nvidia("GTX 1070, 6.1\nRTX 2080, 7.5\n", 0),
+            None
+        );
+        assert_eq!(unsupported_nvidia("GTX 1070, 6.1\nUnknown, N/A\n", 0), None);
+        assert_eq!(unsupported_nvidia("GTX 1070", 0), None);
+        assert_eq!(unsupported_nvidia("", 0), None);
+        assert_eq!(unsupported_nvidia("GTX 1070, 6.1", 2), None);
+    }
+
+    #[test]
+    fn old_nvidia_recommends_cpu_on_linux() {
+        let recommendation =
+            recommend_for_linux_outputs(None, Some(" NVIDIA GeForce GTX 1070 , 6.1 \n"));
+        assert_eq!(recommendation.backend, "cpu");
     }
 
     #[test]

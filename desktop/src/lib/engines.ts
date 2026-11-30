@@ -37,6 +37,7 @@ export interface EngineListRow {
   bundled: boolean;
   removable: boolean;
   recommended: boolean;
+  unavailable: boolean;
   sizeBytes: number;
   /** The row's engine waits for its file list while the engine that came with the app runs. */
   bundledRunsMeanwhile: boolean;
@@ -89,9 +90,11 @@ export function recommendedEngineOffer(
 ): EngineOffer | null {
   if (!engines || !engines.supported || engines.managed_by_store) return null;
   if (settings.privacy_choice_made === false) return null;
+  const unavailableReason = engines.recommendation.cuda_unavailable_reason;
   const moved = engines.offer_after_move ?? '';
   if (
     isGpuBackend(moved) &&
+    !(moved === 'cuda' && unavailableReason) &&
     !engines.catalog.some((entry) => entry.backend === moved && entry.installed)
   ) {
     return engineOffer(
@@ -102,6 +105,13 @@ export function recommendedEngineOffer(
     );
   }
   if (settings.gpu_download_notice_dismissed) return null;
+  if (unavailableReason) {
+    const backend = engines.recommendation.backend;
+    const installed = engines.installed.some(
+      (item) => item.backend === backend && (engineUsable(item) || item.awaiting_file_list),
+    );
+    return installed ? null : engineOffer(engines, backend, () => unavailableReason);
+  }
   // An engine that waits for its file list has its own row, with Check again and Download.
   if (
     isGpuBackend(engines.bundled_backend) &&
@@ -151,7 +161,11 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
   const backends = new Set<string>();
   for (const item of engines.installed) backends.add(item.backend);
   for (const entry of engines.catalog) backends.add(entry.backend);
-  if (isGpuBackend(engines.recommendation.backend)) {
+  const cudaBlocked = Boolean(engines.recommendation.cuda_unavailable_reason);
+  if (cudaBlocked && !engines.installed.some((item) => item.backend === 'cuda')) {
+    backends.delete('cuda');
+  }
+  if (cudaBlocked || isGpuBackend(engines.recommendation.backend)) {
     backends.add(engines.recommendation.backend);
   }
   const sorted = [...backends].sort((a, b) => {
@@ -160,6 +174,7 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
   });
 
   return sorted.map((backend) => {
+    const unavailable = cudaBlocked && backend === 'cuda';
     const installedEntry =
       engines.installed.find(
         (item) => item.backend === backend && !item.bundled && engineUsable(item),
@@ -169,16 +184,20 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
       ) ??
       engines.installed.find((item) => item.backend === backend && !item.bundled) ??
       engines.installed.find((item) => item.backend === backend);
-    const catalogEntry = engines.catalog.find((entry) => entry.backend === backend);
+    const catalogEntry = unavailable
+      ? undefined
+      : engines.catalog.find((entry) => entry.backend === backend);
     const installed = Boolean(installedEntry || catalogEntry?.installed);
     const awaiting = Boolean(installedEntry?.awaiting_file_list);
     const bundledRunsMeanwhile =
       awaiting &&
       engines.installed.some((item) => item.bundled && item.backend === backend && item.active);
-    const active = awaiting
-      ? bundledRunsMeanwhile
-      : !installedEntry?.needs_reinstall &&
-        (engines.active_backend === backend || Boolean(installedEntry?.active));
+    const active =
+      !unavailable &&
+      (awaiting
+        ? bundledRunsMeanwhile
+        : !installedEntry?.needs_reinstall &&
+          (engines.active_backend === backend || Boolean(installedEntry?.active)));
     const bundled = Boolean(installedEntry?.bundled);
     return {
       backend,
@@ -192,10 +211,10 @@ export function engineListRows(engines: EngineManagerSnapshot): EngineListRow[] 
       removable: Boolean(
         installedEntry &&
         !installedEntry.bundled &&
-        !installedEntry.active &&
-        !(awaiting && installedEntry.selected),
+        (unavailable || (!installedEntry.active && !(awaiting && installedEntry.selected))),
       ),
-      recommended: engines.recommendation.backend === backend,
+      recommended: !unavailable && engines.recommendation.backend === backend,
+      unavailable,
       sizeBytes: catalogEntry?.size ?? 0,
       bundledRunsMeanwhile,
     };

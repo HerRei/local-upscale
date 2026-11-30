@@ -3335,6 +3335,7 @@ fn a_windows_cuda_host_does_not_run_the_engine_beside_it_while_its_own_waits_for
         os: "windows",
         arch: "x86_64",
         store: false,
+        cuda_fallback: None,
     };
     let start =
         verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), &host);
@@ -3398,6 +3399,7 @@ fn every_other_host_runs_the_engine_its_package_carries_while_an_engine_waits() 
             os,
             arch: "x86_64",
             store: false,
+            cuda_fallback: None,
         };
         let start = verified_worker_engine_start_for(
             &paths,
@@ -3428,6 +3430,7 @@ fn every_other_host_runs_the_engine_its_package_carries_while_an_engine_waits() 
         os: "windows",
         arch: "x86_64",
         store: false,
+        cuda_fallback: None,
     };
     let start =
         verified_worker_engine_start_for(&paths, Some(bundled.clone()), &mut HashSet::new(), &host);
@@ -3512,7 +3515,100 @@ const CUDA_HOST: HostEngine<'static> = HostEngine {
     os: "windows",
     arch: "x86_64",
     store: false,
+    cuda_fallback: None,
 };
+
+#[test]
+fn older_nvidia_updates_carry_the_compatible_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = crate::paths::AppPaths::under(root.path());
+    let host = HostEngine {
+        cuda_fallback: Some("directml"),
+        ..CUDA_HOST
+    };
+    assert_eq!(chosen_backend_for_host(&paths, &host), "directml");
+    assert_eq!(chosen_backend_for_host(&paths, &CUDA_HOST), "cuda");
+}
+
+#[test]
+fn older_nvidia_skips_installed_and_bundled_cuda_and_runs_a_verified_fallback() {
+    for (os, fallback) in [("windows", "directml"), ("linux", "cpu")] {
+        let root = tempfile::tempdir().unwrap();
+        let paths = crate::paths::AppPaths::under(root.path());
+        let compiled_id = format!("{os}-x86_64-cuda-070");
+        let host = HostEngine {
+            compiled_id: &compiled_id,
+            backend: "cuda",
+            os,
+            arch: "x86_64",
+            store: false,
+            cuda_fallback: Some(fallback),
+        };
+        let bundled = engine_beside_the_app(root.path(), Some(host.compiled_id));
+        let fallback_id = format!("{os}-x86_64-{fallback}-070");
+        for (id, backend) in [(fallback_id.as_str(), fallback), (host.compiled_id, "cuda")] {
+            engine_from_a_0_6_update(&paths.next_root, id, backend, os);
+            crate::engine_files::test_signing::write_list_on(
+                &paths.next_root,
+                id,
+                &test_engine_files(&paths.next_root, id),
+                os,
+                host.arch,
+            );
+        }
+        let expected = Some((
+            engine_executable_path(&paths.next_root, &fallback_id).unwrap(),
+            Some(fallback_id.clone()),
+        ));
+        let launch = |host: &HostEngine<'_>| {
+            verified_worker_engine_start_for(
+                &paths,
+                Some(bundled.clone()),
+                &mut HashSet::new(),
+                host,
+            )
+        };
+        let start = launch(&host);
+        assert_eq!(start.choice, expected, "{os}");
+        assert!(!start.verification_failed && !start.awaiting_file_list);
+        assert_eq!(
+            worker_engine_choice_for(&paths, Some(bundled.clone()), &HashSet::new(), &host),
+            expected
+        );
+        let active = paths.next_root.join("active-engine.txt");
+        assert_eq!(fs::read_to_string(&active).unwrap(), host.compiled_id);
+        assert_eq!(
+            launch(&HostEngine {
+                cuda_fallback: None,
+                ..host
+            })
+            .choice
+            .unwrap()
+            .1
+            .as_deref(),
+            Some(host.compiled_id)
+        );
+
+        // The bundle must be skipped even when no downloaded alternative can start.
+        fs::remove_dir_all(paths.next_root.join("engines").join(&fallback_id)).unwrap();
+        assert_eq!(launch(&host).choice, None);
+        assert!(!launch(&host).awaiting_file_list);
+
+        if os == "windows" {
+            let cpu_id = "windows-x86_64-cpu-070";
+            engine_from_a_0_6_update(&paths.next_root, cpu_id, "cpu", os);
+            crate::engine_files::test_signing::write_list_on(
+                &paths.next_root,
+                cpu_id,
+                &test_engine_files(&paths.next_root, cpu_id),
+                os,
+                host.arch,
+            );
+            fs::write(&active, host.compiled_id).unwrap();
+            assert_eq!(launch(&host).choice.unwrap().1.as_deref(), Some(cpu_id));
+        }
+    }
+}
 
 #[test]
 fn a_windows_cuda_host_runs_the_engine_its_own_installer_put_beside_it() {

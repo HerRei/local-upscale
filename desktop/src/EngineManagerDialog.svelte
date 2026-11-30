@@ -60,6 +60,7 @@
   );
 
   function rowMeta(row: EngineListRow, verified: string): string {
+    if (row.unavailable) return 'Unavailable on this computer';
     return [
       row.sizeBytes > 0 ? formatBytes(row.sizeBytes) : '',
       row.installedEntry?.needs_reinstall
@@ -99,7 +100,9 @@
   >
     <h2 id="engine-dialog-title">Engine</h2>
     <p class="engine-intro">
-      {#if engines.recommendation.adapter_name && isGpuBackend(engines.recommendation.backend)}
+      {#if engines.recommendation.cuda_unavailable_reason}
+        {engines.recommendation.cuda_unavailable_reason}
+      {:else if engines.recommendation.adapter_name && isGpuBackend(engines.recommendation.backend)}
         Detected graphics card: {engines.recommendation.adapter_name}.
       {:else}
         Choose the engine LocalSR uses on this computer.
@@ -160,7 +163,7 @@
               </p>
             {:else if rowError}
               <p class="download-error" role="alert">{rowError}</p>
-            {:else if row.installedEntry?.awaiting_file_list}
+            {:else if !row.unavailable && row.installedEntry?.awaiting_file_list}
               <p class="engine-item-note">
                 {row.bundledRunsMeanwhile
                   ? 'LocalSR checks this engine against its signed file list before it uses it; until then it runs the engine that came with the app.'
@@ -189,7 +192,7 @@
                 >{rowError ? 'Try again' : 'Download'}</button
               >
             {:else}
-              {#if row.installedEntry?.awaiting_file_list}
+              {#if !row.unavailable && row.installedEntry?.awaiting_file_list}
                 <button
                   type="button"
                   class="button compact"
@@ -203,7 +206,7 @@
                   on:click={() => onDownload(row.backend)}
                   >{rowError && failingAction === 'download' ? 'Try again' : 'Download'}</button
                 >
-              {:else if !row.active}
+              {:else if !row.active && !row.unavailable}
                 <button
                   type="button"
                   class="button compact"
@@ -215,7 +218,7 @@
                   >{rowError && failingAction === 'use' ? 'Try again' : 'Use'}</button
                 >
               {/if}
-              {#if row.installedEntry && !row.bundled && engineUsable(row.installedEntry)}
+              {#if !row.unavailable && row.installedEntry && !row.bundled && engineUsable(row.installedEntry)}
                 {@const verifyId = row.installedEntry.id}
                 <button
                   type="button"

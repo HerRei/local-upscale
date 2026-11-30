@@ -2,6 +2,10 @@
 
 ## [0.7.0-beta] - Unreleased
 
+- **DirectML fallback for older NVIDIA cards.** When LocalSR detects only older NVIDIA
+  cards, such as the GTX 10 series, it skips the CUDA engine and recommends DirectML
+  on Windows or CPU on Linux.
+
 - **Face models with unclear rights are gone.** The two face-tuned HAT checkpoints (HAT-S Face and
   HAT-L Face) are no longer in the model library, are never downloaded and no longer pair with a
   stock HAT model, because we could not verify the rights to their weights. A copy you downloaded

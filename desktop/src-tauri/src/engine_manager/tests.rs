@@ -3595,3 +3595,41 @@ fn a_waiting_engine_that_is_not_selected_can_be_removed_and_the_selected_one_can
         .join("engines/linux-x86_64-rocm-070")
         .exists());
 }
+
+#[test]
+fn older_nvidia_snapshot_omits_cuda_offers_and_marks_no_compatible_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = AppPaths::under(root.path());
+    let state = AppState::from_paths(paths.clone()).unwrap();
+    let (mut config, _, _, _, _, engine, contract) = fixture_engine_files("http://127.0.0.1:1");
+    config.backend = "cuda".into();
+    config.engine_id = "windows-x86_64-cuda-070".into();
+    fs::write(paths.next_root.join(ENGINE_AFTER_MOVE), "cuda").unwrap();
+
+    state
+        .engines
+        .catalog
+        .lock()
+        .unwrap()
+        .push(VerifiedCatalogEntry {
+            backend: "cuda".into(),
+            engine_id: config.engine_id.clone(),
+            size: contract.size,
+            version: "0.7.0-beta".into(),
+            manifest_url: engine.manifest.url.clone(),
+            engine,
+        });
+
+    let recommendation = EngineRecommendation {
+        backend: "directml".into(),
+        cuda_unavailable_reason: Some("This card needs DirectML.".into()),
+        ..EngineRecommendation::default()
+    };
+    let snapshot = snapshot_for(&state, &config, recommendation.clone());
+    assert_eq!(snapshot.offer_after_move, None);
+    assert!(snapshot.catalog.is_empty());
+    assert_eq!(snapshot.recommendation, recommendation);
+    assert!(snapshot.active_backend.is_empty());
+    assert!(snapshot.active_engine_id.is_empty());
+    assert!(snapshot.installed.iter().all(|engine| !engine.active));
+}

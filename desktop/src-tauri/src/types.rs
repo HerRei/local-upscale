@@ -1473,6 +1473,16 @@ pub struct EngineRecommendation {
     pub backend: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cuda_unavailable_reason: Option<String>,
+}
+
+impl EngineRecommendation {
+    pub(crate) fn cuda_fallback(&self) -> Option<&str> {
+        self.cuda_unavailable_reason
+            .as_ref()
+            .map(|_| self.backend.as_str())
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
