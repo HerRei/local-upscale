@@ -235,17 +235,41 @@ pub fn write_mask(path: &Path, strokes: &[RepairStroke], width: u32, height: u32
     Ok(())
 }
 
+/// The steps a photo keeps its own paint for: Dust & scratches and Remove objects.
+pub const PAINTED_STEPS: [&str; 2] = ["repair", "remove"];
+
 /// The file name a photo's mask has at one revision of its paint.
 pub fn mask_file_name(media_id: &str, revision: u32) -> String {
     format!("{media_id}-{revision}.png")
 }
 
-/// Deletes the drawn masks of a photo, except the one named `keep`.
+/// The file name of a step's mask at one revision of its paint: Dust & scratches keeps the
+/// name it always had, another step puts its id between the photo and the revision.
+pub fn step_mask_file_name(step: &str, media_id: &str, revision: u32) -> String {
+    if step == "repair" {
+        mask_file_name(media_id, revision)
+    } else {
+        format!("{media_id}-{step}-{revision}.png")
+    }
+}
+
+/// Deletes the drawn masks of a photo, of every step, except the one named `keep`.
 pub fn remove_masks_of(root: &Path, media_id: &str, keep: Option<&str>) {
+    for step in PAINTED_STEPS {
+        remove_step_masks_of(root, step, media_id, keep);
+    }
+}
+
+/// Deletes the drawn masks of one step on a photo, except the one named `keep`.
+pub fn remove_step_masks_of(root: &Path, step: &str, media_id: &str, keep: Option<&str>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let prefix = format!("{media_id}-");
+    let prefix = if step == "repair" {
+        format!("{media_id}-")
+    } else {
+        format!("{media_id}-{step}-")
+    };
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };

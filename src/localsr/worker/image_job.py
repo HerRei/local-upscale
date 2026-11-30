@@ -114,8 +114,9 @@ class StepFiles:
     def finished(self) -> bool:
         return self._finished
 
-    def path_of(self, index: int) -> str:
-        return os.path.join(self._directory, f"{index}.png")
+    def path_of(self, index: int, variation: int = 0) -> str:
+        name = f"{index}-v{variation}.png" if variation else f"{index}.png"
+        return os.path.join(self._directory, name)
 
     def _prepare(self) -> bool:
         if self._usable is None:
@@ -139,8 +140,17 @@ class StepFiles:
         self._futures.append(self._pool.submit(self._write, index, pixels, alpha))
         return self.path_of(index)
 
-    def _write(self, index: int, pixels: np.ndarray, alpha: Any) -> None:
-        path = self.path_of(index)
+    def submit_variation(
+        self, index: int, variation: int, pixels: np.ndarray, alpha: Any = None
+    ) -> str:
+        """Queue another picture of the step to choose from, as ``<index>-v<n>.png``."""
+        if not self._prepare() or self._pool is None:
+            return ""
+        self._futures.append(self._pool.submit(self._write, index, pixels, alpha, variation))
+        return self.path_of(index, variation)
+
+    def _write(self, index: int, pixels: np.ndarray, alpha: Any, variation: int = 0) -> None:
+        path = self.path_of(index, variation)
         partial = path + ".part"
         try:
             array = np.asarray(pixels)
@@ -613,6 +623,105 @@ def _run_repair_stage(
     return {**image, "tensor": torch.from_numpy(result.pixels)}
 
 
+REMOVE_SECONDS_PER_WINDOW = {"classic": 4.0, "gan": 0.5, "generative": 60.0}
+
+
+def _run_remove_stage(
+    runner: ImageJobRunner,
+    image: dict[str, Any],
+    stage: PipelineStage,
+    _index: int,
+    data: Mapping[str, Any],
+    progress: ImageJobProgress,
+    notes: list[str],
+) -> dict[str, Any]:
+    """Remove the painted objects (core/remove_objects.py) with the stage's method: Classic
+    without a model, GAN with MI-GAN (the stage names the catalog's inpainting model), or
+    Generative with a fill bundle of the editing catalog run in the native runtime (the stage
+    names the bundle and its folder). The step fades its own fill into the photo, so the
+    runner does not cut the result back to the paint (``blends_mask_itself``). Variations of a
+    generative fill go out with the step's picture (``_variations``)."""
+    import torch
+
+    from localsr.core import remove_generative, remove_objects
+
+    assert stage.mask_path is not None
+    params = resolved_step_params(stage.step_id, stage.params or {})
+    method = str(params["remove_method"])
+    seed = int(params["remove_seed"])
+    variations = int(params["remove_variations"])
+    tensor = image["tensor"]
+    _channels, height, width = (int(size) for size in tensor.shape)
+    painted = load_mask(stage.mask_path, width, height) > 0.5
+    if not painted.any():
+        return image
+    picture = np.ascontiguousarray(tensor.detach().cpu().float().numpy().transpose(1, 2, 0))
+    fills: dict[str, Any] = {"classic": remove_objects.classic_fill(runner._check_cancelled)}
+    model_id, model_path = stage.model_id or "", stage.model_path or ""
+    generative_side = 512
+    with ExitStack() as stack:
+        if model_path and model_id == repair.INPAINT_MODEL.model_id:
+            opened = repair.stage_model(model_id, model_path)
+            assert opened is not None
+            fills["gan"] = remove_objects.gan_fill(opened())
+        elif model_path:
+            release_for_native_runtime(runner.engine)
+            work = Path(
+                stack.enter_context(
+                    remove_generative.scratch_directory(data.get("scratch_directory") or None)
+                )
+            )
+            fills["generative"] = remove_generative.open_fill(
+                model_id,
+                Path(model_path),
+                str(data["device"]),
+                runner.cancel_event,
+                work,
+                log=runner._log,
+            )
+            generative_side = remove_generative.working_side(model_id)
+        if method in ("gan", "generative") and method not in fills:
+            raise ValueError(
+                "The GAN fill needs MI-GAN. Download it in the model library."
+                if method == "gan"
+                else "The generative fill needs its model. Download it in the model library."
+            )
+        started_at = time.monotonic()
+
+        def report(done: int, total: int) -> None:
+            progress.pieces(
+                done,
+                total,
+                seconds_each=REMOVE_SECONDS_PER_WINDOW.get(method, 4.0),
+                detail=f"Removing objects: {done} of {total}",
+            )
+
+        result = remove_objects.remove_objects(
+            picture,
+            painted,
+            method=method,
+            fills=fills,
+            generative_side=generative_side,
+            seed=seed,
+            variations=variations,
+            check_cancelled=runner._check_cancelled,
+            report=report,
+        )
+    runner._log(
+        f"Removed objects with {result.method} in {result.windows} windows "
+        f"({time.monotonic() - started_at:.1f} s)."
+    )
+    notes.extend(result.notes)
+
+    def chw(pixels: np.ndarray) -> Any:
+        return torch.from_numpy(np.ascontiguousarray(pixels.transpose(2, 0, 1)))
+
+    output = {**image, "tensor": chw(result.picture)}
+    if result.variations:
+        output["_variations"] = [(seed_n, chw(pixels)) for seed_n, pixels in result.variations]
+    return output
+
+
 @dataclass(frozen=True, slots=True)
 class StepModel:
     """A step stage's catalog model, checked and loaded the way a fix's is, active on the
@@ -826,6 +935,7 @@ IMAGE_STEP_HANDLERS: dict[str, StageImpl] = {
     "restore": _run_fix_model_stage,
     "grain": _run_grain_stage,
     "repair": _run_repair_stage,
+    "remove": _run_remove_stage,
     # A model-bearing step whose model the engine does not load (`native_bundle`).
     "dereflect": _run_dereflect_stage,
 }
@@ -1130,6 +1240,7 @@ class ImageJobRunner:
                     self, image, stage, index, data, progress, notes
                 )
             skipped_note: str | None = None
+            variations: list[tuple[int, Any]] = []
             if step is not None and step.output_alpha:
                 output_image = _with_matte(image, result, stage, data)
                 skip_preview = False
@@ -1137,6 +1248,7 @@ class ImageJobRunner:
                 output_image = result
                 skip_preview = bool(output_image.pop("_skip_preview", False))
                 skipped_note = output_image.pop("_skipped_note", None)
+                variations = output_image.pop("_variations", [])
                 if skipped_note is None and stage_strength(stage) < 1.0:
                     mixed = apply_strength(
                         stage_strength(stage), image["tensor"], output_image["tensor"]
@@ -1145,7 +1257,7 @@ class ImageJobRunner:
                         **output_image,
                         "tensor": torch.from_numpy(np.array(mixed, copy=True)),
                     }
-                if stage.mask_path:
+                if stage.mask_path and not (step is not None and step.blends_mask_itself):
                     blended = _apply_stage_mask(stage, image["tensor"], output_image["tensor"])
                     output_image = {
                         **output_image,
@@ -1183,6 +1295,7 @@ class ImageJobRunner:
                         skipped_note,
                         picture_limit,
                         step_files,
+                        variations,
                     )
                 )
             progress.complete(index, stage)
@@ -1204,6 +1317,7 @@ class ImageJobRunner:
         skipped_note: str | None,
         picture_limit: int,
         step_files: StepFiles | None = None,
+        variations: list[tuple[int, Any]] | None = None,
     ) -> StageResult:
         """The 320 px live preview is too small to stand in for the photo between steps, so
         the viewer gets the step's picture at its own size limit."""
@@ -1229,6 +1343,15 @@ class ImageJobRunner:
         result.width, result.height = int(width), int(height)
         if step_files is not None:
             result.image_path = step_files.submit(index, pixels, image.get("alpha_image"))
+        for number, (seed, tensor) in enumerate(variations or (), start=1):
+            # The other pictures a step made to choose from (Remove objects' variations):
+            # each one's seed, and its file beside the step's own when the job keeps them.
+            entry: dict[str, Any] = {"seed": int(seed)}
+            if step_files is not None:
+                entry["image_path"] = step_files.submit_variation(
+                    index, number, _display_pixels(tensor), image.get("alpha_image")
+                )
+            result.variations.append(entry)
         result.jpeg_base64 = encoded
         result.preview_width, result.preview_height = preview_width, preview_height
         return result

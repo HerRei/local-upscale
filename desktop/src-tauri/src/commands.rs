@@ -774,8 +774,27 @@ pub(crate) fn get_repair_strokes_checked(
     state: &AppState,
     media_id: &str,
 ) -> AppResult<Vec<crate::repair_mask::RepairStroke>> {
+    get_step_strokes_checked(state, media_id, "repair")
+}
+
+/// The strokes painted on a photo for one painted step: `repair` (Dust & scratches) or
+/// `remove` (Remove objects). Each step keeps its own paint.
+#[tauri::command]
+pub fn get_step_strokes(
+    state: State<'_, Arc<AppState>>,
+    media_id: String,
+    step: String,
+) -> AppResult<Vec<crate::repair_mask::RepairStroke>> {
+    get_step_strokes_checked(&state, &media_id, &step)
+}
+
+pub(crate) fn get_step_strokes_checked(
+    state: &AppState,
+    media_id: &str,
+    step: &str,
+) -> AppResult<Vec<crate::repair_mask::RepairStroke>> {
     let stored = lock(&state.database)?
-        .repair_strokes(media_id)?
+        .step_strokes(media_id, step)?
         .ok_or_else(|| AppError::Validation("that photo is no longer in the queue".into()))?;
     if stored.is_empty() {
         return Ok(Vec::new());
@@ -801,7 +820,33 @@ pub(crate) fn set_repair_strokes_checked(
     media_id: &str,
     strokes: &[crate::repair_mask::RepairStroke],
 ) -> AppResult<()> {
+    set_step_strokes_checked(state, media_id, "repair", strokes)
+}
+
+/// Keeps a photo's whole list of strokes for one painted step (`repair` or `remove`).
+#[tauri::command]
+pub fn set_step_strokes(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    media_id: String,
+    step: String,
+    strokes: Vec<crate::repair_mask::RepairStroke>,
+) -> AppResult<()> {
+    set_step_strokes_checked(&state, &media_id, &step, &strokes)?;
+    emit_state_changed(&app);
+    Ok(())
+}
+
+pub(crate) fn set_step_strokes_checked(
+    state: &AppState,
+    media_id: &str,
+    step: &str,
+    strokes: &[crate::repair_mask::RepairStroke],
+) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
+    if !crate::repair_mask::PAINTED_STEPS.contains(&step) {
+        return Err(AppError::Validation(format!("{step} keeps no paint")));
+    }
     crate::repair_mask::validate_strokes(strokes).map_err(AppError::Validation)?;
     let database = lock(&state.database)?;
     let media = database
@@ -822,16 +867,23 @@ pub(crate) fn set_repair_strokes_checked(
     } else {
         serde_json::to_string(strokes)?
     };
-    database.set_repair_strokes(media_id, &json, crate::repair_mask::count_marks(strokes))?;
+    database.set_step_strokes(
+        media_id,
+        step,
+        &json,
+        crate::repair_mask::count_marks(strokes),
+    )?;
     Ok(())
 }
 
-/// The mask file of a photo's paint, drawn on first use when `draw`; `None` for a photo without
-/// paint. It lives in the host's folder, so every job and patch of the photo reads one file and
-/// the worker never opens a path the window chose. The time estimate only names it.
-pub(crate) fn repair_mask_path(
+/// The mask file of a photo's paint for one painted step, drawn on first use when `draw`;
+/// `None` for a photo without that paint. It lives in the host's folder, so every job and
+/// patch of the photo reads one file and the worker never opens a path the window chose. The
+/// time estimate only names it.
+pub(crate) fn step_mask_path(
     state: &AppState,
     media_id: &str,
+    step: &str,
     draw: bool,
 ) -> AppResult<Option<PathBuf>> {
     let (media, stored) = {
@@ -839,14 +891,19 @@ pub(crate) fn repair_mask_path(
         let Some(media) = database.get_media(media_id)? else {
             return Ok(None);
         };
-        let stored = database.repair_strokes(media_id)?.unwrap_or_default();
+        let stored = database.step_strokes(media_id, step)?.unwrap_or_default();
         (media, stored)
     };
-    if media.repair_marks == 0 || stored.is_empty() {
+    let (marks, revision) = if step == "remove" {
+        (media.remove_marks, media.remove_rev)
+    } else {
+        (media.repair_marks, media.repair_rev)
+    };
+    if marks == 0 || stored.is_empty() {
         return Ok(None);
     }
     let root = crate::repair_mask::masks_root(&state.paths.next_root);
-    let name = crate::repair_mask::mask_file_name(media_id, media.repair_rev);
+    let name = crate::repair_mask::step_mask_file_name(step, media_id, revision);
     let path = root.join(&name);
     if !draw {
         return Ok(Some(path));
@@ -855,7 +912,7 @@ pub(crate) fn repair_mask_path(
         let strokes: Vec<crate::repair_mask::RepairStroke> = serde_json::from_str(&stored)?;
         crate::repair_mask::write_mask(&path, &strokes, media.width, media.height)?;
     }
-    crate::repair_mask::remove_masks_of(&root, media_id, Some(&name));
+    crate::repair_mask::remove_step_masks_of(&root, step, media_id, Some(&name));
     Ok(Some(path))
 }
 
@@ -1867,7 +1924,8 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         let features = engine_features(state)?;
         let catalog = lock(&state.catalog)?;
         for (item, photo_input) in painted_inputs {
-            let extra = optional_step_models(&catalog, &features, &photo_input, None)?;
+            let extra =
+                optional_step_models(&catalog, &state.model_root(), &features, &photo_input, None)?;
             let photo_selection = selection_with_step_models(&selection, extra);
             runnable.push((item, photo_input, photo_selection));
         }
@@ -1932,7 +1990,7 @@ fn input_for_photo(
             .step(&selection.step)
             .is_some_and(|step| step.requires_mask)
         {
-            let Some(mask) = repair_mask_path(state, &media.id, draw)? else {
+            let Some(mask) = step_mask_path(state, &media.id, &selection.step, draw)? else {
                 continue;
             };
             selection.mask_path = Some(mask.to_string_lossy().into_owned());
@@ -2160,7 +2218,7 @@ fn queued_paths_allowed(state: &AppState, request: &Value) -> bool {
     inputs && masks && models
 }
 
-/// A stage mask the host drew for a photo (`repair_mask_path`), or media the user added.
+/// A stage mask the host drew for a photo (`step_mask_path`), or media the user added.
 fn mask_allowed(state: &AppState, mask: &Path) -> bool {
     if state.grants.check_media_input(mask).is_ok() {
         return true;
@@ -2293,6 +2351,20 @@ fn refresh_step_models(
         if step.native_bundle {
             let (_, folder) = installed_step_bundle(&state.model_root(), step, id, None)?;
             stage.insert("model_path".into(), Value::String(folder));
+            continue;
+        }
+        if step.id == REMOVE_STEP && id != INPAINT_MODEL_ID {
+            // Remove objects' generative fill: the bundle's folder as it is installed now.
+            let model_root = state.model_root();
+            let folder = removal_bundles(&model_root)?
+                .into_iter()
+                .find(|model| model.model_id == id && model.installed)
+                .map(|model| model_root.join(&model.family))
+                .ok_or_else(|| AppError::Validation(REQUIRED_MODELS_MISSING.into()))?;
+            stage.insert(
+                "model_path".into(),
+                Value::String(folder.to_string_lossy().into_owned()),
+            );
             continue;
         }
         let path = catalog
@@ -2757,6 +2829,7 @@ fn trial_candidates(
         let mut not_installed = Vec::new();
         optional_step_models(
             &catalog,
+            &state.model_root(),
             &features,
             &photo,
             (!queue).then_some(&mut not_installed),
@@ -3025,8 +3098,13 @@ pub(crate) fn estimate_start_checked(
         // As the job carries it; a model still to download only means no measured time yet.
         let photo_selection = {
             let catalog = lock(&state.catalog)?;
-            let extra =
-                optional_step_models(&catalog, &features, &photo_input, Some(&mut Vec::new()))?;
+            let extra = optional_step_models(
+                &catalog,
+                &state.model_root(),
+                &features,
+                &photo_input,
+                Some(&mut Vec::new()),
+            )?;
             selection_with_step_models(&selection, extra)
         };
         // The work profile ignores paths and ids; these placeholders never run.
@@ -6216,6 +6294,93 @@ fn installed_step_bundle(
 /// own text for the same state).
 const REQUIRED_MODELS_MISSING: &str = "Choose or download the required models before starting.";
 
+/// Remove objects (`core/remove_objects.py`).
+pub(crate) const REMOVE_STEP: &str = "remove";
+/// The editing catalog's task of the generative fill bundles, and the engine's feature for them.
+pub(crate) const REMOVE_BUNDLE_TASK: &str = "remove";
+pub(crate) const REMOVE_GENERATIVE_FEATURE: &str = "image_remove_objects_generative";
+/// The catalog's inpainting model (MI-GAN), which a GAN removal stage names.
+const INPAINT_MODEL_ID: &str = "migan";
+
+/// The model a Remove objects stage carries, by its `remove_method`.
+#[derive(Debug, PartialEq, Eq)]
+enum RemovalModel {
+    /// Classic: no model.
+    None,
+    /// GAN: MI-GAN, as Dust & scratches takes it (`optional_step_model`).
+    Gan,
+    /// Generative: the installed fill bundle's id and folder.
+    Generative(String, String),
+}
+
+/// The removal method a selection asks for (`auto` when it names none).
+fn removal_method(selection: &crate::types::StepStageSelection) -> &str {
+    selection
+        .params
+        .as_ref()
+        .and_then(|params| params.get("remove_method"))
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+}
+
+/// The generative fill bundles of the editing catalog with their install state, in catalog
+/// order.
+fn removal_bundles(model_root: &Path) -> AppResult<Vec<crate::editing::EditModel>> {
+    Ok(crate::editing::step_models_in(model_root)?
+        .into_iter()
+        .filter(|model| model.task.as_deref() == Some(REMOVE_BUNDLE_TASK))
+        .collect())
+}
+
+/// What a Remove objects stage carries. Classic carries nothing. Generative needs the engine's
+/// generative feature and an installed fill bundle (the first installed one of the catalog's);
+/// without one it is refused, or with `missing` the catalog's first bundle is recorded there.
+/// Auto takes an installed bundle when the engine can run it (it never downloads one) and
+/// otherwise MI-GAN, as GAN does.
+fn removal_model(
+    model_root: &Path,
+    features: &[String],
+    selection: &crate::types::StepStageSelection,
+    missing: Option<&mut Vec<String>>,
+) -> AppResult<RemovalModel> {
+    let method = removal_method(selection);
+    if method == "classic" {
+        return Ok(RemovalModel::None);
+    }
+    if method == "gan" {
+        return Ok(RemovalModel::Gan);
+    }
+    let can_run = features
+        .iter()
+        .any(|feature| feature == REMOVE_GENERATIVE_FEATURE);
+    let bundles = removal_bundles(model_root)?;
+    let installed = bundles.iter().find(|model| model.installed);
+    if let (true, Some(model)) = (can_run, installed) {
+        let folder = model_root.join(&model.family);
+        return Ok(RemovalModel::Generative(
+            model.model_id.clone(),
+            folder.to_string_lossy().into_owned(),
+        ));
+    }
+    if method != "generative" {
+        return Ok(RemovalModel::Gan);
+    }
+    if !can_run {
+        return Err(AppError::Validation(
+            "This engine cannot run the generative fill. Choose Classic or GAN.".into(),
+        ));
+    }
+    match (missing, bundles.first()) {
+        (Some(missing), Some(model)) => {
+            missing.push(model.model_id.clone());
+            Ok(RemovalModel::None)
+        }
+        _ => Err(AppError::Validation(
+            "Download the generative fill model in the model library first.".into(),
+        )),
+    }
+}
+
 /// The models the steps of one photo's input use without needing them (Dust & scratches fills
 /// wider marks with MI-GAN): one per such step that has paint (`mask_path`, so the photo is
 /// painted), when the engine lists the step's `_model` feature and the catalog has a model for
@@ -6224,6 +6389,7 @@ const REQUIRED_MODELS_MISSING: &str = "Choose or download the required models be
 /// time estimate, which never run it).
 fn optional_step_models(
     catalog: &crate::types::CatalogManifest,
+    model_root: &Path,
     features: &[String],
     input: &StartBatchInput,
     mut missing: Option<&mut Vec<String>>,
@@ -6238,6 +6404,20 @@ fn optional_step_models(
         let Some((step, _)) = steps.step_stage(&selection.step) else {
             continue;
         };
+        if step.id == REMOVE_STEP {
+            match removal_model(model_root, features, selection, missing.as_deref_mut())? {
+                RemovalModel::Generative(model_id, path) => {
+                    models.push(ResolvedStepModel {
+                        step: step.id.clone(),
+                        model_id,
+                        path,
+                    });
+                    continue;
+                }
+                RemovalModel::None => continue,
+                RemovalModel::Gan => {}
+            }
+        }
         let Some(model) = crate::job_plan::optional_step_model(catalog, step, features) else {
             continue;
         };
@@ -6516,7 +6696,13 @@ fn resolve_model_selection_with(
         });
     }
     // The preview patch resolves one photo's input, which carries its mask.
-    step_models.extend(optional_step_models(&catalog, &features, input, missing)?);
+    step_models.extend(optional_step_models(
+        &catalog,
+        &state.model_root(),
+        &features,
+        input,
+        missing,
+    )?);
     if restoring && !preprocess.is_empty() {
         if preprocess
             .last()
@@ -7203,6 +7389,17 @@ fn is_repair_alone(input: &StartBatchInput) -> bool {
         })
 }
 
+/// A restore job with no model and no fix whose added steps include Remove objects: the removal
+/// is all of it (a repair beside it names the result after the removal).
+fn is_removal_alone(input: &StartBatchInput) -> bool {
+    input.model_id.is_empty()
+        && input.fix_stages.is_empty()
+        && input
+            .step_stages
+            .iter()
+            .any(|selection| selection.step == REMOVE_STEP)
+}
+
 /// A restore job with no model and no fix whose added steps include Reflections: the removal
 /// is all of it (after a cut-out or a repair, which name the result first; before Low light,
 /// which runs after it).
@@ -7230,6 +7427,7 @@ fn is_brightening_alone(input: &StartBatchInput) -> bool {
 fn output_ending(input: &StartBatchInput) -> (String, &str) {
     let mut suffix = match input.task.as_str() {
         "denoise" if is_cutout_alone(input) => "_cutout".to_owned(),
+        "denoise" if is_removal_alone(input) => "_removed".to_owned(),
         "denoise" if is_repair_alone(input) => "_repaired".to_owned(),
         "denoise" if is_dereflect_alone(input) => "_dereflected".to_owned(),
         "denoise" if is_brightening_alone(input) => "_brightened".to_owned(),

@@ -1015,6 +1015,8 @@ fn sample_media() -> crate::types::MediaItem {
         field_order: String::new(),
         repair_marks: 0,
         repair_rev: 0,
+        remove_marks: 0,
+        remove_rev: 0,
         error: String::new(),
         selected: false,
     }

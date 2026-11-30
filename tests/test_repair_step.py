@@ -133,7 +133,7 @@ def test_repair_is_a_photo_cleanup_step_that_needs_a_mask():
         STEPS_BY_ID["remove_background"].phase,
         STEPS_BY_ID["remove_background"].order,
     )
-    assert [s.id for s in STEPS_BY_ID.values() if s.requires_mask] == ["repair"]
+    assert [s.id for s in STEPS_BY_ID.values() if s.requires_mask] == ["remove", "repair"]
 
 
 def test_feature_is_listed_without_the_dev_switch(monkeypatch):

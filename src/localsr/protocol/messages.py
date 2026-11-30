@@ -329,6 +329,11 @@ class StageResult:
     preview_width: int = 0
     preview_height: int = 0
     image_path: str = ""
+    # Other pictures the step made to choose from (Remove objects' generative variations):
+    # {"seed": n} and, when the job keeps step pictures, "image_path" (<stage_index>-v<n>.png).
+    # The step's own picture is the first variation; running the job again with a seed
+    # reproduces that variation.
+    variations: list[dict] = field(default_factory=list)
 
     def to_json(self) -> str:
         return json.dumps({"type": "stage_result", "data": asdict(self)})

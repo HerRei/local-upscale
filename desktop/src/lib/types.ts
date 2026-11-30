@@ -257,6 +257,9 @@ export interface MediaItem {
   repair_marks?: number;
   /** Counts each save of the paint, so a view can tell when it changed. */
   repair_rev?: number;
+  /** The same two for the paint of Remove objects, kept apart from Dust & scratches'. */
+  remove_marks?: number;
+  remove_rev?: number;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;

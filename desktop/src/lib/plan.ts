@@ -159,6 +159,7 @@ export interface PlanStage {
     | 'audio_denoise'
     | 'grain'
     | 'remove_background'
+    | 'remove'
     | 'repair'
     | 'dereflect'
     | 'lowlight'

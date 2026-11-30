@@ -370,6 +370,8 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
             commands::clear_media,
             commands::get_repair_strokes,
             commands::set_repair_strokes,
+            commands::get_step_strokes,
+            commands::set_step_strokes,
             commands::clear_results,
             commands::save_settings,
             commands::set_preference,
