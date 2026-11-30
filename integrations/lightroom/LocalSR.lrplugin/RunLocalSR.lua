@@ -74,12 +74,38 @@ local function newSessionFolder()
   local folder = LrPathUtils.child(LrPathUtils.getStandardFilePath('temp'), name)
   LrFileUtils.createAllDirectories(folder)
   -- The request written here carries LocalSR's token: only the user may read the folder.
-  -- (On Windows the temporary folder is the user's own.)
-  local quoted = not WIN_ENV and Paths.quote(folder, 'mac')
-  if quoted then
-    LrTasks.execute('chmod 700 ' .. quoted)
+  -- (On Windows the temporary folder is the user's own.) No run without that.
+  if not WIN_ENV then
+    local quoted = Paths.quote(folder, 'mac')
+    if not quoted or LrTasks.execute('chmod 700 ' .. quoted) ~= 0 then
+      LrFileUtils.delete(folder)
+      return nil, 'LocalSR\'s session folder could not be made private (chmod 700 ' .. folder .. ' failed).'
+    end
   end
   return folder
+end
+
+-- Deletes a file; true when it is gone.
+local function deleteFile(path)
+  if LrFileUtils.exists(path) then
+    LrFileUtils.delete(path)
+  end
+  return not LrFileUtils.exists(path)
+end
+
+-- Requests that earlier runs had to leave in their session folders, once they are old.
+local function removeStaleRequests(seconds)
+  local temp = LrPathUtils.getStandardFilePath('temp')
+  for folder in LrFileUtils.directoryEntries(temp) do
+    if LrPathUtils.leafName(folder):sub(1, 8) == 'LocalSR-' then
+      local request = LrPathUtils.child(folder, 'request.localsr-run')
+      local attributes = LrFileUtils.exists(request) and LrFileUtils.fileAttributes(request)
+      local modified = attributes and attributes.fileModificationDate
+      if modified and LrDate.currentTime() - modified > seconds then
+        deleteFile(request)
+      end
+    end
+  end
 end
 
 -- Lightroom renders the photos with their edits, as 16-bit TIFF files in the session folder.
@@ -263,7 +289,8 @@ LrTasks.startAsyncTask(function()
       prepareInputs = prepareInputs,
       writeText = writeText,
       readText = readText,
-      deleteFile = function(path) LrFileUtils.delete(path) end,
+      deleteFile = deleteFile,
+      removeStaleRequests = function(seconds) pcall(removeStaleRequests, seconds) end,
       execute = LrTasks.execute,
       importResult = function(photo, path, stack) return importResult(catalog, photo, path, stack) end,
       sleep = LrTasks.sleep,

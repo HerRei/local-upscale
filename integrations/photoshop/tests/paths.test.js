@@ -44,3 +44,27 @@ test('paths compare case-insensitively only on Windows paths', () => {
   assert.equal(samePath('/tmp/A.tif', '/tmp/a.tif'), false);
   assert.equal(samePath('/tmp//a.tif', '/tmp/a.tif'), true);
 });
+
+test('only the drive and UNC forms of the extended Windows prefix are converted', () => {
+  const { plainPath } = require('../lib/paths');
+  assert.equal(plainPath('\\\\?\\C:\\x\\a.png'), 'C:\\x\\a.png');
+  assert.equal(plainPath('\\\\?\\UNC\\srv\\share\\a.png'), '\\\\srv\\share\\a.png');
+  const volume = '\\\\?\\Volume{1234}\\a.png';
+  assert.equal(plainPath(volume), volume);
+});
+
+test('names LocalSR refuses are refused here too, with a reason', () => {
+  const { requestPathProblem } = require('../lib/paths');
+  for (const path of ['/p/AUX.tif', '/p/nul', 'C:\\x\\COM1.jpg', 'C:foo.tif', '/p/a.tif:x', '/p/b.tif.', '/p/c.tif ', '\\\\server\\share\\a.tif', '//server/share/a.tif']) {
+    assert.ok(requestPathProblem(path), path);
+  }
+  for (const path of ['/Users/me/a.tif', 'C:\\Photos\\a b.tif', '/p/console.tif', '/p/COM10.tif']) {
+    assert.equal(requestPathProblem(path), null, path);
+  }
+});
+
+test('a generated name never is a reserved Windows device name', () => {
+  assert.equal(safeFileName('AUX.psd'), 'AUX_');
+  assert.equal(safeFileName('com1'), 'com1_');
+  assert.equal(safeFileName('Console'), 'Console');
+});

@@ -74,10 +74,13 @@ caller can predict, and a way to learn when the work is done and where the resul
      goes where the user set. A launch without `auto_start` gets no folder. The folder is made
      when that start begins, not when the request arrives, and must then still resolve to the
      place that was checked; it is not added to the session's output grants, so nothing else
-     may write there. Refused (the files still come, their results go to the output folder):
+     may write there. A start prepares, and checks for free space, only the folders its jobs
+     write to: a start whose every photo has a launch folder does not touch the saved output
+     folder. A refused folder refuses the whole request: nothing is added or started, and the
+     window says which folder and why (no fall-back to the saved output folder). Refused:
      a network or device path, `/` or a drive, the home folder or a folder above it, a hidden
-     folder (a name starting with `.`, or `$` on Windows) outside the temporary folder, and a
-     system folder (`/etc`, `/usr`, `/System`, `/Library`, `/private`, `/var`, another
+     folder (a name starting with `.`, or `$` on Windows) except inside the temporary folder,
+     and a system folder (`/etc`, `/usr`, `/System`, `/Library`, `/private`, `/var`, another
      account's home; on Windows `Windows`, `Program Files`, `ProgramData`, `Users` other than
      one's own, …) unless it lies in the home or temporary folder; checked by the text and
      again with links resolved (`launch::usable_output_folder`, `run_report::vetted_output_folder`).
@@ -218,23 +221,31 @@ delete it as soon as LocalSR's progress file appears, and on every other way out
 stay on disk in a request.
 
 **One request per file.** Each run file is a request of its own: it is never merged with the
-other files of a command line or of a macOS open event, or with another run file. Its launch id
-is bound to its own files, its caps apply to it alone, and its progress file covers only its
-files. The window starts a launch's files by the media ids the host returns for them
-(`add_media`), never by comparing the paths it sent with the canonical paths the list keeps
-(on Windows `\\?\C:\…`), and a request none of whose files could be added starts nothing
-(never what is selected). An Edit start goes through the same launch-id check as any other.
+other files of a command line or of a macOS open event, or with another run file. Its caps
+apply to it alone. Its output folders are kept by launch and photo (`RunOutputs`), so two
+requests that name the same photo keep their own folders, and its progress file reports only
+the jobs its own start admitted (by job id, `RunJobs`), never a later job for the same photo.
+The window handles each request on its own: one that fails (a file that cannot be added, a
+recipe that is gone) does not drop or stop another. Requests start one after the other, each
+with its own photos and the settings it asked for, restored before its start if a later
+request changed them; a request waits until the work before it has ended. The window starts a
+request's photos by the media ids the host returns for them, never by comparing the paths it
+sent with the canonical paths the list keeps (on Windows `\\?\C:\…`), and a request none of
+whose files could be added starts nothing (never what is selected). An Edit start goes through
+the same launch-id check as any other.
 
 - **With the token** a run file is a request from a program running as the user: it may set
   `auto_start`, a preset or recipe, output folders and a result file, within the limits below.
 - **Without it** (missing, wrong, or of the wrong type) a run file only adds its files to the
-  media list: files that exist and are regular files, each granted as a single file. No
+  media list: photos (by their extension) that exist and are regular files, each granted as a
+  single file. No
   recipe or preset, no output folder, no result file, no start. The version, the files and the
   token are read first and the other fields one by one after, so a field of the wrong type
   never hides that the request was unsigned. The window says: "This request file does not carry
   LocalSR's plugin token, so only its files were added. Nothing was started, and no output
   folder or progress file from it is used." When its files could not be added (the queue is
-  busy, a file is not media), it says that instead, with the reason.
+  busy, a file is not media), it says that instead, with the reason; the notice does not depend
+  on selecting the added photo.
 
 **Limits that hold even with the token** (they keep a mistake or a stolen token small):
 
@@ -245,14 +256,20 @@ files. The window starts a launch's files by the media ids the host returns for 
   alternate data stream), no name ending in a dot or a space, and no reserved Windows device
   name (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`, `LPT0`–`LPT9`, also with an extension such
   as `NUL.tif`). The check runs on every platform.
-- A folder in `files` is dropped, and a request's files are granted one by one
-  (`grant_media_files`), never as a folder: one that becomes a folder after it was read grants
-  nothing inside it.
-- A run file is read once, from one open file, and never past 4 MiB: one that grows while it is
-  read is refused like a large one.
+- A request names photos: an entry without a photo extension, or one that is not a regular file,
+  is dropped. Its files are granted one by one (`grant_media_files`), never as a folder, and
+  are added through their own path in the host (`add_request_media`), which checks again that
+  each is a regular file and a photo and never lists a folder: one that becomes a folder after
+  it was read adds and grants nothing inside it.
+- A run file and the token file are opened only when the name is a plain file (checked first,
+  without following a link), then without following a link and without waiting (`O_NOFOLLOW`,
+  `O_NONBLOCK` on macOS and Linux; on Windows a reparse point on the opened file is refused),
+  and the opened file must be a regular file: a FIFO or a device there cannot hold up LocalSR.
+  A run file is read once from that open file, never past 4 MiB.
 - Output folders: see decision 3. They are made only when the launch's own start begins, used by
-  that start only, and granted to nothing else; `/`, a drive, the home folder, hidden folders and
-  system folders are refused.
+  that start only, and granted to nothing else; `/`, a drive, the home folder, hidden folders
+  (outside the temporary folder) and system folders are refused, and a refused one refuses the
+  request.
 - The result file: only in the run file's folder or the temporary folder, only with the
   `.localsr-result.json` name, never written through a link (see "Result file").
 - At most 1000 files and 100 output folders per run file, checked for each file on its own
@@ -261,36 +278,66 @@ files. The window starts a launch's files by the media ids the host returns for 
   request after another, never on the window's thread (`lib.rs`, `on_launch_thread`). The
   request a fresh start brings is read before the window exists.
 
+**The token file.** It is made under an exclusive lock on `plugin-token.lock` beside it: inside
+the lock a token file that is missing, damaged, a link or readable by others is removed, and
+a new one is created (only if nothing is there), written and synced; nothing else removes it.
+Readers check its length and form, so a half-written file is no token. When LocalSR cannot
+make it, it says so at start (the plugins will report a missing token).
+
+**The plugins and the request file.** Both write the request into a session folder of their own
+in the user's temporary folder; Lightroom stops when it cannot make that folder private
+(`chmod 700` on macOS). They check every path against the same text rules as the host before
+writing (a reserved name such as `AUX.tif` is refused with its name; Photoshop names its export
+`AUX_.tif`), and they remove the request once LocalSR has answered, when it was never
+delivered, and when writing it failed, waiting for that removal and trying a failed one once
+more. A request LocalSR has not confirmed (the user stopped waiting, or no answer came) stays
+in the private folder, as LocalSR may still read it, and the plugin says that receipt was not
+confirmed; the next run of the plugin removes such requests once they are ten minutes old.
+
 **What remains.**
 
 - Anything running as the user can read the token, as it can read the settings, the queue and
   the photos themselves, and can then write a trusted run file. The token keeps out files that
   arrive from elsewhere; it does not protect against local malware, which needs no LocalSR to
   do harm.
+- Anything running as the same user can also change the files and folders a request uses; the
+  token file's protection is its mode (0600) and the user's own profile folder. Inherited
+  access-control entries are not checked: on Windows the file takes the profile folder's ACL,
+  and on macOS an ACL inherited from the folder can add readers that the mode does not show.
 - A trusted run file still applies its recipe or preset as the window's current choice, and a
   start of several files turns on batch mode; both are saved, as the same choice made by hand
-  or through the Finder and Explorer actions is. Making them hold for that run only would need
-  a run-only copy of the settings through the window's start path; not done in this version.
+  or through the Finder and Explorer actions is. Each request's own start runs with its own
+  settings (above), but the last request's settings stay as the window's choice.
 - All checks work on paths, not on open folders. Someone who can already write in the user's
   folders can swap a folder of the request (or one above it, or one above the progress file) for
   a link or a junction between the check and the use: when the start makes an output folder,
   while a queued job waits, or between two writes of the progress file. The folder is checked
   again, by its resolved path, when the start makes it, which narrows that window but does not
   close it; closing it needs handle-relative file access (`openat`-style) through the engine's
-  output path as well. This needs local write access to the user's folders, which is outside the
-  threat model above (a file that arrives from elsewhere).
+  output path as well. The same holds for a link that is already there when the request
+  arrives: a link under the temporary folder can lead the first write of the progress file
+  elsewhere (only a link at the progress file's own name is refused). On a case-sensitive
+  Windows folder, two folders whose names differ only in case count as one when the progress
+  file's folder is compared. All of this needs local write access to the user's folders, which
+  is outside the threat model above (a file that arrives from elsewhere).
 - A path that looks local can still lead off the computer: a drive letter mapped to a network
   share, or a local link to one. Only the text is checked before the first filesystem call.
 - A signed request may choose an output folder that is hidden by attribute but not by name, such
   as `AppData` under the home folder on Windows: the plugin's user chose it, and only names
   starting with `.` or `$` and the listed system folders are refused.
 - A retry on the CPU of a job whose result went to a launch's folder is refused with a message
-  (the job is marked in its `ui_json`); the photo is started again instead.
-- The request a fresh start brings is read on the main thread, before the window exists, and the
-  window's own `add_media` checks its files on the command's thread, as for any opened file.
-- When several launches arrive within a moment, the window collects their files into one start
-  (as it does for a multi-selection in Finder or Explorer); each launch's output folders still go
-  only to its own files, but the settings are the last ones applied.
+  (the job is marked in its `ui_json`); the photo is started again instead. There are no older
+  jobs without the mark: the plugins and launch folders are new in 0.7.0.
+- The request a fresh start brings is read on the main thread, before the window exists, and is
+  read twice there (once for the command-line flags, once with the token). When the launch
+  thread cannot be started, a request is read on the thread that received it. The window's own
+  `add_media` and `add_request_media` check their files on the command's thread, as for any
+  opened file.
+- When several file-manager launches (not request files) arrive within a moment, the window
+  collects their files into one start, as it does for a multi-selection in Finder or Explorer.
+- A relocated Local AppData folder is found only where the plugin runtime tells it
+  (`LOCALAPPDATA`): Lightroom's SDK does not promise `getenv`, and UXP may offer no environment.
+  Without it the plugins look under the home folder and report a missing token.
 
 **Why the file association stays.** The association is what lets Photoshop's UXP open LocalSR
 at all (it cannot pass arguments). With the token, a run file from a download is no more than
@@ -363,10 +410,10 @@ Verified here, without the Adobe apps:
   nested, relative paths, per-file folders, too many files or folders), the macOS open-document
   path, the report composition and file replacement, the queue query, and the per-file output
   folder in the start command (`cargo test`). The example run and result files are shared with the plugin tests.
-- Lua (LuaJIT, 66 tests): the JSON reader and writer, argument and path quoting for macOS and
+- Lua (LuaJIT, 75 tests): the JSON reader and writer, argument and path quoting for macOS and
   Windows, the run file and the token, the launch commands, the result file reader and the wait
   loop, result matching, and the whole sequence against a stubbed Lightroom and a stubbed LocalSR.
-- JavaScript (Node's test runner, 51 tests): the same for UXP, a check of `manifest.json` against
+- JavaScript (Node's test runner, 61 tests): the same for UXP, a check of `manifest.json` against
   our reading of the manifest v5 rules, and the Photoshop calls against a stubbed Photoshop.
 - Security (`cargo test`): a run file without the token or with a wrong one only adds its files;
   network, device and folder entries are dropped; refused output folders (`/`, home, hidden,

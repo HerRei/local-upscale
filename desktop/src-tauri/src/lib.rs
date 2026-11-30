@@ -41,6 +41,7 @@ mod process_tree;
 mod programs;
 mod protocol;
 mod queue_timing;
+mod regular_file;
 mod repair_mask;
 mod results;
 mod run_report;
@@ -188,13 +189,20 @@ pub fn run() {
 
     crash_reports::install_hook();
     let mut policy = LaunchPolicy::current(None);
+    let mut token_problem = None;
     if let Ok(paths) = paths::AppPaths::discover() {
         let enabled = settings::load(&paths).0.crash_reports;
         crash_reports::configure_hook(&paths, enabled);
         crash_reports::cleanup(&paths);
-        // The plugins copy this token into their run files (`plugin_token.rs`).
+        // The plugins copy this token into their run files (`plugin_token.rs`); without it
+        // they cannot work, which the window says once.
         if paths.portable_copy.is_none() {
-            plugin_token::ensure(&paths.next_root);
+            if let Err(error) = plugin_token::ensure(&paths.next_root) {
+                token_problem = Some(format!(
+                    "LocalSR could not make the key its Lightroom and Photoshop plugins use, in {}: {error}. The plugins will report a missing key until it can.",
+                    paths.next_root.display()
+                ));
+            }
         }
         policy = launch_policy();
     }
@@ -210,7 +218,7 @@ pub fn run() {
         engine_payload::recover_beside(&executable);
     }
 
-    let application = match build_application(initial_intents, parsed.smoke_test) {
+    let application = match build_application(initial_intents, parsed.smoke_test, token_problem) {
         Ok(application) => application,
         Err(error) if hand_off::is_hand_off_failure(&error) => {
             recover_from_failed_hand_off(&error, restarted)
@@ -312,6 +320,7 @@ fn run_immediate_action(action: ImmediateAction) -> Option<i32> {
 fn build_application(
     initial_intents: Vec<LaunchIntent>,
     smoke_test: bool,
+    token_problem: Option<String>,
 ) -> tauri::Result<tauri::App> {
     let context = app_context();
     tauri::Builder::default()
@@ -340,6 +349,9 @@ fn build_application(
                 &state.paths.next_root,
                 &app.package_info().version.to_string(),
             );
+            if let Some(problem) = token_problem.clone() {
+                state.add_startup_notice(problem);
+            }
             let policy = launch_policy();
             for intent in initial_intents.clone() {
                 let intent = accept_launch_intent(&state, intent, &policy);
@@ -417,6 +429,7 @@ fn build_application(
             commands::open_example_source,
             model_speeds::model_speeds,
             commands::take_launch_intents,
+            commands::add_request_media,
             commands::scan_media_folder,
             commands::add_media,
             commands::choose_media_files,

@@ -24,7 +24,7 @@ use std::{
 use serde::Serialize;
 
 use crate::{
-    database::{now_millis, RunJob},
+    database::RunJob,
     grants,
     launch::{self, LaunchIntent, LaunchPolicy},
     state::{lock, AppState},
@@ -179,25 +179,32 @@ pub fn write_report(path: &Path, report: &Report) -> io::Result<()> {
     let mut temporary_name = std::ffi::OsString::from(".");
     temporary_name.push(name);
     temporary_name.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
-    let temporary = path.with_file_name(temporary_name);
-    let written = create_new_file(&temporary).and_then(|mut file| {
-        file.write_all(&serde_json::to_vec_pretty(report)?)?;
-        file.sync_all()
-    });
+    publish(path, report, &path.with_file_name(temporary_name))
+}
+
+/// Write `report` to `temporary`, made new here, and rename it over `path`. The temporary
+/// file is removed on a failure only when this call made it.
+fn publish(path: &Path, report: &Report, temporary: &Path) -> io::Result<()> {
+    let mut file = create_new_file(temporary)?;
+    let written = serde_json::to_vec_pretty(report)
+        .map_err(io::Error::from)
+        .and_then(|bytes| file.write_all(&bytes))
+        .and_then(|()| file.sync_all());
+    drop(file);
     if let Err(error) = written {
-        let _ = fs::remove_file(&temporary);
+        let _ = fs::remove_file(temporary);
         return Err(error);
     }
-    let mut result = fs::rename(&temporary, path);
+    let mut result = fs::rename(temporary, path);
     for _ in 0..10 {
         if result.is_ok() {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
-        result = fs::rename(&temporary, path);
+        result = fs::rename(temporary, path);
     }
     if result.is_err() {
-        let _ = fs::remove_file(&temporary);
+        let _ = fs::remove_file(temporary);
     }
     result
 }
@@ -222,15 +229,14 @@ fn create_new_file(path: &Path) -> io::Result<fs::File> {
 }
 
 struct AskedFolder {
-    launch_id: String,
     folder: PathBuf,
     at: Instant,
 }
 
-/// The output folders that launches asked for, by the canonical path of each file, with the
-/// launch whose own start may use them.
+/// The output folders that launches asked for, by launch and the canonical path of each file:
+/// two launches that name the same photo keep their own folders.
 #[derive(Default)]
-pub struct RunOutputs(Mutex<HashMap<String, AskedFolder>>);
+pub struct RunOutputs(Mutex<HashMap<(String, String), AskedFolder>>);
 
 impl RunOutputs {
     fn register(&self, launch_id: &str, source: &Source, folder: &Path) {
@@ -240,9 +246,8 @@ impl RunOutputs {
         if let Ok(mut map) = self.0.lock() {
             map.retain(|_, asked| asked.at.elapsed() < OUTPUT_DIR_LIFETIME);
             map.insert(
-                canonical.clone(),
+                (launch_id.to_owned(), canonical.clone()),
                 AskedFolder {
-                    launch_id: launch_id.to_owned(),
                     folder: folder.to_path_buf(),
                     at: Instant::now(),
                 },
@@ -255,29 +260,33 @@ impl RunOutputs {
         self.register(launch_id, source, folder);
     }
 
-    /// The folders for the start of `paths` that names `launch_ids`, by path. Every folder
-    /// asked for one of `paths` is forgotten here, used or not: a launch's folder is for its
-    /// own start only, and a start of those files by hand goes where the user set.
+    /// The folders for the start of `paths` that names `launch_ids`, by path; each is used
+    /// once. A start by hand (no launch) forgets every folder asked for its files, so they go
+    /// where the user set; a launch's start takes only its own.
     pub fn take(&self, launch_ids: &[String], paths: &[String]) -> HashMap<String, PathBuf> {
         let Ok(mut map) = self.0.lock() else {
             return HashMap::new();
         };
         let mut taken = HashMap::new();
         for path in paths {
-            if let Some(asked) = map.remove(path) {
-                if launch_ids.contains(&asked.launch_id) && asked.at.elapsed() < OUTPUT_DIR_LIFETIME
-                {
-                    taken.insert(path.clone(), asked.folder);
+            if launch_ids.is_empty() {
+                map.retain(|(_, asked), _| asked != path);
+            }
+            for launch_id in launch_ids {
+                if let Some(asked) = map.remove(&(launch_id.clone(), path.clone())) {
+                    if asked.at.elapsed() < OUTPUT_DIR_LIFETIME {
+                        taken.entry(path.clone()).or_insert(asked.folder);
+                    }
                 }
             }
         }
         taken
     }
 
-    /// A file left the media list: its folder is no longer asked for.
+    /// A file left the media list: its folders are no longer asked for.
     pub fn forget(&self, path: &str) {
         if let Ok(mut map) = self.0.lock() {
-            map.remove(path);
+            map.retain(|(_, asked), _| asked != path);
         }
     }
 
@@ -308,32 +317,46 @@ pub fn handle_launch(state: &Arc<AppState>, intent: &mut LaunchIntent, policy: &
     if intent.result_file.is_none() && !wants_folders {
         return;
     }
-    let sources: Vec<Source> = intent.files.iter().map(|file| Source::new(file)).collect();
+    // Every folder is checked again with its links resolved; one that fails refuses the request
+    // (a request file's results must not go elsewhere).
+    let mut vetted: HashMap<String, PathBuf> = HashMap::new();
     if wants_folders {
-        let launch_id = uuid::Uuid::new_v4().to_string();
-        let mut vetted: HashMap<&str, Option<PathBuf>> = HashMap::new();
+        for folder in intent.output_dirs.values().chain(intent.output_dir.iter()) {
+            match vetted_output_folder(folder, policy) {
+                Some(resolved) => {
+                    vetted.insert(folder.clone(), resolved);
+                }
+                None if intent.from_request_file => {
+                    *intent = LaunchIntent::refusal(launch::refused_folder(folder));
+                    return;
+                }
+                None => {}
+            }
+        }
+    }
+    let sources: Vec<Source> = intent.files.iter().map(|file| Source::new(file)).collect();
+    // The launch's own start names it; its report covers only the jobs that start admitted.
+    let launch_id = uuid::Uuid::new_v4().to_string();
+    if wants_folders {
         for source in &sources {
-            let Some(folder) = intent
+            let resolved = intent
                 .output_dirs
                 .get(&source.given)
                 .or(intent.output_dir.as_ref())
-            else {
-                continue;
-            };
-            let resolved = vetted
-                .entry(folder.as_str())
-                .or_insert_with(|| vetted_output_folder(folder, policy));
+                .and_then(|folder| vetted.get(folder));
             if let Some(resolved) = resolved {
                 state.run_outputs.register(&launch_id, source, resolved);
             }
         }
-        intent.launch_id = Some(launch_id);
+    }
+    if intent.auto_start {
+        intent.launch_id = Some(launch_id.clone());
     }
     if let Some(result_file) = &intent.result_file {
         let request = ReportRequest {
             result_file: PathBuf::from(result_file),
             sources,
-            since: now_millis(),
+            launch_id,
         };
         let state = state.clone();
         let spawned = std::thread::Builder::new()
@@ -348,15 +371,59 @@ pub fn handle_launch(state: &Arc<AppState>, intent: &mut LaunchIntent, policy: &
 struct ReportRequest {
     result_file: PathBuf,
     sources: Vec<Source>,
-    since: i64,
+    launch_id: String,
+}
+
+/// The jobs each launch's own start admitted, by launch and the canonical path of each file.
+/// A launch's report covers these and nothing else (not a later job for the same photo).
+#[derive(Default)]
+pub struct RunJobs(Mutex<HashMap<String, LaunchJobs>>);
+
+/// The jobs of one launch, by path, and when its start admitted them.
+type LaunchJobs = (HashMap<String, String>, Instant);
+
+impl RunJobs {
+    /// The start that names `launch_ids` admitted `admitted` (path, job id).
+    pub fn record(&self, launch_ids: &[String], admitted: &[(String, String)]) {
+        if let Ok(mut map) = self.0.lock() {
+            map.retain(|_, (_, at)| at.elapsed() < WATCH_LIMIT);
+            for launch_id in launch_ids {
+                let (jobs, _) = map
+                    .entry(launch_id.clone())
+                    .or_insert_with(|| (HashMap::new(), Instant::now()));
+                jobs.extend(admitted.iter().cloned());
+            }
+        }
+    }
+
+    /// The jobs of `launch_id`, by path.
+    pub fn of(&self, launch_id: &str) -> HashMap<String, String> {
+        self.0
+            .lock()
+            .ok()
+            .and_then(|map| map.get(launch_id).map(|(jobs, _)| jobs.clone()))
+            .unwrap_or_default()
+    }
+}
+
+/// The newest state of the jobs `launch_id` admitted, by path.
+fn launch_jobs(
+    state: &AppState,
+    launch_id: &str,
+) -> crate::error::AppResult<HashMap<String, RunJob>> {
+    let ids = state.run_jobs.of(launch_id);
+    let jobs = lock(&state.database)?.jobs_by_id(&ids.values().cloned().collect::<Vec<_>>())?;
+    Ok(ids
+        .into_iter()
+        .filter_map(|(path, id)| jobs.get(&id).map(|job| (path, job.clone())))
+        .collect())
 }
 
 fn keep_report(state: &AppState, request: &ReportRequest) {
     let started = Instant::now();
     let mut last: Option<Report> = None;
     loop {
-        let jobs =
-            lock(&state.database).and_then(|database| database.newest_jobs_since(request.since));
+        let jobs = launch_jobs(state, &request.launch_id);
         if let Ok(jobs) = jobs {
             let report = compose(&request.sources, &jobs);
             if last.as_ref() != Some(&report) {
@@ -589,7 +656,7 @@ mod tests {
         outputs.register("L1", &source("b", Some("/b")), Path::new("/other"));
         outputs.register("L2", &source("c", Some("/c")), Path::new("/third"));
         // The launch's own start: its files get their folders; a file of another launch
-        // gets nothing, and its folder is gone too (that start was not the launch's).
+        // gets nothing, and that launch keeps its folder for its own start.
         let taken = outputs.take(
             &["L1".into()],
             &["/a".into(), "/b".into(), "/c".into(), "/z".into()],
@@ -601,12 +668,39 @@ mod tests {
                 ("/b".to_owned(), PathBuf::from("/other")),
             ])
         );
-        assert!(outputs
-            .take(
+        assert_eq!(
+            outputs.take(
                 &["L1".into(), "L2".into()],
                 &["/a".into(), "/b".into(), "/c".into()]
-            )
-            .is_empty());
+            ),
+            HashMap::from([("/c".to_owned(), PathBuf::from("/third"))])
+        );
+    }
+
+    #[test]
+    fn two_launches_naming_one_photo_keep_their_own_folders() {
+        let outputs = RunOutputs::default();
+        outputs.register("A", &source("a", Some("/a")), Path::new("/folder-a"));
+        outputs.register("B", &source("a", Some("/a")), Path::new("/folder-b"));
+        assert_eq!(
+            outputs.take(&["A".into()], &["/a".into()]),
+            HashMap::from([("/a".to_owned(), PathBuf::from("/folder-a"))])
+        );
+        assert_eq!(
+            outputs.take(&["B".into()], &["/a".into()]),
+            HashMap::from([("/a".to_owned(), PathBuf::from("/folder-b"))])
+        );
+    }
+
+    #[test]
+    fn a_temporary_file_this_writer_did_not_make_is_left_alone() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("r.localsr-result.json");
+        let temporary = folder.path().join(".r.localsr-result.json.someone.tmp");
+        fs::write(&temporary, b"not ours").unwrap();
+        assert!(publish(&path, &compose(&[], &HashMap::new()), &temporary).is_err());
+        assert_eq!(fs::read(&temporary).unwrap(), b"not ours");
+        assert!(!path.exists());
     }
 
     #[test]
@@ -779,6 +873,45 @@ mod tests {
                 .run_outputs
                 .take(&[launch_id], &[canonical(&launch.photo)]);
             assert_eq!(taken[&canonical(&launch.photo)], folder);
+        }
+
+        /// A report covers the jobs its own launch's start admitted, not a later job for the
+        /// same photo.
+        #[test]
+        fn a_report_follows_only_the_jobs_its_launch_admitted() {
+            let launch = launch();
+            let photo = canonical(&launch.photo);
+            {
+                let database = lock(&launch.state.database).unwrap();
+                database
+                    .insert_media("m", &photo, "photo.tif", "image")
+                    .unwrap();
+                database.insert_job("ours", "m", "{}").unwrap();
+                database.finish_job("ours", "failed", "", "boom").unwrap();
+                database.insert_job("later", "m", "{}").unwrap();
+                database.set_job_status("later", "running").unwrap();
+            }
+            launch
+                .state
+                .run_jobs
+                .record(&["L".into()], &[(photo.clone(), "ours".into())]);
+            let jobs = launch_jobs(&launch.state, "L").unwrap();
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[&photo].status, "failed");
+            assert!(launch_jobs(&launch.state, "other").unwrap().is_empty());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_request_file_whose_folder_turns_out_to_be_refused_is_refused() {
+            let launch = launch();
+            std::os::unix::fs::symlink("/etc", launch.root.join("to-etc")).unwrap();
+            let mut intent = intent(&launch.photo, &launch.root.join("to-etc"), true);
+            intent.from_request_file = true;
+            handle_launch(&launch.state, &mut intent, &launch.policy);
+            assert!(intent.files.is_empty() && !intent.auto_start);
+            assert!(intent.refused.is_some());
+            assert_eq!(intent.launch_id, None);
         }
 
         #[test]

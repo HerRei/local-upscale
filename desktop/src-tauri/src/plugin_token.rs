@@ -18,6 +18,9 @@ use std::{
 /// The file in the profile folder (`AppPaths::next_root`) that holds the token.
 pub const TOKEN_FILE: &str = "plugin-token";
 
+/// The lock file beside it that making the token holds (`ensure`).
+const LOCK_FILE: &str = "plugin-token.lock";
+
 /// The token is 32 random bytes, written as 64 lowercase hexadecimal digits.
 const TOKEN_LENGTH: usize = 64;
 
@@ -91,17 +94,14 @@ fn private_to_user(_metadata: &fs::Metadata) -> bool {
     true
 }
 
-/// The token in `next_root`, or `None` when there is none, it is damaged, it is a link, or
-/// (macOS, Linux) someone else owns it or may read it. Checked on the open file.
+/// The token in `next_root`, or `None` when there is none, it is damaged or half written, it
+/// is a link or not a regular file (`regular_file::open`: a FIFO there cannot hold up LocalSR),
+/// or (macOS, Linux) someone else owns it or may read it. Checked on the open file.
 pub fn load(next_root: &Path) -> Option<PluginToken> {
     use std::io::Read;
-    let file = open_no_follow(
-        fs::OpenOptions::new().read(true),
-        &next_root.join(TOKEN_FILE),
-    )
-    .ok()?;
+    let file = crate::regular_file::open(&next_root.join(TOKEN_FILE)).ok()?;
     let metadata = file.metadata().ok()?;
-    if !metadata.is_file() || metadata.len() > 1024 || !private_to_user(&metadata) {
+    if metadata.len() > 1024 || !private_to_user(&metadata) {
         return None;
     }
     let mut text = String::new();
@@ -109,27 +109,41 @@ pub fn load(next_root: &Path) -> Option<PluginToken> {
     PluginToken::parse(&text)
 }
 
-/// The token in `next_root`, made the first time: random, and readable only by the user
-/// on macOS and Linux (on Windows the profile folder is the user's own). A damaged, linked or
-/// readable-by-others file is replaced. The new token is written to a file of its own and then
-/// linked to the token's name, which fails when another start published one meanwhile: that
-/// one is kept, and both starts use it.
-pub fn ensure(next_root: &Path) -> Option<PluginToken> {
+/// The token in `next_root`, made the first time: random, and readable only by the user on
+/// macOS and Linux (on Windows the profile folder is the user's own). It is made under an
+/// exclusive lock on `plugin-token.lock` beside it, so two starts never replace each other's:
+/// inside the lock a token file that cannot be used (damaged, a link, readable by others) is
+/// removed, and a new one is created (only if nothing is there), written and synced. Nothing
+/// else removes it. The error says why there is none.
+pub fn ensure(next_root: &Path) -> Result<PluginToken, String> {
     if let Some(token) = load(next_root) {
-        return Some(token);
+        return Ok(token);
+    }
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(next_root.join(LOCK_FILE))
+        .map_err(|error| error.to_string())?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(|error| error.to_string())?;
+    let made = make_under_lock(next_root);
+    let _ = fs2::FileExt::unlock(&lock);
+    made
+}
+
+fn make_under_lock(next_root: &Path) -> Result<PluginToken, String> {
+    // Another start may have made it while this one waited for the lock.
+    if let Some(token) = load(next_root) {
+        return Ok(token);
     }
     let path = next_root.join(TOKEN_FILE);
     match fs::symlink_metadata(&path) {
         // Unusable: removed (a link itself, never what it points to).
-        Ok(_) => fs::remove_file(&path).ok()?,
+        Ok(_) => fs::remove_file(&path).map_err(|error| error.to_string())?,
         Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(_) => return None,
+        Err(error) => return Err(error.to_string()),
     }
-    let token = random_token()?;
-    let temporary = next_root.join(format!(
-        ".{TOKEN_FILE}.{}.tmp",
-        uuid::Uuid::new_v4().simple()
-    ));
+    let token = random_token().ok_or("no random numbers are available")?;
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -137,18 +151,12 @@ pub fn ensure(next_root: &Path) -> Option<PluginToken> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    let written = open_no_follow(&mut options, &temporary).and_then(|mut file| {
-        file.write_all(token.0.as_bytes())?;
-        file.sync_all()
-    });
-    let published = written.and_then(|()| fs::hard_link(&temporary, &path));
-    let _ = fs::remove_file(&temporary);
-    match published {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-        Err(_) => return None,
-    }
-    load(next_root)
+    let mut file = open_no_follow(&mut options, &path).map_err(|error| error.to_string())?;
+    file.write_all(token.0.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|error| error.to_string())?;
+    drop(file);
+    load(next_root).ok_or_else(|| "the new token could not be read back".to_owned())
 }
 
 fn random_token() -> Option<PluginToken> {
@@ -173,10 +181,10 @@ mod tests {
         assert_eq!(load(folder.path()), None);
         let made = ensure(folder.path()).unwrap();
         assert_eq!(made.0.len(), 64);
-        assert_eq!(ensure(folder.path()), Some(made.clone()));
+        assert_eq!(ensure(folder.path()).ok(), Some(made.clone()));
         assert_eq!(load(folder.path()), Some(made.clone()));
         assert_ne!(
-            ensure(tempfile::tempdir().unwrap().path()),
+            ensure(tempfile::tempdir().unwrap().path()).ok(),
             Some(made),
             "every profile gets its own"
         );
@@ -200,7 +208,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join(TOKEN_FILE), "not a token").unwrap();
         assert_eq!(load(folder.path()), None);
-        assert!(ensure(folder.path()).is_some());
+        assert!(ensure(folder.path()).is_ok());
 
         #[cfg(unix)]
         {
@@ -243,12 +251,61 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let first = ensure(folder.path()).unwrap();
         // A later start keeps the token that is there.
-        assert_eq!(ensure(folder.path()), Some(first));
-        let names: Vec<_> = fs::read_dir(folder.path())
+        assert_eq!(ensure(folder.path()).ok(), Some(first));
+        let mut names: Vec<_> = fs::read_dir(folder.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        assert_eq!(names, [TOKEN_FILE]);
+        names.sort();
+        assert!(
+            names == [TOKEN_FILE] || names == [TOKEN_FILE, LOCK_FILE],
+            "{names:?}"
+        );
+    }
+
+    #[test]
+    fn starts_that_make_the_token_at_the_same_time_all_get_the_one_that_was_kept() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().to_path_buf();
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let root = root.clone();
+                std::thread::spawn(move || ensure(&root).unwrap())
+            })
+            .collect();
+        let tokens: Vec<_> = threads
+            .into_iter()
+            .map(|thread| thread.join().unwrap())
+            .collect();
+        assert!(tokens.iter().all(|token| *token == tokens[0]));
+        assert_eq!(load(&root), Some(tokens[0].clone()));
+    }
+
+    #[test]
+    fn a_token_that_cannot_be_made_says_why() {
+        let folder = tempfile::tempdir().unwrap();
+        let not_a_folder = folder.path().join("file");
+        fs::write(&not_a_folder, b"x").unwrap();
+        assert!(ensure(&not_a_folder).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_in_place_of_the_token_is_refused_without_waiting() {
+        let folder = tempfile::tempdir().unwrap();
+        let fifo = folder.path().join(TOKEN_FILE);
+        let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        // SAFETY: a valid C string and mode; mkfifo has no other preconditions.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let root = folder.path().to_path_buf();
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(load(&root));
+        });
+        assert_eq!(
+            receive.recv_timeout(std::time::Duration::from_secs(5)),
+            Ok(None)
+        );
     }
 
     #[test]

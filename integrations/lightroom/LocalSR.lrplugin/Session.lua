@@ -27,6 +27,9 @@ local Session = {}
 ---   token (LocalSR's plug-in token, nil when it could not be read).
 ---
 --- Returns { outcome, imported = n, problems = {{source=, message=}}, message }.
+--- A request LocalSR never confirmed is removed by a later run once it is this old (seconds).
+Session.STALE_REQUEST_SECONDS = 600
+
 Session.NO_TOKEN_MESSAGE = 'LocalSR\'s plug-in token was not found. Open LocalSR once, then try again. '
   .. '(The plug-in works with an installed LocalSR, not with a portable copy.)'
 
@@ -36,8 +39,13 @@ function Session.run(deps, options)
   if options.token == nil then
     return { outcome = 'no-token', imported = 0, problems = {}, message = Session.NO_TOKEN_MESSAGE }
   end
+  deps.removeStaleRequests(Session.STALE_REQUEST_SECONDS)
   progress.setCaption('Preparing the photos\226\128\166')
-  local folder = deps.createSessionFolder()
+  -- The folder must be the user's alone: the request written there carries the token.
+  local folder, folderMessage = deps.createSessionFolder()
+  if not folder then
+    return { outcome = 'invalid', imported = 0, problems = {}, message = folderMessage or 'The session folder could not be made.' }
+  end
   local rawInputs, prepareProblems = deps.prepareInputs(options.photos, options.source, folder)
   local problems = {}
   for _, problem in ipairs(prepareProblems or {}) do
@@ -70,20 +78,22 @@ function Session.run(deps, options)
   if not built then
     return { outcome = 'invalid', imported = 0, problems = problems, message = tostring(request) }
   end
-  local written, writeMessage = deps.writeText(runFile, RunFile.serialize(request))
-  if not written then
-    deps.deleteFile(runFile)
-    return { outcome = 'invalid', imported = 0, problems = problems, message = writeMessage or 'The request file could not be written.' }
-  end
-
-  -- The request carries LocalSR's token: it is deleted as soon as LocalSR has answered, and
-  -- on every way out that ends the wait.
+  -- The request carries LocalSR's token. It is deleted once LocalSR has answered (its
+  -- progress file is there), when it was never delivered, and when writing it failed. One
+  -- LocalSR has not confirmed stays in this private folder, as LocalSR may still read it, and a
+  -- later run removes it (deps.removeStaleRequests). A deletion that fails is tried once more.
   local requestDeleted = false
   local function deleteRequest()
     if not requestDeleted then
-      requestDeleted = true
-      deps.deleteFile(runFile)
+      requestDeleted = deps.deleteFile(runFile) or deps.deleteFile(runFile) or false
     end
+  end
+  local answered = false
+
+  local written, writeMessage = deps.writeText(runFile, RunFile.serialize(request))
+  if not written then
+    deleteRequest()
+    return { outcome = 'invalid', imported = 0, problems = problems, message = writeMessage or 'The request file could not be written.' }
   end
 
   progress.setCaption('Opening LocalSR\226\128\166')
@@ -124,12 +134,13 @@ function Session.run(deps, options)
   end
 
   progress.setCaption('Waiting for LocalSR\226\128\166')
-  local outcome, report, watchMessage = Report.watch({
+  local waited, outcome, report, watchMessage = pcall(Report.watch, {
     readReport = function() return deps.readText(resultFile) end,
     sleep = deps.sleep,
     now = deps.now,
     isCancelled = function() return progress.isCanceled() end,
     onUpdate = function(current)
+      answered = true
       deleteRequest()
       local summary = Report.summarize(current)
       progress.setPortion(summary.ended, summary.total)
@@ -141,14 +152,23 @@ function Session.run(deps, options)
       importUsable(current)
     end,
   }, { ackTimeout = options.ackTimeout, poll = options.poll })
-  deleteRequest()
+  if not waited then
+    if answered then
+      deleteRequest()
+    end
+    error(outcome, 0)
+  end
+  if answered or outcome == 'unsupported' or outcome == 'finished' then
+    deleteRequest()
+  end
 
   if outcome == 'cancelled' then
     return { outcome = outcome, imported = importedCount, problems = problems,
-             message = 'Stopped waiting. LocalSR keeps working; results already imported stay in the catalog.' }
+             message = answered and 'Stopped waiting. LocalSR keeps working; results already imported stay in the catalog.'
+               or 'Stopped waiting. LocalSR has not confirmed that it received the request; if it does, it works on the photos and keeps the results in the folders it was given.' }
   elseif outcome == 'no-answer' then
     return { outcome = outcome, imported = 0, problems = problems,
-             message = 'LocalSR did not answer. Start LocalSR once yourself and try again.' }
+             message = 'LocalSR did not confirm that it received the request. Start LocalSR once yourself and try again.' }
   elseif outcome == 'unsupported' then
     return { outcome = outcome, imported = importedCount, problems = problems,
              message = (watchMessage or 'The result file is of a newer version.') .. ' Update the plug-in.' }

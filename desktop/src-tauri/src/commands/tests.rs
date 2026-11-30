@@ -10140,8 +10140,13 @@ fn adding_media_returns_the_ids_of_new_and_listed_items_whatever_the_spelling() 
     fs::write(&first, b"x").unwrap();
     fs::write(&second, b"x").unwrap();
     state.grants.grant_media_files(&[&first, &second]);
-    let (_, ids) =
-        add_media_with_ids(&state, vec![first.to_string_lossy().into_owned()], false).unwrap();
+    let (_, ids) = add_media_with_ids(
+        &state,
+        vec![first.to_string_lossy().into_owned()],
+        false,
+        false,
+    )
+    .unwrap();
     assert_eq!(ids.len(), 1);
     let (to_probe, again) = add_media_with_ids(
         &state,
@@ -10150,10 +10155,103 @@ fn adding_media_returns_the_ids_of_new_and_listed_items_whatever_the_spelling() 
             first.to_string_lossy().into_owned(),
         ],
         false,
+        false,
     )
     .unwrap();
     assert_eq!(to_probe.len(), 1);
     assert_eq!(again.len(), 2);
     assert_eq!(again[1], ids[0]);
     assert_ne!(again[0], ids[0]);
+}
+
+#[test]
+fn a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_output_folder() {
+    let (directory, state) = estimate_state();
+    let photo = directory
+        .path()
+        .join("a.png")
+        .to_string_lossy()
+        .into_owned();
+    let folder = fs::canonicalize(directory.path())
+        .unwrap()
+        .join("plugin-out");
+    state.run_outputs.register_for_test(
+        "L",
+        &crate::run_report::Source {
+            given: photo.clone(),
+            canonical: Some(photo),
+        },
+        &folder,
+    );
+    let mut input = estimate_input(4);
+    input.media_ids = vec!["a".into()];
+    input.launch_ids = vec!["L".into()];
+    // A saved output folder LocalSR may not use (not granted, unreachable).
+    input.output_directory = "/no/such/volume/LocalSR".into();
+    start_jobs_checked(&state, input).unwrap();
+    let queued = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    let request: Value = serde_json::from_str(&queued.request_json).unwrap();
+    assert!(request["data"]["output_path"]
+        .as_str()
+        .unwrap()
+        .starts_with(folder.to_str().unwrap()));
+}
+
+#[test]
+fn a_launch_start_records_the_jobs_it_admitted_for_its_report() {
+    let (directory, state) = estimate_state();
+    let photo = directory
+        .path()
+        .join("a.png")
+        .to_string_lossy()
+        .into_owned();
+    let mut input = estimate_input(4);
+    input.media_ids = vec!["a".into()];
+    input.launch_ids = vec!["L".into()];
+    start_jobs_checked(&state, input).unwrap();
+    let queued = lock(&state.database)
+        .unwrap()
+        .next_queued_job()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        state.run_jobs.of("L"),
+        std::collections::HashMap::from([(photo, queued.id)])
+    );
+}
+
+#[test]
+fn a_request_file_adds_only_photos_that_are_regular_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(&directory.path().join("app"))).unwrap();
+    let photo = directory.path().join("a.png");
+    let video = directory.path().join("clip.mp4");
+    let folder = directory.path().join("looks-like.png");
+    fs::write(&photo, b"x").unwrap();
+    fs::write(&video, b"x").unwrap();
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("inside.png"), b"x").unwrap();
+    state.grants.grant_media_files(&[&photo, &video, &folder]);
+    for refused in [&video, &folder] {
+        let error = add_media_with_ids(
+            &state,
+            vec![refused.to_string_lossy().into_owned()],
+            false,
+            true,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("only add photos"), "{error}");
+    }
+    let (_, ids) = add_media_with_ids(
+        &state,
+        vec![photo.to_string_lossy().into_owned()],
+        false,
+        true,
+    )
+    .unwrap();
+    assert_eq!(ids.len(), 1);
 }

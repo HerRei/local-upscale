@@ -1,7 +1,7 @@
 'use strict';
 // The request file LocalSR reads (docs/design/adobe-plugins.md, "Run file").
 
-const { RESULT_FILE_SUFFIX, isAbsolutePath } = require('./paths');
+const { RESULT_FILE_SUFFIX, isAbsolutePath, requestPathProblem } = require('./paths');
 
 const PRESETS = ['quick', 'best'];
 const MAX_RECIPE_NAME = 60;
@@ -45,6 +45,8 @@ function buildRunRequest({ token, files, choice, resultFile, outputDir, autoStar
   if (files.length > MAX_FILES) throw new Error(`LocalSR takes up to ${MAX_FILES} files at a time.`);
   for (const file of files) {
     if (!isAbsolutePath(file)) throw new Error(`Not an absolute path: ${file}`);
+    const problem = requestPathProblem(file);
+    if (problem) throw new Error(`${file}: ${problem}`);
   }
   if (!isAbsolutePath(resultFile) || !resultFile.toLowerCase().endsWith(RESULT_FILE_SUFFIX)) {
     throw new Error(`The result file must be an absolute path ending in ${RESULT_FILE_SUFFIX}.`);
@@ -52,6 +54,10 @@ function buildRunRequest({ token, files, choice, resultFile, outputDir, autoStar
   if (outputDir !== undefined && !isAbsolutePath(outputDir)) {
     throw new Error('The output folder must be an absolute path.');
   }
+  if (outputDir !== undefined && requestPathProblem(outputDir)) {
+    throw new Error(`LocalSR would refuse the output folder ${outputDir}: ${requestPathProblem(outputDir)}`);
+  }
+  if (requestPathProblem(resultFile)) throw new Error(`The result file: ${requestPathProblem(resultFile)}`);
   const { preset, recipe } = selectionFor(choice);
   const request = { version: 1, plugin_token: token, files: [...files], auto_start: Boolean(autoStart) };
   if (preset) request.preset = preset;

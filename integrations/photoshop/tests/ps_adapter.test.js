@@ -111,3 +111,39 @@ test('the token is looked for in the Local AppData folder the environment names'
   assert.equal(await adapter.readToken(), null);
   assert.deepEqual(urls, ['file:/E:/Local/LocalSR/next/plugin-token']);
 });
+
+test('a request is removed, and a removal that fails says so', async () => {
+  const { adapter, calls } = stubs();
+  assert.equal(await adapter.removeRequest('/tmp/s/request.localsr-run'), true);
+  assert.ok(calls.some((call) => call[0] === 'delete' && call[1] === '/tmp/s/request.localsr-run'));
+  const failing = createAdapter({
+    photoshop: { app: {}, core: {}, action: {} },
+    uxp: { shell: {}, storage: { localFileSystem: { getEntryWithUrl: async () => ({ delete: async () => { throw new Error('busy'); } }) } } },
+    os: { platform: () => 'darwin', homedir: () => '/Users/me' },
+  });
+  assert.equal(await failing.removeRequest('/tmp/s/request.localsr-run'), false);
+  const gone = createAdapter({
+    photoshop: { app: {}, core: {}, action: {} },
+    uxp: { shell: {}, storage: { localFileSystem: { getEntryWithUrl: async () => { throw new Error('no such file'); } } } },
+    os: { platform: () => 'darwin', homedir: () => '/Users/me' },
+  });
+  assert.equal(await gone.removeRequest('/tmp/s/request.localsr-run'), true);
+});
+
+test('old requests in earlier session folders are removed, new ones and other folders are left', async () => {
+  const deleted = [];
+  const file = (name, age) => ({ name, isFolder: false, getMetadata: async () => ({ dateModified: new Date(Date.now() - age) }), delete: async () => deleted.push(name) });
+  const folder = (name, entries) => ({ name, isFolder: true, getEntries: async () => entries });
+  const temp = folder('tmp', [
+    folder('localsr-old', [file('request.localsr-run', 11 * 60000), file('Holiday.tif', 11 * 60000)]),
+    folder('localsr-new', [file('request.localsr-run', 60000)]),
+    folder('other', [file('request.localsr-run', 60 * 60000)]),
+  ]);
+  const adapter = createAdapter({
+    photoshop: { app: {}, core: {}, action: {} },
+    uxp: { shell: {}, storage: { localFileSystem: { getTemporaryFolder: async () => temp } } },
+    os: { platform: () => 'darwin', homedir: () => '/Users/me' },
+  });
+  await adapter.removeStaleRequests(10 * 60000);
+  assert.deepEqual(deleted, ['request.localsr-run']);
+});

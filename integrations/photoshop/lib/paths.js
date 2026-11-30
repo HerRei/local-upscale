@@ -20,6 +20,12 @@ function joinPath(folder, name) {
   return `${trimmed}${separator}${name}`;
 }
 
+/** A Windows device name (CON, NUL, COM1, LPT1, …), also with an extension: LocalSR refuses it. */
+function isReservedName(name) {
+  const stem = name.split('.')[0].replace(/ +$/, '').toUpperCase();
+  return /^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$)$/.test(stem) || /^(COM|LPT)[0-9¹²³]$/.test(stem);
+}
+
 /** A name that is safe on both systems: no separators, no reserved characters, not empty. */
 function safeFileName(name, fallback = 'photo') {
   const cleaned = String(name ?? '')
@@ -27,7 +33,32 @@ function safeFileName(name, fallback = 'photo') {
     .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
     .replace(/^[\s.]+|[\s.]+$/g, '')
     .slice(0, 120);
-  return cleaned || fallback;
+  if (!cleaned) return fallback;
+  return isReservedName(cleaned) ? `${cleaned}_` : cleaned;
+}
+
+/**
+ * Why LocalSR would refuse `path` in a request, from its text alone (the host's
+ * `launch::plain_path`), or null: a network or device path, a drive-relative path, a `:` after
+ * the drive, a name ending in a dot or a space, or a reserved Windows device name.
+ */
+function requestPathProblem(path) {
+  if (typeof path !== 'string' || !path || path.includes('\u0000')) return 'The path is empty.';
+  const slashed = path.replace(/\//g, '\\');
+  let rest = slashed;
+  if (/^\\\\\?\\[A-Za-z]:\\/.test(slashed)) rest = slashed.slice(4);
+  else if (slashed.startsWith('\\\\')) return 'LocalSR does not take files from a network share or a device.';
+  if (/^[A-Za-z]:/.test(rest)) {
+    if (!/^[A-Za-z]:\\/.test(rest)) return 'The path is relative to a drive.';
+    rest = rest.slice(2);
+  }
+  for (const name of rest.split('\\')) {
+    if (!name || name === '.' || name === '..') continue;
+    if (name.includes(':') || /[. ]$/.test(name) || isReservedName(name)) {
+      return `LocalSR does not take the name “${name}” (a reserved Windows name, a “:”, or a name ending in a dot or a space). Rename it and try again.`;
+    }
+  }
+  return null;
 }
 
 /**
@@ -36,7 +67,7 @@ function safeFileName(name, fallback = 'photo') {
  */
 function plainPath(path) {
   if (/^\\\\\?\\UNC\\/i.test(path)) return `\\\\${path.slice(8)}`;
-  if (path.startsWith('\\\\?\\')) return path.slice(4);
+  if (/^\\\\\?\\[A-Za-z]:\\/.test(path)) return path.slice(4);
   return path;
 }
 
@@ -69,4 +100,5 @@ module.exports = {
   toFileUrl,
   samePath,
   plainPath,
+  requestPathProblem,
 };

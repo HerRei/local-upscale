@@ -59,7 +59,7 @@ pub struct ScratchRecord {
     pub scratch: PathBuf,
 }
 
-/// How one media's newest job stands (`Database::newest_jobs_since`).
+/// How one job stands, for a launch's report (`Database::jobs_by_id`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunJob {
     pub status: String,
@@ -621,33 +621,31 @@ impl Database {
         Ok(jobs)
     }
 
-    /// The newest visible job of each media that was queued at `since` (milliseconds since
-    /// the epoch) or later, by the media's path.
-    pub fn newest_jobs_since(&self, since: i64) -> AppResult<HashMap<String, RunJob>> {
+    /// The jobs with `ids`, by id (a launch's report, `run_report::RunJobs`).
+    pub fn jobs_by_id(&self, ids: &[String]) -> AppResult<HashMap<String, RunJob>> {
         let mut statement = self.connection.prepare(
-            "SELECT media.path, jobs.status, jobs.progress, jobs.output_path, jobs.error, jobs.partial_json != ''
-             FROM jobs JOIN media ON media.id = jobs.media_id
-             WHERE jobs.created_at >= ?1 AND jobs.hidden = 0
-             ORDER BY jobs.created_at ASC, jobs.rowid ASC",
+            "SELECT status, progress, output_path, error, partial_json != '' FROM jobs WHERE id = ?1",
         )?;
-        let rows = statement.query_map([since], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                RunJob {
-                    status: row.get(1)?,
-                    progress: row.get(2)?,
-                    output_path: row.get(3)?,
-                    error: row.get(4)?,
-                    partial: row.get(5)?,
-                },
-            ))
-        })?;
-        let mut newest = HashMap::new();
-        for row in rows {
-            let (path, job) = row?;
-            newest.insert(path, job);
+        let mut jobs = HashMap::new();
+        for id in ids {
+            let job = statement.query_row([id], |row| {
+                Ok(RunJob {
+                    status: row.get(0)?,
+                    progress: row.get(1)?,
+                    output_path: row.get(2)?,
+                    error: row.get(3)?,
+                    partial: row.get(4)?,
+                })
+            });
+            match job {
+                Ok(job) => {
+                    jobs.insert(id.clone(), job);
+                }
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(error) => return Err(error.into()),
+            }
         }
-        Ok(newest)
+        Ok(jobs)
     }
 
     /// Queue jobs in one transaction, with the check that none of their media

@@ -30,7 +30,7 @@ not call `import` are tested under LuaJIT.
 cd integrations/lightroom/tests && luajit run.lua     # brew install luajit
 ```
 
-66 tests: JSON, quoting for macOS and Windows, the request file and LocalSR's plugin token
+75 tests: JSON, quoting for macOS and Windows, the request file and LocalSR's plugin token
 (also against `integrations/contract`), the start commands, the progress file and the wait loop, result
 matching, and `Session.run` against a stubbed Lightroom and LocalSR (stacking, per-folder
 results, failures, no answer, stopping the wait, no token, nothing deleted that the plugin did

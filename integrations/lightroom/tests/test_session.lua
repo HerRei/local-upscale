@@ -24,7 +24,16 @@ local function world(options)
     end,
     writeText = function(path, text) log[#log + 1] = 'write ' .. path; files[path] = text; return true end,
     readText = function(path) return files[path] end,
-    deleteFile = function(path) log[#log + 1] = 'delete ' .. path; files[path] = nil end,
+    deleteFile = function(path)
+      log[#log + 1] = 'delete ' .. path
+      if options.deleteFails and options.deleteFails > 0 then
+        options.deleteFails = options.deleteFails - 1
+        return false
+      end
+      files[path] = nil
+      return true
+    end,
+    removeStaleRequests = function(seconds) log[#log + 1] = 'stale ' .. seconds end,
     execute = function(command)
       log[#log + 1] = 'execute ' .. command
       if options.exit ~= nil then return options.exit end
@@ -56,7 +65,7 @@ local function world(options)
               items[#items + 1] = { source = source, status = 'failed', progress = 0, output = '', error = 'Out of memory', partial = false }
             else
               local output = dir .. '/' .. name .. '_upscaled_4x.' .. (options.extension or 'png')
-              if options.verbatim then output = '\\\\?\\' .. output end
+              if options.verbatim then output = '\\\\?\\C:\\Photos\\' .. name .. '_upscaled_4x.png' end
               items[#items + 1] = { source = source, status = 'completed', progress = 100, output = output, error = '', partial = false }
             end
           else
@@ -194,18 +203,59 @@ test('if LocalSR cannot be opened nothing is waited for and only the request is 
   eq(deletes(w.log), { 'delete /tmp/LocalSR-1/request.localsr-run' })
 end)
 
-test('a LocalSR that never answers ends the wait and leaves the files alone', function()
+test('a LocalSR that never answers keeps the request, which it may still read, and says so', function()
   local w = world({ host = 'silent' })
   local result = run(w)
   eq(result.outcome, 'no-answer')
-  eq(deletes(w.log), { 'delete /tmp/LocalSR-1/request.localsr-run' })
+  H.truthy(result.message:find('did not confirm'), result.message)
+  eq(deletes(w.log), {})
 end)
 
-test('stopping the wait keeps the files, because LocalSR may still be reading them', function()
+test('stopping the wait before LocalSR answered keeps the request and says receipt is not confirmed', function()
+  local stopped = world({ host = 'silent', cancelAfter = 0 })
+  local result = run(stopped)
+  eq(result.outcome, 'cancelled')
+  H.truthy(result.message:find('not confirmed'), result.message)
+  eq(deletes(stopped.log), {})
+end)
+
+test('stopping the wait after LocalSR answered deletes only the request', function()
   local stopped = world({ cancelAfter = 2 })
   local second = run(stopped)
   eq(second.outcome, 'cancelled')
   eq(deletes(stopped.log), { 'delete /tmp/LocalSR-1/request.localsr-run' })
+end)
+
+test('a deletion that fails is tried once more', function()
+  local w = world({ deleteFails = 1 })
+  run(w)
+  local requestDeletes = 0
+  for _, line in ipairs(w.log) do
+    if line == 'delete /tmp/LocalSR-1/request.localsr-run' then requestDeletes = requestDeletes + 1 end
+  end
+  eq(requestDeletes, 2)
+end)
+
+test('an error while waiting still deletes a request LocalSR has answered, then reaches the caller', function()
+  local w = world()
+  w.deps.importResult = function() error('Lightroom fell over', 0) end
+  H.throws(function() run(w) end, 'fell over')
+  eq(deletes(w.log)[1], 'delete /tmp/LocalSR-1/request.localsr-run')
+end)
+
+test('requests left from earlier runs are cleaned up when older than ten minutes', function()
+  local w = world()
+  run(w)
+  eq(w.log[1], 'stale 600')
+end)
+
+test('a session folder that cannot be made private ends the run before anything is written', function()
+  local w = world()
+  w.deps.createSessionFolder = function() return nil, 'The folder could not be made private.' end
+  local result = run(w)
+  eq(result.outcome, 'invalid')
+  H.truthy(result.message:find('private'))
+  H.truthy(not has(w.log, 'write '))
 end)
 
 test('the user is told the path is the problem when it cannot be quoted', function()
@@ -249,5 +299,5 @@ test('a result in the extended Windows form is imported by its plain path', func
   local w = world({ verbatim = true })
   local result = run(w)
   eq(result.imported, 2)
-  eq(w.imported[1].path, '/Users/me/2026/IMG_0001_upscaled_4x.png')
+  eq(w.imported[1].path, 'C:\\Photos\\IMG_0001_upscaled_4x.png')
 end)

@@ -69,3 +69,22 @@ test('quoting refuses empty paths and control characters on both platforms', fun
     eq((Paths.quote(nil, platform)), nil)
   end
 end)
+
+test('only the drive and UNC forms of the extended Windows prefix are converted', function()
+  local volume = '\\\\?\\Volume{1234}\\a.png'
+  eq(Paths.plain(volume), volume)
+end)
+
+test('names LocalSR refuses are refused here too', function()
+  for _, path in ipairs({ '/p/AUX.tif', '/p/nul', 'C:\\x\\COM1.jpg', 'C:foo.tif', '/p/a.tif:x', '/p/b.tif.', '/p/c.tif ', '\\\\server\\share\\a.tif', '//server/share/a.tif' }) do
+    H.truthy(Paths.requestPathProblem(path), path)
+  end
+  for _, path in ipairs({ '/Users/me/a.tif', 'C:\\Photos\\a b.tif', '/p/console.tif', '/p/COM10.tif' }) do
+    eq(Paths.requestPathProblem(path), nil, path)
+  end
+end)
+
+test('a generated name never is a reserved Windows device name', function()
+  eq(Paths.safeFileName('AUX.psd'), 'AUX_')
+  eq(Paths.safeFileName('com1'), 'com1_')
+end)

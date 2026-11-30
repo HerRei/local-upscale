@@ -113,6 +113,8 @@ pub struct AppState {
     pub launch_intents: Mutex<Vec<LaunchIntent>>,
     /// The output folders that launches asked for (`run_report.rs`).
     pub run_outputs: crate::run_report::RunOutputs,
+    /// The jobs each launch's own start admitted (`run_report.rs`).
+    pub run_jobs: crate::run_report::RunJobs,
     /// Set when no settings file existed at launch: the first device report
     /// then replaces the CPU default with the computer's GPU.
     pub choose_device: AtomicBool,
@@ -237,6 +239,7 @@ impl AppState {
             download_file_locks: Mutex::new(HashMap::new()),
             launch_intents: Mutex::new(Vec::new()),
             run_outputs: crate::run_report::RunOutputs::default(),
+            run_jobs: crate::run_report::RunJobs::default(),
             choose_device: AtomicBool::new(first_run),
             startup_notices: Mutex::new(notices),
             programs,
@@ -255,6 +258,13 @@ impl AppState {
     }
 
     /// The start-up notices, once: a second call returns nothing.
+    /// A notice to show once at start, beside the ones `AppState::new` found.
+    pub fn add_startup_notice(&self, notice: String) {
+        if let Ok(mut notices) = self.startup_notices.lock() {
+            notices.push(notice);
+        }
+    }
+
     pub fn take_startup_notices(&self) -> Vec<String> {
         self.startup_notices
             .lock()

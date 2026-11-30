@@ -163,13 +163,21 @@ pub(crate) fn start_edit_checked(
     let runtime = edit_runtime(state, &input.runtime_path)?;
     // Every photo is checked before anything is queued: one that cannot run refuses the batch.
     let photos = edit_photos(state, &input.photo_ids())?;
-    let directory = prepare_output_directory(state, &input.output_directory)?;
     // Photos that a launch (a plugin) asked to be saved in a folder of their own go there,
-    // checked as in `start_jobs_checked`.
+    // checked as in `start_jobs_checked`; the saved output folder only when a photo goes there.
     let launch_folders = launch_output_directories(state, &input.photo_ids(), &input.launch_ids)?;
-    for folder in std::iter::once(&directory).chain(launch_folders.values()) {
+    let directory = if photos
+        .iter()
+        .any(|media| !launch_folders.contains_key(&media.id))
+    {
+        Some(prepare_output_directory(state, &input.output_directory)?)
+    } else {
+        None
+    };
+    for folder in directory.iter().chain(launch_folders.values()) {
         check_room_for_ending(folder, EDIT_NAME_ENDING.len() + 8, platform_path_limit())?;
     }
+    let mut admitted = Vec::with_capacity(photos.len());
     let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
     // One job per photo in list order, each with its own id and output name, in one
     // transaction: all of them are queued or none.
@@ -178,7 +186,13 @@ pub(crate) fn start_edit_checked(
             .iter()
             .map(|media| -> AppResult<NewJob> {
                 let id = Uuid::new_v4().to_string();
-                let folder = launch_folders.get(&media.id).unwrap_or(&directory);
+                admitted.push((media.path.clone(), id.clone()));
+                let folder = launch_folders
+                    .get(&media.id)
+                    .or(directory.as_ref())
+                    .ok_or_else(|| {
+                        AppError::Validation("This photo has no output folder.".into())
+                    })?;
                 let output = edit_output_path(folder, &media.path, &id, platform_path_limit());
                 let request = build_edit_request(
                     &id,
@@ -203,6 +217,8 @@ pub(crate) fn start_edit_checked(
             })
             .collect()
     })?;
+    // A launch's report covers the jobs its own start admitted.
+    state.run_jobs.record(&input.launch_ids, &admitted);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -537,7 +553,25 @@ pub fn add_media(
 ) -> AppResult<Vec<String>> {
     crate::updates::ensure_not_installing(&state)?;
     let _scheduler = lock(&state.scheduler)?;
-    let (to_probe, ids) = add_media_with_ids(&state, paths, replace)?;
+    let (to_probe, ids) = add_media_with_ids(&state, paths, replace, false)?;
+    for encoded in to_probe {
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
+    }
+    emit_state_changed(&app);
+    Ok(ids)
+}
+
+/// Adds the files of a request file: photos that are regular files, nothing else (no video, no
+/// folder). Returns their ids as `add_media` does.
+#[tauri::command]
+pub fn add_request_media(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    paths: Vec<String>,
+) -> AppResult<Vec<String>> {
+    crate::updates::ensure_not_installing(&state)?;
+    let _scheduler = lock(&state.scheduler)?;
+    let (to_probe, ids) = add_media_with_ids(&state, paths, false, true)?;
     for encoded in to_probe {
         let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
     }
@@ -551,7 +585,7 @@ pub(crate) fn add_media_checked(
     paths: Vec<String>,
     replace: bool,
 ) -> AppResult<Vec<String>> {
-    Ok(add_media_with_ids(state, paths, replace)?.0)
+    Ok(add_media_with_ids(state, paths, replace, false)?.0)
 }
 
 /// Adds the media and returns the paths to probe and the ids of every added or already listed
@@ -561,6 +595,7 @@ fn add_media_with_ids(
     state: &AppState,
     paths: Vec<String>,
     replace: bool,
+    request: bool,
 ) -> AppResult<(Vec<String>, Vec<String>)> {
     crate::updates::ensure_not_installing(state)?;
     if paths.len() > MAX_MEDIA_ITEMS {
@@ -573,7 +608,11 @@ fn add_media_with_ids(
             "wait for the current queue to finish or cancel it before changing media".into(),
         ));
     }
-    let normalized = normalize_media_paths_checked(paths, &state.grants)?;
+    let normalized = if request {
+        normalize_request_paths_checked(paths, &state.grants)?
+    } else {
+        normalize_media_paths_checked(paths, &state.grants)?
+    };
     if replace {
         clear_all_media_and_previews(state)?;
     }
@@ -1790,8 +1829,6 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     // A deliberate catalog refresh belongs on a background maintenance path,
     // never in this latency-sensitive command.
 
-    let output_directory = prepare_output_directory(state, &input.output_directory)?;
-    check_output_room(&output_directory, &input, platform_path_limit())?;
     // Files that a launch (a plugin) asked to be saved in a folder of their own go there.
     let launch_folders = launch_output_directories(state, &input.media_ids, &input.launch_ids)?;
     for folder in launch_folders.values() {
@@ -1902,7 +1939,29 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             "Paint over the marks on a photo first.".into(),
         ));
     }
-    refuse_when_disk_is_short(&input, &selection, &runnable[0].0, &output_directory)?;
+    // The saved output folder is prepared and checked only when a job writes there.
+    let output_directory = if runnable
+        .iter()
+        .any(|(item, ..)| !launch_folders.contains_key(&item.id))
+    {
+        let directory = prepare_output_directory(state, &input.output_directory)?;
+        check_output_room(&directory, &input, platform_path_limit())?;
+        Some(directory)
+    } else {
+        None
+    };
+    let destination = |id: &str| -> AppResult<&PathBuf> {
+        launch_folders
+            .get(id)
+            .or(output_directory.as_ref())
+            .ok_or_else(|| AppError::Validation("This photo has no output folder.".into()))
+    };
+    refuse_when_disk_is_short(
+        &input,
+        &selection,
+        &runnable[0].0,
+        destination(&runnable[0].0.id)?,
+    )?;
     let engine = lock(&state.engine)?.clone();
     // A job whose result goes to a launch's folder is marked, so a retry never goes there.
     let launch_ui_json = ui_json(Some(&ResultUi {
@@ -1911,14 +1970,16 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     }))?;
     let ui_json = ui_json(input.ui.as_ref())?;
     let media_ids: Vec<&str> = runnable.iter().map(|(item, ..)| item.id.as_str()).collect();
+    let mut admitted = Vec::with_capacity(runnable.len());
     lock(&state.database)?.admit_jobs(&media_ids, |reserved| {
         runnable
             .iter()
             .map(
                 |(item, photo_input, photo_selection)| -> AppResult<NewJob> {
                     let job_id = Uuid::new_v4().to_string();
+                    admitted.push((item.path.clone(), job_id.clone()));
                     let launch_folder = launch_folders.get(&item.id);
-                    let directory = launch_folder.unwrap_or(&output_directory);
+                    let directory = destination(&item.id)?;
                     let output = unique_output_path(directory, &item.path, photo_input, reserved);
                     let message = build_job_message_for_engine(
                         &job_id,
@@ -1943,6 +2004,8 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             )
             .collect()
     })?;
+    // A launch's report covers the jobs its own start admitted.
+    state.run_jobs.record(&input.launch_ids, &admitted);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -5414,7 +5477,9 @@ fn prepare_start_input(
 fn validate_start(input: &StartBatchInput, state: &AppState) -> AppResult<()> {
     validate_start_input(input, external_codecs_available(state))?;
     state.programs.check(&input.external_ffmpeg_path)?;
-    if !input.output_directory.trim().is_empty() {
+    // A launch's own start checks the saved output folder only when a job writes there
+    // (`start_jobs_checked`, through `prepare_output_directory`).
+    if !input.output_directory.trim().is_empty() && input.launch_ids.is_empty() {
         state
             .grants
             .check_output_folder(Path::new(&input.output_directory))?;
@@ -7527,7 +7592,7 @@ fn model_slug(id: &str) -> String {
     }
 }
 
-fn media_kind(path: &Path) -> Option<&'static str> {
+pub(crate) fn media_kind(path: &Path) -> Option<&'static str> {
     let extension = extension(path)?;
     if IMAGE_EXTENSIONS.contains(&extension.as_str())
         || SYSTEM_IMAGE_EXTENSIONS.contains(&extension.as_str())
@@ -7578,6 +7643,29 @@ fn normalize_media_paths_checked(
                 }
             }
         }
+    }
+    Ok(normalized)
+}
+
+/// The files of a request file, as `normalize_media_paths_checked` but for photos that are
+/// regular files only: a folder is never listed, and a video or anything else is refused.
+fn normalize_request_paths_checked(
+    paths: Vec<String>,
+    grants: &crate::grants::GrantRegistry,
+) -> AppResult<Vec<(PathBuf, &'static str)>> {
+    let mut normalized = Vec::new();
+    let mut seen = HashSet::new();
+    for requested in paths {
+        grants.check_media_input(Path::new(&requested))?;
+        let canonical = fs::canonicalize(&requested)
+            .map_err(|_| AppError::Validation(format!("media path is unavailable: {requested}")))?;
+        grants.check_media_input(&canonical)?;
+        if !canonical.is_file() || media_kind(&canonical) != Some("image") {
+            return Err(AppError::Validation(format!(
+                "A request file can only add photos: {requested} is not one."
+            )));
+        }
+        push_normalized_media(&mut normalized, &mut seen, canonical, "image")?;
     }
     Ok(normalized)
 }

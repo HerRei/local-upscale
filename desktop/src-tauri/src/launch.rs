@@ -96,9 +96,14 @@ pub struct LaunchIntent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_id: Option<String>,
     /// The request came from a run file: its files are granted as single files only, never
-    /// as a folder (`GrantRegistry::grant_media_files`).
-    #[serde(skip)]
+    /// as a folder (`GrantRegistry::grant_media_files`), and added through the photos-only
+    /// path (`add_request_media`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub from_request_file: bool,
+    /// Why a signed request was not taken (an output folder LocalSR refuses): nothing of it
+    /// is added or started, and the window says this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 impl LaunchIntent {
@@ -111,6 +116,16 @@ impl LaunchIntent {
             && self.output_dir.is_none()
             && self.output_dirs.is_empty()
             && !self.untrusted_run_file
+            && self.refused.is_none()
+    }
+
+    /// A signed request that is not taken, and why.
+    pub fn refusal(reason: String) -> Self {
+        Self {
+            from_request_file: true,
+            refused: Some(reason),
+            ..Self::default()
+        }
     }
 }
 
@@ -447,10 +462,7 @@ fn reserved_device_name(name: &str) -> bool {
 /// file that grows while it is read is refused like a large one.
 fn read_run_file(path: &Path) -> Option<Vec<u8>> {
     use std::io::Read;
-    let file = std::fs::File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
-        return None;
-    }
+    let file = crate::regular_file::open(path).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_RUN_FILE_BYTES + 1)
         .read_to_end(&mut bytes)
@@ -513,6 +525,12 @@ fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
     if folders.len() > MAX_RUN_FILE_FOLDERS {
         return LaunchIntent::default();
     }
+    // A folder LocalSR refuses refuses the request: its results must not go elsewhere.
+    for folder in &folders {
+        if output_folder(folder, base, policy).is_none() {
+            return LaunchIntent::refusal(refused_folder(folder));
+        }
+    }
     for (file, folder) in &entries {
         let Some(file) = file.and_then(|file| push_request_entry(&mut intent, file, base)) else {
             continue;
@@ -545,12 +563,25 @@ fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
     intent
 }
 
-/// A file named in a run file: a plain local path (`plain_path`), never a folder. A request
-/// without the token may name only files that exist; one with the token may also name a file
-/// that is not there (the result file then reports it as not found).
+/// Why a signed request is refused for one of its output folders.
+pub fn refused_folder(folder: &str) -> String {
+    format!(
+        "A plugin asked LocalSR to save results in {folder}, a folder LocalSR does not write to \
+         (a network or device path, the home folder, a hidden or a system folder). Nothing from \
+         this request was added. Choose another folder in the plugin."
+    )
+}
+
+/// A file named in a run file: a plain local path (`plain_path`) to a photo (by its
+/// extension), never a folder. A request without the token may name only files that exist; one
+/// with the token may also name a file that is not there (the result file then reports it as
+/// not found).
 fn push_request_entry(intent: &mut LaunchIntent, value: &str, base: &Path) -> Option<String> {
     let path = absolute(value, base);
     if !plain_path(value) || !plain_path(&path.to_string_lossy()) {
+        return None;
+    }
+    if crate::commands::media_kind(&path) != Some("image") {
         return None;
     }
     let usable = match std::fs::metadata(&path) {
@@ -942,16 +973,20 @@ mod tests {
             let run = trusted_run(
                 folder.path(),
                 "net.localsr-run",
-                r#""files":["//server/share/a.tif","\\\\server\\share\\b.tif","//./pipe/x.tif",
-                    {"path":"/p/c.tif","output_dir":"//server/share/out"}],
-                "output_dir":"\\\\?\\UNC\\server\\share\\out",
+                r#""files":["//server/share/a.tif","\\\\server\\share\\b.tif","//./pipe/x.tif","/p/c.tif"],
                 "result_file":"//server/share/x.localsr-result.json","auto_start":true"#,
             );
             let intent = request_of(&run);
             assert_eq!(intent.files, ["/p/c.tif"]);
-            assert_eq!(intent.output_dir, None);
-            assert!(intent.output_dirs.is_empty());
             assert_eq!(intent.result_file, None);
+            // An output folder on a share refuses the request (`a_refused_output_folder…`).
+            for fields in [
+                r#""files":[{"path":"/p/c.tif","output_dir":"//server/share/out"}]"#,
+                r#""files":["/p/c.tif"],"output_dir":"\\\\?\\UNC\\server\\share\\out""#,
+            ] {
+                let run = trusted_run(folder.path(), "share.localsr-run", fields);
+                assert!(request_of(&run).refused.is_some(), "{fields}");
+            }
 
             // A run file that is itself on a share is not read at all.
             assert!(request_of("//server/share/job.localsr-run").is_empty());
@@ -998,12 +1033,11 @@ mod tests {
                 folder.path(),
                 "p1.localsr-run",
                 r#""files":["NUL.tif","con","COM1.jpg","C:foo.tif","a.tif:stream","dir. /c.tif","d.tif ",
-                    {"path":"/p/ok.tif","output_dir":"/Users/me/out."}],
+                    "/p/ok.tif"],
                 "result_file":"nul.localsr-result.json""#,
             );
             let intent = request_of(&run);
             assert_eq!(intent.files, ["/p/ok.tif"]);
-            assert!(intent.output_dirs.is_empty());
             assert_eq!(intent.result_file, None);
         }
 
@@ -1139,22 +1173,89 @@ mod tests {
         }
 
         #[test]
-        fn refused_output_folders_in_a_run_file_are_dropped_and_the_files_kept() {
+        fn a_refused_output_folder_refuses_the_whole_request_with_a_reason() {
             let folder = tempfile::tempdir().unwrap();
+            for (name, fields) in [
+                (
+                    "root",
+                    r#""files":[{"path":"/p/a.tif","output_dir":"/"},"/p/b.tif"],"auto_start":true"#,
+                ),
+                (
+                    "ssh",
+                    r#""files":[{"path":"/p/a.tif","output_dir":"/Users/me/.ssh"}],"auto_start":true"#,
+                ),
+                (
+                    "etc",
+                    r#""files":["/p/a.tif"],"output_dir":"/etc","auto_start":true"#,
+                ),
+                (
+                    "dot",
+                    r#""files":["/p/a.tif"],"output_dir":"/Users/me/out.","auto_start":true"#,
+                ),
+                (
+                    "share",
+                    r#""files":["/p/a.tif"],"output_dir":"//server/share/out","auto_start":true"#,
+                ),
+            ] {
+                let run = trusted_run(folder.path(), &format!("{name}.localsr-run"), fields);
+                let intent = request_of(&run);
+                assert!(intent.files.is_empty(), "{name}");
+                assert!(!intent.auto_start, "{name}");
+                assert!(
+                    intent.output_dirs.is_empty() && intent.output_dir.is_none(),
+                    "{name}"
+                );
+                assert!(
+                    intent
+                        .refused
+                        .as_deref()
+                        .is_some_and(|reason| reason.contains("does not write to")),
+                    "{name}: {:?}",
+                    intent.refused
+                );
+                assert!(!intent.is_empty(), "the window must hear about it");
+            }
             let run = trusted_run(
                 folder.path(),
-                "o.localsr-run",
-                r#""files":[{"path":"/p/a.tif","output_dir":"/"},
-                    {"path":"/p/b.tif","output_dir":"/Users/me/.ssh"},
-                    {"path":"/p/c.tif","output_dir":"/Users/me/Pictures"}],
-                "output_dir":"/etc","auto_start":true"#,
+                "ok.localsr-run",
+                r#""files":[{"path":"/p/c.tif","output_dir":"/Users/me/Pictures"}],"auto_start":true"#,
             );
             let intent = request_of(&run);
-            assert_eq!(intent.files.len(), 3);
-            assert_eq!(intent.output_dir, None);
+            assert_eq!(intent.refused, None);
             assert_eq!(
                 intent.output_dirs,
                 BTreeMap::from([("/p/c.tif".to_owned(), "/Users/me/Pictures".to_owned())])
+            );
+        }
+
+        #[test]
+        fn a_request_names_photos_only() {
+            let folder = tempfile::tempdir().unwrap();
+            let video = photo(folder.path(), "clip.mp4");
+            let text = photo(folder.path(), "notes.txt");
+            let image = photo(folder.path(), "a.jpg");
+            let run = write_run_file(
+                folder.path(),
+                "v.localsr-run",
+                &serde_json::json!({ "version": 1, "files": [video, text, image] }).to_string(),
+            );
+            assert_eq!(request_of(&run).files, [image]);
+        }
+
+        #[test]
+        fn a_fifo_in_place_of_a_run_file_is_refused_without_waiting() {
+            let folder = tempfile::tempdir().unwrap();
+            let fifo = folder.path().join("queued.localsr-run");
+            let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+            // SAFETY: a valid C string and mode; mkfifo has no other preconditions.
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            let (send, receive) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = send.send(read_run_file(&fifo));
+            });
+            assert_eq!(
+                receive.recv_timeout(std::time::Duration::from_secs(5)),
+                Ok(None)
             );
         }
 
@@ -1290,11 +1391,9 @@ mod tests {
                     serde_json::to_string(&inner).unwrap()
                 ),
             );
-            let intent = request_of(&outer);
-            // The inner file is only a path to look at as media; it is not read as a request.
-            assert_eq!(intent.files, vec![inner]);
-            assert_eq!(intent.result_file, None);
-            assert!(!intent.auto_start);
+            // The inner file is not read as a request, and it is no photo to add either: the
+            // outer request asks for nothing.
+            assert!(request_of(&outer).is_empty());
         }
 
         /// The example the plugins' tests also use (`integrations/contract`): the file the

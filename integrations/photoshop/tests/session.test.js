@@ -6,7 +6,7 @@ const { enhanceDocument } = require('../lib/session');
 /** A stand-in for Photoshop, the file system and LocalSR, with a log of what was asked. */
 const TOKEN = '0123456789abcdef'.repeat(4);
 
-function world({ launch = { ok: true }, host = 'works', token = TOKEN } = {}) {
+function world({ launch = { ok: true }, host = 'works', token = TOKEN, removeFails = 0, writeFails = false } = {}) {
   const files = new Map();
   const log = [];
   let time = 0;
@@ -29,6 +29,7 @@ function world({ launch = { ok: true }, host = 'works', token = TOKEN } = {}) {
     async writeText(path, text) {
       log.push(`write ${path}`);
       files.set(path, text);
+      if (writeFails) throw new Error('The disk is full.');
     },
     async readText(path) {
       return files.has(path) ? files.get(path) : null;
@@ -53,6 +54,20 @@ function world({ launch = { ok: true }, host = 'works', token = TOKEN } = {}) {
       log.push(`cleanup ${paths.join(' ')}`);
       for (const path of paths) files.delete(path);
     },
+    async removeRequest(path) {
+      log.push(`remove ${path}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      if (removeFails > 0) {
+        removeFails -= 1;
+        return false;
+      }
+      files.delete(path);
+      deps.removed = true;
+      return true;
+    },
+    async removeStaleRequests(olderThanMs) {
+      log.push(`stale ${olderThanMs}`);
+    },
     async sleep(ms) {
       time += ms;
       // The fake host moves one step per second of waiting.
@@ -72,8 +87,8 @@ function world({ launch = { ok: true }, host = 'works', token = TOKEN } = {}) {
   return { deps, files, log };
 }
 
-const REQUEST = 'cleanup /tmp/session/request.localsr-run';
-const cleanups = (log) => log.filter((line) => line.startsWith('cleanup '));
+const REQUEST = 'remove /tmp/session/request.localsr-run';
+const cleanups = (log) => log.filter((line) => line.startsWith('remove '));
 
 test('the request, which carries the token, is deleted as soon as LocalSR has answered', async () => {
   const { deps, log } = world();
@@ -99,7 +114,7 @@ test('the open document goes out, comes back as a new document, and the temporar
     output_dir: '/tmp/session/results',
   });
   assert.equal(log.at(-2), 'open /tmp/session/results/Holiday_upscaled_4x.png');
-  assert.equal(log.at(-1), 'cleanup /tmp/session/Holiday.tif /tmp/session/request.localsr-run /tmp/session/progress.localsr-result.json');
+  assert.equal(log.at(-1), 'cleanup /tmp/session/Holiday.tif /tmp/session/progress.localsr-result.json');
   assert.equal(files.has('/tmp/session/Holiday.tif'), false);
   assert.ok(statuses.some((text) => text.includes('50%')));
 });
@@ -128,20 +143,51 @@ test('if LocalSR cannot be opened nothing is waited for and only the request is 
   assert.deepEqual(cleanups(log), [REQUEST]);
 });
 
-test('a LocalSR that never answers ends the wait and deletes only the request', async () => {
-  const { deps, log } = world({ host: 'silent' });
+test('a LocalSR that never answers keeps the request, which it may still read, and says so', async () => {
+  const { deps, log, files } = world({ host: 'silent' });
   const result = await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document', ackTimeoutMs: 3000, pollMs: 1000 });
   assert.equal(result.outcome, 'no-answer');
-  assert.deepEqual(cleanups(log), [REQUEST]);
+  assert.match(result.message, /did not confirm/);
+  assert.deepEqual(cleanups(log), []);
+  assert.ok(files.has('/tmp/session/request.localsr-run'));
 });
 
-test('stopping the wait keeps the exported copy, because LocalSR may still be reading it', async () => {
+test('stopping the wait before LocalSR answered keeps the request and says receipt is not confirmed', async () => {
+  const { deps, log } = world({ host: 'silent' });
+  const result = await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document', isCancelled: () => true });
+  assert.equal(result.outcome, 'cancelled');
+  assert.match(result.message, /not confirmed/);
+  assert.deepEqual(cleanups(log), []);
+});
+
+test('stopping the wait after LocalSR answered deletes the request and keeps the exported copy', async () => {
   const { deps, log } = world();
   let polls = 0;
-  const result = await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document', isCancelled: () => ++polls > 1 });
+  const result = await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document', isCancelled: () => ++polls > 2 });
   assert.equal(result.outcome, 'cancelled');
   assert.ok(!log.some((line) => line.startsWith('open ')));
-  assert.ok(cleanups(log).every((line) => line === REQUEST));
+  assert.deepEqual(cleanups(log), [REQUEST]);
+  assert.ok(!log.some((line) => line.startsWith('cleanup ')));
+});
+
+test('a request whose write failed is removed, and the error still reaches the caller', async () => {
+  const { deps, log } = world({ writeFails: true });
+  await assert.rejects(() => enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document' }), /disk is full/);
+  assert.deepEqual(cleanups(log), [REQUEST]);
+  assert.ok(!log.some((line) => line.startsWith('launch')));
+});
+
+test('a removal that fails is tried once more, and the run ends only when it is done', async () => {
+  const { deps, log } = world({ removeFails: 1 });
+  await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document' });
+  assert.deepEqual(cleanups(log), [REQUEST, REQUEST]);
+  assert.equal(deps.removed, true);
+});
+
+test('requests left from earlier runs are cleaned up when older than ten minutes', async () => {
+  const { deps, log } = world();
+  await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document' });
+  assert.equal(log[1], 'stale 600000');
 });
 
 test('an error in Photoshop reaches the caller before LocalSR is involved', async () => {

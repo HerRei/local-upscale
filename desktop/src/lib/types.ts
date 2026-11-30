@@ -1114,6 +1114,10 @@ export interface LaunchIntent {
   untrusted_run_file?: boolean;
   /** Names the launch whose own automatic start may use the folders it asked for. */
   launch_id?: string | null;
+  /** The request came from a request file: its files go through the photos-only path. */
+  from_request_file?: boolean;
+  /** Why the host did not take a signed request (an output folder it refuses). */
+  refused?: string | null;
 }
 
 export interface IntegrationStatus {

@@ -88,3 +88,8 @@ test('at most 1000 files and 100 output folders, as LocalSR takes them', functio
   eq(#RunFile.build(options({ files = spread, outputDir = false })).files, 100)
   H.throws(function() RunFile.build(options({ files = spread })) end, '100 folders')
 end)
+
+test('an original LocalSR would refuse by its name is refused here, with its name', function()
+  H.throws(function() RunFile.build(options({ files = { { path = '/Users/me/AUX.tif' } }, outputDir = false })) end, 'AUX%.tif')
+  H.throws(function() RunFile.build(options({ outputDir = '/Users/me/out.' })) end, 'output folder')
+end)

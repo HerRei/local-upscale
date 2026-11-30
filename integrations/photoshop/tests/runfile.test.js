@@ -77,3 +77,8 @@ test('at most 1000 files, as LocalSR takes them', () => {
   assert.throws(() => buildRunRequest({ ...base, files, choice: { kind: 'app' } }), /1000/);
   assert.equal(buildRunRequest({ ...base, files: files.slice(1), choice: { kind: 'app' } }).files.length, MAX_FILES);
 });
+
+test('a file name LocalSR would refuse is refused before LocalSR is asked, with a reason', () => {
+  assert.throws(() => buildRunRequest({ ...base, files: ['/tmp/run/AUX.tif'], choice: { kind: 'app' } }), /AUX\.tif/);
+  assert.throws(() => buildRunRequest({ ...base, outputDir: '/tmp/run/out.', choice: { kind: 'app' } }), /output folder/);
+});

@@ -125,6 +125,39 @@ function createAdapter({ photoshop, uxp, os, env = runtimeEnv }) {
       }
     },
 
+    /** Deletes the request; false when it is still there. */
+    async removeRequest(path) {
+      let entry;
+      try {
+        entry = await entryAt(path);
+      } catch {
+        return true;
+      }
+      try {
+        await entry.delete();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+
+    /** Requests that earlier runs had to leave in their session folders, once they are old. */
+    async removeStaleRequests(olderThanMs) {
+      try {
+        const temporary = await fs.getTemporaryFolder();
+        for (const folder of await temporary.getEntries()) {
+          if (!folder.isFolder || !folder.name.startsWith('localsr-')) continue;
+          for (const entry of await folder.getEntries()) {
+            if (entry.isFolder || entry.name !== 'request.localsr-run') continue;
+            const { dateModified } = await entry.getMetadata();
+            if (Date.now() - new Date(dateModified).getTime() > olderThanMs) await entry.delete();
+          }
+        }
+      } catch {
+        // A folder that cannot be read is left as it is; the next run tries again.
+      }
+    },
+
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
     now: () => Date.now(),
   };

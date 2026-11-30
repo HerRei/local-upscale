@@ -105,6 +105,7 @@ const api = vi.hoisted(() => ({
   chooseCustomModel: vi.fn(async () => null),
   checkpointConsent: vi.fn(async (_path: string, _allow?: boolean) => false),
   addMedia: vi.fn(async (_paths: string[], _replace: boolean): Promise<string[]> => []),
+  addRequestMedia: vi.fn(async (_paths: string[]): Promise<string[]> => []),
   selectMedia: vi.fn(async (_id: string): Promise<void> => undefined),
   getRepairStrokes: vi.fn(async (_id: string): Promise<RepairStroke[]> => []),
   setRepairStrokes: vi.fn(
@@ -1327,6 +1328,7 @@ beforeEach(() => {
   if (planFetch.defaultImpl) planFetch.mock.mockImplementation(planFetch.defaultImpl);
   api.isTauri.mockReturnValue(true);
   api.addMedia.mockResolvedValue([]);
+  api.addRequestMedia.mockReset().mockResolvedValue([]);
   api.selectMedia.mockResolvedValue(undefined);
   api.saveSettings.mockResolvedValue(undefined);
   api.checkpointConsent.mockReset().mockResolvedValue(false);
@@ -4773,10 +4775,147 @@ describe('LocalSR desktop interface', () => {
 
     render(App);
 
-    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1), { timeout: 2_000 });
-    expect(api.startJobs).toHaveBeenCalledWith(
-      expect.objectContaining({ media_ids: ['first', 'second'], launch_ids: ['L1', 'L2'] }),
+    // Each request starts on its own, named by its own launch.
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+    expect(api.startJobs).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ media_ids: ['first'], launch_ids: ['L1'] }),
     );
+    expect(api.startJobs).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ media_ids: ['second'], launch_ids: ['L2'] }),
+    );
+  });
+
+  const upscaleHost = (media: MediaItem[] = []) => {
+    const current = readySnapshot(media);
+    current.settings.task = 'upscale';
+    current.settings.selected_model_id = current.catalog.models.find(
+      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+    )!.model_id;
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    const add = async (paths: string[]) => {
+      for (const path of paths) {
+        const id = path.split('/').at(-1)!.replace('.png', '');
+        current.media.push(image(id, current.media.length === 0));
+      }
+      return paths.map((path) => path.split('/').at(-1)!.replace('.png', ''));
+    };
+    api.addMedia.mockImplementation(add);
+    api.addRequestMedia.mockImplementation(add);
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+      current.settings = structuredClone(settings);
+    });
+    return current;
+  };
+
+  it('starts each request with its own settings, one after the other', async () => {
+    upscaleHost();
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/private/first.png'], preset: 'quick', recipe: null, auto_start: true, launch_id: 'L1' },
+        { files: ['/private/second.png'], preset: 'best', recipe: null, auto_start: true, launch_id: 'L2' },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+    const [first, second] = api.startJobs.mock.calls.map((call) => call[0] as StartBatchInput);
+    expect(first).toMatchObject({ media_ids: ['first'], launch_ids: ['L1'] });
+    expect(first.ui?.quality).toBe('quick');
+    expect(second).toMatchObject({ media_ids: ['second'], launch_ids: ['L2'] });
+    expect(second.ui?.quality).toBe('best');
+  });
+
+  it('a request that fails does not drop the next one', async () => {
+    const current = upscaleHost();
+    api.addMedia.mockRejectedValueOnce('unsupported media file type');
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/private/broken.xyz'], preset: null, recipe: null, auto_start: true, launch_id: 'L1' },
+        { files: ['/private/fine.png'], preset: null, recipe: null, auto_start: true, launch_id: 'L2' },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ media_ids: ['fine'], launch_ids: ['L2'] }),
+    );
+    expect(current.media.map((item) => item.id)).toEqual(['fine']);
+  });
+
+  it('a request with a missing recipe does not stop an earlier request from starting', async () => {
+    upscaleHost();
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/private/first.png'], preset: null, recipe: null, auto_start: true, launch_id: 'L1' },
+        { files: ['/private/second.png'], preset: null, recipe: 'Gone', auto_start: true, launch_id: 'L2' },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ media_ids: ['first'], launch_ids: ['L1'] }),
+    );
+  });
+
+  it('adds the files of a request file through the photos-only path', async () => {
+    upscaleHost();
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/private/from-plugin.png'], preset: null, recipe: null, auto_start: false, from_request_file: true },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() => expect(api.addRequestMedia).toHaveBeenCalledWith(['/private/from-plugin.png']));
+    expect(api.addMedia).not.toHaveBeenCalled();
+  });
+
+  it('shows the unsigned notice even when selecting the added file fails', async () => {
+    upscaleHost();
+    api.selectMedia.mockRejectedValue('the item is gone');
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/private/downloaded.png'], preset: null, recipe: null, auto_start: false, untrusted_run_file: true, from_request_file: true },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    expect(await screen.findByText(/so only its files were added/)).toBeTruthy();
+    expect(screen.queryByText('Could not open requested media')).toBeNull();
+  });
+
+  it('says why a plugin request was refused, and adds nothing', async () => {
+    upscaleHost();
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: [],
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          refused: 'The output folder /etc that a plugin asked for is a system folder.',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    expect(await screen.findByText(/output folder \/etc that a plugin asked for/)).toBeTruthy();
+    expect(api.addMedia).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
   });
 
   it('starts the items the host names for a launch, whatever path the list keeps for them', async () => {

@@ -79,9 +79,16 @@ function RunFile.build(options)
     if not Paths.isAbsolute(file.path) then
       error('Not an absolute path: ' .. tostring(file.path), 0)
     end
+    local problem = Paths.requestPathProblem(file.path)
+    if problem then
+      error(Paths.leafName(file.path) .. ': ' .. problem, 0)
+    end
     if file.outputDir then
       if not Paths.isAbsolute(file.outputDir) then
         error('The output folder must be an absolute path.', 0)
+      end
+      if Paths.requestPathProblem(file.outputDir) then
+        error('LocalSR would refuse the output folder ' .. file.outputDir .. ': ' .. Paths.requestPathProblem(file.outputDir), 0)
       end
       result.files[index] = { path = file.path, output_dir = file.outputDir }
     else
@@ -92,10 +99,16 @@ function RunFile.build(options)
   if not Paths.isAbsolute(resultFile) or resultFile:lower():sub(-#RunFile.RESULT_SUFFIX) ~= RunFile.RESULT_SUFFIX then
     error('The result file must be an absolute path ending in ' .. RunFile.RESULT_SUFFIX .. '.', 0)
   end
+  if Paths.requestPathProblem(resultFile) then
+    error('The result file: ' .. Paths.requestPathProblem(resultFile), 0)
+  end
   result.result_file = resultFile
   if options.outputDir then
     if not Paths.isAbsolute(options.outputDir) then
       error('The output folder must be an absolute path.', 0)
+    end
+    if Paths.requestPathProblem(options.outputDir) then
+      error('LocalSR would refuse the output folder ' .. options.outputDir .. ': ' .. Paths.requestPathProblem(options.outputDir), 0)
     end
     result.output_dir = options.outputDir
   end

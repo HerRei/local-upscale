@@ -37,10 +37,51 @@ end
 function Paths.plain(path)
   if path:sub(1, 8):upper() == '\\\\?\\UNC\\' then
     return '\\\\' .. path:sub(9)
-  elseif path:sub(1, 4) == '\\\\?\\' then
+  elseif path:sub(1, 4) == '\\\\?\\' and path:sub(5):match('^%a:\\') then
     return path:sub(5)
   end
   return path
+end
+
+--- A Windows device name (CON, NUL, COM1, LPT1, ...), also with an extension: LocalSR
+--- refuses it.
+local function isReservedName(name)
+  local stem = (name:match('^[^%.]*') or ''):gsub(' +$', ''):upper()
+  if stem == 'CON' or stem == 'PRN' or stem == 'AUX' or stem == 'NUL' or stem == 'CONIN$' or stem == 'CONOUT$' then
+    return true
+  end
+  local prefix, number = stem:match('^(%u%u%u)(.+)$')
+  if prefix == 'COM' or prefix == 'LPT' then
+    return number:match('^%d$') ~= nil or number == '\194\185' or number == '\194\178' or number == '\194\179'
+  end
+  return false
+end
+
+--- Why LocalSR would refuse `path` in a request, from its text alone (the host's
+--- `launch::plain_path`), or nil: a network or device path, a drive-relative path, a ':' after
+--- the drive, a name ending in a dot or a space, or a reserved Windows device name.
+function Paths.requestPathProblem(path)
+  if type(path) ~= 'string' or path == '' or path:find('%z') then
+    return 'The path is empty.'
+  end
+  local rest = path:gsub('/', '\\')
+  if rest:sub(1, 4) == '\\\\?\\' and rest:sub(5):match('^%a:\\') then
+    rest = rest:sub(5)
+  elseif rest:sub(1, 2) == '\\\\' then
+    return 'LocalSR does not take files from a network share or a device.'
+  end
+  if rest:match('^%a:') then
+    if not rest:match('^%a:\\') then
+      return 'The path is relative to a drive.'
+    end
+    rest = rest:sub(3)
+  end
+  for name in rest:gmatch('[^\\]+') do
+    if name ~= '.' and name ~= '..' and (name:find(':', 1, true) or name:match('[%. ]$') or isReservedName(name)) then
+      return 'LocalSR does not take the name "' .. name .. '" (a reserved Windows name, a ":", or a name ending in a dot or a space). Rename it and try again.'
+    end
+  end
+  return nil
 end
 
 --- Windows paths compare without regard to case or slash style; others compare exactly
@@ -67,6 +108,9 @@ function Paths.safeFileName(name)
   end
   if cleaned == '' then
     return 'photo'
+  end
+  if isReservedName(cleaned) then
+    return cleaned .. '_'
   end
   return cleaned
 end

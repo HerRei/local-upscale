@@ -672,10 +672,12 @@
   let autoStartTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingAutoStartIds: string[] = [];
   let stagedAutoStartIds: string[] = [];
-  // The launches those automatic starts belong to: only their own start may use the output
-  // folders they asked for (`LaunchIntent.launch_id`).
-  let pendingLaunchIds: string[] = [];
-  let stagedLaunchIds: string[] = [];
+  // Requests from request files (`LaunchIntent.launch_id`) start one by one, each with its own
+  // media and the settings it asked for, so one request never runs with another's choices and
+  // only its own start uses the output folders it asked for.
+  type PendingRequest = { mediaIds: string[]; launchId: string; settings: UiSettings };
+  let pendingRequests: PendingRequest[] = [];
+  let startingRequest = false;
   let handlingLaunchIntents = false;
   let lastImageTask: Exclude<TaskKind, 'video'> = 'upscale';
   let upscalerBeforeSameSize = '';
@@ -2127,6 +2129,9 @@
       if (autoStartTimer) clearTimeout(autoStartTimer);
       for (const timer of Object.values(patchTimers)) if (timer) clearTimeout(timer);
       if (etaTimer) clearInterval(etaTimer);
+      // A run-time estimate still waiting for its delay is not asked once the window is gone.
+      startEstimate.want(null);
+      editEstimate.want(null);
       for (const unlisten of unlisteners) unlisten();
     };
   });
@@ -5135,7 +5140,14 @@
       while (true) {
         const intents = await api.takeLaunchIntents();
         if (!intents.length) break;
-        for (const intent of intents) await applyLaunchIntent(intent);
+        // Each request on its own: one that fails does not drop the others.
+        for (const intent of intents) {
+          try {
+            await applyLaunchIntent(intent);
+          } catch (error) {
+            showModal('Could not open requested media', String(error));
+          }
+        }
       }
     } catch (error) {
       showModal('Could not open requested media', String(error));
@@ -5145,6 +5157,10 @@
   }
 
   async function applyLaunchIntent(intent: LaunchIntent): Promise<void> {
+    if (intent.refused) {
+      showModal('Request not taken', intent.refused);
+      return;
+    }
     const previousIds = new Set(snapshot.media.map((media) => media.id));
     // The host names the items it added or found for the request's files: their paths in the
     // list are canonical and need not be spelled as the request spelled them.
@@ -5152,7 +5168,10 @@
     let addError: unknown = null;
     if (intent.files.length) {
       try {
-        addedIds = await api.addMedia(intent.files, false);
+        // A request file's files go through the host's photos-only path.
+        addedIds = intent.from_request_file
+          ? await api.addRequestMedia(intent.files)
+          : await api.addMedia(intent.files, false);
       } catch (error) {
         addError = error;
       }
@@ -5171,16 +5190,23 @@
     const requested = intent.files.length
       ? snapshot.media.filter((media) => addedIds.includes(media.id))
       : added;
-    if (requested.length) {
-      await api.selectMedia(requested[0].id);
-      await refresh();
-    }
     if (intent.untrusted_run_file) {
       showModal(
         'Request file opened',
         'This request file does not carry LocalSR’s plugin token, so only its files were added. Nothing was started, and no output folder or progress file from it is used.',
       );
+      // Selecting is a convenience here: the notice stands whatever happens to it.
+      try {
+        if (requested.length) await api.selectMedia(requested[0].id);
+        await refresh();
+      } catch {
+        // The files were added; the list shows them.
+      }
       return;
+    }
+    if (requested.length) {
+      await api.selectMedia(requested[0].id);
+      await refresh();
     }
 
     // Native/file-manager launches must reconcile persisted task state even
@@ -5195,7 +5221,8 @@
       );
       if (!requested) {
         showModal('Recipe not found', `No saved recipe named “${intent.recipe}” exists.`);
-        continueWithoutAutoStart();
+        // A request file's own start is dropped; other requests keep theirs.
+        if (!intent.launch_id) continueWithoutAutoStart();
         return;
       }
       applyRecipe(requested);
@@ -5227,10 +5254,21 @@
       await tick();
       await api.saveSettings(snapshot.settings);
     }
+    if (intent.launch_id) {
+      pendingRequests = [
+        ...pendingRequests,
+        {
+          mediaIds: candidates.map((media) => media.id),
+          launchId: intent.launch_id,
+          settings: structuredClone(snapshot.settings),
+        },
+      ];
+      void maybeAutoStart();
+      return;
+    }
     stagedAutoStartIds = Array.from(
       new Set([...stagedAutoStartIds, ...candidates.map((media) => media.id)]),
     );
-    if (intent.launch_id) stagedLaunchIds = [...new Set([...stagedLaunchIds, intent.launch_id])];
     if (stagedAutoStartIds.length > 1 && !settings.batch_mode) {
       updateSettings({ batch_mode: true });
     }
@@ -5240,52 +5278,46 @@
     autoStartTimer = setTimeout(() => {
       autoStartTimer = undefined;
       pendingAutoStartIds = [...new Set([...pendingAutoStartIds, ...stagedAutoStartIds])];
-      pendingLaunchIds = [...new Set([...pendingLaunchIds, ...stagedLaunchIds])];
       stagedAutoStartIds = [];
-      stagedLaunchIds = [];
       void maybeAutoStart();
     }, 300);
   }
 
-  async function maybeAutoStart(): Promise<void> {
-    await tick();
-    if (!pendingAutoStartIds.length || movingModels) return;
+  /**
+   * Whether `ids` can start now: `wait` (not yet), `missing` (not all in the list), `drop` (they
+   * cannot start; the reason is shown) or `ready`.
+   */
+  function autoStartVerdict(ids: string[]): 'wait' | 'missing' | 'drop' | 'ready' {
     if (
       snapshot.capabilities.system_ram_total === 0 &&
       !snapshot.capabilities.devices.some((device) => device.id === snapshot.settings.device_id)
     )
-      return;
-    const media = snapshot.media.filter((item) => pendingAutoStartIds.includes(item.id));
-    if (media.length !== pendingAutoStartIds.length) return;
-    if (media.some((item) => item.probe_status === 'pending')) return;
+      return 'wait';
+    const media = snapshot.media.filter((item) => ids.includes(item.id));
+    if (media.length !== ids.length) return 'missing';
+    if (media.some((item) => item.probe_status === 'pending')) return 'wait';
     if (media.some((item) => item.probe_status === 'failed')) {
-      pendingAutoStartIds = [];
-      pendingLaunchIds = [];
       if (!ffmpegNotice) {
         showModal(
           'Could not inspect requested media',
           'At least one file could not be read, so automatic processing was cancelled.',
         );
       }
-      return;
+      return 'drop';
     }
     if (new Set(media.map((item) => item.kind)).size > 1) {
-      pendingAutoStartIds = [];
-      pendingLaunchIds = [];
       showModal(
         'Mixed media needs two runs',
         'Images and videos use different tasks. They remain in the media list; choose one type and start it from LocalSR.',
       );
-      return;
+      return 'drop';
     }
     if (media.some((item) => (settings.task === 'video') !== (item.kind === 'video'))) {
-      pendingAutoStartIds = [];
-      pendingLaunchIds = [];
       showModal(
         'Task does not match the requested media',
         'The files remain in LocalSR. Choose a compatible task or recipe, then start them manually.',
       );
-      return;
+      return 'drop';
     }
     const ready =
       media.every((item) => item.probe_status === 'ready') &&
@@ -5297,19 +5329,46 @@
       fixesReady &&
       interpolationReady &&
       stepsReady;
-    if (!ready) return;
-    const mediaIds = [...pendingAutoStartIds];
-    const launchIds = [...pendingLaunchIds];
-    pendingAutoStartIds = [];
-    pendingLaunchIds = [];
-    await start(mediaIds, launchIds);
+    return ready ? 'ready' : 'wait';
+  }
+
+  async function maybeAutoStart(): Promise<void> {
+    await tick();
+    if (movingModels) return;
+    if (pendingAutoStartIds.length) {
+      const verdict = autoStartVerdict(pendingAutoStartIds);
+      if (verdict === 'drop') pendingAutoStartIds = [];
+      if (verdict !== 'ready') return;
+      const mediaIds = [...pendingAutoStartIds];
+      pendingAutoStartIds = [];
+      await start(mediaIds);
+      return;
+    }
+    if (!pendingRequests.length || startingRequest) return;
+    // The first request runs with the settings it asked for, whatever a later one applied.
+    const request = pendingRequests[0];
+    if (JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings)) {
+      if (settingsLocked) return;
+      updateSettings(request.settings);
+      await tick();
+    }
+    const verdict = autoStartVerdict(request.mediaIds);
+    if (verdict === 'wait') return;
+    pendingRequests = pendingRequests.slice(1);
+    if (verdict === 'ready') {
+      startingRequest = true;
+      try {
+        await start(request.mediaIds, [request.launchId]);
+      } finally {
+        startingRequest = false;
+      }
+    }
+    void maybeAutoStart();
   }
 
   function continueWithoutAutoStart(): void {
     pendingAutoStartIds = [];
     stagedAutoStartIds = [];
-    pendingLaunchIds = [];
-    stagedLaunchIds = [];
     if (autoStartTimer) clearTimeout(autoStartTimer);
   }
 
