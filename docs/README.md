@@ -22,6 +22,8 @@ New here? Start with the [project README](../README.md) and the
 [Desktop app](../desktop/README.md) · [Development checks](development.md) ·
 [Testing](testing.md) · [Worker protocol](../protocol/README.md) ·
 [Desktop integrations](architecture/cross_platform_integrations.md) ·
+[Preview patch](architecture/preview_patch.md) · [Model speeds](architecture/model_speeds.md) ·
+[Step results](architecture/step_results.md) · [Engine file lists](architecture/engine_file_lists.md) ·
 [Architecture decisions](adr/) (0002, the Slint host decision, was removed in `a1d6415`) ·
 [Contributing](../CONTRIBUTING.md)
 
