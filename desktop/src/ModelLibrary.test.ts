@@ -919,7 +919,6 @@ describe('Examples', () => {
       'deepfilternet3', // audio: nothing to show
       'dpdfnet8_48khz_hr', // audio
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
-      'mage_flow_edit_turbo_q6_k', // its output was broken: deliberately no picture
       'qwen_edit_2511_q5_k_m', // borrow the nearest Qwen size's
       'qwen_edit_2511_q6_k',
       'qwen_edit_2511_q8_0',
@@ -935,7 +934,6 @@ describe('Examples', () => {
     ).toEqual([
       'deepfilternet3',
       'dpdfnet8_48khz_hr',
-      'mage_flow_edit_turbo_q6_k', // the only member of its family
     ]);
     for (const id of [
       'kandinsky_imagesr_2_bf16',
@@ -1121,9 +1119,8 @@ describe('Examples', () => {
     expect(within(detail).getByRole('img')).toBeTruthy();
   });
 
-  it('shows no picture for an audio model and none for an edit model without one', () => {
-    // Mage Flow Edit Turbo has no example on purpose: its output was broken.
-    for (const id of ['mage_flow_edit_turbo_q6_k', 'deepfilternet3']) {
+  it('shows no picture for an audio model', () => {
+    for (const id of ['deepfilternet3']) {
       cleanup();
       renderLibrary(undefined, { select: id });
       const detail = screen.getByLabelText('Model details');

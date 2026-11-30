@@ -1194,6 +1194,42 @@
     }
   },
   {
+    "id": "mage_flow_edit_turbo_q6_k",
+    "kind": "edit",
+    "model_id": "mage_flow_edit_turbo_q6_k",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "mage-flow-edit-turbo-q6-k-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with Mage-Flow-Edit-Turbo \u00b7 Q6_K",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 Mage-Flow-Edit-Turbo \u00b7 Q6_K \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "mage_flow_edit_turbo_q6_k",
+      "device": "Intel Core Ultra 7 270K Plus (cpu)",
+      "seconds": 87.9
+    }
+  },
+  {
     "id": "qwen_edit_2511_lightning_4step",
     "kind": "edit",
     "model_id": "qwen_edit_2511_lightning_4step",
