@@ -818,6 +818,12 @@ class PatchRunner:
                 self.cache.dereflect.move_to_end(keys[index])
                 outputs[index] = found
         if todo:
+            from localsr.worker.image_job import release_for_native_runtime
+
+            # As in a job: the runtime runs with none of the engine's models beside it, the
+            # Colour model the patches keep included. Later steps load theirs again.
+            self.cache.colour_model = None
+            release_for_native_runtime(self.engine)
             scratch = Path(str(job["output_temporary_directory"]))
             scratch.mkdir(parents=True, exist_ok=True)
             ran, _ = dereflect.run_tiles(

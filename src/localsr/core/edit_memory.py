@@ -75,6 +75,14 @@ class EditPlan:
 PLACEMENT_CHOICES = ("auto", "gpu", "cpu")
 
 
+def runs_on_cpu(model: dict) -> bool:
+    """Whether the bundle runs entirely on the CPU backend, whatever GPU the computer has: the
+    catalog's (or the own-files family's) ``cpu_only``. Mage-Flow's diffusion transformer gave
+    blank output on Metal and a collage of noise on an AMD card under Vulkan, and is not
+    verified under CUDA or ROCm. Its admission counts every part in system memory."""
+    return bool(model.get("cpu_only"))
+
+
 def reserve_for(total_ram: int, unified: bool = False) -> int:
     """Memory left to the OS and other apps, or a tenth of RAM on larger machines.
 
@@ -315,10 +323,6 @@ def _choose_unified_placement(
     if text_encoder != "gpu" and vae != "gpu":
         required = estimate_edit_memory(model, True, limit)
         return "cpu", "cpu", True, required
-    if model.get("family") == "mage-flow-edit-turbo":
-        raise MemoryError(
-            "Mage-Flow runs on the CPU on Apple Silicon because Metal produces blank output."
-        )
     unified_cap = min(int(memory.total_ram * 0.60), memory.free_ram - reserve)
     vae_need = diffusion_bytes + vae_bytes + activations
     if vae == "gpu" and vae_need > unified_cap:
@@ -429,6 +433,40 @@ def _plan_discrete_for_limit(
     return EditPlan(required, reserve, budget, limit, process_limit, te_place, vae_place, offload)
 
 
+def _plan_on_host(
+    model: dict,
+    memory: EditMemory,
+    reserve: int,
+    requested_limit: int,
+    total_bytes: int,
+    allow_any_size: bool,
+) -> EditPlan:
+    """A CPU-only bundle beside a dedicated GPU: every part, the transformer included, is in
+    system memory, as on a Mac (estimate_edit_memory with the transformer in host memory),
+    and the card's memory plays no part. The largest allowed size up to the requested one
+    that fits is taken, unless any size is allowed."""
+    candidates = (
+        [requested_limit]
+        if allow_any_size
+        else [size for size in ALLOWED_EDIT_DIMENSIONS if size <= requested_limit]
+        or [requested_limit]
+    )
+    for limit in candidates:
+        required = estimate_edit_memory(model, True, limit)
+        if memory.free_ram - reserve >= required or limit == candidates[-1]:
+            break
+    if memory.free_ram - reserve < required:
+        raise MemoryError(
+            f"Editing needs about {required / GIB:.1f} GiB available plus "
+            f"a {reserve / GIB:.1f} GiB reserve for other apps; "
+            f"only {memory.free_ram / GIB:.1f} GiB is currently available. "
+            "Close apps or choose a smaller model or edit size, and retry."
+        )
+    process_limit = int(total_bytes * 1.1 + activation_memory(True, limit))
+    budget = min(required, int(memory.total_ram * 0.60), memory.free_ram - reserve)
+    return EditPlan(required, reserve, budget, limit, process_limit, "cpu", "cpu", True)
+
+
 def plan_edit(
     model: dict,
     memory: EditMemory,
@@ -442,6 +480,11 @@ def plan_edit(
     text_encoder = _validate_placement("edit_text_encoder", text_encoder)
     vae = _validate_placement("edit_vae", vae)
     vram_limit_mb = _validate_vram_limit_mb(vram_limit_mb)
+    cpu_only = runs_on_cpu(model)
+    if cpu_only and "gpu" in (text_encoder, vae):
+        logger.info("%s runs on the CPU; ignoring the GPU placement.", model.get("name", "It"))
+    if cpu_only:
+        text_encoder = vae = "cpu"
     if memory.pressure in {"critical", "high"} or (
         not memory.unified and memory.pressure == "warning"
     ):
@@ -501,6 +544,9 @@ def plan_edit(
         return EditPlan(
             required, reserve, budget, limit, process_limit, te_place, vae_place, offload
         )
+
+    if cpu_only:
+        return _plan_on_host(model, memory, reserve, requested_limit, total_bytes, allow_any_size)
 
     # Drivers may report a little less than the card's nominal capacity.
     capacity = memory.gpu_total + 256 * 1024**2

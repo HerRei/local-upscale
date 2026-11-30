@@ -37,6 +37,10 @@
   Quick, and a result says Quick or Best first on its Outputs line. Qwen Compact (Q2_K)
   now runs on 16 GB Macs. The cost line shows a time once two edits of the same kind
   have finished.
+- **Mage-Flow runs on the CPU on NVIDIA and AMD graphics too.** Mage-Flow-Edit-Turbo now
+  runs on the CPU on every computer, as it already did on a Mac, because its GPU output was
+  wrong on an AMD card (a collage of noise instead of the edited photo). It uses system
+  memory instead of graphics memory, and an edit takes longer.
 - **Edit recipes and Edit batches.** Recipes › Save current as recipe… now saves an
   Edit: the instruction, the exact model, Quality, Steps, edit size and seed (never
   Expert settings, Save to or hardware). Applying one switches to Edit and replaces the

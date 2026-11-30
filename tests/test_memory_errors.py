@@ -188,3 +188,42 @@ def test_edit_oom_failure_uses_clear_message_while_preflight_keeps_its_text():
         )["error_message"]
         == "Choose a smaller editing model for this GPU."
     )
+
+
+def _reflections_failure(gave_up: DeviceOutOfMemoryError) -> str:
+    """The status line of a job whose Reflections step ended in ``gave_up``, wrapped as the
+    job wraps a failed stage (image_job.ImageJobRunner._run_stage)."""
+    stage = PipelineStage(kind="dereflect", model_id="windowseat_q4", model_path="/ws")
+    try:
+        try:
+            raise gave_up
+        except DeviceOutOfMemoryError as error:
+            raise PipelineStageError(stage, str(error)) from error
+    except PipelineStageError as wrapped:
+        return failure_fields(wrapped, None)["error_message"]
+
+
+def test_reflections_running_out_keeps_the_guards_reason():
+    from localsr.core.memory_errors import EditMemoryStop
+
+    guard = (
+        "Editing stopped to protect system memory: only 1.2 GiB of memory was left. "
+        "Close apps or choose a smaller model, and retry."
+    )
+    message = _reflections_failure(EditMemoryStop(guard, device_type="cuda", step="dereflect"))
+    assert message == guard
+
+
+@pytest.mark.parametrize(("device_type", "what"), [("cpu", "memory"), ("cuda", "graphics memory")])
+def test_reflections_running_out_names_the_reflections_size_not_tiles_or_scale(device_type, what):
+    from localsr.core.memory_errors import EDIT_OUT_OF_MEMORY_MESSAGE
+
+    message = _reflections_failure(
+        DeviceOutOfMemoryError(
+            EDIT_OUT_OF_MEMORY_MESSAGE, device_type=device_type, step="dereflect"
+        )
+    )
+    assert message == (
+        f"Reflections ran out of {what}. Choose a smaller size in the Reflections row."
+    )
+    assert "during dereflect" not in message and "tile size" not in message
