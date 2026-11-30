@@ -147,6 +147,11 @@
     }, MOVE_DELAY);
   }
 
+  /** The square goes to `next`: it shows the original at once and the request follows. */
+  export function moveTo(next: PatchRegion): void {
+    settle(next);
+  }
+
   function moveKey(key: PatchArrow, shift: boolean): void {
     settle(movePatch(moving ?? region, key, shift, image));
   }

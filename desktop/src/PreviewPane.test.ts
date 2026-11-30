@@ -2347,6 +2347,177 @@ describe('Patch', () => {
     expect(zoomText()).toBe('269%');
   });
 
+  const canvasOf = () => screen.getByRole('application', { name: 'Media comparison canvas' });
+  const press = async (
+    from: [number, number],
+    to: [number, number] = from,
+    pointerId = 1,
+  ): Promise<void> => {
+    const canvas = canvasOf();
+    await fireEvent.pointerDown(canvas, {
+      pointerId,
+      button: 0,
+      clientX: from[0],
+      clientY: from[1],
+    });
+    if (to[0] !== from[0] || to[1] !== from[1]) {
+      await fireEvent.pointerMove(canvas, { pointerId, clientX: to[0], clientY: to[1] });
+    }
+    await fireEvent.pointerUp(canvas, { pointerId, clientX: to[0], clientY: to[1] });
+  };
+
+  it('a click calls patchMoved once, 250 ms later, with the region around the point', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      view.patchMoved.mockClear();
+      // The photo's 2000 px are 744 px wide, centred on 400, 300: (200, 250) is source (462, 366).
+      await press([200, 250]);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(view.patchMoved).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(view.patchMoved).toHaveBeenCalledTimes(1);
+      expect(view.patchMoved).toHaveBeenCalledWith('photo', {
+        x: 272,
+        y: 176,
+        width: 384,
+        height: 384,
+      });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(view.patchMoved).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the frame moves at once and shows the original until the answer', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      expect(frame(view.container)?.querySelector('img')).not.toBeNull();
+      const before = frame(view.container)?.getAttribute('style');
+      await press([200, 250]);
+      // At once: another place, no picture of the old one.
+      expect(frame(view.container)?.getAttribute('style')).not.toBe(before);
+      expect(frame(view.container)?.getAttribute('style')).toContain('left: 13.6%');
+      expect(frame(view.container)?.querySelector('img')).toBeNull();
+      await vi.advanceTimersByTimeAsync(300);
+      // The host has not answered for the new place: still the original.
+      expect(frame(view.container)?.querySelector('img')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a click inside the square moves it too', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      view.patchMoved.mockClear();
+      // The square is around (406, 298); (380, 290) is inside it.
+      await press([380, 290]);
+      await vi.advanceTimersByTimeAsync(260);
+      expect(view.patchMoved).toHaveBeenCalledTimes(1);
+      expect(view.patchMoved.mock.calls[0][1]).toMatchObject({ x: 752, y: 288 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a few pixels of shake still count as a click', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      view.patchMoved.mockClear();
+      await press([200, 250], [203, 252]);
+      await vi.advanceTimersByTimeAsync(260);
+      expect(view.patchMoved).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a 10 px drag pans and moves nothing', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      const canvas = canvasOf();
+      for (let step = 0; step < 4; step += 1) {
+        await fireEvent.wheel(canvas, { deltaY: -100, clientX: 400, clientY: 300 });
+      }
+      view.patchMoved.mockClear();
+      const transform = () =>
+        view.container.querySelector<HTMLElement>('.image-stage')?.style.transform;
+      const before = transform();
+      await press([300, 300], [310, 300]);
+      expect(transform()).not.toBe(before);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(view.patchMoved).not.toHaveBeenCalled();
+      // The frame stayed where it was, with its picture.
+      expect(frame(view.container)?.querySelector('img')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a click outside the picture or on a control moves nothing', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      view.patchMoved.mockClear();
+      // The photo is 372 px high: (400, 40) is above it.
+      await press([400, 40]);
+      await fireEvent.pointerDown(screen.getByRole('button', { name: 'Fit' }), {
+        pointerId: 1,
+        button: 0,
+        clientX: 400,
+        clientY: 300,
+      });
+      await fireEvent.pointerUp(screen.getByRole('button', { name: 'Fit' }), { pointerId: 1 });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(view.patchMoved).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('with the preview off a click places nothing, and the canvas has no title or cursor', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patchShown: false });
+      view.patchMoved.mockClear();
+      expect(canvasOf().getAttribute('title')).toBeNull();
+      expect(canvasOf().classList.contains('placing')).toBe(false);
+      await press([200, 250]);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(view.patchMoved).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('while the preview is on the canvas says where a click goes, with a crosshair', async () => {
+    await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    expect(canvasOf().getAttribute('title')).toBe('Click to move the preview here');
+    expect(canvasOf().classList.contains('placing')).toBe(true);
+  });
+
+  it('P and Esc work with focus on the workspace navigation', async () => {
+    const nav = document.createElement('nav');
+    nav.setAttribute('aria-label', 'Workspace');
+    const viewer = document.createElement('button');
+    nav.append(viewer);
+    document.body.append(nav);
+    const view = await open({ patchShown: false });
+    await fireEvent.keyDown(viewer, { key: 'p' });
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(true);
+    await view.rerender({ patchShown: true });
+    view.setPatchShown.mockClear();
+    await fireEvent.keyDown(viewer, { key: 'Escape' });
+    await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
+    nav.remove();
+  });
+
   it('14. the button reads Preview on photo and is pressed only while the bar exists', async () => {
     const view = await open({ patchShown: false });
     const get = () => screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;

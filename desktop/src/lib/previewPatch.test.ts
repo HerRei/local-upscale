@@ -7,6 +7,7 @@ import {
   patchPlanEntries,
   patchRequestKey,
   pickPatchRegion,
+  placeRegion,
   shownStep,
   snapRegion,
 } from './previewPatch';
@@ -497,5 +498,55 @@ describe('openingZoom', () => {
     );
     // 180 px of room would ask for 0.3, but the viewer goes no lower than 1:1 (0.5 of Fit) here.
     expect(zoom).toBeCloseTo(0.5, 5);
+  });
+});
+
+describe('placeRegion', () => {
+  const image = { width: 2000, height: 1400 };
+
+  it('centres the square on the point', () => {
+    // 1008 − 192 = 816 and 704 − 192 = 512, both on the 16 px grid already.
+    expect(placeRegion({ x: 1008, y: 704 }, image)).toEqual({
+      x: 816,
+      y: 512,
+      width: 384,
+      height: 384,
+    });
+  });
+
+  it('snaps to 16 px', () => {
+    // 1010 − 192 = 818 is 2 past 816; 700 − 192 = 508 is 4 short of 512.
+    expect(placeRegion({ x: 1010, y: 700 }, image)).toMatchObject({ x: 816, y: 512 });
+    expect(placeRegion({ x: 1017, y: 705 }, image)).toMatchObject({ x: 832, y: 512 });
+  });
+
+  it('stays inside the picture at every edge and corner', () => {
+    const last = { x: 1616, y: 1008 }; // the last 16 px step that keeps 384 px inside
+    const cases: [number, number, { x: number; y: number }][] = [
+      [0, 0, { x: 0, y: 0 }],
+      [1000, 0, { x: 816, y: 0 }],
+      [2000, 0, { x: last.x, y: 0 }],
+      [0, 700, { x: 0, y: 512 }],
+      [2000, 700, { x: last.x, y: 512 }],
+      [0, 1400, { x: 0, y: last.y }],
+      [1000, 1400, { x: 816, y: last.y }],
+      [2000, 1400, last],
+      [-50, 1500, { x: 0, y: last.y }],
+    ];
+    for (const [x, y, expected] of cases) {
+      const region = placeRegion({ x, y }, image);
+      expect(region, `${x},${y}`).toMatchObject(expected);
+      expect(region.x + region.width).toBeLessThanOrEqual(image.width);
+      expect(region.y + region.height).toBeLessThanOrEqual(image.height);
+    }
+  });
+
+  it('uses the picture`s shorter side for a small picture', () => {
+    expect(placeRegion({ x: 100, y: 100 }, { width: 300, height: 200 })).toEqual({
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 200,
+    });
   });
 });

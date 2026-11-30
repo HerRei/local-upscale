@@ -57,6 +57,12 @@ export function snapRegion(
   };
 }
 
+/** The square centred on a point of the picture (source pixels), snapped and kept inside. */
+export function placeRegion(point: { x: number; y: number }, image: Size): PatchRegion {
+  const side = sideFor(image);
+  return snapRegion({ x: point.x - side / 2, y: point.y - side / 2 }, image);
+}
+
 export function centreRegion(image: Size): PatchRegion {
   const side = sideFor(image);
   return snapRegion({ x: (image.width - side) / 2, y: (image.height - side) / 2 }, image);

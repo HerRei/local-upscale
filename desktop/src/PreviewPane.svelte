@@ -18,6 +18,7 @@
     centreRegion,
     openingZoom,
     pickPatchRegion,
+    placeRegion,
     type PatchPlanEntry,
   } from './lib/previewPatch';
   import {
@@ -1339,7 +1340,46 @@
       return;
     }
     if (target?.closest('button, input, select, textarea')) return;
+    // With the preview on, a press and release within a few pixels places the square there; a
+    // longer drag pans, as always.
+    clickStart = patchBar
+      ? { pointerId: event.pointerId, x: event.clientX, y: event.clientY, panX, panY }
+      : null;
     startPan(event);
+  }
+
+  const CLICK_SLOP = 4;
+  let clickStart: { pointerId: number; x: number; y: number; panX: number; panY: number } | null =
+    null;
+  let patchLayer: PreviewPatch | undefined;
+
+  /** The press at (x, y) of the canvas, as a point of the photo in source pixels; null off it. */
+  function sourcePointAt(
+    clientX: number,
+    clientY: number,
+    pan: { x: number; y: number },
+  ): { x: number; y: number } | null {
+    if (!canvasWell || !selectedMedia || stageWidth <= 0 || stageHeight <= 0) return null;
+    const rectangle = canvasWell.getBoundingClientRect();
+    const fx = (clientX - rectangle.left - rectangle.width / 2 - pan.x) / (zoom * stageWidth) + 0.5;
+    const fy =
+      (clientY - rectangle.top - rectangle.height / 2 - pan.y) / (zoom * stageHeight) + 0.5;
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
+    return { x: fx * selectedMedia.width, y: fy * selectedMedia.height };
+  }
+
+  function placeByClick(event: PointerEvent): void {
+    const start = clickStart;
+    clickStart = null;
+    if (!start || event.pointerId !== start.pointerId || event.type !== 'pointerup') return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > CLICK_SLOP) return;
+    if (!patchBar || !selectedMedia) return;
+    // Where the photo was when the press began: a slip of the hand does not move the target.
+    const point = sourcePointAt(start.x, start.y, { x: start.panX, y: start.panY });
+    if (!point) return;
+    patchLayer?.moveTo(
+      placeRegion(point, { width: selectedMedia.width, height: selectedMedia.height }),
+    );
   }
 
   function startPan(event: PointerEvent): void {
@@ -1401,6 +1441,8 @@
   }
 
   function pointerUp(event?: PointerEvent): void {
+    if (event) placeByClick(event);
+    else clickStart = null;
     if (maskPaint?.stroking()) maskPaint.end();
     dragging = false;
     draggingComparison = false;
@@ -1457,7 +1499,8 @@
     if (target.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) {
       return false;
     }
-    return target.closest('.preview-pane') !== null;
+    // The Workspace buttons that show the viewer at 1024 px keep focus after a press.
+    return target.closest('.preview-pane, nav[aria-label="Workspace"]') !== null;
   }
 
   /**
@@ -1771,11 +1814,13 @@
     class="canvas-well"
     class:rendering={liveTilesShown}
     class:panning={dragging}
+    class:placing={patchBar}
     class:comparing={draggingComparison}
     class:painting={paintsHere && !spaceHeld}
     class:moving={paintsHere && spaceHeld}
     role="application"
     aria-label="Media comparison canvas"
+    title={patchBar ? 'Click to move the preview here' : undefined}
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
     on:pointerleave={() => {
@@ -1911,6 +1956,7 @@
         {/if}
         {#if patchBar && patchRegion && selectedMedia}
           <PreviewPatch
+            bind:this={patchLayer}
             media={{ width: selectedMedia.width, height: selectedMedia.height }}
             stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
             {zoom}

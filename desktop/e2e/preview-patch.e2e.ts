@@ -575,11 +575,91 @@ test.describe('preview patch, lifecycle', () => {
     await expect.poll(zoomText).toBe('100%');
   });
 
+  /** A point on the photo, clear of the bar at the top and the zoom bar at the bottom. */
+  async function pointOnPhoto(page: Page, fractionX: number, fractionY: number) {
+    const well = await box(page.locator('.canvas-well'));
+    return { x: well.x + well.width * fractionX, y: well.y + well.height * fractionY };
+  }
+
+  /** The square the app should ask for when a click lands at `at`, from the photo's own box. */
+  async function squareFor(page: Page, at: { x: number; y: number }) {
+    const photo = await box(page.locator('.image-stage .source-image').first());
+    const sx = ((at.x - photo.x) / photo.width) * 1600;
+    const sy = ((at.y - photo.y) / photo.height) * 1067;
+    const snap = (value: number, extent: number) =>
+      Math.max(
+        0,
+        Math.min(Math.round((value - 192) / 16) * 16, Math.floor((extent - 384) / 16) * 16),
+      );
+    return { x: snap(sx, 1600), y: snap(sy, 1067) };
+  }
+
+  test('a click on the photo sends one request for the place of the click', async ({ page }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    await expect(patchBar(page)).toBeVisible();
+    await expect(page.locator('.canvas-well')).toHaveAttribute(
+      'title',
+      'Click to move the preview here',
+    );
+    await expect(page.locator('.canvas-well')).toHaveCSS('cursor', 'crosshair');
+    for (const [fx, fy] of [
+      [0.3, 0.55],
+      [0.7, 0.45],
+    ]) {
+      const before = (await requests(page)).length;
+      const at = await pointOnPhoto(page, fx, fy);
+      const want = await squareFor(page, at);
+      await page.mouse.click(at.x, at.y);
+      // The frame moved at once and shows the original until the answer.
+      await expect(frame(page).locator('img')).toHaveCount(0);
+      await expect.poll(async () => (await requests(page)).length).toBe(before + 1);
+      await page.waitForTimeout(600);
+      expect(await requests(page)).toHaveLength(before + 1);
+      const got = (await requests(page)).at(-1)!.region;
+      expect(Math.abs(got.x - want.x)).toBeLessThanOrEqual(16);
+      expect(Math.abs(got.y - want.y)).toBeLessThanOrEqual(16);
+      expect(got.x % 16).toBe(0);
+      expect(got.y % 16).toBe(0);
+      // The square sits where the click was.
+      const square = await box(frame(page));
+      expect(Math.abs(square.x + square.width / 2 - at.x)).toBeLessThanOrEqual(20);
+      expect(Math.abs(square.y + square.height / 2 - at.y)).toBeLessThanOrEqual(20);
+    }
+    // A click inside the square moves it too.
+    const inside = await box(frame(page));
+    const before = (await requests(page)).length;
+    await page.mouse.click(inside.x + inside.width * 0.25, inside.y + inside.height * 0.25);
+    await expect.poll(async () => (await requests(page)).length).toBe(before + 1);
+  });
+
+  test('a drag sends none', async ({ page }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    const photo = page.locator('.image-stage .source-image').first();
+    const start = await box(photo);
+    const from = await pointOnPhoto(page, 0.5, 0.55);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x - 60, from.y - 30, { steps: 5 });
+    await page.mouse.up();
+    // The photo moved under the pointer; the square rode along with it, and nothing was asked.
+    const moved = await box(photo);
+    // (The view stops at the photo's edge, so it may move less than the pointer did.)
+    expect(Math.hypot(moved.x - start.x, moved.y - start.y)).toBeGreaterThan(20);
+    expect(moved.x).toBeLessThanOrEqual(start.x + 1);
+    expect(moved.y).toBeLessThanOrEqual(start.y + 1);
+    await page.waitForTimeout(700);
+    expect(await requests(page)).toHaveLength(1);
+    // The picture of the square is still there.
+    await expect(frame(page).locator('img')).toHaveCount(1);
+  });
+
   test('P opens and closes the preview, and Esc closes it', async ({ page }) => {
     await openApp(page, patchScenario);
     await showPane(page, 'preview');
-    // Focus on nothing: the Workspace button that showed the page does not count as the viewer.
-    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
     await page.locator('.canvas-well').hover();
     await page.keyboard.press('p');
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
