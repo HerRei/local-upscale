@@ -15,6 +15,7 @@ from localsr.core.model_catalog import (
     FACE_DETECTOR_MODEL,
     INTERPOLATION_MODEL_CATALOG,
     MODEL_CATALOG,
+    TEXT_DETECTOR_MODEL,
     VIDEO_CATALOG_BY_ID,
     VIDEO_MODEL_CATALOG,
     CatalogModel,
@@ -134,6 +135,23 @@ def test_face_detector_is_pinned_but_not_exposed_as_a_restoration_model():
         FACE_DETECTOR_MODEL.download_url,
     )
     assert FACE_DETECTOR_MODEL.license_name == "MIT"
+
+
+def test_text_detector_is_pinned_but_not_exposed_as_a_model_to_pick():
+    assert TEXT_DETECTOR_MODEL not in MODEL_CATALOG
+    assert TEXT_DETECTOR_MODEL.filename == "ch_PP-OCRv4_det_infer.onnx"
+    assert TEXT_DETECTOR_MODEL.size_bytes == 4_745_517
+    assert (
+        TEXT_DETECTOR_MODEL.sha256
+        == "d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9"
+    )
+    # A commit of the Hugging Face repository, not a branch: the file at that URL cannot change.
+    assert re.match(
+        r"https://huggingface\.co/SWHL/RapidOCR/resolve/[0-9a-f]{40}/PP-OCRv4/",
+        TEXT_DETECTOR_MODEL.download_url,
+    )
+    assert TEXT_DETECTOR_MODEL.license_name == "Apache-2.0"
+    assert TEXT_DETECTOR_MODEL.license_url.startswith("https://")
 
 
 def test_catalog_attributes_and_integrity():

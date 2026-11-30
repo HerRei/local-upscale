@@ -62,6 +62,7 @@ LOWLIGHT_STEP = "lowlight"
 FACE_NOTE = "Face restoration is not shown in the preview patch."
 MASK_NOTE = "A masked step is not shown in the preview patch."
 ALPHA_NOTE = "This step changes transparency, which the preview patch cannot show."
+TEXT_NOTE = "Text is found on the whole photo, which the preview patch does not see."
 
 
 def _strength_of(chip: PipelineStage | None) -> float:
@@ -670,6 +671,8 @@ class PatchRunner:
         if chip is None:
             return FACE_NOTE
         step = step_registry.STEPS_BY_ID.get(chip.step_id)
+        if step is not None and step.mask_edits_detection:
+            return TEXT_NOTE
         # A step that needs paint is cut to the region with its mask; another mask is not shown.
         if chip.mask_path and not (step is not None and step.requires_mask):
             return MASK_NOTE

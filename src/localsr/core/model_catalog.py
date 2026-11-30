@@ -57,6 +57,8 @@ class ModelPurpose(StrEnum):
     INPAINT = "inpaint"
     # Brightens dark photos (Low light, Labs); never a fix, upscaler or preset choice.
     LOWLIGHT = "lowlight"
+    # Finds the lines of text in a photo (Text, Labs); never a fix, upscaler or preset choice.
+    TEXT = "text"
 
 
 class QualityTier(IntEnum):
@@ -221,6 +223,36 @@ FACE_DETECTOR_MODEL = CatalogModel(
     source_url=("https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet"),
     license_name="MIT",
     author="Shiqi Yu · OpenCV Zoo",
+    memory_factor=0.1,
+    time_factor=0.1,
+    speed_factor=1.0,
+    commercial_use_status="allowed",
+)
+
+
+# The text detector is infrastructure for the Text step, like the face detector: not a model the
+# user picks, and fetched by the engine on the first job that finds text, through the same HTTPS,
+# size, hash, partial-download and atomic-install policy as the catalog's models.
+TEXT_DETECTOR_MODEL = CatalogModel(
+    model_id="ppocrv4_text_detector",
+    name="PP-OCRv4 Text Detector (mobile)",
+    filename="ch_PP-OCRv4_det_infer.onnx",
+    description="Small CPU detector that finds the lines of text in a photo for the Text step.",
+    size_bytes=4_745_517,
+    sha256="d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9",
+    download_url=(
+        "https://huggingface.co/SWHL/RapidOCR/resolve/"
+        "1cfba2e90fc938db55889873735088de210cc173/PP-OCRv4/ch_PP-OCRv4_det_infer.onnx"
+    ),
+    architecture="DBNet",
+    native_scale=1,
+    purposes=(ModelPurpose.TEXT,),
+    quality_tier=QualityTier.STANDARD,
+    speed_tier=SpeedTier.FAST,
+    recommended_halo=0,
+    source_url="https://huggingface.co/SWHL/RapidOCR",
+    license_name="Apache-2.0",
+    author="PaddlePaddle Authors · RapidOCR",
     memory_factor=0.1,
     time_factor=0.1,
     speed_factor=1.0,

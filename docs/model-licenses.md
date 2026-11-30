@@ -18,6 +18,29 @@ otherwise it accepts an exact user-supplied file after size and SHA-256 verifica
 - Policy: this is a detector, not a selectable restoration model. It is downloaded on first
   face-aware use through the same HTTPS, size, digest, and atomic-install checks as catalog models.
 
+### PP-OCRv4 text detector (`ppocrv4_text_detector`)
+
+- Exact upstream asset: `PP-OCRv4/ch_PP-OCRv4_det_infer.onnx` from
+  [SWHL/RapidOCR](https://huggingface.co/SWHL/RapidOCR) on Hugging Face, pinned to revision
+  `1cfba2e90fc938db55889873735088de210cc173`. It is PaddleOCR's PP-OCRv4 mobile DBNet text
+  detector converted to ONNX by the RapidOCR project.
+- Size: `4,745,517` bytes.
+- SHA-256: `d2a7720d45a54257208b1e13e36a8479894cb74155a5efe29462512d42f49da9`.
+- Code/checkpoint terms: the repository's model card states `license: apache-2.0`, and
+  [PaddleOCR](https://github.com/PaddlePaddle/PaddleOCR), whose model this is, is Apache-2.0
+  (GitHub licence field read 2026-11-30). The OpenCV Zoo hosts the PP-OCRv3 detector with an Apache-2.0
+  LICENSE file in its directory, but not the v4 one; v4 was chosen because it found small lettering
+  better in our measurement.
+- Training data: PaddleOCR trains on its own sets and public text datasets (ICDAR-type sets) that its
+  repository does not list per model, so the data terms are not verified here. The weights are
+  distributed under Apache-2.0 by their authors; the open point is recorded, as for the other
+  weights whose data is not enumerated.
+- Policy: this is a detector, not a selectable model. The Text step fetches it on first use through the
+  same HTTPS, size, digest and atomic-install checks as catalog models. The post-processing that turns its
+  probability map into boxes is our own implementation of the published DB algorithm; no PaddleOCR or
+  RapidOCR code is copied. Development measurements used PaddleOCR's recogniser through the
+  Apache-2.0 `rapidocr_onnxruntime` package as a metric only; no recogniser is shipped.
+
 ### Real-ESRGAN ×2 (`realesrgan_x2plus`)
 
 - Exact upstream asset: `RealESRGAN_x2plus.pth`, official

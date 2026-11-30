@@ -7,6 +7,14 @@
   stock HAT model, because we could not verify the rights to their weights. A copy you downloaded
   earlier stays where it is, untouched, and is ignored. A face model with clear rights will return
   later.
+- **Text keeps lettering as it was (engine only so far).** A new Text step finds the lines of text
+  in a photo (a small PP-OCRv4 detector that downloads on first use, 4.7 MB, and runs on the CPU)
+  and, after the main model, puts the photo's own lettering back into the result, enlarged by plain
+  resampling, so a model that redraws the picture (Kandinsky ImageSR at Creative) cannot turn "903-A"
+  into "9035A". The mask can be edited (text added or taken out), a strength mixes the lettering
+  back toward the main model's result, and nothing outside the mask changes. In our measurement
+  every upscaler of the model library read back worse than plain resampling on lettering enlarged
+  four times from a small size, which is why the step uses resampling and no model.
 - **Preview on your photo.** Under the viewer's header, Preview shows what the ticked
   fixes and the upscale will do on a square of the open photo, before you start. The
   square sits over the photo with a tab above it: one chip for Original and one for each

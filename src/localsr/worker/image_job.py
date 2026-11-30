@@ -817,6 +817,71 @@ def _run_dereflect_stage(runner, image, stage, _index, data, progress, _notes):
     return {**image, "tensor": torch.from_numpy(np.ascontiguousarray(result.transpose(2, 0, 1)))}
 
 
+def _run_text_stage(runner, image, stage, _index, data, progress, notes):
+    """Text recovery (core/text_recovery.py): the lines of text the detector finds, or the user
+    paints in, are made again from the photo as it was before the main model ran, by plain
+    resampling (measured to read back better than any catalog upscaler, see the module), and
+    mixed into the result by the mask and the stage's strength. Nothing outside the mask changes.
+    A job without a main model has nothing to protect the text from, so the step does nothing."""
+    import torch
+
+    from localsr.core import text_recovery as text
+
+    params = resolved_step_params(stage.step_id, stage.params)
+    strength = float(params["text_strength"])
+    source = runner._text_source
+    if source is None or strength <= 0.0:
+        return image
+    src = source["tensor"]
+    _channels, height, width = (int(size) for size in src.shape)
+    out = image["tensor"]
+    if (
+        out.shape[-2] % height
+        or out.shape[-1] % width
+        or out.shape[-2] // height != (out.shape[-1] // width)
+    ):
+        raise ValueError("The text step needs a picture that is a whole multiple of the photo.")
+    scale = int(out.shape[-1]) // width
+    mask = runner.text_mask(source, stage, params)
+    windows = text.plan_windows(mask)
+    if not windows:
+        note = "No text was found in this photo."
+        runner._log(note)
+        notes.append(note)
+        return image
+    result = out.detach().cpu()
+    if result.dtype != torch.float32 or not result.is_contiguous():
+        result = result.to(torch.float32).contiguous()
+    pixels = result.numpy()
+    started_at = time.monotonic()
+    for done, window in enumerate(windows):
+        runner._check_cancelled()
+        progress.pieces(
+            done,
+            len(windows),
+            seconds_each=TEXT_SECONDS_PER_WINDOW,
+            detail=f"Restoring text: {done} of {len(windows)}",
+        )
+        crop = src[:3, window.top : window.bottom, window.left : window.right]
+        made = text.remake_window(crop.detach().cpu().float().numpy(), scale)
+        text.blend_window(pixels, window, scale, made, mask, strength)
+    progress.pieces(
+        len(windows),
+        len(windows),
+        seconds_each=TEXT_SECONDS_PER_WINDOW,
+        detail=f"Restoring text: {len(windows)} of {len(windows)}",
+    )
+    runner._log(
+        f"Text recovery remade {len(windows)} windows of text in "
+        f"{time.monotonic() - started_at:.1f} s."
+    )
+    return {**image, "tensor": result}
+
+
+# What one window of the text step is expected to take until the windows have been timed.
+TEXT_SECONDS_PER_WINDOW = 0.05
+
+
 # Dispatch non-primary stages by registry step id; new steps add one entry here.
 IMAGE_STEP_HANDLERS: dict[str, StageImpl] = {
     "blur": _run_fix_model_stage,
@@ -826,6 +891,7 @@ IMAGE_STEP_HANDLERS: dict[str, StageImpl] = {
     "restore": _run_fix_model_stage,
     "grain": _run_grain_stage,
     "repair": _run_repair_stage,
+    "text": _run_text_stage,
     # A model-bearing step whose model the engine does not load (`native_bundle`).
     "dereflect": _run_dereflect_stage,
 }
@@ -856,6 +922,10 @@ _PRIMARY_GRAYSCALE_CLEARING_STEPS: frozenset[str] = frozenset({"colour"})
 class ImageJobRunner:
     # The device a model step of this job ran on, until its memory has been handed back.
     _stepped_device: str | None = None
+    # The photo as the main model received it (set before the main model runs), and the text
+    # mask found on it (core/text_recovery.py); both belong to one job.
+    _text_source: dict[str, Any] | None = None
+    _text_found: tuple[np.ndarray, int] | None = None
 
     def __init__(
         self,
@@ -895,6 +965,8 @@ class ImageJobRunner:
         self.model_adapter.status_callback = self.engine.status_callback
         self.model_adapter.cancel_event = self.cancel_event
         self._take_engine_notes()
+        self._text_source = None
+        self._text_found = None
         pipeline = resolve_image_pipeline(
             raw_stages=data.get("stages"),
             model_path=str(data["model_path"]),
@@ -980,6 +1052,7 @@ class ImageJobRunner:
                     if "alpha_image" in working_image:
                         manager.alpha_channel = working_image["alpha_image"]
                 self._check_cancelled()
+                self._text_source = working_image
                 primary_clears_grayscale = (
                     pipeline.primary is not None
                     and pipeline.primary.step_id in _PRIMARY_GRAYSCALE_CLEARING_STEPS
@@ -1091,6 +1164,38 @@ class ImageJobRunner:
                 step_files.discard()
             self._free_after_steps()
 
+    def text_mask(
+        self, picture: dict[str, Any], stage: PipelineStage, params: Mapping[str, Any]
+    ) -> np.ndarray:
+        """The job's text mask (float32, photo height x width, 0..1): the detector's lines on
+        ``picture`` grown and softened, with the stage's own edit applied. Made once per job."""
+        from localsr.core import text_recovery as text
+
+        if self._text_found is not None:
+            return self._text_found[0]
+        tensor = picture["tensor"]
+        height, width = (int(size) for size in tensor.shape[-2:])
+        rgb = np.ascontiguousarray(
+            tensor[:3].detach().cpu().float().clamp(0, 1).mul(255).round().byte().numpy()
+        ).transpose(1, 2, 0)
+        if rgb.shape[2] == 1:
+            rgb = np.repeat(rgb, 3, axis=2)
+        edit = load_mask(stage.mask_path, width, height) if stage.mask_path else None
+        session = text.open_detector(
+            text.detector_file(cancel_event=self.cancel_event, log=self._log)
+        )
+        self._check_cancelled()
+        mask, boxes = text.photo_mask(
+            session,
+            np.ascontiguousarray(rgb),
+            sensitivity=float(params["text_sensitivity"]),
+            grow=int(params["text_grow"]),
+            edit=edit,
+        )
+        self._log(f"Text recovery found {len(boxes)} lines of text.")
+        self._text_found = (mask, len(boxes))
+        return mask
+
     def _take_engine_notes(self) -> list[str]:
         """What the engine's backends said about the route they took, once per job."""
         take: Callable[[], list[str]] | None = getattr(self.engine, "take_notes", None)
@@ -1145,7 +1250,7 @@ class ImageJobRunner:
                         **output_image,
                         "tensor": torch.from_numpy(np.array(mixed, copy=True)),
                     }
-                if stage.mask_path:
+                if stage.mask_path and not (step is not None and step.mask_edits_detection):
                     blended = _apply_stage_mask(stage, image["tensor"], output_image["tensor"])
                     output_image = {
                         **output_image,

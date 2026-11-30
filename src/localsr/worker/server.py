@@ -250,6 +250,9 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
 
     if has_onnxruntime():
         features.append("image_repair_model")
+    else:
+        # Text recovery finds its lines with an ONNX model on the CPU.
+        features = [feature for feature in features if feature != "image_text"]
     features.append("compare_regions")
     features.append("preview_regions")
     features.append("patch_preview")

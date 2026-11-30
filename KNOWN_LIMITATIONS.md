@@ -225,6 +225,28 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   show transparency: its Background chip says *This step changes transparency, which the preview
   patch cannot show.* A recipe does not save the
   Backgr. choice.
+- **Text** (Labs, engine only so far: the window has no row for it yet) puts a photo's own
+  lettering back into the result after the main model, so a model that redraws the picture cannot
+  change it ("903-A" became "9035A" at Kandinsky's Creative). A small detector (PP-OCRv4, 4.7 MB,
+  downloaded on first use, on the CPU) finds the lines; you can add text it missed and take out
+  what is not text; a strength mixes the lettering back toward the main model's result. It
+  does not make small lettering readable. We measured the character error rate of a recogniser
+  (PaddleOCR's, a development tool that is not shipped) on 163 lines of lettering from 19 CC0
+  photos, each enlarged 4× from a quarter of its size with JPEG 75 (the recogniser read the
+  full-size lines at 2.9 %): plain bilinear resampling 19.4 %, bicubic 20.8 %, Lanczos 23.5 %,
+  bicubic with sharpening 21.2 to 22.4 %, and the catalog's upscalers 23.3 % (RealWebPhoto DAT2),
+  24.0 (HFA2k), 24.4 (Photo S), 25.4 (BHI DAT2, "lettering and buildings"), 27.0 (NomosWebPhoto), 27.5
+  (Photo M), 28.9 (SPAN), 30.2 (HAT-S), 33.1 (SwinIR), 34.3 (Real-ESRGAN). Every upscaler
+  redrew some letters ("which" became "wbich"), so the step carries no model and remakes the text by
+  bicubic resampling, which is sharp enough to read and invents nothing. Lettering under about 10
+  pixels high stays hard to read whatever is done (41 % of its characters wrong with bicubic, 45 to
+  65 % with the upscalers). Detection on photos of 640 pixels along the long side missed about
+  one line in ten (91 % found) and on 1280-pixel photos about one in forty (98 %). Low light and Colour
+  are not kept out of the mask: Low light left the recogniser's error rate on 863 characters of
+  darkened photos at 1.4 %, against 1.6 % without it and 1.5 % with a plain gain, and Colour keeps
+  the photo's own luminance. SeedVR2 (video only) and Edit (a task of its own that rewrites the
+  whole picture) cannot carry a text mask. The preview patch skips the step, because it sees too
+  little of the photo to find the text.
 - **SeedVR2 Light** (SeedVR2-3B Q4, Labs) is the smallest of the three SeedVR2 sizes and is for
   video only. It is a 2.0 GB download, against 3.4 GB for Compact (FP8). The catalog asks for 8 GB
   of graphics memory or a Mac with 16 GB; Compact asks for 12 GB or a Mac with 24 GB, and Full

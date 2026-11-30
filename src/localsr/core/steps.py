@@ -82,6 +82,9 @@ class StepDefinition:
     # not models the engine loads: a stage names one by `model_id` and its folder as
     # `model_path`.
     native_bundle: bool = False
+    # A stage's `mask_path` is not a compositing mask: the step's handler reads it itself, as an
+    # edit of the mask the step finds on its own (Text), so the job applies no mask blend after it.
+    mask_edits_detection: bool = False
 
 
 @dataclass(frozen=True)
@@ -462,6 +465,38 @@ STEPS: tuple[StepDefinition, ...] = (
         required_feature="image_background_removal",
         model_task="background",
         output_alpha=True,
+    ),
+    StepDefinition(
+        # Text (Labs): finds the lines of text in a photo (core/text_recovery.py), makes them
+        # again from the photo as the main model received it by plain resampling (measured to
+        # read back better than the catalog's upscalers), and mixes the result into the main
+        # model's by a soft mask and a strength. It runs after
+        # the main model and Faces, because the mask must map onto the finished picture; a job
+        # without a main model (Same size) runs it on the photo itself. A stage's `mask_path` is
+        # the user's edit of the detected mask, not a compositing mask.
+        id="text",
+        media=("image",),
+        phase="grade",
+        order=5,
+        needs_model=False,
+        supports_mask=True,
+        mask_edits_detection=True,
+        in_image_pipeline=True,
+        label="Text",
+        stage_label="Restoring text",
+        required_feature="image_text",
+        parameters=(
+            # 0 leaves the main model's result in the text, 1 replaces it with the faithful one.
+            StepParameter(
+                name="text_strength", kind="number", default=1.0, minimum=0.0, maximum=1.0
+            ),
+            # How readily the detector marks something as text, 0 strict to 1 eager.
+            StepParameter(
+                name="text_sensitivity", kind="number", default=0.5, minimum=0.0, maximum=1.0
+            ),
+            # Pixels of the photo the mask reaches beyond each detected line.
+            StepParameter(name="text_grow", kind="int", default=2, minimum=0, maximum=32),
+        ),
     ),
     StepDefinition(
         id="grain",
