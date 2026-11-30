@@ -15,6 +15,7 @@
   import { DEREFLECT_FAMILY } from './lib/dereflect';
   import {
     EDIT_FIT_LABELS,
+    EDIT_LIGHTNING_FEATURE,
     editExpert,
     editExpertChanges,
     editFamilyLabel,
@@ -363,6 +364,23 @@
   ]
     .filter(Boolean)
     .join(' ');
+  // Why Quick and Best cannot be chosen: your own model, an engine without Quick, a family
+  // that has one setting.
+  $: editQualityReason = !editModel
+    ? 'Choose an edit model to see what Quick and Best do.'
+    : editModel.model_id === '__custom__'
+      ? 'Your own edit model runs the steps you set under Advanced, so there is nothing to choose here.'
+      : (snapshot.edit.addons ?? []).some(
+            (addon) =>
+              addon.kind === 'speed_addon' &&
+              addon.speed === 'lightning' &&
+              addon.family === editModel.family,
+          ) && !(snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE)
+        ? 'This engine cannot run Quick edits. Update LocalSR.'
+        : `${editFamilyLabel(editModel.family)} always runs in ${editModel.default_steps} steps, so there is nothing to choose here.`;
+  $: editQualityTipText = editSpeed
+    ? `${qualityTip}${addonDownload ? ` The first Quick edit downloads ${addonDownload}.` : ''}`
+    : editQualityReason;
   $: costTime = startSeconds === null ? null : formatEta(startSeconds);
   // An Edit is saved with its instruction and model; Enhance needs only a task.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
@@ -587,14 +605,37 @@
             >
           </div>
         </div>
-        {#if settings.task !== 'edit'}
-          <div class="panel-row">
-            <div class="panel-key">
-              <span class="panel-label">Quality</span><HelpTip
-                label="Quality"
-                text={qualityTipPhoto}
-              />
+        <div class="panel-row">
+          <div class="panel-key">
+            <span class="panel-label">Quality</span><HelpTip
+              label="Quality"
+              text={settings.task === 'edit' ? editQualityTipText : qualityTipPhoto}
+            />
+          </div>
+          {#if settings.task === 'edit'}
+            <div class="seg-inline" role="radiogroup" aria-label="Quality">
+              <button
+                role="radio"
+                aria-checked={editSpeed === 'lightning'}
+                class:active={editSpeed === 'lightning'}
+                disabled={!editSpeed}
+                title={editSpeed
+                  ? `${editAddon?.default_steps ?? 4} steps${addonDownload ? ` · ${addonDownload} download` : ''}`
+                  : undefined}
+                on:keydown={radioGroupKeydown}
+                on:click={() => updateSettings({ edit_speed: 'lightning' })}>Quick</button
+              >
+              <button
+                role="radio"
+                aria-checked={editSpeed === 'full'}
+                class:active={editSpeed === 'full'}
+                disabled={!editSpeed}
+                title={editSpeed ? `${bestSteps} steps` : undefined}
+                on:keydown={radioGroupKeydown}
+                on:click={() => updateSettings({ edit_speed: 'full' })}>Best</button
+              >
             </div>
+          {:else}
             <div class="seg-inline" role="group" aria-label="Quality">
               {#each ['quick', 'best'] as quality}<button
                   class:active={activeQuality === quality}
@@ -605,8 +646,8 @@
                   >{quality === 'quick' ? 'Quick' : 'Best'}</button
                 >{/each}
             </div>
-          </div>
-        {/if}
+          {/if}
+        </div>
       </section>
 
       {#if settings.task}
@@ -1058,34 +1099,6 @@
                 </div>
               {/each}
             </div>
-            {#if editSpeed}
-              <div class="panel-row">
-                <div class="panel-key">
-                  <span class="panel-label">Quality</span><HelpTip
-                    label="Quality"
-                    text={`${qualityTip}${addonDownload ? ` The first Quick edit downloads ${addonDownload}.` : ''}`}
-                  />
-                </div>
-                <div class="seg-inline" role="radiogroup" aria-label="Quality">
-                  <button
-                    role="radio"
-                    aria-checked={editSpeed === 'lightning'}
-                    class:active={editSpeed === 'lightning'}
-                    title={`${editAddon?.default_steps ?? 4} steps${addonDownload ? ` · ${addonDownload} download` : ''}`}
-                    on:keydown={radioGroupKeydown}
-                    on:click={() => updateSettings({ edit_speed: 'lightning' })}>Quick</button
-                  >
-                  <button
-                    role="radio"
-                    aria-checked={editSpeed === 'full'}
-                    class:active={editSpeed === 'full'}
-                    title={`${bestSteps} steps`}
-                    on:keydown={radioGroupKeydown}
-                    on:click={() => updateSettings({ edit_speed: 'full' })}>Best</button
-                  >
-                </div>
-              </div>
-            {/if}
           </section>
         {/if}
 

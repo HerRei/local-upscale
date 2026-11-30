@@ -34,36 +34,38 @@ async function openPanel(page: Page, scenario: Scenario): Promise<void> {
 }
 
 test.describe('Edit quality', () => {
-  test('the row sits under the model, its control under the model name, and moves nothing above it', async ({
+  test('Quality is the second row in Edit, under Task, and the model section follows', async ({
     page,
   }) => {
-    // Without the engine feature the row is absent: the same panel without it, in its own page.
+    // Without the engine feature the row is still there, greyed: nothing moves.
     const other = await page.context().newPage();
     await openApp(other, {
       ...qwenMac16,
       features: qwenMac16.features!.filter((feature) => feature !== 'edit_lightning'),
     });
     await showPane(other, 'enhance');
-    await expect(quality(other)).toHaveCount(0);
+    await expect(quality(other)).toBeVisible();
+    await expect(radio(other, 'Quick')).toBeDisabled();
     const bare = {
+      row: (await box(quality(other).locator('..'))).y,
       model: (await box(other.locator('.plan-row'))).y,
       advanced: (await box(other.getByRole('button', { name: /^Advanced/ }))).y,
     };
     await other.close();
 
     await openPanel(page, qwenMac16);
-    const modelRow = await box(page.locator('.plan-row'));
+    const task = await box(page.getByRole('group', { name: 'Task' }));
     const row = await box(quality(page).locator('..'));
-    const plan = await box(page.getByRole('list', { name: 'Stages' }));
-    const advanced = await box(page.getByRole('button', { name: /^Advanced/ }));
+    expect(row.y).toBeGreaterThan(task.y);
+    expect(row.y - (task.y + task.height)).toBeLessThan(40);
+    // The model's section follows the row, and nothing below it moved.
+    const modelRow = await box(page.locator('.plan-row'));
+    expect(modelRow.y).toBeGreaterThan(row.y + row.height - 0.5);
+    expect(Math.abs(row.y - bare.row)).toBeLessThan(0.5);
     expect(Math.abs(modelRow.y - bare.model)).toBeLessThan(0.5);
-    // The control starts where the model's name starts.
-    const name = await box(page.locator('.plan-row .name'));
-    expect(Math.abs((await box(quality(page))).x - name.x)).toBeLessThan(0.5);
-    // The row is below the model's note, and Advanced moved by the row and the gap above it.
-    expect(row.y).toBeGreaterThanOrEqual(plan.y + plan.height - 0.5);
-    const gap = row.y - (plan.y + plan.height);
-    expect(Math.abs(advanced.y - (bare.advanced + row.height + gap))).toBeLessThan(0.5);
+    expect(
+      Math.abs((await box(page.getByRole('button', { name: /^Advanced/ }))).y - bare.advanced),
+    ).toBeLessThan(0.5);
     await expect(page.getByText(NOTE)).toBeVisible();
     await expect(radio(page, 'Quick')).toHaveAttribute('aria-checked', 'true');
     // The note stays on one line at the wide and at the narrow panel.
@@ -76,14 +78,31 @@ test.describe('Edit quality', () => {
     await narrow.close();
   });
 
+  test('its tip opens while the segments are disabled', async ({ page }) => {
+    await openPanel(page, {
+      ...qwenMac16,
+      settings: { ...qwenMac16.settings, edit_model_id: 'flux2_klein_4b_q4_0' },
+    });
+    await expect(radio(page, 'Quick')).toBeDisabled();
+    await expect(radio(page, 'Best')).toBeDisabled();
+    await expect(radio(page, 'Quick')).toHaveAttribute('aria-checked', 'false');
+    await expect(radio(page, 'Best')).toHaveAttribute('aria-checked', 'false');
+    const tip = page.getByRole('button', { name: 'About Quality' });
+    await expect(tip).toBeEnabled();
+    await tip.click();
+    await expect(page.getByRole('tooltip').filter({ visible: true })).toHaveText(
+      'FLUX.2 klein 4B always runs in 4 steps, so there is nothing to choose here.',
+    );
+  });
+
   test('the arrow keys move and choose, and both segments show a focus ring', async ({
     page,
     browserName,
   }) => {
     await openPanel(page, qwenMac16);
-    await page.getByRole('button', { name: 'Change the edit model' }).focus();
+    await page.getByRole('group', { name: 'Task' }).getByRole('button', { name: 'Edit' }).focus();
     await page.keyboard.press(tabKey(browserName));
-    // The row's tip comes first, as the Backgr. row's does; then the group.
+    // The row follows Task; its tip comes first, then the group.
     await expect(page.getByRole('button', { name: 'About Quality' })).toBeFocused();
     await page.keyboard.press(tabKey(browserName));
     await expect(radio(page, 'Quick')).toBeFocused();

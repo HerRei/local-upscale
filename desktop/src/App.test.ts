@@ -1035,13 +1035,15 @@ describe('Edit quality', () => {
     within(quality()).getByRole('radio', { name }) as HTMLButtonElement;
   const footCost = () => document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ');
 
-  it('puts the row under the model, with Quick checked and the measured sentence in its tip', async () => {
+  it('puts the row under Task, with Quick checked and the measured sentence in its tip', async () => {
     const user = await mountWith(qualitySnapshot(16));
-    const section = screen.getByRole('region', { name: 'Model plan' });
-    expect(section.contains(quality())).toBe(true);
-    const note = await within(section).findByText('Compact · Needs most of the memory');
-    // The row follows the model's note line.
-    expect(note.compareDocumentPosition(quality()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const task = screen.getByRole('group', { name: 'Task' });
+    // The second row of the first section, as for a photo; not in the Model section.
+    expect(quality().closest('.panel-row')!.previousElementSibling).toBe(
+      task.closest('.panel-row'),
+    );
+    expect(quality().closest('section')).toBe(task.closest('section'));
+    expect(screen.getByRole('region', { name: 'Model plan' }).contains(quality())).toBe(false);
     expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
     expect(radio('Best').getAttribute('aria-checked')).toBe('false');
     await user.click(screen.getByRole('button', { name: 'About Quality' }));
@@ -1054,17 +1056,35 @@ describe('Edit quality', () => {
     expect(tip.endsWith(' The first Quick edit downloads 850 MB.')).toBe(true);
   });
 
-  it('is absent for FLUX.2 klein, without the engine feature and for your own model', async () => {
+  it('is disabled for FLUX.2 klein, without the engine feature and for your own model, and its tip says why', async () => {
+    const disabled = () => [radio('Quick').disabled, radio('Best').disabled];
+    const neither = () => [
+      radio('Quick').getAttribute('aria-checked'),
+      radio('Best').getAttribute('aria-checked'),
+    ];
+    const tipOf = async () => {
+      const user = userEvent.setup();
+      const button = screen.getByRole('button', { name: 'About Quality' });
+      expect(button.hasAttribute('disabled')).toBe(false);
+      expect(button.getAttribute('aria-disabled')).not.toBe('true');
+      await user.click(button);
+      return screen.getByRole('tooltip').textContent;
+    };
     const klein = qualitySnapshot(16, [], 'flux2_klein_4b_q4_0');
     await mountWith(klein);
-    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+    expect(disabled()).toEqual([true, true]);
+    expect(neither()).toEqual(['false', 'false']);
+    expect(await tipOf()).toBe(
+      'FLUX.2 klein 4B always runs in 4 steps, so there is nothing to choose here.',
+    );
     cleanup();
     const noFeature = qualitySnapshot(16);
     noFeature.engine!.features = noFeature.engine!.features.filter(
       (feature) => feature !== 'edit_lightning',
     );
     await mountWith(noFeature);
-    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+    expect(disabled()).toEqual([true, true]);
+    expect(await tipOf()).toBe('This engine cannot run Quick edits. Update LocalSR.');
     cleanup();
     const own = qualitySnapshot(32);
     own.settings.edit_model_id = '__custom__';
@@ -1078,7 +1098,10 @@ describe('Edit quality', () => {
     const base = own.edit.models.find((entry) => entry.model_id === 'qwen_edit_2511_q4_k_m')!;
     own.edit.custom_model = { ...base, model_id: '__custom__', name: 'Your edit model' };
     await mountWith(own);
-    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+    expect(disabled()).toEqual([true, true]);
+    expect(await tipOf()).toBe(
+      'Your own edit model runs the steps you set under Advanced, so there is nothing to choose here.',
+    );
   });
 
   it('lists one model row and never a row for Quick', async () => {
@@ -8608,7 +8631,8 @@ describe('Concurrent model downloads in the Model Library', () => {
     const clickRowAndDownload = async (rowPattern: RegExp) => {
       await user.click(within(dialog).getByRole('button', { name: rowPattern }));
       const button = within(dialog).getByRole('button', { name: /^Download / });
-      expect((button as HTMLButtonElement).disabled).toBe(false);
+      expect(button.hasAttribute('disabled')).toBe(false);
+      expect(button.getAttribute('aria-disabled')).not.toBe('true');
       await user.click(button);
     };
 

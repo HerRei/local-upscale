@@ -547,6 +547,21 @@ test.describe('screens @visual', () => {
     await shoot(page, 'edit-quality-mac');
   });
 
+  test('Edit quality on FLUX.2 klein: the row is in its place and greyed', async ({ page }) => {
+    await openApp(page, {
+      ...qwenMac16,
+      settings: { ...qwenMac16.settings, edit_model_id: 'flux2_klein_4b_q4_0' },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page
+      .getByLabel('What to change')
+      .fill('Add natural colour to this black-and-white photo');
+    await expect(page.getByRole('radio', { name: 'Quick' })).toBeDisabled();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'edit-quality-fixed');
+  });
+
   test('Edit quality with everything installed and Advanced open, Steps disabled', async ({
     page,
   }) => {
