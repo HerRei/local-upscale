@@ -431,6 +431,27 @@ STEPS: tuple[StepDefinition, ...] = (
         ),
     ),
     StepDefinition(
+        # RAW denoise (Labs): the first step of a camera RAW photo. It replaces the LibRaw develop
+        # that opens the file (the worker hands it to the loader, core/raw_denoise.py), so it
+        # runs before everything and takes the place of the Noise fix for that photo. The engine
+        # runs its models (RawForge's TreeNet on ONNX Runtime) itself.
+        id="raw_denoise",
+        media=("image",),
+        phase="cleanup",
+        order=1,
+        needs_model=True,
+        in_image_pipeline=True,
+        label="RAW noise",
+        stage_label="Cleaning RAW noise",
+        required_feature="image_raw_denoise",
+        model_task="rawdenoise",
+        parameters=(
+            # The photo's ISO when the file does not say (or says it where LocalSR cannot read
+            # it); left out, the engine reads the file and uses 3200 when it cannot.
+            StepParameter(name="iso", kind="int", minimum=1, maximum=1_000_000, nullable=True),
+        ),
+    ),
+    StepDefinition(
         # Remove objects: the user paints over each object and it is filled with what could be
         # behind it (core/remove_objects.py), before Dust & scratches. Classic runs without a
         # model; the GAN fill uses the catalog's inpainting model (MI-GAN, feature

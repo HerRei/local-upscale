@@ -295,7 +295,7 @@
   $: slowMotion = slowMotionApplies(settings, usingTemporalVideo);
   // DNG is for camera RAW photos: the open photo's name says what the line reads.
   $: photoName = selectedMedia?.kind === 'image' ? selectedMedia.name : undefined;
-  $: rawQueued = snapshot.media.some((media) => media.kind === 'image' && isRawName(media.name));
+  $: rawQueued = snapshot.media.some((media) => media.kind === 'image' && isRawName(media.path));
   // 10-bit SDR: De-flicker, Colour and added frames are off, and the Output line says so.
   $: sourceHdr = Boolean(selectedMedia?.hdr_format);
   $: bitContext = { features: engineFeatures, usingTemporalVideo, preservingHdr, sourceHdr };
@@ -2088,6 +2088,9 @@
                   inlineExpand={true}
                   {settings}
                   mediaKind="image"
+                  rawInput={settings.batch_mode
+                    ? rawQueued
+                    : selectedMedia?.kind === 'image' && isRawName(selectedMedia.path)}
                   features={snapshot.engine?.features ?? []}
                   {highDepth}
                   {highDepthReason}

@@ -103,8 +103,10 @@ export function hydrateStage(stage: HostPlanStage, snapshot: AppSnapshot): PlanS
       : {}),
     ...(stage.download_ids?.length
       ? {
-          downloads: stage.download_ids.map((id) =>
-            find(snapshot.catalog.step_downloads, id, 'step download'),
+          downloads: stage.download_ids.map(
+            (id) =>
+              snapshot.catalog.models.find((model) => model.model_id === id) ??
+              find(snapshot.catalog.step_downloads, id, 'step download'),
           ),
         }
       : {}),

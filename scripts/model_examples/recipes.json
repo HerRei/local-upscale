@@ -239,6 +239,12 @@
       "alt": "Example: a dark photo before and after Low light with {name}"
     },
     {
+      "id": "raw-denoise",
+      "match": {"catalog": "models", "purposes": "rawdenoise"},
+      "status": "no-picture",
+      "reason": "RAW denoise works on the sensor data of a camera RAW file. An example needs a CC0 RAW file from raw.pixls.us with a high ISO."
+    },
+    {
       "id": "video-upscale",
       "match": {"catalog": "video_models"},
       "kind": "video",

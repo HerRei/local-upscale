@@ -277,10 +277,7 @@ do_POST
 do_PUT
 do_PATCH
 do_DELETE
-# RAW-domain denoise (docs/design/raw-denoise.md): the model-independent half, tested and
-# not wired to a step until a model's licence is confirmed.
+# RAW denoise (docs/design/raw-denoise.md): the packed-Bayer form of a mosaic, inverse of the
+# unpack_bayer the step uses, and the number of windows a photo takes; both asserted by the tests.
 packed_bayer
-unpack_bayer
-linear_camera_rgb
-develop_linear
-apply_in_windows
+window_count

@@ -11,6 +11,7 @@ import threading
 import warnings
 import zlib
 from collections.abc import Callable
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -20,6 +21,7 @@ import torch
 from PIL import Image, ImageCms, ImageOps, TiffImagePlugin, UnidentifiedImageError
 
 from localsr.core import png_writer
+from localsr.core import raw_denoise as raw_denoise_module
 from localsr.core.disk_space import available_bytes
 from localsr.core.dng_output import write_raw_dng
 from localsr.core.image_formats import (
@@ -66,8 +68,9 @@ def _is_decode_failure(error: BaseException) -> bool:
     errno and keeps its own message; the libraries' decode failures carry none.
     """
     if isinstance(error, OSError):
+        # A stop (RAW denoise checks for one between windows) is not a damaged file.
         return error.errno is None and not isinstance(
-            error, (UnreadableImageError, PermissionError)
+            error, (UnreadableImageError, PermissionError, InterruptedError)
         )
     return isinstance(error, (SyntaxError, EOFError, zlib.error, struct.error))
 
@@ -779,6 +782,21 @@ def _save_png(picture: Any, target: BinaryIO | Path, options: dict, cancel_event
 
 # The formats whose 8-bit picture ImageManager.save_from_writer hands to on_picture.
 PICTURE_FORMATS = frozenset({"jpg", "jpeg", "png", "tif", "tiff", "webp", "heic"})
+RAW_DENOISE_NOT_RAW = (
+    "RAW denoise applies to camera RAW files only; this photo was not changed by it."
+)
+
+
+def _exif_iso(exif: Any) -> int | None:
+    """The ISO a photo's EXIF names (ISOSpeedRatings, in the Exif block), or None."""
+    try:
+        value = exif.get_ifd(0x8769).get(0x8827)
+        if isinstance(value, tuple):
+            value = value[0] if value else None
+        iso = int(value) if value is not None else 0
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+    return iso if iso > 0 else None
 
 
 def _picture_of_planes(planes: np.ndarray) -> Image.Image:
@@ -828,6 +846,9 @@ class ImageManager:
         # What loading and saving left out or changed that the user should know about.
         self.notes: list[str] = []
         self.frame_count = 1
+        # RAW denoise's request for the next load, and the ISO the file's EXIF names.
+        self._raw_denoise: raw_denoise_module.RawDenoiseRequest | None = None
+        self._exif_iso: int | None = None
         self.alpha_channel = None
         # Fully transparent pixels take the nearest visible colour on load, so a model or a
         # resize cannot mix their hidden colour into the edges. A job that only replaces the
@@ -838,6 +859,27 @@ class ImageManager:
         # Whether the last save_from_writer wrote its PNG in strips (png_writer).
         self.wrote_in_strips = False
 
+    def _develop(self, path: str, output_bps: int = 8, *, source_bytes: bytes | None = None) -> Any:
+        """A RAW photo as sRGB pixels: denoised in the RAW domain when the job asks for it and
+        the photo allows it, else developed by LibRaw as before."""
+        request = self._raw_denoise
+        if request is None:
+            return _develop_raw(path, output_bps, source_bytes=source_bytes)
+        if request.iso is None and self._exif_iso is not None:
+            request = replace(request, iso=self._exif_iso)
+        try:
+            return raw_denoise_module.develop(
+                path, request, output_bps=output_bps, source_bytes=source_bytes
+            )
+        except raw_denoise_module.Unavailable as reason:
+            self.notes.append(f"RAW denoise was not applied: {reason}")
+        except InterruptedError:
+            raise
+        except (OSError, RuntimeError, ValueError, MemoryError) as error:
+            first = str(error).split("\n", 1)[0][:200] or type(error).__name__
+            self.notes.append(f"RAW denoise was not applied; it could not run: {first}")
+        return _develop_raw(path, output_bps, source_bytes=source_bytes)
+
     def load(
         self,
         path: str,
@@ -845,6 +887,7 @@ class ImageManager:
         bit_depth: int = 8,
         keep_pixels: bool = False,
         expected_source_file_identity: dict[str, int] | None = None,
+        raw_denoise: raw_denoise_module.RawDenoiseRequest | None = None,
     ) -> dict:
         """
         Loads an image safely.
@@ -856,7 +899,13 @@ class ImageManager:
           (absent when the file was read at 16 bits).
         A file that cannot be decoded raises UnreadableImageError, whatever library it came
         from; the library's own message stays as the chained cause.
+        A camera RAW file is developed by LibRaw, or, with ``raw_denoise``, denoised in the
+        RAW domain first (core/raw_denoise.py); a file that step cannot take is developed the
+        ordinary way and `notes` says why.
         """
+        # Only this load runs the step: a later preview or pixel load develops as before.
+        self._raw_denoise = raw_denoise
+        self._exif_iso = None
         try:
             return self._load(
                 path,
@@ -868,6 +917,8 @@ class ImageManager:
             if _is_decode_failure(error):
                 raise _unreadable(path) from error
             raise
+        finally:
+            self._raw_denoise = None
 
     def load_pixels(self, path: str) -> np.ndarray:
         """Load an 8-bit sRGB picture as uint8 (height, width, 3) without building a float tensor."""
@@ -898,6 +949,8 @@ class ImageManager:
             if expected_source_file_identity is not None
             else None
         )
+        if self._raw_denoise is not None and not is_raw:
+            self.notes.append(RAW_DENOISE_NOT_RAW)
 
         # Pillow can read metadata from many DNG containers even though it cannot
         # reliably develop their sensor data. Metadata extraction therefore stays
@@ -975,6 +1028,7 @@ class ImageManager:
             exif_data = metadata_img.getexif() if metadata_img is not None else None
             if exif_data is not None:
                 orientation = int(exif_data.get(274, 1) or 1)
+                self._exif_iso = _exif_iso(exif_data)
                 # 274 is Orientation.
                 # Descriptive authorship/time tags only. Dimension and
                 # orientation tags are regenerated from the actual output.
@@ -1035,7 +1089,7 @@ class ImageManager:
                         path, preview_dimension=preview_dimension, source_bytes=verified_bytes
                     )
                 else:
-                    rgb = _develop_raw(path, source_bytes=verified_bytes)
+                    rgb = self._develop(path, source_bytes=verified_bytes)
                 img = Image.fromarray(rgb)
                 converted_icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
             finally:
@@ -1223,7 +1277,7 @@ class ImageManager:
         """Load 16-bit RAW, PNG, TIFF, or float/wide grey without 8-bit truncation."""
         if is_raw:
             try:
-                rgb = _develop_raw(path, output_bps=16, source_bytes=verified_bytes)
+                rgb = self._develop(path, output_bps=16, source_bytes=verified_bytes)
                 converted_icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
             finally:
                 if metadata_img is not None:

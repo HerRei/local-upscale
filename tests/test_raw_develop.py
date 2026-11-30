@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+import rawpy
 import tifffile
 
-rawpy = pytest.importorskip("rawpy")
-
-from localsr.core import raw_develop  # noqa: E402
+from localsr.core import raw_develop
 
 COLOUR_MATRIX = [0.8, -0.2, -0.05, -0.3, 1.1, 0.15, -0.05, 0.1, 0.65]
 BLACK = 64
@@ -27,6 +26,7 @@ def write_dng(
     neutral=(0.5, 1.0, 0.6),
     black=BLACK,
     white=WHITE,
+    matrix=True,
 ):
     """An uncompressed single-strip DNG with the tags LibRaw needs, from a uint16 mosaic."""
 
@@ -49,6 +49,8 @@ def write_dng(
         (50728, 5, 3, rationals(neutral), True),
         (50778, "H", 1, 21, True),
     ]
+    if not matrix:
+        extra = [tag for tag in extra if tag[0] != 50721]
     tifffile.imwrite(
         str(path),
         mosaic.astype(np.uint16),
@@ -375,3 +377,14 @@ def test_a_picture_smaller_than_the_halo_still_goes_through():
     image = np.random.default_rng(4).random((5, 7, 3)).astype(np.float32)
     out = raw_develop.apply_in_windows(image, lambda window: window, window=32, halo=8)
     assert np.array_equal(out, image)
+
+
+def test_only_a_two_by_two_block_with_red_green_green_blue_is_bayer():
+    cfa = raw_develop._cfa_kind
+    assert cfa(np.array([[0, 1], [3, 2]])) == "bayer"
+    assert cfa(np.array([[0, 1], [1, 2]])) == "bayer"
+    # A monochrome sensor, a two-colour one and a RGBE or CMYG one are not.
+    assert cfa(np.array([[1, 1], [1, 1]])) == "other"
+    assert cfa(np.array([[0, 1], [0, 1]])) == "other"
+    assert cfa(np.zeros((4, 4), dtype=int)) == "other"
+    assert cfa(np.zeros((6, 6), dtype=int)) == "xtrans"

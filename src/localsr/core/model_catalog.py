@@ -25,6 +25,10 @@ CATALOG_BASE_URL = (
 )
 HAT_SOURCE_URL = "https://github.com/XPixelGroup/HAT"
 PROJECT_URL = "https://github.com/HerRei/local-upscale"
+_RAWFORGE_URL = "https://github.com/rymuelle/RawForge"
+_RAWFORGE_ONNX = f"{_RAWFORGE_URL}/releases/download/onnx_v1.0.0/"
+_RAWFORGE_AUTHOR = "Ryan Mueller · RawForge"
+_RAWFORGE_CREDIT = "TreeNet by Ryan Mueller (RawForge), MIT; trained on RawNIND (CC BY-SA 4.0)"
 
 LICENSE_URLS: dict[str, str] = {
     "Apache-2.0": "https://www.apache.org/licenses/LICENSE-2.0",
@@ -82,6 +86,9 @@ class ModelPurpose(StrEnum):
     # Checks a photo for clear JPEG damage and noise (Suggestions, Labs); never a fix, upscaler
     # or preset choice.
     DIAGNOSIS = "diagnosis"
+    # Denoises the sensor data of a camera RAW file (RAW denoise, Labs); never a fix, upscaler
+    # or preset choice.
+    RAWDENOISE = "rawdenoise"
 
 
 class QualityTier(IntEnum):
@@ -1162,6 +1169,61 @@ MODEL_CATALOG = (
         vram_estimate_mb=3200,
         preset_eligible=False,
         commercial_use_status="allowed",
+    ),
+    # RAW denoise (Labs): RawForge's TreeNet denoisers from its onnx_v1.0.0 release, used
+    # straight from the author's release. The author confirmed in writing that MIT covers
+    # exactly these two files (rymuelle/RawForge#15, 2026-11-08); the training data and its
+    # open share-alike question are in docs/model-licenses.md.
+    CatalogModel(
+        model_id="rawdenoise_treenet",
+        name="TreeNet",
+        role="Cleans noise in the RAW data of Bayer cameras",
+        stage="rawdenoise",
+        filename="treenet_denoise.onnx",
+        description=(
+            "The TreeNet denoiser for RAW denoise: it cleans the sensor data of a camera RAW "
+            "file before the photo is developed, and keeps more shadow and fine detail than "
+            f"denoising the developed picture. Used for Quick and Best. {_RAWFORGE_CREDIT}."
+        ),
+        size_bytes=10_073_980,
+        sha256="76a07047a33dba3fa27330cec483b43bb57ecb1c1f10db8d979355ce110e34c9",
+        # RawForge's release asset ShadowWeightedL1.onnx (TreeNetDenoise in its registry).
+        download_url=_RAWFORGE_ONNX + "ShadowWeightedL1.onnx",
+        architecture="TreeNet",
+        native_scale=1,
+        purposes=(ModelPurpose.RAWDENOISE,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url=_RAWFORGE_URL,
+        license_name="MIT",
+        author=_RAWFORGE_AUTHOR,
+        preset_eligible=False,
+    ),
+    CatalogModel(
+        model_id="rawdenoise_treenet_xtrans",
+        name="TreeNet X-Trans",
+        role="Cleans noise in the RAW data of Fujifilm X-Trans cameras",
+        stage="rawdenoise",
+        filename="treenet_denoise_xtrans.onnx",
+        description=(
+            "The TreeNet denoiser for Fujifilm X-Trans RAW files, which RAW denoise uses for "
+            f"them in place of the Bayer model. {_RAWFORGE_CREDIT}."
+        ),
+        size_bytes=9_996_092,
+        sha256="51c47cfcda0170ebb8d83ee76b92748016cb81a85ab811ab92af1cd0e1a20f55",
+        # The release asset xtrans_fixed_exposure_no_conditioning_400.onnx (TreeNetDenoiseXTrans).
+        download_url=_RAWFORGE_ONNX + "xtrans_fixed_exposure_no_conditioning_400.onnx",
+        architecture="TreeNet",
+        native_scale=1,
+        purposes=(ModelPurpose.RAWDENOISE,),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url=_RAWFORGE_URL,
+        license_name="MIT",
+        author=_RAWFORGE_AUTHOR,
+        preset_eligible=False,
     ),
 )
 

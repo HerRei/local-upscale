@@ -71,8 +71,9 @@ def _encode_catalog_model(model: CatalogModel) -> dict:
         ModelPurpose.LOWLIGHT in model.purposes
         or ModelPurpose.FACE_RECOVERY in model.purposes
         or ModelPurpose.DIAGNOSIS in model.purposes
+        or ModelPurpose.RAWDENOISE in model.purposes
     ):
-        # Low light, Faces, and Photo Check (Suggestions) are Labs step models.
+        # Low light, Faces, Photo Check (Suggestions), and RAW denoise are Labs step models.
         entry["support_tier"] = "labs"
     entry["rights_status"] = model.rights_status
     entry["display_name"] = model.display_name

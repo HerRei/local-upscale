@@ -18,6 +18,7 @@ LibRaw is imported inside the functions that need it, as everywhere else in Loca
 
 from __future__ import annotations
 
+import io
 from dataclasses import dataclass
 from typing import Any
 
@@ -86,8 +87,11 @@ def _camera_wb(raw: Any) -> tuple[float, float, float]:
 
 
 def _cfa_kind(pattern: np.ndarray) -> str:
+    """ "bayer" for a 2x2 repeat of one red, two green and one blue site (a monochrome or
+    four-colour sensor is "other"), "xtrans" for the 6x6 repeat, else "other"."""
     if pattern.shape == (2, 2):
-        return "bayer"
+        colours = sorted(int(value) for value in pattern.flatten())
+        return "bayer" if colours in ([0, 1, 1, 2], [0, 1, 2, 3]) else "other"
     if pattern.shape == (6, 6):
         return "xtrans"
     return "other"
@@ -107,13 +111,18 @@ def _bayer_offset(pattern: np.ndarray) -> tuple[int, int]:
     return (0, 0)
 
 
-def read_raw(path: str) -> RawData:
+def _raw_source(path: str, source_bytes: bytes | None) -> str | io.BytesIO:
+    """What LibRaw opens: the bytes the caller already checked against the file, else the path."""
+    return io.BytesIO(source_bytes) if source_bytes is not None else path
+
+
+def read_raw(path: str, *, source_bytes: bytes | None = None) -> RawData:
     """Unpack a RAW file with LibRaw and return the visible mosaic with its metadata."""
     import rawpy
 
     from .pixel_budget import require_pixel_budget
 
-    with rawpy.imread(path) as raw:
+    with rawpy.imread(_raw_source(path, source_bytes)) as raw:
         sizes = raw.sizes
         require_pixel_budget(sizes.raw_width, sizes.raw_height)
         mosaic = np.array(raw.raw_image_visible, dtype=np.uint16, copy=True)
@@ -195,7 +204,9 @@ def unpack_bayer(packed: np.ndarray) -> np.ndarray:
     return mosaic
 
 
-def linear_camera_rgb(path: str, *, demosaic: str = "ahd") -> tuple[np.ndarray, RawMeta]:
+def linear_camera_rgb(
+    path: str, *, demosaic: str = "ahd", source_bytes: bytes | None = None
+) -> tuple[np.ndarray, RawMeta]:
     """LibRaw's demosaiced linear camera RGB for any CFA (X-Trans too).
 
     float32 (height, width, 3), black 0 and the sensor's white level 1, no colour matrix,
@@ -214,8 +225,8 @@ def linear_camera_rgb(path: str, *, demosaic: str = "ahd") -> tuple[np.ndarray, 
         "dht": rawpy.DemosaicAlgorithm.DHT,
         "ppg": rawpy.DemosaicAlgorithm.PPG,
     }
-    meta = read_raw(path).meta
-    with rawpy.imread(path) as raw:
+    meta = read_raw(path, source_bytes=source_bytes).meta
+    with rawpy.imread(_raw_source(path, source_bytes)) as raw:
         require_pixel_budget(raw.sizes.width, raw.sizes.height)
         picture = raw.postprocess(
             demosaic_algorithm=algorithms[demosaic],

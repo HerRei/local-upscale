@@ -534,6 +534,20 @@ fn step_stage_row(
             }
         }
     };
+    if stage.model_id.as_deref() == Some("rawdenoise_treenet") {
+        // The worker reads the sensor layout from the RAW data. Both graphs must be available.
+        if let Some(model) = catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == "rawdenoise_treenet_xtrans" && !model.installed)
+        {
+            stage.download_ids.push(model.model_id.clone());
+            stage.size_bytes += model.size_bytes;
+            stage.installed = false;
+            stage.can_download |= model.automated_download_allowed;
+            stage.needs_file |= !model.automated_download_allowed;
+        }
+    }
     attach_step_downloads(&mut stage, catalog, step, seen_downloads);
     stage
 }
@@ -1866,6 +1880,102 @@ mod tests {
         // A video never runs it.
         let video = plan(&settings("video"), &catalog);
         assert!(video.stages.iter().all(|stage| stage.kind != "lowlight"));
+    }
+
+    #[test]
+    fn raw_denoise_runs_first_and_waits_for_its_model_like_a_fix() {
+        use crate::types::StepStageSelection;
+
+        let steps = crate::steps::registry();
+        let mut catalog = crate::catalog::bundled_catalog().unwrap();
+        for model in &mut catalog.models {
+            if ["span_photo_x4", "cidnet_lowlight"].contains(&model.model_id.as_str()) {
+                model.installed = true;
+            }
+        }
+        let request = StartRequest {
+            media_ids: vec!["m".into()],
+            task: "upscale",
+            batch_mode: false,
+            recipe_name: "",
+        };
+        let raw = |model: &str| StepStageSelection {
+            step: "raw_denoise".into(),
+            model_id: Some(model.into()),
+            params: serde_json::json!({"iso": 6400}).as_object().cloned(),
+            mask_path: None,
+        };
+        let settings = |task: &str, model: &str| UiSettings {
+            task: task.into(),
+            selected_model_id: "span_photo_x4".into(),
+            output_scale: 4,
+            // Ticked in another order than they run.
+            step_stages: vec![
+                StepStageSelection {
+                    step: "lowlight".into(),
+                    model_id: Some("cidnet_lowlight".into()),
+                    ..StepStageSelection::default()
+                },
+                raw(model),
+            ],
+            ..UiSettings::default()
+        };
+        let plan = |settings: &UiSettings, catalog: &CatalogManifest| {
+            plan_job(
+                catalog,
+                steps,
+                &CapabilityInfo::default(),
+                settings,
+                &PlanOptions::default(),
+                &request,
+            )
+        };
+        let treenet = plan(&settings("upscale", "rawdenoise_treenet"), &catalog);
+        assert_eq!(
+            treenet
+                .stages
+                .iter()
+                .map(|stage| stage.kind.as_str())
+                .collect::<Vec<_>>(),
+            vec!["raw_denoise", "lowlight", "upscale"]
+        );
+        let row = &treenet.stages[0];
+        assert_eq!(
+            (row.role.as_str(), row.label.as_str()),
+            ("step", "RAW noise")
+        );
+        assert_eq!(row.model_id.as_deref(), Some("rawdenoise_treenet"));
+        assert_eq!(row.size_bytes, 10_073_980 + 9_996_092);
+        assert_eq!(row.download_ids, ["rawdenoise_treenet_xtrans"]);
+        assert!(!row.installed && row.can_download && !row.needs_file);
+        // The stage carries the model and the user's ISO to the engine.
+        let stage = treenet
+            .start_input
+            .step_stages
+            .iter()
+            .find(|stage| stage.step == "raw_denoise")
+            .unwrap();
+        assert_eq!(stage.model_id.as_deref(), Some("rawdenoise_treenet"));
+        assert_eq!(stage.params.as_ref().unwrap()["iso"], 6400);
+        // The X-Trans model named on the stage is the same row with its own download.
+        let xtrans = plan(&settings("upscale", "rawdenoise_treenet_xtrans"), &catalog);
+        assert_eq!(
+            xtrans.stages[0].model_id.as_deref(),
+            Some("rawdenoise_treenet_xtrans")
+        );
+        assert_eq!(xtrans.stages[0].size_bytes, 9_996_092);
+        for model in &mut catalog.models {
+            if ["rawdenoise_treenet", "rawdenoise_treenet_xtrans"]
+                .contains(&model.model_id.as_str())
+            {
+                model.installed = true;
+            }
+        }
+        let ready = plan(&settings("upscale", "rawdenoise_treenet"), &catalog);
+        assert!(ready.stages[0].installed && ready.stages[0].size_bytes == 0);
+        // A video never runs it.
+        let video = plan(&settings("video", "rawdenoise_treenet"), &catalog);
+        assert!(video.stages.iter().all(|stage| stage.kind != "raw_denoise"));
     }
 
     #[test]

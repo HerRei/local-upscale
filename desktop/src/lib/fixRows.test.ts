@@ -165,6 +165,7 @@ describe('fixRows', () => {
     expect(rows.every((row) => row.tag === '')).toBe(true);
     expect(fixRowOrder()).toEqual([
       'stabilise',
+      'raw_denoise',
       'remove',
       'repair',
       'dereflect',

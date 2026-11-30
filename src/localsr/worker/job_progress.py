@@ -395,6 +395,11 @@ class ImageJobProgress:
         """The running stage's work is done (its picture is still to be encoded and sent)."""
         self.work_finished_at = self.clock()
 
+    def skip_measurement(self) -> None:
+        """The running stage did nothing worth timing (RAW denoise on a photo it could not
+        take), so its completion puts no speed in the speed table."""
+        self.measurable = False
+
     def emit_start(self, index: int, stage: PipelineStage) -> None:
         self.emit(
             StageStarted(

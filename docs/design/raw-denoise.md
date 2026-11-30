@@ -1,12 +1,16 @@
 # RAW-domain denoise
 
-Design for LocalSR 0.7.0 or later, on `w/070-rawdenoise` (from `rc/0.7.0` at `0f316f46`). Nothing in
-this document is switched on: there is no step, no catalog entry and no window change until a model's
-licence is confirmed in writing (see "Licences"). What exists now is the model-independent half in
-`src/localsr/core/raw_develop.py`, with tests in `tests/test_raw_develop.py`. Paths are relative to the
-repository root. The measurements were made on 2026-11-30: first on an M1 Pro with 16 GB (full pictures), then
-reproduced on window crops and the synthetic set on the Linux box ddp (CPU only) after the Mac ran out of memory and
-its scratch files were lost. No absolute times are written here (shared, throttled machines); picture quality and sizes are not affected by that.
+LocalSR 0.8.0 offers RAW noise as a Labs step in the photo Fix list. It runs TreeNet on
+ONNX Runtime's CPU provider before developing the photo. The Model Library credits both
+checkpoints. The LocalSR RAW Bayer and RAW X-Trans models have their own catalog entries.
+
+| Part | Implementation |
+| --- | --- |
+| Registry | `raw_denoise`, cleanup order 1, model task `rawdenoise`, engine feature `image_raw_denoise`, optional `iso` |
+| Catalog | TreeNet and TreeNet X-Trans, pinned size and SHA-256, MIT, Labs |
+| Worker | Sensor detection, Bayer and X-Trans inference, ordinary LibRaw develop with a note when RAW noise cannot run |
+| Host | First in the plan, downloads both sensor models on Start, applies the step to camera RAW inputs |
+| Preview | The patch explains that RAW denoise appears in the finished result |
 
 ## What it is
 
@@ -37,26 +41,17 @@ file --read_raw--> mosaic + metadata
    uint16 sRGB  --> the existing pipeline (Low light, Blur, JPEG, Noise, Colour, upscale, Faces ...)
 ```
 
-Hook: `_develop_raw` gets one more branch, taken only when the job carries a RAW denoise setting and the
-file is a camera RAW the step supports. Anything else (a JPEG, an X-Trans file with no cleared X-Trans
-model, a file with no colour matrix, a picture over the size cap, a missing model) takes today's path,
-with a note in `ImageManager.notes` that says why. The same branch serves the preview decode
-(`preview_dimension`) with a crop instead of the whole mosaic (see "Preview").
+The host leaves RAW noise out for non-RAW photos. It runs ahead of Low light, Noise and the
+other fixes. The registry places it first in `cleanup`. `ImageJobRunner.run` starts the progress
+row and passes a `RawDenoiseRequest` with the model, optional ISO, and progress and stop callbacks
+to `ImageManager.load`. The engine handles its ONNX graph during decode, outside the checkpoint
+cache. If the layout or colour matrix is unsupported, the photo exceeds the pixel cap, or the
+network cannot run, LibRaw develops the photo and the result includes a note.
 
-Order against the other steps (registry phases in `docs/architecture/steps.md`): it comes first, because
-it is the decode. It is meant to replace the Noise fix on a RAW file, not to be followed by it; the window
-should leave Noise unticked by default when RAW denoise is on and say so. Low light (`cleanup`) must come
-after it: brightening a noisy dark photo first amplifies the noise the denoiser would have removed at the
-right level. Blur, JPEG artifacts, Colour and the upscale follow as they do for any photo.
-
-Registry. When a model is cleared: a `StepDefinition` `raw_denoise` with `needs_model=True` and a new
-`model_task` `rawdenoise`, `media=("image",)`, a `required_feature` the engine lists only when the model's
-runtime is present, and a phase that sorts before `cleanup` (a new phase `decode` is the clean way; the
-registry sorts by phase order). The stage carries no pixels: the worker reads the setting before it opens
-the file, so `ImageJobRunner` takes it out of `stages[]` and passes it to `ImageManager.load`. The host
-plans it only for RAW sources (`is_raw_input` in `desktop/src-tauri`, as `repair` and
-`remove_background` plan only for their media). Model parameters (ISO for TreeNet, strength) are
-`StepParameter`s, validated by the three validators from `steps.json` with no per-step code.
+With either Quick or Best, the row selects TreeNet (`rawdenoise_treenet`). Its download plan
+also includes TreeNet X-Trans (`rawdenoise_treenet_xtrans`) so the worker has both when it reads
+the sensor layout. The worker uses the latter for X-Trans photos. ISO comes from the optional
+stage parameter, the file's EXIF, or a default of 3200.
 
 ## Reading the file (done)
 
@@ -94,17 +89,10 @@ R, G1, G2, B at half size; `unpack_bayer` is its inverse.
 * **Camera matrix**: the Bayer UtNet2 works in camera RGB and needs no matrix, which is why it copes with
   cameras that have none. TreeNet needs `xyz_to_camera` to reach linear Rec.2020 and back; with `None` it
   is not used for that file. `develop_linear` needs only `camera_to_srgb`.
-* **X-Trans (6x6)**: three options, to be decided when a model is cleared and with the model on the table.
-  (1) `linear_camera_rgb`: LibRaw demosaics, a model for demosaiced RGB denoises it (RawNIND's linear
-  Rec.2020 UtNet2, RawForge's X-Trans TreeNet). Implemented and used for the X-Trans evaluation. (2) Re-mosaic
-  the LibRaw result to RGGB of the same size and use the Bayer model. Reported by third parties in a
-  neighbouring project to score within 0.002 MS-SSIM of (1) on ten X-T1 scenes with a correct matrix; the RawNIND
-  author expects it to be worse in principle because it correlates the noise. Not implemented. (3) Nothing:
-  an X-Trans file takes today's path. (1) is the default plan.
-* **Output colour space and depth**: linear camera RGB goes to sRGB (D65) with the BT.709 curve
-  (`gamma (2.222, 4.5)`) and LibRaw's automatic brightness, at 16 bits, which is what `_develop_raw` produces
-  now. `develop_linear` takes the matrix from the metadata, so the colour-management wave can ask for a wider
-  gamut by passing another matrix without touching the rest.
+* **X-Trans (6×6)** uses LibRaw's camera RGB demosaic, then runs TreeNet X-Trans in fixed
+  256 px windows. Its ONNX interface has a `cond` input, which receives zero for every window. The worker verifies the X-Trans graph next to the
+  Bayer graph in the model folder. LibRaw reports the CFA from the sensor data, including in
+  containers that can hold more than one CFA layout.
 
 ### The develop path reproduces rawpy
 
@@ -136,30 +124,58 @@ tile the picture and nothing is blended (no accumulator, no weight map). It refl
 pass over the whole picture for a filter whose reach is within the halo, shows seams when the halo is too
 small, and hands the model only the window size it accepts.
 
-Memory for a picture of N megapixels, float32 (24 MP):
+Three interleaved rounds on the same 16 GiB Apple M1 Pro Mac using the
+local CPU and ONNX Runtime 1.32.0. RC1 uses LibRaw in commit `fcc16274476905fe60fee9f9f7f267f6a8200792`.
+The same `ImageManager.load(bit_depth=16)` entry point times all variants from decode through
+tensor creation in fresh processes. Peak RSS is the whole process. Window speed is measured
+between the first and last completed windows. The Nikon is the original 24.2 MP sample. The
+Fujifilm X-T10 is timed separately for X-Trans since it has a different sensor layout.
 
-| Buffer | Size | At 24 MP |
-| --- | --- | --- |
-| mosaic `uint16` | 2 N MB | 48 MB |
-| normalised mosaic `float32` | 4 N MB | 96 MB |
-| demosaiced input, 3 channels `float32` | 12 N MB | 288 MB |
-| model output, 3 channels `float32` | 12 N MB | 288 MB |
-| developed `uint16` | 6 N MB | 144 MB |
+| Photo | Path | Seconds, runs 1–3 | Median seconds | Peak RSS MiB, runs 1–3 | Median peak RSS MiB | Median seconds per window |
+| --- | --- | --- | --- | --- | --- | --- |
+| Nikon D5600 | RC1 LibRaw | 1.81 / 1.81 / 1.88 | 1.81 | 889 / 890 / 890 | 890 | — |
+| Nikon D5600 | Light | 41.38 / 34.43 / 43.17 | 41.38 | 1225 / 1234 / 1134 | 1225 | 0.055 |
+| Nikon D5600 | TreeNet Bayer | 101.55 / 83.57 / 109.41 | 101.55 | 1212 / 1243 / 1240 | 1240 | 0.145 |
+| Nikon D5600 | Heavy | 546.24 / 237.32 / 189.92 | 237.32 | 1300 / 1298 / 1310 | 1300 | 0.346 |
+| Fujifilm X-T10 | TreeNet X-Trans | 66.55 / 90.76 / 80.76 | 80.76 | 1067 / 904 / 901 | 904 | 0.150 |
 
-Peak about 30 N MB beyond the model: 0.7 GB at 24 MP, 1.8 GB at 60 MP. The normalised mosaic and the input can
-be freed once the output exists, and `develop_linear` works in bands of 512 rows. Proposal: the step runs up to
-60 MP; above that it takes today's path with a note (`MAX_INPUT_PIXELS` is 178 MP and a 100 MP medium-format
-file would need 3 GB). A fixed 256 or 512 px window keeps the model's own activation memory
-independent of the picture.
+The measured CPU defaults are 0.145 s/window for Bayer and 0.150 s/window for X-Trans.
+Other jobs shared the Mac during some runs. The medians are inputs to the live progress estimate.
+
+What is held at once (bytes per photosite): the mosaic `uint16` (2) and its normalised `float32` copy (4) while the input is built; then the
+input (6, float16) and the output (6, float16); the camera-RGB conversion is done in place, in bands of 512 rows; the developed `uint16` picture (6,
+or 3 for 8 bits) is made band by band. Float16 holds the values in [0, 1] to about 0.05 %, which is below one level of an 8-bit picture and
+below the network's own float16 output; a 16-bit result has no more precision than that.
+
+Windows are 256 px with a 32 px halo discarded, so 192 px centres tile the picture; the first estimate for the time left before windows are timed is
+`raw_denoise.SECONDS_PER_WINDOW`. Equivalence with the evaluation's blended 25 % overlap tiles is in "Parity" below.
+
+RAW noise runs on the ONNX Runtime CPU provider. Photos above 60 MP take the LibRaw
+path and include a size note. The original 61 MP Sony A7R IV sample exercised that fallback.
+
+### Parity with the evaluation harness
+
+The numbers in "Measurements" came from a harness with OpenCV's Malvar filters and RawForge-style blended 25 % overlap tiles. The shipped
+path (numpy filters, 256 px windows with a 32 px discarded halo) was compared with it on one 512 px window of the D5600 file with the Light model
+(ddp CPU, `tools/parity.py` in the lane notes): the networks' input differs by at most 2.4e-4 in the interior (float16 rounding; mean 1.5e-5), and the
+border by up to 0.41, where OpenCV's default mirror puts a photosite of the wrong colour next to the edge and numpy's reflection keeps every
+colour right. The denoised output differs by a mean of 8.7e-4 (maximum 0.10 at isolated pixels) in the interior: **54.3 dB** against the blended
+tiles. So the evaluation's pictures and the step's pictures are the same to well below a visible difference.
 
 ## Preview
 
-The preview decode (`preview_dimension`) uses LibRaw's half-size development, which cannot show denoising. For
-the patch preview and the compare view the step needs the same crop run on full resolution: cut the mosaic at
-even offsets (`read_raw` once, slice the crop plus one halo), run the model on it, develop with `white` from a
-whole-picture estimate (`auto_white_point` of the half-size linear picture, which is cheap), and for a model
-that needs a gain match (UtNet2) use a gain estimated once per file on a handful of fixed windows. Until
-that is built, a RAW file with RAW denoise on shows today's preview with the step marked "applies on Start".
+**Decision: the preview patch shows RAW denoise only after Start**, and says so (`RAW_DENOISE_NOTE` in
+`worker/patch_preview.py`: "RAW denoise happens as the photo is opened, so it shows only after Start."). The
+patch machinery runs each step on the already decoded picture; this step is the decode.
+
+A crop path is cheap enough to build later, and what it would take is known: the preview decode uses LibRaw's
+half-size development, which cannot show denoising, so the patch would read the mosaic once per photo
+(`read_raw`, cached), cut the crop at even offsets plus one window of context, run the network on that (a 512 px
+patch is nine 256 px windows: under a second for Light on the Linux box's CPU, a few seconds on a Mac's), and develop it
+with `white` from a whole-picture estimate (`auto_white_point` of the half-size linear picture, one cheap LibRaw
+call, cached with the mosaic) so the patch has the tone the job will have. The costs are the cached mosaic (2 bytes per
+photosite) and a second decode path in the patch worker; the benefit is that the Compare and patch views could
+show the step. It is left out for now because the window work (rows, preview, compare) is being redone elsewhere.
 
 ## Model contracts
 
@@ -172,18 +188,25 @@ Both are written from the published descriptions of the models' inputs, not from
 | Window | multiple of 16; the ONNX export is static 512 | same | 256 with 25 % overlap in RawForge; the ONNX graphs accept any size except the X-Trans one (static 256) |
 | Conditioning | none | none | `ISO / 6400` (capped at 65535), float16 |
 | Precision | its activations overflow in FP16 on the Apple GPU and Neural Engine, so CPU FP32 | fine in FP16 | float16 inputs and outputs |
-| Cost | 55 GMAC/MP (paper, Table II) | 220 GMAC/MP | Light 1.5 MB, Heavy 21.9 MB |
+| File size or cost | 55 GMAC/MP (paper, Table II) | 220 GMAC/MP | Bayer 10.1 MB, X-Trans 10.0 MB |
 | Licence | CC-BY-4.0 + GPL-3.0, stated in a README line and a comment; asked about in the drafts | same | MIT, stated by the author in an issue comment |
 
-A model's wrapper would implement `prepare(data) -> array`, `window`, `halo`, `run(window) -> window` and
-`finish(output, data) -> linear camera RGB`; `read_raw`, `apply_in_windows` and `develop_linear` do the rest.
-That interface is not coded: with no model cleared there is nothing to run it against, and a protocol
-written without one is a guess.
+Bayer's `ShadowWeightedL1.onnx` has the same graph contract as the comparison Light model.
+Both take FP16 `input` with shape `[batch, 3, height, width]` and FP16 `cond` with shape
+`[batch, 1]`. Both return FP16 `output` with shape `[batch, channels, height, width]`, where
+the output has three channels at runtime. The Bayer input preparation and conditioning are
+the same for both graphs.
 
-**ISO** for TreeNet comes from EXIF. The Pillow in this tree reads it from the DNG, NEF and CR2 test files and
-fails on the CR3, RAF, RW2 and ARW ones (`UnidentifiedImageError`), so the engine would have to read it another way
-(exiftool is not shipped) or estimate it from the file's noise (a noise against signal fit of the mosaic,
-as `noisefit` does in the evaluation) or use a fixed middle value. Measured sensitivity is in the next section.
+The TreeNet runner is `core/raw_denoise.py`: `bayer_input` (matrix, demosaic, clip, float16), a `_Network` around the
+ONNX session (float16 windows in and out, `cond` fed only to graphs that have it), `apply_in_windows` (256 px windows,
+32 px halo discarded: 192 px centres), `camera_from_output` and `develop_linear`. UtNet2 would be a second
+runner with the same shape (`prepare`, a window function, `finish`); it is not built, because its licence is not
+confirmed and it should not be written against a guess.
+
+**ISO** for TreeNet comes from the step's `iso` parameter, else from EXIF (`_exif_iso`, ISOSpeedRatings in the Exif block),
+else 3200. The Pillow in this tree reads it from the DNG, NEF and CR2 test files and fails on the CR3, RAF, RW2 and ARW
+ones (`UnidentifiedImageError`). Those photos get the middle value. Estimating ISO from
+noise would require a separate noise fit.
 
 ## Highlights
 
@@ -194,141 +217,91 @@ white before the matrix, as LibRaw does.
 
 ## Measurements
 
-Test material, all CC0 per sample from raw.pixls.us (sources and SHA-256 in the lane notes, `Notes/070-work/rawdenoise/sources.md`): nine
-noisy files from nine cameras (Canon EOS R50 ISO 32000, Sony FX3 ISO 20000, Nikon D5600 ISO 12800, Sony RX1R, Panasonic
-S5, Canon Kiss X9 ISO 6400, Canon 7D II ISO 4000, and Fujifilm X-T10 and X70, X-Trans), and two ISO 100 files (Nikon D750,
-Canon R50) as clean sources. "Current path" is LocalSR's own `localsr process --scale 1` on the RAW file (LibRaw
-develop, then SCUNet or NAFNet SIDD). "TreeNet" is RawForge's ONNX Light and Heavy on CPU, with the input built from
-the published description (own Malvar-He-Cutler demosaic, own Rec.2020 mapping, `ISO / 6400` conditioning, 256 px windows with
-25 % overlap), developed by `develop_linear` with the same white point as the baseline.
+### Synthetic noise with a clean reference
 
-**Synthetic noise with a known answer.** A 2048 x 1536 crop of the clean D750 file, 12-bit, gets Gaussian-approximated
-Poisson-Gaussian noise (variance a x + b on the normalised mosaic). The levels are fitted from the real files
-(`noisefit`: D5600 ISO 12800 a = 0.0038, b = 8e-5; R50 ISO 32000 a = 0.0083, b = 1.3e-4; FX3 ISO 20000 a = 0.0010).
-PSNR (dB, RGB, 8-bit sRGB) / SSIM (luma) against the clean file developed with the same white:
+The original Nikon D750 ISO 100 source provides the 2048 × 1536 clean crop.
+The three synthetic variants use the same seed and Poisson-Gaussian noise parameters as the
+previous evaluation. Metrics are RGB PSNR in dB and luma SSIM against the clean crop. The SCUNet
+and NAFNet SIDD results use the archived outputs. The rerun clean develop and each noisy
+develop differ from the archived sRGB pixels by at most 0.00002 levels on average per channel.
 
-| Noise | Noisy | SCUNet | NAFNet SIDD | TreeNet Light | TreeNet Heavy |
+| Noise | Noisy | SCUNet | NAFNet SIDD | TreeNet Bayer | Light | Heavy |
+| --- | --- | --- | --- | --- | --- | --- |
+| n1 | 30.60 / 0.7883 | 39.91 / 0.9614 | 38.46 / 0.9748 | 40.74 / 0.9841 | 40.19 / 0.9829 | 40.81 / 0.9839 |
+| n2 | 24.47 / 0.4902 | 37.76 / 0.9623 | refused | 38.17 / 0.9693 | 37.73 / 0.9663 | 38.26 / 0.9693 |
+| n3 | 22.22 / 0.3713 | 36.64 / 0.9515 | refused | 37.04 / 0.9682 | 36.69 / 0.9638 | 37.11 / 0.9660 |
+
+Darkest and brightest quarters, PSNR in dB.
+
+| Noise | SCUNet | NAFNet SIDD | TreeNet Bayer | Light | Heavy |
 | --- | --- | --- | --- | --- | --- |
-| n1 (a 0.0010) | 30.60 / 0.788 | 39.91 / 0.961 | 38.46 / 0.975 | 40.19 / 0.983 | **40.81 / 0.984** |
-| n2 (a 0.0038) | 24.47 / 0.490 | 37.76 / 0.962 | refused | 37.73 / 0.966 | **38.26 / 0.969** |
-| n3 (a 0.0083) | 22.22 / 0.371 | 36.64 / 0.952 | refused | 36.69 / 0.964 | **37.11 / 0.966** |
+| n1 | 41.03 / 37.60 | 39.80 / 36.89 | 45.01 / 38.03 | 44.63 / 37.48 | 45.21 / 38.12 |
+| n2 | 39.92 / 35.42 | refused | 41.15 / 35.97 | 40.28 / 35.48 | 41.16 / 36.04 |
+| n3 | 38.96 / 34.33 | refused | 40.74 / 34.70 | 40.07 / 34.26 | 40.74 / 34.73 |
 
-PSNR on the 25 % darkest and the 25 % brightest pixels of the clean picture (dark / bright):
+### Real high-ISO photos
 
-| Noise | SCUNet | NAFNet | TreeNet Light | TreeNet Heavy |
+Each cell reports 128 × 128 flat patch luma standard deviation, band-pass energy of
+the detail crop, and mean luma in the darkest fifth of 8 × 8 blocks. The first four rows use
+the exact crop coordinates from the branch's evaluation. For the remaining five real sources,
+detail and flat patches are selected from the noisy LibRaw image using band-pass energy and
+mid-tone block-mean variance. SCUNet and NAFNet SIDD use the archived comparisons where available.
+The real scenes have no matching clean exposure. PSNR and SSIM below use the noisy develop as
+the reference and quantify the change to that image.
+
+| Photo | ISO | Noisy | SCUNet | NAFNet SIDD | TreeNet Bayer | Light | Heavy | TreeNet X-Trans |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Canon EOS R50 | 32000 | 17.00 / 47.9 / 21.3 | 2.86 / 24.4 / 12.6 | — | 2.80 / 33.3 / 16.9 | 2.96 / 32.5 / 15.8 | 2.79 / 33.8 / 17.8 | — |
+| Nikon D5600 | 12800 | 15.35 / 71.2 / 19.3 | 3.11 / 49.6 / 4.7 | — | 3.10 / 58.6 / 14.4 | 3.07 / 57.7 / 14.0 | 3.17 / 57.3 / 15.3 | — |
+| Sony FX3 | 20000 | 12.13 / 14.9 / 27.9 | 1.62 / 2.6 / 26.1 | — | 1.77 / 2.9 / 24.8 | 1.60 / 2.4 / 24.4 | 1.74 / 2.7 / 24.2 | — |
+| Fujifilm X-T10 | 4000 | 3.94 / 52.2 / 13.5 | 0.43 / 47.5 / 12.3 | 0.53 / 43.2 / 15.6 | — | — | — | 0.55 / 51.4 / 13.9 |
+| Sony RX1R | 6400 | 15.68 / 29.5 / 102.8 | — | — | 0.87 / 17.6 / 105.0 | 0.93 / 16.5 / 105.0 | 0.79 / 17.0 / 104.9 | — |
+| Panasonic S5 | 6400 | 4.94 / 6.4 / 39.2 | — | — | 0.61 / 4.3 / 37.2 | 0.62 / 4.1 / 37.2 | 0.60 / 4.2 / 37.1 | — |
+| Canon EOS Kiss X9 | 6400 | 8.33 / 10.1 / 38.4 | — | — | 1.27 / 1.3 / 33.9 | 1.28 / 1.3 / 33.8 | 1.29 / 1.3 / 33.8 | — |
+| Canon EOS 7D II | 4000 | 11.34 / 18.5 / 109.1 | — | — | 0.78 / 9.1 / 110.9 | 0.85 / 9.0 / 110.6 | 0.84 / 9.3 / 110.2 | — |
+| Fujifilm X70 | 6400 | 13.07 / 22.9 / 59.5 | — | — | — | — | — | 1.45 / 12.6 / 63.7 |
+
+RGB PSNR in dB and luma SSIM against the noisy detail crop.
+
+| Photo | TreeNet Bayer | Light | Heavy | TreeNet X-Trans |
 | --- | --- | --- | --- | --- |
-| n1 | 41.03 / 37.60 | 39.80 / 36.89 | 44.63 / 37.48 | **45.21 / 38.12** |
-| n2 | 39.92 / 35.42 | refused | 40.28 / 35.48 | **41.16 / 36.04** |
-| n3 | 38.96 / 34.33 | refused | **40.07** / 34.26 | **40.74 / 34.73** |
-
-"Refused" is LocalSR's own check: NAFNet SIDD at width 64 returned "NAFNet produced unstable values in this image region
-even with more context", and no output is written. It did the same on 1024 px crops of the real Nikon (ISO 12800) and R50
-(ISO 32000) pictures, on the Sony FX3 (ISO 20000) windows, and on the same synthetic levels again on the Linux box (CPU, fp32); it ran at n1
-and on the X-T10 (ISO 4000) only. SCUNet never refused.
-
-**Real high-ISO files** (full pictures, flat patch 128 x 128 chosen by a rule that does not look at any denoiser;
-standard deviation of luma in 8-bit levels; the base picture's noise is what it is):
-
-| File | ISO | No denoise | SCUNet | TreeNet Light | X-Trans TreeNet |
-| --- | --- | --- | --- | --- | --- |
-| Canon EOS R50 | 32000 | 17.0 | 3.11 | 2.96 | |
-| Sony FX3 | 20000 | 12.1 | 1.54 | 1.63 | |
-| Nikon D5600 | 12800 | 15.4 | 3.11 | 3.03 | |
-| Sony RX1R | 6400 | 13.4 | not run | 1.09 | |
-| Canon Kiss X9 | 6400 | 8.1 | not run | 0.65 | |
-| Canon 7D II | 4000 | 11.5 | not run | 1.00 | |
-| Panasonic S5 | 6400 | 5.0 | not run | 0.49 | |
-| Fujifilm X70 | 6400 | 11.3 | not run | | 3.25 |
-| Fujifilm X-T10 | 4000 | 3.9 | not run | | 0.54 |
-
-SCUNet was run on three full pictures only (the shared GPU was busy for hours and the disk filled up). Noise
-level in the flat patch is the same for both denoisers (within 0.15 levels on all three files).
-
-**Reproduction on 512 px windows (Linux box, CPU, after the Mac's files were lost).** The same files, a rule-chosen detail window and flat patch per
-file, all variants from one white point: flat-patch noise (luma std, 8-bit levels), band-pass detail energy of the detail window (DoG, 1 to 2 px; the
-noise floors are about equal because the flat noise is, so higher means more fine structure kept), and the mean luma of the darkest 20 % of 8x8 blocks.
-The undenoised flat numbers (17.00, 15.35, 12.13, 3.94) and all synthetic numbers above came out identical to the first run.
-
-| File (ISO) | Measure | No denoise | SCUNet | NAFNet | TreeNet Light | TreeNet Heavy | TreeNet X-Trans |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| R50 (32000) | flat std | 17.00 | 2.86 | refused | 2.96 | 2.79 | |
-| | detail DoG | 47.9 | 24.4 | | 32.5 | 33.8 | |
-| | darkest 20 % | 21.3 | 12.6 | | 15.8 | 17.8 | |
-| Nikon D5600 (12800) | flat std | 15.35 | 3.11 | refused | 3.07 | 3.17 | |
-| | detail DoG | 71.2 | 49.6 | | 57.7 | 57.3 | |
-| | darkest 20 % | 19.3 | 4.7 | | 14.0 | 15.3 | |
-| Sony FX3 (20000) | flat std | 12.13 | 1.62 | refused | 1.60 | 1.74 | |
-| | detail DoG | 14.9 | 2.6 | | 2.4 | 2.7 | |
-| | darkest 20 % | 27.9 | 26.1 | | 24.4 | 24.2 | |
-| Fujifilm X-T10 (4000) | flat std | 3.94 | 0.43 | 0.53 | | | 0.55 |
-| | detail DoG | 52.2 | 47.5 | 43.2 | | | 51.4 |
-| | darkest 20 % | 13.5 | 12.3 | 15.6 | | | 13.9 |
-
-Detail, from 100 % crops I looked at (contact sheets in the lane's notes, listed in the report): at the same remaining noise TreeNet, **Light as well as Heavy,
-keeps more fine structure than SCUNet** on the two sharp subjects (R50 grass and daisies: 32.5 and 33.8 against 24.4; Nikon night street: 57.7 and 57.3
-against 49.6), which I can see in the pictures (finer grass blades, railings, the bike); the FX3 window is a soft, defocused subject and all three are equal.
-On the X-Trans file the TreeNet X-Trans model keeps the most (51.4 against 47.5 and 43.2) and NAFNet SIDD the least; the pictures are close at that ISO.
-SCUNet is smoother and looks "cleaner" at a glance; TreeNet Light shows a little low-frequency blotchiness in the darkest foliage. Neither invented structure that
-I could see. At ISO 32000 all are usable.
-
-Shadows: the biggest visible difference. In the Nikon night picture (full picture, first run) the mean luma of the darkest 20 % of 8x8 blocks is 17.3 with
-no denoise, **0.9 with SCUNet** (dark foliage becomes flat black) and **10.3 with TreeNet Light** (shadow gradation survives); R50 24.4 / 16.6 / 20.1; FX3 30.3 / 29.0 / 27.9.
-The undenoised number is biased upwards (negative noise is clipped at black, so noise lifts the mean), so lower is not wrong, but
-a flat 0.9 is lost detail. The synthetic set agrees: TreeNet is 3.6 dB ahead of SCUNet in the darkest quarter at n1, and
-0.4 to 1.1 dB at n2 and n3, and level in the brightest quarter.
-
-Colour: the block-averaged colour difference between SCUNet and TreeNet Light is 3.2 to 4.2 (CIELAB, 8x8 blocks) on the three files;
-the same measure against the undenoised picture is 7 to 12 for both, dominated by noise clipping at black, so it says nothing about fidelity.
-I saw no hue shift in highlights or skin-like tones in the crops; the saturated neon and brake-light colours in the Nikon night shot
-match between both. A proper colour check needs a chart and was not done.
-
-ISO conditioning (TreeNet): changing the `ISO` fed to Light by 0.1x, 0.25x, 4x and 16x changes the band-pass energy of the 512 px detail crop by 4 % (Nikon) and 8 % (R50) and the
-high-pass std by 4 % and 12 % across the whole 160-fold range (Nikon: 9.79 at 0.1x, 9.45 at 1x, 9.35 at 4x; R50: 6.95, 6.27, 6.11), more denoising at higher values. It acts as a mild strength knob,
-not as a needed input: a missing ISO can be replaced by a middle value.
-
-Speed and memory (rough, CPU, other jobs running; no absolute times are recorded here because the machines were shared and
-throttled): TreeNet Heavy took about **5 times as long as Light** on the 3 MP synthetic crop on the Linux box's CPU (about 9 times on the loaded Mac CPU, 1 MP crop), and Light on a 24 MP
-picture took a few minutes on a loaded CPU, roughly what SCUNet through LocalSR took on the loaded GPU. The X-Trans model has a static
-256 px window and batch 1, so it is the slowest per megapixel of the three. A 1 MP TreeNet process peaked at about 0.4 GB; the buffer table above is
-the estimate for full pictures (not measured at 24 MP). TreeNet files: Light 1.5 MB, Heavy 21.9 MB, X-Trans 10 MB, versus SCUNet 72 MB and NAFNet 464 MB.
-
-**Does RAW-domain denoise visibly beat the current path?** Not by much, and not everywhere.
-* In the bright and mid tones SCUNet and TreeNet Light look alike at 100 % and score alike on the synthetic set (37.76 and 37.73 dB at n2); the SCUNet picture is
-  the smoother, the TreeNet picture keeps more fine structure of sharp subjects (grass, railings) at equal flat noise.
-* TreeNet is better in the shadows (+3.6 dB at n1, up to 1.1 dB at heavier noise; Nikon night picture shows kept shadow gradation against a flat black),
-  keeps more texture in Heavy (+0.5 dB overall, visibly crisper fine structure), and never refused while NAFNet SIDD refuses
-  at moderate and high noise (all three Bayer files at ISO 12800 and above, and the synthetic levels n2 and n3). Its X-Trans model also worked on both Fujifilm files (the X-T10 glass texture survives).
-* The price: Light costs about what SCUNet costs here (different devices, not a fair race); Heavy costs about five times Light on a fast CPU (nine on a loaded one); both need new plumbing, a model licence
-  confirmed, and the RAW step; the gain over SCUNet on a typical picture is small, the gain over NAFNet SIDD at high ISO is large because NAFNet fails.
-Honest summary: the gap to DxO-class tools that the competitor pages imply is not visible in this test. RAW-domain denoise is a modest improvement on
-shadows and fine texture over a good sRGB-domain denoiser, and a clear improvement over the NAFNet SIDD path. It is worth building only if the licences clear and
-if Heavy's cost can be paid (GPU or Core ML; not measured here). Limits of this test: 9 real files, one clean source for the synthetic set, synthetic noise that
-is Gaussian, no colour chart, SCUNet on 3 full real pictures (and 4 windows), no speed measurement of the GPU or Core ML routes.
+| Canon EOS R50 | 19.60 / 0.5256 | 19.62 / 0.5298 | 19.78 / 0.5398 | — |
+| Nikon D5600 | 19.84 / 0.5295 | 19.71 / 0.5152 | 19.87 / 0.5304 | — |
+| Sony FX3 | 21.03 / 0.3423 | 20.99 / 0.3319 | 21.01 / 0.3397 | — |
+| Fujifilm X-T10 | — | — | — | 30.61 / 0.8842 |
+| Sony RX1R | 22.28 / 0.6138 | 22.26 / 0.6066 | 22.30 / 0.6149 | — |
+| Panasonic S5 | 27.67 / 0.7749 | 27.71 / 0.7726 | 27.54 / 0.7749 | — |
+| Canon EOS Kiss X9 | 21.80 / 0.4230 | 21.69 / 0.4268 | 21.76 / 0.4240 | — |
+| Canon EOS 7D II | 22.48 / 0.5125 | 22.51 / 0.5247 | 22.48 / 0.5197 | — |
+| Fujifilm X70 | — | — | — | 20.57 / 0.4752 |
 
 ## Licences
 
-Nothing ships. State on 2026-11-30:
+| Sensor | RawForge release asset | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| Bayer | `ShadowWeightedL1.onnx` | 10,073,980 | `76a07047a33dba3fa27330cec483b43bb57ecb1c1f10db8d979355ce110e34c9` |
+| X-Trans | `xtrans_fixed_exposure_no_conditioning_400.onnx` | 9,996,092 | `51c47cfcda0170ebb8d83ee76b92748016cb81a85ab811ab92af1cd0e1a20f55` |
 
-* **RawNIND weights**: the README says "The weights are dual licensed GPL3 + CC-BY-4.0" and links Google
-  Drive; the repository is GPL-3.0. The author wrote on 2026-10-14 in another project's issue
-  (`storytold/lightcraft#1760`): "the RawNIND weights are dual-licensed GPL-3 and CC-BY-4.0, so you very much
-  can ship them in any software with no licensing issue so long as you mention the author". A third project
-  asked on 2026-11-10 (`trougnouf/rawnind_jddc#6`) for the licence to sit next to the weights and has had no
-  answer for twenty days. The darktable model repository lists these weights as GPL-3.0. What is missing: a
-  statement that CC-BY-4.0 alone is enough, that an independent implementation may load the weights, and
-  whether the dataset's CC BY-SA 4.0 reaches the weights. A draft comment is in the lane's scratch folder.
-* **RawForge TreeNet weights**: the code is MIT; the author answered "Yes, they are covered by the MIT license.
-  Please make use of them!" in `rymuelle/RawForge#15` (2026-11-08) for ShadowWeightedL1 and the X-Trans
-  model; nothing in the repository says so, and the training data (RawNIND, CC BY-SA 4.0, thanked in the
-  README) is not discussed. A draft issue is in the scratch folder.
-* **Training data**: RawNIND is CC BY-SA 4.0 (Dataverse). Whether a trained network is an adaptation of the images under
-  share-alike is unsettled. The paper adds 561 clean Bayer images from raw.pixls.us (CC0 per sample) and
-  11,815 clean Bayer images from the authors' collection for pre-training.
+Ryan Mueller (rymuelle) confirmed the MIT licence on 2026-11-08 in response to a question naming exactly
+these two files. “Yes, they are covered by the MIT license. Please make use of them!”
+[RawForge issue #15](https://github.com/rymuelle/RawForge/issues/15#issuecomment-6728062172)
+
+LocalSR downloads both files directly from the author's
+[`onnx_v1.0.0` release](https://github.com/rymuelle/RawForge/releases/tag/onnx_v1.0.0) and
+checks their size and SHA-256. LocalSR does not redistribute them. Mirroring would need the
+training-data question settled first.
+
+TreeNet by Ryan Mueller (RawForge), MIT; trained on RawNIND (CC BY-SA 4.0)
+
+The [RawForge README](https://github.com/rymuelle/RawForge#acknowledgments) thanks Benoit Brummer and
+Christophe De Vleeschouwer for the [Raw Natural Image Noise Dataset](https://doi.org/10.14428/DVN/DEQCIM)
+(RawNIND, Open Data @ UCLouvain, CC BY-SA 4.0) and the authors of
+[NAFNet](https://doi.org/10.48550/arXiv.2208.04677). Whether share-alike applies to the trained
+weights is unsettled.
 
 ## Train our own (fallback)
 
-Plan only; nothing is started. The decision follows the licence answers: if both authors confirm, the
-trained models are used and this stays a fallback; if RawNIND's weights stay unclear, this is the route.
+A possible future model with its own training and dataset evaluation.
 
 **Network.** A UtNet-class U-Net written by us (four poolings, LeakyReLU 0.2, channel width halved as in the
 paper's RGB variant, a PixelShuffle head for Bayer), at 14 to 55 GMAC/MP depending on width (the paper's Table II:
@@ -365,20 +338,9 @@ download, a day of wall time, 40 GB of disk during it.
 noise, detail, colour, and the synthetic benchmark. A model that does not beat "LibRaw then NAFNet or SCUNet" on
 those numbers is not shipped.
 
-## What the window needs (for the designer)
+## Desktop
 
-Not built. When a model is cleared:
-
-* One row in the Fix list of a **RAW photo only** (hidden for JPEG, PNG, TIFF, HEIC, video), named for what it
-  does, for example `RAW noise`, with the Labs tag until it has been seen on more cameras.
-* Values: off, and a strength. For TreeNet the author's CLI has `lumi` and `chroma` blends from 0 to 1; if the
-  model is UtNet2 there is no strength, so the row is an on/off. The popover for a strength is the slider row
-  Low light uses.
-* **Noise** row: when RAW noise is on for a RAW photo, the Noise fix is off and says "done in RAW"; when the
-  file is not RAW the RAW row is absent.
-* States: "needs <model> (N MB)" with the download on Start like any model; "this camera is not supported yet"
-  for an X-Trans file with no X-Trans model, a file with no colour matrix or a file over 60 MP, shown in
-  the Plan sheet as the ordinary develop; a note on the result saying the denoise ran in RAW.
-* The compare view and patch preview show the effect only after Start until the crop path in "Preview" exists.
-* Suggested copy for the row's help: "Cleans the sensor data before the photo is developed. Works on camera RAW
-  files only and replaces the Noise fix for them."
+RAW noise is a Labs row in Clean up for camera RAW photos. It has the same tick control as
+other steps. The speed row reports windows while processing, and the ordinary model
+download summary includes both weights. The finished result shows the denoised photo.
+Dedicated controls are covered by the separate RAW denoise UI spec.

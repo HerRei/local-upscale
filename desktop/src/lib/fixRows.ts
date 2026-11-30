@@ -104,6 +104,7 @@ export function choiceShown(
 /** Steps whose Fix row is ticked by an entry in `settings.step_stages`. */
 export const STEP_ROWS = new Set<string>([
   'stabilise',
+  'raw_denoise',
   'remove',
   'repair',
   'dereflect',
@@ -123,6 +124,17 @@ export const LOWLIGHT_STEP = 'lowlight';
 export const LOWLIGHT_FEATURE = 'image_lowlight';
 export const LOWLIGHT_PARAM = 'lowlight_strength';
 export const LOWLIGHT_DEFAULT = 0.5;
+export const RAW_DENOISE_STEP = 'raw_denoise';
+/**
+ * The Bayer model RAW denoise ticks at Quick and at Best (TreeNet, RawForge's ShadowWeightedL1).
+ * The engine takes TreeNet X-Trans from the same folder for Fujifilm X-Trans files.
+ */
+export const RAW_DENOISE_MODEL = 'rawdenoise_treenet';
+
+/** The catalog model RAW denoise's row ticks: TreeNet, when the catalog has it. */
+export function rawDenoiseModel(models: readonly CatalogModel[]): CatalogModel | undefined {
+  return available(models).find((model) => model.model_id === RAW_DENOISE_MODEL);
+}
 
 /** The catalog model that serves the Low light step (purpose `lowlight`). */
 export function lowLightModel(models: readonly CatalogModel[]): CatalogModel | undefined {
@@ -406,7 +418,7 @@ export const SETTING_ROWS: Record<string, keyof UiSettings> = {
   [AUDIO_STEP]: 'video_clean_audio',
 };
 
-export const LABS_ROWS = new Set<string>(['deflicker', 'dereflect', 'lowlight']);
+export const LABS_ROWS = new Set<string>(['deflicker', 'dereflect', 'lowlight', 'raw_denoise']);
 
 const COMMON_ROWS = new Set<string>([
   'blur',
@@ -467,6 +479,12 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
         title:
           'Steadies shaky handheld video. The picture is enlarged a little so its moving edges stay out of view.',
         tip: 'Steadies shaky handheld video and crops the moving edges out slightly so the frame stays full. Rolling-shutter wobble stays.',
+      };
+    case 'raw_denoise':
+      return {
+        label: 'RAW noise',
+        title: 'Cleans the sensor data of a camera RAW file before the photo is developed.',
+        tip: 'Cleans sensor noise before a camera RAW file is developed, helping preserve shadow detail.',
       };
     case 'remove':
       return {

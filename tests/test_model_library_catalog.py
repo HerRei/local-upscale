@@ -36,6 +36,9 @@ def test_every_catalog_model_has_a_role_and_a_stage() -> None:
         if ModelPurpose.DIAGNOSIS in model.purposes:
             assert model.stage_kind == "diagnosis" and not model.fixes and not model.content
             continue
+        if ModelPurpose.RAWDENOISE in model.purposes:
+            assert model.stage_kind == "rawdenoise" and not model.fixes and not model.content
+            continue
         assert model.stage_kind in {"upscale", "deblock", "restore", "face_restore"}, model.model_id
         if model.native_scale > 1:
             assert model.stage_kind in {"upscale", "face_restore"}
@@ -74,6 +77,16 @@ def test_rights_status_is_separate_from_support_tier() -> None:
     assert lowlight["automated_download_allowed"] is True and lowlight["preset_eligible"] is False
     assert lowlight["purposes"] == ["lowlight"] and lowlight["stage"] == "lowlight"
 
+    # RAW denoise is a Labs step too; its models are MIT and verified, and never a preset pick.
+    for model_id in (
+        "rawdenoise_treenet",
+        "rawdenoise_treenet_xtrans",
+    ):
+        rawdenoise = by_id[model_id]
+        assert rawdenoise["support_tier"] == "labs" and rawdenoise["rights_status"] == "verified"
+        assert rawdenoise["preset_eligible"] is False and rawdenoise["stage"] == "rawdenoise"
+        assert rawdenoise["purposes"] == ["rawdenoise"]
+
     for entry in manifest["models"]:
         assert entry["display_name"] and " — " not in entry["display_name"]
         assert "4x" not in entry["display_name"]
@@ -84,6 +97,7 @@ def test_rights_status_is_separate_from_support_tier() -> None:
             "deblock",
             "restore",
             "face_restore",
+            "rawdenoise",
             "background",
             "inpaint",
             "lowlight",

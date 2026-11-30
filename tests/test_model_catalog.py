@@ -86,15 +86,17 @@ def test_catalog_has_all_curated_models():
         "migan",
         "cidnet_lowlight",
         "localsr_faces_x1",
+        "rawdenoise_treenet",
+        "rawdenoise_treenet_xtrans",
         "localsr_diagnosis_v2",
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 28
+    assert len(MODEL_CATALOG) == 30
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 28
-    assert len({model.filename for model in MODEL_CATALOG}) == 28
+    assert len({model.model_id for model in MODEL_CATALOG}) == 30
+    assert len({model.filename for model in MODEL_CATALOG}) == 30
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -167,9 +169,12 @@ def test_catalog_attributes_and_integrity():
     for model in MODEL_CATALOG:
         assert isinstance(model.model_id, str) and len(model.model_id) > 0
         assert isinstance(model.name, str) and len(model.name) > 0
-        # Checkpoints load through Spandrel; Dust & scratches and Photo Check are ONNX graphs.
+        # Checkpoints load through Spandrel; Dust & scratches, Photo Check and RAW denoise are
+        # ONNX graphs.
         assert isinstance(model.filename, str) and model.filename.endswith(
-            (".onnx",) if model.stage_kind in {"inpaint", "diagnosis"} else (".pth", ".safetensors")
+            (".onnx",)
+            if model.stage_kind in {"inpaint", "diagnosis", "rawdenoise"}
+            else (".pth", ".safetensors")
         )
         assert isinstance(model.description, str) and len(model.description) > 0
         assert model.size_bytes > 0
@@ -793,6 +798,8 @@ def test_specialist_models_stay_out_of_the_presets():
         "localsr_diagnosis_v2",
         "localsr_anime_x4_v1",
         "localsr_illustration_x4_v1",
+        "rawdenoise_treenet",
+        "rawdenoise_treenet_xtrans",
     }
     assert {model.model_id for model in MODEL_CATALOG if not model.preset_eligible} == expected
 
