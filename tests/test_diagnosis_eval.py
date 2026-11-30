@@ -362,3 +362,67 @@ def test_fit_with_a_model_writes_its_calibration_entry_and_keeps_the_rules(tmp_p
     # The curve's level boundaries fall between the label groups' raw readings (red / 255).
     assert 25 / 255 < knots[1][0] < 90 / 255 < knots[2][0] < 150 / 255 < knots[3][0] < 230 / 255
     assert written["network_fitted"][sha256]["data"]["pictures"] == 24
+
+
+def test_fit_for_jpeg_alone_refits_its_part_and_keeps_the_noise_part(tmp_path):
+    rng = np.random.default_rng(3)
+    base = np.kron(rng.integers(40, 200, (16, 16, 3)), np.ones((16, 16, 1))).astype(np.uint8)
+    items = []
+    for k, (quality, level) in enumerate(
+        [(95, "none")] * 6 + [(80, "slight")] * 6 + [(50, "clear")] * 6 + [(15, "strong")] * 6
+    ):
+        path = tmp_path / f"p{k}.jpg"
+        Image.fromarray(base).save(path, quality=quality)
+        items.append(
+            {
+                "id": f"p{k}",
+                "file": path.name,
+                "scene": f"s{k % 6}",
+                "split": "tuning",
+                "set": "synthetic",
+                "labels": {"noise": "none", "jpeg": level},
+                "loo": {"noise": 0.0, "jpeg": (100 - quality) / 100},
+                "recipe": {"saves": [{"codec": "jpeg", "quality": quality}]},
+            }
+        )
+    assert evaluation.jpeg_qualities(items[0]["recipe"]) == [95]
+    assert evaluation.jpeg_qualities({"steps": [{"op": "jpeg", "quality": 30}]}) == [30]
+    assert evaluation.jpeg_qualities({"saves": [{"codec": "heic", "quality": 80}]}) == []
+    manifest = write_manifest(tmp_path, items, {"manifest": 1, "name": "tiny jpeg"})
+    out = tmp_path / "calibration.json"
+    code = evaluation.main(
+        [
+            "fit",
+            "--manifest",
+            str(manifest),
+            "--split",
+            "tuning",
+            "--defect",
+            "jpeg",
+            "--version",
+            "c9",
+            "--out",
+            str(out),
+        ]
+    )
+    assert code == 0
+    written = json.loads(out.read_text())
+    shipped = json.loads(evaluation.diagnosis.CALIBRATION_PATH.read_text())
+    assert written["calibration"] == "c9"
+    assert written["rules"]["noise"] == shipped["rules"]["noise"]
+    assert written["rules"]["jpeg"]["knots"] != shipped["rules"]["jpeg"]["knots"]
+    for key in ("margin", "noise_spread", "texture_ratio"):
+        assert written["sure"][key] == shipped["sure"][key]
+    assert written["fitted"]["defects"] == ["jpeg"]
+    assert written["fitted"]["noise_kept_from"] == shipped["calibration"]
+    assert written["fitted"]["data"]["pictures"] == 24
+    assert "noise_spearman_loo" not in written["fitted"]["on_fit_data"]
+    assert written["fitted_noise"] == shipped.get("fitted_noise", shipped["fitted"])
+    assert "/Users/" not in out.read_text()
+    evaluation.diagnosis.calibration_from(written)
+
+
+def test_the_ladder_report_skips_pictures_without_a_route():
+    item = {"id": "a", "scene": "s", "set": "synthetic", "labels": {}, "path": "a.png"}
+    report = evaluation.ladder_report([(item, payload(0.1, 0.1))])
+    assert report["monotone_steps"] == {"gauss": "0/0", "camera": "0/0", "jpeg": "0/0"}

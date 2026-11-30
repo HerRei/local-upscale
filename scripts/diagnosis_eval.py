@@ -8,9 +8,12 @@
              The raw readings of every picture in a manifest, kept in a cache (JSON lines)
              that later runs resume from.
     fit      --manifest FILE [--cache FILE] [--out FILE] [--model FILE --sha256 HEX]
+             [--split NAME] [--version ID] [--defect jpeg]
              Fits the calibration on the manifest's `fit` split and writes it, with a record
              of the data and the command that made it. One command refits it. With a model,
-             fits that network's entry (curves, variance bands) and keeps the rest.
+             fits that network's entry (curves, variance bands) and keeps the rest. With
+             --defect jpeg, refits only the JPEG curves, table weight and sure bands and keeps
+             the noise part as it is in the shipped file.
     gate     7.1|7.2 --manifest FILE [--cache FILE] [--calibration FILE] [--split NAME]
              The design's gates as checks with their pass marks; exits 1 when one fails.
     speed    PHOTO... [--repeat N] [--threads 2]
@@ -601,6 +604,14 @@ def fit_curve(
     return [[round(a, 4), round(b, 4)] for a, b in knots], errors
 
 
+def jpeg_qualities(recipe: dict[str, Any]) -> list[int]:
+    """The quality of every JPEG save in a recipe: the ladder's `steps` (op jpeg) or the bake's
+    `saves` (codec jpeg); other codecs do not count."""
+    steps = [s["quality"] for s in recipe.get("steps", []) if s.get("op") == "jpeg"]
+    saves = [s["quality"] for s in recipe.get("saves", []) if s.get("codec") == "jpeg"]
+    return [int(q) for q in steps + saves]
+
+
 def calibration_document(
     base: dict[str, Any], *, noise, jpeg, table, weight, sure
 ) -> dict[str, Any]:
@@ -751,13 +762,19 @@ def command_fit(args: argparse.Namespace) -> int:
     base = json.loads(diagnosis.CALIBRATION_PATH.read_text(encoding="utf-8"))
     boundaries = {k: float(v) for k, v in base["levels"].items()}
 
-    noise_items = [i for i in fit_items if "noise" in i["labels"]]
-    noise_raws = [float(np.median(records[i["id"]]["reading"]["noise"])) for i in noise_items]
-    rho = spearman(noise_raws, [i["loo"]["noise"] for i in noise_items])
-    print(f"  noise: Spearman against the leave-one-out label {rho:.4f}")
-    noise_knots, noise_errors = fit_curve(
-        noise_raws, [i["labels"]["noise"] for i in noise_items], boundaries
-    )
+    only_jpeg = args.defect == "jpeg"
+    if only_jpeg:
+        # The noise part (its curve and its sure bands) stays as it is in the base file.
+        rho, noise_errors = None, None
+        noise_knots = base["rules"]["noise"]["knots"]
+    else:
+        noise_items = [i for i in fit_items if "noise" in i["labels"]]
+        noise_raws = [float(np.median(records[i["id"]]["reading"]["noise"])) for i in noise_items]
+        rho = spearman(noise_raws, [i["loo"]["noise"] for i in noise_items])
+        print(f"  noise: Spearman against the leave-one-out label {rho:.4f}")
+        noise_knots, noise_errors = fit_curve(
+            noise_raws, [i["labels"]["noise"] for i in noise_items], boundaries
+        )
 
     jpeg_items = [i for i in fit_items if "jpeg" in i["labels"] and i["set"] != "failure-case"]
     jpeg_raws = [float(np.median(records[i["id"]]["reading"]["jpeg"])) for i in jpeg_items]
@@ -768,8 +785,7 @@ def command_fit(args: argparse.Namespace) -> int:
     single = [
         i
         for i in jpeg_items
-        if records[i["id"]]["quality"] is not None
-        and len([s for s in i["recipe"].get("steps", []) if s["op"] == "jpeg"]) == 1
+        if records[i["id"]]["quality"] is not None and len(jpeg_qualities(i["recipe"])) == 1
     ]
     table_raws = [100.0 - records[i["id"]]["quality"] for i in single]
     table_knots, table_errors = fit_curve(
@@ -810,7 +826,8 @@ def command_fit(args: argparse.Namespace) -> int:
     # picture gets a sure finding at most 2 % of the time and a sure level two off at most 2 %.
     labelled_rows_items = [i for i in fit_items if i["set"] != "failure-case"]
     report: dict[str, Any] = {}
-    for margin in (0.02, 0.03, 0.05):
+    margins = (float(base["sure"]["margin"]),) if only_jpeg else (0.02, 0.03, 0.05)
+    for margin in margins:
         candidate = {"margin": margin}
         total = 0.0
         for name, grid in (
@@ -830,6 +847,8 @@ def command_fit(args: argparse.Namespace) -> int:
                 },
             ),
         ):
+            if only_jpeg and name == "noise":
+                continue
             keys = list(grid)
             best = None
             for values in np.array(np.meshgrid(*[grid[k] for k in keys])).T.reshape(-1, len(keys)):
@@ -865,17 +884,15 @@ def command_fit(args: argparse.Namespace) -> int:
         if not report or total > report["total"]:
             report = {"total": total, "candidate": candidate}
     chosen = report["candidate"]
-    sure = {
-        k: chosen[k]
-        for k in (
-            "margin",
-            "noise_spread",
-            "jpeg_spread",
-            "table_below",
-            "table_above",
-            "texture_ratio",
-        )
-    }
+    sure_keys = ("margin", "noise_spread", "jpeg_spread", "table_below", "table_above")
+    sure_keys += ("texture_ratio",)
+    if only_jpeg:
+        sure = {
+            **base["sure"],
+            **{k: chosen[k] for k in ("jpeg_spread", "table_below", "table_above")},
+        }
+    else:
+        sure = {k: chosen[k] for k in sure_keys}
     document = calibration_document(
         base,
         noise=noise_knots,
@@ -885,8 +902,12 @@ def command_fit(args: argparse.Namespace) -> int:
         sure=sure,
     )
     document["calibration"] = args.version
+    if only_jpeg:
+        # What the noise part came from stays on record beside the new fit.
+        document["fitted_noise"] = base.get("fitted_noise", base.get("fitted"))
     document["fitted"] = {
         "date": dt.date.today().isoformat(),
+        **({"defects": ["jpeg"], "noise_kept_from": base["calibration"]} if only_jpeg else {}),
         "command": portable("scripts/diagnosis_eval.py " + " ".join(sys.argv[1:])),
         "data": {
             "manifest": portable(str(manifest)),
@@ -899,10 +920,16 @@ def command_fit(args: argparse.Namespace) -> int:
         },
         "anchors": header.get("anchors"),
         "on_fit_data": {
-            "noise_spearman_loo": round(rho, 4),
+            **({} if only_jpeg else {"noise_spearman_loo": round(rho, 4)}),
             "jpeg_spearman_loo": round(rho_jpeg, 4),
-            "level_error": {"noise": noise_errors, "jpeg": jpeg_errors, "table": table_errors},
-            "sure": {k: chosen[f"{k}_counts"] for k in ("noise", "jpeg")},
+            "level_error": {
+                **({} if only_jpeg else {"noise": noise_errors}),
+                "jpeg": jpeg_errors,
+                "table": table_errors,
+            },
+            "sure": {
+                k: chosen[f"{k}_counts"] for k in (("jpeg",) if only_jpeg else ("noise", "jpeg"))
+            },
         },
     }
     diagnosis.calibration_from(document)
@@ -952,10 +979,7 @@ def gate_71(
                 result[f"{name}_spearman_loo_{group}_scenes"] = round(value, 4)
     jpeg_rows = [(i, p) for i, p in main if "jpeg" in i.get("labels", {}) and "recipe" in i]
     if len(jpeg_rows) >= 3:
-        lowest = [
-            min([s["quality"] for s in i["recipe"].get("steps", []) if s["op"] == "jpeg"] or [100])
-            for i, _ in jpeg_rows
-        ]
+        lowest = [min(jpeg_qualities(i["recipe"]) or [100]) for i, _ in jpeg_rows]
         result["jpeg_spearman_quality"] = round(
             spearman(
                 [p["defects"]["jpeg"]["severity"] for _, p in jpeg_rows], [-q for q in lowest]
@@ -988,7 +1012,8 @@ def ladder_report(rows: list[tuple[dict[str, Any], dict[str, Any] | None]]) -> d
     """Monotonicity along each synthetic ladder, texture read as noise, and the JPEG routes."""
     by_scene: dict[str, dict[str, dict[str, Any]]] = {}
     for item, p in rows:
-        if p is not None:
+        # A set without ladders (whole baked pictures) has no routes: nothing to step along.
+        if p is not None and item.get("route"):
             by_scene.setdefault(item["scene"], {})[item["route"]] = {"item": item, "p": p}
     steps = {"gauss": 0, "gauss_up": 0, "camera": 0, "camera_up": 0, "jpeg": 0, "jpeg_up": 0}
     for routes in by_scene.values():
@@ -1288,6 +1313,12 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--out", default=str(diagnosis.CALIBRATION_PATH))
             p.add_argument("--split", default="fit")
             p.add_argument("--version", default="c1")
+            p.add_argument(
+                "--defect",
+                choices=("jpeg",),
+                help="refit only this defect's part of the calibration; the rest stays as in "
+                "the shipped file",
+            )
     speed = sub.add_parser("speed")
     speed.add_argument("photos", nargs="+")
     speed.add_argument("--repeat", type=int, default=7)
