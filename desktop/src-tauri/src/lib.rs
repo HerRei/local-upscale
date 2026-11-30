@@ -42,6 +42,7 @@ mod protocol;
 mod queue_timing;
 mod repair_mask;
 mod results;
+mod run_report;
 mod settings;
 mod state;
 mod stay_awake;
@@ -185,19 +186,13 @@ pub fn run() {
         }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = &event {
-            let files = urls
+            let paths = urls
                 .iter()
                 .filter_map(|url| url.to_file_path().ok())
-                .map(|path| path.to_string_lossy().into_owned())
                 .collect::<Vec<_>>();
-            if !files.is_empty() {
-                enqueue_launch_intent(
-                    app,
-                    LaunchIntent {
-                        files,
-                        ..LaunchIntent::default()
-                    },
-                );
+            if !paths.is_empty() {
+                // A run file (`launch::RUN_FILE_EXTENSION`) opens as the request it holds.
+                enqueue_launch_intent(app, launch::intent_for_opened_paths(&paths));
             }
         }
         #[cfg(target_os = "macos")]
@@ -278,12 +273,14 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
             );
             if !initial_intent.is_empty() {
                 state.grants.grant_launch_files(&initial_intent.files);
+                run_report::handle_launch(&state, &initial_intent);
                 lock(&state.launch_intents)?.push(initial_intent.clone());
             }
             #[cfg(target_os = "macos")]
             if let Ok(mut early) = EARLY_OPEN_INTENTS.lock() {
                 for intent in early.iter() {
                     state.grants.grant_launch_files(&intent.files);
+                    run_report::handle_launch(&state, intent);
                 }
                 lock(&state.launch_intents)?.append(&mut early);
             }
@@ -530,6 +527,7 @@ fn enqueue_launch_intent(app: &tauri::AppHandle, intent: LaunchIntent) {
         return;
     };
     state.grants.grant_launch_files(&intent.files);
+    run_report::handle_launch(&state, &intent);
     if let Ok(mut pending) = state.launch_intents.lock() {
         pending.push(intent);
     }

@@ -111,6 +111,8 @@ pub struct AppState {
     pub download_sequence: AtomicU64,
     pub download_file_locks: Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>,
     pub launch_intents: Mutex<Vec<LaunchIntent>>,
+    /// The output folders that launches asked for (`run_report.rs`).
+    pub run_outputs: crate::run_report::RunOutputs,
     /// Set when no settings file existed at launch: the first device report
     /// then replaces the CPU default with the computer's GPU.
     pub choose_device: AtomicBool,
@@ -234,6 +236,7 @@ impl AppState {
             download_sequence: AtomicU64::new(0),
             download_file_locks: Mutex::new(HashMap::new()),
             launch_intents: Mutex::new(Vec::new()),
+            run_outputs: crate::run_report::RunOutputs::default(),
             choose_device: AtomicBool::new(first_run),
             startup_notices: Mutex::new(notices),
             programs,

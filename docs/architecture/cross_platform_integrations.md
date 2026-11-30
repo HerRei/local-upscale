@@ -7,8 +7,12 @@ access. The inference worker remains a separate Python process.
 
 ## Entry points
 
-`desktop/src-tauri/src/launch.rs` parses files, folders, `--preset`, `--recipe`
-and `--auto-start`. The single-instance plugin forwards later launches to the
+`desktop/src-tauri/src/launch.rs` parses files, folders, `--preset`, `--recipe`,
+`--auto-start`, `--output-dir` and `--result-file`, and reads a `*.localsr-run` file (the same
+request as JSON, for callers that cannot pass arguments; macOS delivers opened files as events
+and `RunEvent::Opened` does the same). `run_report.rs` keeps the result file up to date and
+remembers per-file output folders. The Lightroom Classic and Photoshop plugins use these:
+[design](../design/adobe-plugins.md). The single-instance plugin forwards later launches to the
 existing window. When that fails on Linux because the instance holding the D-Bus
 name does not take the call (it died during it, #203), `hand_off.rs` starts the
 executable again in place once instead of building the app a second time in the

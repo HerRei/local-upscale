@@ -1,0 +1,33 @@
+body {
+  color: var(--uxpdr-foreground, #c4c4c4);
+  font-size: 12px;
+  padding: 8px 12px;
+}
+h3 {
+  margin: 0 0 4px;
+}
+label {
+  display: block;
+  margin: 10px 0 2px;
+}
+select,
+input {
+  width: 100%;
+}
+.row {
+  display: flex;
+  gap: 6px;
+  margin: 12px 0 8px;
+}
+button {
+  flex: 1;
+}
+progress {
+  width: 100%;
+}
+.hint {
+  opacity: 0.8;
+}
+#problems {
+  padding-left: 16px;
+}

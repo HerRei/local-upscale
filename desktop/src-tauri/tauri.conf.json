@@ -101,6 +101,17 @@
         "description": "Video that can be enhanced by LocalSR Labs",
         "role": "Editor",
         "rank": "Alternate"
+      },
+      {
+        "ext": ["localsr-run"],
+        "name": "LocalSR run request",
+        "description": "A request for LocalSR to process files, written by a plugin",
+        "role": "Viewer",
+        "rank": "Default",
+        "exportedType": {
+          "identifier": "com.localsr.run-request",
+          "conformsTo": ["public.json"]
+        }
       }
     ],
     "windows": {

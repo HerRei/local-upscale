@@ -1,0 +1,64 @@
+local H = require 'harness'
+local Paths = require 'Paths'
+local test, eq = H.test, H.eq
+
+test('absolute paths in both styles', function()
+  for _, path in ipairs({ '/Users/a/b.tif', 'C:\\Users\\a', 'C:/Users/a', '\\\\server\\share\\a' }) do
+    eq(Paths.isAbsolute(path), true, path)
+  end
+  for _, path in ipairs({ 'a.tif', './a.tif', 'C:a.tif', '' }) do
+    eq(Paths.isAbsolute(path), false, path)
+  end
+  eq(Paths.isAbsolute(nil), false)
+end)
+
+test('join keeps the style of the folder and does not double the separator', function()
+  eq(Paths.join('/tmp/run/', 'a.tif'), '/tmp/run/a.tif')
+  eq(Paths.join('C:\\Users\\me\\Temp', 'a.tif'), 'C:\\Users\\me\\Temp\\a.tif')
+  eq(Paths.join('C:\\Temp\\', 'a.tif'), 'C:\\Temp\\a.tif')
+end)
+
+test('folder, leaf name and extension', function()
+  eq(Paths.folderOf('/a/b/c.tif'), '/a/b')
+  eq(Paths.folderOf('C:\\a\\b\\c.tif'), 'C:\\a\\b')
+  eq(Paths.leafName('C:\\a\\b\\c.TIF'), 'c.TIF')
+  eq(Paths.extension('/a/b/c.TIF'), 'tif')
+  eq(Paths.extension('/a/b/noext'), '')
+end)
+
+test('paths compare like the file system on each platform', function()
+  eq(Paths.same('C:\\Temp\\A.tif', 'c:/temp/a.tif'), true)
+  eq(Paths.same('/tmp/A.tif', '/tmp/a.tif'), false)
+  eq(Paths.same('/tmp//a.tif', '/tmp/a.tif'), true)
+end)
+
+test('safe file names', function()
+  eq(Paths.safeFileName('Holiday: 1/2.psd'), 'Holiday_ 1_2')
+  eq(Paths.safeFileName('   ...  '), 'photo')
+  eq(Paths.safeFileName(nil), 'photo')
+  H.truthy(#Paths.safeFileName(string.rep('x', 500)) <= 120)
+end)
+
+test('macOS quoting keeps spaces, dollar signs, backticks and single quotes inert', function()
+  eq(Paths.quote('/Users/me/My Photos/a.localsr-run', 'mac'), "'/Users/me/My Photos/a.localsr-run'")
+  eq(Paths.quote("/Users/me/it's $HOME `x`/a", 'mac'), "'/Users/me/it'\\''s $HOME `x`/a'")
+  eq(Paths.quote('/a/ü ö/a', 'mac'), "'/a/ü ö/a'")
+end)
+
+test('Windows quoting uses double quotes and refuses what cmd.exe would act on', function()
+  eq(Paths.quote('C:\\Users\\me\\My Temp\\a.localsr-run', 'win'), '"C:\\Users\\me\\My Temp\\a.localsr-run"')
+  eq(Paths.quote('C:\\a & b (1)\\x^y.localsr-run', 'win'), '"C:\\a & b (1)\\x^y.localsr-run"')
+  local value, message = Paths.quote('C:\\100%\\a', 'win')
+  eq(value, nil)
+  H.truthy(message:find('percent'))
+  eq((Paths.quote('C:\\a"b', 'win')), nil)
+end)
+
+test('quoting refuses empty paths and control characters on both platforms', function()
+  for _, platform in ipairs({ 'mac', 'win' }) do
+    eq((Paths.quote('', platform)), nil)
+    eq((Paths.quote('/a\nb', platform)), nil)
+    eq((Paths.quote('/a\0b', platform)), nil)
+    eq((Paths.quote(nil, platform)), nil)
+  end
+end)

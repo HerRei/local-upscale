@@ -1,0 +1,47 @@
+local H = require 'harness'
+local Recipes = require 'Recipes'
+local Results = require 'Results'
+local test, eq = H.test, H.eq
+
+test('where LocalSR keeps its settings', function()
+  eq(Recipes.settingsPath('mac', '/Users/me'), '/Users/me/Library/Application Support/LocalSR/next/settings.json')
+  eq(Recipes.settingsPath('win', 'C:\\Users\\me'), 'C:\\Users\\me\\AppData\\Local\\LocalSR\\next\\settings.json')
+  eq(Recipes.settingsPath('linux', '/home/me'), nil)
+end)
+
+test('recipe names: in order, once each, only those LocalSR can match', function()
+  local text = '{"schema_version":2,"ui":{"output_directory":"/x"},"recipes":[{"name":"Portraits","id":"1"},{"name":" Scans "},{"name":"Portraits"},{"name":""},{"id":"no-name"},{"name":"' .. string.rep('y', 61) .. '"}, null, 4]}'
+  eq(Recipes.names(text), { 'Portraits', 'Scans' })
+end)
+
+test('settings that cannot be read give no recipes', function()
+  eq(Recipes.names('not json'), {})
+  eq(Recipes.names('{}'), {})
+  eq(Recipes.names('{"recipes": 4}'), {})
+  eq(Recipes.names('null'), {})
+end)
+
+test('the picker starts with the app settings and the presets', function()
+  local choices = Recipes.choices({ 'A', 'B' })
+  local ids = {}
+  for _, choice in ipairs(choices) do ids[#ids + 1] = choice.id end
+  eq(ids, { 'app', 'preset:quick', 'preset:best', 'recipe:A', 'recipe:B' })
+  eq(choices[4], { id = 'recipe:A', title = 'A', kind = 'recipe', value = 'A' })
+end)
+
+test('Lightroom takes JPEG, PNG, TIFF, PSD and DNG results, not WebP', function()
+  for _, name in ipairs({ 'a.png', 'a.PNG', 'a.jpg', 'a.jpeg', 'a.tif', 'a.tiff', 'a.psd', 'a.dng' }) do
+    eq(Results.isImportable('/o/' .. name), true, name)
+  end
+  for _, name in ipairs({ 'a.webp', 'a.avif', 'a.jp2', 'a' }) do
+    eq(Results.isImportable('/o/' .. name), false, name)
+  end
+  H.truthy(Results.unsupportedMessage('/o/a.webp'):find('WEBP'))
+end)
+
+test('a result belongs to the input whose path it names, on either platform', function()
+  local inputs = { { path = 'C:\\Temp\\a.tif', id = 1 }, { path = '/tmp/b.tif', id = 2 } }
+  eq(Results.inputFor(inputs, 'c:/temp/A.tif').id, 1)
+  eq(Results.inputFor(inputs, '/tmp/b.tif').id, 2)
+  eq(Results.inputFor(inputs, '/tmp/B.tif'), nil)
+end)

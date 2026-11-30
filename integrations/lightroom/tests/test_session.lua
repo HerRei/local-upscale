@@ -1,0 +1,208 @@
+local H = require 'harness'
+local Json = require 'Json'
+local Session = require 'Session'
+local test, eq = H.test, H.eq
+
+-- A stand-in for Lightroom, the file system and LocalSR, with a log of what was asked.
+local function world(options)
+  options = options or {}
+  local files, log, time = {}, {}, 0
+  local w = { files = files, log = log, imported = {} }
+  local host_step = 0
+  local deps = {
+    platform = options.platform or 'mac',
+    createSessionFolder = function() log[#log + 1] = 'folder'; return '/tmp/LocalSR-1' end,
+    prepareInputs = function(photos, source, folder)
+      log[#log + 1] = 'prepare ' .. source
+      local inputs = {}
+      for _, photo in ipairs(photos) do
+        local path = source == 'original' and photo.path or (folder .. '/' .. photo.name .. '.tif')
+        files[path] = 'tiff'
+        inputs[#inputs + 1] = { photo = photo, path = path, originalFolder = photo.folder, temporary = source ~= 'original' }
+      end
+      return inputs, options.prepareProblems
+    end,
+    writeText = function(path, text) log[#log + 1] = 'write ' .. path; files[path] = text; return true end,
+    readText = function(path) return files[path] end,
+    deleteFile = function(path) log[#log + 1] = 'delete ' .. path; files[path] = nil end,
+    execute = function(command)
+      log[#log + 1] = 'execute ' .. command
+      if options.exit ~= nil then return options.exit end
+      if options.host ~= 'silent' then
+        for path, text in pairs(files) do
+          if path:find('%.localsr%-run$') then w.request = Json.decode(text) end
+        end
+      end
+      return 0
+    end,
+    importResult = function(photo, path, stack)
+      log[#log + 1] = 'import ' .. path .. (stack and ' stacked' or '')
+      if options.importFails then return false, 'Lightroom said no' end
+      w.imported[#w.imported + 1] = { photo = photo, path = path, stack = stack }
+      return true
+    end,
+    sleep = function(seconds)
+      time = time + seconds
+      if not w.request then return end
+      host_step = host_step + 1
+      local function entries(final)
+        local items = {}
+        for index, file in ipairs(w.request.files) do
+          local source = type(file) == 'table' and file.path or file
+          local dir = type(file) == 'table' and file.output_dir or w.request.output_dir
+          local name = source:match('([^/]*)%.%w+$')
+          if final then
+            if options.failSecond and index == 2 then
+              items[#items + 1] = { source = source, status = 'failed', progress = 0, output = '', error = 'Out of memory', partial = false }
+            else
+              items[#items + 1] = { source = source, status = 'completed', progress = 100, output = dir .. '/' .. name .. '_upscaled_4x.' .. (options.extension or 'png'), error = '', partial = false }
+            end
+          else
+            items[#items + 1] = { source = source, status = host_step == 1 and 'waiting' or 'running', progress = 50, output = '', error = '', partial = false }
+          end
+        end
+        return items
+      end
+      local state = host_step == 1 and 'waiting' or (host_step == 2 and 'running' or 'finished')
+      files[w.request.result_file] = Json.encode({ version = 1, state = state, items = entries(host_step >= 3) })
+    end,
+    now = function() return time end,
+    progress = {
+      setCaption = function(text) log[#log + 1] = 'caption ' .. text end,
+      setPortion = function(done, total) log[#log + 1] = 'portion ' .. done .. '/' .. total end,
+      isCanceled = function()
+        w.polls = (w.polls or 0) + 1
+        return options.cancelAfter ~= nil and w.polls > options.cancelAfter
+      end,
+    },
+  }
+  w.deps = deps
+  return w
+end
+
+local photos = {
+  { name = 'IMG_0001', path = '/Users/me/2026/IMG_0001.dng', folder = '/Users/me/2026' },
+  { name = 'IMG_0002', path = '/Users/me/2027/IMG_0002.dng', folder = '/Users/me/2027' },
+}
+
+local function run(w, extra)
+  local options = { photos = photos, source = 'edits', placement = 'beside', stack = true, choice = { kind = 'preset', value = 'best' }, appPath = '', poll = 1, ackTimeout = 5 }
+  for key, value in pairs(extra or {}) do options[key] = value end
+  return Session.run(w.deps, options)
+end
+
+local function has(log, prefix)
+  for _, line in ipairs(log) do if line:sub(1, #prefix) == prefix then return true end end
+  return false
+end
+
+test('each result is saved in the folder of its original, imported and stacked, and our copies go', function()
+  local w = world()
+  local result = run(w)
+  eq(result.outcome, 'finished')
+  eq(result.imported, 2)
+  eq(result.message, '2 of 2 photos enhanced.')
+  eq(result.problems, {})
+  eq(w.request.files, {
+    { path = '/tmp/LocalSR-1/IMG_0001.tif', output_dir = '/Users/me/2026' },
+    { path = '/tmp/LocalSR-1/IMG_0002.tif', output_dir = '/Users/me/2027' },
+  })
+  eq(w.request.preset, 'best')
+  eq(w.request.result_file, '/tmp/LocalSR-1/progress.localsr-result.json')
+  eq(w.imported[1].path, '/Users/me/2026/IMG_0001_upscaled_4x.png')
+  eq(w.imported[1].photo, photos[1])
+  eq(w.imported[1].stack, true)
+  eq(w.imported[2].photo, photos[2])
+  eq(w.files['/tmp/LocalSR-1/IMG_0001.tif'], nil)
+  eq(w.files['/tmp/LocalSR-1/request.localsr-run'], nil)
+  eq(w.files['/tmp/LocalSR-1/progress.localsr-result.json'], nil)
+  H.truthy(has(w.log, "execute open -a 'LocalSR' '/tmp/LocalSR-1/request.localsr-run'"))
+end)
+
+test('originals are never deleted, and a results folder turns stacking off', function()
+  local w = world()
+  local result = run(w, { source = 'original', placement = 'folder', resultsFolder = '/Users/me/Pictures/LocalSR Results' })
+  eq(result.imported, 2)
+  eq(w.request.files[1], { path = '/Users/me/2026/IMG_0001.dng', output_dir = '/Users/me/Pictures/LocalSR Results' })
+  eq(w.imported[1].stack, false)
+  eq(w.imported[1].path, '/Users/me/Pictures/LocalSR Results/IMG_0001_upscaled_4x.png')
+  for _, line in ipairs(w.log) do
+    H.truthy(not line:find('delete /Users/me/2026'), line)
+  end
+end)
+
+test('on Windows the command goes through start', function()
+  local w = world({ platform = 'win' })
+  run(w)
+  H.truthy(has(w.log, 'execute "start "" "/tmp/LocalSR-1/request.localsr-run""'))
+end)
+
+test('a failed photo is explained and the others still come in', function()
+  local w = world({ failSecond = true })
+  local result = run(w)
+  eq(result.imported, 1)
+  eq(result.message, '1 of 2 photos enhanced.')
+  eq(result.problems, { { source = '/tmp/LocalSR-1/IMG_0002.tif', message = 'Out of memory' } })
+end)
+
+test('a result in a format Lightroom cannot take is explained, not imported', function()
+  local w = world({ extension = 'webp' })
+  local result = run(w)
+  eq(result.imported, 0)
+  eq(#result.problems, 2)
+  H.truthy(result.problems[1].message:find('cannot import'))
+  eq(#w.imported, 0)
+end)
+
+test('an import that fails is reported against its photo', function()
+  local w = world({ importFails = true })
+  local result = run(w)
+  eq(result.imported, 0)
+  eq(result.problems[1].message, 'Lightroom said no')
+end)
+
+test('two virtual copies of one original are one file for LocalSR', function()
+  local w = world()
+  local copy = { name = 'IMG_0001', path = '/Users/me/2026/IMG_0001.dng', folder = '/Users/me/2026' }
+  local result = run(w, { photos = { photos[1], copy }, source = 'original' })
+  eq(#w.request.files, 1)
+  eq(result.imported, 1)
+end)
+
+test('photos that cannot be prepared are listed, and if none can be nothing is launched', function()
+  local w = world({ prepareProblems = { { source = '/v.mov', message = 'Videos are not sent to LocalSR from Lightroom.' } } })
+  local result = run(w, { photos = {} })
+  eq(result.outcome, 'nothing')
+  eq(result.problems[1].source, '/v.mov')
+  H.truthy(not has(w.log, 'execute'))
+end)
+
+test('if LocalSR cannot be opened nothing is waited for and no file is deleted', function()
+  local w = world({ exit = 1 })
+  local result = run(w)
+  eq(result.outcome, 'launch-failed')
+  H.truthy(result.message:find('could not be started'))
+  H.truthy(not has(w.log, 'delete'))
+end)
+
+test('a LocalSR that never answers ends the wait and leaves the files alone', function()
+  local w = world({ host = 'silent' })
+  local result = run(w)
+  eq(result.outcome, 'no-answer')
+  H.truthy(not has(w.log, 'delete'))
+end)
+
+test('stopping the wait keeps the files, because LocalSR may still be reading them', function()
+  local stopped = world({ cancelAfter = 2 })
+  local second = run(stopped)
+  eq(second.outcome, 'cancelled')
+  H.truthy(not has(stopped.log, 'delete'))
+end)
+
+test('the user is told the path is the problem when it cannot be quoted', function()
+  local w = world({ platform = 'win' })
+  w.deps.createSessionFolder = function() return 'C:\\100%\\run' end
+  local result = run(w)
+  eq(result.outcome, 'launch-failed')
+  H.truthy(result.message:find('percent'))
+end)

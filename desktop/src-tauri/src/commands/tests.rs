@@ -9951,3 +9951,48 @@ fn every_pinned_example_source_has_an_https_page() {
         assert!(example_source_page(id).is_ok(), "{id}");
     }
 }
+
+#[test]
+fn files_a_launch_gave_a_folder_are_saved_there_once_and_the_others_where_the_user_set() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(crate::paths::AppPaths::under(&root.join("app"))).unwrap();
+    let photo = root.join("photo.tif");
+    fs::write(&photo, b"x").unwrap();
+    let canonical = fs::canonicalize(&photo)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    {
+        let database = lock(&state.database).unwrap();
+        database
+            .insert_media("m", &canonical, "photo.tif", "image")
+            .unwrap();
+        database
+            .insert_media("other", "/in/other.tif", "other.tif", "image")
+            .unwrap();
+    }
+    let results = root.join("results");
+    state.grants.grant_output_folder(&results);
+    state.run_outputs.register_for_test(
+        &crate::run_report::Source::new(&photo.to_string_lossy()),
+        &results,
+    );
+    let mut input = input("upscale");
+    input.media_ids = vec!["m".into(), "other".into()];
+
+    let first = launch_output_directories(&state, &input).unwrap();
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        first["m"],
+        fs::canonicalize({
+            fs::create_dir_all(&results).unwrap();
+            &results
+        })
+        .unwrap()
+    );
+    // Used once.
+    input.media_ids = vec!["m".into()];
+    let again = launch_output_directories(&state, &input).unwrap();
+    assert!(again.is_empty());
+}

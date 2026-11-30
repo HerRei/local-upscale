@@ -59,6 +59,17 @@ pub struct ScratchRecord {
     pub scratch: PathBuf,
 }
 
+/// How one media's newest job stands (`Database::newest_jobs_since`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunJob {
+    pub status: String,
+    pub progress: f64,
+    pub output_path: String,
+    pub error: String,
+    /// The job was stopped and kept its finished part (`partial_json`).
+    pub partial: bool,
+}
+
 pub struct Database {
     connection: Connection,
     /// The scratch folders of the jobs that were unfinished when the host last stopped.
@@ -608,6 +619,35 @@ impl Database {
         let mut jobs = rows.collect::<Result<Vec<_>, _>>()?;
         crate::queue_timing::attach_typical_speeds(&mut jobs);
         Ok(jobs)
+    }
+
+    /// The newest visible job of each media that was queued at `since` (milliseconds since
+    /// the epoch) or later, by the media's path.
+    pub fn newest_jobs_since(&self, since: i64) -> AppResult<HashMap<String, RunJob>> {
+        let mut statement = self.connection.prepare(
+            "SELECT media.path, jobs.status, jobs.progress, jobs.output_path, jobs.error, jobs.partial_json != ''
+             FROM jobs JOIN media ON media.id = jobs.media_id
+             WHERE jobs.created_at >= ?1 AND jobs.hidden = 0
+             ORDER BY jobs.created_at ASC, jobs.rowid ASC",
+        )?;
+        let rows = statement.query_map([since], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                RunJob {
+                    status: row.get(1)?,
+                    progress: row.get(2)?,
+                    output_path: row.get(3)?,
+                    error: row.get(4)?,
+                    partial: row.get(5)?,
+                },
+            ))
+        })?;
+        let mut newest = HashMap::new();
+        for row in rows {
+            let (path, job) = row?;
+            newest.insert(path, job);
+        }
+        Ok(newest)
     }
 
     /// Queue jobs in one transaction, with the check that none of their media
@@ -1430,7 +1470,7 @@ fn set_aside(path: &Path) -> AppResult<PathBuf> {
 pub const CANNOT_REMOVE_RUNNING: &str =
     "Cannot remove while it is running. Cancel the run instead.";
 
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

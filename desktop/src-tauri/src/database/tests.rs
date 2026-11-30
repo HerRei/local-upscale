@@ -1258,3 +1258,39 @@ fn old_databases_gain_the_paint_columns() {
     assert_eq!((media.repair_marks, media.repair_rev), (0, 0));
     assert_eq!(reopened.repair_strokes("m1").unwrap().as_deref(), Some(""));
 }
+
+#[test]
+fn newest_jobs_since_reports_only_work_queued_after_the_request() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("a", "/p/a.tif", "a", "image").unwrap();
+    db.insert_media("b", "/p/b.tif", "b", "image").unwrap();
+    db.insert_job("old", "a", "{}").unwrap();
+    db.finish_job("old", "completed", "/out/old.png", "")
+        .unwrap();
+    // The request is later than the old job.
+    let since = now_millis() + 1;
+    assert!(db.newest_jobs_since(since).unwrap().is_empty());
+
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    db.insert_job("first", "a", "{}").unwrap();
+    db.finish_job("first", "failed", "", "boom").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    db.insert_job("second", "a", "{}").unwrap();
+    db.set_job_status("second", "running").unwrap();
+    db.insert_job("only", "b", "{}").unwrap();
+    db.connection
+        .execute(
+            "UPDATE jobs SET partial_json='{\"tiles\":3}' WHERE id='only'",
+            [],
+        )
+        .unwrap();
+
+    let newest = db.newest_jobs_since(since).unwrap();
+    assert_eq!(newest.len(), 2);
+    // The newest job of a file wins over the failed one before it.
+    assert_eq!(newest["/p/a.tif"].status, "running");
+    assert!(!newest["/p/a.tif"].partial);
+    assert_eq!(newest["/p/b.tif"].status, "queued");
+    assert!(newest["/p/b.tif"].partial);
+}

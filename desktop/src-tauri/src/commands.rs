@@ -1772,6 +1772,8 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
 
     let output_directory = prepare_output_directory(state, &input.output_directory)?;
     check_output_room(&output_directory, &input, platform_path_limit())?;
+    // Files that a launch (a plugin) asked to be saved in a folder of their own go there.
+    let launch_folders = launch_output_directories(state, &input)?;
     let selection = resolve_model_selection(state, &input)?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     let media = {
@@ -1887,8 +1889,8 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             .map(
                 |(item, photo_input, photo_selection)| -> AppResult<NewJob> {
                     let job_id = Uuid::new_v4().to_string();
-                    let output =
-                        unique_output_path(&output_directory, &item.path, photo_input, reserved);
+                    let directory = launch_folders.get(&item.id).unwrap_or(&output_directory);
+                    let output = unique_output_path(directory, &item.path, photo_input, reserved);
                     let message = build_job_message_for_engine(
                         &job_id,
                         item,
@@ -7138,6 +7140,39 @@ pub(crate) fn patch_plan(
         device: input.device.clone(),
         precision,
     })
+}
+
+/// The folders that a launch asked for the files of this start, by media id, checked like
+/// the output folder (`run_report.rs`).
+fn launch_output_directories(
+    state: &AppState,
+    input: &StartBatchInput,
+) -> AppResult<std::collections::HashMap<String, PathBuf>> {
+    let paths = {
+        let database = lock(&state.database)?;
+        let mut paths = Vec::with_capacity(input.media_ids.len());
+        for id in &input.media_ids {
+            if let Some(media) = database.get_media(id)? {
+                paths.push((id.clone(), media.path));
+            }
+        }
+        paths
+    };
+    let asked = state.run_outputs.take(
+        &paths
+            .iter()
+            .map(|(_, path)| path.clone())
+            .collect::<Vec<_>>(),
+    );
+    let mut folders = std::collections::HashMap::new();
+    for (id, path) in paths {
+        if let Some(directory) = asked.get(&path) {
+            let prepared = prepare_output_directory(state, &directory.to_string_lossy())?;
+            check_output_room(&prepared, input, platform_path_limit())?;
+            folders.insert(id, prepared);
+        }
+    }
+    Ok(folders)
 }
 
 fn prepare_output_directory(state: &AppState, requested: &str) -> AppResult<PathBuf> {

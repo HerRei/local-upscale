@@ -1103,6 +1103,9 @@ export interface LaunchIntent {
   preset: 'quick' | 'best' | null;
   recipe: string | null;
   auto_start: boolean;
+  // Host-side only: where the results go and where the progress file is written.
+  result_file?: string | null;
+  output_dir?: string | null;
 }
 
 export interface IntegrationStatus {

@@ -1,0 +1,84 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createAdapter } = require('../lib/ps_adapter');
+
+function stubs() {
+  const calls = [];
+  const entries = new Map();
+  const entry = (nativePath, content = '') => ({
+    nativePath,
+    read: async () => content,
+    write: async (text) => calls.push(['write', nativePath, text]),
+    delete: async () => calls.push(['delete', nativePath]),
+    createFile: async (name) => entry(`${nativePath}/${name}`),
+    createFolder: async (name) => entry(`${nativePath}/${name}`),
+  });
+  const doc = {
+    name: 'Holiday: 1.psd',
+    width: 4000,
+    height: 3000,
+    saveAs: { tiff: async (...args) => calls.push(['saveAs.tiff', args[0].nativePath, args[1], args[2]]) },
+    activeLayers: [{ bounds: { left: 0, top: 0, right: 8000, bottom: 6000 }, scale: async (...args) => calls.push(['scale', ...args]) }],
+  };
+  const photoshop = {
+    app: { activeDocument: doc, open: async (e) => calls.push(['open', e.nativePath]) },
+    core: { executeAsModal: async (work, options) => (calls.push(['modal', options.commandName]), work()) },
+    action: { batchPlay: async (descriptors) => calls.push(['batchPlay', descriptors[0]._obj]) },
+  };
+  const uxp = {
+    shell: { openPath: async (...args) => (calls.push(['openPath', ...args]), '') },
+    storage: {
+      localFileSystem: {
+        getTemporaryFolder: async () => entry('/tmp'),
+        getEntryWithUrl: async (url) => (calls.push(['url', url]), entries.get(url) || entry(decodeURI(url.replace('file:', '')), 'text')),
+        createSessionToken: (e) => `token:${e.nativePath}`,
+      },
+    },
+  };
+  const os = { platform: () => 'darwin', homedir: () => '/Users/me' };
+  return { calls, entries, adapter: createAdapter({ photoshop, uxp, os }) };
+}
+
+test('the document is saved as a flat TIFF copy inside a modal scope, under a safe name', async () => {
+  const { calls, adapter } = stubs();
+  const exported = await adapter.exportDocument('/tmp/localsr-x');
+  assert.equal(exported.path, '/tmp/localsr-x/Holiday_ 1.tif');
+  assert.deepEqual(exported.width, 4000);
+  const save = calls.find((call) => call[0] === 'saveAs.tiff');
+  assert.deepEqual(save, ['saveAs.tiff', '/tmp/localsr-x/Holiday_ 1.tif', { embedColorProfile: true, layers: false }, true]);
+  assert.ok(calls.findIndex((c) => c[0] === 'modal') < calls.findIndex((c) => c[0] === 'saveAs.tiff'));
+});
+
+test('a result opens as a document through its file URL', async () => {
+  const { calls, adapter } = stubs();
+  await adapter.openResult('/tmp/localsr-x/results/a b.png');
+  assert.deepEqual(calls.find((c) => c[0] === 'url'), ['url', 'file:/tmp/localsr-x/results/a%20b.png']);
+  assert.deepEqual(calls.find((c) => c[0] === 'open'), ['open', '/tmp/localsr-x/results/a b.png']);
+});
+
+test('a result placed as a layer is scaled to fit the canvas', async () => {
+  const { calls, adapter } = stubs();
+  await adapter.placeResult('/tmp/r/a.png');
+  assert.ok(calls.some((c) => c[0] === 'batchPlay' && c[1] === 'placeEvent'));
+  assert.deepEqual(calls.find((c) => c[0] === 'scale'), ['scale', 50, 50]);
+});
+
+test('a missing file reads as null and the recipes read as text', async () => {
+  const { adapter } = stubs();
+  assert.equal(await adapter.readSettingsText(), 'text');
+  const broken = createAdapter({
+    photoshop: stubs().adapter && { app: {}, core: {}, action: {} },
+    uxp: { shell: {}, storage: { localFileSystem: { getEntryWithUrl: async () => { throw new Error('no such file'); } } } },
+    os: { platform: () => 'win32', homedir: () => 'C:\\Users\\me' },
+  });
+  assert.equal(await broken.readText('C:\\x\\progress.localsr-result.json'), null);
+  assert.equal(await broken.readSettingsText(), null);
+});
+
+test('the run file is opened through the shell', async () => {
+  const { calls, adapter } = stubs();
+  const result = await adapter.launch('/tmp/s/request.localsr-run');
+  assert.equal(result.ok, true);
+  assert.equal(calls.find((c) => c[0] === 'openPath')[1], '/tmp/s/request.localsr-run');
+});
