@@ -805,6 +805,111 @@
     }
   },
   {
+    "id": "seedvr2_3b",
+    "kind": "video",
+    "model_id": "seedvr2_3b",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "seedvr2-3b-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by SeedVR2-3B, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Video 4\u00d7 \u00b7 SeedVR2-3B",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 307.9
+    }
+  },
+  {
+    "id": "seedvr2_3b_fp8",
+    "kind": "video",
+    "model_id": "seedvr2_3b_fp8",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "seedvr2-3b-fp8-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by SeedVR2-3B FP8, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Video 4\u00d7 \u00b7 SeedVR2-3B FP8",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 285.4
+    }
+  },
+  {
+    "id": "seedvr2_3b_q4",
+    "kind": "video",
+    "model_id": "seedvr2_3b_q4",
+    "view": "detail",
+    "before": "video-upscale-x4-before.webp",
+    "after": "seedvr2-3b-q4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 264,
+      "y": 345,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a video frame enlarged 4 times by SeedVR2-3B Q4, before and after",
+    "source": {
+      "id": "braga-street-video",
+      "title": "View of Braga Street in Bandung 2, 13 June 2024",
+      "author": "Jeromi Mikhael",
+      "url": "https://commons.wikimedia.org/wiki/File:View_of_Braga_Street_in_Bandung_2,_13_June_2024.webm",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Video 4\u00d7 \u00b7 SeedVR2-3B Q4",
+      "notes": [
+        "reduced to 480 \u00d7 270 px by us",
+        "frame 260, the middle of the 13 frames run",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 269.9
+    }
+  },
+  {
     "id": "flashvsr_v11",
     "kind": "video",
     "model_id": "flashvsr_v11",
@@ -835,8 +940,8 @@
         "frame 260, the middle of the 13 frames run",
         "before enlarged 4\u00d7 with bicubic for display"
       ],
-      "device": "Apple M1 Pro (mps)",
-      "seconds": 786.0
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 300.3
     }
   },
   {
@@ -872,6 +977,376 @@
       ],
       "device": "Apple M1 Pro (mps)",
       "seconds": 5.7
+    }
+  },
+  {
+    "id": "kandinsky_imagesr_2_q8",
+    "kind": "upscale",
+    "model_id": "kandinsky_imagesr_2_q8",
+    "view": "detail",
+    "before": "photo-upscale-x4-before.webp",
+    "after": "kandinsky-imagesr-2-q8-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 1408,
+      "y": 1561,
+      "width": 624,
+      "height": 390
+    },
+    "alt": "Example: a photo enlarged 4 times by Kandinsky ImageSR 2.0 Q8, before and after",
+    "source": {
+      "id": "clothes-line",
+      "title": "Clothes line in use, Nowa Huta",
+      "author": "Mateusz Konieczny",
+      "url": "https://commons.wikimedia.org/wiki/File:Clothes_line_in_use,_Nowa_Huta.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "4\u00d7 \u00b7 Kandinsky ImageSR 2.0 Q8",
+      "notes": [
+        "reduced to 1000 \u00d7 750 px by us",
+        "before enlarged 4\u00d7 with bicubic for display"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 34.7
+    }
+  },
+  {
+    "id": "qwen_edit_2511_q2_k",
+    "kind": "edit",
+    "model_id": "qwen_edit_2511_q2_k",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "qwen-edit-2511-q2-k-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with Qwen Image Edit 2511 \u00b7 Q2_K",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q2_K \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "qwen_edit_2511_q2_k",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 368.7
+    }
+  },
+  {
+    "id": "qwen_edit_2511_q3_k_s",
+    "kind": "edit",
+    "model_id": "qwen_edit_2511_q3_k_s",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "qwen-edit-2511-q3-k-s-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with Qwen Image Edit 2511 \u00b7 Q3_K_S",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q3_K_S \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "qwen_edit_2511_q3_k_s",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 434.5
+    }
+  },
+  {
+    "id": "qwen_edit_2511_q4_k_m",
+    "kind": "edit",
+    "model_id": "qwen_edit_2511_q4_k_m",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "qwen-edit-2511-q4-k-m-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with Qwen Image Edit 2511 \u00b7 Q4_K_M",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q4_K_M \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "qwen_edit_2511_q4_k_m",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 239.8
+    }
+  },
+  {
+    "id": "flux2_klein_4b_q4_0",
+    "kind": "edit",
+    "model_id": "flux2_klein_4b_q4_0",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "flux2-klein-4b-q4-0-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with FLUX.2 klein 4B \u00b7 Q4_0",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 FLUX.2 klein 4B \u00b7 Q4_0 \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "flux2_klein_4b_q4_0",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 29.0
+    }
+  },
+  {
+    "id": "flux2_klein_4b_q8_0",
+    "kind": "edit",
+    "model_id": "flux2_klein_4b_q8_0",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "flux2-klein-4b-q8-0-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with FLUX.2 klein 4B \u00b7 Q8_0",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 FLUX.2 klein 4B \u00b7 Q8_0 \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "flux2_klein_4b_q8_0",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 51.9
+    }
+  },
+  {
+    "id": "qwen_edit_2511_lightning_4step",
+    "kind": "edit",
+    "model_id": "qwen_edit_2511_lightning_4step",
+    "view": "whole",
+    "before": "edit-before.webp",
+    "after": "qwen-edit-2511-lightning-4step-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 80,
+      "y": 230,
+      "width": 4140,
+      "height": 2588
+    },
+    "alt": "Example: a black-and-white photo before and after the Colour edit prompt with Qwen Image Edit 2511 \u00b7 Lightning 4-step",
+    "source": {
+      "id": "michigan-avenue-1940",
+      "title": "Chicago's Michigan Avenue by John Vachon, 1940",
+      "author": "John Vachon (Farm Security Administration)",
+      "url": "https://commons.wikimedia.org/wiki/File:Chicago's_Michigan_Avenue_by_John_Vachon,_1940.jpg",
+      "licence": "Public domain (PD-USGov-FSA)"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Lightning 4-step with Qwen Image Edit 2511 \u00b7 Q4_K_M \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
+      "notes": [
+        "reduced to 1024 \u00d7 640 px by us"
+      ],
+      "prompt_title": "Colour",
+      "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
+      "base_model_id": "qwen_edit_2511_q4_k_m",
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 144.8
+    }
+  },
+  {
+    "id": "windowseat_q4",
+    "kind": "step",
+    "step": "dereflect",
+    "model_id": "windowseat_q4",
+    "view": "detail",
+    "before": "reflections-before.webp",
+    "after": "windowseat-q4-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 900,
+      "y": 574,
+      "width": 935,
+      "height": 585
+    },
+    "whole": {
+      "before": "reflections-whole-before.webp",
+      "after": "windowseat-q4-whole-after.webp",
+      "width": 496,
+      "height": 390
+    },
+    "alt": "Example: a photo through a shop window before and after Reflections with WindowSeat \u00b7 Q4",
+    "source": {
+      "id": "shop-window-reflection",
+      "title": "Designer apparel in retail store window with reflection of photographer",
+      "author": "Tomwsulcer",
+      "url": "https://commons.wikimedia.org/wiki/File:Designer_apparel_in_retail_store_window_with_reflection_of_photographer.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q4",
+      "notes": [
+        "reduced to 1224 \u00d7 963 px by us"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 57.5
+    }
+  },
+  {
+    "id": "windowseat_q3",
+    "kind": "step",
+    "step": "dereflect",
+    "model_id": "windowseat_q3",
+    "view": "detail",
+    "before": "reflections-before.webp",
+    "after": "windowseat-q3-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 900,
+      "y": 574,
+      "width": 935,
+      "height": 585
+    },
+    "whole": {
+      "before": "reflections-whole-before.webp",
+      "after": "windowseat-q3-whole-after.webp",
+      "width": 496,
+      "height": 390
+    },
+    "alt": "Example: a photo through a shop window before and after Reflections with WindowSeat \u00b7 Q3",
+    "source": {
+      "id": "shop-window-reflection",
+      "title": "Designer apparel in retail store window with reflection of photographer",
+      "author": "Tomwsulcer",
+      "url": "https://commons.wikimedia.org/wiki/File:Designer_apparel_in_retail_store_window_with_reflection_of_photographer.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q3",
+      "notes": [
+        "reduced to 1224 \u00d7 963 px by us"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 52.2
+    }
+  },
+  {
+    "id": "windowseat_q2",
+    "kind": "step",
+    "step": "dereflect",
+    "model_id": "windowseat_q2",
+    "view": "detail",
+    "before": "reflections-before.webp",
+    "after": "windowseat-q2-after.webp",
+    "width": 624,
+    "height": 390,
+    "crop": {
+      "x": 900,
+      "y": 574,
+      "width": 935,
+      "height": 585
+    },
+    "whole": {
+      "before": "reflections-whole-before.webp",
+      "after": "windowseat-q2-whole-after.webp",
+      "width": 496,
+      "height": 390
+    },
+    "alt": "Example: a photo through a shop window before and after Reflections with WindowSeat \u00b7 Q2",
+    "source": {
+      "id": "shop-window-reflection",
+      "title": "Designer apparel in retail store window with reflection of photographer",
+      "author": "Tomwsulcer",
+      "url": "https://commons.wikimedia.org/wiki/File:Designer_apparel_in_retail_store_window_with_reflection_of_photographer.jpg",
+      "licence": "CC0-1.0"
+    },
+    "made": {
+      "app": "0.7.0",
+      "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q2",
+      "notes": [
+        "reduced to 1224 \u00d7 963 px by us"
+      ],
+      "device": "AMD Radeon Graphics (cuda:0)",
+      "seconds": 43.0
     }
   }
 ]
