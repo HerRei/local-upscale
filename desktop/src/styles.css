@@ -5884,6 +5884,128 @@ label.setting-label {
   background: var(--hover);
 }
 
+/* The bar of the preview on the photo: docked like the paint bar, the close control fixed at
+   the right end of the first row (the end cluster is out of the flow, the row keeps room). */
+.patch-bar {
+  position: absolute;
+  z-index: 8;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  /* One width in every state, so the close control stays where it is. */
+  width: calc(100% - 16px);
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--hud-bg);
+  color: var(--hud-text);
+  font-size: calc(12px * var(--ui-scale));
+  cursor: default;
+}
+.patch-bar-line {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 30px;
+  padding-right: 62px;
+}
+.patch-bar-end {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+}
+.patch-bar-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--hud-text);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: 1;
+}
+.patch-bar-close:hover {
+  background: var(--control-active);
+}
+.patch-bar-note {
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.patch-bar-state {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--secondary);
+}
+.patch-bar-state:empty {
+  display: none;
+}
+.patch-bar-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.patch-bar-running .activity-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--activity-dot);
+}
+.patch-bar-square {
+  margin-left: auto;
+}
+.patch-bar-square:has(+ .patch-bar-back) {
+  margin-left: 0;
+}
+.patch-bar-back {
+  margin-left: auto;
+}
+.patch-bar-compare {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding-top: 4px;
+  border-top: 1px solid var(--hairline);
+}
+.patch-bar-compare-label {
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.patch-bar-compare .patch-switch {
+  margin-left: 0;
+}
+.patch-action:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+.patch-action:disabled:hover {
+  background: var(--raised);
+}
+.patch-action:focus-visible,
+.patch-link:focus-visible,
+.patch-bar-close:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
 /* Model library: the times a rating gives, and the sizes of one design side by side */
 .row .time b {
   font-variant-numeric: tabular-nums;
