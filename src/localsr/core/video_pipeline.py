@@ -203,6 +203,8 @@ class VideoJobConfig:
     # The worker resolves the initial codec before inference; retain retry intent.
     automatic_codec: bool = False
     preprocess_stages: tuple[VideoFixStage, ...] = ()
+    # Model-less steps that run on the finished frames, after the main model (Film grain).
+    postprocess_stages: tuple[VideoFixStage, ...] = ()
     primary_time_factor: float = 1.0
     # Restore's own model as a fix: how much of its result is kept (1.0 is all of it).
     primary_strength: float = 1.0
@@ -349,6 +351,8 @@ def _run_video_job(
             raise ValueError("De-flicker is not yet supported with HDR preservation.")
         if any(stage.step_id == "stabilise" for stage in config.preprocess_stages):
             raise ValueError("Stabilise is not yet supported with HDR preservation.")
+        if any(stage.step_id == "temporal_denoise" for stage in config.preprocess_stages):
+            raise ValueError("Temporal denoise is not yet supported with HDR preservation.")
         if any(
             stage.step_id == "colour" or stage.fix == "colour" for stage in config.preprocess_stages
         ):

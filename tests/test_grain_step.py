@@ -1,4 +1,4 @@
-"""The model-less `grain` step: registry entry, dev gate, handler, mask and job output."""
+"""The model-less `grain` step: registry entry, handler, mask and job output (photos)."""
 
 from __future__ import annotations
 
@@ -15,16 +15,6 @@ from localsr.worker.server import WorkerServer
 
 ROOT = Path(__file__).resolve().parents[1]
 DEV_STEPS = "LOCALSR_DEV_STEPS"
-
-
-@pytest.fixture
-def dev_steps(monkeypatch):
-    monkeypatch.setenv(DEV_STEPS, "1")
-
-
-@pytest.fixture
-def no_dev_steps(monkeypatch):
-    monkeypatch.delenv(DEV_STEPS, raising=False)
 
 
 class _Writer:
@@ -128,18 +118,18 @@ def _pixels(raw: bytes, tmp_path: Path) -> np.ndarray:
         return np.asarray(image.convert("RGB")).astype(np.int16)
 
 
-def test_grain_is_a_dev_only_modelless_image_step_with_bounded_parameters():
+def test_grain_is_a_modelless_step_for_photos_and_video_with_bounded_parameters():
     from localsr.core.steps import LIMITS, STEPS_BY_ID, parameter_for
 
     grain = STEPS_BY_ID["grain"]
-    assert grain.media == ("image",)
+    assert grain.media == ("image", "video")
     assert grain.phase == "grade"
     assert not grain.needs_model
     assert grain.supports_mask
-    assert grain.dev_only
+    assert not grain.dev_only
     assert grain.in_image_pipeline
     assert not grain.is_fix_stage
-    assert grain.required_feature == "image_grain"
+    assert grain.required_feature == "film_grain"
     strength = parameter_for("grain", "strength")
     assert (strength.kind, strength.minimum, strength.maximum, strength.default) == (
         "int",
@@ -149,27 +139,35 @@ def test_grain_is_a_dev_only_modelless_image_step_with_bounded_parameters():
     )
     seed = parameter_for("grain", "seed")
     assert (seed.kind, seed.minimum, seed.maximum, seed.default) == ("int", 0, 2_147_483_647, 0)
-    # grain, deinterlace, stabilise, repair, lowlight and remove_background.
-    assert LIMITS.max_step_stages == 7
-    assert {step.id for step in STEPS_BY_ID.values() if step.dev_only} == {"grain"}
+    size = parameter_for("grain", "size")
+    assert (size.kind, size.minimum, size.maximum, size.default) == ("number", 1.0, 8.0, 1.0)
+    colour = parameter_for("grain", "colour")
+    assert (colour.kind, colour.default) == ("bool", False)
+    # grain, temporal denoise, deinterlace, stabilise, repair, reflections, lowlight and
+    # remove_background.
+    assert LIMITS.max_step_stages == 8
+    # Grain was the one step behind the developer flag until video grain shipped.
+    assert not [step.id for step in STEPS_BY_ID.values() if step.dev_only]
 
 
 def test_resolved_step_params_fill_declared_defaults():
     from localsr.core.steps import resolved_step_params
 
-    assert resolved_step_params("grain", {}) == {"strength": 25, "seed": 0}
-    assert resolved_step_params("grain", {"seed": 9}) == {"strength": 25, "seed": 9}
+    assert resolved_step_params("grain", {}) == {
+        "strength": 25,
+        "size": 1.0,
+        "colour": False,
+        "seed": 0,
+    }
+    assert resolved_step_params("grain", {"seed": 9})["seed"] == 9
 
 
-def test_engine_lists_the_grain_feature_only_with_the_dev_flag(monkeypatch):
+def test_engine_lists_the_grain_feature_without_the_dev_flag(monkeypatch):
     from localsr.worker.server import _engine_features
 
     monkeypatch.delenv(DEV_STEPS, raising=False)
+    assert "film_grain" in _engine_features([])
     assert "image_grain" not in _engine_features([])
-    monkeypatch.setenv(DEV_STEPS, "0")
-    assert "image_grain" not in _engine_features([])
-    monkeypatch.setenv(DEV_STEPS, "1")
-    assert "image_grain" in _engine_features([])
 
 
 def test_add_grain_is_seeded_monochrome_bounded_and_leaves_its_input_alone():
@@ -194,7 +192,6 @@ def test_add_grain_is_seeded_monochrome_bounded_and_leaves_its_input_alone():
     assert float(heavy) > 5 * float(light) > 0
 
 
-@pytest.mark.usefixtures("dev_steps")
 @pytest.mark.parametrize(
     "params",
     [
@@ -206,6 +203,11 @@ def test_add_grain_is_seeded_monochrome_bounded_and_leaves_its_input_alone():
         {"strength": None},
         {"seed": -1},
         {"seed": 2_147_483_648},
+        {"size": 0.5},
+        {"size": 8.5},
+        {"size": "2"},
+        {"colour": "yes"},
+        {"colour": 1},
         {"grain_size": 2},
     ],
 )
@@ -220,23 +222,24 @@ def test_grain_parameters_out_of_range_or_type_are_refused(params):
         )
 
 
-@pytest.mark.usefixtures("no_dev_steps")
-def test_the_worker_refuses_grain_without_the_dev_flag():
+def test_the_worker_runs_grain_without_the_dev_flag(monkeypatch):
     from localsr.core.pipeline import resolve_image_pipeline
 
-    with pytest.raises(ValueError, match="LOCALSR_DEV_STEPS"):
-        resolve_image_pipeline(raw_stages=[_grain()], model_path="", output_scale=1)
+    monkeypatch.delenv(DEV_STEPS, raising=False)
+    pipeline = resolve_image_pipeline(raw_stages=[_grain()], model_path="", output_scale=1)
+    assert [stage.step_id for stage in pipeline.stages] == ["grain"]
 
 
-@pytest.mark.usefixtures("dev_steps")
 def test_a_step_for_another_media_is_refused():
     from localsr.core.pipeline import resolve_image_pipeline
 
-    with pytest.raises(ValueError, match="video"):
-        resolve_image_pipeline(raw_stages=[_grain()], model_path="", output_scale=1, media="video")
+    temporal = {"kind": "temporal_denoise", "step": "temporal_denoise"}
+    with pytest.raises(ValueError, match="image"):
+        resolve_image_pipeline(raw_stages=[temporal], model_path="", output_scale=1)
+    # Grain runs on both.
+    resolve_image_pipeline(raw_stages=[_grain()], model_path="", output_scale=1, media="video")
 
 
-@pytest.mark.usefixtures("dev_steps")
 def test_a_full_recipe_takes_grain_after_the_face_stage_but_only_once(tmp_path):
     from localsr.core.pipeline import parse_pipeline_stages
 
@@ -262,7 +265,6 @@ def test_a_full_recipe_takes_grain_after_the_face_stage_but_only_once(tmp_path):
         parse_pipeline_stages([_upscale(tmp_path), _grain(), _grain(seed=1)])
 
 
-@pytest.mark.usefixtures("dev_steps")
 def test_grain_with_a_mask_changes_only_the_pixels_inside_it(tmp_path):
     mask = np.zeros((12, 16), dtype=np.uint8)
     mask[:, 8:] = 255
@@ -281,7 +283,6 @@ def test_grain_with_a_mask_changes_only_the_pixels_inside_it(tmp_path):
     assert changed.mean() > 0.9
 
 
-@pytest.mark.usefixtures("dev_steps")
 def test_grain_after_the_upscaler_is_deterministic_and_strength_zero_is_the_identity(
     tmp_path, monkeypatch
 ):
@@ -306,7 +307,6 @@ def test_grain_after_the_upscaler_is_deterministic_and_strength_zero_is_the_iden
     assert _run(tmp_path, "without", [_upscale(tmp_path)]) == plain
 
 
-@pytest.mark.usefixtures("dev_steps")
 def test_one_times_upscale_keeps_the_steps_after_its_primary(tmp_path):
     from localsr.core.pipeline import resolve_image_pipeline
 
@@ -319,7 +319,6 @@ def test_one_times_upscale_keeps_the_steps_after_its_primary(tmp_path):
     assert [stage.step_id for stage in pipeline.stages] == ["grain"]
 
 
-@pytest.mark.usefixtures("dev_steps")
 def test_the_hosts_grain_sample_resolves_in_the_worker():
     from localsr.core.pipeline import resolve_image_pipeline
     from localsr.worker.request_validation import validate_image_job

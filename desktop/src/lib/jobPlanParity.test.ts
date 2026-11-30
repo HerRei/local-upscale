@@ -813,6 +813,7 @@ function buildCorpus(): ParityCase[] {
   const base = STEPS.find((step) => step.id === 'grain')!;
   const testStep = (overrides: Partial<StepDefinition>): StepDefinition => ({
     ...base,
+    media: ['image'],
     supports_mask: false,
     stage_label: '',
     required_feature: null,

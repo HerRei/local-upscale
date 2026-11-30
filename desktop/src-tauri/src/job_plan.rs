@@ -1940,40 +1940,40 @@ mod tests {
         );
         assert_eq!(restore_plan.start_input.step_stages, vec![grain.clone()]);
 
-        // Grain is for photos: a frame-by-frame video, a temporal model and Edit run none.
-        for (settings, options, task) in [
-            (
-                UiSettings {
-                    task: "video".into(),
-                    selected_video_model_id: "frame_by_frame".into(),
-                    ..photo.clone()
-                },
-                PlanOptions::default(),
-                "video",
-            ),
-            (
-                UiSettings {
-                    task: "edit".into(),
-                    ..photo.clone()
-                },
-                PlanOptions::default(),
-                "edit",
-            ),
-        ] {
-            let other = plan_job(
-                &catalog,
-                steps,
-                &capabilities,
-                &settings,
-                &options,
-                &request(task),
-            );
-            assert!(
-                other.stages.iter().all(|stage| stage.kind != "grain"),
-                "{task}"
-            );
-            assert!(other.start_input.step_stages.is_empty(), "{task}");
-        }
+        // A frame-by-frame video takes grain after the upscale; a temporal model and Edit run none.
+        let video = UiSettings {
+            task: "video".into(),
+            video_task: "upscale".into(),
+            selected_video_model_id: "frame_by_frame".into(),
+            ..photo.clone()
+        };
+        let video_plan = plan_job(
+            &catalog,
+            steps,
+            &capabilities,
+            &video,
+            &PlanOptions::default(),
+            &request("video"),
+        );
+        assert_eq!(
+            video_plan.stages.last().map(|stage| stage.kind.as_str()),
+            Some("grain")
+        );
+        assert_eq!(video_plan.start_input.step_stages, vec![grain.clone()]);
+        let edit = UiSettings {
+            task: "edit".into(),
+            ..photo.clone()
+        };
+        let other = plan_job(
+            &catalog,
+            steps,
+            &capabilities,
+            &edit,
+            &PlanOptions::default(),
+            &request("edit"),
+        );
+        assert!(other.stages.iter().all(|stage| stage.kind != "grain"));
+        assert!(other.start_input.step_stages.is_empty());
         let temporal = UiSettings {
             task: "video".into(),
             selected_video_model_id: "seedvr2_3b".into(),

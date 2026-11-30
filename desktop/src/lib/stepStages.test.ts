@@ -75,8 +75,14 @@ describe('step stages', () => {
 
   it('are left out where their media does not run, and the start input omits an empty list', () => {
     const snapshot = demoSnapshot();
+    // A frame-by-frame video takes grain after the upscale (photos and video).
+    const frames = settingsWith({ task: 'video', selected_video_model_id: 'frame_by_frame' });
+    expect(
+      resolvePlan(snapshot, frames, { faceEnabled: false, usingTemporalVideo: false }).map(
+        (stage) => stage.kind,
+      ),
+    ).toContain('grain');
     for (const [settings, usingTemporalVideo] of [
-      [settingsWith({ task: 'video', selected_video_model_id: 'frame_by_frame' }), false],
       [settingsWith({ task: 'video', selected_video_model_id: 'seedvr2_3b' }), true],
       [settingsWith({ task: 'edit' }), false],
     ] as const) {

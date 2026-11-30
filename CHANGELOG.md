@@ -132,6 +132,21 @@
   picture. It is not available while HDR is kept, is not saved in recipes, and is left
   out of the preview patch. Wobble from a rolling shutter and blur that the shake left
   in single frames stay.
+- **Temporal denoise for video.** A video on the frame-by-frame engine can have the noise
+  taken out over time: each frame is averaged with the frames around it, lined up by the
+  motion between them, so the noise drops without softening the picture inside a frame and
+  without the flicker a per-frame denoiser leaves (the Noise fix cleans each frame on its
+  own, so what it removes changes from frame to frame). It measures the noise from the
+  footage, runs on the decoded frames before the fixes and the upscale, and keeps pixels
+  that moved or were uncovered as they are. The strength (0 to 100, 75 at first) sets how
+  many frames count on each side, from 1 up to 4. It holds back a few frames while it looks
+  ahead, never averages across a cut, is not available while HDR is kept, and is left out
+  of the preview patch, which shows one picture.
+- **Film grain for video.** Film grain runs on video after the upscale, after De-flicker and
+  added frames, on the frames that are written. Every
+  frame gets a new grain pattern with the same strength, so the grain moves like film grain
+  and never sits still like dirt on the screen. Strength, size (1 to 8 px) and mono or
+  colour grain are set per job.
 - **Slow motion for video.** Under Result, the Frames select has a new group, Slow
   motion (no sound), with 2× slower and 4× slower and the length your clip then has. It
   adds the same frames as 2× and 4× after upscaling, but plays them at the clip's own

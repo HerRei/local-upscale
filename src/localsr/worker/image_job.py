@@ -567,7 +567,11 @@ def _run_grain_stage(
     return {
         **image,
         "tensor": add_grain(
-            image["tensor"], strength=int(params["strength"]), seed=int(params["seed"])
+            image["tensor"],
+            strength=int(params["strength"]),
+            seed=int(params["seed"]),
+            size=float(params["size"]),
+            colour=bool(params["colour"]),
         ),
     }
 

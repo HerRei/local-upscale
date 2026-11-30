@@ -16,10 +16,12 @@ from PIL import Image
 
 from .deflicker import AnalysisFrame, prepare_analysis_frame
 from .frame_interpolation import InterpolationTarget, interpolate_frames
+from .grain import add_grain_to_frame
 from .hdr import anchor_hdr_detail, tone_map_to_sdr
 from .inference import InferenceEngine, UnstableRestorationError
 from .stabilise import build_stabilise_stage
-from .steps import STEPS_BY_ID
+from .steps import PHASES, STEPS_BY_ID, resolved_step_params
+from .temporal_denoise import build_temporal_denoise_stage
 from .video_colour import colour_frames
 from .video_io import TimedVideoFrame, uint8_chw_to_rgb_hwc
 
@@ -421,10 +423,35 @@ def _build_deinterlace_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -
     return _stage
 
 
+def _build_grain_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> VideoStreamStage:
+    """Film grain on the finished frames: a new pattern on every frame (core/grain.py)."""
+    ctx = step_ctx.shared
+    params = resolved_step_params(stage.step_id, stage.params)
+
+    def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+        # The frame's place in the output, not in the source: frames added by interpolation
+        # get patterns of their own too.
+        for number, item in enumerate(frames):
+            ctx.check_cancelled()
+            rgb = add_grain_to_frame(
+                item.frame.rgb,
+                strength=int(params["strength"]),
+                seed=int(params["seed"]),
+                frame=number,
+                size=float(params["size"]),
+                colour=bool(params["colour"]),
+            )
+            yield item if rgb is item.frame.rgb else item.with_pixels(rgb)
+
+    return _stage
+
+
 # Dispatch video preprocessing/fix/grade steps by registry step id.
 VIDEO_STEP_HANDLERS: dict[str, VideoStepHandler] = {
     "deinterlace": _build_deinterlace_stage,
     "stabilise": build_stabilise_stage,
+    "temporal_denoise": build_temporal_denoise_stage,
+    "grain": _build_grain_stage,
     "blur": _build_fix_model_stage,
     "jpeg": _build_fix_model_stage,
     "noise": _build_fix_model_stage,
@@ -743,6 +770,17 @@ def _is_geometry(stage: VideoFixStage) -> bool:
     return step is not None and step.phase == "geometry"
 
 
+# Steps that run on the decoded frames, ahead of frames added before upscaling and of every
+# fix: the geometry steps, then Temporal denoise (it averages real frames, never invented ones).
+def _runs_on_decoded_frames(stage: VideoFixStage) -> bool:
+    return _is_geometry(stage) or stage.step_id == "temporal_denoise"
+
+
+def _decoded_frame_order(entry: tuple[int, VideoFixStage]) -> tuple[int, int]:
+    step = STEPS_BY_ID[entry[1].step_id]
+    return PHASES.index(step.phase), step.order
+
+
 def _dispatch_preprocess_stage(
     stage: VideoFixStage,
     ctx: VideoChainContext,
@@ -768,15 +806,16 @@ def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
     stages: list[VideoStreamStage] = []
     if ctx.colour_index is None:
         stages.append(lambda s: ctx.prefetch_fn(s, 4))
-    # Geometry runs on the decoded frames in registry order (Deinterlace, then Stabilise),
-    # before frames are added and before the side data of the live pictures is taken.
+    # Geometry and Temporal denoise run on the decoded frames in registry order (Deinterlace,
+    # Stabilise, then Temporal denoise), before frames are added and before the side data of
+    # the live pictures is taken.
     geometry = sorted(
         (
             (idx, stage)
             for idx, stage in enumerate(ctx.config.preprocess_stages)
-            if _is_geometry(stage)
+            if _runs_on_decoded_frames(stage)
         ),
-        key=lambda entry: STEPS_BY_ID[entry[1].step_id].order,
+        key=_decoded_frame_order,
     )
     for idx, stage in geometry:
         stages.append(
@@ -789,7 +828,7 @@ def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
     if ctx.colour_index is not None:
         stages.append(_capture_source_side_data_stage(ctx))
         for idx, stage in enumerate(preprocess[: ctx.colour_index]):
-            if _is_geometry(stage):
+            if _runs_on_decoded_frames(stage):
                 continue
             stages.append(
                 _dispatch_preprocess_stage(
@@ -810,7 +849,7 @@ def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
 
     for idx in range(after_colour_start, len(preprocess)):
         stage = preprocess[idx]
-        if _is_geometry(stage):
+        if _runs_on_decoded_frames(stage):
             continue
         is_final = ctx.skip_primary_sr and idx == len(preprocess) - 1
         stages.append(
@@ -829,6 +868,11 @@ def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
         stages.append(_interpolate_after_stage(ctx))
     if ctx.config.slow_motion:
         stages.append(_slow_motion_stage(ctx))
+    # Steps after the main model (Film grain) see every frame the job writes.
+    for idx, stage in enumerate(ctx.config.postprocess_stages):
+        stages.append(
+            _dispatch_preprocess_stage(stage, ctx, idx, report_tiles=False, is_final_stage=False)
+        )
     if ctx.colour_index is None:
         stages.append(lambda s: ctx.prefetch_fn(s, 2))
     return stages

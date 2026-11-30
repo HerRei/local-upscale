@@ -26,7 +26,7 @@ Each `StepDefinition` in `STEPS` declares:
 - `in_image_pipeline` / `in_recipe_stages`: whether the step appears in bounded image `stages[]` requests and saved `Recipe.stages`.
 - `label` / `row_label` / `short_name` / `stage_label`: UI and worker status strings.
 - `required_feature`: worker `engine_info.features` entry gating the step (`image_edit`, `video_interpolation`, `video_audio_denoise`, etc.).
-- `dev_only`: the worker lists the step's `required_feature` and runs the step only when it was started with `LOCALSR_DEV_STEPS=1` (the desktop host passes its environment on). Only `grain` uses this gate; `remove_background` shipped with the Backgr. row, `deinterlace` with the Scan row, `stabilise` with the Stabilise row and `repair` with the Dust & scratches row.
+- `dev_only`: the worker lists the step's `required_feature` and runs the step only when it was started with `LOCALSR_DEV_STEPS=1` (the desktop host passes its environment on). No step uses this gate now: `grain` was the only one until video grain shipped, and `remove_background` shipped with the Backgr. row, `deinterlace` with the Scan row, `stabilise` with the Stabilise row and `repair` with the Dust & scratches row. Photos have no Film grain row yet, so the step stays out of the window for them, but the engine takes it.
 - `model_task`: for a step stage that needs a model, the catalog `purposes` entry its models carry. A step with `needs_model=True` is a step stage only when it is not a fix and names one.
 - `model_task` on a step with `needs_model=False` (`repair`, task `inpaint`): the step runs without a model and uses the catalog's model for the task when the host names it. Both planners (`job_plan.rs`, `plan.ts`) then give the plan row that model, with its download size while it is missing, but only when the engine lists the step's `required_feature` with `_model` appended (`image_repair_model`); without that feature or a catalog entry the row is the model-less row. The host puts `model_id` and the installed `model_path` on the stage of each painted photo's job when it queues it (a photo without paint has no stage, and a painted photo whose model is not installed is refused), and a queued job is sent with the path of the installed entry as it is at dispatch (`refresh_step_models`).
 - A `repair` stage may also carry `model_id` `migan` and the model's `model_path` (engine feature `image_repair_model`). The engine checks the file against the catalog entry (purpose `inpaint`) and fills the painted marks wider than a hairline with it on ONNX Runtime, one window per group of nearby marks, reporting progress per window and stopping between windows on cancel (`core/repair.py`). Without a model the stage fills every mark with Telea, as before. `work_profile` leaves every stage's `mask_path` out of the timing key, so painted photos of the same plan share their measured times.
@@ -42,12 +42,12 @@ The registry orders steps by phase, in the order of `PHASES`, and then by `order
 | --- | --- |
 | `audio` | `audio_denoise` (10) |
 | `geometry` | `deinterlace` (10), `stabilise` (20) |
-| `cleanup` | `repair` (3), `dereflect` (4), `lowlight` (5), `remove_background` (6) |
+| `cleanup` | `repair` (3), `dereflect` (4), `lowlight` (5), `remove_background` (6), `temporal_denoise` (7, video) |
 | `restore` | `blur` (10), `jpeg` (20), `noise` (30), `colour` (40) |
 | `primary` | `restore` (10), `upscale` (20), `video` (30), `edit` (40) |
 | `face` | `face_restore` (10) |
 | `temporal` | `deflicker` (10), `interpolate` (20) |
-| `grade` | `grain` (10, `dev_only`) |
+| `grade` | `grain` (10, photos and video) |
 | `encode` | none |
 
 `repair` is Dust & scratches, `dereflect` is Reflections, `lowlight` is Low light and `remove_background` is Remove background (the `label` of each step). A step stage whose phase comes before `primary` runs before the fixes, and one whose phase comes after `face` runs after the primary and Faces (`image_pipeline_stages`).
@@ -55,7 +55,7 @@ The registry orders steps by phase, in the order of `PHASES`, and then by `order
 The Fix list shows the steps that have a Fix row, in the same order (`fixRowOrder`, pinned in `desktop/src/lib/fixRows.test.ts`):
 
 - A photo: Dust & scratches (`repair`), Reflections (`dereflect`), Low light (`lowlight`), Blur, JPEG artifacts, Noise, Colour.
-- A video: Stabilise, Blur, Compression (`jpeg`), Noise, Colour, De-flicker.
+- A video: Stabilise, Temporal denoise, Blur, Compression (`jpeg`), Noise, Colour, De-flicker.
 
 Some of these rows appear only when the engine lists the step's `required_feature`. `remove_background`, `deinterlace` and `face_restore` have no Fix row. `DEFAULT_FIX_ORDER` lists the fix kinds by `order`: `blur`, `jpeg`, `noise`, `colour`. `fix_chip_order` is a second number on the same steps (`noise` 1, `blur` 2, `jpeg` 3, `colour` 4, `faces` 5), exported to `steps.json` for the Fix chips.
 
@@ -106,3 +106,8 @@ key leaves `creativity`, the tile size and the halo out and counts the model's o
 1. Add or update the `StepDefinition` in `src/localsr/core/steps.py` with `"video"` in `media` (and `phase`, `order`, `needs_model`, `required_feature`, and any `StepParameter` entries), then run `.venv/bin/python scripts/export_desktop_steps.py` to keep `desktop/src-tauri/resources/steps.json` in sync.
 2. Write a `VideoStreamStage` (`Iterator[StreamFrame] -> Iterator[StreamFrame]`) in `src/localsr/core/video_chain.py` plus a handler `(stage: VideoFixStage, step_ctx: VideoStepContext) -> VideoStreamStage` that reads `stage.params` and preserves per-frame side data on `StreamFrame`.
 3. Register the handler in `VIDEO_STEP_HANDLERS` (`src/localsr/core/video_chain.py`) keyed by `step.id`. `WorkerServer._run_video_job` (`src/localsr/worker/server.py`) forwards `step_id` and `params` onto `VideoFixStage` and rejects any video stage carrying `mask_path`, any step whose `media` lacks `"video"`, any step stage that brings its own model, and any model-less stage after the main model (the frame chain runs them only before it).
+
+## Video steps that run before the fixes, and after the main model
+
+- `temporal_denoise` (Temporal denoise, video only, phase `cleanup`, order 7, feature `video_temporal_denoise`, parameter `strength` 0 to 100, default 75, `core/temporal_denoise.py`) averages each frame with the frames around it, lined up by DIS optical flow and weighted by how well they match (noise measured from the frames). It runs on the decoded frames in the chain's first group, after the geometry steps (Scan, Stabilise) and before frames are added, Colour, the fixes and the main model (`_runs_on_decoded_frames` in `core/video_chain.py`), so every later step sees the cleaned frame. It lags by up to four frames while it looks ahead, never averages across a scene cut, refuses HDR preservation, and the preview patch leaves it out (video-only steps are not run on one decoded picture).
+- `grain` (Film grain) takes `strength` (0 to 100), `size` (1 to 8 px, 1 is one value per pixel), `colour` (mono or per-channel) and `seed`. On video it runs after the main model, De-flicker, frame interpolation and slow motion, on the frames the encoder gets: `VideoJobConfig.postprocess_stages`, built from the stages after the primary and Faces (`server.py`), dispatched in `build_video_stages`. The pattern of frame `n` is drawn from the seed and `n` (`add_grain_to_frame` in `core/grain.py`), so no two frames share a pattern and every frame has the same strength. A photo keeps one pattern per seed (`frame=None`, the stream it always had). Masks are for photos; the worker refuses one on a video stage.
