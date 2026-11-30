@@ -225,6 +225,7 @@
                 "items": { "$ref": "#/$defs/pipelineStage" }
               },
               "output_scale": { "type": ["integer", "null"], "minimum": 1, "maximum": 8 },
+              "output_bit_depth": { "enum": [8, 16], "default": 8 },
               "device": { "type": "string", "minLength": 1 },
               "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
               "tile_size": { "type": "integer", "minimum": 32, "maximum": 2048 },

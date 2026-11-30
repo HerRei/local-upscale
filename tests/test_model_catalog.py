@@ -71,6 +71,7 @@ def test_catalog_has_all_curated_models():
         "realesrgan_x2plus",
         "fbcnn_color",
         "nafnet_gopro_deblur",
+        "nafnet_reds_deblur",
         "realesrgan_x4plus",
         "realesrgan_x4plus_anime_6b",
         "swinir_m_real_x4_gan",
@@ -84,11 +85,11 @@ def test_catalog_has_all_curated_models():
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 23
+    assert len(MODEL_CATALOG) == 24
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 23
-    assert len({model.filename for model in MODEL_CATALOG}) == 23
+    assert len({model.model_id for model in MODEL_CATALOG}) == 24
+    assert len({model.filename for model in MODEL_CATALOG}) == 24
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -265,6 +266,21 @@ def test_spandrel_compatible_models_metadata():
     assert nafnet_deblur.memory_factor == 0.75
     assert nafnet_deblur.quality_tier == QualityTier.HIGH
     assert "Single-image camera motion deblurring model" in nafnet_deblur.description
+
+    # 4b. NAFNet REDS Deblur: the same weights Qualcomm hosts for its AI Hub model (the file is
+    # byte-identical to the Hugging Face copy), MIT through the NAFNet repository.
+    reds = CATALOG_BY_ID["nafnet_reds_deblur"]
+    assert reds.name == "NAFNet REDS Deblur"
+    assert (reds.architecture, reds.scale, reds.fixes) == ("NAFNet", 1, nafnet_deblur.fixes)
+    assert reds.purposes == nafnet_deblur.purposes
+    assert reds.filename == "NAFNet-REDS-width64.pth" and reds.license_name == "MIT"
+    assert reds.sha256 == "175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3"
+    assert reds.size_bytes == 271_756_689
+    assert reds.download_url.startswith("https://qaihub-public-assets.s3.us-west-2.amazonaws.com/")
+    assert reds.source_url == "https://github.com/megvii-research/NAFNet"
+    assert reds.quality_tier == nafnet_deblur.quality_tier
+    # Not faster than GoPro Deblur: the default pick for Blur stays with GoPro Deblur.
+    assert reds.speed_factor < nafnet_deblur.speed_factor
 
     # 5. LocalSR Quick and Best (PULSE)
     localsr_quick = CATALOG_BY_ID.get("localsr_quick_x4_v1")

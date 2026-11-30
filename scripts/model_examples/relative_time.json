@@ -155,6 +155,14 @@
       "rocm_runs": 3,
       "relative_time": 5.2,
       "reason": ""
+    },
+    "nafnet_reds_deblur": {
+      "mps": null,
+      "mps_runs": 0,
+      "rocm": null,
+      "rocm_runs": 0,
+      "relative_time": 0.0,
+      "reason": "not measured yet: same network and size as nafnet_gopro_deblur (6.9); measure it with scripts/make_model_examples.py --measure on the Mac and the AMD card"
     }
   }
 }

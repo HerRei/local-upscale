@@ -861,6 +861,7 @@ class PatchRequest:
     # the preview setting (not under Automatic, unless the person clicked Update preview); a
     # request that would need a tile the engine no longer holds is then answered stale.
     may_run_tiles: bool = True
+    output_bit_depth: int = 8
 
     def to_json(self) -> str:
         return json.dumps({"type": "patch_request", "data": asdict(self)})

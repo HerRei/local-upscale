@@ -41,6 +41,7 @@ def test_catalog_has_pinned_optional_downloads():
         "realesrgan_x2plus",
         "fbcnn_color",
         "nafnet_gopro_deblur",
+        "nafnet_reds_deblur",
         "realesrgan_x4plus",
         "realesrgan_x4plus_anime_6b",
         "swinir_m_real_x4_gan",
@@ -52,7 +53,7 @@ def test_catalog_has_pinned_optional_downloads():
         "migan",
         "cidnet_lowlight",
     ]
-    assert len({model.filename for model in MODEL_CATALOG}) == 23
+    assert len({model.filename for model in MODEL_CATALOG}) == 24
     upstream_hat = [
         model
         for model in MODEL_CATALOG

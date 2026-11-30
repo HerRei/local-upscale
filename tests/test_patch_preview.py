@@ -1201,3 +1201,156 @@ def test_the_dereflect_square_runs_the_runtime_with_no_engine_model_loaded(
     assert seen[-1] == ([], None)
     assert harness.loads > loads
     assert harness.up2 in harness.engine._loaded_models
+
+
+# ------------------------------------------------------------ Dehalo and Natural sharpen
+
+
+def _edgy_picture(path: Path, size: tuple[int, int] = (200, 200)) -> str:
+    """Rectangles and a disc with soft, over-sharpened edges and a little sensor noise."""
+    import cv2
+
+    width, height = size
+    rng = np.random.default_rng(9)
+    image = np.full((height, width, 3), 0.45, np.float32)
+    image[:, : width // 3] = (0.15, 0.2, 0.3)
+    image[20 : height // 2, 30 : width // 2] = (0.85, 0.8, 0.7)
+    image[height // 2 + 10 : height - 20, width // 2 :] = (0.1, 0.1, 0.12)
+    cv2.circle(image, (int(width * 0.7), int(height * 0.3)), 30, (0.9, 0.35, 0.3), -1)
+    soft = cv2.GaussianBlur(image, (0, 0), 1.3)
+    sharpened = np.clip(soft + 1.4 * (soft - cv2.GaussianBlur(soft, (0, 0), 2.0)), 0, 1)
+    noisy = sharpened + rng.normal(0, 0.006, sharpened.shape)
+    Image.fromarray(np.rint(np.clip(noisy, 0, 1) * 255).astype(np.uint8)).save(path)
+    return str(path)
+
+
+def _sharpening(step: str, strength: float | None = None) -> dict:
+    """The stage as the window sends it: no `strength` at the whole effect."""
+    stage: dict = {"kind": step, "step": step}
+    if strength is not None:
+        stage["params"] = {"strength": strength}
+    return stage
+
+
+@pytest.mark.parametrize("step", ["dehalo", "sharpen"])
+def test_a_sharpening_square_equals_the_job_and_a_new_strength_runs_nothing(harness, step):
+    harness.image = _edgy_picture(harness.tmp / "edgy.png")
+    output = harness.tmp / "job.png"
+    harness.server._run_job(
+        "job",
+        {
+            "job_id": "job",
+            "image_path": harness.image,
+            "model_path": "",
+            "output_path": str(output),
+            "scratch_directory": str(harness.tmp / "scratch"),
+            "output_format": "png",
+            "device": "cpu",
+            "precision": "fp32",
+            "tile_size": 256,
+            "halo": 16,
+            "jpeg_quality": 95,
+            "preserve_metadata": False,
+            "safe_memory": True,
+            "output_scale": 1,
+            "preview_enabled": False,
+            "neural_engine": False,
+            "stages": [_sharpening(step, 1)],
+        },
+    )
+    with Image.open(output) as result:
+        expected = np.asarray(result.convert("RGB")).astype(np.int16)
+    with Image.open(harness.image) as source:
+        original = np.asarray(source.convert("RGB")).astype(np.int16)
+    assert np.abs(expected - original).max() > 4  # the step did something to this picture
+    region = {"x": 68, "y": 68, "width": 64, "height": 64}
+    full = harness.run([_sharpening(step, 1)], region=region)
+    patch = _png(_done(full)[0])
+    np.testing.assert_array_equal(patch, expected[68:132, 68:132])
+    loads = harness.loads
+    light = harness.run([_sharpening(step, 0.4)], region=region)
+    assert harness.loads == loads == 0
+    assert [m["data"]["cached"] for m in _done(light)] == [True]
+    mixed = _png(_done(light)[0]).astype(np.float32)
+    start = original[68:132, 68:132].astype(np.float32)
+    assert np.abs(mixed - (start + 0.4 * (patch.astype(np.float32) - start))).max() <= 1.0
+
+
+@pytest.mark.parametrize("first,second", [(1, 0.5), (0.5, 1)])
+def test_sharpen_explicit_full_reuses_effect(harness, first, second):
+    harness.image = _edgy_picture(harness.tmp / "edge-cache.png")
+    harness.run([_sharpening("sharpen", first)])
+    result = harness.run([_sharpening("sharpen", second)])
+    assert _done(result)[0]["data"]["cached"] is True
+
+
+@pytest.mark.parametrize("case", ["radius", "noise", "depth"])
+def test_sharpen_patch_uses_the_jobs_full_picture_and_depth(harness, case):
+    import cv2
+    from test_grain_step import _job
+
+    width, height = (7000, 96) if case == "radius" else (512, 512)
+    x = np.arange(width)
+    stripes = 0.5 + 0.15 * np.sin(x * (2 * np.pi / 12))
+    plane = np.broadcast_to(stripes, (height, width)).copy()
+    x0, y0 = (100, 16) if case == "radius" else (200, 200)
+    region = {"x": x0, "y": y0, "width": 64, "height": 64}
+    if case == "noise":
+        checker = (np.indices((128, 128)).sum(axis=0) % 2) * 2 - 1
+        plane[y0 - 32 : y0 + 96, x0 - 32 : x0 + 96] += 0.06 * checker
+    depth = 16 if case == "depth" else 8
+    maximum = (1 << depth) - 1
+    dtype = np.uint16 if depth == 16 else np.uint8
+    pixels = np.rint(np.repeat(plane[..., None], 3, axis=2) * maximum).astype(dtype)
+    source = harness.tmp / "input.png"
+    assert cv2.imwrite(str(source), pixels)
+    harness.image = str(source)
+    stages = [_sharpening("sharpen", 1)]
+    data = _job(harness.tmp, "sharpened", stages, output_scale=1)
+    data["output_bit_depth"] = depth
+    harness.server._run_job("sharpened", data)
+    result = cv2.imread(data["output_path"], cv2.IMREAD_UNCHANGED)
+    expected = np.rint(result[y0 : y0 + 64, x0 : x0 + 64].astype(np.float32) * (255 / maximum))
+    messages = harness.run(
+        stages, region=region, **({"output_bit_depth": 16} if depth == 16 else {})
+    )
+    patch = _png(_done(messages)[0])
+    np.testing.assert_array_equal(patch, expected)
+
+
+def test_cold_zero_sharpen_preview_does_not_run_the_filter(harness, monkeypatch):
+    from localsr.worker import image_job
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Zero strength should skip the filter")
+
+    monkeypatch.setattr(image_job, "run_sharpening_step", unexpected)
+    region = {"x": 40, "y": 30, "width": 64, "height": 64}
+    result = harness.run([_sharpening("sharpen", 0)], region=region)
+    with Image.open(harness.image) as source:
+        np.testing.assert_array_equal(_png(_done(result)[0]), np.asarray(source)[30:94, 40:104])
+
+
+def test_sharpen_noise_is_cached_from_the_full_prefix(harness, monkeypatch):
+    from localsr.core.luma_ops import hwc_to_chw
+    from localsr.core.sharpen_steps import run_on_tensor
+    from localsr.worker import patch_preview
+
+    harness.image = _edgy_picture(harness.tmp / "prefix.png")
+    with Image.open(harness.image) as image:
+        full = hwc_to_chw(np.asarray(image).astype(np.float32) / 255)
+    expected = run_on_tensor("dehalo", full)
+    measured = []
+    photo_noise = patch_preview.photo_noise
+
+    def observed(tensor, *args):
+        measured.append(tensor)
+        np.testing.assert_array_equal(tensor, expected)
+        return photo_noise(tensor, *args)
+
+    monkeypatch.setattr(patch_preview, "photo_noise", observed)
+    stages = [_sharpening("dehalo", 1), _sharpening("sharpen", 1)]
+    for x in (48, 60):
+        region = {"x": x, "y": 60, "width": 64, "height": 64}
+        assert len(_done(harness.run(stages, region=region))) == 2
+    assert len(measured) == 1

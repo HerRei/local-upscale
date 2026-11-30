@@ -9951,3 +9951,60 @@ fn every_pinned_example_source_has_an_https_page() {
         assert!(example_source_page(id).is_ok(), "{id}");
     }
 }
+
+#[test]
+fn pq_preservation_refuses_photo_finish_in_video_jobs_and_patches() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
+    *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: "1".into(),
+        features: vec!["image_dehalo".into(), "image_sharpen".into()],
+        model_formats: vec![],
+        video_engines: vec![],
+    });
+    let mut options = input("video");
+    options.model_id = "hat_s_x4".into();
+    let mut hdr = video_media();
+    hdr.hdr_format = "PQ".into();
+    let mut refusals = Vec::new();
+    for step in ["dehalo", "sharpen"] {
+        options.step_stages = vec![crate::types::StepStageSelection {
+            step: step.into(),
+            ..Default::default()
+        }];
+        for scale in [1, 2] {
+            options.output_scale = scale;
+            options.video_hdr_mode = "preserve".into();
+            let selection =
+                resolve_model_selection_with(&state, &options, Some(&mut Vec::new())).unwrap();
+            let build = |media: &crate::types::MediaItem, options: &StartBatchInput| {
+                build_job_message(
+                    "hdr-finish",
+                    media,
+                    Path::new("/output/clip.mp4"),
+                    Path::new("/app-owned/work"),
+                    options,
+                    &selection,
+                )
+            };
+            let job_refused = build(&hdr, &options)
+                .is_err_and(|error| error.to_string().contains("HDR preservation"));
+            let patch_refused = patch_plan(&state, options.clone(), &hdr)
+                .is_err_and(|error| error.to_string().contains("HDR preservation"));
+            if !job_refused || !patch_refused {
+                refusals.push(format!(
+                    "{step} at {scale}x: job refused={job_refused}, patch refused={patch_refused}"
+                ));
+            }
+            assert!(build(&video_media(), &options).is_ok());
+            assert!(patch_plan(&state, options.clone(), &video_media()).is_ok());
+            options.video_hdr_mode = "tone_map".into();
+            assert!(build(&hdr, &options).is_ok());
+            assert!(patch_plan(&state, options.clone(), &hdr).is_ok());
+        }
+    }
+    assert!(refusals.is_empty(), "{refusals:?}");
+}

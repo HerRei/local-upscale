@@ -20,11 +20,13 @@ from .steps import (
     LIMITS,
     PHASES,
     STEPS,
+    STEPS_BY_ID,
     StepDefinition,
     dev_steps_enabled,
     is_step_stage,
     parameter_for,
     resolve_step,
+    resolved_step_params,
     validate_step_params,
 )
 
@@ -202,7 +204,20 @@ def _parse_fix_only_stages(raw: object, media: str) -> tuple[PipelineStage, ...]
         raise ValueError(f"Only {MAX_FIX_STAGES} restoration/deblock stages may run.")
     stages = [stage for stage, _ in parsed]
     _check_each_runs_once(stages, [step for _, step in parsed])
+    if media == "image":
+        _order_finish_stages(stages)
     return tuple(stages)
+
+
+def _order_finish_stages(stages: list[PipelineStage]) -> None:
+    positions = [
+        i for i, stage in enumerate(stages) if stage.step_id in {"dehalo", "sharpen", "grain"}
+    ]
+    ordered = sorted(
+        (stages[i] for i in positions), key=lambda stage: STEPS_BY_ID[stage.step_id].order
+    )
+    for i, stage in zip(positions, ordered, strict=True):
+        stages[i] = stage
 
 
 def _check_stage_count(raw: list[object]) -> None:
@@ -256,6 +271,8 @@ def _parse_stage_item(item: object, media: str) -> tuple[PipelineStage, StepDefi
     ):
         raise ValueError("Face restoration fidelity must be between 0 and 1.")
     params = validate_step_params(step, item.get("params"))
+    if step.id == "sharpen":
+        params = resolved_step_params(step.id, params)
     raw_mask = item.get("mask_path")
     mask_path: str | None = None
     if raw_mask is not None:
@@ -343,6 +360,8 @@ def parse_pipeline_stages(raw: object, *, media: str = "image") -> tuple[Pipelin
             or stage.role == "primary"
         ):
             raise ValueError("Face restoration is the only optional stage after the primary stage.")
+    if media == "image":
+        _order_finish_stages(stages)
     return tuple(stages)
 
 

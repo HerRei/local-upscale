@@ -315,7 +315,11 @@ def test_16bit_grey_png_round_trip_preserves_grey_precision_and_strips_chroma(tm
     assert 29950 < int(tinted_decoded[0, 0, 0]) < 30050
 
 
-def _wide_rgb_profile(gamma: float = 1.0) -> bytes:
+def _wide_rgb_profile(
+    gamma: float = 1.0,
+    *,
+    primaries=((0.6097, 0.3111, 0.0195), (0.2053, 0.6257, 0.0609), (0.1492, 0.0632, 0.7446)),
+) -> bytes:
     """Minimal ICC v2 RGB profile with wide primaries and a custom gamma TRC."""
 
     def s15(value: float) -> bytes:
@@ -330,9 +334,9 @@ def _wide_rgb_profile(gamma: float = 1.0) -> bytes:
     tags = [
         (b"desc", b"desc\0\0\0\0" + struct.pack(">I", len(name)) + name + b"\0" * 78),
         (b"wtpt", b"XYZ \0\0\0\0" + white),
-        (b"rXYZ", xyz_tag(0.6097, 0.3111, 0.0195)),
-        (b"gXYZ", xyz_tag(0.2053, 0.6257, 0.0609)),
-        (b"bXYZ", xyz_tag(0.1492, 0.0632, 0.7446)),
+        (b"rXYZ", xyz_tag(*primaries[0])),
+        (b"gXYZ", xyz_tag(*primaries[1])),
+        (b"bXYZ", xyz_tag(*primaries[2])),
         (b"rTRC", trc),
         (b"gTRC", trc),
         (b"bTRC", trc),

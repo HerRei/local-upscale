@@ -464,6 +464,39 @@ STEPS: tuple[StepDefinition, ...] = (
         output_alpha=True,
     ),
     StepDefinition(
+        # Dehalo: takes the bright and dark rims off edges (core/dehalo.py), on photos and on
+        # video frames, after the main model: the rims it removes are the ones an over-sharpened
+        # source or a GAN upscaler leaves at the final size.
+        id="dehalo",
+        media=("image", "video"),
+        phase="grade",
+        order=3,
+        needs_model=False,
+        in_image_pipeline=True,
+        label="Dehalo",
+        stage_label="Removing halos",
+        required_feature="image_dehalo",
+        parameters=(
+            StepParameter(name="strength", kind="number", default=1.0, minimum=0.0, maximum=1.0),
+        ),
+    ),
+    StepDefinition(
+        # Natural sharpen: a gentle, noise-aware unsharp mask that leaves no rims
+        # (core/natural_sharpen.py), on photos and on video frames, after Dehalo.
+        id="sharpen",
+        media=("image", "video"),
+        phase="grade",
+        order=5,
+        needs_model=False,
+        in_image_pipeline=True,
+        label="Natural sharpen",
+        stage_label="Sharpening",
+        required_feature="image_sharpen",
+        parameters=(
+            StepParameter(name="strength", kind="number", default=0.5, minimum=0.0, maximum=1.0),
+        ),
+    ),
+    StepDefinition(
         id="grain",
         media=("image",),
         phase="grade",

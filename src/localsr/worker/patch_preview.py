@@ -31,6 +31,7 @@ from localsr.core.image_io import ImageManager
 from localsr.core.kandinsky_sr import photo_model
 from localsr.core.output_writer import default_work_directory
 from localsr.core.pipeline import ImagePipeline, PipelineStage, resolve_image_pipeline
+from localsr.core.sharpen_steps import SHARPENING_STEPS, photo_noise
 from localsr.core.steps import FACE_STAGE_KIND, is_model_step_stage
 from localsr.protocol.messages import (
     PatchCompleted,
@@ -65,8 +66,9 @@ ALPHA_NOTE = "This step changes transparency, which the preview patch cannot sho
 
 
 def _strength_of(chip: PipelineStage | None) -> float:
-    """How much of a fix the stage asks for, 1.0 when it names no strength."""
-    return 1.0 if chip is None else float(chip.params.get("strength", 1.0))
+    from localsr.worker.image_job import stage_strength
+
+    return 1.0 if chip is None else stage_strength(chip)
 
 
 def _file_identity(path: str) -> tuple:
@@ -128,7 +130,7 @@ class _Geometry:
 class _Done:
     """One finished step: the padded picture the next step starts from, and the picture shown."""
 
-    working: np.ndarray  # uint8, channels first
+    working: np.ndarray  # channels first, at the stage's working precision
     png: bytes
     width: int
     height: int
@@ -152,6 +154,7 @@ class PatchCache:
         self.steps: OrderedDict[tuple, _Done] = OrderedDict()
         self.bytes = 0
         self.geometries: OrderedDict[tuple, _Geometry] = OrderedDict()
+        self.sharpen_noise: OrderedDict[tuple, float] = OrderedDict()
         # (colour planes, picture width, picture height) per file and colour model.
         self.planes: OrderedDict[tuple, tuple[np.ndarray, int, int]] = OrderedDict()
         # Low light's analysis of the whole photo per file, model, device and the analysis size
@@ -167,6 +170,7 @@ class PatchCache:
     def clear(self) -> None:
         self.steps.clear()
         self.geometries.clear()
+        self.sharpen_noise.clear()
         self.planes.clear()
         self.lowlight.clear()
         self.dereflect.clear()
@@ -237,6 +241,8 @@ class _NullProgress:
 @dataclass(slots=True)
 class _Source:
     tensor: Any  # float32 (3, H, W), 0..1
+    alpha: Image.Image | None = None
+    profile: bytes | None = None
 
     @property
     def width(self) -> int:
@@ -247,7 +253,9 @@ class _Source:
         return int(self.tensor.shape[-2])
 
 
-def load_source(path: str, frame_index: int, cancel_event: threading.Event) -> _Source:
+def load_source(
+    path: str, frame_index: int, cancel_event: threading.Event, *, bit_depth: int = 8
+) -> _Source:
     """The picture the patch cuts from: the photo as a job decodes it, or a video's frame."""
     import torch
 
@@ -266,7 +274,8 @@ def load_source(path: str, frame_index: int, cancel_event: threading.Event) -> _
             raise ValueError("This video has no frame to preview.")
         rgb = np.ascontiguousarray(np.asarray(frame.rgb, dtype=np.uint8).transpose(2, 0, 1))
         return _Source(torch.from_numpy(rgb).float().div_(255.0))
-    return _Source(ImageManager().load(path)["tensor"])
+    image = ImageManager().load(path, bit_depth=bit_depth)
+    return _Source(image["tensor"], image.get("alpha_image"), image.get("icc_profile"))
 
 
 def _geometry(source: _Source, region: Mapping[str, int], padding: int) -> _Geometry:
@@ -295,10 +304,18 @@ def _to_uint8(tensor: Any) -> np.ndarray:
 def _to_image(working: np.ndarray) -> dict[str, Any]:
     import torch
 
-    return {"tensor": torch.from_numpy(working).float().div_(255.0)}
+    tensor = torch.from_numpy(working).float()
+    if np.issubdtype(working.dtype, np.integer):
+        tensor = tensor.div(65535.0 if working.dtype == np.uint16 else 255.0)
+    return {"tensor": tensor}
 
 
 def _encode_png(picture: np.ndarray) -> bytes:
+    if picture.dtype != np.uint8:
+        if picture.dtype == np.uint16:
+            picture = np.rint(picture.astype(np.float32) * (255.0 / 65535.0)).astype(np.uint8)
+        else:
+            picture = np.rint(np.clip(picture, 0, 1) * 255.0).astype(np.uint8)
     encoded = io.BytesIO()
     Image.fromarray(np.ascontiguousarray(picture.transpose(1, 2, 0))).save(
         encoded, format="PNG", compress_level=1
@@ -363,6 +380,7 @@ class PatchRunner:
         pipeline, chips = self._plan(data)
         stage_count = len(chips)
         job = self._job_data(data)
+        self.bit_depth = int(job["output_bit_depth"])
         path = str(data["image_path"])
         frame = int(data.get("frame_index", -1))
         region = data["region"]
@@ -370,7 +388,17 @@ class PatchRunner:
         padding = int(data.get("padding", 32))
         self.may_run_tiles = bool(data.get("may_run_tiles", True))
         identity = _file_identity(path)
-        base_key = (identity, frame, region_key, padding)
+        base_key = (
+            identity,
+            frame,
+            region_key,
+            padding,
+            self.bit_depth,
+            job["tile_size"],
+            job["halo"],
+            job["safe_memory"],
+            job["neural_engine"],
+        )
         keys = [self._stage_key(chip, job, pipeline) for chip in chips]
         # A fix with a strength below 1 also keeps its whole result under a key without the
         # strength, so a new strength mixes that result again and the model does not run.
@@ -409,12 +437,16 @@ class PatchRunner:
                 else:
                     assert geometry is not None and self.source is not None
                     left, top, right, bottom = geometry.box
-                    working = _to_uint8(self.source.tensor[:, top:bottom, left:right])
+                    tensor = self.source.tensor[:, top:bottom, left:right]
+                    working = tensor.numpy() if self.bit_depth == 16 else _to_uint8(tensor)
                     scale = 1
                 assert geometry is not None
                 strength = _strength_of(chip)
                 ran = True
-                if strength < 1.0:
+                if strength <= 0 and chip is not None and chip.step_id in SHARPENING_STEPS:
+                    done = self._finish(working, scale, geometry, 0.0)
+                    ran = False
+                elif strength < 1.0 or (chip is not None and chip.step_id in SHARPENING_STEPS):
                     whole_key = (*base_key, (*keys[:index], whole_keys[index]))
                     whole = self.cache.get(whole_key)
                     ran = whole is None
@@ -431,7 +463,11 @@ class PatchRunner:
                             whole=True,
                         )
                         self.cache.put(whole_key, whole)
-                    done = self._remix(whole, working, strength, geometry)
+                    done = (
+                        whole
+                        if strength >= 1.0
+                        else self._remix(whole, working, strength, geometry)
+                    )
                 else:
                     done = self._run_one(
                         (patch_id, index, stage_count),
@@ -487,7 +523,7 @@ class PatchRunner:
 
     def _load(self, path: str, frame: int) -> _Source:
         if self.source is None:
-            self.source = load_source(path, frame, self.cancel_event)
+            self.source = load_source(path, frame, self.cancel_event, bit_depth=self.bit_depth)
         return self.source
 
     @staticmethod
@@ -503,7 +539,7 @@ class PatchRunner:
             "safe_memory": bool(data["safe_memory"]),
             "neural_engine": bool(data.get("neural_engine", True)),
             "output_scale": data.get("output_scale"),
-            "output_bit_depth": 8,
+            "output_bit_depth": int(data.get("output_bit_depth") or 8),
             "output_format": "png",
             "output_path": os.path.join(work, "patch.png"),
             "output_temporary_directory": work,
@@ -589,10 +625,11 @@ class PatchRunner:
         started_at = time.monotonic()
         self._warnings.clear()
         is_primary = pipeline.primary is not None and chip is pipeline.primary
-        if whole and "strength" in chip.params:
-            stripped = replace(
-                chip, params={k: v for k, v in chip.params.items() if k != "strength"}
-            )
+        if whole and ("strength" in chip.params or chip.step_id == "sharpen"):
+            params = {k: v for k, v in chip.params.items() if k != "strength"}
+            if chip.step_id == "sharpen":
+                params["strength"] = 1.0
+            stripped = replace(chip, params=params)
             pipeline = ImagePipeline(
                 tuple(stripped if item is chip else item for item in pipeline.stages),
                 pipeline.primary_index,
@@ -622,16 +659,122 @@ class PatchRunner:
         elif is_primary:
             result, result_scale = self._primary(chip, pipeline, working, scale, job)
         else:
+            input_image = _to_image(working)
+            stage_job = job
+            if chip.step_id in SHARPENING_STEPS:
+                input_image.update(
+                    self._finish_context(chip, pipeline, job, scale, geometry, source)
+                )
+                stage_job = {**job, "output_scale": scale}
             image = self.runner._run_stage(
-                _to_image(working), chip, index, job, _NullProgress(patch_id), []
+                input_image,
+                chip,
+                index,
+                stage_job,
+                _NullProgress(patch_id),
+                [],
+                make_preview=False,
             )
-            result = _to_uint8(image["tensor"])
+            result = self._working_pixels(image["tensor"], finish=chip.step_id in SHARPENING_STEPS)
             result_scale = scale
             if self._warnings:
                 return self._finish(
                     working, scale, geometry, 0.0, skipped=True, note=self._warnings[0]
                 )
         return self._finish(result, result_scale, geometry, time.monotonic() - started_at)
+
+    def _working_pixels(self, tensor: Any, *, finish: bool = False) -> np.ndarray:
+        return (
+            tensor.detach().cpu().float().numpy()
+            if self.bit_depth == 16 or finish
+            else _to_uint8(tensor)
+        )
+
+    def _finish_context(
+        self,
+        chip: PipelineStage,
+        pipeline: ImagePipeline,
+        job: dict[str, Any],
+        scale: int,
+        geometry: _Geometry,
+        source: tuple[tuple, int, str],
+    ) -> dict[str, Any]:
+        from localsr.worker.image_job import _alpha_plane, finish_alpha, finish_weights
+
+        identity, frame, path = source
+        photo = self._load(path, frame)
+        width, height = geometry.width * scale, geometry.height * scale
+        alpha = None
+        if photo.alpha is not None:
+            left, top, right, bottom = (edge * scale for edge in geometry.box)
+            alpha = _alpha_plane(photo.alpha, width, height)[top:bottom, left:right]
+        context = {
+            "finish_dimensions": (width, height),
+            "finish_alpha": alpha,
+            "icc_profile": photo.profile,
+        }
+        if chip.step_id == "sharpen":
+            before = pipeline.stages[
+                : next(
+                    index
+                    for index, stage in enumerate(pipeline.stages)
+                    if stage.step_id == "sharpen"
+                )
+            ]
+            key = (
+                identity,
+                frame,
+                self.bit_depth,
+                scale,
+                job["tile_size"],
+                job["halo"],
+                job["safe_memory"],
+                job["neural_engine"],
+                tuple(self._stage_key(stage, job, pipeline) for stage in before),
+            )
+            noise = self.cache.sharpen_noise.get(key)
+            if noise is None:
+                image = self._finish_input(photo, before, pipeline, job, scale)
+                noise = photo_noise(
+                    image["tensor"], finish_alpha(image), finish_weights(image, self.bit_depth)
+                )
+                self.cache.remember(self.cache.sharpen_noise, key, noise, _GEOMETRIES_KEPT)
+            context["finish_noise"] = noise
+        return context
+
+    def _finish_input(
+        self,
+        photo: _Source,
+        before: tuple[PipelineStage, ...],
+        pipeline: ImagePipeline,
+        job: dict[str, Any],
+        scale: int,
+    ) -> dict[str, Any]:
+        """Render the whole prefix once for Natural sharpen's noise measurement."""
+        from localsr.worker.image_job import final_scale_pixels, writer_image
+
+        image = {"tensor": photo.tensor, "alpha_image": photo.alpha, "icc_profile": photo.profile}
+        progress = _NullProgress("")
+        for index, stage in enumerate(before):
+            self._check_cancelled()
+            if self._skip_reason(stage):
+                continue
+            if stage is pipeline.primary:
+                with ExitStack() as resources:
+                    writer, info = self.runner._primary(image, pipeline, job, progress, resources)
+                    pixels = final_scale_pixels(np.asarray(writer.get_array()), info.scale, scale)
+                    image = writer_image(image, pixels)
+            else:
+                image = self.runner._run_stage(
+                    image,
+                    stage,
+                    index,
+                    {**job, "output_scale": scale},
+                    progress,
+                    [],
+                    make_preview=False,
+                )
+        return image
 
     def _run_masked(
         self,
@@ -668,7 +811,7 @@ class PatchRunner:
         finally:
             cut.unlink(missing_ok=True)
         return self._finish(
-            _to_uint8(image["tensor"]), scale, geometry, time.monotonic() - started_at
+            self._working_pixels(image["tensor"]), scale, geometry, time.monotonic() - started_at
         )
 
     def _remix(
@@ -737,23 +880,9 @@ class PatchRunner:
             )
             pixels = np.array(writer.get_array(), copy=True)
         final = int(job.get("output_scale") or info.scale)
-        if info.scale > 1 and final < info.scale:
-            # A job resizes to the size asked for when it saves; the patch has no save, so the
-            # picture is resized here, before the steps that follow.
-            height, width = (
-                pixels.shape[1] * final // info.scale,
-                pixels.shape[2] * final // info.scale,
-            )
-            pixels = np.stack(
-                [
-                    np.asarray(
-                        Image.fromarray(plane).resize((width, height), Image.Resampling.LANCZOS)
-                    )
-                    for plane in pixels
-                ]
-            )
-            return pixels, scale * final
-        return pixels, scale * info.scale
+        from localsr.worker.image_job import final_scale_pixels
+
+        return final_scale_pixels(pixels, info.scale, final), scale * final
 
     def _colour(
         self,
@@ -783,12 +912,12 @@ class PatchRunner:
         rows = _nearest_index(ab.shape[1], height, top, bottom)
         columns = _nearest_index(ab.shape[2], width, left, right)
         crop_ab = ab[:, rows][:, :, columns].transpose(1, 2, 0)
-        rgb = working.transpose(1, 2, 0).astype(np.float32) / 255.0
+        rgb = _to_image(working)["tensor"].permute(1, 2, 0).numpy()
         lightness = rgb_to_lab(rgb)[:, :, :1]
         coloured = lab_to_rgb(np.concatenate((lightness, crop_ab), axis=-1))
-        return np.ascontiguousarray(
-            np.rint(coloured * 255.0).clip(0, 255).astype(np.uint8).transpose(2, 0, 1)
-        )
+        if self.bit_depth == 8:
+            coloured = np.rint(coloured * 255.0).clip(0, 255).astype(np.uint8)
+        return np.ascontiguousarray(coloured.transpose(2, 0, 1))
 
     def _dereflect(
         self,
@@ -809,7 +938,7 @@ class PatchRunner:
         identity, frame, path = source
         picture = self._load(path, frame).tensor.permute(1, 2, 0).numpy().astype(np.float32)
         left, top, right, bottom = geometry.box
-        picture[top:bottom, left:right] = working.transpose(1, 2, 0).astype(np.float32) / 255.0
+        picture[top:bottom, left:right] = _to_image(working)["tensor"].permute(1, 2, 0).numpy()
         grid = dereflect.tile_grid(geometry.width, geometry.height)
         sx, sy = grid.width / geometry.width, grid.height / geometry.height
         region = (
@@ -874,7 +1003,9 @@ class PatchRunner:
         }
         blended = dereflect.blend(grid, results, region)
         crop = dereflect.resize(blended, right - left, bottom - top)
-        pixels = np.rint(np.clip(crop, 0.0, 1.0) * 255.0).astype(np.uint8)
+        pixels = np.clip(crop, 0.0, 1.0)
+        if self.bit_depth == 8:
+            pixels = np.rint(pixels * 255.0).astype(np.uint8)
         return np.ascontiguousarray(pixels.transpose(2, 0, 1)), not todo
 
     def _lowlight(
@@ -895,7 +1026,6 @@ class PatchRunner:
         the size it was made at, the chosen one looked up first: moving the square or a new
         strength reapplies it and runs no model (returned True).
         """
-        import torch
 
         from localsr.core import lowlight
         from localsr.worker.image_job import lowlight_network, lowlight_strength
@@ -967,9 +1097,9 @@ class PatchRunner:
             self.cache.lowlight, (*photo, analysis.pixels), analysis, _LOWLIGHT_ANALYSES_KEPT
         )
         left, top, _right, _bottom = geometry.box
-        window = torch.from_numpy(working).float().div_(255.0)
+        window = _to_image(working)["tensor"]
         result = lowlight.render_window(window, analysis, top=top, left=left, strength=strength)
-        return _to_uint8(result), reused
+        return self._working_pixels(result), reused
 
     def _colour_planes(
         self, chip: PipelineStage, info: Any, job: Mapping[str, Any], path: str, frame: int

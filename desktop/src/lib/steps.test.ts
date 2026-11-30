@@ -117,8 +117,9 @@ describe('step registry', () => {
     expect(grain.supports_mask).toBe(true);
     expect(grain.required_feature).toBe('image_grain');
     expect(STEPS.filter((step) => step.dev_only).map((step) => step.id)).toEqual(['grain']);
-    // grain, deinterlace, stabilise, repair, dereflect, lowlight and remove_background.
-    expect(STEP_LIMITS.max_step_stages).toBe(7);
+    // grain, deinterlace, stabilise, repair, dereflect, lowlight, remove_background, dehalo and
+    // sharpen.
+    expect(STEP_LIMITS.max_step_stages).toBe(9);
     for (const id of ['upscale', 'noise', 'face_restore', 'deflicker', 'edit', 'missing']) {
       expect(stepStage(id)).toBeUndefined();
     }
@@ -126,6 +127,28 @@ describe('step registry', () => {
     for (const bad of [{ strength: 101 }, { strength: -1 }, { strength: 2.5 }, { seed: -1 }]) {
       expect(validateStageParams('grain', bad)).not.toBeNull();
     }
+  });
+
+  it('names Dehalo and Natural sharpen model-less steps after the main model, on photos and video', () => {
+    for (const [id, label, feature] of [
+      ['dehalo', 'Dehalo', 'image_dehalo'],
+      ['sharpen', 'Natural sharpen', 'image_sharpen'],
+    ] as const) {
+      const placed = stepStage(id);
+      expect(placed?.placement).toBe('after_primary');
+      const step = placed!.step;
+      expect(step.label).toBe(label);
+      expect(step.required_feature).toBe(feature);
+      expect(step.media).toEqual(['image', 'video']);
+      expect(step.needs_model || step.dev_only || step.supports_mask).toBe(false);
+      expect(validateStageParams(id, { strength: 0.5 })).toBeNull();
+      for (const bad of [{ strength: 1.5 }, { strength: -0.1 }, { radius: 2 }]) {
+        expect(validateStageParams(id, bad)).not.toBeNull();
+      }
+    }
+    const order = (id: string) => STEPS.find((step) => step.id === id)!.order;
+    expect(order('dehalo')).toBeLessThan(order('sharpen'));
+    expect(order('sharpen')).toBeLessThan(order('grain'));
   });
 
   it('places a step by its phase and ignores steps outside the stage list', () => {
