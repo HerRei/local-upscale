@@ -262,6 +262,11 @@ pub fn remove_masks_of(root: &Path, media_id: &str, keep: Option<&str>) {
 
 /// Deletes the drawn masks of one step on a photo, except the one named `keep`.
 pub fn remove_step_masks_of(root: &Path, step: &str, media_id: &str, keep: Option<&str>) {
+    remove_step_masks_except(root, step, media_id, keep.as_slice());
+}
+
+/// Deletes the drawn masks of one step on a photo, except the ones named in `keep`.
+pub fn remove_step_masks_except(root: &Path, step: &str, media_id: &str, keep: &[&str]) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
@@ -277,7 +282,7 @@ pub fn remove_step_masks_of(root: &Path, step: &str, media_id: &str, keep: Optio
             let digits = rest.trim_end_matches(".png").trim_end_matches(".png.part");
             !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit())
         });
-        if ours && Some(name) != keep {
+        if ours && !keep.contains(&name) {
             let _ = fs::remove_file(entry.path());
         }
     }

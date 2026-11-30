@@ -763,11 +763,14 @@ pub(crate) fn clear_media_checked(state: &AppState) -> AppResult<()> {
 
 /// The strokes painted on a photo for Dust & scratches.
 #[tauri::command]
-pub fn get_repair_strokes(
+pub async fn get_repair_strokes(
     state: State<'_, Arc<AppState>>,
     media_id: String,
 ) -> AppResult<Vec<crate::repair_mask::RepairStroke>> {
-    get_repair_strokes_checked(&state, &media_id)
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || get_repair_strokes_checked(&state, &media_id))
+        .await
+        .map_err(|error| AppError::Config(format!("Could not read the marks: {error}")))?
 }
 
 pub(crate) fn get_repair_strokes_checked(
@@ -780,12 +783,16 @@ pub(crate) fn get_repair_strokes_checked(
 /// The strokes painted on a photo for one painted step: `repair` (Dust & scratches) or
 /// `remove` (Remove objects). Each step keeps its own paint.
 #[tauri::command]
-pub fn get_step_strokes(
+pub async fn get_step_strokes(
     state: State<'_, Arc<AppState>>,
     media_id: String,
     step: String,
 ) -> AppResult<Vec<crate::repair_mask::RepairStroke>> {
-    get_step_strokes_checked(&state, &media_id, &step)
+    // Read and parsed off the window's thread: a long stroke list is a large payload.
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || get_step_strokes_checked(&state, &media_id, &step))
+        .await
+        .map_err(|error| AppError::Config(format!("Could not read the marks: {error}")))?
 }
 
 pub(crate) fn get_step_strokes_checked(
@@ -804,15 +811,20 @@ pub(crate) fn get_step_strokes_checked(
 
 /// Keeps a photo's whole list of strokes; the window sends it again after every change.
 #[tauri::command]
-pub fn set_repair_strokes(
+pub async fn set_repair_strokes(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     media_id: String,
     strokes: Vec<crate::repair_mask::RepairStroke>,
 ) -> AppResult<()> {
-    set_repair_strokes_checked(&state, &media_id, &strokes)?;
-    emit_state_changed(&app);
-    Ok(())
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        set_repair_strokes_checked(&state, &media_id, &strokes)?;
+        emit_state_changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not save the marks: {error}")))?
 }
 
 pub(crate) fn set_repair_strokes_checked(
@@ -825,16 +837,23 @@ pub(crate) fn set_repair_strokes_checked(
 
 /// Keeps a photo's whole list of strokes for one painted step (`repair` or `remove`).
 #[tauri::command]
-pub fn set_step_strokes(
+pub async fn set_step_strokes(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     media_id: String,
     step: String,
     strokes: Vec<crate::repair_mask::RepairStroke>,
 ) -> AppResult<()> {
-    set_step_strokes_checked(&state, &media_id, &step, &strokes)?;
-    emit_state_changed(&app);
-    Ok(())
+    // Saving waits for a job being admitted and writes the database, so it runs off the
+    // window's thread, as Start does.
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        set_step_strokes_checked(&state, &media_id, &step, &strokes)?;
+        emit_state_changed(&app);
+        Ok(())
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not save the marks: {error}")))?
 }
 
 pub(crate) fn set_step_strokes_checked(
@@ -848,6 +867,9 @@ pub(crate) fn set_step_strokes_checked(
         return Err(AppError::Validation(format!("{step} keeps no paint")));
     }
     crate::repair_mask::validate_strokes(strokes).map_err(AppError::Validation)?;
+    // Start reads every step's paint under this lock; a save in between would give a job
+    // marks that never existed together.
+    let _scheduler = lock(&state.scheduler)?;
     let database = lock(&state.database)?;
     let media = database
         .get_media(media_id)?
@@ -912,7 +934,26 @@ pub(crate) fn step_mask_path(
         let strokes: Vec<crate::repair_mask::RepairStroke> = serde_json::from_str(&stored)?;
         crate::repair_mask::write_mask(&path, &strokes, media.width, media.height)?;
     }
-    crate::repair_mask::remove_step_masks_of(&root, step, media_id, Some(&name));
+    // A failed job can be retried on CPU from its stored request, which names the mask it
+    // was started with; that file stays until the job is gone.
+    let retained: Vec<String> = lock(&state.database)?
+        .failed_job_requests(media_id)?
+        .iter()
+        .filter_map(|request| serde_json::from_str::<Value>(request).ok())
+        .flat_map(|request| {
+            request["data"]["stages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|stage| stage["mask_path"].as_str())
+                .filter_map(|mask| Path::new(mask).file_name()?.to_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let keep: Vec<&str> = std::iter::once(name.as_str())
+        .chain(retained.iter().map(String::as_str))
+        .collect();
+    crate::repair_mask::remove_step_masks_except(&root, step, media_id, &keep);
     Ok(Some(path))
 }
 
@@ -7274,7 +7315,16 @@ pub(crate) fn patch_plan(
     // A step that needs paint gets the photo's mask, as the photo's job would.
     let input = input_for_photo(state, &input, media, true)?;
     let mut missing = Vec::new();
-    let selection = resolve_model_selection_with(state, &input, Some(&mut missing))?;
+    // The patch never runs Remove objects (the worker notes it as skipped and the stages after
+    // it still run), so its fill model is not resolved: a missing one must not stop the
+    // stages after it, and a method this engine cannot run is not an error here.
+    let mut resolving = input.clone();
+    for selection in &mut resolving.step_stages {
+        if selection.step == REMOVE_STEP {
+            selection.mask_path = None;
+        }
+    }
+    let selection = resolve_model_selection_with(state, &resolving, Some(&mut missing))?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     let ModelSelection::Image {
         model_id,

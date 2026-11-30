@@ -264,3 +264,65 @@ def test_generative_rechecks_selected_gpu_before_each_window(tmp_path, monkeypat
     fill.device = "cuda:0"
     with pytest.raises(MemoryError, match="free graphics memory"):
         fill(np.zeros((64, 64, 3), np.float32), np.ones((64, 64), bool), 0)
+
+
+def _stalled_window(tmp_path, monkeypatch, **options):
+    """Runs a real guard around a program that stays alive and does nothing; returns what
+    ``run_guarded`` raised and the pid of the program."""
+    import sys
+    import threading
+    from pathlib import Path
+
+    from localsr.core import image_edit
+    from localsr.core.edit_memory import EditMemory, EditPlan
+
+    source = str(Path(image_edit.__file__).resolve().parents[2])
+    monkeypatch.setenv("PYTHONPATH", source)
+    pid_file = tmp_path / "stalled.pid"
+    program = (
+        f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(120)"
+    )
+    cancel = threading.Event()
+    timer = threading.Timer(options.pop("cancel_after", 12.0), cancel.set)
+    timer.start()
+    error = None
+    try:
+        image_edit.run_guarded(
+            [sys.executable, "-c", program],
+            EditPlan(0, 0, 0, 512, 1 << 40),
+            EditMemory(1 << 34, 1 << 33, unified=True),
+            tmp_path,
+            cancel,
+            on_line=lambda _: None,
+            on_wait=lambda: None,
+            **options,
+        )
+    except BaseException as caught:  # noqa: BLE001 - the test inspects what was raised
+        error = caught
+    timer.cancel()
+    timer.join()
+    pid = int(pid_file.read_text()) if pid_file.exists() else 0
+    return error, pid
+
+
+def _alive(pid):
+    import os
+
+    if not pid:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_a_stalled_window_is_stopped_with_its_process_tree_at_the_deadline(tmp_path, monkeypatch):
+    import time
+
+    started = time.monotonic()
+    error, pid = _stalled_window(tmp_path, monkeypatch, deadline_seconds=3.0)
+    assert isinstance(error, TimeoutError), repr(error)
+    assert time.monotonic() - started < 10
+    time.sleep(0.5)
+    assert pid and not _alive(pid), "the stalled program was left running"

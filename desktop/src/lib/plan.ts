@@ -419,7 +419,11 @@ export function resolvePlan(
         sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
       };
     }
-    const optional = optionalStepModel(snapshot.catalog.models, step, options.features ?? []);
+    // Classic removal fills from the photo itself and carries no model, as Start queues it.
+    const carriesNoModel = step.id === 'remove' && selection.params?.remove_method === 'classic';
+    const optional = carriesNoModel
+      ? undefined
+      : optionalStepModel(snapshot.catalog.models, step, options.features ?? []);
     if (optional) {
       // Runs without it, uses it when named: the row waits for the download like a fix.
       return stageFor(kind, 'step', step.label, optional) ?? missingStage(kind, 'step', step.label);

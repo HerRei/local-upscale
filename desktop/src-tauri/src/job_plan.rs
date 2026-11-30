@@ -398,7 +398,17 @@ fn step_stage_row(
             },
         };
     }
-    if let Some(model) = optional_step_model(catalog, step, &options.features) {
+    // Classic removal fills from the photo itself and carries no model, as Start queues it.
+    let carries_no_model = step.id == "remove"
+        && selection
+            .params
+            .as_ref()
+            .and_then(|params| params.get("remove_method"))
+            .and_then(serde_json::Value::as_str)
+            == Some("classic");
+    if let Some(model) =
+        optional_step_model(catalog, step, &options.features).filter(|_| !carries_no_model)
+    {
         // Runs without it, uses it when named: the row waits for the download like a fix.
         return stage_for(
             catalog,

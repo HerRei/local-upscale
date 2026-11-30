@@ -1228,6 +1228,18 @@ impl Database {
             .optional()?)
     }
 
+    /// The stored requests of a photo's failed jobs: each can still be retried on CPU, so
+    /// the files they name must stay.
+    pub fn failed_job_requests(&self, media_id: &str) -> AppResult<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT request_json FROM jobs WHERE media_id=?1 AND status='failed'")?;
+        let requests = statement
+            .query_map([media_id], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(requests)
+    }
+
     pub fn update_job_progress(&self, id: &str, progress: f64) -> AppResult<()> {
         self.connection.execute(
             "UPDATE jobs SET status=CASE WHEN status='cancelling' THEN status ELSE 'running' END,
