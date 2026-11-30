@@ -13356,7 +13356,7 @@ describe('Patch, two models', () => {
     await user.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     await user.click(within(library).getByRole('button', { name: 'Try on this photo' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-    return await screen.findByRole('group', { name: 'Preview patch' });
+    return await screen.findByRole('group', { name: 'Preview on photo' });
   }
 
   it('Try on this photo closes the library, asks for slot b with replace, shows both names', async () => {
@@ -13368,6 +13368,7 @@ describe('Patch, two models', () => {
     const request = sent().find((entry) => entry.slot === 'b')!;
     expect(request.replace).toEqual({ slot: 'b', fix: 'upscale', model_id: 'hat_s_x4' });
     expect(request).toMatchObject({ mediaId: 'photo', force: false });
+    expect(tab.querySelector('.patch-bar-compare-label')?.textContent).toBe('Upscaler');
     const compare = within(tab).getByRole('group', { name: 'Compare models' });
     const [a, b] = within(compare).getAllByRole('button');
     expect(a.textContent).toMatch(/^\s*A .+/);
@@ -13455,10 +13456,10 @@ describe('Patch, two models', () => {
     expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull();
   });
 
-  it('Done drops B and cancels its request', async () => {
+  it('Keep A drops B and cancels its request', async () => {
     const user = await mountWith(pairSnapshot());
     const tab = await tryCandidate(user);
-    await user.click(within(tab).getByRole('button', { name: 'Done' }));
+    await user.click(within(tab).getByRole('button', { name: 'Keep A' }));
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull());
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
     expect(sent().filter((request) => request.slot === 'b')).toHaveLength(1);

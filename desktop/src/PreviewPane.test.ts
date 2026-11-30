@@ -1912,6 +1912,8 @@ describe('Patch', () => {
   }
 
   const frame = (container: HTMLElement) => container.querySelector<HTMLElement>('.patch-frame');
+  const bar = () => screen.queryByRole('group', { name: 'Preview on photo' });
+  const chipsGroup = () => screen.getByRole('group', { name: 'Step the preview shows' });
 
   it('1. shows the button for a photo with a plan, and hides it in Edit or without the feature', async () => {
     const view = await open({ patchShown: false });
@@ -1932,6 +1934,7 @@ describe('Patch', () => {
     expect(button.disabled).toBe(true);
     expect(button.title).toBe('Available when the job finishes.');
     expect(frame(view.container)).toBeNull();
+    expect(bar()).toBeNull();
   });
 
   it('3. turns on at a low zoom: 1:1, the Original, and the shown setting', async () => {
@@ -1948,13 +1951,13 @@ describe('Patch', () => {
     expect(view.patchMoved.mock.calls[0][0]).toBe('photo');
   });
 
-  it('4. names the running step in the tab and marks its chip', async () => {
+  it('4. names the running step in the bar and marks its chip', async () => {
     vi.useFakeTimers();
     try {
       const view = await open({
         patch: patchState('running', stepsOf(['done', 'running', 'waiting'])),
       });
-      const group = screen.getByRole('group', { name: 'Preview steps' });
+      const group = chipsGroup();
       const chip = (name: string) =>
         [...group.querySelectorAll('.step-chip')].find((node) =>
           node.textContent?.includes(name),
@@ -1962,7 +1965,7 @@ describe('Patch', () => {
       expect(chip('Noise').querySelector('.activity-dot')).not.toBeNull();
       expect(chip('JPEG').querySelector('.activity-dot')).toBeNull();
       await vi.advanceTimersByTimeAsync(3000);
-      expect(view.container.querySelector('.patch-state')?.textContent?.trim()).toBe('Noise · 3 s');
+      expect(bar()!.querySelector('[role="status"]')!.textContent?.trim()).toBe('Noise · 3 s');
       expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -1971,7 +1974,7 @@ describe('Patch', () => {
 
   it('5. presses the newest chip and places its picture with the region crop', async () => {
     const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
-    const group = screen.getByRole('group', { name: 'Preview steps' });
+    const group = chipsGroup();
     expect(within(group, '4×').getAttribute('aria-pressed')).toBe('true');
     const img = frame(view.container)?.querySelector('img');
     expect(img?.getAttribute('src')).toBe('asset://step2.png');
@@ -2011,9 +2014,7 @@ describe('Patch', () => {
       patchPlan: [plan[0], { ...plan[1], needsPanel: true }, plan[2]],
     });
     expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
-    expect(view.container.querySelector('.patch-state')?.textContent).toContain(
-      'Noise needs a step in the panel first.',
-    );
+    expect(bar()!.querySelector('[role="status"]')!.textContent).toContain('Noise needs your file');
   });
 
   it('8. says the preview failed and tries again', async () => {
@@ -2025,42 +2026,114 @@ describe('Patch', () => {
     expect(screen.getByText('Preview failed.').title).toBe('Out of memory');
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(view.updatePatch).toHaveBeenCalledTimes(1);
-    const group = screen.getByRole('group', { name: 'Preview steps' });
-    expect(group.querySelectorAll('.step-chip')).toHaveLength(1);
+    expect(chipsGroup().querySelectorAll('.step-chip')).toHaveLength(1);
   });
 
-  it('9. shows the original while the tab is dragged, asks once 250 ms after release, and moves by keys', async () => {
+  it('9. Show square owns the arrow keys: the frame shows the original, one request follows 250 ms after the last key', async () => {
     vi.useFakeTimers();
     try {
       const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
       // The first position per file is announced when it is chosen.
       view.patchMoved.mockClear();
-      const tab = screen.getByRole('group', { name: 'Preview patch' });
+      const square = screen.getByRole('button', { name: 'Show square' });
       expect(frame(view.container)?.querySelector('img')).not.toBeNull();
 
-      await fireEvent.pointerDown(tab, { pointerId: 1, button: 0, clientX: 100, clientY: 100 });
-      // 744 px for 2000 source pixels: 37.2 screen pixels are 100 source pixels.
-      await fireEvent.pointerMove(tab, { pointerId: 1, clientX: 137.2, clientY: 100 });
+      await fireEvent.keyDown(square, { key: 'ArrowRight' });
+      await fireEvent.keyDown(square, { key: 'ArrowDown', shiftKey: true });
       expect(frame(view.container)?.querySelector('img')).toBeNull();
-      await fireEvent.pointerUp(tab, { pointerId: 1, clientX: 137.2, clientY: 100 });
       await vi.advanceTimersByTimeAsync(249);
       expect(view.patchMoved).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2);
       expect(view.patchMoved).toHaveBeenCalledTimes(1);
-      const [, moved] = view.patchMoved.mock.calls[0];
-      expect(moved.x).toBe(912);
-      expect(moved.y).toBe(region.y);
+      const [mediaId, moved] = view.patchMoved.mock.calls[0];
+      expect(mediaId).toBe('photo');
+      expect(moved).toMatchObject({ x: region.x + 32, y: region.y + 128 });
 
-      await view.rerender({ patchShown: true });
+      // A chip does not move it.
       view.patchMoved.mockClear();
-      await fireEvent.keyDown(tab, { key: 'ArrowRight' });
-      await fireEvent.keyDown(tab, { key: 'ArrowDown', shiftKey: true });
-      await vi.advanceTimersByTimeAsync(260);
-      expect(view.patchMoved).toHaveBeenCalledTimes(1);
-      expect(view.patchMoved.mock.calls[0][1]).toMatchObject({ x: 944, y: 432 });
+      await fireEvent.keyDown(screen.getByRole('button', { name: 'Noise' }), { key: 'ArrowRight' });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(view.patchMoved).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('10. the close control turns the preview off', async () => {
+    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+  });
+
+  it('the bar is inside the canvas at 320 px and at 1200 px with nine chips', async () => {
+    const nine = Array.from({ length: 8 }, (_, index) => ({ name: `Step ${index + 1}` })).concat([
+      { name: '4×' },
+    ]);
+    for (const width of [320, 1200]) {
+      cleanup();
+      vi.restoreAllMocks();
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        width,
+        height: 600,
+        top: 0,
+        left: 0,
+        right: width,
+        bottom: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+      const view = render(PreviewPane, {
+        selectedMedia: photo,
+        resultPreview: '',
+        completedVideoOutput: '',
+        patchAvailable: true,
+        patchShown: true,
+        patchPlan: nine,
+        patch: patchState(
+          'ready',
+          nine.map((_, index) => ({
+            kind: index === 8 ? 'upscale' : 'fix',
+            fix: `fix${index}`,
+            model_id: `m${index}`,
+            state: 'done',
+            url: `asset://s${index}.png`,
+            width: 384,
+            height: 384,
+            seconds: 1,
+            note: '',
+          })) as never,
+        ),
+      });
+      await waitFor(() => expect(bar()).not.toBeNull());
+      const well = view.container.querySelector('.canvas-well') as HTMLElement;
+      expect(well.contains(bar())).toBe(true);
+      // The bar is not part of the zoomed stage: it keeps its size at every zoom.
+      expect(view.container.querySelector('.image-stage')?.contains(bar())).toBe(false);
+      expect(chipsGroup().querySelectorAll('.step-chip')).toHaveLength(10);
+    }
+  });
+
+  it('the bar stays while the photo loads and the frame does not show', async () => {
+    const view = await open({
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+      loadingLabel: 'Loading the result',
+    });
+    expect(bar()).not.toBeNull();
+    expect(frame(view.container)).toBeNull();
+    expect(
+      [...chipsGroup().querySelectorAll('.step-chip')].map((chip) => chip.textContent?.trim()),
+    ).toEqual(['Original']);
+    await view.rerender({ loadingLabel: '' });
+    expect(frame(view.container)).not.toBeNull();
+    expect(chipsGroup().querySelectorAll('.step-chip')).toHaveLength(4);
+  });
+
+  it('the bar stays with nothing left to run, and says so', async () => {
+    const view = await open({ patchPlan: [], patch: null });
+    expect(bar()).not.toBeNull();
+    expect(frame(view.container)).toBeNull();
+    expect(bar()!.querySelector('[role="status"]')!.textContent).toContain('Nothing to run.');
   });
 
   it('11. shows the original in the patch while M is held', async () => {
@@ -2084,7 +2157,7 @@ describe('Patch', () => {
     (view.component as unknown as { showPatchStep: (key: string) => void }).showPatchStep('noise');
     expect(view.setPatchShown).toHaveBeenCalledWith(true);
     await view.rerender({ patchShown: true });
-    const group = screen.getByRole('group', { name: 'Preview steps' });
+    const group = chipsGroup();
     expect(within(group, 'Noise').getAttribute('aria-pressed')).toBe('true');
     expect(within(group, '4×').getAttribute('aria-pressed')).toBe('false');
   });
@@ -2119,7 +2192,7 @@ describe('Patch, video', () => {
     selected: true,
   };
 
-  it('labels the frame `This frame` and shows only the chips the frame can show', async () => {
+  it('has no Preview button and no bar, even when the app says the preview is on', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 800,
       height: 600,
@@ -2137,22 +2210,12 @@ describe('Patch, video', () => {
       completedVideoOutput: '',
       patchAvailable: true,
       patchShown: true,
-      // The plan of a video with De-flicker and 2x frames, as the app filters it.
       patchPlan: [{ name: 'Noise' }, { name: '2×' }],
     });
-    await waitFor(() => expect(view.container.querySelector('.patch-tab')).not.toBeNull());
-    const label = view.container.querySelector<HTMLElement>('.patch-label');
-    expect(label?.textContent).toBe('This frame');
-    expect(label?.getAttribute('title')).toBe(
-      'Stabilise, De-flicker, added frames and sound cannot be shown on one frame.',
-    );
-    const chips = [...view.container.querySelectorAll('.patch-tab .step-chip')].map((node) =>
-      node.textContent?.trim(),
-    );
-    expect(chips).toEqual(['Original', 'Noise', '2×']);
-    expect(screen.getByRole('button', { name: 'Preview' }).getAttribute('title')).toBe(
-      'Show what the ticked fixes do on a part of this frame',
-    );
+    await waitFor(() => expect(view.container.querySelector('.canvas-well')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    expect(view.container.querySelector('.patch-frame')).toBeNull();
   });
 });
 

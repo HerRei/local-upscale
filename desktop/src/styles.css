@@ -5738,7 +5738,7 @@ label.setting-label {
   border-top: 0;
 }
 
-/* The preview patch: the frame follows the photo's zoom, the tab keeps its size. */
+/* The preview patch: the frame follows the photo's zoom; its bar keeps its size. */
 .patch-toggle {
   display: inline-flex;
   align-items: center;
@@ -5805,63 +5805,9 @@ label.setting-label {
   object-fit: fill;
   user-select: none;
 }
-.patch-tab {
-  position: absolute;
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
-  max-width: calc(100% - 8px);
-  padding: 0 6px;
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius);
-  background: var(--dialog-bg);
-  color: var(--text);
-  font-size: calc(11.5px * var(--ui-scale));
-  white-space: nowrap;
-  pointer-events: auto;
-  cursor: grab;
-  touch-action: none;
-}
-.patch-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 26px;
-}
-.patch-compare {
-  justify-content: space-between;
-  border-top: 1px solid var(--hairline);
-}
 .patch-switch {
   display: inline-flex;
   gap: 4px;
-  margin-left: 18px;
-}
-.patch-tab:active {
-  cursor: grabbing;
-}
-.patch-tab:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-.patch-tab .step-chips-row {
-  flex-wrap: nowrap;
-}
-.patch-grip {
-  color: var(--secondary);
-  user-select: none;
-}
-.patch-label {
-  color: var(--text);
-  white-space: nowrap;
-  cursor: default;
-}
-.patch-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--secondary);
-  cursor: default;
 }
 .patch-action,
 .patch-link {
@@ -5952,8 +5898,10 @@ label.setting-label {
   gap: 4px 8px;
   color: var(--secondary);
 }
+/* An empty status stays in the page for screen readers and takes no room. */
 .patch-bar-state:empty {
-  display: none;
+  width: 0;
+  margin-left: -10px;
 }
 .patch-bar-running {
   display: inline-flex;
@@ -5988,9 +5936,6 @@ label.setting-label {
 .patch-bar-compare-label {
   color: var(--secondary);
   white-space: nowrap;
-}
-.patch-bar-compare .patch-switch {
-  margin-left: 0;
 }
 .patch-action:disabled {
   cursor: default;

@@ -1,19 +1,19 @@
 <script lang="ts">
   /*
-   * The preview patch: a framed square drawn in place over the photo, and the tab above it
-   * with the step chips and the state. The frame lives in a stage of its own that follows the
-   * viewer's zoom and pan, so the picture and the 1 px line sit exactly on the source pixels;
-   * the tab stays in screen space so it keeps its size.
+   * The preview patch: a framed square drawn in place over the photo, and the bar at the top of
+   * the viewer with the step chips and the state. The frame lives in a stage of its own that
+   * follows the viewer's zoom and pan, so the picture and the 1 px line sit exactly on the
+   * source pixels. The bar shows whenever the preview is on; the frame only when its picture
+   * can be placed.
    */
   import { onDestroy } from 'svelte';
-  import StepChips from './StepChips.svelte';
+  import PatchBar, { type PatchBarState } from './PatchBar.svelte';
   import type { StepChip } from './lib/jobSteps';
   import { cropStyle } from './lib/compareRegions';
   import {
     movePatch,
     patchChips,
     shownStep,
-    snapRegion,
     type PatchArrow,
     type PatchPlanEntry,
   } from './lib/previewPatch';
@@ -22,41 +22,41 @@
   export let media: { width: number; height: number };
   /** The viewer's own stage transform, so the frame zooms and pans with the photo. */
   export let stageStyle: string;
-  export let canvas: { width: number; height: number };
-  export let stage: { width: number; height: number };
   export let zoom = 1;
-  export let pan = { x: 0, y: 0 };
   /** Where the patch is, in source pixels. */
   export let region: PatchRegion;
+  /** The frame is drawn: its picture or the original can be placed on the photo. */
+  export let showFrame = true;
+  /** The photo is still loading: only Original, and no frame. */
+  export let loadingPhoto = false;
   export let patch: PatchState | null = null;
   /** Two models: variant B's state and the names of both sides; null without a comparison. */
   export let patchB: PatchState | null = null;
-  export let compare: { aName: string; bName: string } | null = null;
+  export let compare: { label?: string; aName: string; bName: string } | null = null;
   /** The side the frame shows. */
   export let side: 'a' | 'b' = 'a';
   export let onUseB: () => void = () => {};
-  export let onDone: () => void = () => {};
+  export let onKeepA: () => void = () => {};
   /** The plan line's names, one per step. */
   export let plan: PatchPlanEntry[] = [];
-  /** The patch is cut from a video's first frame. */
-  export let video = false;
   /** A chip the user pressed (`original` or a step key); null follows the newest step. */
   export let picked: string | null = null;
   /** `M` is held: the patch shows the original. */
   export let holdingOriginal = false;
   /** Size shown on the download button, such as `30 MB`; empty when not known. */
   export let downloadSize = '';
+  /** The panel's line for a plan with nothing in it. */
+  export let emptyReason = 'Nothing to run. Pick what to fix, or choose a larger size.';
   export let onMove: (region: PatchRegion) => void = () => {};
   /** `Update preview`: ask again and run even when the host would wait. */
   export let onUpdate: () => void = () => {};
   export let onDownload: () => void = () => {};
   export let onRetry: () => void = () => {};
+  export let onShowSquare: () => void = () => {};
+  export let onClose: () => void = () => {};
 
-  const ROW_HEIGHT = 28;
   const MOVE_DELAY = 250;
 
-  let tab: HTMLDivElement | undefined;
-  let dragFrom: { pointerId: number; x: number; y: number; origin: PatchRegion } | null = null;
   let moving: PatchRegion | null = null;
   let moveTimer: ReturnType<typeof setTimeout> | undefined;
   let now = Date.now();
@@ -67,7 +67,6 @@
   // Both sides draw the same plan; B differs in one model. The side shown owns the chips, the
   // picture and the state text.
   $: current = compare && side === 'b' ? patchB : patch;
-  $: tabHeight = compare ? 2 * ROW_HEIGHT - 1 : ROW_HEIGHT;
   $: image = { width: Math.max(1, media.width), height: Math.max(1, media.height) };
   $: shown = moving ?? region;
   // A picture belongs to the position it was made for: while the patch moves, or the host has
@@ -105,6 +104,9 @@
       title: chip.title,
     };
   });
+  // Loading, a failed request and an empty plan have nothing to show but the original.
+  $: onlyOriginal = loadingPhoto || failed || plan.length === 0;
+  $: barChips = onlyOriginal ? stepChips.slice(0, 1) : stepChips;
 
   // Whole seconds of the running step, counted here because the host reports a time only at
   // the step's end.
@@ -134,20 +136,6 @@
     ? Math.max(1, Math.round(current.estimate_seconds))
     : 0;
 
-  // The tab sits above the frame, below it when the frame touches the canvas's top.
-  $: scale = (stage.width * zoom) / image.width;
-  $: frameLeft = canvas.width / 2 + pan.x + (shown.x / image.width - 0.5) * stage.width * zoom;
-  $: frameTop = canvas.height / 2 + pan.y + (shown.y / image.height - 0.5) * stage.height * zoom;
-  $: frameSide = shown.width * scale;
-  $: tabAbove = frameTop - tabHeight >= 0;
-  $: tabTop = Math.min(
-    Math.max(0, canvas.height - tabHeight),
-    tabAbove ? frameTop - tabHeight : frameTop + frameSide,
-  );
-  // The tab's own width is not known here; the percentage in the shift is, so a tab near the
-  // right edge slides left by exactly its overhang.
-  $: tabLeft = Math.max(0, frameLeft);
-
   function settle(next: PatchRegion): void {
     moving = next;
     clearTimeout(moveTimer);
@@ -159,57 +147,35 @@
     }, MOVE_DELAY);
   }
 
-  function pointerDown(event: PointerEvent): void {
-    // The canvas pans on a pointer press; the tab is not part of the photo.
-    event.stopPropagation();
-    if (event.button !== 0) return;
-    if ((event.target as Element | null)?.closest('button')) return;
-    event.preventDefault();
-    tab?.focus();
-    dragFrom = {
-      pointerId: event.pointerId,
-      x: event.clientX,
-      y: event.clientY,
-      origin: moving ?? region,
-    };
-    clearTimeout(moveTimer);
-    moving = dragFrom.origin;
-    try {
-      tab?.setPointerCapture?.(event.pointerId);
-    } catch {
-      // Without capture the move still follows while the pointer stays on the tab.
+  function moveKey(key: PatchArrow, shift: boolean): void {
+    settle(movePatch(moving ?? region, key, shift, image));
+  }
+
+  /** What the bar says between the chips and Show square. */
+  $: barState = ((): PatchBarState => {
+    if (loadingPhoto) return { kind: 'idle' };
+    if (failed) return { kind: 'failed', error: current?.error ?? '' };
+    if (plan.length === 0) return { kind: 'empty', reason: emptyReason };
+    if (missingIndex >= 0 && current?.state !== 'running') {
+      return missingEntry?.needsPanel
+        ? { kind: 'needsFile', name: missingEntry.name, openEnhance: false }
+        : { kind: 'missing', size: downloadSize };
     }
-  }
+    if (current?.state === 'stale') return { kind: 'waiting', seconds: staleSeconds };
+    if (runningText) return { kind: 'running', text: runningText };
+    return { kind: 'idle' };
+  })();
 
-  function pointerMove(event: PointerEvent): void {
-    if (!dragFrom || event.pointerId !== dragFrom.pointerId || scale <= 0) return;
-    moving = snapRegion(
-      {
-        x: dragFrom.origin.x + (event.clientX - dragFrom.x) / scale,
-        y: dragFrom.origin.y + (event.clientY - dragFrom.y) / scale,
-      },
-      image,
-    );
-  }
-
-  function pointerUp(event: PointerEvent): void {
-    if (!dragFrom || event.pointerId !== dragFrom.pointerId) return;
-    dragFrom = null;
-    try {
-      tab?.releasePointerCapture?.(event.pointerId);
-    } catch {
-      // Already released.
-    }
-    if (moving) settle(moving);
-  }
-
-  function keyDown(event: KeyboardEvent): void {
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
-    if ((event.target as Element | null)?.closest('button')) return;
-    event.preventDefault();
-    event.stopPropagation();
-    settle(movePatch(moving ?? region, event.key as PatchArrow, event.shiftKey, image));
-  }
+  $: barCompare = compare
+    ? {
+        label: compare.label ?? 'Compare models',
+        aName: compare.aName,
+        bName: compare.bName,
+        side,
+        // Use B waits for B's own picture in task 3.1.
+        bReady: true,
+      }
+    : null;
 
   function flipKey(event: KeyboardEvent): void {
     if (!compare || event.key.toLowerCase() !== 'x' || event.repeat) return;
@@ -232,91 +198,32 @@
 
 <svelte:window on:keydown={flipKey} />
 
-<div class="patch-layer">
-  <div class="patch-stage" style={stageStyle}>
-    <div
-      class="patch-frame"
-      class:dashed
-      style={`${cropStyle({ ...shown, target_width: shown.width, target_height: shown.height }, image)};--zoom:${zoom}`}
-      data-testid="patch-frame"
-    >
-      {#if picture?.url}<img src={picture.url} alt="" decoding="async" draggable="false" />{/if}
-    </div>
-  </div>
-  <!-- The tab is a draggable handle: arrow keys move the patch once it has focus. -->
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
-  <div
-    bind:this={tab}
-    class="patch-tab"
-    role="group"
-    aria-label="Preview patch"
-    tabindex="0"
-    style={`left:${tabLeft}px;top:${tabTop}px;transform:translateX(min(0px, calc(${canvas.width - tabLeft}px - 100%)))`}
-    on:pointerdown={pointerDown}
-    on:pointermove={pointerMove}
-    on:pointerup={pointerUp}
-    on:pointercancel={pointerUp}
-    on:keydown={keyDown}
-    on:wheel|stopPropagation
-  >
-    <div class="patch-row">
-      <span class="patch-grip" title="Drag to move · arrow keys move it" aria-hidden="true">⠿</span>
-      {#if video}<span
-          class="patch-label"
-          title="Stabilise, De-flicker, added frames and sound cannot be shown on one frame."
-          >This frame</span
-        >{/if}
-      <StepChips chips={stepChips} ariaLabel="Preview steps" onSelect={pick} />
-      <span class="patch-state" role="status">
-        {#if failed}
-          <span title={current?.error || undefined}>Preview failed.</span>
-          <button type="button" class="patch-link" on:click={onRetry}>Try again</button>
-        {:else if missingIndex >= 0 && current?.state !== 'running'}
-          {#if missingEntry?.needsPanel}
-            {missingEntry.name} needs a step in the panel first.
-          {:else}
-            <button type="button" class="patch-action" on:click={onDownload}
-              >{downloadSize
-                ? `Download ${downloadSize} and preview`
-                : 'Download and preview'}</button
-            >
-          {/if}
-        {:else if current?.state === 'stale'}
-          <button type="button" class="patch-action" on:click={onUpdate}
-            >Update preview{staleSeconds ? ` · about ${staleSeconds} s` : ''}</button
-          >
-        {:else if runningText}
-          {runningText}
-        {/if}
-      </span>
-    </div>
-    {#if compare}
-      <div class="patch-row patch-compare">
-        <div class="patch-switch" role="group" aria-label="Compare models" title="Press X to flip">
-          <button
-            type="button"
-            class="step-chip"
-            class:pressed={side === 'a'}
-            aria-pressed={side === 'a'}
-            on:click={() => (side = 'a')}
-          >
-            {#if side === 'a'}<span class="activity-dot" aria-hidden="true"></span>{/if}A {compare.aName}
-          </button>
-          <button
-            type="button"
-            class="step-chip"
-            class:pressed={side === 'b'}
-            aria-pressed={side === 'b'}
-            on:click={() => (side = 'b')}
-          >
-            {#if side === 'b'}<span class="activity-dot" aria-hidden="true"></span>{/if}B {compare.bName}
-          </button>
-        </div>
-        <span class="patch-state">
-          <button type="button" class="patch-action" on:click={onUseB}>Use B</button>
-          <button type="button" class="patch-action" on:click={onDone}>Done</button>
-        </span>
+{#if showFrame && !loadingPhoto}
+  <div class="patch-layer">
+    <div class="patch-stage" style={stageStyle}>
+      <div
+        class="patch-frame"
+        class:dashed
+        style={`${cropStyle({ ...shown, target_width: shown.width, target_height: shown.height }, image)};--zoom:${zoom}`}
+        data-testid="patch-frame"
+      >
+        {#if picture?.url}<img src={picture.url} alt="" decoding="async" draggable="false" />{/if}
       </div>
-    {/if}
+    </div>
   </div>
-</div>
+{/if}
+<PatchBar
+  chips={barChips}
+  state={barState}
+  compare={barCompare}
+  onPick={pick}
+  {onShowSquare}
+  onMove={moveKey}
+  {onUpdate}
+  {onDownload}
+  {onRetry}
+  {onClose}
+  onSide={(next) => (side = next)}
+  {onUseB}
+  {onKeepA}
+/>

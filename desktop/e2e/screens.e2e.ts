@@ -12,6 +12,7 @@ import {
   glassMid,
   kandinsky,
   kandinskyMid,
+  patchNine,
   photoTimes,
   qwenMac16,
   qwenMac36,
@@ -761,12 +762,12 @@ test.describe('screens @visual', () => {
     await showPane(page, 'preview');
     await page.getByRole('button', { name: 'Preview', exact: true }).click();
     await expect(
-      page.getByRole('group', { name: 'Preview patch' }).getByRole('button', { name: '4×' }),
+      page.getByRole('group', { name: 'Preview on photo' }).getByRole('button', { name: '4×' }),
     ).toHaveAttribute('aria-pressed', 'true');
     await page.mouse.move(0, 0);
   };
 
-  test('the preview patch with its tab, finished', async ({ page }) => {
+  test('the preview patch with its bar, finished', async ({ page }) => {
     await openApp(page, patchScenario);
     await finishedPatch(page);
     await shoot(page, 'patch-ready');
@@ -783,6 +784,24 @@ test.describe('screens @visual', () => {
     await expect(page.getByRole('button', { name: /^Update preview/ })).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-update');
+  });
+
+  test('the preview bar wrapped onto rows, nine chips waiting for a click', async ({ page }) => {
+    test.skip(!test.info().project.name.endsWith('-1024'), 'the wrapped bar is a 1024 px picture');
+    await openApp(page, {
+      ...patchNine,
+      settings: { ...patchNine.settings, preview_patch: 'manual' },
+    });
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await showPane(page, 'preview');
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    const bar = page.getByRole('group', { name: 'Preview on photo' });
+    await expect(bar.getByRole('button', { name: /^Update preview/ })).toBeVisible();
+    await expect(
+      bar.getByRole('group', { name: 'Step the preview shows' }).getByRole('button'),
+    ).toHaveCount(9);
+    await page.mouse.move(0, 0);
+    await shoot(page, 'patch-bar-wrapped');
   });
 
   test('the preview patch comparing two models', async ({ page }) => {
@@ -805,7 +824,7 @@ test.describe('screens @visual', () => {
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Compare models' })).toBeVisible();
     await expect(
-      page.getByRole('group', { name: 'Preview patch' }).getByRole('button', { name: '4×' }),
+      page.getByRole('group', { name: 'Preview on photo' }).getByRole('button', { name: '4×' }),
     ).toHaveAttribute('aria-pressed', 'true');
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-two-models');

@@ -123,7 +123,7 @@
   export let patch: PatchState | null = null;
   /** Two models: variant B's state, the two names, and which side the frame shows. */
   export let patchB: PatchState | null = null;
-  export let patchCompare: { aName: string; bName: string } | null = null;
+  export let patchCompare: { label?: string; aName: string; bName: string } | null = null;
   export let patchSide: 'a' | 'b' = 'a';
   export let useCandidate: () => void = () => {};
   export let endCandidate: () => void = () => {};
@@ -444,35 +444,30 @@
   // the host through `patch`.
   let patchPositions: Record<string, PatchRegion> = {};
   let patchPicked: string | null = null;
-  $: patchOffered =
-    patchAvailable &&
-    !editing &&
-    (selectedMedia?.kind === 'image' || selectedMedia?.kind === 'video');
-  $: patchOnVideo = selectedMedia?.kind === 'video';
+  // Not offered for a video: the player takes the still picture's place.
+  $: patchOffered = patchAvailable && !editing && selectedMedia?.kind === 'image';
   $: patchEmpty = patchPlan.length === 0;
   $: patchBlocked = processing || patchJobBusy;
   $: patchButtonTitle = patchBlocked
     ? 'Available when the job finishes.'
     : patchEmpty
       ? 'Tick a fix or choose a larger size first.'
-      : `Show what the ticked fixes do on a part of this ${patchOnVideo ? 'frame' : 'photo'}`;
+      : 'Show what the ticked fixes do on a part of this photo';
   $: patchRegion = selectedMedia ? (patchPositions[selectedMedia.id] ?? null) : null;
   $: patchState = patch && selectedMedia && patch.media_id === selectedMedia.id ? patch : null;
   $: patchStateB = patchB && selectedMedia && patchB.media_id === selectedMedia.id ? patchB : null;
+  // The bar is there whenever the preview is on; the frame only when its picture can be placed.
+  $: patchBar = Boolean(
+    patchOffered && patchShown && !patchBlocked && !painting && selectedMedia && patchRegion,
+  );
+  $: patchLoading = loading || !sourcePreview || selectedMedia?.probe_status !== 'ready';
   $: patchVisible = Boolean(
-    patchOffered &&
-    patchShown &&
-    !patchBlocked &&
+    patchBar &&
     !patchEmpty &&
     !pairShown &&
-    !loading &&
-    !videoComparison &&
-    sourcePreview &&
-    selectedMedia?.probe_status === 'ready' &&
+    !patchLoading &&
     (!canCompare || comparisonView === 'original') &&
-    patch?.state !== 'busy' &&
-    !painting &&
-    patchRegion,
+    patch?.state !== 'busy',
   );
   // A remembered "on" has no position yet for a file opened later.
   $: if (patchOffered && patchShown && selectedMedia && !patchPositions[selectedMedia.id]) {
@@ -516,6 +511,30 @@
     patchMoved(selectedMedia.id, region);
   }
 
+  /** At less than 1:1 zooms to the patch, and centres on it. */
+  function centreOnPatch(region: PatchRegion): void {
+    if (!selectedMedia || zoom >= actualPixelZoom) return;
+    const next = actualPixelZoom;
+    const offsetX = ((region.x + region.width / 2) / selectedMedia.width - 0.5) * stageWidth;
+    const offsetY = ((region.y + region.height / 2) / selectedMedia.height - 0.5) * stageHeight;
+    zoom = next;
+    const bounded = clampPan(
+      { x: -offsetX * next, y: -offsetY * next },
+      panBounds(
+        { width: canvasWidth, height: canvasHeight },
+        { width: stageWidth, height: stageHeight },
+        next,
+      ),
+    );
+    panX = bounded.x;
+    panY = bounded.y;
+  }
+
+  /** The bar's Show square. */
+  function showSquare(): void {
+    if (patchRegion) centreOnPatch(patchRegion);
+  }
+
   /** Turning it on shows the Original, and at less than 1:1 zooms to the patch. */
   export function showPatch(): void {
     if (!patchOffered || patchBlocked || patchEmpty || !selectedMedia) return;
@@ -528,22 +547,7 @@
       }
     }
     comparisonView = 'original';
-    if (region && zoom < actualPixelZoom) {
-      const next = actualPixelZoom;
-      const offsetX = ((region.x + region.width / 2) / selectedMedia.width - 0.5) * stageWidth;
-      const offsetY = ((region.y + region.height / 2) / selectedMedia.height - 0.5) * stageHeight;
-      zoom = next;
-      const bounded = clampPan(
-        { x: -offsetX * next, y: -offsetY * next },
-        panBounds(
-          { width: canvasWidth, height: canvasHeight },
-          { width: stageWidth, height: stageHeight },
-          next,
-        ),
-      );
-      panX = bounded.x;
-      panY = bounded.y;
-    }
+    if (region) centreOnPatch(region);
     setPatchShown(true);
   }
 
@@ -1769,23 +1773,21 @@
             missingSize={repairModelMissing}
           />
         {/if}
-        {#if patchVisible && patchRegion && selectedMedia}
+        {#if patchBar && patchRegion && selectedMedia}
           <PreviewPatch
             media={{ width: selectedMedia.width, height: selectedMedia.height }}
             stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
-            canvas={{ width: canvasWidth, height: canvasHeight }}
-            stage={{ width: stageWidth, height: stageHeight }}
             {zoom}
-            pan={{ x: panX, y: panY }}
             region={patchRegion}
+            showFrame={patchVisible}
+            loadingPhoto={patchLoading}
             patch={patchState}
             patchB={patchStateB}
             compare={patchCompare}
             bind:side={patchSide}
             onUseB={useCandidate}
-            onDone={endCandidate}
+            onKeepA={endCandidate}
             plan={patchPlan}
-            video={patchOnVideo}
             bind:picked={patchPicked}
             {holdingOriginal}
             downloadSize={patchDownloadSize}
@@ -1793,6 +1795,8 @@
             onUpdate={updatePatch}
             onDownload={downloadPatchModel}
             onRetry={updatePatch}
+            onShowSquare={showSquare}
+            onClose={() => setPatchShown(false)}
           />
         {/if}
         {#if loading}<div class="pair-loading">

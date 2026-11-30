@@ -94,6 +94,7 @@
     displayName,
     effectiveVideoTask,
     fixesOf,
+    FIX_LABELS,
     isRestoreTask,
     modelsForTask,
     pendingDownloads,
@@ -4292,6 +4293,10 @@
   $: patchCompare =
     patchBPick && patchBModel
       ? {
+          label:
+            patchBPick.fix === 'upscale'
+              ? 'Upscaler'
+              : `${FIX_LABELS[patchBPick.fix as FixKind]} model`,
           aName: patchSlotStage(patchBPick.fix)?.model
             ? displayName(patchSlotStage(patchBPick.fix)!.model!)
             : 'Current',
