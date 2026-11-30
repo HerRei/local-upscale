@@ -501,6 +501,64 @@ export function splitFixRows(
   };
 }
 
+/** What the right of a ticked `fix_stage` row shows: the model's name, then its strength when it is not Full. */
+interface FixRowValue {
+  /** The model's name, or `Needs your file` / `No model for this fix`. */
+  name: string;
+  /** `Light`, `Medium` or `55%`; empty at Full and wherever the row takes no strength. */
+  strength: string;
+  /** The two joined: `RealPLKSR Denoise · Light`. */
+  text: string;
+}
+
+function rowValue(name: string, strength: string): FixRowValue {
+  return { name, strength, text: strength ? `${name} · ${strength}` : name };
+}
+
+/** The value of a ticked `fix_stage` row in two parts, so the name can shorten and the strength never does. */
+export function fixRowValueParts(
+  row: FixRow,
+  plan: readonly PlanStage[],
+  settings: UiSettings,
+  models: readonly CatalogModel[],
+  downloadMap: Map<string, ModelDownloadStatus>,
+  showChoice = false,
+): FixRowValue {
+  const rowId = row.id;
+  const selection = settings.fix_stages.find((entry) => entry.fix === rowId);
+  const strengthText = (name: string) => {
+    if (!showChoice || !row.choice || !name) return '';
+    const amount = strengthOf(selection);
+    return amount < 1 ? strengthLabel(amount) : '';
+  };
+  const stage = plan.find((entry) => entry.fix === rowId);
+  if (stage) {
+    if (stage.missing) return rowValue('No model for this fix', '');
+    const name = stage.model
+      ? displayName(stage.model)
+      : stage.custom !== undefined
+        ? (customModels(settings).find((model) => model.path === settings.custom_model_path)
+            ?.name ?? 'Checkpoint')
+        : '';
+    const stageDownload = stage.model ? downloadMap.get(stage.model.model_id) : undefined;
+    if (!stageDownload && stage.needsFile && !stage.installed) {
+      return rowValue('Needs your file', '');
+    }
+    return rowValue(name, strengthText(name));
+  }
+
+  if (!selection?.model_id) return rowValue('', '');
+  const name =
+    selection.model_id === '__custom__'
+      ? (customModels(settings).find((model) => model.path === settings.custom_model_path)?.name ??
+        'Checkpoint')
+      : (() => {
+          const model = models.find((entry) => entry.model_id === selection.model_id);
+          return model ? displayName(model) : '';
+        })();
+  return rowValue(name, strengthText(name));
+}
+
 /** The value shown on the right of a ticked `fix_stage` row. */
 export function fixRowValue(
   row: FixRow,
@@ -510,38 +568,5 @@ export function fixRowValue(
   downloadMap: Map<string, ModelDownloadStatus>,
   showChoice = false,
 ): string {
-  const rowId = row.id;
-  const stage = plan.find((entry) => entry.fix === rowId);
-  if (stage) {
-    if (stage.missing) return 'No model for this fix';
-    const name = stage.model
-      ? displayName(stage.model)
-      : stage.custom !== undefined
-        ? (customModels(settings).find((model) => model.path === settings.custom_model_path)
-            ?.name ?? 'Checkpoint')
-        : '';
-    const lead =
-      showChoice && row.choice && name
-        ? strengthLabel(strengthOf(settings.fix_stages.find((entry) => entry.fix === rowId)))
-        : name;
-    const stageDownload = stage.model ? downloadMap.get(stage.model.model_id) : undefined;
-    if (stageDownload) return lead;
-    if (stage.needsFile && !stage.installed) return 'Needs your file';
-    if (!stage.installed && stage.canDownload && stage.sizeBytes > 0) {
-      return `${lead} · ${formatBytes(stage.sizeBytes)}`;
-    }
-    return lead;
-  }
-
-  const selection = settings.fix_stages.find((entry) => entry.fix === rowId);
-  if (!selection?.model_id) return '';
-  const name =
-    selection.model_id === '__custom__'
-      ? (customModels(settings).find((model) => model.path === settings.custom_model_path)?.name ??
-        'Checkpoint')
-      : (() => {
-          const model = models.find((entry) => entry.model_id === selection.model_id);
-          return model ? displayName(model) : '';
-        })();
-  return showChoice && row.choice && name ? strengthLabel(strengthOf(selection)) : name;
+  return fixRowValueParts(row, plan, settings, models, downloadMap, showChoice).text;
 }

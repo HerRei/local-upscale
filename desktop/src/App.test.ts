@@ -11843,7 +11843,7 @@ describe('Fix list', () => {
     ).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
   });
 
-  it('shows download size on a ticked row whose model is missing', async () => {
+  it('names the model without its download size on a ticked row whose model is missing', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.catalog = structuredClone(snapshot.catalog);
     const denoise = snapshot.catalog.models.find((m) => m.model_id === 'denoise_realplksr_1x')!;
@@ -11853,9 +11853,10 @@ describe('Fix list', () => {
 
     const group = screen.getByRole('group', { name: 'Fix' });
     await user.click(within(group).getByRole('checkbox', { name: 'Noise' }));
-    expect(
-      await within(group).findByRole('button', { name: 'RealPLKSR Denoise · 29 MB' }),
-    ).toBeTruthy();
+    const value = await within(group).findByRole('button', { name: 'RealPLKSR Denoise' });
+    expect(value.textContent?.trim()).toBe('RealPLKSR Denoise');
+    // The size is in the cost line, which Start follows.
+    expect(document.querySelector('.panel-foot')?.textContent).toContain('29 MB');
   });
 
   it('shows Compression, De-flicker with Labs, Video/Animation Content, and disables De-flicker when HDR is preserved', async () => {
@@ -13950,14 +13951,14 @@ describe('Strength', () => {
 
   async function tickNoise(user: ReturnType<typeof userEvent.setup>) {
     await user.click(within(fixGroup()).getByRole('checkbox', { name: 'Noise' }));
-    return within(fixGroup()).findByRole('button', { name: 'Full' });
+    return within(fixGroup()).findByRole('button', { name: 'RealPLKSR Denoise' });
   }
 
-  it('shows Full with the model in its title, and the segments before the model', async () => {
+  it('shows the model name at Full, with the segments before the model in its popover', async () => {
     const user = await mountWith(strengthSnapshot());
     const value = await tickNoise(user);
-    expect(value.textContent?.trim()).toBe('Full');
-    expect(value.getAttribute('title')).toBe('Full · RealPLKSR Denoise');
+    expect(value.textContent?.trim()).toBe('RealPLKSR Denoise');
+    expect(value.getAttribute('title')).toBe('RealPLKSR Denoise');
     await user.click(value);
     const group = await screen.findByRole('radiogroup', { name: 'Strength' });
     expect(within(group).getByRole('radio', { name: 'Full' }).getAttribute('aria-checked')).toBe(
@@ -13989,9 +13990,14 @@ describe('Strength', () => {
     expect(screen.getByRole('radio', { name: 'Light' }).getAttribute('aria-checked')).toBe('true');
     expect(
       within(fixGroup())
-        .getByRole('button', { name: /^Light/ })
+        .getByRole('button', { name: /Light$/ })
         .textContent?.trim(),
-    ).toBe('Light');
+    ).toBe('RealPLKSR Denoise · Light');
+    expect(
+      within(fixGroup())
+        .getByRole('button', { name: /Light$/ })
+        .getAttribute('title'),
+    ).toBe('RealPLKSR Denoise · Light');
     expect(await within(foot()).findByText('Noise (light) → Upscale 4×')).toBeTruthy();
 
     await user.click(screen.getByRole('radio', { name: 'Full' }));
@@ -14025,7 +14031,9 @@ describe('Strength', () => {
     );
     await user.click(within(fixGroup()).getByRole('checkbox', { name: 'Noise' }));
     await user.click(within(fixGroup()).getByRole('checkbox', { name: 'Noise' }));
-    expect(await within(fixGroup()).findByRole('button', { name: /^Full/ })).toBeTruthy();
+    expect(
+      await within(fixGroup()).findByRole('button', { name: 'RealPLKSR Denoise' }),
+    ).toBeTruthy();
   });
 
   it('Colour keeps its model name and has no strength', async () => {
@@ -14092,7 +14100,7 @@ describe('Strength', () => {
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: /^Grain/ }));
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Recipes' })).toBeNull());
-    await user.click(await within(fixGroup()).findByRole('button', { name: 'Light' }));
+    await user.click(await within(fixGroup()).findByRole('button', { name: /Light$/ }));
     await user.click(await screen.findByRole('radio', { name: 'Medium' }));
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     expect(await screen.findByRole('button', { name: 'Update “Grain”' })).toBeTruthy();
@@ -14103,7 +14111,7 @@ describe('Strength', () => {
     snapshot.settings.fix_stages = [{ ...noiseEntry, params: { strength: 0.4 } }];
     snapshot.settings.fixes = ['noise'];
     const user = await mountWith(snapshot);
-    await user.click(await within(fixGroup()).findByRole('button', { name: /^Light/ }));
+    await user.click(await within(fixGroup()).findByRole('button', { name: /Light$/ }));
     const group = await screen.findByRole('radiogroup', { name: 'Strength' });
     expect(group.getAttribute('title')).toBe(
       "This engine cannot change a fix's strength. Update LocalSR.",
@@ -14138,8 +14146,8 @@ describe('Strength', () => {
       },
     ];
     const user = await mountWith(snapshot);
-    const value = await within(fixGroup()).findByRole('button', { name: /^Light/ });
-    expect(value.textContent?.trim()).toBe('Light');
+    const value = await within(fixGroup()).findByRole('button', { name: /Light$/ });
+    expect(value.textContent?.trim()).toBe('RealPLKSR Denoise · Light');
     await user.click(value);
     expect(screen.queryByRole('radiogroup', { name: 'Strength' })).toBeNull();
   });

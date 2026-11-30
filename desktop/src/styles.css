@@ -2282,6 +2282,19 @@ input:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A model's name and its strength: the name shortens with an ellipsis, the strength never does. */
+.fix-value-split {
+  display: flex;
+}
+.fix-value-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fix-value-strength {
+  flex: none;
+  white-space: pre;
+}
 .fix-more {
   align-self: flex-start;
   min-height: 24px;

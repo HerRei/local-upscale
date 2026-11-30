@@ -32,7 +32,7 @@
   import {
     choiceShown,
     fixRows,
-    fixRowValue,
+    fixRowValueParts,
     LOWLIGHT_FEATURE,
     LOWLIGHT_STEP,
     lowLightDevice,
@@ -51,7 +51,6 @@
     splitFixRows,
     STABILISE_STEP,
     STRENGTH_FEATURE,
-    strengthLabel,
     strengthOf,
     withStrength,
     type FixRow,
@@ -399,7 +398,7 @@
     const unit = media === 'video' ? 'frame' : 'picture';
     const intro = `Tick what is wrong with the ${thing}. Each problem gets its own fix at the original size, before the ${thing} is enlarged. Quick picks a fast model for each problem, Best the most careful one.`;
     const middle = strengthOffered
-      ? ` A ticked row shows how strongly its fix is applied: click it to choose Light, Medium or Full, or another model. Light and Medium mix the fixed ${unit} with the ${unit} before the fix, so more of its grain and texture stays. LocalSR remembers the model you choose for a problem.`
+      ? ` A ticked row names its model. Click the name for another model, or for how strongly the fix is applied: Light and Medium mix the fixed ${unit} with the ${unit} before the fix, so more of its grain and texture stays.`
       : ' A ticked row names its model; click the name to change it, and LocalSR remembers your choice for that problem.';
     return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${reflections && media === 'image' ? ` Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes, and the brightness of the photo can change a little. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. The Small size may remove strong reflections only partly.${reflectionsFit ? (onMac ? ' Measured on a 16 GB Mac with Small: about 2 minutes 40 seconds for each part of the photo; most photos take two parts.' : ' Measured on a 16 GB graphics card: about 12 seconds for each part of the photo; most photos take two parts.') : ` It is not available on ${reflectionsNeed.where}: it needs ${reflectionsNeed.need}.`}` : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on ${lowlightNeed.where}: it needs ${lowlightNeed.need}.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
   }
@@ -415,10 +414,11 @@
     {@const title = rowTitle(row, preservingHdr, ticked)}
     {@const entry = settings.fix_stages.find((selection) => selection.fix === row.id)}
     {@const showStrength = ticked && choiceShown(row, features, entry)}
-    {@const value =
+    {@const parts =
       ticked && row.source === 'fix_stage'
-        ? fixRowValue(row, plan, settings, models, downloadMap, showStrength)
-        : ''}
+        ? fixRowValueParts(row, plan, settings, models, downloadMap, showStrength)
+        : undefined}
+    {@const value = parts?.text ?? ''}
     {@const stage = plan.find((candidate) => candidate.fix === row.id)}
     {@const model =
       stage?.model ??
@@ -427,10 +427,6 @@
           entry.model_id ===
           settings.fix_stages.find((selection) => selection.fix === row.id)?.model_id,
       )}
-    {@const valueTitle =
-      showStrength && value.startsWith(strengthLabel(strengthOf(entry))) && model
-        ? `${strengthLabel(strengthOf(entry))} · ${displayName(model)}${value.slice(strengthLabel(strengthOf(entry)).length)}`
-        : value}
     {@const meta = model
       ? [
           stage?.remembered ? 'Your pick' : '',
@@ -658,11 +654,15 @@
         <Popover
           label={`${row.label} options`}
           triggerClass={`fix-value${value === 'Needs your file' || value === 'No model for this fix' ? ' warn' : ''}`}
-          triggerTitle={valueTitle}
+          triggerTitle={value}
           disabled={settingsLocked}
         >
           <svelte:fragment slot="trigger">
-            <span class="fix-value-text">{value}</span><svg
+            <span class="fix-value-text fix-value-split"
+              ><span class="fix-value-name">{parts?.name}</span>{#if parts?.strength}<span
+                  class="fix-value-strength">{` · ${parts.strength}`}</span
+                >{/if}</span
+            ><svg
               class="pop-chevron"
               aria-hidden="true"
               xmlns="http://www.w3.org/2000/svg"

@@ -75,4 +75,42 @@ describe('FixList', () => {
     await view.rerender({ mediaKind: 'image' });
     expect(start.showCropGuide).toHaveBeenLastCalledWith(null);
   });
+
+  describe('a ticked fix row', () => {
+    const noise = { fix: 'noise' as const, model_id: 'denoise_realplksr_1x' };
+    const value = () => screen.getByRole('button', { name: /^RealPLKSR Denoise/ });
+
+    it('names its model and nothing after it at Full', () => {
+      render(FixList, props('image', { fix_stages: [noise], fixes: ['noise'] }, ['fix_strength']));
+      expect(value().textContent?.trim()).toBe('RealPLKSR Denoise');
+      expect(value().getAttribute('title')).toBe('RealPLKSR Denoise');
+      expect(value().querySelector('.fix-value-strength')).toBeNull();
+    });
+
+    it('puts the strength in a part of its own that never shortens', () => {
+      render(
+        FixList,
+        props(
+          'image',
+          { fix_stages: [{ ...noise, params: { strength: 0.4 } }], fixes: ['noise'] },
+          ['fix_strength'],
+        ),
+      );
+      expect(value().textContent?.trim()).toBe('RealPLKSR Denoise · Light');
+      expect(value().getAttribute('title')).toBe('RealPLKSR Denoise · Light');
+      expect(value().querySelector('.fix-value-name')?.textContent).toBe('RealPLKSR Denoise');
+      expect(value().querySelector('.fix-value-strength')?.textContent).toBe(' · Light');
+    });
+
+    it('the Fix tip says a row names its model and what the strength does', async () => {
+      const user = userEvent.setup();
+      render(FixList, props('image', {}, ['fix_strength']));
+      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      const tip = screen.getByRole('tooltip').textContent ?? '';
+      expect(tip).toContain(
+        'A ticked row names its model. Click the name for another model, or for how strongly the fix is applied: Light and Medium mix the fixed picture with the picture before the fix, so more of its grain and texture stays.',
+      );
+      expect(tip).not.toContain('remembers');
+    });
+  });
 });

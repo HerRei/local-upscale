@@ -395,6 +395,45 @@ test('Strength: the three segments fit the popover and arrow keys move between t
   await expect(group.getByRole('radio', { name: 'Full' })).toHaveAttribute('aria-checked', 'true');
 });
 
+for (const scale of [100, 125]) {
+  test(`Strength: a ticked row reads its model's name with the strength engine on, at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...strength,
+      settings: { ...strength.settings, interface_scale: scale },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    for (const name of ['Blur', 'JPEG artifacts', 'Noise', 'Colour']) await fix(page, name).check();
+    const names = ['NAFNet GoPro Deblur', 'FBCNN Color', 'RealPLKSR Denoise', 'DDColor'];
+    const rowNames = ['Blur', 'JPEG artifacts', 'Noise', 'Colour'];
+    for (const [i, name] of rowNames.entries()) {
+      // No size on the row, and no `Full`.
+      await expect(value(page, name)).toHaveText(names[i]);
+    }
+    // Light on Noise: the name stays and the strength follows it.
+    await value(page, 'Noise').click();
+    await strengthGroup(page).getByRole('radio', { name: 'Light' }).click();
+    await page.keyboard.press('Escape');
+    await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise · Light');
+    await expect(value(page, 'Noise')).toHaveAttribute('title', 'RealPLKSR Denoise · Light');
+    // Whatever shortens, the strength is whole.
+    const strengthCut = await page
+      .locator('.fix-value-strength')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(strengthCut).toBe(0);
+    const strengthBox = (await page.locator('.fix-value-strength').boundingBox())!;
+    const rowBox = (await fix(page, 'Noise').locator('../..').boundingBox())!;
+    expect(strengthBox.x + strengthBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+    // The row names are never cut.
+    const cut = await page
+      .locator('.fix-row .fix-name, .fix-row .fix-tag')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+  });
+}
+
 test('Strength: choosing one moves no row', async ({ page }) => {
   await openNoise(page);
   const rows = page.locator('.fix-row');
@@ -402,7 +441,7 @@ test('Strength: choosing one moves no row', async ({ page }) => {
     Promise.all((await rows.all()).map(async (row) => (await row.boundingBox())!.y));
   const before = await tops();
   await strengthGroup(page).getByRole('radio', { name: 'Light' }).click();
-  await expect(value(page, 'Noise')).toHaveText(/^Light/);
+  await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise · Light');
   await expect(page.locator('.foot-plan')).toContainText('Noise (light)');
   await expect(strengthGroup(page)).toBeVisible();
   expect(await tops()).toEqual(before);
