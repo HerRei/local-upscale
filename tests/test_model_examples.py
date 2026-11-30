@@ -289,6 +289,8 @@ def _measure_without_running(monkeypatch, tmp_path, *extra: str) -> list[str]:
     """`--measure --only span_photo_x4` over an empty models folder, with the worker, the
     picture and the run stubbed out (the run fails at once). Returns the models downloaded."""
     fetched: list[str] = []
+    # Windows has no load average; the measurement reads it around each run.
+    monkeypatch.setattr(examples.os, "getloadavg", lambda: (0.5, 0.5, 0.5), raising=False)
     monkeypatch.setattr(
         examples, "download", lambda listed, model_dirs: fetched.append(listed.model_id)
     )
@@ -380,7 +382,7 @@ def test_quiet_load_is_not_held_up_by_the_shell_that_wraps_the_measurement(monke
     )
     own = subprocess.CompletedProcess([], 0, stdout=ps, stderr="")
     monkeypatch.setattr(examples.subprocess, "run", lambda *args, **kwargs: own)
-    monkeypatch.setattr(examples.os, "getloadavg", lambda: (0.5, 0.5, 0.5))
+    monkeypatch.setattr(examples.os, "getloadavg", lambda: (0.5, 0.5, 0.5), raising=False)
     monkeypatch.setattr(examples.os, "getpid", lambda: 4242)
 
     waits: list[float] = []
