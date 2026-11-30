@@ -338,3 +338,50 @@ def test_requests_are_read_as_utf_8_whatever_the_console_code_page(monkeypatch):
     server = WorkerServer()
     server.reader_thread_func()
     assert server.message_queue.get_nowait()["data"]["path"] == "/Users/Jürgen/Fotos/ü.png"
+
+
+def test_a_benchmark_request_outside_the_schema_fails_with_the_reason(worker):
+    worker.send("benchmark_request", {"job_id": "bench-1", "device": "cpu"})
+    worker.send("benchmark_request", {"job_id": "bench-2", "workload": "v9"})
+    for job_id in ("bench-1", "bench-2"):
+        answer = worker.wait_for({"benchmark_failed", "benchmark_started"}, 60)
+        assert answer is not None and answer["type"] == "benchmark_failed"
+        assert answer["data"]["job_id"] == job_id
+        assert "benchmark request" in answer["data"]["error_message"]
+    # Without a usable job id there is nothing to address: logged, and the worker serves on.
+    worker.send("benchmark_request", "text")
+    assert worker.handshake_answered()
+    assert any(
+        "Protocol error: the benchmark_request request has no data object"
+        in m["data"].get("message", "")
+        for m in worker.seen
+        if m["type"] == "log"
+    )
+
+
+def test_a_region_request_outside_the_schema_gets_region_failed_with_its_identity(worker):
+    request = {
+        "image_path": "/photos/a.png",
+        "slot": "slot1",
+        "generation": 3,
+        "target_id": "t1",
+        "request_id": 9,
+        "x": -4,
+        "y": 0,
+        "width": 64,
+        "height": 64,
+        "target_width": 128,
+        "target_height": 128,
+    }
+    worker.send("region_request", request)
+    answer = worker.wait_for({"region_failed", "region_ready"}, 60)
+    assert answer is not None and answer["type"] == "region_failed"
+    assert answer["data"]["request_id"] == 9 and answer["data"]["target_id"] == "t1"
+    assert '"x"' in answer["data"]["error_message"]
+    worker.send("region_request", {"slot": "slot1"})
+    assert worker.handshake_answered()
+    assert any(
+        "Protocol error: The compare region request is missing" in m["data"].get("message", "")
+        for m in worker.seen
+        if m["type"] == "log"
+    )

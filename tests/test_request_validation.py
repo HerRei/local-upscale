@@ -544,3 +544,91 @@ def test_a_patch_request_outside_the_schema_is_refused_with_its_field_named(over
 
     with pytest.raises(InvalidRequest, match=named):
         validate_patch_request(patch_request(**overrides))
+
+
+def region_request(**overrides):
+    data = {
+        "image_path": "/photos/a.png",
+        "slot": "slot1",
+        "generation": 1,
+        "target_id": "t",
+        "request_id": 7,
+        "x": 0,
+        "y": 0,
+        "width": 64,
+        "height": 64,
+        "target_width": 128,
+        "target_height": 128,
+    }
+    data.update(overrides)
+    return data
+
+
+def test_the_region_and_benchmark_requests_the_host_sends_are_accepted():
+    from dataclasses import asdict
+
+    from localsr.protocol.messages import BenchmarkRequest, RegionRequest
+    from localsr.worker.request_validation import (
+        validate_benchmark_request,
+        validate_region_request,
+    )
+
+    validate_region_request(asdict(RegionRequest(**region_request())))
+    for workload in ("v1", "v2", "v3"):
+        request = json.loads(
+            BenchmarkRequest("b1", "/m.pth", "id", "name", "cpu", workload=workload).to_json()
+        )
+        validate_benchmark_request(request["data"])
+    many = BenchmarkRequest(
+        "b1", "/m.pth", "id", "name", "cpu", workload="v3",
+        models=[{"preset": "p", "model_id": "i", "model_name": "n", "model_path": "/m"}],
+    )  # fmt: skip
+    validate_benchmark_request(json.loads(many.to_json())["data"])
+
+
+@pytest.mark.parametrize(
+    ("overrides", "named"),
+    [
+        ({"slot": "slot9"}, "slot"),
+        ({"request_id": 0}, "request_id"),
+        ({"generation": "1"}, "generation"),
+        ({"x": -1}, "x"),
+        ({"width": 0}, "width"),
+        ({"target_width": 4096}, "target_width"),
+        ({"target_id": ""}, "target_id"),
+        ({"extra": 1}, "extra"),
+    ],
+)
+def test_a_region_request_outside_the_schema_is_refused_with_its_field_named(overrides, named):
+    from localsr.worker.request_validation import validate_region_request
+
+    with pytest.raises(InvalidRequest, match=named):
+        validate_region_request(region_request(**overrides))
+    with pytest.raises(InvalidRequest, match="no data object"):
+        validate_region_request("slot1")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "named"),
+    [
+        ({"workload": "v9"}, "workload"),
+        ({"device": ""}, "device"),
+        ({"model_path": 5}, "model_path"),
+        ({"models": "all"}, "models"),
+        ({"models": [{"preset": "p"}]}, "model_id"),
+        ({"extra": 1}, "extra"),
+    ],
+)
+def test_a_benchmark_request_outside_the_schema_is_refused_with_its_field_named(overrides, named):
+    from localsr.worker.request_validation import validate_benchmark_request
+
+    data = {
+        "job_id": "b1",
+        "model_path": "/m.pth",
+        "model_id": "id",
+        "model_name": "name",
+        "device": "cpu",
+        **overrides,
+    }
+    with pytest.raises(InvalidRequest, match=named):
+        validate_benchmark_request(data)

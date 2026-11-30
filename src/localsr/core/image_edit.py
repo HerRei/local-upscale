@@ -18,7 +18,7 @@ from pathlib import Path
 
 from PIL import Image, ImageOps
 
-from localsr.core.child_processes import native_environment, stop_process, track
+from localsr.core.child_processes import native_environment, stop_process_tree, track
 from localsr.core.disk_space import edit_bytes, require_room
 from localsr.core.edit_memory import (
     GIB,
@@ -41,6 +41,7 @@ from localsr.core.memory_errors import (
     EditMemoryStop,
     is_edit_out_of_memory,
 )
+from localsr.core.model_catalog import verify_file_checksum
 from localsr.core.output_publish import publish_output, require_output_name
 from localsr.protocol.messages import JobCompleted, LogMessage, ProgressUpdate, StageStarted
 
@@ -92,9 +93,6 @@ PROBE_TIMEOUTS = {"--help": 90, "--list-devices": 120}
 _CHECKED_RUNTIMES: set[tuple[str, int, int]] = set()
 _LORA_RUNTIMES: set[tuple[str, int, int]] = set()
 _ONE_STEP_RUNTIMES: set[tuple[str, int, int]] = set()
-# Bundle files whose checksum passed, keyed by resolved path. The worker is long-lived, so a
-# 8-21 GB bundle is hashed once instead of on every edit.
-_VERIFIED_BUNDLE_FILES: dict[str, tuple[tuple[int, int, int, int, int], str]] = {}
 
 
 def probe_runtime(runtime: Path, option: str):
@@ -437,37 +435,32 @@ def verify_bundle(
     hashed = 0
     for entry in model["files"]:
         path = directory / entry["filename"]
-        if not path.is_file() or (stat := path.stat()).st_size != entry["size_bytes"]:
+        if not path.is_file() or path.stat().st_size != entry["size_bytes"]:
             raise FileNotFoundError(
                 "The editing model is incomplete. Download all components again."
             )
-        key = os.fspath(path.resolve())
-        signature = (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino, stat.st_dev)
-        # A rewrite inside the timestamp granularity can keep the same signature, so a
-        # verdict only counts once the file has been untouched for a while.
-        settled = time.time_ns() - max(stat.st_mtime_ns, stat.st_ctime_ns) > 2_000_000_000
-        if settled and _VERIFIED_BUNDLE_FILES.get(key) == (signature, entry["sha256"]):
+        if cancel.is_set():
+            raise InterruptedError("Editing cancelled.")
+        read = 0
+
+        def count(block: int) -> None:
+            nonlocal hashed, read
             if cancel.is_set():
                 raise InterruptedError("Editing cancelled.")
-            hashed += stat.st_size
+            hashed += block
+            read += block
+            if progress is not None and block:
+                progress(hashed / total)
+
+        # The catalog's checksum cache: keyed by the resolved path, reused only for a settled
+        # file with the same stamp, safe across threads (and hashes a shared file once).
+        if not verify_file_checksum(path, entry["sha256"], on_block=count):
+            raise ValueError(f"Editing model checksum failed: {path.name}. Download it again.")
+        if read == 0:
+            # Verified earlier in this worker: no bytes were read.
+            hashed += entry["size_bytes"]
             if progress is not None:
                 progress(hashed / total)
-            paths[entry["role"]] = path
-            continue
-        _VERIFIED_BUNDLE_FILES.pop(key, None)
-        digest = hashlib.sha256()
-        with path.open("rb") as stream:
-            while block := stream.read(1024**2):
-                if cancel.is_set():
-                    raise InterruptedError("Editing cancelled.")
-                digest.update(block)
-                hashed += len(block)
-                if progress is not None:
-                    progress(hashed / total)
-        if digest.hexdigest() != entry["sha256"]:
-            raise ValueError(f"Editing model checksum failed: {path.name}. Download it again.")
-        if settled:
-            _VERIFIED_BUNDLE_FILES[key] = (signature, entry["sha256"])
         paths[entry["role"]] = path
     return paths
 
@@ -712,7 +705,7 @@ def run_guarded(
                 try:
                     process.wait(timeout=3)
                 except subprocess.TimeoutExpired:
-                    stop_process(process)
+                    stop_process_tree(process)
                 raise InterruptedError(f"{what} cancelled.")
             on_wait()
         reader.join(timeout=1)
@@ -749,7 +742,7 @@ def run_guarded(
             try:
                 process.wait(timeout=3)
             except subprocess.TimeoutExpired:
-                stop_process(process)
+                stop_process_tree(process)
         process.stdout.close()
 
 

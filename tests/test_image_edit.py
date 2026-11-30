@@ -436,13 +436,20 @@ def test_bundle_verification_is_streamed_and_rejects_corruption(tmp_path):
         image_edit.verify_bundle(bundle, tmp_path, event)
 
 
+def _forget_verified_files():
+    from localsr.core import model_catalog
+
+    with model_catalog._VERIFIED_HASHES_LOCK:
+        model_catalog._VERIFIED_FILE_HASHES.clear()
+
+
 @pytest.fixture
 def bundle_files(tmp_path, monkeypatch):
     """A one-file bundle that counts reads, with a clock far enough ahead for caching to apply."""
     import hashlib
     import time
 
-    image_edit._VERIFIED_BUNDLE_FILES.clear()
+    _forget_verified_files()
     real_ns = time.time_ns
     monkeypatch.setattr(image_edit.time, "time_ns", lambda: real_ns() + 3600 * 10**9)
     reads = []
@@ -469,7 +476,7 @@ def bundle_files(tmp_path, monkeypatch):
         }
 
     yield write, reads
-    image_edit._VERIFIED_BUNDLE_FILES.clear()
+    _forget_verified_files()
 
 
 def test_second_bundle_verification_does_not_reread_unchanged_files(bundle_files, tmp_path):
@@ -486,6 +493,82 @@ def test_second_bundle_verification_does_not_reread_unchanged_files(bundle_files
     event.set()
     with pytest.raises(InterruptedError):
         image_edit.verify_bundle(bundle, tmp_path, event)
+
+
+def test_concurrent_bundle_verification_hashes_a_file_once(bundle_files, tmp_path, monkeypatch):
+    """Two threads verifying one file read it once, and both get the same verdict."""
+    from localsr.core import model_catalog
+
+    write, reads = bundle_files
+    bundle = write(b"model bytes")
+    started = threading.Event()
+    release = threading.Event()
+    real_sha256 = model_catalog.file_sha256
+
+    def slow_sha256(path, *args, **kwargs):
+        started.set()
+        assert release.wait(10)
+        return real_sha256(path, *args, **kwargs)
+
+    monkeypatch.setattr(model_catalog, "file_sha256", slow_sha256)
+    results, errors = [], []
+
+    def verify():
+        try:
+            results.append(image_edit.verify_bundle(bundle, tmp_path, threading.Event()))
+        except Exception as error:  # noqa: BLE001
+            errors.append(error)
+
+    first = threading.Thread(target=verify)
+    first.start()
+    assert started.wait(10)
+    second = threading.Thread(target=verify)
+    second.start()
+    second.join(0.5)
+    assert second.is_alive(), "the second caller should wait for the first hash"
+    release.set()
+    first.join(10)
+    second.join(10)
+    assert not errors and len(results) == 2
+    assert results[0] == results[1]
+    assert len(reads) == 1
+
+
+def test_a_waiting_verification_can_be_cancelled(bundle_files, tmp_path, monkeypatch):
+    from localsr.core import model_catalog
+
+    write, _reads = bundle_files
+    bundle = write(b"model bytes")
+    started, release = threading.Event(), threading.Event()
+    real_sha256 = model_catalog.file_sha256
+
+    def slow_sha256(path, *args, **kwargs):
+        started.set()
+        assert release.wait(10)
+        return real_sha256(path, *args, **kwargs)
+
+    monkeypatch.setattr(model_catalog, "file_sha256", slow_sha256)
+    holder = threading.Thread(
+        target=image_edit.verify_bundle, args=(bundle, tmp_path, threading.Event())
+    )
+    holder.start()
+    assert started.wait(10)
+    cancel = threading.Event()
+    outcome = []
+
+    def waiting():
+        try:
+            image_edit.verify_bundle(bundle, tmp_path, cancel)
+        except InterruptedError as error:
+            outcome.append(error)
+
+    waiter = threading.Thread(target=waiting)
+    waiter.start()
+    cancel.set()
+    waiter.join(5)
+    assert not waiter.is_alive() and outcome
+    release.set()
+    holder.join(10)
 
 
 def test_changed_mtime_or_size_hashes_again(bundle_files, tmp_path):
@@ -1049,6 +1132,84 @@ def test_guard_treats_worker_pipe_eof_as_cancellation(monkeypatch, tmp_path):
     }
     arguments = guard_arguments(tmp_path, spec)
     assert edit_guard.main(arguments) == 130
+
+
+def _process_alive(pid: int) -> bool:
+    import os
+
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        import psutil
+
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_a_terminated_guard_takes_its_native_child_with_it(tmp_path):
+    """The worker terminates the guard when it does not exit within 3 s of a cancel. A guard
+    that dies on SIGTERM without running its cleanup leaves sd-cli running, orphaned."""
+    import os
+    import signal
+    import time
+
+    pid_file = tmp_path / "sd-cli.pid"
+    fake = tmp_path / "fake_sd_cli.py"
+    fake.write_text(
+        "import os, pathlib, sys, time\n"
+        "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+        "time.sleep(300)\n",
+        encoding="utf-8",
+    )
+    spec = {
+        "command": [sys.executable, str(fake), str(pid_file)],
+        "plan": {
+            "required_ram": 1,
+            "reserve_ram": 1,
+            "gpu_budget": GIB,
+            "max_dimension": 512,
+            "process_limit": 1 << 60,
+        },
+        "unified": False,
+        "swap_used": 0,
+    }
+    arguments = guard_arguments(tmp_path, spec)
+    root = Path(__file__).resolve().parents[1]
+    guard = subprocess.Popen(
+        [sys.executable, "-m", "localsr.worker", "--edit-guard", *arguments],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env={**os.environ, "PYTHONPATH": str(root / "src")},
+    )
+    child_pid = None
+    try:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline and not (
+            pid_file.exists() and pid_file.read_text().strip()
+        ):
+            assert guard.poll() is None, guard.stdout.read().decode(errors="replace")
+            time.sleep(0.05)
+        child_pid = int(pid_file.read_text())
+        guard.send_signal(signal.SIGTERM)
+        guard.wait(timeout=10)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and _process_alive(child_pid):
+            time.sleep(0.05)
+        assert not _process_alive(child_pid), "sd-cli outlived its terminated guard"
+    finally:
+        if child_pid is not None and _process_alive(child_pid):
+            os.kill(child_pid, signal.SIGKILL)
+        if guard.poll() is None:
+            guard.kill()
+        guard.stdout.close()
+        guard.stdin.close()
 
 
 def run_guard(monkeypatch, tmp_path, samples, child_seconds):
