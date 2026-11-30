@@ -14,6 +14,7 @@ from localsr.core.model_catalog import (
     verify_file_checksum,
 )
 from localsr.core.preparation import PreparationTimeout, bounded_preparation
+from localsr.core.tile_statistics import has_group_norm
 from localsr.image_models.heart import heart_support
 from localsr.image_models.nerve import nerve_support
 from localsr.image_models.pulse import pulse_support
@@ -73,6 +74,18 @@ class NormalizedModelInfo:
     filename: str
     warnings: list[str]
     size_requirements_square: bool = False
+    # The catalog says this checkpoint's group norms share the photo's statistics across tiles
+    # (CatalogModel.shared_tile_statistics) and it has group norms (core/tile_statistics.py).
+    shared_tile_statistics: bool = False
+
+
+def _shares_tile_statistics(path: str, parsed) -> bool:
+    entry = CATALOG_BY_FILENAME.get(os.path.basename(path))
+    return bool(
+        entry is not None
+        and getattr(entry, "shared_tile_statistics", False)
+        and has_group_norm(getattr(parsed, "model", None))
+    )
 
 
 class _DirectMLDescriptor:
@@ -281,6 +294,7 @@ class ModelAdapter:
             filename=os.path.basename(path),
             warnings=warnings,
             size_requirements_square=req_square,
+            shared_tile_statistics=_shares_tile_statistics(path, self.parsed),
         )
         if settled and stamp is not None and checkpoint_trust != "cached":
             self._info_cache[normalized_path] = (stamp, checkpoint_trust, info)

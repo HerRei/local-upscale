@@ -736,6 +736,44 @@ def _run_lowlight_stage(runner, image, stage, _index, data, progress, _notes, mo
     return {**image, "tensor": result}
 
 
+# Less cached than this is not worth a collection and a flush.
+DEVICE_CACHE_FLUSH_BYTES = 128 * 1024 * 1024
+
+
+def _cached_device_bytes(device) -> int:
+    """What the allocator holds for ``device`` beyond its tensors in use (0 when unknown)."""
+    import torch
+
+    try:
+        if device.type == "mps":
+            return max(
+                0, torch.mps.driver_allocated_memory() - torch.mps.current_allocated_memory()
+            )
+        backend = {"cuda": torch.cuda, "xpu": getattr(torch, "xpu", None)}.get(device.type)
+        if backend is not None:
+            return max(0, backend.memory_reserved(device) - backend.memory_allocated(device))
+    except (AttributeError, RuntimeError):
+        pass
+    return 0
+
+
+def free_device_memory(device: str) -> None:
+    """Hand the allocator's cached blocks back to the device when it holds a good many: collect
+    what nothing refers to, then flush the cache (Apple GPU, CUDA, ROCm, XPU; other devices
+    have none)."""
+    import torch
+
+    from localsr.core import lowlight
+
+    try:
+        target = torch.device(device)
+    except (RuntimeError, ValueError):
+        return
+    if _cached_device_bytes(target) < DEVICE_CACHE_FLUSH_BYTES:
+        return
+    lowlight.free_device_memory(target)
+
+
 def release_for_native_runtime(engine) -> None:
     """Let go of every model the engine holds, and of the device memory PyTorch keeps cached,
     before the native editing runtime runs: it takes most of the memory, and its admission
@@ -816,6 +854,9 @@ _PRIMARY_GRAYSCALE_CLEARING_STEPS: frozenset[str] = frozenset({"colour"})
 
 
 class ImageJobRunner:
+    # The device a model step of this job ran on, until its memory has been handed back.
+    _stepped_device: str | None = None
+
     def __init__(
         self,
         *,
@@ -1048,6 +1089,7 @@ class ImageJobRunner:
         finally:
             if step_files is not None and not step_files.finished:
                 step_files.discard()
+            self._free_after_steps()
 
     def _take_engine_notes(self) -> list[str]:
         """What the engine's backends said about the route they took, once per job."""
@@ -1192,6 +1234,33 @@ class ImageJobRunner:
         return result
 
     def _run_model_step(
+        self,
+        image: dict[str, Any],
+        stage: PipelineStage,
+        index: int,
+        data: Mapping[str, Any],
+        progress: ImageJobProgress,
+        notes: list[str],
+    ) -> Any:
+        """Run a step stage's model with the device's cached memory handed back first.
+
+        A step is one big forward pass (Remove background needs about 6 GiB at its 1024 px)
+        and the allocator keeps the blocks it used. Left alone, the next step or job in the
+        same worker finds the device's allowance full of blocks that do not fit its request,
+        and runs out of memory while nothing is in use. The blocks of this step go back
+        when the job has finished (``_free_after_steps``), not while the photo waits.
+        """
+        self._stepped_device = str(data["device"])
+        free_device_memory(self._stepped_device)
+        return self._load_and_run_model_step(image, stage, index, data, progress, notes)
+
+    def _free_after_steps(self) -> None:
+        """After a job that ran model steps: hand the blocks they used back to the device."""
+        device, self._stepped_device = self._stepped_device, None
+        if device is not None:
+            free_device_memory(device)
+
+    def _load_and_run_model_step(
         self,
         image: dict[str, Any],
         stage: PipelineStage,

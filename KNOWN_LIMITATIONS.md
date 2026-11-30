@@ -127,6 +127,10 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   output, rather than saving a broken file, only when all of that also fails.
   SPAN gets the same retries. Before the mirrored retry, two of eleven scans in
   the reproduction set were rejected; that count has not been measured again.
+- **RealPLKSR Denoise** (the model for noisy photos) shares the whole photo's brightness statistics
+  between its tiles on the Apple GPU, CUDA, ROCm and the CPU; on a DirectML or OpenVINO graphics
+  card it runs as an ONNX program that cannot, so on a very noisy photo a faint step in tone can
+  show on the tile borders there (seen on a Mac before it did this; not measured on Windows).
 - The two HAT face companions must be imported manually because their
   checkpoint rights are unresolved. Video face processing reuses masks across
   frames and is not motion tracking.

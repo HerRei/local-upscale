@@ -114,6 +114,11 @@ class CatalogModel:
     # Seconds per megapixel of output relative to Real-ESRGAN x4 (1.0), measured by us; 0
     # means not measured, and the model gets no estimated time in the library.
     relative_time: float = 0.0
+    # The checkpoint has group norms, so tiles normalised on their own statistics come out in
+    # their own tone (a step on every tile border that no halo fixes); the engine then reads
+    # the statistics from tiles spread over the photo and shares them (core/tile_statistics.py).
+    # Set only where such steps were measured.
+    shared_tile_statistics: bool = False
 
     @property
     def stage_kind(self) -> str:
@@ -293,6 +298,7 @@ MODEL_CATALOG = (
         quality_tier=QualityTier.HIGH,
         speed_tier=SpeedTier.FAST,
         recommended_halo=8,
+        shared_tile_statistics=True,
         source_url="https://github.com/Phhofm/models",
         license_name="CC BY 4.0",
         author="Philip Hofmann",
