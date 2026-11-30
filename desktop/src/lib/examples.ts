@@ -1,4 +1,5 @@
 import manifest from '../assets/examples/examples.json';
+import { dereflectSizeName, dereflectTech } from './dereflect';
 import { editVariantName } from './editing';
 import { displayName, fixesOf } from './plan';
 import { FIX_LABELS, STEPS } from './steps';
@@ -128,18 +129,26 @@ export function subjectOfVideo(model: CatalogVideoModel): ExampleSubject {
 
 /**
  * The subject of an editing bundle, a step's bundle or a speed add-on. An add-on is no size of
- * its family: it has no family here, and `steps` lets the switch name its two pictures.
+ * its family: it has no family here, and `steps` lets the switch name its two pictures. A
+ * Reflections bundle is named like the library's list names it (`Small`, `Medium`, `Large`),
+ * by its place among `reflections`, the step's bundles; a real edit model by its quantization.
  */
-export function subjectOfEdit(model: EditModel): ExampleSubject {
-  const variant = editVariantName(model);
+export function subjectOfEdit(
+  model: EditModel,
+  reflections: readonly EditModel[] = [],
+): ExampleSubject {
+  const variant =
+    model.kind === 'step_model' ? dereflectSizeName(model, reflections) : editVariantName(model);
   const addon = model.kind === 'speed_addon';
+  // The library's small label of a Reflections size is `Q4`, not the bundle's long name.
+  const tag = model.kind === 'step_model' ? dereflectTech(model) : model.quantization;
   return {
     model_id: model.model_id,
     family: addon ? '' : model.family,
     variant,
-    tag: model.quantization,
+    tag,
     download: model.total_size_bytes,
-    label: `${variant} \u00b7 ${model.quantization}`,
+    label: `${variant} \u00b7 ${tag}`,
     fixes: [],
     steps: model.default_steps,
   };
