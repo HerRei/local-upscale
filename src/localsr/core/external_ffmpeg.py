@@ -72,14 +72,17 @@ class ExternalFFmpeg:
     version: str
     encoders: frozenset[str]
 
-    def encoder_for(self, video_codec: str, *, hdr: bool = False) -> str:
+    def encoder_for(self, video_codec: str, *, hdr: bool = False, video_bit_depth: int = 8) -> str:
         candidates = _H264_ENCODERS if video_codec == "h264" else _HEVC_ENCODERS
-        if hdr:
+        main10 = video_codec == "hevc" and (hdr or video_bit_depth == 10)
+        if main10:
             candidates = ("libx265",)
+        if video_codec == "prores_hq":
+            candidates = ("prores_ks",)
         for name in candidates:
             if name in self.encoders:
                 return name
-        label = "10-bit HEVC (libx265)" if hdr else video_codec.upper()
+        label = "10-bit HEVC (libx265)" if main10 else video_codec.upper()
         raise ExternalFFmpegError(
             f"The selected FFmpeg ({self.path}) has no {label} encoder. Install a full FFmpeg build."
         )
@@ -504,23 +507,24 @@ def transcode_output(
     cancel_event: threading.Event | None = None,
     progress: Callable[[int], None] | None = None,
     hdr_metadata=None,
+    video_bit_depth: int = 8,
 ) -> None:
     """Encode a LocalSR FFV1 master into H.264/HEVC with the user's FFmpeg.
 
     ``hdr_metadata`` (HDR10 static metadata) reaches x265; other encoders of the user's
     FFmpeg take only the colour tags from the command line.
     """
-    encoder = ffmpeg.encoder_for(video_codec, hdr=bool(hdr_format))
+    encoder = ffmpeg.encoder_for(video_codec, hdr=bool(hdr_format), video_bit_depth=video_bit_depth)
     video = ["-map", "0:v:0", "-c:v", encoder]
     quality = str(max(0, min(51, int(crf))))
     if encoder in {"libx264", "libx265"}:
         video += ["-crf", quality, "-preset", "medium"]
-    else:
+    elif encoder != "prores_ks":
         # Hardware/OS encoders use a bitrate: ~0.12 bits per pixel per frame.
         bitrate = max(500_000, int(width * height * max(1.0, fps) * 0.12))
         video += ["-b:v", str(bitrate)]
-    if hdr_format:
-        primaries, transfer, matrix = _HDR_COLOR[hdr_format]
+    if hdr_format or (video_codec == "hevc" and video_bit_depth == 10):
+        primaries, transfer, matrix = _HDR_COLOR[hdr_format] if hdr_format else ("bt709",) * 3
         static = [] if hdr_metadata is None else hdr_metadata.x265_params()
         video += [
             "-pix_fmt",
@@ -533,6 +537,8 @@ def transcode_output(
             transfer,
             "-colorspace",
             matrix,
+            "-color_range",
+            "tv",
             "-x265-params",
             ":".join(
                 [
@@ -542,14 +548,30 @@ def transcode_output(
                 ]
             ),
         ]
+    elif encoder == "prores_ks":
+        video += [
+            "-pix_fmt",
+            "yuv422p10le",
+            "-profile:v",
+            "hq",
+            "-color_primaries",
+            "bt709",
+            "-color_trc",
+            "bt709",
+            "-colorspace",
+            "bt709",
+            "-color_range",
+            "tv",
+        ]
     else:
         video += ["-pix_fmt", "yuv420p"]
         if encoder == "libx265":
             video += ["-x265-params", "log-level=error"]
-    if container == "mp4" and video_codec == "hevc":
+    if container in {"mp4", "mov"} and video_codec == "hevc":
         video += ["-tag:v", "hvc1"]
-    muxer = ["-f", "mp4", "-movflags", "+faststart"] if container == "mp4" else ["-f", "matroska"]
-    subtitles_copy = ["-map", "0:s?", "-c:s", "mov_text" if container == "mp4" else "copy"]
+    quicktime = container in {"mp4", "mov"}
+    muxer = ["-f", container, "-movflags", "+faststart"] if quicktime else ["-f", "matroska"]
+    subtitles_copy = ["-map", "0:s?", "-c:s", "mov_text" if quicktime else "copy"]
     audio = ["-map", "0:a?"]
     head = ["-i", _file(source), *video, "-fps_mode", "passthrough"]
     # The master carries lossless FLAC or copied audio. MP4 players expect AAC,
@@ -557,6 +579,8 @@ def transcode_output(
     aac = ["-c:a", "aac", "-b:a", "192k"]
     preferred = aac if container == "mp4" else ["-c:a", "copy"]
     fallback = ["-c:a", "copy"] if container == "mp4" else aac
+    if container == "mov":
+        preferred, fallback = ["-c:a", "pcm_s16le"], ["-c:a", "copy"]
     attempts = [
         [*head, *audio, *preferred, *subtitles_copy, *muxer, _file(destination)],
         [*head, *audio, *fallback, *subtitles_copy, *muxer, _file(destination)],

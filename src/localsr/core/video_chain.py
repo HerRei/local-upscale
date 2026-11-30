@@ -21,7 +21,7 @@ from .inference import InferenceEngine, UnstableRestorationError
 from .stabilise import build_stabilise_stage
 from .steps import STEPS_BY_ID
 from .video_colour import colour_frames
-from .video_io import TimedVideoFrame, uint8_chw_to_rgb_hwc
+from .video_io import TimedVideoFrame, rgb8, uint8_chw_to_rgb_hwc
 
 if TYPE_CHECKING:
     from .eta import RemainingTime
@@ -137,6 +137,11 @@ class VideoChainContext:
     field_order: str = "unknown"
     # The job's SDR to HDR step (core/sdr_to_hdr.py), run on the finished frames.
     sdr_to_hdr: SdrToHdr | None = None
+    high_depth_sdr: bool = False
+
+    @property
+    def float_frames(self) -> bool:
+        return self.preserve_hdr or self.high_depth_sdr
 
     def check_cancelled(self) -> None:
         if self.cancel_event.is_set():
@@ -209,7 +214,7 @@ class VideoChainContext:
         if item.tensor is not None:
             return item.tensor
         rgb = item.frame.rgb
-        return torch.from_numpy(rgb).permute(2, 0, 1) if self.preserve_hdr else rgb_to_tensor(rgb)
+        return torch.from_numpy(rgb).permute(2, 0, 1) if self.float_frames else rgb_to_tensor(rgb)
 
 
 @dataclass(frozen=True)
@@ -233,9 +238,7 @@ def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> 
     halo = max(ctx.config.halo, stage.halo)
 
     def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
-        float_options = (
-            {"float_output": True} if (step_ctx.report_tiles and ctx.preserve_hdr) else {}
-        )
+        float_options = {"float_output": True} if ctx.float_frames else {}
         for item in frames:
             if step_ctx.report_tiles:
                 ctx.check_cancelled()
@@ -252,7 +255,7 @@ def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> 
                 progress_cb = _noop_tile_progress
             else:
                 tile_cb = None
-                tensor = rgb_to_tensor(item.frame.rgb)
+                tensor = ctx.working_tensor(item)
                 progress_cb = lambda *_: None  # noqa: E731
             try:
                 output = ctx.engine.process_frame(
@@ -278,7 +281,7 @@ def _build_fix_model_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -> 
             if step_ctx.report_tiles:
                 next_tensor = (
                     torch.from_numpy(np.array(output, copy=True)).float()
-                    if ctx.preserve_hdr
+                    if ctx.float_frames
                     else torch.from_numpy(np.array(output, copy=True)).float().div_(255.0)
                 )
                 yield replace(item, out_chw=output, tensor=next_tensor)
@@ -474,6 +477,8 @@ def _capture_source_side_data_stage(ctx: VideoChainContext) -> VideoStreamStage:
             if ctx.source_frame_cb is not None:
                 stride = max(1, int(np.ceil(max(rgb.shape[:2]) / 640)))
                 preview = rgb[::stride, ::stride].copy()
+                if ctx.high_depth_sdr:
+                    preview = rgb8(preview)
             analysis = prepare_analysis_frame(rgb) if ctx.config.deflicker else None
             yield replace(item, source_preview=preview, analysis=analysis)
 
@@ -496,9 +501,7 @@ def _frame_begin_stage(ctx: VideoChainContext) -> VideoStreamStage:
             analysis = item.analysis
             if ctx.config.deflicker and analysis is None:
                 analysis = prepare_analysis_frame(rgb)
-            tensor = (
-                torch.from_numpy(rgb).permute(2, 0, 1) if ctx.preserve_hdr else rgb_to_tensor(rgb)
-            )
+            tensor = ctx.working_tensor(item)
             out_chw = rgb.transpose(2, 0, 1) if ctx.colour_index is not None else None
             yield replace(
                 item,
@@ -516,7 +519,7 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
     """Run the primary SR/restoration checkpoint (general or face-aware)."""
 
     def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
-        float_options = {"float_output": True} if ctx.preserve_hdr else {}
+        float_options = {"float_output": True} if ctx.float_frames else {}
         for item in frames:
             source_rgb = item.source_rgb if item.source_rgb is not None else item.frame.rgb
             tensor = ctx.working_tensor(item)
@@ -534,7 +537,7 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
                     detect_input = (
                         tone_map_to_sdr(source_rgb, ctx.transfer, 9)
                         if ctx.preserve_hdr
-                        else source_rgb
+                        else rgb8(source_rgb)
                     )
                     ctx.cached_face_mask = ctx.detect_faces_fn(
                         detect_input, cancel_event=ctx.cancel_event
@@ -618,7 +621,7 @@ def _resize_and_anchor_stage(ctx: VideoChainContext) -> VideoStreamStage:
                     out_rgb = (
                         uint8_chw_to_rgb_hwc(out_chw) if out_chw is not None else item.frame.rgb
                     )
-            elif ctx.preserve_hdr:
+            elif ctx.float_frames:
                 assert out_chw is not None
                 out_rgb = out_chw.transpose(1, 2, 0)
                 if ctx.output_scale != ctx.native_scale:
@@ -635,7 +638,8 @@ def _resize_and_anchor_stage(ctx: VideoChainContext) -> VideoStreamStage:
                         .numpy()
                         .copy()
                     )
-                out_rgb = anchor_hdr_detail(source_rgb, out_rgb, ctx.transfer)
+                if ctx.preserve_hdr:
+                    out_rgb = anchor_hdr_detail(source_rgb, out_rgb, ctx.transfer)
             else:
                 assert out_chw is not None
                 out_rgb = uint8_chw_to_rgb_hwc(out_chw)

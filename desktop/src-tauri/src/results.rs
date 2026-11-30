@@ -36,6 +36,10 @@ pub fn ensure_not_linked(path: &Path) -> crate::error::AppResult<()> {
     Ok(())
 }
 
+pub(crate) fn is_sequence_result(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "frames") && path.is_dir()
+}
+
 /// The columns `summary_from_row` reads, in its order.
 pub const SUMMARY_COLUMNS: &str =
     "id, updated_at, status, output_path, error, elapsed_seconds, request_json, ui_json, (SELECT fps FROM media WHERE media.id=jobs.media_id), (SELECT duration_seconds FROM media WHERE media.id=jobs.media_id), partial_json";
@@ -535,7 +539,8 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
         completed_at: row.get(1)?,
         available: status == "completed"
             && !output_path.is_empty()
-            && Path::new(&output_path).is_file(),
+            && (Path::new(&output_path).is_file()
+                || (data["container"] == "sequence" && is_sequence_result(Path::new(&output_path)))),
         status,
         kind: kind.into(),
         output_name: Path::new(&output_path)

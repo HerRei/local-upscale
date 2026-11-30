@@ -20,11 +20,14 @@ from av.bitstream import BitStreamFilterContext
 BUNDLED_OUTPUT_CODECS = ("av1", "vp9", "ffv1")
 EXTERNAL_OUTPUT_CODECS = ("h264", "hevc")
 # Apple ProRes is written only by macOS (AVFoundation), into MOV.
-SYSTEM_OUTPUT_CODECS = ("prores",)
-OUTPUT_CODECS = BUNDLED_OUTPUT_CODECS + EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS
-OUTPUT_CONTAINERS = ("mp4", "mkv", "mov")
+SYSTEM_OUTPUT_CODECS = ("prores", "prores_hq")
+SEQUENCE_OUTPUT_CODECS = ("png16", "tiff16")
+OUTPUT_CODECS = (
+    BUNDLED_OUTPUT_CODECS + EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS + SEQUENCE_OUTPUT_CODECS
+)
+OUTPUT_CONTAINERS = ("mp4", "mkv", "mov", "sequence")
 # MOV is written by macOS only; it holds HEVC or ProRes.
-MOV_CODECS = ("hevc", "prores")
+MOV_CODECS = ("hevc", "prores", "prores_hq")
 
 # Container names as PyAV/FFmpeg muxers know them.
 MUXER_FORMATS = {"mp4": "mp4", "mkv": "matroska", "webm": "webm", "mov": "mov"}
@@ -79,7 +82,9 @@ def muxer_format(container: str) -> str:
         raise ValueError(f"Unsupported video container: {container}") from error
 
 
-def validate_output(video_codec: str, container: str, *, hdr: bool = False) -> None:
+def validate_output(
+    video_codec: str, container: str, *, hdr: bool = False, video_bit_depth: int = 8
+) -> None:
     """Reject codec/container combinations before any inference starts."""
     container = normalize_container(container)
     if video_codec not in OUTPUT_CODECS:
@@ -88,15 +93,25 @@ def validate_output(video_codec: str, container: str, *, hdr: bool = False) -> N
         )
     if container not in (*OUTPUT_CONTAINERS, "webm"):
         raise ValueError(f"Unsupported video container: {container}")
+    if video_bit_depth not in {8, 10}:
+        raise ValueError("Video bit depth must be 8 or 10.")
+    if (container == "sequence") != (video_codec in SEQUENCE_OUTPUT_CODECS):
+        raise ValueError("PNG16 and TIFF16 require the image sequence container.")
+    if hdr and container == "sequence":
+        raise ValueError("Image sequence export supports SDR only.")
+    if video_codec == "h264" and video_bit_depth == 10:
+        raise ValueError("Choose HEVC, AV1, VP9 or FFV1 for 10-bit SDR.")
+    if video_codec == "prores" and video_bit_depth == 10:
+        raise ValueError("Choose ProRes 422 HQ for high-bit-depth ProRes export.")
     if video_codec == "ffv1" and container != "mkv":
         raise ValueError("Lossless FFV1 video requires the MKV container.")
     if container == "webm" and video_codec not in {"av1", "vp9"}:
         raise ValueError("WebM holds only AV1 or VP9 video.")
     if container == "mov" and video_codec not in MOV_CODECS:
         raise ValueError("MOV holds only HEVC or Apple ProRes video.")
-    if video_codec == "prores" and container != "mov":
+    if video_codec in SYSTEM_OUTPUT_CODECS and container != "mov":
         raise ValueError("Apple ProRes video requires the MOV container.")
-    if hdr and video_codec == "prores":
+    if hdr and video_codec in SYSTEM_OUTPUT_CODECS:
         raise ValueError("ProRes export is SDR. Choose HEVC to preserve HDR.")
     if hdr and video_codec == "h264":
         raise ValueError(
@@ -128,12 +143,15 @@ def encode_spec(
     hdr: bool = False,
     threads: int = 0,
     fast: bool = False,
+    video_bit_depth: int = 8,
+    ffv1_pixel_format: str | None = None,
 ) -> VideoEncodeSpec:
     """Return the bundled encoder settings for an AV1, VP9 or FFV1 stream.
 
     ``fast`` selects realtime-oriented settings for disposable playback copies.
     """
-    pixel_format = "yuv420p10le" if hdr else "yuv420p"
+    high_depth = hdr or video_bit_depth == 10
+    pixel_format = "yuv420p10le" if high_depth else "yuv420p"
     if video_codec == "av1":
         # SVT-AV1 otherwise prints its configuration banner for every encode.
         os.environ.setdefault("SVT_LOG", "1")
@@ -150,12 +168,15 @@ def encode_spec(
             "deadline": "realtime" if fast else "good",
             "cpu-used": "8" if fast else "4",
         }
-        if hdr:
+        if high_depth:
             options["profile"] = "2"
         return VideoEncodeSpec("vp9", "libvpx-vp9", pixel_format, options)
     if video_codec == "ffv1":
         return VideoEncodeSpec(
-            "ffv1", "ffv1", pixel_format, {"level": "3", "slicecrc": "1", "g": "1"}
+            "ffv1",
+            "ffv1",
+            ffv1_pixel_format or ("yuv444p10le" if high_depth and not hdr else pixel_format),
+            {"level": "3", "slicecrc": "1", "g": "1"},
         )
     raise ValueError(f"{video_codec} is not encoded by LocalSR's bundled media runtime.")
 
@@ -170,7 +191,7 @@ def require_bundled_encoder(spec: VideoEncodeSpec) -> None:
         formats = {fmt.name for fmt in av.Codec(spec.encoder, "w").video_formats or ()}
         if spec.pixel_format not in formats:
             raise ValueError(
-                f"This LocalSR build cannot encode 10-bit {spec.output_codec.upper()} for HDR."
+                f"This LocalSR build cannot encode 10-bit {spec.output_codec.upper()}."
             )
 
 

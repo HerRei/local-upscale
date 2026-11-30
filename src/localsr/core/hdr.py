@@ -119,8 +119,10 @@ def hdr_to_linear_nits(rgb: np.ndarray, transfer: int) -> np.ndarray:
     raise ValueError("HDR conversion supports HLG and PQ transfer functions only.")
 
 
-def tone_map_to_sdr(rgb: np.ndarray, transfer: int, primaries: int) -> np.ndarray:
-    """Return 8-bit BT.709 RGB; never apply an HDR curve to SDR samples."""
+def tone_map_to_sdr(
+    rgb: np.ndarray, transfer: int, primaries: int, *, float_output: bool = False
+) -> np.ndarray:
+    """Return BT.709 RGB in bytes or normalized float32."""
     if primaries != 9:
         raise ValueError(
             "This HDR video's colour primaries are not supported. "
@@ -145,4 +147,9 @@ def tone_map_to_sdr(rgb: np.ndarray, transfer: int, primaries: int) -> np.ndarra
     linear *= scale[..., None]
     np.clip(linear, 0, 1, out=linear)
     encoded = np.where(linear < 0.018, 4.5 * linear, 1.099 * linear**0.45 - 0.099)
-    return np.rint(np.clip(encoded, 0, 1) * 255).astype(np.uint8)
+    encoded = np.clip(encoded, 0, 1)
+    return (
+        encoded.astype(np.float32, copy=False)
+        if float_output
+        else np.rint(encoded * 255).astype(np.uint8)
+    )

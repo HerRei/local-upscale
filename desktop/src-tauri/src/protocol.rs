@@ -64,6 +64,7 @@ pub enum VideoContainer {
     Mp4,
     Mkv,
     Mov,
+    Sequence,
 }
 
 impl FromStr for VideoContainer {
@@ -74,6 +75,7 @@ impl FromStr for VideoContainer {
             "mp4" => Ok(Self::Mp4),
             "mkv" => Ok(Self::Mkv),
             "mov" => Ok(Self::Mov),
+            "sequence" => Ok(Self::Sequence),
             _ => Err(AppError::Validation(format!(
                 "unsupported video container: {value}"
             ))),
@@ -91,6 +93,9 @@ pub enum VideoCodec {
     H264,
     Hevc,
     Prores,
+    ProresHq,
+    Png16,
+    Tiff16,
 }
 
 impl FromStr for VideoCodec {
@@ -105,6 +110,9 @@ impl FromStr for VideoCodec {
             "h264" => Ok(Self::H264),
             "hevc" => Ok(Self::Hevc),
             "prores" => Ok(Self::Prores),
+            "prores_hq" => Ok(Self::ProresHq),
+            "png16" => Ok(Self::Png16),
+            "tiff16" => Ok(Self::Tiff16),
             _ => Err(AppError::Validation(format!(
                 "unsupported video codec: {value}"
             ))),
@@ -309,6 +317,15 @@ pub struct VideoJobRequest {
     pub container: VideoContainer,
     #[serde(default = "default_video_codec")]
     pub video_codec: VideoCodec,
+    #[serde(
+        default = "crate::types::default_video_bit_depth",
+        skip_serializing_if = "default_sdr_depth"
+    )]
+    pub video_bit_depth: u8,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub image_sequence: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_fps: Option<f64>,
     #[serde(default)]
     pub external_ffmpeg: Option<String>,
     #[serde(default = "default_crf")]
@@ -559,6 +576,10 @@ fn default_hdr_mode() -> HdrMode {
 
 fn default_container() -> VideoContainer {
     VideoContainer::Mp4
+}
+
+fn default_sdr_depth(depth: &u8) -> bool {
+    *depth == crate::types::default_video_bit_depth()
 }
 
 fn default_video_codec() -> VideoCodec {

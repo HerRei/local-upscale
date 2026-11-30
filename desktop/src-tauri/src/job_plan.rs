@@ -965,6 +965,7 @@ pub fn build_start_input(
         } else {
             settings.video_codec.clone()
         },
+        video_bit_depth: settings.video_bit_depth,
         external_ffmpeg_path: settings.external_ffmpeg_path.clone(),
         video_hdr_mode: if using_temporal_video || settings.video_hdr_mode.is_empty() {
             "tone_map".into()

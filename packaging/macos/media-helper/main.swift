@@ -25,7 +25,7 @@ import CoreVideo
 import Foundation
 import VideoToolbox
 
-let helperVersion = 1
+let helperVersion = 2
 let streamTag = "localsr-media/1"
 
 // MARK: - Process helpers
@@ -408,8 +408,13 @@ struct PixelLayout {
                 name: name,
                 fourCC: fullRange ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange,
                 bytesPerSample: 2)
+        case "p210le":
+            return PixelLayout(
+                name: name,
+                fourCC: fullRange ? kCVPixelFormatType_422YpCbCr10BiPlanarFullRange : kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+                bytesPerSample: 2)
         default:
-            throw HelperError("unsupported frame format \(name); use nv12 or p010le")
+            throw HelperError("unsupported frame format \(name); use nv12, p010le or p210le")
         }
     }
 
@@ -417,7 +422,7 @@ struct PixelLayout {
     func planes(width: Int, height: Int) -> [(rowBytes: Int, rows: Int)] {
         [
             (width * bytesPerSample, height),
-            (((width + 1) / 2) * 2 * bytesPerSample, (height + 1) / 2),
+            (((width + 1) / 2) * 2 * bytesPerSample, name == "p210le" ? height : (height + 1) / 2),
         ]
     }
 
@@ -899,12 +904,12 @@ final class AudioFeeder {
 /// exactly what an export will ask.
 func videoOutputSettings(
     codecName: String, width: Int, height: Int, fps: Double, colors: [String: Any]?, hdr: String,
-    quality: Double, bitrate: Int
+    quality: Double, bitrate: Int, main10: Bool = false
 ) -> [String: Any] {
-    let codec: AVVideoCodecType = ["h264": .h264, "hevc": .hevc, "prores": .proRes422][codecName]!
+    let codec: AVVideoCodecType = ["h264": .h264, "hevc": .hevc, "prores": .proRes422, "prores_hq": .proRes422HQ][codecName]!
     var compression: [String: Any] = [:]
     // ProRes sets its own data rate: it takes neither a quality nor a bitrate.
-    if codecName != "prores" {
+    if !codecName.hasPrefix("prores") {
         if bitrate > 0 {
             compression[AVVideoAverageBitRateKey] = bitrate
         } else {
@@ -912,7 +917,7 @@ func videoOutputSettings(
         }
     }
     if fps > 0 { compression[AVVideoExpectedSourceFrameRateKey] = fps }
-    if !hdr.isEmpty { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String }
+    if main10 { compression[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String }
     var settings: [String: Any] = [
         AVVideoCodecKey: codec, AVVideoWidthKey: width, AVVideoHeightKey: height,
         AVVideoCompressionPropertiesKey: compression,
@@ -937,8 +942,8 @@ func hexData(_ text: String, bytes: Int, option: String) throws -> Data {
 
 func encode(_ arguments: Arguments) throws {
     guard let outputPath = arguments.options["output"] else { throw HelperError("encode needs --output") }
-    guard let codecName = arguments.options["codec"], ["h264", "hevc", "prores"].contains(codecName) else {
-        throw HelperError("encode needs --codec h264, hevc or prores")
+    guard let codecName = arguments.options["codec"], ["h264", "hevc", "prores", "prores_hq"].contains(codecName) else {
+        throw HelperError("encode needs --codec h264, hevc, prores or prores_hq")
     }
     // The container is named explicitly because LocalSR writes to a temporary file
     // whose extension says nothing; without it the extension decides, as before.
@@ -962,22 +967,23 @@ func encode(_ arguments: Arguments) throws {
     let url = URL(fileURLWithPath: outputPath)
     try? FileManager.default.removeItem(at: url)
     let fileType: AVFileType = (containerName.isEmpty ? url.pathExtension.lowercased() : containerName) == "mov" ? .mov : .mp4
-    if codecName == "prores" && fileType != .mov { throw HelperError("ProRes is written into MOV") }
+    if codecName.hasPrefix("prores") && fileType != .mov { throw HelperError("ProRes is written into MOV") }
     let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
     writer.shouldOptimizeForNetworkUse = true
 
     let colors = colorProperties(header.color, hdr: hdr)
+    let main10 = codecName == "hevc" && header.layout.name == "p010le"
     var settings = videoOutputSettings(
         codecName: codecName, width: header.width, height: header.height, fps: header.fps,
-        colors: colors, hdr: hdr, quality: quality, bitrate: bitrate)
-    if !writer.canApply(outputSettings: settings, forMediaType: .video) && bitrate == 0 && codecName != "prores" {
+        colors: colors, hdr: hdr, quality: quality, bitrate: bitrate, main10: main10)
+    if !writer.canApply(outputSettings: settings, forMediaType: .video) && bitrate == 0 && !codecName.hasPrefix("prores") {
         // Constant-quality encoding is not available on every encoder; fall back to
         // a bitrate of about 0.12 bits per pixel per frame, like the FFmpeg route.
         let fps = header.fps > 0 ? header.fps : 30
         settings = videoOutputSettings(
             codecName: codecName, width: header.width, height: header.height, fps: header.fps,
             colors: colors, hdr: hdr, quality: quality,
-            bitrate: max(500_000, Int(Double(header.width * header.height) * fps * 0.12)))
+            bitrate: max(500_000, Int(Double(header.width * header.height) * fps * 0.12)), main10: main10)
     }
     if arguments.flags.contains("no-reordering") {
         var compression = settings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
@@ -1064,8 +1070,9 @@ func canEncode(_ arguments: Arguments) throws {
     let names = (arguments.options["color"] ?? "bt709,bt709,bt709").split(separator: ",", omittingEmptySubsequences: false).map(String.init)
     var tags = ColorTags()
     if names.count == 3 { (tags.primaries, tags.transfer, tags.matrix) = (names[0], names[1], names[2]) }
+    let codecName = arguments.options["codec"] == "prores_hq" ? "prores_hq" : "prores"
     let settings = videoOutputSettings(
-        codecName: "prores", width: width, height: height, fps: fps,
+        codecName: codecName, width: width, height: height, fps: fps,
         colors: colorProperties(tags, hdr: ""), hdr: "", quality: 0.7, bitrate: 0)
     try printJSON(["prores": writer.canApply(outputSettings: settings, forMediaType: .video)])
 }

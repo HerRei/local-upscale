@@ -44,6 +44,7 @@ SYSTEM_ENCODERS = {
     "h264": "h264_videotoolbox",
     "hevc": "hevc_videotoolbox",
     "prores": "prores_videotoolbox",
+    "prores_hq": "prores_videotoolbox",
 }
 
 # FFmpeg's names for colour tags, as the helper reports them, to AVCOL_* values.
@@ -157,10 +158,13 @@ def _quality(crf: int) -> float:
 
 def _plane_geometry(width: int, height: int, pixel_format: str) -> list[tuple[int, int]]:
     """Tight (row_bytes, rows) of the two planes of a packed nv12/p010le frame."""
-    bytes_per_sample = 2 if pixel_format == "p010le" else 1
+    bytes_per_sample = 1 if pixel_format == "nv12" else 2
     return [
         (width * bytes_per_sample, height),
-        (((width + 1) // 2) * 2 * bytes_per_sample, (height + 1) // 2),
+        (
+            ((width + 1) // 2) * 2 * bytes_per_sample,
+            height if pixel_format == "p210le" else (height + 1) // 2,
+        ),
     ]
 
 
@@ -438,14 +442,18 @@ class SystemCodecs:
         ``fps`` and ``color`` ("primaries,transfer,matrix" in FFmpeg names) are what the
         export will send, because the encoder judges the full settings; empty means the
         helper's defaults (no fps hint, BT.709 SDR). Asked once per combination and run."""
-        if video_codec != "prores":
+        if video_codec not in {"prores", "prores_hq"}:
             return True
+        if video_codec == "prores_hq" and self.version < 2:
+            return False
         key = (self.path, video_codec, int(width), int(height), float(fps), color)
         with _detect_lock:
             if key in _encode_probe:
                 return _encode_probe[key]
         try:
             command = ["canencode", "--width", str(int(width)), "--height", str(int(height))]
+            if video_codec == "prores_hq":
+                command += ["--codec", video_codec]
             if fps > 0:
                 command += ["--fps", repr(float(fps))]
             if color:
@@ -476,7 +484,16 @@ class SystemCodecs:
         video = info.get("video") or {}
         return float(video.get("nominal_fps") or 0.0), float(info.get("duration") or 0.0)
 
-    def encoder_for(self, video_codec: str, *, hdr: bool = False, container: str = "mp4") -> str:
+    def encoder_for(
+        self,
+        video_codec: str,
+        *,
+        hdr: bool = False,
+        container: str = "mp4",
+        video_bit_depth: int = 8,
+    ) -> str:
+        if self.version < 2 and (video_codec == "prores_hq" or (video_bit_depth == 10 and not hdr)):
+            raise SystemCodecsError("High-bit-depth SDR requires an updated macOS media helper.")
         if video_codec not in SYSTEM_ENCODERS:
             raise SystemCodecsError(f"{self.name} do not encode {video_codec}.")
         if hdr and video_codec != "hevc":
@@ -484,7 +501,7 @@ class SystemCodecs:
         if container == "mov":
             if video_codec not in MOV_CODECS:
                 raise SystemCodecsError(f"MOV holds HEVC or Apple ProRes, not {video_codec}.")
-        elif video_codec == "prores":
+        elif video_codec in {"prores", "prores_hq"}:
             raise SystemCodecsError("Apple ProRes is written into MOV. Choose the MOV container.")
         elif container != "mp4":
             raise SystemCodecsError(
@@ -722,6 +739,7 @@ class SystemCodecs:
         cancel_event: threading.Event | None = None,
         progress: Callable[[int], None] | None = None,
         hdr_metadata=None,
+        video_bit_depth: int = 8,
     ) -> None:
         """Encode a LocalSR FFV1 master into H.264/HEVC (and AAC) with the system encoders.
 
@@ -729,8 +747,12 @@ class SystemCodecs:
         level SEI payloads.
         """
         del width, height  # the master's own dimensions are used
-        self.encoder_for(video_codec, hdr=bool(hdr_format), container=container)
-        pixel_format = "p010le" if hdr_format else "nv12"
+        self.encoder_for(
+            video_codec, hdr=bool(hdr_format), container=container, video_bit_depth=video_bit_depth
+        )
+        pixel_format = "p010le" if hdr_format or video_bit_depth == 10 else "nv12"
+        if video_codec == "prores_hq":
+            pixel_format = "p210le"
         with tempfile.TemporaryDirectory(
             prefix="localsr-media-", dir=Path(destination).parent
         ) as scratch:
@@ -784,7 +806,8 @@ class SystemCodecs:
                             int(frame.pts if frame.pts is not None else count) * time_base.numerator
                         )
                         payload = payload_from_frame(frame, pixel_format)
-                        stdin.write(FRAME_HEADER.pack(pts, 0, len(payload)))
+                        duration = int(frame.duration or 0) * time_base.numerator
+                        stdin.write(FRAME_HEADER.pack(pts, duration, len(payload)))
                         stdin.write(payload)
                         count += 1
                         if progress is not None:

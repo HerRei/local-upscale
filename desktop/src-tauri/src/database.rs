@@ -13,7 +13,7 @@ use crate::{
     types::{JobRecord, MediaItem},
 };
 
-const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, fps, duration_seconds, preview_data_url, probe_status, error, selected, hdr_format, audio_warning, has_audio, field_order, repair_marks, repair_rev";
+const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, fps, duration_seconds, preview_data_url, probe_status, error, selected, hdr_format, audio_warning, has_audio, field_order, repair_marks, repair_rev, image_sequence, sequence_fps";
 
 /// A job that `admit_jobs` inserts. `ui_json` is host-only metadata.
 #[derive(Clone, Debug)]
@@ -173,6 +173,8 @@ impl Database {
             ("repair_strokes", "TEXT NOT NULL DEFAULT ''"),
             ("repair_marks", "INTEGER NOT NULL DEFAULT 0"),
             ("repair_rev", "INTEGER NOT NULL DEFAULT 0"),
+            ("image_sequence", "INTEGER NOT NULL DEFAULT 0"),
+            ("sequence_fps", "REAL"),
         ] {
             let present: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name=?1)",
@@ -451,6 +453,45 @@ impl Database {
             params![id, path, name, kind, selected, now_millis()],
         )?;
         Ok(changed == 1)
+    }
+
+    pub fn insert_image_sequence(
+        &self,
+        id: &str,
+        path: &str,
+        name: &str,
+        fps: Option<f64>,
+    ) -> AppResult<()> {
+        let inserted = self.connection.execute(
+            "INSERT OR IGNORE INTO media (id, path, name, kind, selected, created_at, image_sequence, sequence_fps, has_audio)
+             VALUES (?1, ?2, ?3, 'video', NOT EXISTS(SELECT 1 FROM media), ?4, 1, ?5, 0)",
+            params![id, path, name, now_millis(), fps],
+        )?;
+        if inserted == 0 {
+            return Err(AppError::Validation(
+                "This source is already in the media queue.".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn set_image_sequence_fps(&self, id: &str, fps: Option<f64>) -> AppResult<MediaItem> {
+        let media = self
+            .get_media(id)?
+            .filter(|item| item.image_sequence)
+            .ok_or_else(|| {
+                AppError::Validation("Choose an image sequence from the media queue.".into())
+            })?;
+        if media.probe_status == "pending" {
+            return Err(AppError::Validation(
+                "Wait for the image sequence to finish opening.".into(),
+            ));
+        }
+        self.connection.execute(
+            "UPDATE media SET sequence_fps=?2, probe_status='pending', error='' WHERE id=?1",
+            params![id, fps],
+        )?;
+        Ok(media)
     }
 
     pub fn select_media(&self, id: &str) -> AppResult<()> {
@@ -1355,6 +1396,8 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         field_order: row.get(16)?,
         repair_marks: u32::try_from(row.get::<_, i64>(17)?).unwrap_or_default(),
         repair_rev: u32::try_from(row.get::<_, i64>(18)?).unwrap_or_default(),
+        image_sequence: row.get(19)?,
+        sequence_fps: row.get(20)?,
     })
 }
 

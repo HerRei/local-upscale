@@ -354,6 +354,8 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
             commands::take_launch_intents,
             commands::scan_media_folder,
             commands::add_media,
+            commands::import_image_sequence,
+            commands::set_image_sequence_fps,
             commands::choose_media_files,
             commands::choose_media_folder,
             commands::choose_output_directory,

@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextlib import closing
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 import av
@@ -212,6 +213,9 @@ class VideoJobConfig:
     keep_partial: bool = True
     # The SDR to HDR step's parameters (``format``, ``strength``), when the job has it.
     sdr_to_hdr: dict[str, Any] | None = None
+    video_bit_depth: int = 8
+    image_sequence: bool = False
+    sequence_fps: float | None = None
 
 
 @dataclass
@@ -256,6 +260,7 @@ def run_video_job(
     """
     from dataclasses import replace
 
+    from .image_sequence import open_sequence
     from .media_bridge import automatic_video_codec, decodable_source, validate_export
 
     # Restore's last fix is represented as the primary model by the UI. Treat
@@ -291,8 +296,15 @@ def run_video_job(
             ),
         )
 
-    validate_output(config.video_codec, config.container)
-    validate_export(config.external_ffmpeg, config.video_codec, config.container)
+    validate_output(config.video_codec, config.container, video_bit_depth=config.video_bit_depth)
+    validate_export(
+        config.external_ffmpeg,
+        config.video_codec,
+        config.container,
+        video_bit_depth=config.video_bit_depth,
+    )
+    if config.image_sequence or Path(config.video_path).is_dir():
+        config = replace(config, video_path=open_sequence(config.video_path, config.sequence_fps))
     with decodable_source(
         config.video_path,
         ffmpeg=config.external_ffmpeg,
@@ -346,10 +358,26 @@ def _run_video_job(
     job_started_at = time.perf_counter()
     inference_started_at: float | None = None
 
+    from .image_sequence import ImageSequence
+
     probe = probe_video(config.video_path)
+    high_depth = (
+        config.video_bit_depth == 10
+        or config.video_codec == "prores_hq"
+        or config.container == "sequence"
+    )
+    if high_depth:
+        if config.deflicker or config.interpolation != "off":
+            raise ValueError(
+                "High-bit-depth video export requires de-flicker and interpolation to be off."
+            )
+        if any(
+            stage.step_id == "colour" or stage.fix == "colour" for stage in config.preprocess_stages
+        ):
+            raise ValueError("High-bit-depth video export requires Colour to be off.")
     preserve_hdr = bool(probe.hdr_format and config.hdr_mode == "preserve")
     transfer = 18 if probe.hdr_format == "HLG" else 16
-    precision_str = "fp32" if preserve_hdr else config.precision_str
+    precision_str = "fp32" if preserve_hdr or high_depth else config.precision_str
     if preserve_hdr:
         validate_hdr_encoder(config.video_codec, config.external_ffmpeg, config.container)
         if config.deflicker:
@@ -442,20 +470,26 @@ def _run_video_job(
         config.container,
         size=(output_width, output_height),
         fps=float(fps),
+        video_bit_depth=config.video_bit_depth,
     )
     require_video_room(
         {
             "temporary_directory": config.temporary_directory,
             "output_video_path": config.output_video_path,
+            "container": config.container,
         },
         output_width,
         output_height,
         total_frames,
-        master=config.video_codec in EXTERNAL_OUTPUT_CODECS,
+        master=config.video_codec in EXTERNAL_OUTPUT_CODECS or config.video_codec == "prores_hq",
     )
 
     rate_unchanged = config.fps_override is None
-    raw_audio_source = config.audio_path or config.video_path
+    raw_audio_source = (
+        None
+        if isinstance(config.video_path, ImageSequence)
+        else (config.audio_path or config.video_path)
+    )
     with cleaned_audio_source(
         raw_audio_source,
         enabled=bool(config.audio_denoise and rate_unchanged and probe.has_audio),
@@ -638,8 +672,8 @@ def _run_video_frames(
     output_height: int,
     job_started_at: float,
     inference_started_at: float | None,
-    effective_audio_source: str,
-    raw_audio_source: str,
+    effective_audio_source: str | None,
+    raw_audio_source: str | None,
     reencode_audio: bool,
     rate_unchanged: bool,
     frame_started_cb,
@@ -712,6 +746,12 @@ def _run_video_frames(
         engine=engine,
         cancel_event=cancel_event,
         preserve_hdr=preserve_hdr,
+        high_depth_sdr=not preserve_hdr
+        and (
+            config.video_bit_depth == 10
+            or config.video_codec == "prores_hq"
+            or config.container == "sequence"
+        ),
         transfer=transfer,
         precision_str=precision_str,
         fps=fps,
@@ -793,6 +833,7 @@ def _run_video_frames(
             cancel_event=cancel_event,
             hdr_mode=config.hdr_mode,
             deinterlace=deinterlace,
+            high_depth=ctx.high_depth_sdr,
         ),
         ctx,
         stages=stages,
@@ -823,6 +864,7 @@ def _run_video_frames(
             fps=fps,
             container_format=config.container,
             video_codec=config.video_codec,
+            video_bit_depth=config.video_bit_depth,
             automatic_codec=config.automatic_codec,
             note_callback=getattr(engine, "add_note", None),
             crf=config.crf,

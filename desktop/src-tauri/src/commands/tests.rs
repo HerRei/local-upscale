@@ -848,6 +848,7 @@ fn input(task: &str) -> StartBatchInput {
         deflicker_window: 3,
         video_container: "mp4".into(),
         video_codec: "av1".into(),
+        video_bit_depth: 8,
         external_ffmpeg_path: String::new(),
         video_hdr_mode: "tone_map".into(),
         video_target_resolution: 0,
@@ -1724,6 +1725,8 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         height: 80,
         frame_count: 1,
         fps: 0.0,
+        image_sequence: false,
+        sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
         probe_status: "ready".into(),
@@ -1889,6 +1892,8 @@ fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
         height: 80,
         frame_count: 1,
         fps: 0.0,
+        image_sequence: false,
+        sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
         probe_status: "ready".into(),
@@ -2200,6 +2205,8 @@ fn video_media() -> crate::types::MediaItem {
         height: 360,
         frame_count: 48,
         fps: 23.976,
+        image_sequence: false,
+        sequence_fps: None,
         duration_seconds: 2.0,
         preview_data_url: String::new(),
         probe_status: "ready".into(),
@@ -3060,6 +3067,8 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         height: 4032,
         frame_count: 1,
         fps: 0.0,
+        image_sequence: false,
+        sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
         probe_status: "ready".into(),
@@ -3428,6 +3437,8 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         height: 1080,
         frame_count: 10,
         fps: 24.0,
+        image_sequence: false,
+        sequence_fps: None,
         duration_seconds: 0.4,
         preview_data_url: String::new(),
         probe_status: "ready".into(),
@@ -6081,6 +6092,8 @@ fn photo_media() -> crate::types::MediaItem {
         height: 48,
         frame_count: 1,
         fps: 0.0,
+        image_sequence: false,
+        sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
         probe_status: "ready".into(),
@@ -6470,6 +6483,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         height: 1080,
         frame_count: 1,
         fps: 0.0,
+        image_sequence: false,
+        sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
         probe_status: "ready".into(),
@@ -7088,6 +7103,8 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         height: 100,
         frame_count: 1,
         fps: 0.0,
+        image_sequence: false,
+        sequence_fps: None,
         duration_seconds: 0.0,
         preview_data_url: String::new(),
         probe_status: "ready".into(),
@@ -9950,4 +9967,107 @@ fn every_pinned_example_source_has_an_https_page() {
         let id = source["id"].as_str().unwrap();
         assert!(example_source_page(id).is_ok(), "{id}");
     }
+}
+
+#[test]
+fn image_sequence_is_one_video_row_with_a_rate_override_in_the_worker_job() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, _) = trial_state(directory.path(), 0, |_| false);
+    let sequence = directory.path().join("sequence");
+    fs::create_dir(&sequence).unwrap();
+    let first = sequence.join("shot.0001.png");
+    fs::write(&first, b"first frame").unwrap();
+    let encoded = insert_image_sequence(&state, &first).unwrap();
+    let media = lock(&state.database)
+        .unwrap()
+        .get_media_by_path(&encoded)
+        .unwrap()
+        .unwrap();
+    assert!(media.image_sequence);
+    assert_eq!(
+        (media.kind.as_str(), media.sequence_fps, media.has_audio),
+        ("video", None, false)
+    );
+    assert!(state
+        .grants
+        .check_media_input(&sequence.join("shot.0002.png"))
+        .is_err());
+    assert_eq!(
+        worker::media_probe_request(&state, &encoded)["data"]["image_sequence"],
+        true
+    );
+    lock(&state.database)
+        .unwrap()
+        .update_media_probe(
+            &encoded,
+            "video",
+            64,
+            64,
+            2,
+            24.0,
+            2.0 / 24.0,
+            "",
+            "",
+            "",
+            false,
+            "progressive",
+        )
+        .unwrap();
+    assert!(set_image_sequence_fps_checked(&state, &media.id, Some(0.0)).is_err());
+    assert_eq!(
+        set_image_sequence_fps_checked(&state, &media.id, Some(30.0)).unwrap(),
+        encoded
+    );
+    let media = lock(&state.database)
+        .unwrap()
+        .get_media(&media.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        worker::media_probe_request(&state, &encoded)["data"]["sequence_fps"],
+        30.0
+    );
+
+    let mut options = input("video");
+    options.video_container = "sequence".into();
+    options.video_codec = "png16".into();
+    options.video_bit_depth = 10;
+    assert!(validate_start_input(&options, false).is_ok());
+    let selection = ModelSelection::Image {
+        approved_checkpoint_sha256: None,
+        model_id: "model".into(),
+        path: "/models/upscaler.safetensors".into(),
+        preprocess: Vec::new(),
+        step_models: Vec::new(),
+        face_path: None,
+        face_model_id: String::new(),
+        native_scale: 4,
+        skip_upscale: false,
+        interpolation: None,
+        audio_denoise: None,
+    };
+    let output = unique_output_path(
+        directory.path(),
+        &media.path,
+        &options,
+        &mut ReservedOutputs::default(),
+    );
+    assert_eq!(
+        output.extension().and_then(|ext| ext.to_str()),
+        Some("frames")
+    );
+    let request = build_job_message(
+        "delivery",
+        &media,
+        &output,
+        directory.path(),
+        &options,
+        &selection,
+    )
+    .unwrap();
+    assert_eq!(request["data"]["sequence_fps"], 30.0);
+    assert!(request["data"]["fps"].is_null());
+    assert_eq!(request["data"]["container"], "sequence");
+    assert_eq!(request["data"]["video_codec"], "png16");
+    assert_eq!(request["data"]["video_bit_depth"], 10);
 }
