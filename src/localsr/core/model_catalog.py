@@ -232,7 +232,10 @@ MODEL_CATALOG = (
         stage="upscale",
         name="HAT-S ×4 — Slim",
         filename="HAT-S_SRx4.pth",
-        description="The lightest official HAT variant. Best default for laptops and smaller GPUs.",
+        description=(
+            "The lightest official HAT variant. Fits laptops and smaller GPUs, but takes about "
+            "seven times as long as Real-ESRGAN ×4."
+        ),
         size_bytes=81_089_561,
         sha256="a92f81bd2c0c1aaa371a6e4d6cac69e749fde2e36196885ee47a4a3667542c9a",
         download_url=f"{CATALOG_BASE_URL}/HAT-S_SRx4.pth?download=true",
@@ -246,6 +249,7 @@ MODEL_CATALOG = (
         memory_factor=0.65,
         time_factor=0.65,
         speed_factor=0.65,
+        relative_time=7.4,
         vram_estimate_mb=2000,
     ),
     CatalogModel(
@@ -270,6 +274,7 @@ MODEL_CATALOG = (
         memory_factor=1.8,
         time_factor=1.8,
         speed_factor=0.30,
+        relative_time=19,
         vram_estimate_mb=6000,
     ),
     CatalogModel(
@@ -278,7 +283,7 @@ MODEL_CATALOG = (
         stage="restore",
         name="RealPLKSR Denoise — Slim",
         filename="1xDeNoise_realplksr_otf.pth",
-        description="A lightweight denoising model trained on Nomosv2 to clean up noisy photos.",
+        description="A denoising model trained on Nomosv2 to clean up noisy photos.",
         size_bytes=29_559_554,
         sha256="f4774fbe13ceaa9df390343c2baaa980061458ef27292fa6aca6740d87608a8e",
         download_url="https://github.com/Phhofm/models/releases/download/1xDeNoise_realplksr_otf/1xDeNoise_realplksr_otf.pth",
@@ -294,6 +299,7 @@ MODEL_CATALOG = (
         memory_factor=0.38,
         time_factor=0.25,
         speed_factor=0.85,
+        relative_time=9.4,
         vram_estimate_mb=1000,
     ),
     CatalogModel(
@@ -353,6 +359,7 @@ MODEL_CATALOG = (
         memory_factor=1.05,
         time_factor=1.0,
         speed_factor=0.55,
+        relative_time=2.8,
         vram_estimate_mb=1800,
         commercial_use_status="allowed",
     ),
@@ -384,6 +391,7 @@ MODEL_CATALOG = (
         memory_factor=0.88,
         time_factor=0.85,
         speed_factor=0.85,
+        relative_time=2,
         vram_estimate_mb=800,
         commercial_use_status="allowed",
     ),
@@ -417,6 +425,7 @@ MODEL_CATALOG = (
         memory_factor=0.50,
         time_factor=0.35,
         speed_factor=0.98,
+        relative_time=0.075,
         vram_estimate_mb=500,
         commercial_use_status="allowed",
     ),
@@ -450,6 +459,7 @@ MODEL_CATALOG = (
         memory_factor=0.65,
         time_factor=0.55,
         speed_factor=0.88,
+        relative_time=0.12,
         vram_estimate_mb=700,
         commercial_use_status="allowed",
     ),
@@ -478,6 +488,7 @@ MODEL_CATALOG = (
         memory_factor=0.92,
         time_factor=0.96,
         speed_factor=0.96,
+        relative_time=0.086,
         vram_estimate_mb=500,
     ),
     CatalogModel(
@@ -505,6 +516,7 @@ MODEL_CATALOG = (
         memory_factor=0.80,
         time_factor=0.70,
         speed_factor=0.70,
+        relative_time=0.6,
         vram_estimate_mb=1200,
         commercial_use_status="allowed",
     ),
@@ -535,6 +547,7 @@ MODEL_CATALOG = (
         memory_factor=1.05,
         time_factor=1.0,
         speed_factor=0.55,
+        relative_time=1.2,
         vram_estimate_mb=1800,
     ),
     CatalogModel(
@@ -564,6 +577,7 @@ MODEL_CATALOG = (
         memory_factor=1.25,
         time_factor=1.15,
         speed_factor=0.45,
+        relative_time=3,
         vram_estimate_mb=2500,
     ),
     CatalogModel(
@@ -592,6 +606,7 @@ MODEL_CATALOG = (
         memory_factor=0.75,
         time_factor=0.65,
         speed_factor=0.65,
+        relative_time=6.9,
         vram_estimate_mb=1500,
     ),
     CatalogModel(
@@ -622,6 +637,7 @@ MODEL_CATALOG = (
         memory_factor=1.05,
         time_factor=1.0,
         speed_factor=0.55,
+        relative_time=1,
         vram_estimate_mb=1800,
     ),
     CatalogModel(
@@ -632,8 +648,7 @@ MODEL_CATALOG = (
         filename="RealESRGAN_x4plus_anime_6B.pth",
         description=(
             "Official compact Real-ESRGAN ×4 checkpoint for anime and illustration: six RRDB "
-            "blocks, so it runs in a fraction of the time of the photo models while keeping "
-            "line art crisp."
+            "blocks and about the speed of Real-ESRGAN ×4, while keeping line art crisp."
         ),
         size_bytes=17_938_799,
         sha256="f872d837d3c90ed2e05227bed711af5671a6fd1c9f7d7e91c911a61f155e99da",
@@ -653,6 +668,7 @@ MODEL_CATALOG = (
         memory_factor=0.6,
         time_factor=0.45,
         speed_factor=0.9,
+        relative_time=1.2,
         vram_estimate_mb=900,
     ),
     CatalogModel(
@@ -684,6 +700,7 @@ MODEL_CATALOG = (
         memory_factor=1.2,
         time_factor=1.3,
         speed_factor=0.45,
+        relative_time=5.2,
         vram_estimate_mb=2500,
     ),
     CatalogModel(
@@ -714,6 +731,7 @@ MODEL_CATALOG = (
         memory_factor=0.9,
         time_factor=0.8,
         speed_factor=0.7,
+        relative_time=6.7,
         vram_estimate_mb=1500,
     ),
     CatalogModel(
@@ -724,8 +742,8 @@ MODEL_CATALOG = (
         filename="4xBHI_dat2_real.pth",
         description=(
             "Philip Hofmann's DAT2 transformer trained on his BHI photo set. Sharpest on "
-            "lettering, masonry and clean photos; foliage and fur can come out soft. Up to ten "
-            "times slower than Best, so no preset picks it on its own."
+            "lettering, masonry and clean photos; foliage and fur can come out soft. Roughly "
+            "twenty times slower than Best, so no preset picks it on its own."
         ),
         size_bytes=140_196_334,
         sha256="14d85e754935332e289d04ab9c29ca2ebaf33dcc8ead4a637d92fe3fbbaaa0b0",
@@ -745,6 +763,7 @@ MODEL_CATALOG = (
         # Measured 73 s per input megapixel on an M1 Pro (MPS baseline 38 s/MP).
         time_factor=1.9,
         speed_factor=0.10,
+        relative_time=12,
         vram_estimate_mb=4000,
         commercial_use_status="allowed",
         preset_eligible=False,
@@ -757,7 +776,7 @@ MODEL_CATALOG = (
         filename="4xRealWebPhoto_v4_dat2.pth",
         description=(
             "Philip Hofmann's DAT2 transformer trained for photos that were resized, compressed "
-            "and noisy before upscaling. Up to ten times slower than Best, so no preset picks it "
+            "and noisy before upscaling. Roughly twelve times slower than Best, so no preset picks it "
             "on its own."
         ),
         size_bytes=140_299_118,
@@ -779,6 +798,7 @@ MODEL_CATALOG = (
         # Measured 73 s per input megapixel on an M1 Pro (MPS baseline 38 s/MP).
         time_factor=1.9,
         speed_factor=0.10,
+        relative_time=7.1,
         vram_estimate_mb=4000,
         commercial_use_status="allowed",
         preset_eligible=False,

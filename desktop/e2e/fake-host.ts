@@ -187,8 +187,8 @@ export interface Scenario {
    */
   modelSpeeds?: { speeds?: Json[]; runs?: Json[] };
   /**
-   * The catalog's `relative_time` by model id: the demo catalog has none measured yet, and an
-   * estimate needs it.
+   * The catalog's `relative_time` by model id, as fixture values: every model not named has
+   * none, whatever the shipped catalog measured, so one row shows the "no estimate" state.
    */
   relativeTime?: Record<string, number>;
   /** Dust & scratches painted on photo n: the strokes the host keeps, kept per media in the page. */
@@ -687,10 +687,15 @@ function hostScript(scenario: Scenario): void {
       if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
       model.installed = true;
     }
-    for (const [id, weight] of Object.entries(scenario.relativeTime ?? {})) {
-      const model = s.catalog.models.find((m: Json) => m.model_id === id);
-      if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
-      model.relative_time = weight;
+    if (scenario.relativeTime) {
+      // A scenario that sets weights sets all of them: the others have none, so the library
+      // also shows a row with no estimate.
+      for (const model of s.catalog.models) model.relative_time = 0;
+      for (const [id, weight] of Object.entries(scenario.relativeTime)) {
+        const model = s.catalog.models.find((m: Json) => m.model_id === id);
+        if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
+        model.relative_time = weight;
+      }
     }
     s.media = Array.from({ length: scenario.photos ?? 0 }, (_, i) => photo(i + 1));
     if (scenario.running && scenario.selected)
