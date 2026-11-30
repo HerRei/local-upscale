@@ -313,9 +313,9 @@
     ...snapshot.catalog.models.map(subjectOfCatalog),
     ...videoModels.map(subjectOfVideo),
     ...interpolationModels.map(subjectOfVideo),
-    ...editModels.map(subjectOfEdit),
-    ...(snapshot.edit.addons ?? []).map(subjectOfEdit),
-    ...reflectionSizes.map(subjectOfEdit),
+    ...editModels.map((model) => subjectOfEdit(model, reflectionSizes)),
+    ...(snapshot.edit.addons ?? []).map((model) => subjectOfEdit(model)),
+    ...reflectionSizes.map((model) => subjectOfEdit(model, reflectionSizes)),
   ];
   $: downloadMap = new Map(downloads.map((item) => [item.model_id, item]));
   $: failedEntries = Object.entries(downloadErrors).filter(
@@ -2109,7 +2109,7 @@
             </div>
             {#if isReflection}<div class="pills"><span class="pill labs">Labs</span></div>{/if}
           </div>
-          {#if !isCustomEdit}{@render exampleOf(subjectOfEdit(selectedEdit))}{/if}
+          {#if !isCustomEdit}{@render exampleOf(subjectOfEdit(selectedEdit, reflectionSizes))}{/if}
           <p class="model-description">
             {#if isReflection}
               Removes reflections from photos taken through glass, for the Reflections fix.

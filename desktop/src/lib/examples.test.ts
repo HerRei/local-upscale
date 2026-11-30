@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { demoSnapshot } from './demo';
+import { dereflectModels } from './dereflect';
 import type { CatalogModel } from './types';
 import {
   EXAMPLES,
@@ -266,5 +268,32 @@ describe('examples for any model', () => {
         default_steps: 4,
       } as never).family,
     ).toBe('');
+  });
+
+  it('name Reflections sizes as the library lists them, not as edit quantizations', () => {
+    const sizes = dereflectModels(demoSnapshot().edit);
+    const [small, medium, large] = sizes.map((model) => subjectOfEdit(model, sizes));
+    expect([small, medium, large].map((entry) => entry.variant)).toEqual([
+      'Small',
+      'Medium',
+      'Large',
+    ]);
+    expect(large.label).toBe('Large \u00b7 Q4');
+    const pool = [small, medium, large];
+    // The largest flips to the smallest, the others to the largest: no quantization names.
+    expect(examplePartner(large, pool)).toMatchObject({ ownLabel: 'Large', label: 'Small' });
+    expect(examplePartner(small, pool)).toMatchObject({ ownLabel: 'Small', label: 'Large' });
+    // A real edit model keeps its quantization names.
+    expect(
+      subjectOfEdit({ model_id: 'e', quantization: 'Q4_K_M', kind: 'edit_bundle' } as never, sizes)
+        .variant,
+    ).toBe('Balanced');
+    // A borrowed picture names the Reflections size that made it.
+    const withoutMedium = EXAMPLES.filter((example) => example.model_id !== medium.model_id);
+    expect(exampleChoice(medium, pool, withoutMedium)).toMatchObject({
+      borrowed: true,
+      via: 'family',
+      maker: 'Small \u00b7 Q2',
+    });
   });
 });
