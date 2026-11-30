@@ -30,6 +30,9 @@ pub struct EditFamilySpec {
     pub default_steps: u32,
     pub cfg_scale: f64,
     pub expected_sd_version: &'static str,
+    /// Runs on the CPU backend on every computer, as the catalog's `cpu_only` says of its
+    /// bundle (`edit_memory.runs_on_cpu`).
+    pub cpu_only: bool,
 }
 
 /// Families the pinned stable-diffusion.cpp revision supports for custom edit models.
@@ -41,6 +44,7 @@ pub const CUSTOM_EDIT_FAMILIES: &[EditFamilySpec] = &[
         default_steps: 40,
         cfg_scale: 2.5,
         expected_sd_version: "Qwen Image",
+        cpu_only: false,
     },
     EditFamilySpec {
         id: "qwen-image-2.1",
@@ -49,6 +53,7 @@ pub const CUSTOM_EDIT_FAMILIES: &[EditFamilySpec] = &[
         default_steps: 40,
         cfg_scale: 6.0,
         expected_sd_version: "Qwen Image 2.1",
+        cpu_only: false,
     },
     EditFamilySpec {
         id: "flux2-klein",
@@ -57,6 +62,7 @@ pub const CUSTOM_EDIT_FAMILIES: &[EditFamilySpec] = &[
         default_steps: 4,
         cfg_scale: 1.0,
         expected_sd_version: "Flux.2 klein",
+        cpu_only: false,
     },
     EditFamilySpec {
         id: "mage-flow-edit-turbo",
@@ -65,8 +71,30 @@ pub const CUSTOM_EDIT_FAMILIES: &[EditFamilySpec] = &[
         default_steps: 4,
         cfg_scale: 1.0,
         expected_sd_version: "Mage Flow",
+        cpu_only: true,
     },
 ];
+
+/// Whether an edit model of this catalog id runs on the CPU backend on every computer
+/// (`cpu_only`), so the GPU, its placement and its memory play no part in the edit's work.
+/// Your own files and unknown ids: false here; the family says it for your own files.
+pub fn runs_on_cpu(model_id: &str) -> bool {
+    static CPU_ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CPU_ONLY
+        .get_or_init(|| {
+            serde_json::from_str::<Vec<EditModel>>(EDIT_CATALOG)
+                .map(|models| {
+                    models
+                        .into_iter()
+                        .filter(|model| model.cpu_only && model.kind.is_none())
+                        .map(|model| model.model_id)
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+        .iter()
+        .any(|id| id == model_id)
+}
 
 pub fn find_family_spec(id: &str) -> Option<&'static EditFamilySpec> {
     CUSTOM_EDIT_FAMILIES.iter().find(|spec| spec.id == id)
@@ -101,6 +129,12 @@ pub struct EditModel {
     pub min_unified_memory_gb: u64,
     #[serde(default)]
     pub min_vram_gb: u64,
+    /// The bundle runs on the CPU backend on every computer, whatever GPU it has (Mage-Flow:
+    /// its GPU output was blank on Metal and noise under Vulkan). The engine then keeps all of
+    /// it in system memory, ignores the GPU placement and sizes, and `peak_unified_bytes`
+    /// is what it needs free beside a dedicated GPU too (`edit_memory.runs_on_cpu`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cpu_only: bool,
     /// What a 512 px edit (a Reflections tile on a step model) needs free on a Mac, without
     /// the reserve for other apps, as the engine admits it (`edit_memory.unified_peak_bytes`,
     /// `dereflect.unified_required`). 0 on a step model not measured on a Mac. The window's
@@ -480,6 +514,7 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
         files,
         min_unified_memory_gb,
         min_vram_gb,
+        cpu_only: spec.cpu_only,
         peak_unified_bytes,
         peak_unified_quick_bytes: None,
         default_steps: spec.default_steps,
@@ -999,6 +1034,60 @@ pub fn validate(input: &StartEditInput, model: &EditModel) -> Result<(), String>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_catalogs_cpu_only_bundle_runs_on_the_cpu_everywhere() {
+        let models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let cpu: Vec<&str> = models
+            .iter()
+            .filter(|model| model.cpu_only)
+            .map(|model| model.model_id.as_str())
+            .collect();
+        assert_eq!(cpu, ["mage_flow_edit_turbo_q6_k"]);
+        for model in &models {
+            assert_eq!(
+                runs_on_cpu(&model.model_id),
+                model.cpu_only,
+                "{}",
+                model.model_id
+            );
+        }
+        assert!(!runs_on_cpu(CUSTOM_EDIT_MODEL_ID));
+        assert!(!runs_on_cpu("no_such_model"));
+        // The flag reaches the window, and only where it is set.
+        let json = serde_json::to_value(&models).unwrap();
+        let flagged = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.get("cpu_only") == Some(&serde_json::json!(true)))
+            .count();
+        assert_eq!(flagged, 1);
+        assert!(json[0].get("cpu_only").is_none());
+    }
+
+    #[test]
+    fn your_own_mage_files_run_on_the_cpu_like_the_catalog_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, vec![1u8; 4096]).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let own = |family: &str| {
+            custom_edit_model(&CustomEditModel {
+                family: family.into(),
+                diffusion_path: file("d.gguf"),
+                text_encoder_path: file("t.gguf"),
+                vision_path: file("v.gguf"),
+                vae_path: file("vae.safetensors"),
+            })
+            .unwrap()
+        };
+        assert!(own("mage-flow-edit-turbo").cpu_only);
+        assert!(!own("flux2-klein").cpu_only);
+        assert!(!own("qwen-image-edit-2511").cpu_only);
+    }
+
     #[test]
     fn runtime_follows_engine_and_explicit_choice_wins() {
         use super::*;

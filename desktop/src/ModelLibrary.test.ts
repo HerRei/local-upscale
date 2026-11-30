@@ -367,6 +367,70 @@ describe('Lightning', () => {
   });
 });
 
+describe('Mage-Flow-Edit-Turbo on a PC', () => {
+  /** A Windows or Linux computer with a dedicated card (8 GB) and this much memory. */
+  function pc(snapshot: AppSnapshot, ramGb: number) {
+    snapshot.capabilities.devices = [
+      {
+        id: 'cuda:0',
+        type: 'cuda',
+        name: 'NVIDIA GeForce RTX',
+        total_memory: 8 * 1024 ** 3,
+        free_memory: 7 * 1024 ** 3,
+        supports_fp16: true,
+        is_integrated: false,
+        recommended_tile_sizes: [256],
+      },
+    ];
+    snapshot.capabilities.system_ram_total = ramGb * 1024 ** 3;
+    snapshot.settings.device_id = 'cuda:0';
+    snapshot.settings.edit_model_id = 'mage_flow_edit_turbo_q6_k';
+    snapshot.engine = {
+      protocol_version: 1,
+      minimum_protocol_version: 1,
+      engine_id: 'test',
+      engine_version: '0.7.0',
+      features: ['image_edit', 'edit_placement', 'edit_expert'],
+      model_formats: [],
+      video_engines: [],
+    };
+  }
+  const text = (node: Element) => node.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+  it('says CPU only, needs system memory and is judged by it, not by the card', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => pc(snapshot, 16));
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    const head = [...document.querySelectorAll('.list-head')].find((node) =>
+      text(node).startsWith('Mage-Flow-Edit-Turbo'),
+    )!;
+    expect(text(head)).toBe('Mage-Flow-Edit-Turbo4-step editor (CPU only)');
+    const row = screen.getByRole('button', { name: /^High detail\s*Q6_K/ });
+    expect(text(row)).toContain('Needs 10 GB of memory');
+    expect(text(row)).not.toContain('GPU memory');
+    await user.click(row);
+    const detail = screen.getByLabelText('Model details');
+    const facts = within(detail)
+      .getAllByRole('definition')
+      .map((node) => node.textContent);
+    expect(facts).toContain('10 GB memory');
+    expect(facts).toContain('stable-diffusion.cpp · CPU');
+    expect(text(detail)).toContain('Fits this computer · this computer has 16 GB of memory');
+  });
+
+  it('calls it too heavy when the system memory is short, whatever the card holds', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => pc(snapshot, 8));
+    await user.click(screen.getByRole('button', { name: /^Edit with a prompt/ }));
+    await user.click(screen.getByRole('button', { name: /^Show \d+ more that need more memory/ }));
+    const row = screen.getByRole('button', { name: /^High detail\s*Q6_K\s*Needs 10 GB of memory/ });
+    await user.click(row);
+    expect(text(screen.getByLabelText('Model details'))).toContain(
+      'Too heavy for this computer · this computer has 8 GB of memory',
+    );
+  });
+});
+
 describe('WindowSeat', () => {
   /** A 12 GB graphics card whose engine lists Reflections; `ticked` names the stored size. */
   function card(

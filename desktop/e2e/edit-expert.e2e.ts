@@ -197,6 +197,33 @@ test.describe('Edit Expert settings', () => {
     await expect(page.locator('#edit-any-size')).toHaveCount(0);
   });
 
+  test('fixes the placements and omits GPU memory for Mage-Flow on a PC, as it runs on the CPU', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...CUDA_EDIT,
+      installed: ['mage_flow_edit_turbo_q6_k'],
+      settings: {
+        edit_model_id: 'mage_flow_edit_turbo_q6_k',
+        edit_max_dimension: 512,
+        edit_text_encoder: 'gpu',
+        edit_vae: 'gpu',
+      },
+    });
+    await openExpert(page);
+
+    for (const id of ['#edit-text-encoder', '#edit-vae']) {
+      await expect(page.locator(id)).toBeDisabled();
+      await expect(page.locator(id)).toHaveValue('auto');
+      await expect(page.locator(id)).toHaveAttribute(
+        'title',
+        'Mage-Flow runs on the CPU on every computer.',
+      );
+    }
+    await expect(page.locator('#edit-vram-limit')).toHaveCount(0);
+    await expect(page.locator('#edit-any-size')).toBeVisible();
+  });
+
   test('shows a focus ring on every Expert control when tabbed through', async ({
     page,
     browserName,

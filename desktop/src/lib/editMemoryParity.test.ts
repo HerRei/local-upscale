@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import rawCatalog from '../../../src/localsr/core/edit_catalog.json';
 import { dereflectSizeFit } from './dereflect';
 import { demoSnapshot } from './demo';
-import { EDIT_GIB, editFitFor, editPeakEstimate, editReserve } from './editing';
+import { EDIT_GIB, editFitFor, editHostMemoryGb, editPeakEstimate, editReserve } from './editing';
 import type { Fit } from './plan';
 import type { DeviceInfo, EditModel } from './types';
 
@@ -17,6 +17,8 @@ interface Cases {
   reserves: { total: number; unified: boolean; reserve: number }[];
   peaks: Record<string, { unified: number | null; quick: number | null }>;
   fits: { model_id: string; ram_gb: number; quick: boolean; fit: Fit }[];
+  host_needs_gb: Record<string, number>;
+  host_fits: { model_id: string; ram_gb: number; fit: Fit }[];
 }
 
 const FIXTURE_PATH = path.resolve(__dirname, '../../../tests/fixtures/edit_memory_cases.json');
@@ -36,6 +38,17 @@ const mac = (gb: number): DeviceInfo => ({
   free_memory: gb * EDIT_GIB,
   supports_fp16: true,
   is_integrated: true,
+  recommended_tile_sizes: [256],
+});
+
+const nvidia = (gb: number): DeviceInfo => ({
+  id: 'cuda:0',
+  type: 'cuda',
+  name: 'NVIDIA GeForce RTX',
+  total_memory: gb * EDIT_GIB,
+  free_memory: gb * EDIT_GIB,
+  supports_fp16: true,
+  is_integrated: false,
   recommended_tile_sizes: [256],
 });
 
@@ -59,6 +72,34 @@ describe("the window reads the engine's edit memory numbers", () => {
     expect(unified.length).toBeGreaterThan(5);
     for (const entry of unified)
       expect(editReserve(entry.total), String(entry.total)).toBe(entry.reserve);
+  });
+
+  it("leaves the system and other apps the engine's reserve beside a dedicated GPU", () => {
+    const host = cases.reserves.filter((entry) => !entry.unified);
+    expect(host.length).toBeGreaterThan(5);
+    for (const entry of host)
+      expect(editReserve(entry.total, false), String(entry.total)).toBe(entry.reserve);
+  });
+
+  it("judges a CPU-only model by system memory as the engine's host admission does", () => {
+    expect(Object.keys(cases.host_needs_gb)).toEqual(
+      catalog.filter((model) => model.cpu_only).map((model) => model.model_id),
+    );
+    expect(cases.host_fits.length).toBeGreaterThan(5);
+    for (const [id, gb] of Object.entries(cases.host_needs_gb)) {
+      expect(editHostMemoryGb(byId.get(id)!), id).toBe(gb);
+    }
+    for (const entry of cases.host_fits) {
+      const capabilities = demoSnapshot().capabilities;
+      capabilities.system_ram_total = entry.ram_gb * EDIT_GIB;
+      // Whatever card the computer has: the card's memory plays no part.
+      for (const card of [nvidia(4), nvidia(24)]) {
+        expect(
+          editFitFor(byId.get(entry.model_id)!, capabilities, card),
+          `${entry.model_id} on ${entry.ram_gb} GB with a ${card.total_memory / EDIT_GIB} GB card`,
+        ).toBe(entry.fit);
+      }
+    }
   });
 
   it("labels every model on every Mac as the engine's numbers say", () => {

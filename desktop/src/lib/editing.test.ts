@@ -15,8 +15,14 @@ import {
   editFamilyLabel,
   editFitFor,
   editHardwareLabel,
+  editHostMemoryGb,
+  editModelFits,
+  editNeededMemory,
   editPeakEstimate,
   editRecommendedSize,
+  editReserve,
+  editRunsOnCpu,
+  editRuntimeLabel,
   editSizeFor,
   editSpeed,
   editSpeedAddon,
@@ -62,7 +68,6 @@ describe('Qwen memory recommendations', () => {
     ['flux2_klein_4b_q4_0', 5.5, 512],
     ['flux2_klein_4b_q8_0', 8.0, 768],
     ['flux2_klein_4b_q8_0', 7.0, 512],
-    ['mage_flow_edit_turbo_q6_k', 8.0, 768],
     ['qwen_edit_2511_q2_k', 8.0, 512],
   ] as const)(
     'matches the 8 GB worker size fit for %s with %s GiB free',
@@ -387,12 +392,99 @@ describe('Edit helpers', () => {
   });
 });
 
-describe('Mage-Flow summary', () => {
-  it('says CPU only on a Mac and nothing elsewhere', async () => {
-    const { detectPlatform } = await import('./platform');
+describe('Mage-Flow runs on the CPU on every computer', () => {
+  const mage = models.find((model) => model.model_id === 'mage_flow_edit_turbo_q6_k')!;
+  const qwenQ4 = models.find((model) => model.model_id === 'qwen_edit_2511_q4_k_m')!;
+  /** A Windows or Linux computer with this much memory and a dedicated card. */
+  const pc = (ramGb: number) => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = ramGb * EDIT_GIB;
+    return capabilities;
+  };
+  const nvidia = (gb: number): DeviceInfo => ({ ...gpu('cuda:0', gb), name: 'NVIDIA GeForce RTX' });
+  const amd = (gb: number): DeviceInfo => ({ ...gpu('cuda:0', gb), name: 'AMD Radeon RX 9060 XT' });
+
+  it('says CPU only wherever the model is cpu_only, on any platform', () => {
+    expect(mage.cpu_only).toBe(true);
+    expect(models.filter((model) => model.cpu_only)).toEqual([mage]);
     const summary = EDIT_FAMILIES.find((family) => family.id === 'mage-flow-edit-turbo')!.summary;
-    if (detectPlatform() === 'macos') expect(summary).toBe('4-step editor (CPU only) · MIT');
-    else expect(summary).toBe('4-step editor · MIT');
+    expect(summary).toBe('4-step editor (CPU only) · MIT');
+    expect(customEditFamilySpec('mage-flow-edit-turbo').summary).toBe('4-step editor (CPU only)');
+    expect(editFamilyLabel('mage-flow-edit-turbo')).toBe('Mage-Flow-Edit-Turbo');
+    expect(editRunsOnCpu(mage)).toBe(true);
+    expect(editRunsOnCpu(qwenQ4)).toBe(false);
+    expect(editRunsOnCpu(undefined)).toBe(false);
+    expect(editRuntimeLabel(nvidia(12), mage)).toBe('CPU');
+    expect(editRuntimeLabel(nvidia(12), qwenQ4)).toBe('CUDA, ROCm or Vulkan');
+  });
+
+  it('judges Mage by system memory on a PC, whatever the card', () => {
+    // The engine admits the bundle's peak plus 4 GiB (or a tenth) of system memory
+    // (edit_memory._plan_on_host); the card's 8 GB minimum no longer decides.
+    expect(editPeakEstimate(mage)).toBeGreaterThan(5 * EDIT_GIB);
+    for (const card of [nvidia(4), nvidia(24), amd(16)]) {
+      expect(editFitFor(mage, pc(8), card)).toBe('too_heavy');
+      expect(editModelFits(mage, pc(8), card)).toBe(false);
+      expect(editFitFor(mage, pc(12), card)).toBe('heavy');
+      expect(editFitFor(mage, pc(16), card)).toBe('runs');
+      expect(editFitFor(mage, pc(64), card)).toBe('runs');
+    }
+    // Other bundles still follow the card.
+    expect(editFitFor(qwenQ4, pc(64), nvidia(8))).toBe('too_heavy');
+    expect(editFitFor(qwenQ4, pc(8), nvidia(24))).toBe('runs');
+  });
+
+  it('keeps the Mac rule on a Mac, where memory is shared', () => {
+    expect(editFitFor(mage, pc(16), gpu('mps', 16))).toBe('runs');
+    expect(editFitFor(mage, pc(8), gpu('mps', 8))).toBe('too_heavy');
+  });
+
+  it('states what it needs in system memory and says which memory this computer has', () => {
+    expect(editHostMemoryGb(mage)).toBe(10);
+    expect(editNeededMemory(mage, nvidia(12))).toEqual({ gb: 10, where: 'system' });
+    expect(editNeededMemory(mage, gpu('mps', 16))).toEqual({ gb: 16, where: 'unified' });
+    expect(editNeededMemory(qwenQ4, nvidia(12))).toEqual({ gb: qwenQ4.min_vram_gb, where: 'gpu' });
+    expect(editHardwareLabel(pc(16), nvidia(12), mage)).toBe('this computer has 16 GB of memory');
+    expect(editHardwareLabel(pc(16), nvidia(12), qwenQ4)).toBe('NVIDIA GeForce RTX has 12 GB');
+    expect(editReserve(16 * EDIT_GIB, false)).toBe(4 * EDIT_GIB);
+    expect(editReserve(16 * EDIT_GIB)).toBe(2 * EDIT_GIB);
+  });
+
+  it('starts a PC with the bundle that fits its memory, not its card', () => {
+    // A 4 GB card holds no Qwen or FLUX.2 klein file, but system memory holds Mage.
+    expect(recommendAnyEditModel(models, pc(16), nvidia(4))?.model_id).toBe(mage.model_id);
+    expect(recommendAnyEditModel(models, pc(8), nvidia(4))?.model_id).not.toBe(mage.model_id);
+  });
+
+  it('recommends the edit size from system memory, not the card', () => {
+    const size = (ramGb: number, card: DeviceInfo, expert = autoExpert) =>
+      editRecommendedSize(mage, pc(ramGb), card, expert);
+    expect(size(16, nvidia(24))).toBe(512);
+    expect(size(20, nvidia(4))).toBe(768);
+    expect(size(32, nvidia(4))).toBe(1024);
+    expect(size(32, amd(16), { ...autoExpert, vramLimitMb: 4096 })).toBe(1024);
+  });
+
+  it('fixes the placements and ignores a GPU memory limit on any computer', () => {
+    const settings = {
+      edit_text_encoder: 'gpu' as const,
+      edit_vae: 'gpu' as const,
+      edit_vram_limit_mb: 8192,
+      edit_allow_any_size: true,
+    };
+    const features = ['edit_placement', 'edit_expert'];
+    for (const card of [nvidia(12), amd(16), gpu('mps', 16)]) {
+      const expert = editExpert(settings, mage, card, features);
+      expect(expert).toMatchObject({ textEncoder: 'auto', vae: 'auto', vramLimitMb: 0 });
+      expect(editExpertChanges(expert)).not.toContain('GPU memory up to 8 GB');
+    }
+    // Any size still applies on a PC, as the engine honours it, and Qwen keeps its choices.
+    expect(editExpert(settings, mage, nvidia(12), features).allowAnySize).toBe(true);
+    expect(editExpert(settings, qwenQ4, nvidia(12), features)).toMatchObject({
+      textEncoder: 'gpu',
+      vae: 'gpu',
+      vramLimitMb: 8192,
+    });
   });
 });
 

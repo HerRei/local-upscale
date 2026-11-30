@@ -189,5 +189,17 @@
     {"model_id": "windowseat_q4", "ram_gb": 128, "quick": false, "fit": "too_heavy"},
     {"model_id": "windowseat_q3", "ram_gb": 128, "quick": false, "fit": "runs"},
     {"model_id": "windowseat_q2", "ram_gb": 128, "quick": false, "fit": "runs"}
+  ],
+  "host_needs_gb": {
+    "mage_flow_edit_turbo_q6_k": 10
+  },
+  "host_fits": [
+    {"model_id": "mage_flow_edit_turbo_q6_k", "ram_gb": 8, "fit": "too_heavy"},
+    {"model_id": "mage_flow_edit_turbo_q6_k", "ram_gb": 12, "fit": "heavy"},
+    {"model_id": "mage_flow_edit_turbo_q6_k", "ram_gb": 16, "fit": "runs"},
+    {"model_id": "mage_flow_edit_turbo_q6_k", "ram_gb": 24, "fit": "runs"},
+    {"model_id": "mage_flow_edit_turbo_q6_k", "ram_gb": 32, "fit": "runs"},
+    {"model_id": "mage_flow_edit_turbo_q6_k", "ram_gb": 48, "fit": "runs"},
+    {"model_id": "mage_flow_edit_turbo_q6_k", "ram_gb": 64, "fit": "runs"}
   ]
 }

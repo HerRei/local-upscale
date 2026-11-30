@@ -29,6 +29,7 @@ from localsr.core.edit_memory import (  # noqa: E402
     minimum_unified_memory_gb,
     minimum_vram_gb,
     reserve_for,
+    runs_on_cpu,
     unified_peak_bytes,
     with_addon,
 )
@@ -40,6 +41,8 @@ FIXTURE_PATH = ROOT / "tests/fixtures/edit_memory_cases.json"
 # The window lists a model as needing most of a Mac's memory above this share
 # (desktop/src/lib/editing.ts HEAVY_SHARE).
 HEAVY_SHARE = 2 / 3
+# Memory sizes of a computer with a dedicated GPU that the host cases cover.
+HOST_RAM_GB = (8, 12, 16, 24, 32, 48, 64)
 
 
 def unified_tier(model: dict, addon: dict | None = None) -> int:
@@ -291,6 +294,27 @@ def memory_cases(entries: list[dict]) -> dict:
                 }
             )
 
+    # A CPU-only bundle beside a dedicated GPU: the engine admits it in system memory
+    # (``edit_memory._plan_on_host``: the same estimate as on a Mac, with the host's reserve).
+    host_fits = []
+    host_needs_gb = {}
+    for model in models:
+        if not runs_on_cpu(model):
+            continue
+        required = estimate_edit_memory(model, True, 512)
+        gb = -(-required // GIB)
+        while gb * GIB - reserve_for(gb * GIB) < required:
+            gb += 1
+        host_needs_gb[model["model_id"]] = gb
+        for ram in HOST_RAM_GB:
+            total = ram * GIB
+            reserve = reserve_for(total)
+            if total - reserve < required:
+                label = "too_heavy"
+            else:
+                label = "heavy" if required + reserve > total * HEAVY_SHARE else "runs"
+            host_fits.append({"model_id": model["model_id"], "ram_gb": ram, "fit": label})
+
     def sized(model_id: str, **sizes: int) -> dict:
         files = [{"role": role, "size_bytes": size} for role, size in sizes.items()]
         bundle = {"files": files}
@@ -326,6 +350,8 @@ def memory_cases(entries: list[dict]) -> dict:
         "peaks": peaks,
         "custom": custom,
         "fits": fits,
+        "host_needs_gb": host_needs_gb,
+        "host_fits": host_fits,
     }
 
 

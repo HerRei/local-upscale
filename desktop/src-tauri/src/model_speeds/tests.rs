@@ -105,6 +105,21 @@ fn jobs_on_another_device_are_not_listed() {
 }
 
 #[test]
+fn an_edit_model_that_runs_on_the_cpu_is_timed_on_any_gpu() {
+    // Mage-Flow runs on the CPU on every computer: edits made while another card was chosen
+    // still say what it takes.
+    let finished = [
+        edit("mage_flow_edit_turbo_q6_k", "cuda:1", None, 4),
+        edit("mage_flow_edit_turbo_q6_k", "cuda:0", None, 4),
+    ];
+    for device in ["mps", "cuda:0", "cuda:2"] {
+        let runs = model_runs(&finished, device);
+        assert_eq!(runs.len(), 1, "{device}");
+        assert_eq!(runs[0].model_id, "mage_flow_edit_turbo_q6_k");
+    }
+}
+
+#[test]
 fn a_video_model_is_timed_per_frame_with_the_workload_it_was_measured_on() {
     let runs = model_runs(
         &[

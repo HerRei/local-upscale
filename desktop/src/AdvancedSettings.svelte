@@ -7,6 +7,7 @@
     editExpert,
     editExpertChanges,
     editRecommendedSize,
+    editRunsOnCpu,
     editSizeFor,
     editVramOptions,
   } from './lib/editing';
@@ -53,7 +54,8 @@
   $: hasPlacement = Boolean(editingDevice) && features.includes('edit_placement');
   $: hasExpert = Boolean(editingDevice) && features.includes('edit_expert');
   $: isMac = editingDevice?.id === 'mps';
-  $: mageFlowOnMac = isMac && editModel?.family === 'mage-flow-edit-turbo';
+  // A CPU-only bundle (Mage-Flow) runs on the CPU on every computer: its parts stay there.
+  $: cpuOnly = editRunsOnCpu(editModel);
   $: vramOptions = editVramOptions(editingDevice);
 </script>
 
@@ -184,14 +186,16 @@
               <span class="label-with-tip"
                 ><label for="edit-text-encoder">Text encoder</label><HelpTip
                   label="Text encoder"
-                  text={isMac
-                    ? 'The text encoder is the part of the model that reads your description. Automatic runs it on the CPU, which needs the least memory. GPU can be faster but needs more memory at once; if the Mac has too little, the edit stops with a not-enough-memory message.'
-                    : "The text encoder is the part of the model that reads your description. Automatic runs it on the GPU when it fits there beside the rest of the model, which is much faster, and on the CPU when it does not. GPU always runs it there; if the GPU's memory is too small, the edit stops with a not-enough-memory message. CPU frees GPU memory and makes every edit much slower."}
+                  text={cpuOnly
+                    ? 'The text encoder is the part of the model that reads your description. Mage-Flow runs entirely on the CPU, so the text encoder stays there.'
+                    : isMac
+                      ? 'The text encoder is the part of the model that reads your description. Automatic runs it on the CPU, which needs the least memory. GPU can be faster but needs more memory at once; if the Mac has too little, the edit stops with a not-enough-memory message.'
+                      : "The text encoder is the part of the model that reads your description. Automatic runs it on the GPU when it fits there beside the rest of the model, which is much faster, and on the CPU when it does not. GPU always runs it there; if the GPU's memory is too small, the edit stops with a not-enough-memory message. CPU frees GPU memory and makes every edit much slower."}
                 /></span
               ><select
                 id="edit-text-encoder"
-                disabled={mageFlowOnMac}
-                title={mageFlowOnMac ? 'Mage-Flow runs on the CPU on a Mac.' : undefined}
+                disabled={cpuOnly}
+                title={cpuOnly ? 'Mage-Flow runs on the CPU on every computer.' : undefined}
                 value={expert.textEncoder}
                 on:change={(event) =>
                   updateSettings({
@@ -206,14 +210,16 @@
               <span class="label-with-tip"
                 ><label for="edit-vae">VAE</label><HelpTip
                   label="VAE"
-                  text={isMac
-                    ? 'The VAE turns your photo into the form the model works on and turns the result back into a picture. Automatic runs it on the CPU. GPU can be faster but needs more memory at once; if the Mac has too little, the edit stops with a not-enough-memory message.'
-                    : 'The VAE turns your photo into the form the model works on and turns the result back into a picture. Automatic runs it on the GPU when it fits, which is faster, most of all at large sizes. GPU always runs it there and can stop the edit with a not-enough-memory message. CPU frees GPU memory and is slower.'}
+                  text={cpuOnly
+                    ? 'The VAE turns your photo into the form the model works on and turns the result back into a picture. Mage-Flow runs entirely on the CPU, so the VAE stays there.'
+                    : isMac
+                      ? 'The VAE turns your photo into the form the model works on and turns the result back into a picture. Automatic runs it on the CPU. GPU can be faster but needs more memory at once; if the Mac has too little, the edit stops with a not-enough-memory message.'
+                      : 'The VAE turns your photo into the form the model works on and turns the result back into a picture. Automatic runs it on the GPU when it fits, which is faster, most of all at large sizes. GPU always runs it there and can stop the edit with a not-enough-memory message. CPU frees GPU memory and is slower.'}
                 /></span
               ><select
                 id="edit-vae"
-                disabled={mageFlowOnMac}
-                title={mageFlowOnMac ? 'Mage-Flow runs on the CPU on a Mac.' : undefined}
+                disabled={cpuOnly}
+                title={cpuOnly ? 'Mage-Flow runs on the CPU on every computer.' : undefined}
                 value={expert.vae}
                 on:change={(event) =>
                   updateSettings({
@@ -225,21 +231,24 @@
               >
             </div>
             {#if hasExpert && !isMac}
-              <div class="field-row">
-                <span class="label-with-tip"
-                  ><label for="edit-vram-limit">GPU memory</label><HelpTip
-                    label="GPU memory"
-                    text="How much of the graphics card's memory an edit may use. Automatic takes what is free and keeps back at least 1 GB for the screen and other apps. A higher limit can allow a larger Edit size or keep more of the model on the GPU; if that much is not really free, the edit gets much slower or stops with a not-enough-memory message. A lower limit leaves room for other apps."
-                  /></span
-                ><select
-                  id="edit-vram-limit"
-                  value={expert.vramLimitMb}
-                  on:change={(event) =>
-                    updateSettings({ edit_vram_limit_mb: Number(event.currentTarget.value) })}
-                  >{#each vramOptions as option}<option value={option.value}>{option.label}</option
-                    >{/each}</select
-                >
-              </div>
+              {#if !cpuOnly}
+                <div class="field-row">
+                  <span class="label-with-tip"
+                    ><label for="edit-vram-limit">GPU memory</label><HelpTip
+                      label="GPU memory"
+                      text="How much of the graphics card's memory an edit may use. Automatic takes what is free and keeps back at least 1 GB for the screen and other apps. A higher limit can allow a larger Edit size or keep more of the model on the GPU; if that much is not really free, the edit gets much slower or stops with a not-enough-memory message. A lower limit leaves room for other apps."
+                    /></span
+                  ><select
+                    id="edit-vram-limit"
+                    value={expert.vramLimitMb}
+                    on:change={(event) =>
+                      updateSettings({ edit_vram_limit_mb: Number(event.currentTarget.value) })}
+                    >{#each vramOptions as option}<option value={option.value}
+                        >{option.label}</option
+                      >{/each}</select
+                  >
+                </div>
+              {/if}
               <div class="check-line">
                 <label class="check-row"
                   ><input

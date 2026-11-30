@@ -282,7 +282,41 @@ describe('AdvancedSettings for Edit', () => {
     expect(vae.disabled).toBe(true);
     expect(te.value).toBe('auto');
     expect(vae.value).toBe('auto');
-    expect(te.title).toBe('Mage-Flow runs on the CPU on a Mac.');
-    expect(vae.title).toBe('Mage-Flow runs on the CPU on a Mac.');
+    expect(te.title).toBe('Mage-Flow runs on the CPU on every computer.');
+    expect(vae.title).toBe('Mage-Flow runs on the CPU on every computer.');
+  });
+
+  it('disables Mage-Flow placements on a PC with a card too, and hides the GPU memory limit', async () => {
+    const updateSettings = vi.fn();
+    await open(
+      { device_id: 'cuda:0', edit_vae: 'gpu', edit_text_encoder: 'gpu', edit_vram_limit_mb: 8192 },
+      cudaCaps,
+      updateSettings,
+      vi.fn(),
+      { model: mageFlow, features: EXPERT_FEATURES },
+    );
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    const te = screen.getByLabelText('Text encoder') as HTMLSelectElement;
+    const vae = screen.getByLabelText('VAE') as HTMLSelectElement;
+    expect(te.disabled).toBe(true);
+    expect(vae.disabled).toBe(true);
+    expect(te.value).toBe('auto');
+    expect(vae.value).toBe('auto');
+    expect(te.title).toBe('Mage-Flow runs on the CPU on every computer.');
+    expect(vae.title).toBe('Mage-Flow runs on the CPU on every computer.');
+    // The card's memory plays no part; Any size still does.
+    expect(screen.queryByLabelText('GPU memory')).toBeNull();
+    expect(screen.getByLabelText('Allow any edit size')).toBeTruthy();
+  });
+
+  it('leaves the placements and the GPU memory limit to a model that uses the card', async () => {
+    await open({ device_id: 'cuda:0' }, cudaCaps, vi.fn(), vi.fn(), {
+      model: qwenQ3,
+      features: EXPERT_FEATURES,
+    });
+    await fireEvent.click(screen.getByRole('button', { name: /Expert/ }));
+    expect((screen.getByLabelText('Text encoder') as HTMLSelectElement).disabled).toBe(false);
+    expect((screen.getByLabelText('VAE') as HTMLSelectElement).disabled).toBe(false);
+    expect(screen.getByLabelText('GPU memory')).toBeTruthy();
   });
 });

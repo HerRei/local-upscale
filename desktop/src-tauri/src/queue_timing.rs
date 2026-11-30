@@ -206,6 +206,10 @@ fn edit_dimensions(width: u32, height: u32, limit: u32) -> (u32, u32) {
 /// memory limit and Any size. A request leaves out what is automatic (`speed` full,
 /// placements `auto`, no limit, Any size off), so absent is the automatic value. The
 /// runtime's path names the install, not the work, and the request names no backend.
+/// A model that runs on the CPU on every computer (`cpu_only`) takes the same time whichever
+/// GPU is chosen and wherever its parts are placed, as the engine ignores both for it: its
+/// edits share a key under the `cpu` device with automatic placements, so a changed GPU or
+/// Expert setting does not hide what earlier edits took.
 fn edit_profile(message: &Value, width: u32, height: u32) -> (String, f64) {
     let data = &message["data"];
     let (Some(model_id), Some(steps), Some(limit)) = (
@@ -220,17 +224,25 @@ fn edit_profile(message: &Value, width: u32, height: u32) -> (String, f64) {
     }
     let (out_width, out_height) =
         edit_dimensions(width, height, u32::try_from(limit).unwrap_or(u32::MAX));
+    let on_cpu = crate::editing::runs_on_cpu(model_id);
+    let placement = |field: &str| {
+        if on_cpu {
+            "auto"
+        } else {
+            data[field].as_str().unwrap_or("auto")
+        }
+    };
     let key = json!({
         "type": "edit_job_request",
         "model_id": model_id,
         "speed": data["speed"].as_str().unwrap_or("full"),
         "steps": steps,
-        "device": data["device"].as_str().unwrap_or_default(),
+        "device": if on_cpu { "cpu" } else { data["device"].as_str().unwrap_or_default() },
         "width": out_width,
         "height": out_height,
-        "edit_text_encoder": data["edit_text_encoder"].as_str().unwrap_or("auto"),
-        "edit_vae": data["edit_vae"].as_str().unwrap_or("auto"),
-        "edit_vram_limit_mb": data["edit_vram_limit_mb"].as_u64().unwrap_or(0),
+        "edit_text_encoder": placement("edit_text_encoder"),
+        "edit_vae": placement("edit_vae"),
+        "edit_vram_limit_mb": if on_cpu { 0 } else { data["edit_vram_limit_mb"].as_u64().unwrap_or(0) },
         "edit_allow_any_size": data["edit_allow_any_size"].as_bool().unwrap_or(false),
     });
     (key.to_string(), 1.0)
@@ -376,6 +388,46 @@ mod tests {
                 ("seed", json!(99)),
             ])
         );
+    }
+
+    #[test]
+    fn an_edit_that_runs_on_the_cpu_is_the_same_work_on_any_gpu_and_placement() {
+        let mage = |device: &str, changes: &[(&str, Value)]| {
+            let mut request: Value = serde_json::from_str(&edit(None, 4, 512)).unwrap();
+            request["data"]["model_id"] = json!("mage_flow_edit_turbo_q6_k");
+            request["data"]["device"] = json!(device);
+            for (field, value) in changes {
+                request["data"][*field] = value.clone();
+            }
+            work_profile(&request.to_string(), 4000, 3000, 0, "")
+        };
+        let key = mage("mps", &[]);
+        assert!(!key.0.is_empty());
+        assert_eq!(key, mage("cuda:0", &[]));
+        assert_eq!(key, mage("cuda:1", &[]));
+        assert_eq!(
+            key,
+            mage(
+                "cuda:0",
+                &[
+                    ("edit_text_encoder", json!("gpu")),
+                    ("edit_vae", json!("gpu")),
+                    ("edit_vram_limit_mb", json!(8192)),
+                ]
+            )
+        );
+        // The size, steps and Any size still change the work.
+        assert_ne!(key.0, mage("mps", &[("steps", json!(8))]).0);
+        assert_ne!(key.0, mage("mps", &[("max_dimension", json!(768))]).0);
+        assert_ne!(
+            key.0,
+            mage("mps", &[("edit_allow_any_size", json!(true))]).0
+        );
+        // A model that uses the GPU is still timed per card.
+        let mut qwen: Value = serde_json::from_str(&edit(None, 4, 512)).unwrap();
+        let on_mac = work_profile(&qwen.to_string(), 4000, 3000, 0, "").0;
+        qwen["data"]["device"] = json!("cuda:0");
+        assert_ne!(on_mac, work_profile(&qwen.to_string(), 4000, 3000, 0, "").0);
     }
 
     #[test]

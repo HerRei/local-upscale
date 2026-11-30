@@ -95,6 +95,7 @@
     editFamilySummary,
     editFitFor,
     editHardwareLabel,
+    editNeededMemory,
     editAddonName,
     editRecommendedSize,
     editRuntimeLabel,
@@ -340,6 +341,19 @@
       editGpu,
       editRunsQuick(settings, model, editAddons, snapshot.engine?.features ?? []),
     );
+  // What a bundle needs here: a Mac's memory, system memory for a CPU-only bundle, or a card's.
+  $: editNeedsLine = (model: EditModel, tooHeavy: boolean): string => {
+    const need = editNeededMemory(model, editGpu);
+    if (need.where === 'gpu') return `Needs ${need.gb} GB of GPU memory`;
+    return tooHeavy && need.where === 'unified'
+      ? `Needs a Mac with ${need.gb} GB`
+      : `Needs ${need.gb} GB of memory`;
+  };
+  $: editNeedsFact = (model: EditModel): string => {
+    const need = editNeededMemory(model, editGpu);
+    if (need.where === 'gpu') return `${need.gb} GB GPU memory`;
+    return need.gb ? `${need.gb} GB memory` : 'Not on a Mac';
+  };
   $: installedVideoModels = videoModels.filter((model) => model.installed);
   $: installedInterpolationModels = interpolationModels.filter((model) => model.installed);
   $: installedAudioModels = audioModels.filter((model) => model.installed);
@@ -1239,11 +1253,7 @@
                     {editVariantName(model)}<small class="tech">{model.quantization}</small>
                   </div>
                   <div class="role">
-                    {editFit(model) === 'too_heavy'
-                      ? `Needs ${onMac ? `a Mac with ${model.min_unified_memory_gb} GB` : `${model.min_vram_gb} GB of GPU memory`}`
-                      : onMac
-                        ? `Needs ${model.min_unified_memory_gb} GB of memory`
-                        : `Needs ${model.min_vram_gb} GB of GPU memory`}
+                    {editNeedsLine(model, editFit(model) === 'too_heavy')}
                   </div>
                   {#if settings.edit_model_id === model.model_id || model.terms_acceptance_required}
                     <div class="pills">
@@ -1324,9 +1334,7 @@
                   {editFamilyLabel(customEdit.family)}<small class="tech">Custom</small>
                 </div>
                 <div class="role">
-                  {onMac
-                    ? `Needs ${customEdit.min_unified_memory_gb} GB of memory`
-                    : `Needs ${customEdit.min_vram_gb} GB of GPU memory`}
+                  {editNeedsLine(customEdit, false)}
                 </div>
                 {#if settings.edit_model_id === customEdit.model_id}
                   <div class="pills"><span class="pill quick">Chosen</span></div>
@@ -2151,11 +2159,7 @@
               <div>
                 <dt>Needs</dt>
                 <dd>
-                  {onMac
-                    ? selectedEdit.min_unified_memory_gb
-                      ? `${selectedEdit.min_unified_memory_gb} GB memory`
-                      : 'Not on a Mac'
-                    : `${selectedEdit.min_vram_gb} GB GPU memory`}
+                  {editNeedsFact(selectedEdit)}
                 </dd>
               </div>
               {#if !isReflection}<div>
@@ -2169,6 +2173,7 @@
               <i class:warn={fit !== 'runs'}></i>{EDIT_FIT_LABELS[fit]} · {editHardwareLabel(
                 snapshot.capabilities,
                 editGpu,
+                selectedEdit,
               )}
             </div>
           {/if}
@@ -2176,7 +2181,7 @@
             <p class="time-basis">
               {runBasisText(
                 editRun,
-                editHardwareLabel(snapshot.capabilities, editGpu),
+                editHardwareLabel(snapshot.capabilities, editGpu, selectedEdit),
                 withoutAddon,
               )}
             </p>
@@ -2199,7 +2204,7 @@
               </div>
               <div>
                 <dt>Runtime</dt>
-                <dd>stable-diffusion.cpp · {editRuntimeLabel(editGpu)}</dd>
+                <dd>stable-diffusion.cpp · {editRuntimeLabel(editGpu, selectedEdit)}</dd>
               </div>
               <div>
                 <dt>Storage</dt>
@@ -2225,7 +2230,7 @@
               </div>
               {#if !isAddon && !isReflection}<div>
                   <dt>Runtime</dt>
-                  <dd>stable-diffusion.cpp · {editRuntimeLabel(editGpu)}</dd>
+                  <dd>stable-diffusion.cpp · {editRuntimeLabel(editGpu, selectedEdit)}</dd>
                 </div>{/if}
               {@render integrityAndRights(
                 selectedEdit.terms_acceptance_required

@@ -98,6 +98,13 @@ export interface EditModel {
   min_unified_memory_gb: number;
   min_vram_gb: number;
   /**
+   * The bundle runs on the CPU backend on every computer (Mage-Flow-Edit-Turbo: its GPU output
+   * was blank on Metal and noise under Vulkan). The engine keeps all of it in system memory
+   * and ignores the GPU placement; `peak_unified_bytes` is then what it needs free beside a
+   * dedicated GPU too. Absent otherwise.
+   */
+  cpu_only?: boolean;
+  /**
    * What a 512 px edit (a Reflections tile, on a step model) needs free on a Mac without the
    * reserve for other apps, as the engine admits it; the catalog carries it. 0 on a step model
    * not measured on a Mac.

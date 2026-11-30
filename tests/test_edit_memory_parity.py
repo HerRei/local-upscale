@@ -114,3 +114,39 @@ def test_the_examples_of_the_review():
         13.22, abs=0.01
     )
     assert peaks["windowseat_q2"]["peak_unified_bytes"] / GIB == pytest.approx(7.85, abs=0.01)
+
+
+def test_the_host_cases_are_what_the_engine_admits_beside_a_dedicated_gpu():
+    """A CPU-only bundle is admitted in system memory (`_plan_on_host`): it needs exactly the
+    published peak plus the host's reserve, whatever the card, and the window's fit labels and
+    "needs N GB" follow from those two numbers."""
+    cases = json.loads(REFRESH.FIXTURE_PATH.read_text(encoding="utf-8"))
+    cpu_only = {m["model_id"]: m for m in RAW if m.get("cpu_only")}
+    assert set(cases["host_needs_gb"]) == set(cpu_only) == {"mage_flow_edit_turbo_q6_k"}
+    assert len(cases["host_fits"]) >= 6
+    for entry in cases["host_fits"]:
+        model = cpu_only[entry["model_id"]]
+        total = entry["ram_gb"] * GIB
+        # A tiny card and a huge one: the card plays no part.
+        for card in (4 * GIB, 24 * GIB):
+            idle = EditMemory(total, total, gpu_total=card, gpu_free=card)
+            if entry["fit"] == "too_heavy":
+                with pytest.raises(MemoryError):
+                    plan_edit(model, idle)
+            else:
+                plan = plan_edit(model, idle)
+                assert plan.required_ram == model["peak_unified_bytes"]
+                assert plan.reserve_ram == edit_memory.reserve_for(total)
+                assert (plan.text_encoder, plan.vae) == ("cpu", "cpu")
+    for model_id, gb in cases["host_needs_gb"].items():
+        model = cpu_only[model_id]
+
+        def admitted(size: int, model=model) -> bool:
+            total = size * GIB
+            try:
+                plan_edit(model, EditMemory(total, total, gpu_total=8 * GIB, gpu_free=8 * GIB))
+            except MemoryError:
+                return False
+            return True
+
+        assert admitted(gb) and not admitted(gb - 1), model_id

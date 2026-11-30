@@ -155,7 +155,12 @@ struct Workload {
 fn workload(run: &FinishedRun, device: &str) -> Option<Workload> {
     let request: Value = serde_json::from_str(&run.request_json).ok()?;
     let data = &request["data"];
-    if data["device"].as_str() != Some(device) {
+    // An edit model that runs on the CPU on every computer takes the same time on any GPU.
+    let cpu_edit = request["type"] == "edit_job_request"
+        && data["model_id"]
+            .as_str()
+            .is_some_and(crate::editing::runs_on_cpu);
+    if !cpu_edit && data["device"].as_str() != Some(device) {
         return None;
     }
     match request["type"].as_str()? {

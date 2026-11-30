@@ -1,5 +1,4 @@
 import type { Fit } from './plan';
-import { detectPlatform } from './platform';
 import type {
   CapabilityInfo,
   DeviceInfo,
@@ -27,8 +26,9 @@ export const EDIT_FAMILIES: { id: string; label: string; summary: string }[] = [
   {
     id: 'mage-flow-edit-turbo',
     label: 'Mage-Flow-Edit-Turbo',
-    // Mage-Flow runs on the CPU only on a Mac; elsewhere it uses the GPU like the others.
-    summary: `4-step editor${detectPlatform() === 'macos' ? ' (CPU only)' : ''} · MIT`,
+    // The catalog marks the bundle `cpu_only`: it runs on the CPU on every computer, as its
+    // GPU output was wrong on Metal and under Vulkan.
+    summary: '4-step editor (CPU only) · MIT',
   },
 ];
 
@@ -70,7 +70,7 @@ export const CUSTOM_EDIT_FAMILIES: CustomEditFamilySpec[] = [
   {
     id: 'mage-flow-edit-turbo',
     label: 'Mage-Flow-Edit-Turbo',
-    summary: '4-step editor',
+    summary: '4-step editor (CPU only)',
     needsVision: true,
     defaultSteps: 4,
     cfgScale: 1.0,
@@ -133,17 +133,59 @@ export function editDevice(
 }
 
 /**
+ * Whether the engine runs the bundle on the CPU backend on every computer (the catalog's
+ * `cpu_only`: Mage-Flow-Edit-Turbo, whose GPU output was blank on Metal and noise under
+ * Vulkan). It then keeps every part in system memory, ignores the GPU placement and the
+ * card's memory (`edit_memory.runs_on_cpu`).
+ */
+export function editRunsOnCpu(model: Pick<EditModel, 'cpu_only'> | undefined): boolean {
+  return Boolean(model?.cpu_only);
+}
+
+/**
+ * A CPU-only bundle beside a dedicated card: system memory decides, as on a Mac, with the
+ * host's reserve instead of macOS's (`edit_memory._plan_on_host`). A Mac's own rules stand.
+ */
+function editInHostMemory(model: Pick<EditModel, 'cpu_only'>, device?: DeviceInfo): boolean {
+  return editRunsOnCpu(model) && Boolean(device) && device?.id !== 'mps';
+}
+
+/**
  * The memory that decides which bundle fits. A Mac's GPU shares the system
  * memory, so the whole bundle has to fit in unified memory. A dedicated card
  * holds the diffusion model while the text encoder runs from system RAM;
  * drivers report a little under the nominal size, so a quarter GiB is added.
  */
-export function editCapacity(capabilities: CapabilityInfo, device?: DeviceInfo): number {
+export function editCapacity(
+  capabilities: CapabilityInfo,
+  device?: DeviceInfo,
+  model?: Pick<EditModel, 'cpu_only'>,
+): number {
   if (!device) return 0;
-  return device.id === 'mps' ? capabilities.system_ram_total : device.total_memory + EDIT_GIB / 4;
+  if (device.id === 'mps' || (model && editInHostMemory(model, device))) {
+    return capabilities.system_ram_total;
+  }
+  return device.total_memory + EDIT_GIB / 4;
 }
 
+/**
+ * The smallest whole-GB system memory that admits a CPU-only bundle beside a dedicated GPU:
+ * its peak plus the host's reserve for other apps, which grows with the memory. 0 without a
+ * peak.
+ */
+export function editHostMemoryGb(model: EditModel): number {
+  const peak = editPeakEstimate(model);
+  if (!peak) return 0;
+  let gb = Math.ceil(peak / EDIT_GIB);
+  while (gb * EDIT_GIB - editReserve(gb * EDIT_GIB, false) < peak) gb++;
+  return gb;
+}
+
+/** What the bundle needs on this device: Mac memory, a card's memory, or system memory. */
 export function editRequirement(model: EditModel, device?: DeviceInfo): number {
+  if (editInHostMemory(model, device)) {
+    return (editHostMemoryGb(model) || model.min_unified_memory_gb) * EDIT_GIB;
+  }
   return (device?.id === 'mps' ? model.min_unified_memory_gb : model.min_vram_gb) * EDIT_GIB;
 }
 
@@ -152,7 +194,13 @@ export function editModelFits(
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
 ): boolean {
-  return Boolean(device) && editCapacity(capabilities, device) >= editRequirement(model, device);
+  if (!device) return false;
+  const peak = editPeakEstimate(model);
+  if (editInHostMemory(model, device) && peak) {
+    const total = capabilities.system_ram_total;
+    return total > 0 && peak + editReserve(total, false) <= total;
+  }
+  return editCapacity(capabilities, device, model) >= editRequirement(model, device);
 }
 
 /**
@@ -165,13 +213,17 @@ export function editFitFor(
   device?: DeviceInfo,
   quick = false,
 ): Fit {
-  if (!device || !editCapacity(capabilities, device)) return 'unknown';
+  if (!device || !editCapacity(capabilities, device, model)) return 'unknown';
   if (!editModelFits(model, capabilities, device)) return 'too_heavy';
-  // On a Mac the bundle's peak plus the engine's reserve for other apps is what has to be
-  // free; above two thirds of the memory the edit starts only when little else is open.
-  if (device.id === 'mps') {
+  // On a Mac, and for a CPU-only bundle in system memory, the bundle's peak plus the engine's
+  // reserve for other apps is what has to be free; above two thirds of the memory the edit
+  // starts only when little else is open.
+  const hostMemory = editInHostMemory(model, device);
+  if (device.id === 'mps' || hostMemory) {
     const total = capabilities.system_ram_total;
-    if (editPeakEstimate(model, quick) + editReserve(total) > total * HEAVY_SHARE) return 'heavy';
+    if (editPeakEstimate(model, quick) + editReserve(total, !hostMemory) > total * HEAVY_SHARE) {
+      return 'heavy';
+    }
   }
   return 'runs';
 }
@@ -182,16 +234,21 @@ const HEAVY_SHARE = 2 / 3;
 /** Share of a Mac's unified memory the default editing model plans to use. */
 export const MAC_DEFAULT_EDIT_SHARE = 0.35;
 
-/** What the engine leaves to macOS and other apps on a Mac (`edit_memory.reserve_for`). */
-export function editReserve(total: number): number {
-  return Math.max(2 * EDIT_GIB, Math.floor(total * 0.1));
+/**
+ * What the engine leaves to macOS and other apps on a Mac, or to the system and other apps
+ * beside a dedicated GPU (`edit_memory.reserve_for`).
+ */
+export function editReserve(total: number, unified = true): number {
+  return Math.max((unified ? 2 : 4) * EDIT_GIB, Math.floor(total * 0.1));
 }
 
 /**
  * What a 512 px edit needs free on a Mac without the reserve for other apps, with the speed
  * add-on when `quick`. The engine works it out and the catalog carries it
  * (`peak_unified_bytes`, `peak_unified_quick_bytes`); nothing is recomputed here, so a new
- * measurement reaches the labels once the catalog is regenerated. 0 without a number.
+ * measurement reaches the labels once the catalog is regenerated. 0 without a number. For a
+ * CPU-only bundle it is also what the engine needs free in system memory beside a dedicated
+ * GPU (`_plan_on_host` asks for the same estimate).
  */
 export function editPeakEstimate(model: EditModel, quick = false): number {
   return (quick ? model.peak_unified_quick_bytes : undefined) ?? model.peak_unified_bytes ?? 0;
@@ -352,15 +409,17 @@ export function editExpert(
 ): EditExpertState {
   if (!device || !features.includes('edit_placement')) return { ...DEFAULT_EXPERT };
   const isMac = device.id === 'mps';
-  const mageFlowOnMac = isMac && model?.family === 'mage-flow-edit-turbo';
-  const textEncoder = mageFlowOnMac ? 'auto' : validPlacement(settings.edit_text_encoder);
-  const vae = mageFlowOnMac ? 'auto' : validPlacement(settings.edit_vae);
+  // The engine puts a CPU-only bundle's parts on the CPU whatever is chosen, and its card's
+  // memory plays no part.
+  const cpuOnly = editRunsOnCpu(model);
+  const textEncoder = cpuOnly ? 'auto' : validPlacement(settings.edit_text_encoder);
+  const vae = cpuOnly ? 'auto' : validPlacement(settings.edit_vae);
   if (!features.includes('edit_expert') || isMac) {
     return { textEncoder, vae, vramLimitMb: 0, allowAnySize: false };
   }
   const savedLimit = settings.edit_vram_limit_mb ?? 0;
   let vramLimitMb = 0;
-  if (savedLimit > 0) {
+  if (savedLimit > 0 && !cpuOnly) {
     const choices = editVramOptions(device)
       .map((option) => option.value)
       .filter((value) => value > 0);
@@ -415,6 +474,7 @@ export function editRecommendedSize(
         : 1024;
   }
   if (!model) return 512;
+  if (editInHostMemory(model, device)) return editHostRecommendedSize(model, capabilities);
   const total = device.total_memory;
   const free = device.free_memory || total;
   const reserve = Math.max(EDIT_GIB, Math.floor(total * 0.08));
@@ -448,6 +508,24 @@ export function editRecommendedSize(
   return 512;
 }
 
+/**
+ * The longest edit edge recommended for a CPU-only bundle held in system memory: the largest
+ * size whose estimate (the 512 px peak plus the engine's larger working buffers) and the
+ * host's reserve stay within two thirds of the memory, so it starts with a few apps open. The
+ * engine itself takes the largest size that fits what is free, unless any size is allowed.
+ */
+function editHostRecommendedSize(model: EditModel, capabilities: CapabilityInfo): number {
+  const total = capabilities.system_ram_total;
+  const peak = editPeakEstimate(model);
+  if (!total || !peak) return 512;
+  const activations = (limit: number): number => 1.5 * EDIT_GIB * (limit / 512) ** 2;
+  for (const candidate of [1024, 768] as const) {
+    const needed = peak + 1.1 * (activations(candidate) - activations(512));
+    if (needed + editReserve(total, false) <= total * HEAVY_SHARE) return candidate;
+  }
+  return 512;
+}
+
 /** The edit size shown in the panel and sent to the engine. */
 export function editSizeFor(
   savedSize: number,
@@ -465,14 +543,36 @@ export function editDimensions(width: number, height: number, limit: number): [n
 }
 
 /** What this computer offers, for the sentence beside a bundle's requirement. */
-export function editHardwareLabel(capabilities: CapabilityInfo, device?: DeviceInfo): string {
+export function editHardwareLabel(
+  capabilities: CapabilityInfo,
+  device?: DeviceInfo,
+  model?: Pick<EditModel, 'cpu_only'>,
+): string {
   if (!device) return 'No Apple Silicon or CUDA/ROCm GPU was detected';
-  const gb = Math.round(editCapacity(capabilities, device) / EDIT_GIB);
-  return device.id === 'mps'
-    ? `this Mac has ${gb} GB of unified memory`
+  const gb = Math.round(editCapacity(capabilities, device, model) / EDIT_GIB);
+  if (device.id === 'mps') return `this Mac has ${gb} GB of unified memory`;
+  return model && editInHostMemory(model, device)
+    ? `this computer has ${gb} GB of memory`
     : `${device.name} has ${gb} GB`;
 }
 
-export function editRuntimeLabel(device?: DeviceInfo): string {
+/**
+ * The memory a bundle needs on this computer and where it is: a Mac's `unified` memory, the
+ * `system` memory of a computer that runs a CPU-only bundle, or a card's `gpu` memory.
+ * `gb` is 0 for a Mac size nobody measured.
+ */
+export function editNeededMemory(
+  model: EditModel,
+  device?: DeviceInfo,
+): { gb: number; where: 'unified' | 'system' | 'gpu' } {
+  if (device?.id === 'mps') return { gb: model.min_unified_memory_gb, where: 'unified' };
+  if (editInHostMemory(model, device)) {
+    return { gb: Math.round(editRequirement(model, device) / EDIT_GIB), where: 'system' };
+  }
+  return { gb: model.min_vram_gb, where: 'gpu' };
+}
+
+export function editRuntimeLabel(device?: DeviceInfo, model?: Pick<EditModel, 'cpu_only'>): string {
+  if (model && editRunsOnCpu(model)) return 'CPU';
   return device?.id === 'mps' ? 'Metal' : 'CUDA, ROCm or Vulkan';
 }

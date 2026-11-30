@@ -78,6 +78,7 @@
     editExpert,
     editFitFor,
     editHardwareLabel,
+    editNeededMemory,
     editModelFits,
     editRunsQuick,
     editRecommendedSize,
@@ -159,6 +160,7 @@
     BenchmarkRender,
     CatalogModel,
     CatalogVideoModel,
+    DeviceInfo,
     EditModel,
     EngineDownloadStatus,
     FixKind,
@@ -829,8 +831,14 @@
               : settings.edit_model_id === '__custom__' && !editModel.installed
                 ? 'Choose your custom edit model files again under Change….'
                 : editFit === 'too_heavy'
-                  ? `${editModel.name} needs ${editingDevice.id === 'mps' ? `${editModel.min_unified_memory_gb} GB of unified memory` : `a GPU with ${editModel.min_vram_gb} GB`} and ${editHardwareLabel(snapshot.capabilities, editingDevice)}. ${editModels.some((model) => editModelFits(model, snapshot.capabilities, editingDevice)) ? 'Pick a smaller model under Change….' : 'No listed model fits this computer yet.'}`
+                  ? `${editModel.name} needs ${editNeedsText(editModel, editingDevice)} and ${editHardwareLabel(snapshot.capabilities, editingDevice, editModel)}. ${editModels.some((model) => editModelFits(model, snapshot.capabilities, editingDevice)) ? 'Pick a smaller model under Change….' : 'No listed model fits this computer yet.'}`
                   : '';
+  // Where a model's memory need is: a Mac's unified memory, system memory (CPU-only), a card's.
+  function editNeedsText(model: EditModel, device: DeviceInfo): string {
+    const need = editNeededMemory(model, device);
+    if (need.where === 'unified') return `${need.gb} GB of unified memory`;
+    return need.where === 'system' ? `${need.gb} GB of memory` : `a GPU with ${need.gb} GB`;
+  }
   // The instruction Start sends: 1 to 4000 characters once trimmed.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
   $: editReady =
