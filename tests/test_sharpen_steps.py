@@ -1,0 +1,588 @@
+"""The model-less `dehalo` and `sharpen` steps: registry, algorithms against synthetic pictures
+with a known ground truth, photo jobs, the video frame filter and the video chain."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import cv2
+import numpy as np
+import pytest
+import torch
+from PIL import Image
+from test_grain_step import _pixels, _run, _upscale
+from test_video_chain import _make_clip, _make_hdr_clip
+
+from localsr.core import dehalo as dehalo_module
+from localsr.core import natural_sharpen as sharpen_module
+from localsr.core.inference import InferenceEngine
+from localsr.core.luma_ops import chw_to_hwc, hwc_to_chw, luma, noise_sigma
+from localsr.core.sharpen_steps import SHARPENING_STEPS, FrameFilter, run_on_tensor
+from localsr.core.steps import (
+    LIMITS,
+    PHASES,
+    REQUIRED_STEP_FEATURES,
+    STEP_STAGE_IDS,
+    STEPS_BY_ID,
+    parameter_for,
+    resolved_step_params,
+    validate_step_params,
+)
+from localsr.core.video_io import decode_timed_frames
+from localsr.core.video_pipeline import VideoFixStage, VideoJobConfig, run_video_job
+from localsr.worker.server import WorkerServer
+
+
+def scene(height: int = 160, width: int = 224, seed: int = 0) -> np.ndarray:
+    """Flat regions with clean edges, a circle, stripes, a thin line on flat ground and a patch of
+    fine texture, softened by the blur of an ordinary lens: a stand-in for a sharp photo."""
+    rng = np.random.default_rng(seed)
+    image = np.full((height, width, 3), 0.45, np.float32)
+    image[:, : width // 3] = (0.15, 0.2, 0.3)
+    image[20:90, 30:110] = (0.85, 0.8, 0.7)
+    image[100:150, 120:200] = (0.1, 0.1, 0.12)
+    cv2.circle(image, (160, 55), 28, (0.9, 0.35, 0.3), -1)
+    for x in range(20, 100, 8):
+        image[110:150, x : x + 3] = 0.8
+    image[8:10, 20:200] = 0.95
+    texture = cv2.GaussianBlur(rng.standard_normal((height, width)).astype(np.float32), (0, 0), 1.2)
+    image[95:150, 5:60] += 0.03 * texture[95:150, 5:60, None]
+    return np.clip(cv2.GaussianBlur(image, (0, 0), 0.7), 0.0, 1.0)
+
+
+def unsharp(image: np.ndarray, sigma: float, amount: float) -> np.ndarray:
+    blurred = cv2.GaussianBlur(image, (0, 0), sigma)
+    return np.clip(image + amount * (image - blurred), 0.0, 1.0)
+
+
+def psnr(first: np.ndarray, second: np.ndarray) -> float:
+    return float(10 * np.log10(1.0 / np.mean((first - second) ** 2)))
+
+
+def ssim(first: np.ndarray, second: np.ndarray) -> float:
+    c1, c2 = 0.01**2, 0.03**2
+    values = []
+    for channel in range(3):
+        a, b = first[..., channel], second[..., channel]
+
+        def blur(plane: np.ndarray) -> np.ndarray:
+            return cv2.GaussianBlur(plane, (11, 11), 1.5)
+
+        mean_a, mean_b = blur(a), blur(b)
+        var_a, var_b = blur(a * a) - mean_a**2, blur(b * b) - mean_b**2
+        covariance = blur(a * b) - mean_a * mean_b
+        values.append(
+            np.mean(
+                ((2 * mean_a * mean_b + c1) * (2 * covariance + c2))
+                / ((mean_a**2 + mean_b**2 + c1) * (var_a + var_b + c2))
+            )
+        )
+    return float(np.mean(values))
+
+
+def overshoot(result: np.ndarray, truth: np.ndarray, radius: int = 2) -> float:
+    """The mean amount by which the result leaves the truth's range within ``radius`` pixels."""
+    kernel = np.ones((2 * radius + 1, 2 * radius + 1), np.uint8)
+    plane, reference = luma(result), luma(truth)
+    high, low = cv2.dilate(reference, kernel), cv2.erode(reference, kernel)
+    return float(np.mean(np.maximum(plane - high, 0) + np.maximum(low - plane, 0)))
+
+
+# --- registry ------------------------------------------------------------------------------
+
+
+def test_dehalo_and_natural_sharpen_are_modelless_steps_after_the_main_model():
+    assert SHARPENING_STEPS == ("dehalo", "sharpen")
+    for step_id, label, feature in [
+        ("dehalo", "Dehalo", "image_dehalo"),
+        ("sharpen", "Natural sharpen", "image_sharpen"),
+    ]:
+        step = STEPS_BY_ID[step_id]
+        assert step.media == ("image", "video")
+        assert step.phase == "grade" and PHASES.index(step.phase) > PHASES.index("face")
+        assert step.in_image_pipeline and not step.is_fix_stage and not step.needs_model
+        assert not step.dev_only and not step.supports_mask and not step.requires_mask
+        assert step.model_task is None and step.label == label
+        assert step.required_feature == feature and feature in REQUIRED_STEP_FEATURES
+        assert step_id in STEP_STAGE_IDS
+    # Dehalo first, Natural sharpen after it, Film grain (a developer step) last.
+    orders = [STEPS_BY_ID[step_id].order for step_id in ("dehalo", "sharpen", "grain")]
+    assert orders == sorted(orders) and len(set(orders)) == 3
+    assert LIMITS.max_step_stages == len(STEP_STAGE_IDS)
+
+
+def test_strength_is_the_one_parameter_of_each_step():
+    for step_id, default in [("dehalo", 1.0), ("sharpen", 0.5)]:
+        strength = parameter_for(step_id, "strength")
+        assert (strength.kind, strength.minimum, strength.maximum) == ("number", 0.0, 1.0)
+        assert strength.default == default
+        assert [param.name for param in STEPS_BY_ID[step_id].parameters] == ["strength"]
+        assert resolved_step_params(step_id, {}) == {"strength": default}
+        assert validate_step_params(STEPS_BY_ID[step_id], {"strength": 0.25}) == {"strength": 0.25}
+        for bad in (-0.1, 1.1, "1", float("nan")):
+            with pytest.raises(ValueError, match="strength"):
+                validate_step_params(STEPS_BY_ID[step_id], {"strength": bad})
+        with pytest.raises(ValueError, match="Unknown parameter"):
+            validate_step_params(STEPS_BY_ID[step_id], {"radius": 2})
+
+
+def test_the_engine_lists_both_features_without_the_developer_flag(monkeypatch):
+    from localsr.worker.server import _engine_features
+
+    monkeypatch.delenv("LOCALSR_DEV_STEPS", raising=False)
+    features = _engine_features([])
+    assert {"image_dehalo", "image_sharpen"} <= set(features)
+
+
+# --- dehalo --------------------------------------------------------------------------------
+
+
+def test_dehalo_takes_the_halos_off_and_gets_closer_to_the_clean_picture():
+    clean = scene()
+    haloed = unsharp(clean, 2.0, 1.2)
+    cleaned = dehalo_module.dehalo(haloed, radius=2.0)
+    assert psnr(cleaned, clean) > psnr(haloed, clean) + 1.0
+    assert ssim(cleaned, clean) > ssim(haloed, clean)
+    assert overshoot(cleaned, clean) < 0.7 * overshoot(haloed, clean)
+
+
+def test_dehalo_leaves_a_picture_without_halos_nearly_as_it_is():
+    clean = scene()
+    cleaned = dehalo_module.dehalo(clean, radius=2.0)
+    assert psnr(cleaned, clean) > 40.0
+    # The thin bright line on flat ground and the texture patch keep their contrast.
+    assert abs(float(cleaned[8:10, 40:180].mean()) - float(clean[8:10, 40:180].mean())) < 0.04
+    texture = (slice(120, 148), slice(8, 58))
+    assert float(cleaned[texture].std()) > 0.9 * float(clean[texture].std())
+    # A flat picture and a smooth ramp are not touched at all.
+    flat = np.full((32, 48, 3), 0.4, np.float32)
+    ramp = np.tile(np.linspace(0.1, 0.9, 48, dtype=np.float32)[None, :, None], (32, 1, 3))
+    np.testing.assert_allclose(dehalo_module.dehalo(flat), flat, atol=1e-6)
+    np.testing.assert_allclose(dehalo_module.dehalo(ramp), ramp, atol=1e-6)
+
+
+def test_dehalo_changes_the_brightness_and_keeps_the_colour():
+    haloed = unsharp(scene(), 2.0, 1.2)
+    cleaned = dehalo_module.dehalo(haloed, radius=2.0)
+    difference = cleaned - haloed
+    changed = np.abs(difference).max(axis=2) > 1e-3
+    assert changed.any()
+    # The same amount is added to the three channels wherever none reached 0 or 1.
+    inside = changed & (cleaned.min(axis=2) > 0.001) & (cleaned.max(axis=2) < 0.999)
+    spread = difference[inside].max(axis=1) - difference[inside].min(axis=1)
+    assert float(spread.max()) < 1e-4
+
+
+def test_dehalo_of_a_crop_with_the_reach_as_margin_equals_the_whole_picture():
+    haloed = unsharp(scene(), 2.0, 1.2)
+    whole = dehalo_module.dehalo(haloed, radius=2.0)
+    margin = dehalo_module.reach(2.0)
+    top, bottom, left, right = 40, 110, 50, 150
+    crop = dehalo_module.dehalo(
+        haloed[top - margin : bottom + margin, left - margin : right + margin], radius=2.0
+    )
+    np.testing.assert_allclose(
+        crop[margin:-margin, margin:-margin], whole[top:bottom, left:right], atol=1e-5
+    )
+
+
+# --- natural sharpen -----------------------------------------------------------------------
+
+
+def test_natural_sharpen_makes_a_soft_picture_closer_to_the_sharp_one_without_halos():
+    sharp = scene()
+    soft = cv2.GaussianBlur(sharp, (0, 0), 1.4)
+    result = sharpen_module.natural_sharpen(soft, radius=1.4, amount=1.5)
+    assert psnr(result, sharp) > psnr(soft, sharp) + 1.5
+    assert ssim(result, sharp) > ssim(soft, sharp) + 0.01
+    # Unsharp masking of the same strength draws a rim beside every edge; this does not.
+    plain = unsharp(soft, 1.4, 1.5)
+    assert overshoot(result, sharp) < 0.5 * overshoot(plain, sharp)
+
+
+def test_natural_sharpen_does_not_lift_the_noise():
+    sharp = scene()
+    rng = np.random.default_rng(3)
+    soft = cv2.GaussianBlur(sharp, (0, 0), 1.4)
+    noisy = np.clip(soft + rng.normal(0, 0.01, soft.shape).astype(np.float32), 0, 1)
+    result = sharpen_module.natural_sharpen(noisy, radius=1.4, amount=1.5)
+    flat = (slice(30, 80), slice(3, 25))
+
+    def spread(picture: np.ndarray) -> float:
+        return float(luma(picture)[flat].std())
+
+    assert spread(result) < 1.15 * spread(noisy)
+    assert psnr(result, sharp) > psnr(noisy, sharp)
+    # Plain unsharp masking multiplies the noise in the same flat patch.
+    assert spread(unsharp(noisy, 1.4, 1.5)) > 1.4 * spread(noisy)
+    assert noise_sigma(luma(noisy)) == pytest.approx(0.01, rel=0.35)
+
+
+def test_natural_sharpen_at_amount_zero_and_on_flat_pictures_changes_nothing():
+    soft = cv2.GaussianBlur(scene(), (0, 0), 1.4)
+    np.testing.assert_allclose(
+        sharpen_module.natural_sharpen(soft, radius=1.4, amount=0.0), soft, atol=1e-6
+    )
+    flat = np.full((24, 40, 3), 0.3, np.float32)
+    np.testing.assert_allclose(sharpen_module.natural_sharpen(flat), flat, atol=1e-6)
+
+
+def test_natural_sharpen_keeps_the_colour_and_a_crop_equals_the_whole_picture():
+    soft = cv2.GaussianBlur(scene(), (0, 0), 1.4)
+    noise = noise_sigma(luma(soft))
+    whole = sharpen_module.natural_sharpen(soft, radius=1.4, amount=1.5, noise=noise)
+    margin = sharpen_module.reach(1.4)
+    top, bottom, left, right = 40, 110, 50, 150
+    crop = sharpen_module.natural_sharpen(
+        soft[top - margin : bottom + margin, left - margin : right + margin],
+        radius=1.4,
+        amount=1.5,
+        noise=noise,
+    )
+    np.testing.assert_allclose(
+        crop[margin:-margin, margin:-margin], whole[top:bottom, left:right], atol=1e-5
+    )
+    difference = whole - soft
+    inside = (np.abs(difference).max(axis=2) > 1e-3) & (whole.min(axis=2) > 0.001)
+    inside &= whole.max(axis=2) < 0.999
+    assert float((difference[inside].max(axis=1) - difference[inside].min(axis=1)).max()) < 1e-4
+
+
+def test_the_default_radii_follow_the_size_of_the_picture_and_the_enlargement():
+    assert sharpen_module.default_radius(100, 100) == 1.0
+    assert sharpen_module.default_radius(1920, 1080) == 1.0
+    assert sharpen_module.default_radius(7000, 4000) == pytest.approx(2.0)
+    assert sharpen_module.default_radius(60000, 4000) == sharpen_module.MAX_RADIUS
+    # The halo width follows how many times the picture was enlarged, not its size.
+    assert dehalo_module.default_radius() == 1.5
+    assert dehalo_module.default_radius(2) == 1.7
+    assert dehalo_module.default_radius(4) == pytest.approx(3.4)
+    assert dehalo_module.default_radius(100) == dehalo_module.MAX_RADIUS
+
+
+# --- tensors and photo jobs ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("step_id", SHARPENING_STEPS)
+def test_a_step_keeps_the_shape_and_the_channel_count_of_the_tensor(step_id):
+    picture = hwc_to_chw(unsharp(scene(), 2.0, 1.0))
+    result = run_on_tensor(step_id, picture)
+    assert result.shape == picture.shape and result.dtype == torch.float32
+    grey = picture[:1]
+    assert run_on_tensor(step_id, grey).shape == grey.shape
+    assert torch.equal(
+        run_on_tensor(step_id, hwc_to_chw(np.repeat(chw_to_hwc(grey)[..., :1], 3, axis=2)))[0],
+        run_on_tensor(step_id, grey)[0],
+    )
+    with pytest.raises(ValueError, match="not a sharpening step"):
+        run_on_tensor("blur", picture)
+
+
+def _stage(step_id: str, **params) -> dict:
+    return {"kind": step_id, "step": step_id, "params": params}
+
+
+@pytest.mark.parametrize("step_id", SHARPENING_STEPS)
+def test_a_photo_job_runs_the_step_after_the_upscaler_and_strength_zero_is_the_identity(
+    tmp_path, step_id, monkeypatch
+):
+    from localsr.worker import image_job
+
+    monkeypatch.delenv("LOCALSR_DEV_STEPS", raising=False)
+    # A small picture with halos and soft edges, so that both steps have something to do.
+    small = cv2.resize(unsharp(scene(), 2.0, 1.5), (32, 24), interpolation=cv2.INTER_AREA)
+    Image.fromarray(np.rint(small * 255).astype(np.uint8)).save(tmp_path / "input.png")
+    plain = _run(tmp_path, "plain", [_upscale(tmp_path)])
+    zero = _run(tmp_path, "zero", [_upscale(tmp_path), _stage(step_id, strength=0)])
+    full = _run(tmp_path, "full", [_upscale(tmp_path), _stage(step_id, strength=1)])
+    half = _run(tmp_path, "half", [_upscale(tmp_path), _stage(step_id, strength=0.5)])
+    assert zero == plain
+    assert full != plain
+    plain_pixels, full_pixels, half_pixels = (_pixels(raw, tmp_path) for raw in (plain, full, half))
+    assert full_pixels.shape == plain_pixels.shape == (48, 64, 3)
+    # The half-strength result lies between the input and the whole effect.
+    whole = np.abs(full_pixels - plain_pixels).sum()
+    assert 0 < np.abs(half_pixels - plain_pixels).sum() < whole
+
+    def untouched(*_args):
+        raise AssertionError("a job without the step ran its handler")
+
+    monkeypatch.setitem(image_job.IMAGE_STEP_HANDLERS, step_id, untouched)
+    assert _run(tmp_path, "without", [_upscale(tmp_path)]) == plain
+
+
+def test_a_photo_job_at_the_same_size_runs_the_steps_alone_in_registry_order(tmp_path):
+    from localsr.core.pipeline import resolve_image_pipeline
+
+    stages = [_stage("sharpen", strength=1), _stage("dehalo")]
+    pipeline = resolve_image_pipeline(raw_stages=stages, model_path="", output_scale=1)
+    assert [stage.step_id for stage in pipeline.stages] == ["sharpen", "dehalo"]
+    result = _run(tmp_path, "same-size", [_stage("dehalo"), _stage("sharpen")], output_scale=1)
+    assert _pixels(result, tmp_path).shape == (12, 16, 3)
+
+
+def test_a_step_may_run_only_once_and_refuses_a_mask(tmp_path):
+    from localsr.core.pipeline import parse_pipeline_stages
+
+    with pytest.raises(ValueError, match="only once"):
+        parse_pipeline_stages([_upscale(tmp_path), _stage("sharpen"), _stage("sharpen")])
+    masked = {**_stage("dehalo"), "mask_path": str(tmp_path / "mask.png")}
+    with pytest.raises(ValueError, match="does not support a mask"):
+        parse_pipeline_stages([_upscale(tmp_path), masked])
+
+
+def test_the_steps_run_after_the_main_model_and_the_face_stage_and_never_before_it(tmp_path):
+    from localsr.core.pipeline import parse_pipeline_stages
+
+    face = {
+        "kind": "face_restore",
+        "model_id": "face",
+        "model_path": str(tmp_path / "face.pth"),
+        "execution": "fused-with-upscale",
+    }
+    stages = parse_pipeline_stages(
+        [_upscale(tmp_path), face, _stage("dehalo"), _stage("sharpen", strength=0.4)]
+    )
+    assert [stage.step_id for stage in stages] == [
+        "upscale",
+        "face_restore",
+        "dehalo",
+        "sharpen",
+    ]
+    with pytest.raises(ValueError, match="may precede the primary stage"):
+        parse_pipeline_stages([_stage("sharpen"), _upscale(tmp_path)])
+
+
+# --- video ---------------------------------------------------------------------------------
+
+
+def _frames(count: int = 6, seed: int = 0) -> list[np.ndarray]:
+    """The same picture with fresh sensor noise on every frame, as 8-bit frames."""
+    base = cv2.GaussianBlur(scene(96, 128), (0, 0), 1.2)
+    rng = np.random.default_rng(seed)
+    return [
+        np.rint(np.clip(base + rng.normal(0, 0.008, base.shape), 0, 1) * 255).astype(np.uint8)
+        for _ in range(count)
+    ]
+
+
+@pytest.mark.parametrize("step_id", SHARPENING_STEPS)
+def test_the_frame_filter_keeps_the_depth_and_strength_zero_is_the_identity(step_id):
+    frame = _frames(1)[0]
+    assert FrameFilter(step_id, {"strength": 0}).__call__(frame) is frame
+    result = FrameFilter(step_id, {"strength": 1.0})(frame)
+    assert result.dtype == np.uint8 and result.shape == frame.shape
+    assert not np.array_equal(result, frame)
+    as_float = FrameFilter(step_id, {"strength": 1.0})(frame.astype(np.float32) / 255.0)
+    assert as_float.dtype == np.float32 and 0.0 <= as_float.min() and as_float.max() <= 1.0
+    assert np.abs(as_float - result.astype(np.float32) / 255.0).max() < 1.5 / 255.0
+    with pytest.raises(ValueError, match="not a sharpening step"):
+        FrameFilter("blur", {})
+
+
+@pytest.mark.parametrize("step_id", SHARPENING_STEPS)
+def test_a_video_frame_filter_is_deterministic_and_does_not_add_flicker(step_id):
+    frames = _frames()
+    first = [FrameFilter(step_id, {"strength": 1.0})(frame) for frame in frames]
+    again = [FrameFilter(step_id, {"strength": 1.0})(frame) for frame in frames]
+    assert all(np.array_equal(a, b) for a, b in zip(first, again, strict=True))
+    # One filter for the whole clip: a still scene with fresh noise changes from frame to frame
+    # by no more than it did before (the noise figure moves slowly, nothing else is temporal).
+    chain = FrameFilter(step_id, {"strength": 1.0})
+    output = [chain(frame) for frame in frames]
+
+    def flicker(clip: list[np.ndarray]) -> float:
+        return float(
+            np.mean(
+                [
+                    np.abs(a.astype(np.float32) - b.astype(np.float32)).mean()
+                    for a, b in zip(clip, clip[1:], strict=False)
+                ]
+            )
+        )
+
+    assert flicker(output) < 1.25 * flicker(frames)
+
+
+def test_the_noise_figure_of_a_video_moves_slowly():
+    frames = _frames(8)
+    chain = FrameFilter("sharpen", {"strength": 1.0})
+    levels = []
+    for frame in frames:
+        chain(frame)
+        levels.append(chain._noise)
+    assert all(level is not None for level in levels)
+    assert max(levels) - min(levels) < 0.2 * float(np.mean(levels))
+
+
+def test_a_video_job_runs_the_steps_on_every_frame_at_the_final_size(tmp_path: Path):
+    source = _make_clip(tmp_path / "in.mp4", frames=3, width=64, height=48)
+    stages = (
+        VideoFixStage("", None, step_id="dehalo", params={"strength": 1.0}),
+        VideoFixStage("", None, step_id="sharpen", params={"strength": 0.7}),
+    )
+
+    class NoModelAdapter:
+        def load(self, path, device, precision):
+            raise AssertionError(f"Unexpected model load: {path}")
+
+        def release(self):
+            pass
+
+    def run(post: tuple[VideoFixStage, ...]) -> list[np.ndarray]:
+        config = VideoJobConfig(
+            video_path=str(source),
+            model_path="",
+            output_video_path=str(tmp_path / f"out-{len(post)}.mkv"),
+            model_info=None,
+            device_str="cpu",
+            precision_str="fp32",
+            tile_size=64,
+            halo=0,
+            safe_memory=False,
+            container="mkv",
+            video_codec="ffv1",
+            output_scale=1,
+            postprocess_stages=post,
+        )
+        frames: list[np.ndarray] = []
+        result = run_video_job(
+            config,
+            InferenceEngine(NoModelAdapter()),
+            threading.Event(),
+            enhanced_frame_cb=lambda _index, _total, rgb: frames.append(rgb.copy()),
+        )
+        assert result.frames_processed == 3
+        return frames
+
+    plain = run(())
+    processed = run(stages)
+    assert len(processed) == len(plain) == 3
+    expected = [FrameFilter("dehalo", {"strength": 1.0}), FrameFilter("sharpen", {"strength": 0.7})]
+    for before, after in zip(plain, processed, strict=True):
+        want = expected[1](expected[0](before))
+        np.testing.assert_array_equal(after, want)
+        assert after.shape == before.shape
+    assert any(not np.array_equal(a, b) for a, b in zip(plain, processed, strict=True))
+    assert len(list(decode_timed_frames(str(tmp_path / "out-2.mkv")))) == 3
+
+
+def test_a_video_job_refuses_the_steps_with_hdr_preservation(tmp_path: Path):
+    config = VideoJobConfig(
+        video_path=str(_make_hdr_clip(tmp_path / "hdr.mkv")),
+        model_path="",
+        output_video_path=str(tmp_path / "out.mkv"),
+        model_info=None,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=0,
+        safe_memory=False,
+        container="mkv",
+        video_codec="ffv1",
+        output_scale=1,
+        hdr_mode="preserve",
+        postprocess_stages=(VideoFixStage("", None, step_id="dehalo"),),
+    )
+    with pytest.raises(ValueError, match="Dehalo is not yet supported with HDR preservation"):
+        run_video_job(config, SimpleNamespace(), threading.Event())  # type: ignore[arg-type]
+
+
+def test_the_worker_hands_the_steps_after_the_main_model_to_the_video_job(tmp_path, monkeypatch):
+    captured = []
+
+    def run(config, **_kwargs):
+        captured.append(config)
+        return SimpleNamespace(
+            output_path=config.output_video_path,
+            frames_processed=1,
+            elapsed_seconds=1.0,
+            inference_seconds=1.0,
+            partial=False,
+            kept_seconds=0.0,
+            kept_frames=0,
+        )
+
+    monkeypatch.setattr("localsr.worker.server.run_video_job", run)
+    monkeypatch.setattr("localsr.worker.server.send_message", lambda message: None)
+    server = WorkerServer()
+    upscale_info = SimpleNamespace(architecture="Dummy", scale=2, in_channels=3, out_channels=3)
+    server.model_adapter.inspect = lambda path: upscale_info
+    data = {
+        "video_path": str(tmp_path / "in.mp4"),
+        "model_path": str(tmp_path / "up.pth"),
+        "output_video_path": str(tmp_path / "out.mp4"),
+        "device": "cpu",
+        "precision": "fp32",
+        "tile_size": 128,
+        "halo": 8,
+        "preview_enabled": False,
+        "output_scale": 2,
+    }
+    upscale = {
+        "kind": "upscale",
+        "role": "primary",
+        "model_id": "up",
+        "model_path": str(tmp_path / "up.pth"),
+    }
+    server._run_video_job(
+        "with-main-model",
+        {**data, "stages": [upscale, _stage("dehalo"), _stage("sharpen", strength=0.3)]},
+    )
+    config = captured[-1]
+    assert [stage.step_id for stage in config.postprocess_stages] == ["dehalo", "sharpen"]
+    assert config.postprocess_stages[1].params == {"strength": 0.3}
+    assert config.preprocess_stages == ()
+
+    # A job without a main model (Same size) lists its steps with the other stages; the steps
+    # that run after the main model still go to the end of the frame chain.
+    server._run_video_job(
+        "same-size",
+        {**data, "model_path": "", "output_scale": 1, "stages": [_stage("sharpen")]},
+    )
+    config = captured[-1]
+    assert [stage.step_id for stage in config.postprocess_stages] == ["sharpen"]
+    assert config.preprocess_stages == ()
+
+
+def test_the_video_chain_runs_the_steps_between_the_resize_and_the_frame_report(monkeypatch):
+    from localsr.core import video_chain
+
+    calls: list[str] = []
+    for name, label in {
+        "_resize_and_anchor_stage": "resize",
+        "_postprocess_stage": "post",
+        "_frame_complete_stage": "complete",
+    }.items():
+        original = getattr(video_chain, name)
+
+        def recorder(*args, _original=original, _label=label):
+            calls.append(
+                f"{_label}:{args[0].step_id}" if _label == "post" else _label  # noqa: B023
+            )
+            return _original(*args)
+
+        monkeypatch.setattr(video_chain, name, recorder)
+    ctx = SimpleNamespace(
+        colour_index=None,
+        config=SimpleNamespace(
+            preprocess_stages=(),
+            postprocess_stages=(
+                VideoFixStage("", None, step_id="sharpen"),
+                VideoFixStage("", None, step_id="dehalo"),
+            ),
+            deflicker=False,
+            slow_motion=False,
+        ),
+        before_upscale=False,
+        interpolation=None,
+        skip_primary_sr=True,
+        output_scale=1,
+        prefetch_fn=lambda frames, _depth: frames,
+        release_after_last_fn=lambda frames, *_args: frames,
+    )
+    video_chain.build_video_stages(ctx)  # type: ignore[arg-type]
+    # Registry order, whatever order the host listed them in.
+    assert calls == ["resize", "post:dehalo", "post:sharpen", "complete"]

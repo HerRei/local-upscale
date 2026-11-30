@@ -99,6 +99,18 @@
       "alt": "Example: a heavily compressed JPEG before and after the JPEG fix with {name}"
     },
     {
+      "id": "blur-reds",
+      "match": {"model_id": ["nafnet_reds_deblur"]},
+      "kind": "fix",
+      "status": "borrows",
+      "reason": "Added on 2026-11-30 beside GoPro Deblur; its own example (the same photo as the Blur recipe) is not made yet, so the library shows the Blur fix's example until it is.",
+      "source": "plaque-bourdonnais",
+      "prepare": [{"op": "resize", "width": 1300}],
+      "focus": [0.5, 0.5],
+      "job": {"type": "restore", "fix": "blur"},
+      "alt": "Example: a photo with camera shake before and after the Blur fix with {name}"
+    },
+    {
       "id": "blur",
       "match": {"catalog": "models", "fixes": "blur"},
       "kind": "fix",

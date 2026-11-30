@@ -672,6 +672,53 @@ mod tests {
     }
 
     #[test]
+    fn dehalo_and_natural_sharpen_are_model_less_step_stages_for_photos_and_video() {
+        let reg = registry();
+        for (id, label, feature, order) in [
+            ("dehalo", "Dehalo", "image_dehalo", 3),
+            ("sharpen", "Natural sharpen", "image_sharpen", 5),
+        ] {
+            let step = reg.step(id).unwrap();
+            assert!(
+                !step.needs_model && !step.dev_only && !step.supports_mask,
+                "{id}"
+            );
+            assert_eq!(step.media, vec!["image".to_owned(), "video".to_owned()]);
+            assert_eq!((step.phase.as_str(), step.order), ("grade", order));
+            assert_eq!(step.label, label);
+            assert_eq!(step.required_feature.as_deref(), Some(feature));
+            assert_eq!(
+                reg.step_stage(id).map(|(_, placement)| placement),
+                Some(StepPlacement::AfterPrimary),
+                "{id}"
+            );
+            let params = |value: serde_json::Value| value.as_object().cloned();
+            assert!(reg
+                .validate_step_stage(
+                    id,
+                    params(serde_json::json!({"strength": 0.5})).as_ref(),
+                    None
+                )
+                .is_ok());
+            for bad in [
+                serde_json::json!({"strength": 1.5}),
+                serde_json::json!({"strength": -0.1}),
+                serde_json::json!({"strength": "1"}),
+                serde_json::json!({"radius": 2}),
+            ] {
+                assert!(
+                    reg.validate_step_stage(id, params(bad.clone()).as_ref(), None)
+                        .is_err(),
+                    "{id} {bad}"
+                );
+            }
+        }
+        // Dehalo runs first, then Natural sharpen, and Film grain last.
+        let order = |id: &str| reg.step(id).unwrap().order;
+        assert!(order("dehalo") < order("sharpen") && order("sharpen") < order("grain"));
+    }
+
+    #[test]
     fn grain_is_a_dev_only_step_stage_that_runs_after_the_main_model() {
         let reg = registry();
         let grain = reg.step("grain").unwrap();
@@ -693,7 +740,7 @@ mod tests {
         ] {
             assert!(reg.step_stage(id).is_none(), "{id} is not a step stage");
         }
-        assert_eq!(reg.limits().max_step_stages, 7);
+        assert_eq!(reg.limits().max_step_stages, 9);
         assert!(reg
             .steps
             .iter()

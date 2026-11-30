@@ -172,6 +172,30 @@ checkpoint rights.
   which suggests unchanged files, but that is supporting evidence, not proof. A direct copy from the
   official Drive folder should replace this route when one can be pinned.
 
+### NAFNet REDS (`nafnet_reds_deblur`)
+
+- Checkpoint: `NAFNet-REDS-width64.pth` from
+  [megvii-research/NAFNet](https://github.com/megvii-research/NAFNet) (MIT), the video-deblurring
+  checkpoint of the same family as the GoPro one above. LocalSR downloads the copy that Qualcomm
+  hosts for its AI Hub model
+  [NAFNet-DeBlur](https://huggingface.co/qualcomm/NAFNet-DeBlur) (its card says "Model
+  checkpoint: NAFNet-REDS-width64", licence MIT, and its LICENSE file points to the NAFNet
+  repository's MIT licence; Qualcomm's own export code is BSD-3-Clause and is not used here):
+  `https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/nafnet_deblur/v1/NAFNet-REDS-width64.pth`.
+- Size and SHA-256: `271,756,689` bytes,
+  `175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3`. Checked on 2026-11-30: the
+  Qualcomm copy is byte-identical to `NAFNet-REDS-width64.pth` in the third-party mirror
+  [`mikestealth/nafnet-models`](https://huggingface.co/mikestealth/nafnet-models) (commit
+  `9526c38b626f6e8ca0c02e4a282859ac84d240a2`, the one the GoPro file comes from), so unlike the
+  GoPro file this one has a source run by a company that states the licence.
+- Training data: REDS (Nah et al., NTIRE 2019), which its
+  [page](https://seungjunnah.github.io/Datasets/reds.html) releases under CC BY 4.0. Nothing here
+  is non-commercial.
+- Measured against the GoPro checkpoint on 2026-11-30 (see `docs/design/sharpen-and-dehalo.md`):
+  REDS keeps a sharp picture as it is and adds less texture on real motion-blurred photos, and is
+  better on curved and long streaks; GoPro is better on a clean straight streak of 9 to 31 px.
+  Both are offered under Blur; the default pick is unchanged.
+
 ### NomosWebPhoto and HFA2k (`realplksr_nomoswebphoto_x4`, `realplksr_hfa2k_anime_x4`)
 
 Both are by Philip Hofmann (Phips / Phhofm), who declares them under

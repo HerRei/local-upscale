@@ -729,6 +729,56 @@
       "vram_estimate_mb": 1500
     },
     {
+      "architecture": "NAFNet",
+      "attribution_required": false,
+      "author": "Liangyu Chen et al. / megvii-research",
+      "automated_download_allowed": true,
+      "commercial_use_allowed": true,
+      "commercial_use_status": "allowed",
+      "content": [
+        "photo"
+      ],
+      "description": "Single-image motion deblurring model trained on video frames. Tends to leave a sharp picture alone and adds less texture than GoPro Deblur, which is stronger on a clean straight streak.",
+      "display_name": "NAFNet REDS Deblur",
+      "download_url": "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/nafnet_deblur/v1/NAFNet-REDS-width64.pth",
+      "engine_id": "localsr.pytorch-spandrel",
+      "family": "",
+      "filename": "NAFNet-REDS-width64.pth",
+      "fixes": [
+        "blur"
+      ],
+      "license_name": "MIT",
+      "license_url": "https://opensource.org/license/mit",
+      "memory_factor": 0.75,
+      "model_id": "nafnet_reds_deblur",
+      "name": "NAFNet REDS Deblur",
+      "native_scale": 1,
+      "pair_with": "",
+      "preset_eligible": true,
+      "purposes": [
+        "deblur",
+        "restoration",
+        "photo"
+      ],
+      "quality_tier": 2,
+      "recommended_halo": 32,
+      "redistribution_allowed": false,
+      "relative_time": 0.0,
+      "rights_status": "verified",
+      "role": "Blur from camera or subject movement",
+      "sha256": "175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3",
+      "size_bytes": 271756689,
+      "source_url": "https://github.com/megvii-research/NAFNet",
+      "speed_factor": 0.64,
+      "speed_tier": 2,
+      "stage": "restore",
+      "support_tier": "supported",
+      "terms_acceptance_required": false,
+      "time_factor": 0.65,
+      "variant": "",
+      "vram_estimate_mb": 1500
+    },
+    {
       "architecture": "RealESRGAN",
       "attribution_required": true,
       "author": "Xintao Wang et al.",

@@ -617,6 +617,38 @@ MODEL_CATALOG = (
         vram_estimate_mb=1500,
     ),
     CatalogModel(
+        model_id="nafnet_reds_deblur",
+        role="Blur from camera or subject movement",
+        stage="restore",
+        name="NAFNet REDS Deblur",
+        filename="NAFNet-REDS-width64.pth",
+        description=(
+            "Single-image motion deblurring model trained on video frames. Tends to leave a "
+            "sharp picture alone and adds less texture than GoPro Deblur, which is stronger "
+            "on a clean straight streak."
+        ),
+        size_bytes=271_756_689,
+        sha256="175fe8b3cdf3abedfbc87769779c3d9f491e05bb2e73ea9d627883f90a4b2df3",
+        download_url=(
+            "https://qaihub-public-assets.s3.us-west-2.amazonaws.com/qai-hub-models/models/"
+            "nafnet_deblur/v1/NAFNet-REDS-width64.pth"
+        ),
+        architecture="NAFNet",
+        native_scale=1,
+        purposes=(ModelPurpose.DEBLUR, ModelPurpose.RESTORATION, ModelPurpose.PHOTO),
+        quality_tier=QualityTier.HIGH,
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=32,
+        source_url="https://github.com/megvii-research/NAFNet",
+        license_name="MIT",
+        author="Liangyu Chen et al. / megvii-research",
+        memory_factor=0.75,
+        time_factor=0.65,
+        speed_factor=0.64,
+        relative_time=0.0,
+        vram_estimate_mb=1500,
+    ),
+    CatalogModel(
         model_id="realesrgan_x4plus",
         role="Mixed damage; smoother on fine texture",
         stage="upscale",

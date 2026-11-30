@@ -1149,3 +1149,77 @@ def test_the_dereflect_square_runs_the_runtime_with_no_engine_model_loaded(
     assert seen[-1] == ([], None)
     assert harness.loads > loads
     assert harness.up2 in harness.engine._loaded_models
+
+
+# ------------------------------------------------------------ Dehalo and Natural sharpen
+
+
+def _edgy_picture(path: Path, size: tuple[int, int] = (200, 200)) -> str:
+    """Rectangles and a disc with soft, over-sharpened edges and a little sensor noise."""
+    import cv2
+
+    width, height = size
+    rng = np.random.default_rng(9)
+    image = np.full((height, width, 3), 0.45, np.float32)
+    image[:, : width // 3] = (0.15, 0.2, 0.3)
+    image[20 : height // 2, 30 : width // 2] = (0.85, 0.8, 0.7)
+    image[height // 2 + 10 : height - 20, width // 2 :] = (0.1, 0.1, 0.12)
+    cv2.circle(image, (int(width * 0.7), int(height * 0.3)), 30, (0.9, 0.35, 0.3), -1)
+    soft = cv2.GaussianBlur(image, (0, 0), 1.3)
+    sharpened = np.clip(soft + 1.4 * (soft - cv2.GaussianBlur(soft, (0, 0), 2.0)), 0, 1)
+    noisy = sharpened + rng.normal(0, 0.006, sharpened.shape)
+    Image.fromarray(np.rint(np.clip(noisy, 0, 1) * 255).astype(np.uint8)).save(path)
+    return str(path)
+
+
+def _sharpening(step: str, strength: float | None = None) -> dict:
+    """The stage as the window sends it: no `strength` at the whole effect."""
+    stage: dict = {"kind": step, "step": step}
+    if strength is not None:
+        stage["params"] = {"strength": strength}
+    return stage
+
+
+@pytest.mark.parametrize("step", ["dehalo", "sharpen"])
+def test_a_sharpening_square_equals_the_job_and_a_new_strength_runs_nothing(harness, step):
+    harness.image = _edgy_picture(harness.tmp / "edgy.png")
+    output = harness.tmp / "job.png"
+    harness.server._run_job(
+        "job",
+        {
+            "job_id": "job",
+            "image_path": harness.image,
+            "model_path": "",
+            "output_path": str(output),
+            "scratch_directory": str(harness.tmp / "scratch"),
+            "output_format": "png",
+            "device": "cpu",
+            "precision": "fp32",
+            "tile_size": 256,
+            "halo": 16,
+            "jpeg_quality": 95,
+            "preserve_metadata": False,
+            "safe_memory": True,
+            "output_scale": 1,
+            "preview_enabled": False,
+            "neural_engine": False,
+            "stages": [_sharpening(step)],
+        },
+    )
+    with Image.open(output) as result:
+        expected = np.asarray(result.convert("RGB")).astype(np.int16)
+    with Image.open(harness.image) as source:
+        original = np.asarray(source.convert("RGB")).astype(np.int16)
+    assert np.abs(expected - original).max() > 4  # the step did something to this picture
+    region = {"x": 68, "y": 68, "width": 64, "height": 64}
+    full = harness.run([_sharpening(step)], region=region)
+    patch = _png(_done(full)[0])
+    # The crop's noise figure is its own, so Natural sharpen may differ from the job by a level.
+    assert np.abs(patch.astype(np.int16) - expected[68:132, 68:132]).max() <= 2
+    loads = harness.loads
+    light = harness.run([_sharpening(step, 0.4)], region=region)
+    assert harness.loads == loads == 0
+    assert [m["data"]["cached"] for m in _done(light)] == [True]
+    mixed = _png(_done(light)[0]).astype(np.float32)
+    start = original[68:132, 68:132].astype(np.float32)
+    assert np.abs(mixed - (start + 0.4 * (patch.astype(np.float32) - start))).max() <= 1.0

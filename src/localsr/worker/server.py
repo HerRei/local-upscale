@@ -2380,7 +2380,8 @@ class WorkerServer:
             return
 
         from localsr.core.media_bridge import load_media_bridge
-        from localsr.core.steps import STEPS_BY_ID, is_model_step_stage
+        from localsr.core.sharpen_steps import SHARPENING_STEPS
+        from localsr.core.steps import PHASES, STEPS_BY_ID, is_model_step_stage
         from localsr.core.video_pipeline import VideoFixStage, VideoJobConfig
 
         synthesizer = self._interpolation_synthesizer(job_id, data) if interpolating else None
@@ -2420,11 +2421,19 @@ class WorkerServer:
                     f"Video stage {stage.step_id!r} brings its own model, which only photos "
                     "run in this version."
                 )
-        if pipeline.postprocess_stages:
-            raise ValueError(
-                f"Video stage {pipeline.postprocess_stages[0].step_id!r} cannot run after the "
-                "main model in this version."
-            )
+        # The steps that run after the main model; a job without a main model lists them with
+        # its other stages.
+        after_main = [
+            stage
+            for stage in pipeline.stages
+            if PHASES.index(STEPS_BY_ID[stage.step_id].phase) > PHASES.index("face")
+        ]
+        for stage in after_main:
+            if stage.step_id not in SHARPENING_STEPS:
+                raise ValueError(
+                    f"Video stage {stage.step_id!r} cannot run after the main model in this "
+                    "version."
+                )
         face_model_path = None if pipeline.primary is None else data.get("face_model_path")
         release_except = getattr(self.engine, "release_models_except", None)
         if callable(release_except):
@@ -2434,6 +2443,8 @@ class WorkerServer:
             )
         preprocess_stages: list[VideoFixStage] = []
         for stage in pipeline.preprocess_stages:
+            if any(stage is later for later in after_main):
+                continue
             if stage.model_path:
                 stage_info = self.model_adapter.inspect(stage.model_path)
                 if int(getattr(stage_info, "scale", 0)) != 1:
@@ -2516,6 +2527,15 @@ class WorkerServer:
             interpolation_order=str(data.get("interpolation_order") or "after_upscale"),
             slow_motion=bool(data.get("slow_motion", False)),
             preprocess_stages=tuple(preprocess_stages),
+            postprocess_stages=tuple(
+                VideoFixStage(
+                    model_path="",
+                    model_info=None,
+                    step_id=stage.step_id,
+                    params=dict(stage.params),
+                )
+                for stage in after_main
+            ),
             primary_time_factor=primary_time_factor,
             primary_strength=(
                 float(pipeline.primary.params.get("strength", 1.0))
@@ -2728,6 +2748,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.model_adapter",
     "localsr.core.onnx_runtime",
     "localsr.core.repair",
+    "localsr.core.sharpen_steps",
     "localsr.core.steps",
     "localsr.core.video_engines",
     "localsr.core.video_io",

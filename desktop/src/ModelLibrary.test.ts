@@ -919,6 +919,7 @@ describe('Examples', () => {
       'deepfilternet3', // audio: nothing to show
       'dpdfnet8_48khz_hr', // audio
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
+      'nafnet_reds_deblur', // borrows the Blur fix's picture until it has its own
       'qwen_edit_2511_q5_k_m', // borrow the nearest Qwen size's
       'qwen_edit_2511_q6_k',
       'qwen_edit_2511_q8_0',
@@ -945,6 +946,7 @@ describe('Examples', () => {
     expect(choices.get('kandinsky_imagesr_2_bf16')!.example.model_id).toBe(
       'kandinsky_imagesr_2_q8',
     );
+    expect(choices.get('nafnet_reds_deblur')).toMatchObject({ borrowed: true, via: 'fix' });
   });
 
   it('flips HAT-S between its own picture and HAT-Large with a third segment', async () => {

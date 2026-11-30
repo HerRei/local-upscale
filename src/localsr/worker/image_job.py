@@ -47,6 +47,7 @@ from localsr.core.pipeline import (
     PipelineStageError,
     resolve_image_pipeline,
 )
+from localsr.core.sharpen_steps import run_on_tensor as run_sharpening_step
 from localsr.core.steps import FIX_SHORT_NAMES, is_model_step_stage, resolved_step_params
 from localsr.protocol.messages import (
     EngineStatus,
@@ -560,6 +561,23 @@ def _run_grain_stage(
     }
 
 
+def _run_sharpening_stage(
+    _runner: ImageJobRunner,
+    image: dict[str, Any],
+    stage: PipelineStage,
+    _index: int,
+    data: Mapping[str, Any],
+    _progress: ImageJobProgress,
+    _notes: list[str],
+) -> dict[str, Any]:
+    """Dehalo and Natural sharpen (core/sharpen_steps.py): the whole effect on the picture.
+    The runner blends it with the input by the stage's strength, as it does for a fix."""
+    if stage_strength(stage) <= 0:
+        return image
+    scale = float(data.get("output_scale") or 1)
+    return {**image, "tensor": run_sharpening_step(stage.step_id, image["tensor"], scale)}
+
+
 def _run_repair_stage(
     runner: ImageJobRunner,
     image: dict[str, Any],
@@ -825,6 +843,8 @@ IMAGE_STEP_HANDLERS: dict[str, StageImpl] = {
     "colour": _run_colour_fix_stage,
     "restore": _run_fix_model_stage,
     "grain": _run_grain_stage,
+    "dehalo": _run_sharpening_stage,
+    "sharpen": _run_sharpening_stage,
     "repair": _run_repair_stage,
     # A model-bearing step whose model the engine does not load (`native_bundle`).
     "dereflect": _run_dereflect_stage,

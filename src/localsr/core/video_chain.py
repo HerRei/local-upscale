@@ -18,6 +18,7 @@ from .deflicker import AnalysisFrame, prepare_analysis_frame
 from .frame_interpolation import InterpolationTarget, interpolate_frames
 from .hdr import anchor_hdr_detail, tone_map_to_sdr
 from .inference import InferenceEngine, UnstableRestorationError
+from .sharpen_steps import FrameFilter
 from .stabilise import build_stabilise_stage
 from .steps import STEPS_BY_ID
 from .video_colour import colour_frames
@@ -637,6 +638,18 @@ def _resize_and_anchor_stage(ctx: VideoChainContext) -> VideoStreamStage:
     return _stage
 
 
+def _postprocess_stage(stage: VideoFixStage, ctx: VideoChainContext) -> VideoStreamStage:
+    """A model-less step (Dehalo, Natural sharpen) on every frame at its final size."""
+    frame_filter = FrameFilter(stage.step_id, stage.params, ctx.output_scale)
+
+    def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+        for item in frames:
+            ctx.check_cancelled()
+            yield item.with_pixels(frame_filter(item.frame.rgb))
+
+    return _stage
+
+
 def _frame_complete_stage(ctx: VideoChainContext) -> VideoStreamStage:
     """Record frame completion, preview, and progress/ETA updates."""
 
@@ -820,6 +833,10 @@ def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
     if not ctx.skip_primary_sr:
         stages.append(_primary_upscale_stage(ctx))
     stages.append(_resize_and_anchor_stage(ctx))
+    for stage in sorted(
+        ctx.config.postprocess_stages, key=lambda candidate: STEPS_BY_ID[candidate.step_id].order
+    ):
+        stages.append(_postprocess_stage(stage, ctx))
     stages.append(_frame_complete_stage(ctx))
     stages.append(lambda s: ctx.release_after_last_fn(s, ctx.engine, ctx.config.device_str))
 
