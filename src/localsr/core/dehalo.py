@@ -33,7 +33,15 @@ import math
 
 import numpy as np
 
-from .luma_ops import gaussian, local_range, luma, smoothstep, with_luma
+from .luma_ops import (
+    LUMA_WEIGHTS,
+    gaussian,
+    gaussian_radius,
+    local_range,
+    luma,
+    smoothstep,
+    with_luma,
+)
 
 # The window the plateaus are taken from, in radii of the smoothing.
 WINDOW_RADII = 2.5
@@ -60,17 +68,23 @@ def default_radius(scale: float = 1.0) -> float:
 
 def reach(radius: float) -> int:
     """How many pixels around a pixel decide its result."""
-    return int(math.ceil((3.0 * STEP_SMOOTHING + WINDOW_RADII) * radius)) + 2
+    return gaussian_radius(STEP_SMOOTHING * radius) + int(math.ceil(WINDOW_RADII * radius))
 
 
-def dehalo(rgb: np.ndarray, *, radius: float | None = None, scale: float = 1.0) -> np.ndarray:
+def dehalo(
+    rgb: np.ndarray,
+    *,
+    radius: float | None = None,
+    scale: float = 1.0,
+    weights: tuple[float, float, float] = LUMA_WEIGHTS,
+) -> np.ndarray:
     """``rgb`` (height x width x 3, 0..1) with the halos taken off; ``scale`` is how many times
     the picture was enlarged, when it was (it sets the default radius)."""
     pixels = np.asarray(rgb, dtype=np.float32)
     sigma = float(
         np.clip(default_radius(scale) if radius is None else radius, MIN_RADIUS, MAX_RADIUS)
     )
-    plane = luma(pixels)
+    plane = luma(pixels, weights)
     smooth = gaussian(plane, sigma)
     window = int(math.ceil(WINDOW_RADII * sigma))
     lowest, highest = local_range(smooth, window)
@@ -81,4 +95,4 @@ def dehalo(rgb: np.ndarray, *, radius: float | None = None, scale: float = 1.0) 
     over = np.minimum(np.maximum(plane - highest, 0.0), cap)
     under = np.minimum(np.maximum(lowest - plane, 0.0), cap)
     cleaned = plane - weight * over + weight * under
-    return with_luma(pixels, cleaned)
+    return with_luma(pixels, cleaned, original_luma=plane)

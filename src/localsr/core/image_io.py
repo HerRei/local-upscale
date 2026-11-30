@@ -463,6 +463,14 @@ def _resize_uint16_plane(plane: np.ndarray, size: tuple[int, int]) -> np.ndarray
     return np.clip(np.rint(np.asarray(resized, dtype=np.float32)), 0, 65535).astype(np.uint16)
 
 
+def resize_rgb_planes(planes: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """Resize a CHW writer at its existing bit depth, using the export resampler."""
+    if planes.dtype == np.uint16:
+        return np.stack([_resize_uint16_plane(plane, size) for plane in planes])
+    picture = _picture_of_planes(planes).resize(size, Image.Resampling.LANCZOS)
+    return np.ascontiguousarray(np.asarray(picture).transpose(2, 0, 1))
+
+
 class ImageManager:
     def __init__(self):
         self.original_mode = "RGB"

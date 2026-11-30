@@ -1,8 +1,7 @@
 """Shared pieces of the model-less sharpening steps (lens blur, natural sharpen, dehalo).
 
 All three work on the picture's brightness and leave its colour alone: the change made to the
-luma is added to the three channels, so a pixel keeps its hue and the luma changes by exactly
-that much (the weights sum to 1) unless a channel reaches 0 or 1. Pictures here are
+luma is added to the three channels, limited to keep all channels in range. Pictures here are
 height x width x 3 float arrays with values 0..1; callers with a channel-first tensor use
 `chw_to_hwc` and `hwc_to_chw`.
 """
@@ -17,30 +16,39 @@ import torch
 LUMA_WEIGHTS = (0.2126, 0.7152, 0.0722)
 
 
-def luma(rgb: np.ndarray) -> np.ndarray:
+def luma(rgb: np.ndarray, weights: tuple[float, float, float] = LUMA_WEIGHTS) -> np.ndarray:
     """The luma plane (height x width, float32) of a height x width x 3 picture."""
     pixels = np.asarray(rgb, dtype=np.float32)
     return (
-        pixels[..., 0] * np.float32(LUMA_WEIGHTS[0])
-        + pixels[..., 1] * np.float32(LUMA_WEIGHTS[1])
-        + pixels[..., 2] * np.float32(LUMA_WEIGHTS[2])
+        pixels[..., 0] * np.float32(weights[0])
+        + pixels[..., 1] * np.float32(weights[1])
+        + pixels[..., 2] * np.float32(weights[2])
     )
 
 
-def with_luma(rgb: np.ndarray, new_luma: np.ndarray) -> np.ndarray:
+def with_luma(
+    rgb: np.ndarray, new_luma: np.ndarray, *, original_luma: np.ndarray | None = None
+) -> np.ndarray:
     """``rgb`` with the change from its own luma to ``new_luma`` added to every channel."""
     pixels = np.asarray(rgb, dtype=np.float32)
-    delta = new_luma - luma(pixels)
-    return np.clip(pixels + delta[..., None], 0.0, 1.0)
+    delta = new_luma - (luma(pixels) if original_luma is None else original_luma)
+    lowest = np.minimum(np.minimum(pixels[..., 0], pixels[..., 1]), pixels[..., 2])
+    highest = np.maximum(np.maximum(pixels[..., 0], pixels[..., 1]), pixels[..., 2])
+    delta = np.clip(delta, -lowest, 1.0 - highest)
+    return pixels + delta[..., None]
+
+
+def gaussian_radius(sigma: float) -> int:
+    """OpenCV's automatic float32 Gaussian kernel radius."""
+    return (round(sigma * 8.0 + 1.0) | 1) // 2
 
 
 def gaussian(plane: np.ndarray, sigma: float) -> np.ndarray:
     """A Gaussian blur of a plane; the picture edge is mirrored."""
     if sigma <= 0:
         return plane.copy()
-    return cv2.GaussianBlur(
-        plane, (0, 0), sigmaX=sigma, sigmaY=sigma, borderType=cv2.BORDER_REFLECT
-    )
+    size = 2 * gaussian_radius(sigma) + 1
+    return cv2.GaussianBlur(plane, (size, size), sigma, sigma, borderType=cv2.BORDER_REFLECT)
 
 
 def local_range(plane: np.ndarray, radius: int) -> tuple[np.ndarray, np.ndarray]:

@@ -519,7 +519,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         input.halo,
         input.neural_engine,
         input.safe_memory,
-    ) + &format!("|{output_scale}");
+    ) + &format!("|{output_scale}|{}", input.output_bit_depth);
     let signatures: Vec<String> = stages.iter().map(step_signature).collect();
     let bases: Vec<String> = stages.iter().map(step_base).collect();
     let analysis = stages
@@ -673,6 +673,13 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         rest_waits = true;
         sent = shown + mixed;
     }
+    // A photo job keeps its working depth until the file is written; the patch shows the same
+    // numbers. A video frame is always 8-bit.
+    let working_depth = if media.kind == "video" {
+        8
+    } else {
+        input.output_bit_depth
+    };
     // Even a wait replaces the run before it: its answer would be for another plan.
     let patch_id = format!("patch-{}", Uuid::new_v4());
     let message = json!({
@@ -697,6 +704,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
             "halo": input.halo,
             "neural_engine": input.neural_engine,
             "safe_memory": input.safe_memory,
+            "output_bit_depth": working_depth,
         }
     });
     let run = !wait && sent > 0;

@@ -224,6 +224,23 @@ fn a_valid_request_sends_the_stages_the_job_would() {
     assert_eq!(job["data"]["stages"], data["stages"]);
 }
 
+#[test]
+fn a_sixteen_bit_photo_patch_requests_the_jobs_working_depth() {
+    let harness = Harness::new();
+    lock(&harness.state.engine)
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .features
+        .push("image_16bit".into());
+    let mut photo = input();
+    photo.output_bit_depth = 16;
+    request_checked(&harness.state, harness.ask("a", photo)).unwrap();
+    let sent = harness.messages();
+    assert_eq!(sent[0]["type"], "patch_request");
+    assert_eq!(sent[0]["data"]["output_bit_depth"], 16);
+}
+
 fn add_video(harness: &Harness) {
     let clip = harness._directory.path().join("clip.mp4");
     std::fs::write(&clip, "source").unwrap();

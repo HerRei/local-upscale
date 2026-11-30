@@ -22,7 +22,7 @@ from .sharpen_steps import FrameFilter
 from .stabilise import build_stabilise_stage
 from .steps import STEPS_BY_ID
 from .video_colour import colour_frames
-from .video_io import TimedVideoFrame, uint8_chw_to_rgb_hwc
+from .video_io import TimedVideoFrame, VideoStageError, uint8_chw_to_rgb_hwc
 
 if TYPE_CHECKING:
     from .eta import RemainingTime
@@ -756,6 +756,18 @@ def _is_geometry(stage: VideoFixStage) -> bool:
     return step is not None and step.phase == "geometry"
 
 
+def _require_sdr_for_finish(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+    for item in frames:
+        # The decoder gives SDR frames as RGB8 and preserved PQ/HLG as float.
+        if item.frame.rgb.dtype != np.uint8:
+            raise VideoStageError(
+                "decode",
+                "Dehalo and Natural sharpen are not available with HDR preservation. "
+                "Choose Convert to SDR or turn off the finish steps.",
+            )
+        yield item
+
+
 def _dispatch_preprocess_stage(
     stage: VideoFixStage,
     ctx: VideoChainContext,
@@ -779,6 +791,8 @@ def _dispatch_preprocess_stage(
 def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
     """Build the ordered stream stages from ``ctx.config`` without executing them."""
     stages: list[VideoStreamStage] = []
+    if ctx.config.postprocess_stages:
+        stages.append(_require_sdr_for_finish)
     if ctx.colour_index is None:
         stages.append(lambda s: ctx.prefetch_fn(s, 4))
     # Geometry runs on the decoded frames in registry order (Deinterlace, then Stabilise),

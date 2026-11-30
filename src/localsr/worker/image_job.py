@@ -14,7 +14,7 @@ import traceback
 from collections.abc import Callable, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -27,12 +27,13 @@ from localsr.core import kandinsky_sr, repair
 from localsr.core.disk_space import failure_fields, require_image_room
 from localsr.core.face_compositing import blend_with_alpha, load_mask
 from localsr.core.grain import add_grain
-from localsr.core.image_io import ImageManager, require_output_format
+from localsr.core.image_io import ImageManager, require_output_format, resize_rgb_planes
 from localsr.core.inference import InferenceEngine, UnstableRestorationError
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
 from localsr.core.memory_errors import is_out_of_memory
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
 from localsr.core.model_catalog import CATALOG_BY_ID
+from localsr.core.natural_sharpen import default_radius as sharpen_radius
 from localsr.core.output_publish import DiscardOnStop
 from localsr.core.output_writer import OutputWriter, cleanup_stale_work_files
 from localsr.core.partial_image import (
@@ -47,6 +48,7 @@ from localsr.core.pipeline import (
     PipelineStageError,
     resolve_image_pipeline,
 )
+from localsr.core.sharpen_steps import SHARPENING_STEPS, photo_luma_weights
 from localsr.core.sharpen_steps import run_on_tensor as run_sharpening_step
 from localsr.core.steps import FIX_SHORT_NAMES, is_model_step_stage, resolved_step_params
 from localsr.protocol.messages import (
@@ -406,6 +408,36 @@ def _alpha_plane(alpha: Image.Image, width: int, height: int) -> np.ndarray:
     return np.clip(values, 0.0, 1.0)
 
 
+def finish_alpha(image: Mapping[str, Any]) -> np.ndarray | None:
+    source = image.get("alpha_image")
+    if source is None:
+        return None
+    height, width = image["tensor"].shape[-2:]
+    return _alpha_plane(source, width, height)
+
+
+def finish_weights(image: Mapping[str, Any], bit_depth: int) -> tuple[float, float, float]:
+    return photo_luma_weights(image.get("icc_profile") if bit_depth == 16 else None)
+
+
+def final_scale_pixels(pixels: np.ndarray, native: int, target: int) -> np.ndarray:
+    if not 1 <= target <= native:
+        raise ValueError(f"Output scale must be between 1 and the model's native {native}× scale.")
+    if native == target:
+        return pixels
+    _, height, width = pixels.shape
+    return resize_rgb_planes(
+        pixels, (round(width * target / native), round(height * target / native))
+    )
+
+
+def writer_image(image: dict[str, Any], pixels: np.ndarray) -> dict[str, Any]:
+    import torch
+
+    divisor = 65535.0 if pixels.dtype == np.uint16 else 255.0
+    return {**image, "tensor": torch.from_numpy(np.array(pixels, copy=True)).float().div_(divisor)}
+
+
 def _with_matte(
     image: dict[str, Any], matte: Any, stage: PipelineStage, data: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -575,7 +607,23 @@ def _run_sharpening_stage(
     if stage_strength(stage) <= 0:
         return image
     scale = float(data.get("output_scale") or 1)
-    return {**image, "tensor": run_sharpening_step(stage.step_id, image["tensor"], scale)}
+    tensor = image["tensor"]
+    dimensions = image.get("finish_dimensions")
+    radius = sharpen_radius(*dimensions) if dimensions is not None else None
+    alpha = image.get("finish_alpha") if "finish_alpha" in image else finish_alpha(image)
+    weights = finish_weights(image, int(data.get("output_bit_depth") or 8))
+    return {
+        **image,
+        "tensor": run_sharpening_step(
+            stage.step_id,
+            tensor,
+            scale,
+            radius=radius,
+            noise=image.get("finish_noise"),
+            alpha=alpha,
+            weights=weights,
+        ),
+    }
 
 
 def _run_repair_stage(
@@ -1027,6 +1075,14 @@ class ImageJobRunner:
                 if info.architecture == "DDColor" or primary_clears_grayscale:
                     manager.grayscale = False
                 if pipeline.postprocess_stages:
+                    finish_scale = (
+                        int(data.get("output_scale") or info.scale)
+                        if any(
+                            stage.step_id in SHARPENING_STEPS
+                            for stage in pipeline.postprocess_stages
+                        )
+                        else info.scale
+                    )
                     writer = self._run_postprocess(
                         writer,
                         working_image,
@@ -1036,8 +1092,12 @@ class ImageJobRunner:
                         notes,
                         resources,
                         manager,
+                        native_scale=info.scale,
+                        finish_scale=finish_scale,
                         kept_writer=kept_writer,
                     )
+                    if finish_scale != info.scale:
+                        info = replace(info, scale=finish_scale)
                 # Every tile is done: a stop that keeps the finished part saves it whole.
                 if self._discard_signal().is_set():
                     raise InterruptedError("Cancelled before the output was saved.")
@@ -1127,6 +1187,7 @@ class ImageJobRunner:
         *,
         picture_limit: int | None = None,
         step_files: StepFiles | None = None,
+        make_preview: bool = True,
     ) -> dict[str, Any]:
         self._check_cancelled()
         progress.start(index, stage)
@@ -1172,7 +1233,7 @@ class ImageJobRunner:
                         "tensor": torch.from_numpy(np.array(blended, copy=True)),
                     }
             pixels: np.ndarray | None = None
-            if not skip_preview:
+            if make_preview and not skip_preview:
                 pixels = _display_pixels(output_image["tensor"])
                 _, height, width = pixels.shape
                 progress.preview.submit(
@@ -1326,18 +1387,17 @@ class ImageJobRunner:
         resources: ExitStack,
         manager: ImageManager,
         *,
+        native_scale: int,
+        finish_scale: int,
         kept_writer: list[OutputWriter | None] | None = None,
     ) -> OutputWriter:
         import torch
 
         assert pipeline.primary_index is not None
         start_index = pipeline.primary_index + 1 + (1 if pipeline.face is not None else 0)
-        pixels = np.asarray(writer.get_array())
-        divisor = 65535.0 if pixels.dtype == np.uint16 else 255.0
-        post_image = {
-            **working_image,
-            "tensor": torch.from_numpy(np.array(pixels, copy=True)).float().div_(divisor),
-        }
+        pixels = final_scale_pixels(np.asarray(writer.get_array()), native_scale, finish_scale)
+        post_image = writer_image(working_image, pixels)
+        data = {**data, "output_scale": finish_scale}
         for offset, stage in enumerate(pipeline.postprocess_stages):
             post_image = self._run_stage(
                 post_image, stage, start_index + offset, data, progress, notes

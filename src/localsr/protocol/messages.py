@@ -857,6 +857,7 @@ class PatchRequest:
     padding: int = 32
     output_scale: int | None = None
     neural_engine: bool = True
+    output_bit_depth: int = 8
 
     def to_json(self) -> str:
         return json.dumps({"type": "patch_request", "data": asdict(self)})

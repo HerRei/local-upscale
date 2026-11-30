@@ -25,7 +25,7 @@ import math
 
 import numpy as np
 
-from .luma_ops import gaussian, local_range, luma, noise_sigma, with_luma
+from .luma_ops import LUMA_WEIGHTS, gaussian, local_range, luma, noise_sigma, with_luma
 
 # Detail weaker than this many noise deviations is left as it is.
 CORE_SIGMAS = 2.0
@@ -59,6 +59,7 @@ def natural_sharpen(
     radius: float | None = None,
     amount: float = DEFAULT_AMOUNT,
     noise: float | None = None,
+    weights: tuple[float, float, float] = LUMA_WEIGHTS,
 ) -> np.ndarray:
     """``rgb`` (height x width x 3, 0..1) sharpened; ``noise`` is the picture's noise level when
     the caller knows it (see `luma_ops.noise_sigma`)."""
@@ -67,7 +68,7 @@ def natural_sharpen(
     sigma = float(
         np.clip(default_radius(width, height) if radius is None else radius, MIN_RADIUS, MAX_RADIUS)
     )
-    plane = luma(pixels)
+    plane = luma(pixels, weights)
     detail = plane - gaussian(plane, sigma)
     level = noise_sigma(plane) if noise is None else float(noise)
     core = np.float32(CORE_SIGMAS * level)
@@ -76,4 +77,4 @@ def natural_sharpen(
     lowest, highest = local_range(plane, max(MIN_GUARD, int(round(GUARD_RADII * sigma))))
     room = np.float32(OVERSHOOT) * (highest - lowest)
     guarded = np.clip(sharpened, lowest - room, highest + room)
-    return with_luma(pixels, guarded)
+    return with_luma(pixels, guarded, original_luma=plane)

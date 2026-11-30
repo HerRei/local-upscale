@@ -30,7 +30,7 @@ from localsr.core.steps import (
     resolved_step_params,
     validate_step_params,
 )
-from localsr.core.video_io import decode_timed_frames
+from localsr.core.video_io import VideoStageError, decode_timed_frames
 from localsr.core.video_pipeline import VideoFixStage, VideoJobConfig, run_video_job
 from localsr.worker.server import WorkerServer
 
@@ -313,13 +313,22 @@ def test_a_photo_job_runs_the_step_after_the_upscaler_and_strength_zero_is_the_i
     assert _run(tmp_path, "without", [_upscale(tmp_path)]) == plain
 
 
-def test_a_photo_job_at_the_same_size_runs_the_steps_alone_in_registry_order(tmp_path):
+def test_a_photo_job_at_the_same_size_runs_the_steps_alone_in_registry_order(tmp_path, monkeypatch):
     from localsr.core.pipeline import resolve_image_pipeline
+    from localsr.worker import image_job
 
     stages = [_stage("sharpen", strength=1), _stage("dehalo")]
     pipeline = resolve_image_pipeline(raw_stages=stages, model_path="", output_scale=1)
-    assert [stage.step_id for stage in pipeline.stages] == ["sharpen", "dehalo"]
-    result = _run(tmp_path, "same-size", [_stage("dehalo"), _stage("sharpen")], output_scale=1)
+    assert [stage.step_id for stage in pipeline.stages] == ["dehalo", "sharpen"]
+    calls = []
+
+    def observed(step_id, *args, **kwargs):
+        calls.append(step_id)
+        return run_on_tensor(step_id, *args, **kwargs)
+
+    monkeypatch.setattr(image_job, "run_sharpening_step", observed)
+    result = _run(tmp_path, "same-size", stages, output_scale=1)
+    assert calls == ["dehalo", "sharpen"]
     assert _pixels(result, tmp_path).shape == (12, 16, 3)
 
 
@@ -385,14 +394,16 @@ def test_the_frame_filter_keeps_the_depth_and_strength_zero_is_the_identity(step
 @pytest.mark.parametrize("step_id", SHARPENING_STEPS)
 def test_a_video_frame_filter_is_deterministic_and_does_not_add_flicker(step_id):
     frames = _frames()
-    first = [FrameFilter(step_id, {"strength": 1.0})(frame) for frame in frames]
-    again = [FrameFilter(step_id, {"strength": 1.0})(frame) for frame in frames]
+
+    def run():
+        filter_frame = FrameFilter(step_id, {"strength": 1.0})
+        return [filter_frame(frame) for frame in frames]
+
+    first, again = run(), run()
     assert all(np.array_equal(a, b) for a, b in zip(first, again, strict=True))
+
     # One filter for the whole clip: a still scene with fresh noise changes from frame to frame
     # by no more than it did before (the noise figure moves slowly, nothing else is temporal).
-    chain = FrameFilter(step_id, {"strength": 1.0})
-    output = [chain(frame) for frame in frames]
-
     def flicker(clip: list[np.ndarray]) -> float:
         return float(
             np.mean(
@@ -403,7 +414,7 @@ def test_a_video_frame_filter_is_deterministic_and_does_not_add_flicker(step_id)
             )
         )
 
-    assert flicker(output) < 1.25 * flicker(frames)
+    assert flicker(first) < 1.25 * flicker(frames)
 
 
 def test_the_noise_figure_of_a_video_moves_slowly():
@@ -417,7 +428,24 @@ def test_the_noise_figure_of_a_video_moves_slowly():
     assert max(levels) - min(levels) < 0.2 * float(np.mean(levels))
 
 
-def test_a_video_job_runs_the_steps_on_every_frame_at_the_final_size(tmp_path: Path):
+@pytest.mark.parametrize("output_scale", [1, 2])
+def test_a_video_job_runs_the_steps_on_every_frame_at_the_final_size(
+    tmp_path: Path, output_scale: int, monkeypatch
+):
+    from dataclasses import replace
+
+    from test_16bit_pipeline import _identity_engine_and_adapter
+
+    from localsr.core import video_chain
+
+    calls = []
+
+    class ObservedFilter(FrameFilter):
+        def __call__(self, frame):
+            calls.append((self.step_id, self.scale, frame.shape))
+            return super().__call__(frame)
+
+    monkeypatch.setattr(video_chain, "FrameFilter", ObservedFilter)
     source = _make_clip(tmp_path / "in.mp4", frames=3, width=64, height=48)
     stages = (
         VideoFixStage("", None, step_id="dehalo", params={"strength": 1.0}),
@@ -432,11 +460,23 @@ def test_a_video_job_runs_the_steps_on_every_frame_at_the_final_size(tmp_path: P
             pass
 
     def run(post: tuple[VideoFixStage, ...]) -> list[np.ndarray]:
+        engine = InferenceEngine(NoModelAdapter())
+        model_path, info = "", None
+        if output_scale == 2:
+
+            class Nearest4x(torch.nn.Module):
+                def forward(self, picture):
+                    return torch.nn.functional.interpolate(picture, scale_factor=4, mode="nearest")
+
+            engine, adapter, info = _identity_engine_and_adapter()
+            info = replace(info, scale=4)
+            adapter.load = lambda *_: (Nearest4x(), info)
+            model_path = "nearest4x.pth"
         config = VideoJobConfig(
             video_path=str(source),
-            model_path="",
+            model_path=model_path,
             output_video_path=str(tmp_path / f"out-{len(post)}.mkv"),
-            model_info=None,
+            model_info=info,
             device_str="cpu",
             precision_str="fp32",
             tile_size=64,
@@ -444,13 +484,13 @@ def test_a_video_job_runs_the_steps_on_every_frame_at_the_final_size(tmp_path: P
             safe_memory=False,
             container="mkv",
             video_codec="ffv1",
-            output_scale=1,
+            output_scale=output_scale,
             postprocess_stages=post,
         )
         frames: list[np.ndarray] = []
         result = run_video_job(
             config,
-            InferenceEngine(NoModelAdapter()),
+            engine,
             threading.Event(),
             enhanced_frame_cb=lambda _index, _total, rgb: frames.append(rgb.copy()),
         )
@@ -460,7 +500,12 @@ def test_a_video_job_runs_the_steps_on_every_frame_at_the_final_size(tmp_path: P
     plain = run(())
     processed = run(stages)
     assert len(processed) == len(plain) == 3
-    expected = [FrameFilter("dehalo", {"strength": 1.0}), FrameFilter("sharpen", {"strength": 0.7})]
+    shape = (48 * output_scale, 64 * output_scale, 3)
+    assert calls == [(step, output_scale, shape) for step in ("dehalo", "sharpen")] * 3
+    expected = [
+        FrameFilter("dehalo", {"strength": 1.0}, output_scale),
+        FrameFilter("sharpen", {"strength": 0.7}, output_scale),
+    ]
     for before, after in zip(plain, processed, strict=True):
         want = expected[1](expected[0](before))
         np.testing.assert_array_equal(after, want)
@@ -586,3 +631,145 @@ def test_the_video_chain_runs_the_steps_between_the_resize_and_the_frame_report(
     video_chain.build_video_stages(ctx)  # type: ignore[arg-type]
     # Registry order, whatever order the host listed them in.
     assert calls == ["resize", "post:dehalo", "post:sharpen", "complete"]
+
+
+@pytest.mark.parametrize(
+    "step_id,requested_scale", [("dehalo", 2), ("sharpen", 2), ("dehalo", None)]
+)
+def test_photo_finish_uses_the_effective_output_scale(
+    tmp_path, monkeypatch, step_id, requested_scale
+):
+    from dataclasses import replace
+
+    from test_grain_step import _Adapter, _job
+
+    original = _Adapter.inspect
+    monkeypatch.setattr(
+        _Adapter, "inspect", lambda self, path: replace(original(self, path), scale=4)
+    )
+    pixels = np.tile(np.array([64, 64, 64, 64, 32, 210, 150, 150, 150, 150], np.uint8), (12, 1))
+    Image.fromarray(np.repeat(pixels[..., None], 3, axis=2)).save(tmp_path / "input.png")
+
+    def run(name, post):
+        data = _job(tmp_path, name, [_upscale(tmp_path), *post])
+        data["output_scale"] = requested_scale
+        from test_grain_step import _NearestUpscaler
+
+        server = WorkerServer()
+        server.model_adapter = _Adapter()
+        server.engine = _NearestUpscaler()
+        server._run_job(name, data)
+        return np.asarray(Image.open(data["output_path"])).astype(np.int16)
+
+    plain = run("plain", [])
+    actual = run("finish", [_stage(step_id, strength=1)])
+    scale = requested_scale or 4
+    expected = chw_to_hwc(run_on_tensor(step_id, hwc_to_chw(plain.astype(np.float32) / 255), scale))
+    np.testing.assert_array_equal(actual, np.rint(expected * 255))
+
+
+def test_photo_sharpen_ignores_hidden_rgb_at_a_transparent_edge(tmp_path):
+    visible = []
+    for hidden in (0, 255):
+        rgba = np.full((32, 32, 4), 128, dtype=np.uint8)
+        rgba[:, :16, :3] = hidden
+        rgba[:, :16, 3] = 0
+        rgba[:, 16:, 3] = 255
+        Image.fromarray(rgba).save(tmp_path / "input.png")
+        _run(tmp_path, f"alpha-{hidden}", [_stage("sharpen", strength=1)], output_scale=1)
+        output = np.asarray(Image.open(tmp_path / f"alpha-{hidden}.png"))
+        np.testing.assert_array_equal(output[..., 3], rgba[..., 3])
+        visible.append(output[:, 16:, :3])
+    np.testing.assert_array_equal(*visible)
+
+
+def test_photo_omitted_sharpen_strength_matches_half(tmp_path):
+    picture = np.rint(255 * cv2.GaussianBlur(scene(), (0, 0), 1.2)).astype(np.uint8)
+    Image.fromarray(picture).save(tmp_path / "input.png")
+    default = _pixels(_run(tmp_path, "default", [{"kind": "sharpen"}], output_scale=1), tmp_path)
+    half = _pixels(
+        _run(tmp_path, "half", [_stage("sharpen", strength=0.5)], output_scale=1), tmp_path
+    )
+    full = _pixels(
+        _run(tmp_path, "full", [_stage("sharpen", strength=1)], output_scale=1), tmp_path
+    )
+    np.testing.assert_array_equal(default, half)
+    assert np.abs(full - default).max() > 1
+
+
+def test_video_finish_refuses_a_pq_frame_after_sdr(tmp_path):
+    from fractions import Fraction
+
+    import av
+
+    from localsr.core.video_io import probe_video
+
+    if not {"libx264", "h264"} <= av.codecs_available:
+        pytest.skip("Requires H.264 encode and decode")
+    source = tmp_path / "mixed.mkv"
+    with av.open(str(source), "w") as container:
+        stream = container.add_stream("libx264", rate=12)
+        stream.width, stream.height, stream.pix_fmt = 32, 24, "yuv420p10le"
+        for index, tags in enumerate(((1, 1, 1), (9, 16, 9))):
+            encoder = av.CodecContext.create("libx264", "w")
+            encoder.width, encoder.height, encoder.pix_fmt = 32, 24, stream.pix_fmt
+            encoder.time_base = Fraction(1, 12)
+            encoder.options = {"preset": "ultrafast", "x264-params": "repeat-headers=1"}
+            encoder.color_primaries, encoder.color_trc, encoder.colorspace = tags
+            encoder.color_range = 1
+            frame = av.VideoFrame.from_ndarray(np.full((24, 32, 3), 128, np.uint8), format="rgb24")
+            frame = frame.reformat(format=encoder.pix_fmt)
+            frame.pts, frame.time_base = index, encoder.time_base
+            for packet in encoder.encode(frame) + encoder.encode():
+                packet.stream = stream
+                container.mux(packet)
+
+    assert probe_video(str(source)).hdr_format == ""
+    assert [frame.rgb.dtype for frame in decode_timed_frames(str(source), hdr_mode="preserve")] == [
+        np.uint8,
+        np.float32,
+    ]
+    config = VideoJobConfig(
+        video_path=str(source),
+        model_path="",
+        output_video_path=str(tmp_path / "out.mkv"),
+        model_info=None,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=0,
+        safe_memory=False,
+        container="mkv",
+        video_codec="ffv1",
+        output_scale=1,
+        hdr_mode="preserve",
+        postprocess_stages=(VideoFixStage("", None, step_id="dehalo"),),
+    )
+    engine = InferenceEngine(SimpleNamespace())
+    with pytest.raises(VideoStageError, match="HDR preservation"):
+        run_video_job(config, engine, threading.Event())
+    assert not Path(config.output_video_path).exists()
+    config.hdr_mode = "tone_map"
+    assert run_video_job(config, engine, threading.Event()).frames_processed == 2
+
+
+def test_linear_rec2020_equal_luminance_colours_have_no_sharpening_edge(tmp_path):
+    from test_16bit_pipeline import _encode_png, _wide_rgb_profile
+    from test_grain_step import _job
+
+    profile = _wide_rgb_profile(
+        primaries=((0.6370, 0.2627, 0), (0.1446, 0.6780, 0.0281), (0.1689, 0.0593, 1.0610))
+    )
+    rgb = np.zeros((32, 32, 3), dtype=np.uint16)
+    rgb[:, :16, 0] = 65535
+    rgb[:, 16:, 1] = round(65535 * 0.38746)
+    (tmp_path / "input.png").write_bytes(
+        _encode_png(rgb, color_type=2, bit_depth=16, icc_profile=profile)
+    )
+    data = _job(tmp_path, "linear", [_stage("sharpen", strength=1)], output_scale=1)
+    data["output_bit_depth"] = 16
+    WorkerServer()._run_job("linear", data)
+    with Image.open(data["output_path"]) as output:
+        assert output.info["icc_profile"] == profile
+    bgr = cv2.imread(data["output_path"], cv2.IMREAD_UNCHANGED)
+    np.testing.assert_array_equal(bgr[..., ::-1], rgb)
