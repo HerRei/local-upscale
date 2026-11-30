@@ -931,10 +931,7 @@ describe('Examples', () => {
         .filter(([, choice]) => !choice)
         .map(([id]) => id)
         .sort(),
-    ).toEqual([
-      'deepfilternet3',
-      'dpdfnet8_48khz_hr',
-    ]);
+    ).toEqual(['deepfilternet3', 'dpdfnet8_48khz_hr']);
     for (const id of [
       'kandinsky_imagesr_2_bf16',
       'qwen_edit_2511_q5_k_m',
