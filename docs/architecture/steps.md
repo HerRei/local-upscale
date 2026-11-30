@@ -47,7 +47,7 @@ The registry orders steps by phase, in the order of `PHASES`, and then by `order
 | `primary` | `restore` (10), `upscale` (20), `video` (30), `edit` (40) |
 | `face` | `face_restore` (10) |
 | `temporal` | `deflicker` (10), `interpolate` (20) |
-| `grade` | `grain` (10, `dev_only`) |
+| `grade` | `grain` (10, `dev_only`), `sdr_to_hdr` (20) |
 | `encode` | none |
 
 `repair` is Dust & scratches, `dereflect` is Reflections, `lowlight` is Low light and `remove_background` is Remove background (the `label` of each step). A step stage whose phase comes before `primary` runs before the fixes, and one whose phase comes after `face` runs after the primary and Faces (`image_pipeline_stages`).
@@ -106,3 +106,30 @@ key leaves `creativity`, the tile size and the halo out and counts the model's o
 1. Add or update the `StepDefinition` in `src/localsr/core/steps.py` with `"video"` in `media` (and `phase`, `order`, `needs_model`, `required_feature`, and any `StepParameter` entries), then run `.venv/bin/python scripts/export_desktop_steps.py` to keep `desktop/src-tauri/resources/steps.json` in sync.
 2. Write a `VideoStreamStage` (`Iterator[StreamFrame] -> Iterator[StreamFrame]`) in `src/localsr/core/video_chain.py` plus a handler `(stage: VideoFixStage, step_ctx: VideoStepContext) -> VideoStreamStage` that reads `stage.params` and preserves per-frame side data on `StreamFrame`.
 3. Register the handler in `VIDEO_STEP_HANDLERS` (`src/localsr/core/video_chain.py`) keyed by `step.id`. `WorkerServer._run_video_job` (`src/localsr/worker/server.py`) forwards `step_id` and `params` onto `VideoFixStage` and rejects any video stage carrying `mask_path`, any step whose `media` lacks `"video"`, any step stage that brings its own model, and any model-less stage after the main model (the frame chain runs them only before it).
+
+## Video steps decided before decoding: Deinterlace's film and detect, SDR to HDR
+
+- `deinterlace` takes `mode` `frame`, `field`, `film` or `detect`. `film` is inverse telecine:
+  FFmpeg's `fieldmatch` pairs each film frame's fields again, `bwdif` deinterlaces what it
+  could not match, and `decimate` drops the repeated frame of every five (29.97 to 23.976 fps,
+  `Deinterlace.frames_per_source_frame` 4/5, so the job's rate, frame count and trim indices
+  follow). `detect` runs the scan check (`check_scan` in `core/video_normalization.py`: idet on
+  the first 120 decoded frames, and again after fieldmatch in either field order) and runs
+  `film`, `frame` in the order it found, or nothing, with a note (`_scan_step` in
+  `video_pipeline.py`). The job passes the resolved step to the frame chain, which refuses a
+  `film` or `detect` frame it did not decode itself. Both modes need FFmpeg's `fieldmatch`,
+  `decimate` and `idet` (`packaging/ffmpeg/codec-policy.json`); the engine lists
+  `video_inverse_telecine` only when its media runtime has them, and the same feature answers
+  `scan_check_request` (protocol README) for the Scan row before a start
+  (`desktop/src-tauri/src/scan_check.rs`, command `scan_check(media_id)`).
+- `sdr_to_hdr` (SDR to HDR, phase `grade`, order 20, video only, engine feature
+  `video_sdr_to_hdr`) runs on the finished SDR frames, after the main model, Faces, De-flicker,
+  added frames and slow motion, so every SDR-only step still sees SDR. The host sends it after
+  the main stage (`StepPlacement::AfterPrimary`); the worker takes it out of the stage list into
+  `VideoJobConfig.sdr_to_hdr`, and it is the only step a video job runs after the main model.
+  Parameters: `format` `pq` (HDR10) or `hlg`, and `strength` 0 to 1 (0.5): where 100% SDR lands,
+  332 cd/m2 (Report ITU-R BT.2446-1's own Method C curve) to 1 000 cd/m2, log-spaced; shadows,
+  mid-tones and skin keep their level (`core/sdr_to_hdr.py`). The export must be 10-bit
+  (Automatic picks one); a PQ export carries HDR10 static metadata (`HdrMetadata`): SVT-AV1 the
+  mastering display, x265 and the macOS helper also the MaxCLL/MaxFALL measured while the
+  lossless master was written. A source that is already HDR is kept, with a note.

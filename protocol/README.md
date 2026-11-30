@@ -46,6 +46,16 @@ Compatibility rules:
   jobs under that request: one per catalog model, the newest when several backends ran it.
   A pair measured together (a model with its face model) and a custom checkpoint are left
   out. A request the schema refuses, or a missing record, answers with an empty list.
+- An engine that lists the feature `video_inverse_telecine` answers `scan_check_request`
+  (`request_id`, `media_path`, optional `external_ffmpeg`) with `scan_check` (`request_id`,
+  `media_path`, `scan`, `field_order`, `frames`, `combed`, `progressive`, `residual`,
+  `reason`). FFmpeg's idet reads the first 120 frames as decoded, flags or no flags, and again
+  after fieldmatch has paired their fields (`residual`: the share still combed):
+  `scan` is `film` (a 3:2 pulldown), `interlaced`, `progressive` or `unknown` (too little
+  movement, or `reason` `needs_conversion` for a video only the user's FFmpeg decodes, which
+  the job's `detect` mode still checks), and `field_order` is `tff` or `bff` for the first two.
+  A failed check answers `unknown` with the error in `reason`. Like a media probe it is taken
+  by the main loop, so it waits for a running job.
 - Arbitrary worker stdout is never interpreted as a shell command.
 - Model paths and media bytes stay on the local machine.
 - Catalog-pinned checkpoints are verified by size and SHA-256. A custom

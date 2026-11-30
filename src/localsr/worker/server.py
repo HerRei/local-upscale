@@ -71,6 +71,7 @@ from localsr.protocol.messages import (
     PatchFailed,
     ProtocolError,
     RegionFailed,
+    ScanCheckInfo,
     TileUpdate,
     VideoFrameCompleted,
     VideoFrameStarted,
@@ -90,6 +91,7 @@ from localsr.worker.request_validation import (
     validate_patch_request,
     validate_probe,
     validate_region_request,
+    validate_scan_check_request,
     validate_video_job,
 )
 from localsr.worker.result_preview import ResultPreviewService
@@ -198,6 +200,8 @@ def _video_engines() -> list[str]:
     return engines
 
 
+# The video step that runs on the finished frames, after the main model (core/sdr_to_hdr.py).
+SDR_TO_HDR_STEP = "sdr_to_hdr"
 # The most photos one batch request carries; the desktop sends at most this many.
 MAX_BATCH_PHOTOS = 64
 # Reading a model bundle (several GB for SeedVR2) is local disk work that cannot be
@@ -255,6 +259,12 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("patch_preview")
     features.append("model_speeds")
     features.append("video_slow_motion")
+    # Film and detect on the Deinterlace step, and scan_check_request: FFmpeg's fieldmatch,
+    # decimate and idet, in media runtimes built since 0.7.0.
+    from localsr.core.video_normalization import inverse_telecine_available
+
+    if inverse_telecine_available():
+        features.append("video_inverse_telecine")
     from localsr.core.kandinsky_sr import FEATURE as KANDINSKY_FEATURE
     from localsr.core.kandinsky_sr import runtime_issue as kandinsky_issue
 
@@ -742,6 +752,47 @@ class WorkerServer:
         if request_id:
             send_message(ModelSpeeds(request_id=request_id, speeds=speeds))
 
+    def _answer_scan_check(self, data: Any) -> None:
+        """The scan check of one video (core/video_normalization.check_scan). A video only the
+        user's FFmpeg decodes would first be converted whole, so it answers ``unknown``."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = request_id if isinstance(request_id, int) and request_id > 0 else 0
+        media_path = data.get("media_path") if isinstance(data, dict) else None
+        media_path = media_path if isinstance(media_path, str) else ""
+        try:
+            validate_scan_check_request(data)
+        except InvalidRequest as error:
+            send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            if request_id:
+                send_message(ScanCheckInfo(request_id, media_path, "unknown", reason=str(error)))
+            return
+        from localsr.core.external_ffmpeg import plan_source
+        from localsr.core.media_bridge import decodable_source, load_media_bridge
+        from localsr.core.system_codecs import SystemCodecs
+        from localsr.core.video_io import check_video_scan
+
+        try:
+            if plan_source(media_path, "mkv").video_decodable:
+                found = check_video_scan(media_path)
+            else:
+                bridge = load_media_bridge(data.get("external_ffmpeg"))
+                provider = bridge.source_provider(media_path) if bridge is not None else None
+                if not isinstance(provider, SystemCodecs):
+                    send_message(
+                        ScanCheckInfo(request_id, media_path, "unknown", reason="needs_conversion")
+                    )
+                    return
+                # The system codecs decode it as the check reads it.
+                with decodable_source(media_path, ffmpeg=provider, stream_video=True) as (
+                    frame_source,
+                    _audio,
+                ):
+                    found = check_video_scan(frame_source)
+        except Exception as error:  # noqa: BLE001 - every failure is answered
+            send_message(ScanCheckInfo(request_id, media_path, "unknown", reason=str(error)))
+            return
+        send_message(ScanCheckInfo(request_id, media_path, **found.as_dict()))
+
     def _run_patch(self, data: dict) -> None:
         """One preview patch, run like a job: after the one before it, stopped by its own id."""
         patch_id = data.get("patch_id")
@@ -910,6 +961,9 @@ class WorkerServer:
 
                 elif req_type == "patch_request":
                     self._run_patch(data)
+
+                elif req_type == "scan_check_request":
+                    self._answer_scan_check(data)
 
                 elif req_type == "patch_release":
                     # The preview patch was switched off: its Colour model goes back.
@@ -2314,13 +2368,18 @@ class WorkerServer:
             seedvr2_runtime_issue,
         )
 
+        raw_stages = data.get("stages")
+        converts_to_hdr = isinstance(raw_stages, list) and any(
+            isinstance(stage, dict) and stage.get("step") == SDR_TO_HDR_STEP for stage in raw_stages
+        )
         if data.get("video_codec") == "auto":
             from localsr.core.media_bridge import automatic_video_codec, load_media_bridge
 
             codec = automatic_video_codec(
                 load_media_bridge(data.get("external_ffmpeg")),
                 str(data.get("container", "mp4")),
-                str(data.get("hdr_mode", "reject")),
+                # SDR to HDR writes HDR, so Automatic picks an HDR export.
+                "preserve" if converts_to_hdr else str(data.get("hdr_mode", "reject")),
             )
             data = {**data, "video_codec": codec, "_automatic_codec": True}
             send_message(LogMessage(level="info", message=f"Automatic video format: {codec}"))
@@ -2364,6 +2423,8 @@ class WorkerServer:
             raise ValueError(issue)
         engine_factory = resolve_video_engine(model_kind)
         if engine_factory is not None:
+            if converts_to_hdr:
+                raise ValueError("SDR to HDR works with the frame-by-frame engine in this version.")
             if data.get("hdr_mode") == "preserve":
                 raise ValueError("HDR preservation requires the frame-by-frame HAT engine (Labs).")
             send_message(VideoStageProgress(job_id=job_id, stage="verifying_model"))
@@ -2420,10 +2481,15 @@ class WorkerServer:
                     f"Video stage {stage.step_id!r} brings its own model, which only photos "
                     "run in this version."
                 )
-        if pipeline.postprocess_stages:
+        # SDR to HDR runs on the finished frames (VideoJobConfig.sdr_to_hdr), with or without
+        # a main model; every other step after the main model is a photo step.
+        sdr_to_hdr = next(
+            (stage for stage in pipeline.stages if stage.step_id == SDR_TO_HDR_STEP), None
+        )
+        late = [stage for stage in pipeline.postprocess_stages if stage is not sdr_to_hdr]
+        if late:
             raise ValueError(
-                f"Video stage {pipeline.postprocess_stages[0].step_id!r} cannot run after the "
-                "main model in this version."
+                f"Video stage {late[0].step_id!r} cannot run after the main model in this version."
             )
         face_model_path = None if pipeline.primary is None else data.get("face_model_path")
         release_except = getattr(self.engine, "release_models_except", None)
@@ -2434,6 +2500,8 @@ class WorkerServer:
             )
         preprocess_stages: list[VideoFixStage] = []
         for stage in pipeline.preprocess_stages:
+            if stage is sdr_to_hdr:
+                continue
             if stage.model_path:
                 stage_info = self.model_adapter.inspect(stage.model_path)
                 if int(getattr(stage_info, "scale", 0)) != 1:
@@ -2525,6 +2593,7 @@ class WorkerServer:
             audio_denoise=clean_audio,
             audio_denoise_bundle_dir=data.get("audio_denoise_bundle_dir"),
             audio_denoiser=audio_denoiser,
+            sdr_to_hdr=dict(sdr_to_hdr.params) if sdr_to_hdr is not None else None,
         )
 
         preview_encoder, source_encoder = WorkerServer._create_video_preview_encoders(
@@ -2716,6 +2785,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.benchmark_v3",
     "localsr.core.child_processes",
     "localsr.core.dereflect",
+    "localsr.core.external_ffmpeg",
     "localsr.core.hardware",
     "localsr.core.hdr",
     "localsr.core.image_edit",
@@ -2729,9 +2799,11 @@ DEFERRED_IMPORTS = (
     "localsr.core.onnx_runtime",
     "localsr.core.repair",
     "localsr.core.steps",
+    "localsr.core.system_codecs",
     "localsr.core.video_engines",
     "localsr.core.video_io",
     "localsr.core.video_memory",
+    "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
     "localsr.video_models.rife.engine",
     "localsr.worker.compare_regions",

@@ -48,7 +48,10 @@ from .output_publish import DiscardOnStop, OutputExistsError, owned_temporary, p
 from .pixel_budget import MAX_INPUT_PIXELS, require_pixel_budget
 from .video_audio import add_converted_audio_stream, needs_audio_transcode, opus_packets
 from .video_normalization import (
+    SCAN_CHECK_FRAMES,
     Deinterlace,
+    ScanCheck,
+    check_scan,
     display_frames,
     flagged_field_order,
     square_pixel_width,
@@ -56,6 +59,7 @@ from .video_normalization import (
 )
 
 if TYPE_CHECKING:
+    from .sdr_to_hdr import HdrMetadata
     from .system_codecs import SystemCodecs
 
 logger = logging.getLogger(__name__)
@@ -516,6 +520,27 @@ def decode_timed_frames(
         )
 
 
+def check_video_scan(
+    path: str | StreamedVideo, cancel_event: threading.Event | None = None
+) -> ScanCheck:
+    """The scan check (``check_scan``) on the first frames of a video, as decoded."""
+    if isinstance(path, StreamedVideo):
+        with av.open(path.reference, options={"protocol_whitelist": "file"}) as container:
+            template = next(container.decode(container.streams.video[0]), None)
+            if template is None:
+                raise ValueError("This video contains no decodable picture frames.")
+            with closing(
+                path.decoder.decoded_frames(
+                    path.path, template, cancel_event=cancel_event, limit=SCAN_CHECK_FRAMES
+                )
+            ) as frames:
+                return check_scan(itertools.islice(frames, SCAN_CHECK_FRAMES), cancel_event)
+    with _video_decoder(path) as (container, stream):
+        return check_scan(
+            itertools.islice(container.decode(stream), SCAN_CHECK_FRAMES), cancel_event
+        )
+
+
 def _timed_frames(
     frames,
     stream,
@@ -533,7 +558,7 @@ def _timed_frames(
     per_source = deinterlace.frames_per_source_frame if deinterlace is not None else 1
     try:
         for number, frame in enumerate(frames):
-            index = number // per_source
+            index = int(number / per_source)
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("video job cancelled")
             if index < start:
@@ -970,6 +995,8 @@ def _master_export(
     **master_options,
 ) -> str:
     """The lossless FFV1 master, encoded by the system codecs or the user's FFmpeg."""
+    # Measured while the master is written, so the encoder that reads it gets MaxCLL too.
+    hdr_metadata = master_options.pop("hdr_metadata", None)
     master = _owned_output_temporary(destination, "master", temporary_directory)
     final = _owned_output_temporary(destination, "external", temporary_directory)
     try:
@@ -1006,6 +1033,7 @@ def _master_export(
                 height=height,
                 fps=fps,
                 cancel_event=cancel_event,
+                hdr_metadata=hdr_metadata,
             )
         except ExternalFFmpegError as error:
             raise VideoStageError("external encode", str(error)) from error
@@ -1108,6 +1136,7 @@ def _encode_video(
     keep_partial: bool | Callable[[], bool] = False,
     declare_frame_rate: bool = True,
     copy_audio: bool = True,
+    hdr_metadata: HdrMetadata | None = None,
 ) -> str:
     """Encode an iterable of (rgb_uint8_HxWx3) frames into a video file.
 
@@ -1121,6 +1150,8 @@ def _encode_video(
     ``replace_existing`` is for an app-owned temporary destination that is
     expected to exist. Without ``copy_audio`` (a master the system encoder decodes the
     soundtrack of) audio LocalSR's runtime cannot decode is left out instead of copied.
+    ``hdr_metadata`` (HDR10 static metadata of a PQ export) reaches SVT-AV1, and the HEVC
+    encoders that read the finished master; VP9 and FFV1 carry the colour tags only.
     """
     container_format = normalize_container(container_format)
     if hdr_format:
@@ -1152,6 +1183,7 @@ def _encode_video(
             encoder_threads=encoder_threads,
             stream_to_system=stream_to_system and preserve_timing,
             keep_partial=keep_partial,
+            hdr_metadata=hdr_metadata,
         )
     spec = encode_spec(
         video_codec, crf=crf, hdr=bool(hdr_format), threads=encoder_threads, fast=fast
@@ -1199,6 +1231,14 @@ def _encode_video(
             stream.codec_context.colorspace = 1
             stream.codec_context.color_range = 1
         stream.options = dict(spec.options)
+        if hdr_metadata is not None and spec.encoder == "libsvtav1":
+            # SVT-AV1 writes it as a metadata OBU with every key frame.
+            stream.options = {
+                **stream.options,
+                "svtav1-params": ":".join(
+                    filter(None, (spec.options.get("svtav1-params"), hdr_metadata.svtav1_params()))
+                ),
+            }
         if hdr_format:
             transfer = 18 if hdr_format == "HLG" else 16
             stream.codec_context.color_primaries = 9

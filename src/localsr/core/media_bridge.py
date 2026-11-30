@@ -408,6 +408,7 @@ def transcode_output(
     fps: float = 30.0,
     cancel_event: threading.Event | None = None,
     progress: Callable[[int], None] | None = None,
+    hdr_metadata=None,
 ) -> None:
     """Encode a LocalSR FFV1 master into H.264/HEVC with whichever program can."""
     bridge = as_bridge(ffmpeg)
@@ -428,6 +429,7 @@ def transcode_output(
             fps=fps,
             cancel_event=cancel_event,
             progress=progress,
+            hdr_metadata=hdr_metadata,
         )
         return
     provider.transcode_output(
@@ -442,6 +444,7 @@ def transcode_output(
         fps=fps,
         cancel_event=cancel_event,
         progress=progress,
+        hdr_metadata=hdr_metadata,
     )
 
 

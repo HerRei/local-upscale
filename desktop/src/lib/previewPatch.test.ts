@@ -210,6 +210,16 @@ describe('Patch, background', () => {
     );
     expect(entries.map((entry) => entry.name)).toEqual(['4×']);
   });
+
+  it('leaves an SDR to HDR stage out: the patch shows SDR pictures', () => {
+    const stage = (kind: string, role: string, label: string) =>
+      ({ kind, role, label, installed: true }) as never;
+    const entries = patchPlanEntries(
+      [stage('upscale', 'primary', 'Upscale ×4'), stage('sdr_to_hdr', 'step', 'SDR to HDR')],
+      { task: 'upscale', output_scale: 4, video_target_resolution: 0, video_interpolation: 'off' },
+    );
+    expect(entries.map((entry) => entry.name)).toEqual(['4×']);
+  });
 });
 
 describe('Patch, Dust & scratches model', () => {

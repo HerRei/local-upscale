@@ -12,6 +12,7 @@
 //   localsr-media canencode [--width N --height N]
 //   localsr-media encode --output out.mp4 --codec h264|hevc|prores [--quality 0..1]
 //                        [--container mp4|mov] [--bitrate N] [--hdr HLG|PQ]
+//                        [--mastering-display HEX24 [--content-light HEX4]]
 //                        [--audio in.wav] [--aac-bitrate N] [--rotation DEG] < frames
 //
 // Frame stream (both directions): one JSON header line, then for each frame a
@@ -920,6 +921,20 @@ func videoOutputSettings(
     return settings
 }
 
+/// `bytes` bytes written as hexadecimal digits.
+func hexData(_ text: String, bytes: Int, option: String) throws -> Data {
+    var data = Data()
+    var digits = text.makeIterator()
+    while let high = digits.next() {
+        guard let low = digits.next(), let byte = UInt8(String([high, low]), radix: 16) else {
+            throw HelperError("--\(option) expects hexadecimal bytes")
+        }
+        data.append(byte)
+    }
+    guard data.count == bytes else { throw HelperError("--\(option) expects \(bytes) bytes") }
+    return data
+}
+
 func encode(_ arguments: Arguments) throws {
     guard let outputPath = arguments.options["output"] else { throw HelperError("encode needs --output") }
     guard let codecName = arguments.options["codec"], ["h264", "hevc", "prores"].contains(codecName) else {
@@ -967,6 +982,18 @@ func encode(_ arguments: Arguments) throws {
     if arguments.flags.contains("no-reordering") {
         var compression = settings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
         compression[AVVideoAllowFrameReorderingKey] = false
+        settings[AVVideoCompressionPropertiesKey] = compression
+    }
+    // HDR10 static metadata: the mastering display colour volume and content light level
+    // SEI payloads (big-endian, H.265 D.2.28 and D.2.35), which VideoToolbox inserts.
+    if !hdr.isEmpty, let mastering = arguments.options["mastering-display"] {
+        var compression = settings[AVVideoCompressionPropertiesKey] as? [String: Any] ?? [:]
+        compression[kVTCompressionPropertyKey_MasteringDisplayColorVolume as String] =
+            try hexData(mastering, bytes: 24, option: "mastering-display")
+        if let light = arguments.options["content-light"] {
+            compression[kVTCompressionPropertyKey_ContentLightLevelInfo as String] =
+                try hexData(light, bytes: 4, option: "content-light")
+        }
         settings[AVVideoCompressionPropertiesKey] = compression
     }
     guard writer.canApply(outputSettings: settings, forMediaType: .video) else {

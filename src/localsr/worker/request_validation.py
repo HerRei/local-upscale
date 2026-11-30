@@ -229,6 +229,7 @@ _IMAGE_JOB_SPEC = _compile_request_spec(_SCHEMA, "jobRequest")
 _VIDEO_JOB_SPEC = _compile_request_spec(_SCHEMA, "videoJobRequest")
 _EDIT_JOB_SPEC = _compile_request_spec(_SCHEMA, "editJobRequest")
 _MODEL_SPEEDS_SPEC = _compile_request_spec(_SCHEMA, "modelSpeedsRequest")
+_SCAN_CHECK_SPEC = _compile_request_spec(_SCHEMA, "scanCheckRequest")
 _PATCH_SPEC = _compile_request_spec(_SCHEMA, "patchRequest")
 _REGION_SPEC = _compile_request_spec(_SCHEMA, "regionRequest")
 _BENCHMARK_SPEC = _compile_request_spec(_SCHEMA, "benchmarkRequest")
@@ -427,6 +428,14 @@ def validate_edit_job(data: Any) -> None:
 
 def validate_model_speeds_request(data: Any) -> None:
     _validate_object(data, _MODEL_SPEEDS_SPEC, "model speeds request")
+
+
+def validate_scan_check_request(data: Any) -> None:
+    _validate_object(data, _SCAN_CHECK_SPEC, "scan check request")
+    try:
+        require_ordinary_source(data["media_path"])
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
 
 
 def validate_patch_request(data: Any) -> None:

@@ -503,8 +503,13 @@ def transcode_output(
     fps: float = 30.0,
     cancel_event: threading.Event | None = None,
     progress: Callable[[int], None] | None = None,
+    hdr_metadata=None,
 ) -> None:
-    """Encode a LocalSR FFV1 master into H.264/HEVC with the user's FFmpeg."""
+    """Encode a LocalSR FFV1 master into H.264/HEVC with the user's FFmpeg.
+
+    ``hdr_metadata`` (HDR10 static metadata) reaches x265; other encoders of the user's
+    FFmpeg take only the colour tags from the command line.
+    """
     encoder = ffmpeg.encoder_for(video_codec, hdr=bool(hdr_format))
     video = ["-map", "0:v:0", "-c:v", encoder]
     quality = str(max(0, min(51, int(crf))))
@@ -516,6 +521,7 @@ def transcode_output(
         video += ["-b:v", str(bitrate)]
     if hdr_format:
         primaries, transfer, matrix = _HDR_COLOR[hdr_format]
+        static = [] if hdr_metadata is None else hdr_metadata.x265_params()
         video += [
             "-pix_fmt",
             "yuv420p10le",
@@ -528,8 +534,13 @@ def transcode_output(
             "-colorspace",
             matrix,
             "-x265-params",
-            f"log-level=error:repeat-headers=1:colorprim={primaries}:transfer={transfer}"
-            f":colormatrix={matrix}",
+            ":".join(
+                [
+                    "log-level=error:repeat-headers=1",
+                    f"colorprim={primaries}:transfer={transfer}:colormatrix={matrix}",
+                    *static,
+                ]
+            ),
         ]
     else:
         video += ["-pix_fmt", "yuv420p"]

@@ -402,6 +402,54 @@ def check_bwdif():
     }
 
 
+@record("inverse telecine and scan check filter graph")
+def check_inverse_telecine():
+    """fieldmatch + bwdif + decimate (the Scan row's Film mode) and idet (its check)."""
+    graph = av.filter.Graph()
+    # decimate needs the source's frame rate, which add_buffer cannot set.
+    source = graph.add(
+        "buffer",
+        f"video_size={WIDTH}x{HEIGHT}:pix_fmt=yuv420p:time_base=1/{RATE}"
+        f":frame_rate={RATE}/1:pixel_aspect=1/1",
+    )
+    chain = [
+        graph.add("idet", ""),
+        graph.add("fieldmatch", "order=tff:combmatch=full"),
+        graph.add("bwdif", "mode=send_frame:parity=auto:deint=interlaced"),
+        graph.add("decimate", "cycle=5"),
+        graph.add("buffersink"),
+    ]
+    source.link_to(chain[0])
+    for upstream, downstream in zip(chain, chain[1:], strict=False):
+        upstream.link_to(downstream)
+    graph.configure()
+    produced = 0
+    for index in range(20):
+        frame = av.VideoFrame.from_ndarray(rgb_frame(index), format="rgb24").reformat(
+            format="yuv420p"
+        )
+        frame.pts = index
+        frame.time_base = Fraction(1, RATE)
+        graph.push(frame)
+        while True:
+            try:
+                graph.pull()
+                produced += 1
+            except (av.BlockingIOError, av.EOFError):
+                break
+    graph.push(None)
+    while True:
+        try:
+            graph.pull()
+            produced += 1
+        except (av.BlockingIOError, av.EOFError):
+            break
+    # decimate drops one frame in every cycle of five.
+    if produced != 16:
+        raise AssertionError(f"fieldmatch + decimate gave {produced} frames from 20, not 16")
+    return {"input_frames": 20, "output_frames": produced}
+
+
 @record("AudioResampler")
 def check_resampler():
     resampler = av.AudioResampler(format="fltp", layout="mono", rate=16000)
@@ -676,6 +724,7 @@ def main() -> int:
         check_opus_av1_mp4(work)
         check_absent_codecs()
         check_bwdif()
+        check_inverse_telecine()
         check_resampler()
         exploratory_checks(args.ffmpeg, work)
     finally:
