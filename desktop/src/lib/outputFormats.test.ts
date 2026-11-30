@@ -35,6 +35,34 @@ const linuxWithFfmpeg: CapabilityInfo = {
 };
 
 describe('image formats', () => {
+  it('offer DNG only where the engine announces it, after the formats that work everywhere', () => {
+    const withDng: CapabilityInfo = {
+      ...linuxWithFfmpeg,
+      media: { ...linuxWithFfmpeg.media!, image_output: ['dng'] },
+    };
+    expect(imageFormatChoices(withDng).map((choice) => choice.value)).toEqual([
+      'png',
+      'jpg',
+      'tif',
+      'webp',
+      'dng',
+    ]);
+    expect(imageFormatChoices(withDng).find((choice) => choice.value === 'dng')?.label).toBe('DNG');
+    expect(imageQualityName('dng')).toBeNull();
+    const both: CapabilityInfo = {
+      ...mac,
+      media: { ...mac.media!, image_output: ['heic', 'dng'] },
+    };
+    expect(imageFormatChoices(both).map((choice) => choice.value)).toEqual([
+      'png',
+      'jpg',
+      'tif',
+      'webp',
+      'heic',
+      'dng',
+    ]);
+  });
+
   it('offer HEIC only where the engine announces it', () => {
     expect(imageFormatChoices(mac).map((choice) => choice.value)).toEqual([
       'png',

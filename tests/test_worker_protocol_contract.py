@@ -341,7 +341,7 @@ def test_patch_messages_carry_the_fields_the_host_reads():
 def test_job_schemas_carry_heic_images_and_mov_prores_videos():
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     text = json.dumps(schema)
-    assert '"output_format": {"enum": ["png", "jpg", "tif", "webp", "heic"]}' in text
+    assert '"output_format": {"enum": ["png", "jpg", "tif", "webp", "heic", "dng"]}' in text
     assert '"container": {"enum": ["mp4", "mkv", "mov"]}' in text
     assert '"enum": ["auto", "av1", "vp9", "ffv1", "h264", "hevc", "prores"]' in text
 

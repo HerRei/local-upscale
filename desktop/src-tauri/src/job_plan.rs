@@ -326,6 +326,23 @@ pub fn step_stage_model<'a>(
         .find(|model| model.model_id == id && serves_step(model, step))
 }
 
+/// The format a photo that is not a camera RAW saves in when the chosen format is DNG: a DNG
+/// holds the camera's colours, which only a RAW photo has. Mirrors `NOT_RAW_FORMAT` in plan.ts.
+pub const NOT_RAW_FORMAT: &str = "tif";
+
+/// The bit depth a job saves at: a DNG is always 16-bit, and a job whose DNG became another format
+/// (a step that sets alpha) is 8-bit again; any other format keeps the chosen depth. Mirrors
+/// `outputBitDepthFor` in plan.ts.
+pub fn output_bit_depth_for(chosen: &str, saved: &str, setting: u8) -> u8 {
+    if saved == "dng" {
+        16
+    } else if chosen == "dng" {
+        8
+    } else {
+        setting
+    }
+}
+
 /// The format a job saves in: one that keeps the alpha a step sets (PNG, TIFF, WebP), or
 /// PNG in place of any other.
 pub fn output_format_keeping_alpha(
@@ -906,6 +923,7 @@ pub fn build_start_input(
             .into_iter()
             .map(|(selection, _, _)| selection.clone())
             .collect();
+    let output_format = output_format_keeping_alpha(steps, &step_stages, &settings.output_format);
 
     StartBatchInput {
         name_by_model: false,
@@ -930,7 +948,7 @@ pub fn build_start_input(
         } else {
             image_fixes
         },
-        output_format: output_format_keeping_alpha(steps, &step_stages, &settings.output_format),
+        output_format: output_format.clone(),
         step_stages,
         // Upscale only: the host checks at start that the model declares them (Kandinsky
         // ImageSR's creativity).
@@ -998,7 +1016,11 @@ pub fn build_start_input(
             && !slow_motion
             && settings.video_clean_audio,
         video_audio_model: settings.video_audio_model.clone(),
-        output_bit_depth: settings.output_bit_depth,
+        output_bit_depth: output_bit_depth_for(
+            &settings.output_format,
+            &output_format,
+            settings.output_bit_depth,
+        ),
     }
 }
 
@@ -1415,6 +1437,18 @@ mod tests {
                 saved
             );
         }
+        // A DNG is always 16-bit; one that became a PNG for its transparency is 8-bit again.
+        assert_eq!(output_bit_depth_for("dng", "dng", 8), 16);
+        assert_eq!(output_bit_depth_for("dng", "png", 16), 8);
+        assert_eq!(output_bit_depth_for("tif", "tif", 16), 16);
+        assert_eq!(output_bit_depth_for("png", "png", 8), 8);
+        assert_eq!(
+            plan(&settings(Some("cutout_ready"), "dng"))
+                .start_input
+                .output_bit_depth,
+            8
+        );
+        assert_eq!(output_format_keeping_alpha(&steps, &[], "dng"), "dng");
         assert_eq!(output_format_keeping_alpha(&steps, &[], "jpg"), "jpg");
         let grain = StepStageSelection {
             step: "grain".into(),

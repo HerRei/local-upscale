@@ -42,8 +42,20 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   [Media formats and licensing](docs/licensing-media.md).
 - HEIC/HEIF and JPEG XL photos open on macOS only, where the system decodes
   them; Windows and Linux would need an HEVC decoder LocalSR does not ship.
-  Animated GIFs and HEIC bursts use their first image, and camera RAW files
-  other than DNG lose their EXIF date and author.
+  Animated GIFs and HEIC bursts use their first image.
+- DNG output keeps what LocalSR worked on: the picture developed from the RAW file, carried
+  back into the camera's colours. A RAW editor can change exposure, white balance and tone
+  freely, but the highlights LibRaw clipped when it brightened the picture (about 1 % of the
+  pixels) and colours outside sRGB are gone, and the noise reduction and sharpening are baked
+  in. The file is uncompressed (about 6 bytes per pixel) and limited to 4 GB, so a photo larger
+  than about 700 megapixels at its output size cannot be saved as a DNG. A DNG made from a DNG
+  source, or from a camera LibRaw has no colour matrix for, carries no camera profile of its
+  own: the colours are right, but the editor shows its white balance as 6500 K. A photo that is
+  not a camera RAW is saved as a 16-bit TIFF when DNG is chosen. The camera maker's default crop is
+  carried as the DNG's crop for the cameras LibRaw knows it for (Sony, Fujifilm and others), not
+  for photos that came as DNG or that LibRaw turns. The file is checked with
+  exiftool, LibRaw and Apple's RAW engine; Lightroom, Capture One and darktable have not been
+  tried.
 - The default video format, Automatic, writes HEVC with the Mac's hardware encoder
   for SDR MP4 exports and AV1 everywhere else. Some older players and editors cannot
   open AV1; VP9 and lossless FFV1 are built in. Choosing H.264/HEVC explicitly uses

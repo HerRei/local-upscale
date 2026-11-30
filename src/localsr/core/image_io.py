@@ -15,10 +15,12 @@ import numpy as np
 import torch
 from PIL import Image, ImageCms, ImageOps, TiffImagePlugin, UnidentifiedImageError
 
+from localsr.core.dng_output import write_raw_dng
 from localsr.core.image_formats import (
     PILLOW_INPUT_FORMATS,
     is_raw_input,
     is_system_decoded,
+    require_dng_source,
     require_ordinary_source,
 )
 from localsr.core.image_io_16bit import (
@@ -31,6 +33,7 @@ from localsr.core.image_io_16bit import (
 from localsr.core.output_publish import owned_temporary, publish_output
 from localsr.core.pixel_budget import MAX_INPUT_PIXELS as MAX_INPUT_PIXELS
 from localsr.core.pixel_budget import TOO_LARGE_MESSAGE, require_pixel_budget
+from localsr.core.raw_metadata import clean_text, read_raw_metadata
 
 
 class UnreadableImageError(OSError):
@@ -342,6 +345,10 @@ def load_preview(path: str, max_dimension: int) -> tuple[np.ndarray, int, int]:
 def require_output_bit_depth(format: str, output_bit_depth: int) -> None:
     if output_bit_depth not in (8, 16):
         raise ValueError("Output bit depth must be 8 or 16.")
+    if format.lower() == "dng":
+        if output_bit_depth != 16:
+            raise ValueError("DNG output is always 16-bit.")
+        return
     if output_bit_depth == 16 and format.lower() not in ("png", "tif", "tiff"):
         raise ValueError("16-bit output is only supported for PNG and TIFF images.")
 
@@ -408,15 +415,22 @@ def open_photo(path: str | Path) -> Image.Image:
     return open_image(path)
 
 
-def _develop_raw(path: str, output_bps: int = 8, *, preview_dimension: int | None = None) -> Any:
+def _develop_raw(
+    path: str,
+    output_bps: int = 8,
+    *,
+    preview_dimension: int | None = None,
+    check_budget: bool = True,
+) -> Any:
     # Keep LibRaw out of the GUI process. ImageManager is instantiated by the
     # isolated worker for real jobs, and the import occurs only for RAW input.
     import rawpy
 
     try:
         with rawpy.imread(path) as raw:
-            require_pixel_budget(raw.sizes.width, raw.sizes.height)
-            require_pixel_budget(raw.sizes.raw_width, raw.sizes.raw_height)
+            if check_budget:
+                require_pixel_budget(raw.sizes.width, raw.sizes.height)
+                require_pixel_budget(raw.sizes.raw_width, raw.sizes.raw_height)
             options = {}
             if preview_dimension is not None:
                 width, height = raw.sizes.width, raw.sizes.height
@@ -439,6 +453,20 @@ def _develop_raw(path: str, output_bps: int = 8, *, preview_dimension: int | Non
         if isinstance(error, getattr(rawpy, "LibRawError", ())):
             raise _unreadable(path) from error
         raise
+
+
+def open_dng_result(path: str | Path, *, max_dimension: int | None = None) -> Any:
+    """A DNG that LocalSR saved, as the picture LibRaw develops from it.
+
+    The DNG's own preview is a small thumbnail, so an export is developed like a RAW photo.
+    With ``max_dimension`` it returns ``(pixels, width, height)``: a picture of about that
+    size (LibRaw halves the sensor for a large result) and the full size of the result,
+    with no pixel limit, since the result is a file LocalSR wrote. Without it, the full
+    picture, as the source limit allows, for Compare.
+    """
+    if max_dimension is None:
+        return Image.fromarray(_develop_raw(str(path)))
+    return _develop_raw(str(path), preview_dimension=max_dimension, check_budget=False)
 
 
 def _picture_of_planes(planes: np.ndarray) -> Image.Image:
@@ -561,6 +589,23 @@ class ImageManager:
                 RuntimeWarning,
                 stacklevel=2,
             )
+
+        if is_raw and preview_dimension is None:
+            # Pillow reads the TIFF structure of some RAW files only; LibRaw and the file's
+            # preview JPEG give the date, author and copyright of all of them.
+            raw_meta = read_raw_metadata(path)
+            for tag, text in (
+                (306, raw_meta.date_time),
+                (315, raw_meta.artist),
+                (33432, raw_meta.copyright),
+            ):
+                kept = clean_text(safe_exif.get(tag))
+                if kept:
+                    safe_exif[tag] = kept
+                elif text:
+                    safe_exif[tag] = text
+                else:
+                    safe_exif.pop(tag, None)
 
         sample_bits = 16
         raw_bits = (
@@ -830,6 +875,7 @@ class ImageManager:
         temporary_directory: str | os.PathLike | None = None,
         cancel_event: threading.Event | None = None,
         output_bit_depth: int = 8,
+        raw_source: str | os.PathLike | None = None,
     ):
         """
         Saves the memory-mapped numpy array to the final destination.
@@ -854,6 +900,7 @@ class ImageManager:
             temporary_directory=temporary_directory,
             cancel_event=cancel_event,
             **({"output_bit_depth": output_bit_depth} if output_bit_depth != 8 else {}),
+            **({"raw_source": raw_source} if raw_source is not None else {}),
         )
 
     def _fit_jpeg_exif(self, exif: Image.Exif, copied: dict) -> None:
@@ -888,6 +935,7 @@ class ImageManager:
         temporary_directory: str | os.PathLike | None = None,
         cancel_event: threading.Event | None = None,
         output_bit_depth: int = 8,
+        raw_source: str | os.PathLike | None = None,
     ):
         require_output_bit_depth(format, output_bit_depth)
         final_scale = scale if output_scale is None else int(output_scale)
@@ -895,6 +943,8 @@ class ImageManager:
             raise ValueError(
                 f"Output scale must be between 1 and the model's native {scale}× scale."
             )
+        if format.lower() == "dng":
+            require_dng_source(raw_source)
         if output_bit_depth == 16:
             self._save_16bit_from_writer(
                 writer_mmap=writer_mmap,
@@ -907,6 +957,7 @@ class ImageManager:
                 final_scale=final_scale,
                 temporary_directory=temporary_directory,
                 cancel_event=cancel_event,
+                raw_source=raw_source,
             )
             return
 
@@ -1032,7 +1083,12 @@ class ImageManager:
         final_scale: int,
         temporary_directory: str | os.PathLike | None,
         cancel_event: threading.Event | None,
+        raw_source: str | os.PathLike | None = None,
     ) -> None:
+        if self.alpha_channel is not None and format.lower() == "dng":
+            raise ValueError(
+                "A DNG cannot hold transparency. Choose PNG or TIFF for a photo with a cut-out."
+            )
         _, height, width = writer_mmap.shape
         target_w, target_h = (
             (round(width * final_scale / scale), round(height * final_scale / scale))
@@ -1089,6 +1145,16 @@ class ImageManager:
         try:
             if fmt == "png":
                 write_png_16(tmp_path, out_pixels, icc_profile=icc, exif_bytes=exif_bytes)
+            elif fmt == "dng":
+                assert raw_source is not None  # checked before the pixels were converted
+                write_raw_dng(
+                    tmp_path,
+                    out_pixels,
+                    raw_source,
+                    safe_exif=safe_exif,
+                    preserve_metadata=preserve_metadata,
+                    cancel_event=cancel_event,
+                )
             else:
                 write_tiff_16(tmp_path, out_pixels, icc_profile=icc, exif_dict=exif_dict)
 

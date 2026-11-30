@@ -1181,7 +1181,7 @@ mod precision_tests {
         let container = text("video_container").unwrap_or("mp4");
         let codec = text("video_codec").unwrap_or("auto");
         check(
-            ["png", "jpg", "tif", "webp"].contains(&format) || (format == "heic" && mac),
+            ["png", "jpg", "tif", "webp", "dng"].contains(&format) || (format == "heic" && mac),
             "output_format",
         );
         check(

@@ -227,6 +227,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         "progressive_preview",
         "benchmark_v1",
         "image_16bit",
+        # output_format "dng": a Linear DNG in the camera colours of a RAW photo (16-bit).
+        "image_dng",
         "edit_placement",
         "edit_expert",
         # `speed` and `lightning_lora_path` on an edit_job_request.

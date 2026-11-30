@@ -167,7 +167,8 @@ def media_capabilities() -> dict:
             if system is not None
             else None
         ),
-        "image_output": system_image_output_formats(),
+        # The system encoders' formats (HEIC), then DNG, which LocalSR itself writes for RAW photos.
+        "image_output": [*system_image_output_formats(), "dng"],
         "external_ffmpeg": {
             "detected": [found.path] if found is not None else [],
             "candidates": user_ffmpeg.discover_candidates(),

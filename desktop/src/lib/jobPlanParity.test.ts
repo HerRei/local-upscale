@@ -1264,6 +1264,17 @@ function buildCorpus(): ParityCase[] {
     });
   }
 
+  // 18. DNG output is always 16-bit; any other format keeps the chosen depth.
+  const depthCases: [string, Partial<UiSettings>][] = [
+    ['dng-8-bit-setting', { output_format: 'dng', output_bit_depth: 8 }],
+    ['dng-16-bit-setting', { output_format: 'dng', output_bit_depth: 16 }],
+    ['tiff-16-bit', { output_format: 'tif', output_bit_depth: 16 }],
+    ['png-8-bit', { output_format: 'png', output_bit_depth: 8 }],
+  ];
+  for (const [tag, patch] of depthCases) {
+    push(`depth-${tag}`, { settingsPatch: { task: 'upscale', ...patch } });
+  }
+
   return cases;
 }
 
@@ -1474,6 +1485,16 @@ describe('job_plan parity corpus', () => {
       kandinsky('restore-keeps-no-creativity').expected_start_input.primary_params,
     ).toBeUndefined();
     expect(kandinsky('video-leaves-it-out').expected_start_input.primary_params).toBeUndefined();
+
+    const depth = (tag: string) => cases.find((c) => c.id.endsWith(`depth-${tag}`))!;
+    expect(depth('dng-8-bit-setting').expected_start_input).toEqual(
+      expect.objectContaining({ output_format: 'dng', output_bit_depth: 16 }),
+    );
+    expect(depth('dng-16-bit-setting').expected_start_input.output_bit_depth).toBe(16);
+    expect(depth('tiff-16-bit').expected_start_input).toEqual(
+      expect.objectContaining({ output_format: 'tif', output_bit_depth: 16 }),
+    );
+    expect(depth('png-8-bit').expected_start_input.output_bit_depth).toBe(8);
 
     for (const task of ['upscale', 'denoise']) {
       const full = cases.find((c) => c.id.endsWith(`strength-${task}-full`));

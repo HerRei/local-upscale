@@ -3,6 +3,7 @@ import {
   activeStepStages,
   effectiveVideoTask,
   isRestoreTask,
+  outputBitDepthFor,
   outputFormatKeepingAlpha,
   slowMotionApplies,
 } from './plan';
@@ -145,6 +146,10 @@ export function buildStartInput(
       !slowMotionApplies(settings, usingTemporalVideo) &&
       Boolean(settings.video_clean_audio),
     video_audio_model: settings.video_audio_model ?? '',
-    output_bit_depth: settings.output_bit_depth ?? 8,
+    output_bit_depth: outputBitDepthFor(
+      settings.output_format,
+      outputFormatKeepingAlpha(stepStages, settings.output_format, options.steps),
+      settings.output_bit_depth ?? 8,
+    ),
   };
 }

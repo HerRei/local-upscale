@@ -92,6 +92,18 @@ def is_raw_input(path: str | Path) -> bool:
     return Path(path).suffix.lower() in RAW_INPUT_EXTENSIONS
 
 
+DNG_SOURCE_MESSAGE = (
+    "DNG output needs a camera RAW photo, which holds the camera's own colours. "
+    "Choose another format for this photo."
+)
+
+
+def require_dng_source(source: str | Path | None) -> None:
+    """Refuse a source a DNG cannot be made from: only a camera RAW file has camera colours."""
+    if source is None or not is_raw_input(source):
+        raise ValueError(DNG_SOURCE_MESSAGE)
+
+
 def is_system_decoded(path: str | Path) -> bool:
     return Path(path).suffix.lower() in SYSTEM_IMAGE_EXTENSIONS
 
