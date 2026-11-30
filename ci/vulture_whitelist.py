@@ -277,3 +277,10 @@ do_POST
 do_PUT
 do_PATCH
 do_DELETE
+# RAW-domain denoise (docs/design/raw-denoise.md): the model-independent half, tested and
+# not wired to a step until a model's licence is confirmed.
+packed_bayer
+unpack_bayer
+linear_camera_rgb
+develop_linear
+apply_in_windows
