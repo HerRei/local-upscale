@@ -1139,8 +1139,20 @@ def test_a_request_that_may_not_run_tiles_is_answered_stale_after_the_idle_relea
     assert len(glass.commands) == 3
 
 
-def test_stale_ends_the_run_after_the_steps_that_do_not_need_tiles(harness, glass):
+def _models_on_cpu(monkeypatch, harness) -> None:
+    """The square takes a Mac's Reflections path, but LocalSR's own models run on the CPU, so
+    the test needs no Apple GPU (CI's macOS runners have none that PyTorch can use)."""
+    counted = harness.engine.load_model
+
+    def on_cpu(model_path, device_str, *args, **kwargs):
+        return counted(model_path, "cpu", *args, **kwargs)
+
+    monkeypatch.setattr(harness.engine, "load_model", on_cpu)
+
+
+def test_stale_ends_the_run_after_the_steps_that_do_not_need_tiles(monkeypatch, harness, glass):
     """A step before Reflections is answered; the run stops at Reflections."""
+    _models_on_cpu(monkeypatch, harness)
     stages = [_fix(harness.noise), _dereflect_stage(harness)]
     messages = harness.run(
         stages,
@@ -1169,14 +1181,7 @@ def test_the_dereflect_square_runs_the_runtime_with_no_engine_model_loaded(
         return original(*args, **kwargs)
 
     monkeypatch.setattr(dereflect, "run_tiles", recording)
-    # The square takes a Mac's Reflections path, but the upscaler runs on the CPU, so the
-    # test needs no Apple GPU (CI's macOS runners have none that PyTorch can use).
-    counted = harness.engine.load_model
-
-    def on_cpu(model_path, device_str, *args, **kwargs):
-        return counted(model_path, "cpu", *args, **kwargs)
-
-    monkeypatch.setattr(harness.engine, "load_model", on_cpu)
+    _models_on_cpu(monkeypatch, harness)
     stages = [_dereflect_stage(harness), _upscale(harness.up2)]
     first = harness.run(
         stages, device="mps", output_scale=2, region={"x": 40, "y": 30, "width": 192, "height": 192}
