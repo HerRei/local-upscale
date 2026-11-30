@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
 import av
@@ -90,6 +90,16 @@ def inverse_telecine_available() -> bool:
     return set(INVERSE_TELECINE_FILTERS) <= set(av.filter.filters_available)
 
 
+# A 3:2 pulldown turns 23.976 or 24 fps film into 29.97 or 30 fps video; Film's decimate
+# drops one frame in five, which is right only for frames at those rates.
+FILM_SOURCE_RATES = (Fraction(30000, 1001), Fraction(30))
+
+
+def is_film_rate(fps: float) -> bool:
+    """Whether frames come at 29.97 or 30 per second, within 0.1 %."""
+    return fps > 0 and any(abs(fps / float(rate) - 1) <= 0.001 for rate in FILM_SOURCE_RATES)
+
+
 @dataclass(frozen=True)
 class Deinterlace:
     """A job's deinterlace step, run on the decoder's own frames, where the field flags are.
@@ -99,7 +109,9 @@ class Deinterlace:
     ``film`` undoes a 3:2 pulldown: fieldmatch puts each film frame's two fields back
     together, bwdif deinterlaces what it could not match, and decimate drops the one
     repeated frame in every five, so 29.97 fps becomes 23.976 fps. (``detect`` is decided
-    before decoding, by :func:`check_scan`.)
+    before decoding, by :func:`check_scan`.) Two modes only the scan check picks: ``match``
+    pairs the fields like ``film`` but keeps every frame (fields that pair at a rate no
+    pulldown makes), and ``keep`` leaves every frame as decoded, flagged or not.
     """
 
     mode: str = "frame"
@@ -110,8 +122,10 @@ class Deinterlace:
         return Fraction({"field": 2, "film": Fraction(4, 5)}.get(self.mode, 1))
 
     def filter_chain(self, stream, first: av.VideoFrame) -> list[tuple[str, str]]:
-        """The filters this step runs, as (name, options)."""
-        if self.mode != "film":
+        """The filters this step runs, as (name, options); none for ``keep``."""
+        if self.mode == "keep":
+            return []
+        if self.mode not in {"film", "match"}:
             return [("bwdif", self.bwdif_options(stream, first))]
         parity = self.parity
         if parity == "auto" and not first.interlaced_frame:
@@ -119,11 +133,11 @@ class Deinterlace:
             parity = header if header in {"tff", "bff"} else "auto"
         # fieldmatch's own auto reads the frame's flag, and takes top first without one.
         order = {"tff": "tff", "bff": "bff"}.get(parity, "auto")
-        return [
+        chain = [
             ("fieldmatch", f"order={order}:combmatch=full"),
             ("bwdif", "mode=send_frame:parity=auto:deint=interlaced"),
-            ("decimate", "cycle=5"),
         ]
+        return [*chain, ("decimate", "cycle=5")] if self.mode == "film" else chain
 
     def bwdif_options(self, stream, first: av.VideoFrame) -> str:
         send = "send_field" if self.mode == "field" else "send_frame"
@@ -155,11 +169,13 @@ def display_frames(
     stands in for the container's frames when the caller has read some already.
     """
     graph = None
+    # A step that keeps the frames as they are also keeps them from the default bwdif.
+    untouched = deinterlace is not None and deinterlace.mode == "keep"
 
     for frame in container.decode(stream) if decoded is None else decoded:
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("video job cancelled")
-        if graph is None and (deinterlace is not None or frame.interlaced_frame):
+        if graph is None and not untouched and (deinterlace is not None or frame.interlaced_frame):
             chain = (
                 deinterlace.filter_chain(stream, frame)
                 if deinterlace is not None
@@ -226,6 +242,9 @@ class ScanCheck:
     combed: int
     progressive: int
     residual: float
+    # Film found from a repeated frame in every five rather than from paired fields: a
+    # pulldown that was field-matched already but not decimated.
+    duplicates: bool = False
 
     def as_dict(self) -> dict:
         return {
@@ -235,6 +254,7 @@ class ScanCheck:
             "combed": self.combed,
             "progressive": self.progressive,
             "residual": round(self.residual, 3),
+            "duplicates": self.duplicates,
         }
 
 
@@ -246,6 +266,12 @@ class ScanCheck:
 _MIN_DECIDED = 12
 _PROGRESSIVE_BELOW = 0.1
 _FILM_RESIDUAL_BELOW = 0.25
+# A field-matched pulldown that kept its repeated frames: the change from one frame to the
+# next drops to almost nothing (below a fifth of the clip's median change) once in five
+# frames, at the same place of the cycle, for at least two thirds of the cycles.
+_DUPLICATE_BELOW = 0.2
+_DUPLICATE_CADENCE = 0.8
+_DUPLICATE_SHARE = 2 / 3
 
 
 def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
@@ -265,6 +291,8 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
         },
     }
     verdicts: dict[str, list[tuple[str, str]]] = {name: [] for name in graphs}
+    changes: list[float] = []
+    previous = None
 
     def collect(name):
         for picture in _pull_all(graphs[name]):
@@ -282,13 +310,36 @@ def check_scan(frames: Iterable[av.VideoFrame], cancel_event=None) -> ScanCheck:
         if frame.width != first.width or frame.height != first.height:
             break
         frame.pts = number
+        # A quarter-size luma copy is enough to see a repeated frame.
+        luma = frame.to_ndarray(format="gray")[::4, ::4].astype(np.float32)
+        if previous is not None:
+            changes.append(float(np.abs(luma - previous).mean()))
+        previous = luma
         for name, graph in graphs.items():
             graph.push(frame)
             collect(name)
     for name, graph in graphs.items():
         graph.push(None)
         collect(name)
-    return _scan_verdict(verdicts)
+    found = _scan_verdict(verdicts)
+    if found.kind in {"progressive", "unknown"} and _repeats_every_fifth(changes):
+        return replace(found, kind="film", field_order="tff", duplicates=True)
+    return found
+
+
+def _repeats_every_fifth(changes: list[float]) -> bool:
+    """Whether one frame in every five repeats the one before it, at a fixed place."""
+    cycles = len(changes) // 5
+    moving = float(np.median(changes)) if changes else 0.0
+    if cycles < 4 or moving <= 0.5:
+        return False
+    repeats = [
+        number for number, change in enumerate(changes) if change < moving * _DUPLICATE_BELOW
+    ]
+    if not repeats:
+        return False
+    _place, count = Counter(number % 5 for number in repeats).most_common(1)[0]
+    return count / len(repeats) >= _DUPLICATE_CADENCE and count >= cycles * _DUPLICATE_SHARE
 
 
 def _filter_graph_without_rate(template: av.VideoFrame, chain: list[tuple[str, str]]):

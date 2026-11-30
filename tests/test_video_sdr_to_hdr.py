@@ -128,15 +128,43 @@ def test_an_eight_bit_format_is_refused_before_any_frame(tmp_path, codec, contai
     assert not (tmp_path / f"out.{container}").exists()
 
 
-def test_de_flicker_runs_on_the_sdr_frames_before_the_conversion(tmp_path):
+def test_de_flicker_runs_on_the_sdr_frames_before_the_conversion(tmp_path, monkeypatch):
+    from localsr.core import video_pipeline
+
+    deflickered, converted = [], []
+    real_deflicker = video_pipeline._deflicker_frames
+    real_convert = s.SdrToHdr.__call__
+
+    def record_deflicker(*args, **kwargs):
+        for frame in real_deflicker(*args, **kwargs):
+            deflickered.append(frame.rgb)
+            yield frame
+
+    def record_convert(self, rgb):
+        converted.append(rgb)
+        return real_convert(self, rgb)
+
+    monkeypatch.setattr(video_pipeline, "_deflicker_frames", record_deflicker)
+    monkeypatch.setattr(s.SdrToHdr, "__call__", record_convert)
     source = make_cfr(tmp_path / "in.webm", frames=6, fps=24)
     output = tmp_path / "out.mkv"
     run_job(source, output, "ffv1", "mkv", deflicker=True)
     context, _, _ = side_data(output)
     assert context.color_trc == 16
+    # De-flicker saw the 8-bit SDR frames, and the conversion took exactly what it gave out.
+    assert len(deflickered) == len(converted) == 6
+    assert all(frame.dtype == np.uint8 for frame in deflickered)
+    assert all(a is b for a, b in zip(deflickered, converted, strict=True))
 
 
-def test_an_hdr_source_is_kept_and_noted():
+@pytest.mark.parametrize(
+    "hdr_mode,note",
+    [
+        ("preserve", "Already HDR · kept as it is"),
+        ("tone_map", "Already HDR · SDR to HDR skipped, saved as SDR as set"),
+    ],
+)
+def test_an_hdr_source_is_noted_as_what_is_written(hdr_mode, note):
     from types import SimpleNamespace
 
     from localsr.core import video_pipeline
@@ -149,13 +177,45 @@ def test_an_hdr_source_is_kept_and_noted():
         external_ffmpeg=None,
         container="mkv",
         device_str="cpu",
+        hdr_mode=hdr_mode,
     )
     sdr = SimpleNamespace(hdr_format="")
     assert isinstance(video_pipeline._sdr_to_hdr_converter(config, sdr, engine), s.SdrToHdr)
     assert notes == []
     hdr = SimpleNamespace(hdr_format="HLG")
     assert video_pipeline._sdr_to_hdr_converter(config, hdr, engine) is None
-    assert notes == ["Already HDR · kept as it is"]
+    assert notes == [note]
+
+
+@pytest.mark.parametrize(
+    "source_hdr,hdr_mode,expected",
+    [
+        ("", "tone_map", "preserve"),
+        ("HLG", "tone_map", "tone_map"),
+        ("PQ", "preserve", "preserve"),
+    ],
+)
+def test_automatic_picks_for_what_is_written(monkeypatch, source_hdr, hdr_mode, expected):
+    from types import SimpleNamespace
+
+    from localsr.core import video_pipeline
+
+    monkeypatch.setattr(
+        video_pipeline,
+        "probe_video",
+        lambda *args, **kwargs: SimpleNamespace(hdr_format=source_hdr),
+    )
+    assert video_pipeline.export_hdr_mode("clip.mkv", None, hdr_mode, True) == expected
+    assert video_pipeline.export_hdr_mode("clip.mkv", None, hdr_mode, False) == hdr_mode
+
+
+def test_a_stage_named_by_kind_counts_as_sdr_to_hdr():
+    from localsr.worker.server import _converts_to_hdr
+
+    assert _converts_to_hdr([{"kind": "sdr_to_hdr"}])
+    assert _converts_to_hdr([{"step": "sdr_to_hdr"}])
+    assert not _converts_to_hdr([{"kind": "upscale"}, {"step": "deinterlace"}])
+    assert not _converts_to_hdr("not a list")
 
 
 def hdr_master(tmp_path, metadata):

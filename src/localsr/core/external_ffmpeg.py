@@ -429,16 +429,22 @@ def decodable_source(
 
 @contextmanager
 def first_frame_source(
-    path: str, *, ffmpeg: ExternalFFmpeg, temporary_directory: str | None = None
+    path: str,
+    *,
+    ffmpeg: ExternalFFmpeg,
+    temporary_directory: str | None = None,
+    frames: int = 1,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[str]:
-    """Create a one-frame lossless intermediate for probing an undecodable video."""
+    """Create a lossless intermediate of the first ``frames`` frames (no sound) for probing
+    or checking an undecodable video."""
     directory = tempfile.mkdtemp(prefix="localsr-probe-", dir=temporary_directory)
     try:
         intermediate = Path(directory) / "frame.mkv"
         _run(
             ffmpeg,
-            _intermediate_arguments(path, intermediate, video=True, frames=1),
-            cancel_event=None,
+            _intermediate_arguments(path, intermediate, video=True, frames=frames),
+            cancel_event=cancel_event,
             stage="video probe",
         )
         yield str(intermediate)

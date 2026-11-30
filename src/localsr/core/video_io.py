@@ -541,6 +541,30 @@ def check_video_scan(
         )
 
 
+def frame_rate_from_timestamps(path: str | StreamedVideo, packets: int = 64) -> float | None:
+    """Frames per second from the first packets' own timestamps, or None when they do not
+    tell (a streamed source, too few packets). A stream's nominal rate can say 29.97 while
+    its frames come at 23.976, as soft-telecined files do."""
+    if isinstance(path, StreamedVideo):
+        return None
+    stamps = []
+    with av.open(str(path), options={"protocol_whitelist": "file"}) as container:
+        stream = container.streams.video[0]
+        for packet in container.demux(stream):
+            if packet.pts is not None and packet.time_base is not None:
+                stamps.append(packet.pts * packet.time_base)
+            if len(stamps) >= packets:
+                break
+    stamps = sorted(set(stamps))
+    # Frames stored ahead of their place (B-frames) leave gaps among the last packets read:
+    # keep the first three quarters, which are complete.
+    stamps = stamps[: len(stamps) * 3 // 4]
+    if len(stamps) < 9:
+        return None
+    # Over the whole span, so a container's millisecond rounding does not move the rate.
+    return (len(stamps) - 1) / float(stamps[-1] - stamps[0])
+
+
 def _timed_frames(
     frames,
     stream,

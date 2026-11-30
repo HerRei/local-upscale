@@ -340,7 +340,7 @@ def _build_deinterlace_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -
     mode = stage.params.get("mode", "frame")
     parity = stage.params.get("parity", "auto")
     field_order = getattr(ctx, "field_order", "unknown")
-    if mode in {"film", "detect"}:
+    if mode in {"film", "detect", "match", "keep"}:
         # These need the decoder's frame rate and run where the video is decoded
         # (video_normalization.display_frames); frames from anywhere else are refused.
         def decoded_only(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:

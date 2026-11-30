@@ -808,6 +808,7 @@ class ScanCheckInfo:
     combed: int = 0
     progressive: int = 0
     residual: float = 0.0
+    duplicates: bool = False
     reason: str = ""
 
     def to_json(self) -> str:

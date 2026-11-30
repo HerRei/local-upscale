@@ -115,13 +115,21 @@ key leaves `creativity`, the tile size and the halo out and counts the model's o
   `Deinterlace.frames_per_source_frame` 4/5, so the job's rate, frame count and trim indices
   follow). `detect` runs the scan check (`check_scan` in `core/video_normalization.py`: idet on
   the first 120 decoded frames, and again after fieldmatch in either field order) and runs
-  `film`, `frame` in the order it found, or nothing, with a note (`_scan_step` in
-  `video_pipeline.py`). The job passes the resolved step to the frame chain, which refuses a
-  `film` or `detect` frame it did not decode itself. Both modes need FFmpeg's `fieldmatch`,
+  `film`, `frame` in the order it found, or `keep`, with a note (`_scan_step` in
+  `video_pipeline.py`). `keep` leaves every frame as decoded, also frames flagged interlaced
+  that the decoder's default bwdif would otherwise rebuild. A repeated frame once in every
+  five (a pulldown that was field-matched but not decimated) also counts as film. `film` runs
+  only on frames at 29.97 or 30 fps, by the stream's rate and by the first packets'
+  timestamps (`frame_rate_from_timestamps`); an explicit `film` elsewhere is refused, and
+  `detect` then runs `match` (fieldmatch and bwdif, no decimate) instead. The job passes the
+  resolved step to the frame chain, which refuses a `film`, `detect`, `match` or `keep` frame
+  it did not decode itself. Both modes need FFmpeg's `fieldmatch`,
   `decimate` and `idet` (`packaging/ffmpeg/codec-policy.json`); the engine lists
   `video_inverse_telecine` only when its media runtime has them, and the same feature answers
   `scan_check_request` (protocol README) for the Scan row before a start
-  (`desktop/src-tauri/src/scan_check.rs`, command `scan_check(media_id)`).
+  (`desktop/src-tauri/src/scan_check.rs`, command `scan_check(media_id)`). The worker converts
+  only the first 120 frames, without sound, of a video its runtime cannot decode, and stops
+  the check after `SCAN_CHECK_SECONDS` (60 s, inside the host's 90 s wait).
 - `sdr_to_hdr` (SDR to HDR, phase `grade`, order 20, video only, engine feature
   `video_sdr_to_hdr`) runs on the finished SDR frames, after the main model, Faces, De-flicker,
   added frames and slow motion, so every SDR-only step still sees SDR. The host sends it after
@@ -132,4 +140,7 @@ key leaves `creativity`, the tile size and the halo out and counts the model's o
   mid-tones and skin keep their level (`core/sdr_to_hdr.py`). The export must be 10-bit
   (Automatic picks one); a PQ export carries HDR10 static metadata (`HdrMetadata`): SVT-AV1 the
   mastering display, x265 and the macOS helper also the MaxCLL/MaxFALL measured while the
-  lossless master was written. A source that is already HDR is kept, with a note.
+  lossless master was written. A source that is already HDR skips the step, with a note that
+  says what is written: kept as HDR under `hdr_mode` `preserve`, saved as SDR otherwise; the
+  Automatic format picks for that (`export_hdr_mode`). The worker finds the step by `step`
+  or by `kind` (`_converts_to_hdr`).

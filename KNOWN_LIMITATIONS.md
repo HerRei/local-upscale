@@ -57,10 +57,13 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   first 120 frames (about four seconds): a video that opens on a still title says
   "unclear" and is kept as it is, and one that mixes film and video later on is treated
   as what its start is. Film (inverse telecine) undoes a regular 3:2 pulldown to
-  23.976 fps; a broken cadence (edits made after the pulldown) leaves a few frames
-  deinterlaced instead of matched, and 2:2 or other pulldowns are not undone. A video
-  only your FFmpeg decodes is not checked before the start (it would be converted
-  whole); the job's own check still runs. On macOS, a clip the system decoder opens
+  23.976 fps, and runs only on frames at 29.97 or 30 fps (by the file's rate and its
+  timestamps); a broken cadence (edits made after the pulldown) leaves a few frames
+  deinterlaced instead of matched. At other rates the check pairs fields that match but
+  drops no frame, and 2:2 or other pulldowns are not undone. A pulldown that was
+  field-matched already but kept its repeated frame (one in five) is found as film from
+  that repeat. A video LocalSR cannot decode is checked on its first 120 frames, which
+  the system codecs or your FFmpeg convert first; a check stops after 60 s. On macOS, a clip the system decoder opens
   carries no field flags, so Double rate there assumes top field first: set the order
   by hand if motion jumps back and forth. DVD menus, disc images and encrypted media are
   out of scope.
@@ -138,7 +141,8 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   only (its encoder starts before the light levels are known); VP9 and FFV1 carry the
   BT.2020/PQ colour tags only. HEVC through your FFmpeg gets the metadata from x265 only,
   not from a hardware encoder. HLG export on macOS is tagged Dolby Vision 8.4 by the
-  system encoder. A video that is already HDR is kept as it is.
+  system encoder. A video that is already HDR skips the step: it stays HDR when HDR is
+  kept, and is saved as SDR when the HDR setting converts to SDR.
 - NAFNet can produce unstable results on some scanned documents and, seen once,
   on a noisy photo; SPAN can on some periodic high-contrast patterns. LocalSR
   detects this. For NAFNet it first retries the failing region on a wider crop,

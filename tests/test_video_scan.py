@@ -272,19 +272,172 @@ def test_the_worker_answers_a_scan_check(clips, monkeypatch):
     assert messages[-1].reason
 
 
-def test_a_video_only_ffmpeg_decodes_is_not_converted_for_the_check(tmp_path, monkeypatch):
+def test_a_video_the_runtime_cannot_decode_is_checked_on_its_first_frames_only(
+    clips, tmp_path, monkeypatch
+):
+    from contextlib import contextmanager
+
     from localsr.core import external_ffmpeg, media_bridge
 
-    path = tmp_path / "clip.wmv"
+    path = tmp_path / "clip.ts"
     path.write_bytes(b"0" * 64)
+    asked = {}
+
+    @contextmanager
+    def first_frames(source, **options):
+        asked.update(options, source=source)
+        yield str(clips["film"])
+
     monkeypatch.setattr(
         external_ffmpeg, "plan_source", lambda *a, **k: SimpleNamespace(video_decodable=False)
     )
-    monkeypatch.setattr(media_bridge, "load_media_bridge", lambda _path: None)
+    monkeypatch.setattr(media_bridge, "load_media_bridge", lambda _path: object())
+    monkeypatch.setattr(media_bridge, "first_frame_source", first_frames)
     messages = []
     monkeypatch.setattr(server_module, "send_message", messages.append)
     WorkerServer()._answer_scan_check({"request_id": 3, "media_path": str(path)})
-    assert (messages[-1].scan, messages[-1].reason) == ("unknown", "needs_conversion")
+    assert (messages[-1].scan, messages[-1].field_order) == ("film", "tff")
+    # Only the frames the check reads are converted, without the soundtrack.
+    assert asked["source"] == str(path) and asked["frames"] == 120
+    assert asked["cancel_event"] is not None
+
+
+def test_a_scan_check_that_takes_too_long_answers_unknown(clips, monkeypatch):
+    import time
+
+    from localsr.core import video_io
+
+    def endless(path, cancel_event=None):
+        while not cancel_event.is_set():
+            time.sleep(0.01)
+        raise InterruptedError("stopped")
+
+    monkeypatch.setattr(server_module, "SCAN_CHECK_SECONDS", 0.2)
+    monkeypatch.setattr(video_io, "check_video_scan", endless)
+    messages = []
+    monkeypatch.setattr(server_module, "send_message", messages.append)
+    started = time.monotonic()
+    WorkerServer()._answer_scan_check({"request_id": 4, "media_path": str(clips["film"])})
+    assert time.monotonic() - started < 5
+    assert (messages[-1].scan, messages[-1].reason) == ("unknown", "timed out")
+
+
+def test_film_runs_only_on_29_97_or_30_fps(tmp_path):
+    pal = write(tmp_path / "pal.mkv", pulldown(FILM), Fraction(25))
+    with pytest.raises(ValueError, match="29.97 or 30 fps"):
+        job(pal, tmp_path / "out.mkv", {"mode": "film"})
+    # The scan check may find fields that pair, but at 25 fps nothing is decimated.
+    notes = job(pal, tmp_path / "detect.mkv", {"mode": "detect"})
+    assert "back to" not in notes
+    assert len(list(decode_timed_frames(str(tmp_path / "detect.mkv")))) == 125
+
+
+def test_film_refuses_frames_already_at_the_film_cadence(tmp_path):
+    """Frames 1/23.976 s apart in a stream that says 29.97 fps: nothing to drop."""
+    path = tmp_path / "cadence.mkv"
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("ffv1", rate=NTSC)
+        stream.width, stream.height, stream.pix_fmt = 192, 144, "yuv444p"
+        stream.time_base = Fraction(1, 24000)
+        for index, pixels in enumerate(FILM[:60]):
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24")
+            frame.pts, frame.time_base = index * 1001, Fraction(1, 24000)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    with pytest.raises(ValueError, match="29.97 or 30 fps"):
+        job(path, tmp_path / "out.mkv", {"mode": "film"})
+
+
+def flagged(path, frames, order="tff"):
+    """MPEG-2 with every frame flagged interlaced (``order`` first), whatever it shows."""
+    with av.open(str(path), "w", format="matroska") as output:
+        stream = output.add_stream("mpeg2video", rate=NTSC)
+        stream.width, stream.height, stream.pix_fmt = 192, 144, "yuv420p"
+        stream.codec_context.options = {"flags": "+ilme+ildct", "qscale": "2"}
+        graph = av.filter.Graph()
+        source = graph.add_buffer(width=192, height=144, format="yuv420p", time_base=1 / NTSC)
+        setfield = graph.add("setfield", order)
+        sink = graph.add("buffersink")
+        source.link_to(setfield)
+        setfield.link_to(sink)
+        graph.configure()
+        for index, pixels in enumerate(frames):
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24").reformat(format="yuv420p")
+            frame.pts, frame.time_base = index, 1 / NTSC
+            graph.push(frame)
+            for packet in stream.encode(graph.pull()):
+                output.mux(packet)
+        for packet in stream.encode():
+            output.mux(packet)
+    return path
+
+
+def luma(rgb):
+    return rgb.astype(float) @ np.array([0.299, 0.587, 0.114])
+
+
+def test_detect_passes_flagged_progressive_frames_through(tmp_path):
+    source = flagged(tmp_path / "psf.mkv", FILM[:60])
+    with av.open(str(source)) as container:
+        assert all(frame.interlaced_frame for frame in container.decode(container.streams.video[0]))
+    # Decoding as the file is, with no bwdif on the flagged frames.
+    as_decoded = [
+        luma(f.rgb) for f in decode_timed_frames(str(source), deinterlace=Deinterlace("keep"))
+    ]
+    output = tmp_path / "out.mkv"
+    assert "Not interlaced · kept as it is" in job(source, output, {"mode": "detect"})
+    written = [luma(f.rgb) for f in decode_timed_frames(str(output))]
+    assert len(written) == len(as_decoded)
+    # Only the 4:2:0 re-encode differs (0.36 levels); bwdif rebuilding every other row
+    # put this clip 1.2 levels away.
+    assert max(np.abs(a - b).mean() for a, b in zip(written, as_decoded, strict=True)) < 0.6
+
+
+def test_keep_decodes_flagged_frames_exactly_as_they_are(tmp_path):
+    from localsr.core.video_io import _frame_rgb
+
+    source = flagged(tmp_path / "psf.mkv", FILM[:20])
+    with av.open(str(source)) as container:
+        stream = container.streams.video[0]
+        plain = [_frame_rgb(stream, frame, "reject") for frame in container.decode(stream)]
+    kept = [f.rgb for f in decode_timed_frames(str(source), deinterlace=Deinterlace("keep"))]
+    assert len(kept) == len(plain)
+    for a, b in zip(kept, plain, strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
+def duplicated_cadence(film):
+    """29.97p of 23.976 film whose pulldown was already field-matched: every fifth frame
+    repeats the one before it (A B C D D)."""
+    out = []
+    for i in range(0, len(film) - 3, 4):
+        a, b, c, d = film[i : i + 4]
+        out += [a, b, c, d, d.copy()]
+    return out
+
+
+def test_detect_finds_film_in_a_duplicated_frame_cadence(tmp_path):
+    source = write(tmp_path / "dups.mkv", duplicated_cadence(FILM))
+    found = check_video_scan(str(source))
+    assert (found.kind, found.duplicates) == ("film", True)
+    output = tmp_path / "out.mkv"
+    assert "Film found · back to 23.976 fps" in job(source, output, {"mode": "detect"})
+    frames = list(decode_timed_frames(str(output)))
+    assert len(frames) == len(FILM)
+    for index, frame in enumerate(frames):
+        errors = [np.abs(frame.rgb.astype(int) - o.astype(int)).mean() for o in FILM]
+        assert int(np.argmin(errors)) == index
+
+
+def test_a_deinterlaced_double_rate_intermediate_passes_through(tmp_path):
+    """Progressive 59.94p made from interlaced video (as QTGMC leaves it): untouched."""
+    source = write(tmp_path / "double.mkv", scene(120, step=3), Fraction(60000, 1001))
+    assert check_video_scan(str(source)).kind == "progressive"
+    output = tmp_path / "out.mkv"
+    assert "Not interlaced · kept as it is" in job(source, output, {"mode": "detect"})
+    assert len(list(decode_timed_frames(str(output)))) == 120
 
 
 def test_the_shipped_media_runtime_policy_lists_the_filters():
@@ -303,3 +456,23 @@ def test_a_scan_check_that_cannot_read_the_frames_keeps_the_video(clips, tmp_pat
     output = tmp_path / "out.mkv"
     assert "Scan unclear · kept as it is" in job(clips["film"], output, {"mode": "detect"})
     assert len(list(decode_timed_frames(str(output)))) == 125
+
+
+def test_the_film_rate_is_read_from_reordered_timestamps_too(tmp_path):
+    """B-frames reach the demuxer ahead of their place; the rate must not drift for that."""
+    from localsr.core.video_io import frame_rate_from_timestamps
+
+    path = tmp_path / "bframes.mkv"
+    with av.open(str(path), "w", format="matroska") as output:
+        stream = output.add_stream("mpeg2video", rate=NTSC)
+        stream.width, stream.height, stream.pix_fmt = 192, 144, "yuv420p"
+        stream.codec_context.options = {"bf": "2", "qscale": "2"}
+        for index, pixels in enumerate(duplicated_cadence(FILM)):
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24").reformat(format="yuv420p")
+            frame.pts, frame.time_base = index, 1 / NTSC
+            for packet in stream.encode(frame):
+                output.mux(packet)
+        for packet in stream.encode():
+            output.mux(packet)
+    assert frame_rate_from_timestamps(str(path)) == pytest.approx(30000 / 1001, rel=0.001)
+    assert "Film found · back to 23.976 fps" in job(path, tmp_path / "out.mkv", {"mode": "detect"})

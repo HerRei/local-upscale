@@ -200,6 +200,8 @@ def _video_engines() -> list[str]:
     return engines
 
 
+# The longest a scan check may take, well inside the host's 90 s wait (scan_check.rs).
+SCAN_CHECK_SECONDS = 60.0
 # The video step that runs on the finished frames, after the main model (core/sdr_to_hdr.py).
 SDR_TO_HDR_STEP = "sdr_to_hdr"
 # The most photos one batch request carries; the desktop sends at most this many.
@@ -284,6 +286,29 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
             if hasattr(cv2, "FaceDetectorYN"):
                 features.extend(["face_detection", "face_aware"])
     return features
+
+
+def _converts_to_hdr(raw_stages) -> bool:
+    """Whether a video request's stages hold SDR to HDR, named by ``step`` or by ``kind``."""
+    from localsr.core.steps import STEPS, resolve_step
+
+    if not isinstance(raw_stages, list):
+        return False
+    for stage in raw_stages:
+        if not isinstance(stage, dict):
+            continue
+        try:
+            step = resolve_step(
+                str(stage.get("kind") or ""),
+                fix=stage.get("fix"),
+                step_id=stage.get("step"),
+                steps=STEPS,
+            )
+        except ValueError:
+            continue
+        if step.id == SDR_TO_HDR_STEP:
+            return True
+    return False
 
 
 DEVICE_LOST_EXIT_CODE = 75
@@ -753,8 +778,9 @@ class WorkerServer:
             send_message(ModelSpeeds(request_id=request_id, speeds=speeds))
 
     def _answer_scan_check(self, data: Any) -> None:
-        """The scan check of one video (core/video_normalization.check_scan). A video only the
-        user's FFmpeg decodes would first be converted whole, so it answers ``unknown``."""
+        """The scan check of one video (core/video_normalization.check_scan). A video the
+        runtime cannot decode is converted for its first frames only, without sound, and
+        the whole check stops after SCAN_CHECK_SECONDS, inside the host's wait."""
         request_id = data.get("request_id") if isinstance(data, dict) else None
         request_id = request_id if isinstance(request_id, int) and request_id > 0 else 0
         media_path = data.get("media_path") if isinstance(data, dict) else None
@@ -766,31 +792,33 @@ class WorkerServer:
             if request_id:
                 send_message(ScanCheckInfo(request_id, media_path, "unknown", reason=str(error)))
             return
+        import localsr.core.media_bridge as media_bridge
+        import localsr.core.video_io as video_io
         from localsr.core.external_ffmpeg import plan_source
-        from localsr.core.media_bridge import decodable_source, load_media_bridge
-        from localsr.core.system_codecs import SystemCodecs
-        from localsr.core.video_io import check_video_scan
+        from localsr.core.video_normalization import SCAN_CHECK_FRAMES
 
+        deadline = threading.Event()
+        timer = threading.Timer(SCAN_CHECK_SECONDS, deadline.set)
+        timer.daemon = True
+        timer.start()
         try:
             if plan_source(media_path, "mkv").video_decodable:
-                found = check_video_scan(media_path)
+                found = video_io.check_video_scan(media_path, deadline)
             else:
-                bridge = load_media_bridge(data.get("external_ffmpeg"))
-                provider = bridge.source_provider(media_path) if bridge is not None else None
-                if not isinstance(provider, SystemCodecs):
-                    send_message(
-                        ScanCheckInfo(request_id, media_path, "unknown", reason="needs_conversion")
-                    )
-                    return
-                # The system codecs decode it as the check reads it.
-                with decodable_source(media_path, ffmpeg=provider, stream_video=True) as (
-                    frame_source,
-                    _audio,
-                ):
-                    found = check_video_scan(frame_source)
+                bridge = media_bridge.load_media_bridge(data.get("external_ffmpeg"))
+                with media_bridge.first_frame_source(
+                    media_path,
+                    ffmpeg=bridge,
+                    frames=SCAN_CHECK_FRAMES,
+                    cancel_event=deadline,
+                ) as first_frames:
+                    found = video_io.check_video_scan(first_frames, deadline)
         except Exception as error:  # noqa: BLE001 - every failure is answered
-            send_message(ScanCheckInfo(request_id, media_path, "unknown", reason=str(error)))
+            reason = "timed out" if deadline.is_set() else str(error)
+            send_message(ScanCheckInfo(request_id, media_path, "unknown", reason=reason))
             return
+        finally:
+            timer.cancel()
         send_message(ScanCheckInfo(request_id, media_path, **found.as_dict()))
 
     def _run_patch(self, data: dict) -> None:
@@ -2368,18 +2396,22 @@ class WorkerServer:
             seedvr2_runtime_issue,
         )
 
-        raw_stages = data.get("stages")
-        converts_to_hdr = isinstance(raw_stages, list) and any(
-            isinstance(stage, dict) and stage.get("step") == SDR_TO_HDR_STEP for stage in raw_stages
-        )
+        converts_to_hdr = _converts_to_hdr(data.get("stages"))
         if data.get("video_codec") == "auto":
             from localsr.core.media_bridge import automatic_video_codec, load_media_bridge
+            from localsr.core.video_pipeline import export_hdr_mode
 
+            bridge = load_media_bridge(data.get("external_ffmpeg"))
             codec = automatic_video_codec(
-                load_media_bridge(data.get("external_ffmpeg")),
+                bridge,
                 str(data.get("container", "mp4")),
-                # SDR to HDR writes HDR, so Automatic picks an HDR export.
-                "preserve" if converts_to_hdr else str(data.get("hdr_mode", "reject")),
+                # SDR to HDR on an SDR source writes HDR, so Automatic picks an HDR export.
+                export_hdr_mode(
+                    str(data.get("video_path", "")),
+                    bridge,
+                    str(data.get("hdr_mode", "reject")),
+                    converts_to_hdr,
+                ),
             )
             data = {**data, "video_codec": codec, "_automatic_codec": True}
             send_message(LogMessage(level="info", message=f"Automatic video format: {codec}"))
@@ -2799,7 +2831,6 @@ DEFERRED_IMPORTS = (
     "localsr.core.onnx_runtime",
     "localsr.core.repair",
     "localsr.core.steps",
-    "localsr.core.system_codecs",
     "localsr.core.video_engines",
     "localsr.core.video_io",
     "localsr.core.video_memory",

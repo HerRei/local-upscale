@@ -41,12 +41,18 @@ from .video_io import (
     count_video_frames,
     decode_timed_frames,
     encode_video,
+    frame_rate_from_timestamps,
     probe_video,
     selected_frame_count,
     validate_hdr_encoder,
     written_seconds,
 )
-from .video_normalization import Deinterlace, ScanCheck, inverse_telecine_available
+from .video_normalization import (
+    Deinterlace,
+    ScanCheck,
+    inverse_telecine_available,
+    is_film_rate,
+)
 
 
 def _prefetch(items, depth: int):
@@ -287,7 +293,12 @@ def run_video_job(
             video_codec=automatic_video_codec(
                 config.external_ffmpeg,
                 config.container,
-                "preserve" if config.sdr_to_hdr is not None else config.hdr_mode,
+                export_hdr_mode(
+                    config.video_path,
+                    config.external_ffmpeg,
+                    config.hdr_mode,
+                    config.sdr_to_hdr is not None,
+                ),
             ),
         )
 
@@ -519,7 +530,27 @@ _SCAN_NOTES = {
     "interlaced": "Interlaced found · deinterlaced",
     "progressive": "Not interlaced · kept as it is",
     "unknown": "Scan unclear · kept as it is",
+    "match": "Fields pair like film at {fps} fps · matched, every frame kept",
 }
+
+
+def _film_rate_issue(config: VideoJobConfig, probe) -> str:
+    """Why Film cannot run on this video, or "" when it can: its frames must come at 29.97
+    or 30 fps by the stream's rate and by their own timestamps."""
+    rates = [probe.fps]
+    try:
+        measured = frame_rate_from_timestamps(config.video_path)
+    except (av.FFmpegError, OSError, ValueError):
+        measured = None
+    if measured is not None:
+        rates.append(measured)
+    wrong = next((rate for rate in rates if not is_film_rate(rate)), None)
+    if wrong is None:
+        return ""
+    return (
+        "Film undoes a 3:2 pulldown, which needs frames at 29.97 or 30 fps; this video's "
+        f"frames come at {wrong:.3f} fps. Choose Deinterlace instead."
+    )
 
 
 def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterlace | None:
@@ -543,6 +574,8 @@ def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterla
             "This LocalSR build cannot undo a pulldown: its media runtime lacks FFmpeg's "
             "fieldmatch, decimate and idet filters."
         )
+    if mode == "film" and (issue := _film_rate_issue(config, probe)):
+        raise ValueError(issue)
     if mode == "detect":
         try:
             found = check_video_scan(config.video_path, cancel_event)
@@ -552,16 +585,41 @@ def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterla
         if found.kind == "unknown" and probe.field_order in {"tff", "bff"}:
             # Too little movement to tell: the file's own flags decide, as without a check.
             return Deinterlace("frame", parity)
-        rate = f"{probe.fps * 4 / 5:.3f}".rstrip("0").rstrip(".")
-        note(_SCAN_NOTES[found.kind].format(rate=rate))
-        if found.kind not in {"film", "interlaced"}:
-            return None
         chosen_parity = found.field_order if parity == "auto" else parity
-        return Deinterlace("film" if found.kind == "film" else "frame", chosen_parity)
+        kind = found.kind
+        if kind == "film" and _film_rate_issue(config, probe):
+            # Fields that pair at a rate no pulldown makes: pair them, drop nothing. A
+            # repeated frame alone at such a rate is left as it is.
+            kind = "progressive" if found.duplicates else "match"
+        fps = f"{probe.fps:.3f}".rstrip("0").rstrip(".")
+        rate = f"{probe.fps * 4 / 5:.3f}".rstrip("0").rstrip(".")
+        note(_SCAN_NOTES[kind].format(rate=rate, fps=fps))
+        if kind == "interlaced":
+            return Deinterlace("frame", chosen_parity)
+        if kind in {"film", "match"}:
+            return Deinterlace(kind, chosen_parity)
+        # Progressive (or unclear without flags): the frames stay exactly as decoded, also
+        # those a file flags interlaced, which the default bwdif would otherwise rebuild.
+        return Deinterlace("keep")
     if mode != "film" and parity == "auto" and probe.field_order == "progressive":
         note("Already progressive · kept as it is")
         return None
     return Deinterlace(mode, parity)
+
+
+def export_hdr_mode(path, external_ffmpeg, hdr_mode: str, converts_to_hdr: bool) -> str:
+    """The HDR handling the export will really have, for the Automatic format's pick.
+
+    SDR to HDR on an SDR source writes HDR (``preserve``); on a source that is already HDR
+    the step is skipped and the job's own ``hdr_mode`` decides.
+    """
+    if not converts_to_hdr:
+        return hdr_mode
+    try:
+        source_hdr = probe_video(path, external_ffmpeg).hdr_format
+    except Exception:  # noqa: BLE001 - the job's own probe reports an unreadable source
+        source_hdr = ""
+    return hdr_mode if source_hdr else "preserve"
 
 
 def _sdr_to_hdr_converter(config: VideoJobConfig, probe, engine) -> SdrToHdr | None:
@@ -571,7 +629,13 @@ def _sdr_to_hdr_converter(config: VideoJobConfig, probe, engine) -> SdrToHdr | N
     if probe.hdr_format:
         add_note = getattr(engine, "add_note", None)
         if callable(add_note):
-            add_note("Already HDR · kept as it is")
+            # The source's HDR is kept only when the job preserves HDR; otherwise it is
+            # tone-mapped to SDR as the job says, and the step has nothing to do either way.
+            add_note(
+                "Already HDR · kept as it is"
+                if config.hdr_mode == "preserve"
+                else "Already HDR · SDR to HDR skipped, saved as SDR as set"
+            )
         return None
     if config.video_codec in {"h264", "prores"}:
         raise ValueError(
