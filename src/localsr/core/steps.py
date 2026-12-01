@@ -332,6 +332,41 @@ STEPS: tuple[StepDefinition, ...] = (
         ),
     ),
     StepDefinition(
+        # Faces (0.7.0): after the main model, each face is found, aligned to a 512 px square,
+        # restored by LocalSR's own face model and pasted back as the change only (core/faces).
+        # It takes the `grade` phase, since a step of phase `face` is not one a job adds by id
+        # (Faces' older fused stage, `face_restore` above, is kept for saved recipes), so a job adds it
+        # by id like Low light and the host places it after the primary. Order 1 makes it the first step
+        # after the main model, which is the order of the Finish list. On a video it runs on every frame,
+        # SDR only (core/faces/video.py).
+        id="faces",
+        media=("image", "video"),
+        phase="grade",
+        order=1,
+        needs_model=True,
+        in_image_pipeline=True,
+        label="Faces",
+        stage_label="Restoring faces",
+        required_feature="image_faces",
+        model_task="face_recovery",
+        parameters=(
+            # How much of the model's change reaches the face: 0 leaves it as it is, 1 is the
+            # model's whole result (what a request without the parameter gets, as a fix's strength).
+            # The window starts the slider at `ui_default`, a placeholder until the real model's
+            # blind comparison sets it.
+            StepParameter(
+                name="strength",
+                kind="number",
+                default=1.0,
+                minimum=0.0,
+                maximum=1.0,
+                ui_minimum=0.0,
+                ui_maximum=1.0,
+                ui_default=0.7,
+            ),
+        ),
+    ),
+    StepDefinition(
         id="deflicker",
         media=("video",),
         phase="temporal",
@@ -583,8 +618,9 @@ STEPS: tuple[StepDefinition, ...] = (
         # has nothing to protect the text from, so the step does nothing there. A stage's
         # `mask_path` is the user's edit of the detected mask, not a compositing mask. Order 2
         # puts it before Dehalo and Natural sharpen, which then finish the lettering like the
-        # rest of the picture, and keeps it the first step after the main model, which its
-        # in-place route (image_job.py `_run_text_in_place`) needs.
+        # rest of the picture. Its in-place route (image_job.py `_run_text_in_place`) needs it to
+        # be the first step after the main model, so a job that also ticks Faces (order 1) runs
+        # it through the usual route instead.
         id="text",
         media=("image",),
         phase="grade",

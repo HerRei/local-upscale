@@ -59,6 +59,8 @@ class ModelPurpose(StrEnum):
     LOWLIGHT = "lowlight"
     # Finds the lines of text in a photo (Text, Labs); never a fix, upscaler or preset choice.
     TEXT = "text"
+    # Restores aligned face crops (Faces); never a fix, upscaler or preset choice.
+    FACE_RECOVERY = "face_recovery"
 
 
 class QualityTier(IntEnum):
@@ -198,31 +200,33 @@ class CatalogModel:
         return license_url_for(self.license_name)
 
 
-# The detector is infrastructure for the optional face-aware path rather than
-# a Spandrel restoration checkpoint, so it deliberately stays out of
-# MODEL_CATALOG and the user-facing model picker.  It is fetched only when a
-# face-aware job is requested and is subjected to the same HTTPS, size, hash,
-# partial-download, and atomic-install policy as restoration models.
+# The face detector and landmarks are infrastructure for Faces rather than a Spandrel checkpoint,
+# so they deliberately stay out of MODEL_CATALOG and the user-facing model picker. They are
+# the two networks of Google's Face Landmarker bundle (a zip: BlazeFace short-range detector and
+# the 478-point face mesh), Apache-2.0, trained by Google on consented smartphone images (the
+# model cards state it, docs/model-licenses.md). They are fetched only when a face job runs and
+# are subject to the same HTTPS, size, hash, partial-download and atomic-install policy as
+# restoration models. The URL carries the bundle's version (`1`), which Google does not rewrite.
 FACE_DETECTOR_MODEL = CatalogModel(
-    model_id="yunet_face_detector_2023mar",
-    name="YuNet Face Detector (2023mar)",
-    filename="face_detection_yunet_2023mar.onnx",
-    description="Small CPU face detector used to build feathered restoration masks.",
-    size_bytes=232_589,
-    sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+    model_id="face_landmarker_bundle",
+    name="Face Landmarker bundle",
+    filename="face_landmarker.task",
+    description="Small CPU face detector and landmarks that find and align the faces to restore.",
+    size_bytes=3_758_596,
+    sha256="64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff",
     download_url=(
-        "https://github.com/opencv/opencv_zoo/raw/f12e12798e8314f7c074a6656816c048dcc95b7a/"
-        "models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+        "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/"
+        "float16/1/face_landmarker.task"
     ),
-    architecture="YuNet",
+    architecture="BlazeFace + FaceMesh",
     native_scale=1,
     purposes=(ModelPurpose.FACE,),
     quality_tier=QualityTier.STANDARD,
     speed_tier=SpeedTier.FAST,
     recommended_halo=0,
-    source_url=("https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet"),
-    license_name="MIT",
-    author="Shiqi Yu · OpenCV Zoo",
+    source_url="https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker",
+    license_name="Apache-2.0",
+    author="Google · MediaPipe",
     memory_factor=0.1,
     time_factor=0.1,
     speed_factor=1.0,
@@ -257,6 +261,38 @@ TEXT_DETECTOR_MODEL = CatalogModel(
     time_factor=0.1,
     speed_factor=1.0,
     commercial_use_status="allowed",
+)
+
+# The slot of LocalSR's own face model (Faces, task `face_recovery`), shaped like the other step
+# models (Low light's HVI-CIDNet): a 1x checkpoint of aligned 512 px face crops that is never a fix,
+# upscaler or preset choice. It is NOT in MODEL_CATALOG: it has no file yet, so no size, digest or
+# download URL, and nothing may list or fetch it. To release it, set `size_bytes`, `sha256`,
+# `download_url`, `license_name` and `source_url` from the exported file and its card, move the
+# entry into MODEL_CATALOG, re-run `scripts/export_desktop_catalog.py`, and record the training
+# data and licence in docs/model-licenses.md (tests/test_faces_catalog.py checks the shape).
+FACE_RECOVERY_SLOT = CatalogModel(
+    model_id="localsr_faces_x1",
+    name="LocalSR Faces",
+    filename="localsr_faces_x1.safetensors",
+    description=(
+        "Restores the faces of a photo for the Faces step. It looks at each face on its own, "
+        "aligned in a 512 px square, and its change is pasted back with the strength you set."
+    ),
+    size_bytes=0,
+    sha256="",
+    download_url="",
+    architecture="NAFNet",
+    native_scale=1,
+    purposes=(ModelPurpose.FACE_RECOVERY,),
+    stage="face_recovery",
+    role="Restores faces in the Faces step",
+    speed_tier=SpeedTier.MEDIUM,
+    recommended_halo=0,
+    source_url="",
+    license_name="",
+    author="LocalSR",
+    preset_eligible=False,
+    commercial_use_status="unclear",
 )
 
 

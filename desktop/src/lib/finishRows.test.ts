@@ -14,22 +14,8 @@ import {
   splitFinishRows,
   type FinishContext,
 } from './finishRows';
-import { STEPS, type StepDefinition } from './steps';
 
 const ALL_FEATURES = ['image_dehalo', 'image_sharpen', 'film_grain', 'image_text'];
-
-function facesStep(): StepDefinition {
-  const base = STEPS.find((step) => step.id === 'sharpen') as StepDefinition;
-  return {
-    ...base,
-    id: 'faces',
-    phase: 'face',
-    order: 10,
-    label: 'Faces',
-    required_feature: 'image_faces',
-    media: ['image', 'video'],
-  };
-}
 
 const context = (overrides: Partial<FinishContext> = {}): FinishContext => ({
   media: 'image',
@@ -49,19 +35,16 @@ describe('finishRows', () => {
     ]);
     expect(finishRows('image', ['image_sharpen']).map((row) => row.id)).toEqual(['sharpen']);
     expect(finishRows('image', []).map((row) => row.id)).toEqual([]);
-    // Faces (phase face) comes before the grade steps, and only with a catalog model.
-    const steps = [...STEPS, facesStep()];
+    // Faces is the first step after the main model (order 1), and only with a catalog model.
     const features = [...ALL_FEATURES, 'image_faces'];
-    expect(finishRows('image', features, [], ['faces'], steps).map((row) => row.id)).toEqual([
+    expect(finishRows('image', features, [], ['faces']).map((row) => row.id)).toEqual([
       'faces',
       'text',
       'dehalo',
       'sharpen',
       'grain',
     ]);
-    expect(finishRows('image', features, [], [], steps).map((row) => row.id)).not.toContain(
-      'faces',
-    );
+    expect(finishRows('image', features, [], []).map((row) => row.id)).not.toContain('faces');
     // Text is for photos only; a video gets the other three.
     expect(finishRows('video', ALL_FEATURES).map((row) => row.id)).toEqual([
       'dehalo',
@@ -78,8 +61,7 @@ describe('finishRows', () => {
   });
 
   it('carries Labs on Faces and Text only', () => {
-    const steps = [...STEPS, facesStep()];
-    const rows = finishRows('image', [...ALL_FEATURES, 'image_faces'], [], ['faces'], steps);
+    const rows = finishRows('image', [...ALL_FEATURES, 'image_faces'], [], ['faces']);
     expect(rows.filter((row) => row.tag === 'Labs').map((row) => row.id)).toEqual([
       'faces',
       'text',

@@ -196,7 +196,7 @@ def test_the_face_detector_download_before_a_job_has_a_short_limit(monkeypatch, 
 
     monkeypatch.setattr(face_detection, "download_model", download)
     store = SimpleNamespace(
-        path_for=lambda model: tmp_path / "yunet.onnx", is_installed=lambda model: False
+        path_for=lambda model: tmp_path / "face_landmarker.task", is_installed=lambda model: False
     )
     with pytest.raises(face_detection.FaceDetectionUnavailable, match="offline"):
         face_detection._detector_model_path(store=store, cancel_event=None, allow_download=True)

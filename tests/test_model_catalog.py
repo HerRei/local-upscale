@@ -123,19 +123,22 @@ def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monk
 
 def test_face_detector_is_pinned_but_not_exposed_as_a_restoration_model():
     assert FACE_DETECTOR_MODEL not in MODEL_CATALOG
-    assert FACE_DETECTOR_MODEL.filename == "face_detection_yunet_2023mar.onnx"
-    assert FACE_DETECTOR_MODEL.size_bytes == 232_589
+    assert FACE_DETECTOR_MODEL.filename == "face_landmarker.task"
+    assert FACE_DETECTOR_MODEL.size_bytes == 3_758_596
     assert (
         FACE_DETECTOR_MODEL.sha256
-        == "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
+        == "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
     )
-    assert FACE_DETECTOR_MODEL.download_url.startswith("https://github.com/opencv/opencv_zoo/")
-    # A commit, not a branch: the file at that URL cannot change.
+    # The path carries Google's bundle version, which is not rewritten in place.
     assert re.match(
-        r"https://github\.com/opencv/opencv_zoo/raw/[0-9a-f]{40}/",
+        r"https://storage\.googleapis\.com/mediapipe-models/face_landmarker/face_landmarker/"
+        r"float16/1/face_landmarker\.task$",
         FACE_DETECTOR_MODEL.download_url,
     )
-    assert FACE_DETECTOR_MODEL.license_name == "MIT"
+    # Trained by Google on consented smartphone images (the model cards), not on a face
+    # dataset with research-only terms: YuNet, trained on WIDER FACE, is not shipped.
+    assert FACE_DETECTOR_MODEL.license_name == "Apache-2.0"
+    assert "yunet" not in FACE_DETECTOR_MODEL.model_id
 
 
 def test_text_detector_is_pinned_but_not_exposed_as_a_model_to_pick():

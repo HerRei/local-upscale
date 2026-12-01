@@ -311,7 +311,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         except (ImportError, OSError):
             pass
         else:
-            if hasattr(cv2, "FaceDetectorYN"):
+            # The face detector's networks are TFLite files that OpenCV 4.9 and later reads.
+            if hasattr(getattr(cv2, "dnn", None), "readNetFromTFLite"):
                 features.extend(["face_detection", "face_aware"])
     return features
 
@@ -2589,16 +2590,17 @@ class WorkerServer:
                 raise ValueError(f"{shown_name(bundle)} runs on photos only.")
             if stage.mask_path:
                 raise ValueError(f"Video stage {stage.step_id!r} does not support masks.")
-            if is_model_step_stage(STEPS_BY_ID[stage.step_id]):
+            if stage.step_id != "faces" and is_model_step_stage(STEPS_BY_ID[stage.step_id]):
                 raise ValueError(
                     f"Video stage {stage.step_id!r} brings its own model, which only photos "
                     "run in this version."
                 )
         # The steps that run after the main model; a job without a main model lists them with
         # its other stages. Dehalo and Natural sharpen run on every frame at its final size and
-        # Film grain on every frame the job writes (VideoJobConfig.postprocess_stages); SDR to
-        # HDR runs on the finished frames (VideoJobConfig.sdr_to_hdr). Every other step after
-        # the main model is a photo step.
+        # Film grain on every frame the job writes (VideoJobConfig.postprocess_stages); Faces
+        # runs on every frame with the face model (VideoJobConfig.faces); SDR to HDR runs on the
+        # finished frames (VideoJobConfig.sdr_to_hdr). Every other step after the main model is
+        # a photo step.
         after_main = [
             stage
             for stage in pipeline.stages
@@ -2608,13 +2610,14 @@ class WorkerServer:
             if (
                 stage.step_id not in SHARPENING_STEPS
                 and stage.step_id not in VIDEO_STEP_HANDLERS
-                and stage.step_id != SDR_TO_HDR_STEP
+                and stage.step_id not in (SDR_TO_HDR_STEP, "faces")
             ):
                 raise ValueError(
                     f"Video stage {stage.step_id!r} cannot run after the main model in this "
                     "version."
                 )
         sdr_to_hdr = next((stage for stage in after_main if stage.step_id == SDR_TO_HDR_STEP), None)
+        faces_stage = next((stage for stage in after_main if stage.step_id == "faces"), None)
         face_model_path = None if pipeline.primary is None else data.get("face_model_path")
         release_except = getattr(self.engine, "release_models_except", None)
         if callable(release_except):
@@ -2678,6 +2681,25 @@ class WorkerServer:
                 )
                 face_model_path = None
 
+        faces_config = None
+        if faces_stage is not None:
+            faces_info = self.model_adapter.inspect(faces_stage.model_path)
+            if (
+                int(getattr(faces_info, "scale", 0)) != 1
+                or int(getattr(faces_info, "in_channels", 3)) != 3
+                or int(getattr(faces_info, "out_channels", 3)) != 3
+            ):
+                raise ValueError(
+                    "The Faces model must keep the size and the three colour channels."
+                )
+            from localsr.core.video_pipeline import VideoFacesConfig
+
+            faces_config = VideoFacesConfig(
+                model_path=faces_stage.model_path,
+                model_info=faces_info,
+                strength=float(faces_stage.params.get("strength", 1.0)),
+            )
+
         config = VideoJobConfig(
             video_path=data["video_path"],
             model_path=model_path,
@@ -2719,8 +2741,9 @@ class WorkerServer:
                     params=dict(stage.params),
                 )
                 for stage in after_main
-                if stage is not sdr_to_hdr
+                if stage is not sdr_to_hdr and stage is not faces_stage
             ),
+            faces=faces_config,
             primary_time_factor=primary_time_factor,
             primary_strength=(
                 float(pipeline.primary.params.get("strength", 1.0))

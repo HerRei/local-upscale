@@ -91,8 +91,11 @@ own terms; this file is a distribution notice, not a replacement for their licen
   instructions and license texts for each binary from that binary's file inventory, and the
   bundle is published next to the download. Alpha packages before 0.1.0 used a different media
   runtime, described in their release notes. See `docs/licensing-media.md`.
-- **YuNet 2023mar face detector** — MIT, copyright Shiqi Yu; downloaded on demand from the
-  OpenCV Zoo with an exact size and SHA-256 rather than bundled in the application.
+- **Face Landmarker bundle** (Faces): Apache-2.0, Google (MediaPipe). The BlazeFace short-range
+  detector and the 478-point face mesh in `face_landmarker.task`; downloaded on demand from
+  Google's pinned model storage with an exact size and SHA-256 rather than bundled in the
+  application, and read with OpenCV (no MediaPipe code is included). Model cards:
+  https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker.
 - **MI-GAN inpainting model** (Dust & scratches): MIT, copyright 2024 Picsart AI Research
   (PAIR); an optional download pinned by size and SHA-256 from the first author's ONNX
   conversion, not included in installers. Source: https://github.com/Picsart-AI-Research/MI-GAN.

@@ -104,6 +104,14 @@ describe('Low light in the plan', () => {
     }
   });
 
+  it('treats the Faces model as a step model too', () => {
+    const snapshot = lowSnapshot(true);
+    const model = snapshot.catalog.models.find((entry) => entry.model_id === 'cidnet_lowlight')!;
+    const faces = { ...model, model_id: 'face_stand_in', purposes: ['face_recovery'] };
+    expect(isStepModel(faces)).toBe(true);
+    expect(isStepModel({ ...faces, purposes: ['face'] })).toBe(false);
+  });
+
   it('puts the stage after repair and before the background, with the model and its bytes', () => {
     const snapshot = lowSnapshot(false);
     const settings = settingsWith(snapshot, [

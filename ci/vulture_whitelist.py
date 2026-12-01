@@ -223,3 +223,11 @@ __class__
 # the packed mask the engine writes (the host reads it in Rust, the tests read it here).
 DustFindRequest
 read_found
+# Faces (core/faces): fields the video tracker keeps for its callers and the tests, the detector
+# box's score, and the unreleased face model's catalog slot (released by moving it into the catalog).
+confidence
+age
+last_transform
+detector_calls
+faces_restored
+FACE_RECOVERY_SLOT

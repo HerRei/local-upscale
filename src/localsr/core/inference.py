@@ -469,6 +469,12 @@ class InferenceEngine:
         entry = self._loaded_models.get(self._active_path)
         return entry[0] if entry is not None else None
 
+    def loaded_model(self, path: str):
+        """The cached model of ``path`` with the device and precision it was loaded for."""
+        if path not in self._loaded_models:
+            raise RuntimeError(f"Model {path} is not cached. Call load_model first.")
+        return self._loaded_models[path]
+
     def load_model(
         self,
         model_path: str,

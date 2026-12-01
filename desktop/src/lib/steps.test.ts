@@ -106,6 +106,18 @@ describe('step registry', () => {
     );
   });
 
+  it('names faces a model step a job adds by id, after the main model, on photos and videos', () => {
+    const faces = stepStage('faces')!;
+    expect(faces.placement).toBe('after_primary');
+    expect(faces.step.media).toEqual(['image', 'video']);
+    expect(faces.step.model_task).toBe('face_recovery');
+    expect(faces.step.required_feature).toBe('image_faces');
+    expect(faces.step.dev_only).toBe(false);
+    expect(validateStageParams('faces', { strength: 0.6 })).toBeNull();
+    expect(validateStageParams('faces', { strength: 1.5 })).not.toBeNull();
+    expect(validateStageParams('faces', { creativity: 2 })).not.toBeNull();
+  });
+
   it('names grain a step a job adds by id, after the main model, for photos and video', () => {
     expect(stepStage('grain')).toEqual({
       step: STEPS.find((step) => step.id === 'grain'),
@@ -118,8 +130,8 @@ describe('step registry', () => {
     expect(grain.required_feature).toBe('film_grain');
     expect(STEPS.filter((step) => step.dev_only)).toEqual([]);
     // grain, temporal denoise, deinterlace, stabilise, remove, repair, dereflect, lowlight,
-    // remove_background, dehalo, sharpen, sdr_to_hdr and text.
-    expect(STEP_LIMITS.max_step_stages).toBe(13);
+    // remove_background, dehalo, sharpen, sdr_to_hdr, text and faces.
+    expect(STEP_LIMITS.max_step_stages).toBe(14);
     expect(stepStage('temporal_denoise')!.placement).toBe('before_fixes');
     expect(stepStage('temporal_denoise')!.step.media).toEqual(['video']);
     for (const id of ['upscale', 'noise', 'face_restore', 'deflicker', 'edit', 'missing']) {

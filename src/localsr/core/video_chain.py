@@ -610,7 +610,7 @@ def _primary_upscale_stage(ctx: VideoChainContext) -> VideoStreamStage:
                         **float_options,
                     )
             else:
-                if ctx.has_preprocess_stages:
+                if ctx.has_preprocess_stages or ctx.config.faces is not None:
                     ctx.engine.switch_model(ctx.config.model_path)
                 out_chw = ctx.engine.process_frame(
                     img_tensor=tensor,
@@ -691,6 +691,50 @@ def _postprocess_stage(stage: VideoFixStage, ctx: VideoChainContext) -> VideoStr
         for item in frames:
             ctx.check_cancelled()
             yield item.with_pixels(frame_filter(item.frame.rgb))
+
+    return _stage
+
+
+def _faces_stage(ctx: VideoChainContext) -> VideoStreamStage:
+    """Restore the faces of each finished frame (core/faces/video.py): tracked from frame to
+    frame, steadied and faded, with the face model's change pasted in. Only the pixels the
+    change reaches are rewritten, so a frame without a face is returned as it came."""
+    faces = ctx.config.faces
+    assert faces is not None
+
+    def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+        from . import face_detection
+        from .faces.model import torch_restorer
+        from .faces.restore import FaceSettings
+        from .faces.video import VideoFaceRestorer
+
+        restorer: VideoFaceRestorer | None = None
+        for item in frames:
+            ctx.check_cancelled()
+            rgb = item.frame.rgb
+            if restorer is None:
+                landmarker = faces.landmarker
+                if landmarker is None:
+                    bundle = face_detection._detector_model_path(
+                        store=None, cancel_event=ctx.cancel_event, allow_download=True
+                    )
+                    landmarker = face_detection.landmarker_for(bundle)
+                module, device, precision = ctx.engine.loaded_model(faces.model_path)
+                restorer = VideoFaceRestorer(
+                    landmarker,
+                    torch_restorer(module, device, precision, batch=1),
+                    FaceSettings(strength=faces.strength),
+                    fps=ctx.fps,
+                    detect_every=faces.detect_every,
+                )
+            ctx.engine.switch_model(faces.model_path)
+            source = rgb.astype(np.float32) / 255.0
+            restored = restorer.process(source)
+            touched = np.any(restored != source, axis=2)
+            if touched.any():
+                rgb = rgb.copy()
+                rgb[touched] = np.rint(restored[touched] * 255.0).astype(np.uint8)
+            yield item.with_pixels(rgb) if touched.any() else item
 
     return _stage
 
@@ -815,7 +859,7 @@ def _is_geometry(stage: VideoFixStage) -> bool:
 
 
 def _require_sdr_for_finish(ctx: VideoChainContext) -> VideoStreamStage:
-    """Refuse Dehalo, Natural sharpen and Film grain on frames that carry preserved PQ/HLG: the decoder
+    """Refuse Faces, Dehalo, Natural sharpen and Film grain on frames that carry preserved PQ/HLG: the decoder
     gives SDR frames as RGB8 and preserved PQ/HLG as float. A 10-bit SDR export gives float
     frames too, but they are SDR, and the steps take them."""
 
@@ -824,7 +868,7 @@ def _require_sdr_for_finish(ctx: VideoChainContext) -> VideoStreamStage:
             if ctx.preserve_hdr or (item.frame.rgb.dtype != np.uint8 and not ctx.high_depth_sdr):
                 raise VideoStageError(
                     "decode",
-                    "Dehalo, Natural sharpen and Film grain are not available with HDR "
+                    "Faces, Dehalo, Natural sharpen and Film grain are not available with HDR "
                     "preservation. Choose Convert to SDR or turn off the finish steps.",
                 )
             yield item
@@ -869,7 +913,7 @@ def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
     finishing = [
         stage for stage in ctx.config.postprocess_stages if stage.step_id in SHARPENING_STEPS
     ]
-    if ctx.config.postprocess_stages:
+    if ctx.config.postprocess_stages or ctx.config.faces is not None:
         stages.append(_require_sdr_for_finish(ctx))
     if ctx.colour_index is None:
         stages.append(lambda s: ctx.prefetch_fn(s, 4))
@@ -926,6 +970,8 @@ def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
     if not ctx.skip_primary_sr:
         stages.append(_primary_upscale_stage(ctx))
     stages.append(_resize_and_anchor_stage(ctx))
+    if ctx.config.faces is not None:
+        stages.append(_faces_stage(ctx))
     for stage in sorted(finishing, key=lambda candidate: STEPS_BY_ID[candidate.step_id].order):
         stages.append(_postprocess_stage(stage, ctx))
     stages.append(_frame_complete_stage(ctx))
