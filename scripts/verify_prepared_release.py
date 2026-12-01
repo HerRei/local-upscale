@@ -6,7 +6,9 @@ with its edition's backend, kind, engine identity and an engine package, files b
 GitHub's size limit, and AppImage parts that add up to the package. Every signature is
 verified against the updater public key, over the local copies of the files (--files)
 and over each entry's two signed release statements (format 1 and format 2). Each
-engine file list must name exactly the files its engine package unpacks.
+engine file list must name exactly the files its engine package unpacks, and the engine
+inside the Mac app archive must be exactly that list, as the app requires before it takes
+the engine from there instead of downloading the engine package.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import binascii
 import hashlib
 import json
 import re
+import tarfile
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePath
 
@@ -447,6 +450,80 @@ def _engine_file_list(
         )
 
 
+# Where a Mac update reads its engine in the app archive, below the bundle's own folder.
+ENGINE_IN_APP = ("Contents", "Resources", "engine")
+
+
+def app_archive_engine(archive: Path) -> list[tuple[str, int, str]]:
+    """The engine in a Mac app archive, read by the app's rules
+    (``desktop/src-tauri/src/app_archive_engine.rs``): path, size and SHA-256 of every regular
+    file under ``<bundle>/Contents/Resources/engine``, sorted by path. Raises ValueError for
+    what the app refuses there: a second bundle, an unsafe path, anything but a folder above
+    the engine, a link or special file in it, and a name that repeats in any case."""
+    bundle = None
+    seen: set[str] = set()
+    found = []
+    with tarfile.open(archive, mode="r|gz") as stream:
+        for member in stream:
+            names = member.name.rstrip("/").split("/")
+            if member.name.startswith("/") or any(name in ("", ".", "..") for name in names):
+                raise ValueError(f"the app archive has an unsafe path: {member.name!r}")
+            if bundle is None:
+                bundle = names[0]
+            elif names[0] != bundle:
+                raise ValueError("the app archive holds more than one bundle")
+            rest = names[1:]
+            shared = 0
+            for name, folder in zip(rest, ENGINE_IN_APP, strict=False):
+                if name != folder:
+                    break
+                shared += 1
+            if shared == len(rest):
+                if not member.isdir():
+                    raise ValueError(f"the app archive's {member.name} is not a plain folder")
+                continue
+            if shared < len(ENGINE_IN_APP) or member.isdir():
+                continue
+            relative = "/".join(rest[len(ENGINE_IN_APP) :])
+            if "\\" in relative or ":" in relative:
+                raise ValueError(f"the app archive's engine has an unsafe path: {relative}")
+            if relative.lower() in seen:
+                raise ValueError(f"the app archive names an engine file twice: {relative}")
+            seen.add(relative.lower())
+            if not member.isreg():
+                raise ValueError(
+                    f"the app archive's engine holds a link or special file: {relative}"
+                )
+            digest = hashlib.sha256()
+            size = 0
+            data = stream.extractfile(member)
+            while chunk := data.read(4 * 1024 * 1024):
+                digest.update(chunk)
+                size += len(chunk)
+            found.append((relative, size, digest.hexdigest()))
+    return sorted(found)
+
+
+def _app_archive_engine(key: str, archive: Path, list_path: Path) -> None:
+    """The Mac update takes its engine from the app archive when it is exactly the listed
+    one (step 0 of docs/design/delta-updates.md); otherwise every Mac update downloads the
+    engine package again, which works but costs about 500 MB, so a release must not."""
+    listed = sorted(
+        (file["path"], file["size"], file["sha256"])
+        for file in json.loads(list_path.read_bytes())["files"]
+    )
+    try:
+        found = app_archive_engine(archive)
+    except (ValueError, tarfile.TarError, OSError, EOFError) as error:
+        raise ValueError(f"{key}: the app archive's engine cannot be read: {error}") from error
+    if found != listed:
+        differing = sorted(set(found) ^ set(listed))[:3]
+        raise ValueError(
+            f"{key}: the engine in {archive.name} is not the engine its file list names "
+            f"(first differences: {differing})"
+        )
+
+
 def verify_feed(
     feed_path: Path,
     commit: str,
@@ -571,6 +648,8 @@ def verify_feed(
         )
         for item in [*(parts or []), engine["manifest"], *engine_parts, engine["files"]]:
             _signed_file(item, [local(item["name"])], public_key, f"{key}: {item['name']}")
+        if target["platform"] == "macos":
+            _app_archive_engine(key, local(name), local(files["engine_files"]))
 
 
 def main() -> int:

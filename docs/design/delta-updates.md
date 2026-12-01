@@ -1,8 +1,10 @@
 # Smaller updates
 
 Design for [#182](https://github.com/HerRei/local-upscale/issues/182), planned for 0.7.0.
-Nothing here is built yet. Line numbers refer to `e0cec23c` on `rc/0.7.0`; paths are
-relative to the repository. MB means 1,000,000 bytes.
+Step 0 is built (`desktop/src-tauri/src/app_archive_engine.rs`, see
+[Step 0](#step-0-070-the-mac-engine-from-the-app-archive-about-2-days)); nothing else here is
+built yet. Line numbers refer to `e0cec23c` on `rc/0.7.0`; paths are relative to the
+repository. MB means 1,000,000 bytes.
 
 The update path decides what code runs on every installed copy. A mistake here can install
 code nobody signed, or leave installs that no longer start. So the design keeps the one proof
@@ -493,6 +495,84 @@ Only the app changes.
 - Release gate: `verify_prepared_release.py` checks that the Mac app archive's engine equals
   the signed list, so the fallback stays for accidents.
 - Measured result: 986 → 468 MB per Mac update with a changed engine (−53 %).
+
+**As built.** `app_archive_engine::check` (download) and `app_archive_engine::unpack`
+(install), called from `updates::download_engine` and `prepare_update_engine_for`
+(`EngineFrom::AppArchive`); `engine_source_for` picks the source (macOS, `native`, the
+engine of the app's own backend, not refused in this session). The list and the manifest are
+read by `verified_engine_list`, which the parts path now shares. As planned, only regular
+files and folders are taken: every link in the engine folder is refused, wherever it points
+(the Tauri bundler copies the engine into the app following links, and w/070-pkgdedupe
+collapses PyInstaller's links into real files, so a release holds none; if one ever did, the
+update takes the parts). One addition: a copy that fails at install before the handshake
+(a full disk, a write error) falls back too: nothing is published, the engine id takes the
+parts until LocalSR quits, and Software Update offers the download again, which fetches
+them. The release gate checks the archive by the same rules
+(`verify_prepared_release.app_archive_engine`).
+
+Measured with this code on the published 0.6.4 Mac release (app archive, engine manifest
+and part, digests as published; the list `prepare_engine_payload.py` writes for that package,
+660,048 bytes, since 0.6.4 published none; everything signed with the test key; the ignored
+test `a_published_mac_app_archive_holds_its_engine_package`, 2026-12-01): `check` and
+`unpack` accept the archive's engine, 4,308 files and 1,558,890,973 bytes, equal to the list.
+A Mac update with a changed engine downloads 468,532,386 bytes instead of 986,213,756
+(−52.5 %). The release gate gives the same answer on the same files. Speed was measured only
+in an unoptimized test build (check 52 s, unpack and hash 61 s, both dominated by
+debug-mode hashing); Python reads the same archive and hashes its engine in 3 s, so a release
+build should take seconds.
+
+#### Threats (for the safety review)
+
+The attacker controls everything the update downloads (the feed, every file, the network
+and the CDN) but not the updater key, and not the user's account (a process running as the
+user can replace the app directly; out of scope, as for every update). What it could try
+with step 0, and why each is refused:
+
+1. **A changed app archive.** Its size and SHA-256 must be the signed statement's, and its
+   minisign signature must verify with the compiled key. That is checked over the very bytes
+   the download check parses (`SignedReader`; its answer counts only after `finish`) and
+   over the bytes the install unpacks and hands to Tauri (`read_verified`, read once).
+2. **A real signed archive of another release or edition.** The statement binds version
+   (strictly newer), channel, edition and the archive's digest; another archive's digest is
+   not this statement's.
+3. **A signed file list of another release, engine or build.** The list must verify with
+   the key, name this engine id, OS, architecture and protocol, and describe the manifest
+   (its parts, file count, size, backend). The manifest's digest is in the statement, and
+   since no part is downloaded its parts must equal the statement's parts
+   (`signed_list`): a rebuild of the same recipe has other parts and is refused. An older
+   list of the same build could only name the same files.
+4. **A changed manifest.** Its digest is in the statement and it is signed itself.
+5. **An archive whose engine differs from the list** (only by a release mistake, since the
+   archive is signed): one file changed, missing or extra is refused by the comparison
+   every engine install makes (`require_listed_files`), at download and again at install,
+   and the update takes the parts.
+6. **Links.** A link in the engine folder that leaves it could pull any file of the app or
+   the computer into the engine under a listed name (the list's digest would have to match,
+   so only files the release itself made). Every link, symbolic or hard, is refused, and so
+   are special files; the copy writes new regular files only, with `create_new`, into a new
+   staging folder.
+7. **Paths.** `..`, absolute paths, a second bundle, a name repeated in another case (one
+   file on a case-insensitive volume) and anything but a folder above the engine (a linked
+   `Resources`) are refused before a byte is written. Entries outside the engine folder are
+   the rest of the app, which the Tauri updater installs as today; none of them reaches the
+   staged engine, which is written only from entries under the exact engine path.
+8. **Size.** At download the raw bytes are bounded by the signed size and the engine's
+   decoded bytes by the list's total; at install by the manifest's size and file count,
+   after a check of the free space for the whole engine.
+9. **Files changed between download and install** (only by the user's own processes): the
+   download check grants nothing. The install reads the archive once, verifies those bytes,
+   unpacks from them, hashes every written file where it lies and compares it with the
+   list; `stage_engine_with` hashes the code files again; only then the handshake runs, in
+   the staging folder, and only then `publish` swaps the engine in. The same verified bytes
+   go to Tauri.
+10. **Forcing the slow path or a loop.** Any mismatch, withheld file or error only costs the
+    parts download, as before; one refusal per engine id lasts the session, so there is no
+    loop. Withholding every update (freeze) is out of scope, as today.
+
+What the reviewers should check in particular: the nine points under
+[What the safety review must check](#what-the-safety-review-must-check) that apply to step 0
+(1, 2, 3, 5, 7, 8 and 9), and that `engine_source_for` can only pick the app archive on
+macOS for the app's own backend.
 
 ### Step 1, 0.7.0: the chunk store for engine packages (about 10-11 days)
 

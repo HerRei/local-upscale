@@ -221,10 +221,10 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     /// Pretend the engine's volume has this much free space.
-    static FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-fn free_space(folder: &Path) -> io::Result<u64> {
+pub(crate) fn free_space(folder: &Path) -> io::Result<u64> {
     #[cfg(test)]
     if let Some(bytes) = FREE_SPACE.with(|bytes| bytes.get()) {
         return Ok(bytes);

@@ -2711,6 +2711,7 @@ fn app_update_replacing_running_same_id_engine_stops_worker_before_moving_its_fo
         &id,
         backend,
         Some(&engine),
+        EngineFrom::Parts,
         &downloads,
         &paths.next_root,
         || panic!("damaged active same-id engine must be replaced from the update package"),
@@ -3591,4 +3592,618 @@ fn a_store_package_runs_its_own_unnamed_engine() {
     };
     assert!(bundled_engine_is_hosts(&bundled, &store));
     assert!(!bundled_engine_is_hosts(&bundled, &CUDA_HOST));
+}
+
+// Step 0 of smaller updates (docs/design/delta-updates.md): a Mac update takes a changed
+// engine from the app archive.
+
+mod engine_from_app_archive {
+    use super::*;
+    use crate::app_archive_engine::test_fixture::{
+        app_entries, engine_files, matching_release, release, Release, APPLICATION, ID,
+    };
+    use crate::engine_files::test_signing;
+    use update_storage::fault;
+
+    fn mac_config(feed: &str) -> UpdateConfig {
+        UpdateConfig {
+            public_key: test_signing::public_key(),
+            feed: feed.into(),
+            backend: "mps".into(),
+            engine_id: "macos-arm64-mps-installed".into(),
+            kind: "native".into(),
+        }
+    }
+
+    #[test]
+    fn only_a_mac_update_of_its_own_backend_takes_the_engine_from_the_app_archive() {
+        let mac = mac_config("https://localsr.com/updates");
+        assert_eq!(
+            engine_source_for("macos", &mac, "mps", false),
+            EngineSource::AppArchive
+        );
+        // Once it failed for that engine in this session, the parts.
+        assert_eq!(
+            engine_source_for("macos", &mac, "mps", true),
+            EngineSource::Parts
+        );
+        assert_eq!(
+            engine_source_for("macos", &mac, "cpu", false),
+            EngineSource::Parts
+        );
+        let portable = UpdateConfig {
+            kind: "portable".into(),
+            ..mac.clone()
+        };
+        assert_eq!(
+            engine_source_for("macos", &portable, "mps", false),
+            EngineSource::Parts
+        );
+        // Windows and Linux are unchanged in this step: their packages are an installer and
+        // an AppImage, from which the engine is not read.
+        for (os, backend) in [
+            ("windows", "cuda"),
+            ("windows", "cpu"),
+            ("windows", "directml"),
+            ("linux", "cpu"),
+            ("linux", "cuda"),
+            ("linux", "rocm"),
+        ] {
+            let config = UpdateConfig {
+                backend: backend.into(),
+                ..mac.clone()
+            };
+            assert_eq!(
+                engine_source_for(os, &config, backend, false),
+                EngineSource::Parts,
+                "{os} {backend}"
+            );
+        }
+        let release = matching_release();
+        let names = |source| -> Vec<String> {
+            engine_downloads(&release.engine, source)
+                .iter()
+                .map(|file| file.name.clone())
+                .collect()
+        };
+        assert_eq!(
+            names(EngineSource::AppArchive),
+            [
+                release.engine.manifest.name.clone(),
+                release.engine.files.clone().unwrap().name
+            ]
+        );
+        assert_eq!(
+            names(EngineSource::Parts),
+            release
+                .engine
+                .downloads()
+                .map(|file| file.name.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The install reads the app package once, only when the changed engine comes from it,
+    /// and only as it was signed: a package changed after its download is refused before any
+    /// engine is prepared, as the install refuses it today.
+    #[test]
+    fn the_install_reads_the_app_package_once_and_only_as_it_was_signed() {
+        let release = matching_release();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(APPLICATION);
+        fs::write(&path, &release.archive).unwrap();
+        let key = test_signing::public_key();
+        let read = |source, changed| {
+            verified_app_archive(source, changed, &path, &release.application, &key)
+        };
+        assert_eq!(
+            read(EngineSource::AppArchive, true).unwrap().as_deref(),
+            Some(release.archive.as_slice())
+        );
+        assert!(read(EngineSource::Parts, true).unwrap().is_none());
+        assert!(read(EngineSource::AppArchive, false).unwrap().is_none());
+        let mut changed = release.archive.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        fs::write(&path, &changed).unwrap();
+        assert!(read(EngineSource::AppArchive, true).is_err());
+    }
+
+    /// A refusal lasts for that engine id until LocalSR quits: no second attempt, no loop.
+    #[test]
+    fn an_engine_refused_from_the_app_archive_takes_the_parts_for_the_session() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+        let mac = mac_config("https://localsr.com/updates");
+        let planned = engine_source_for(std::env::consts::OS, &mac, "mps", false);
+        assert_eq!(engine_source(&state, &mac, "mps", ID), planned);
+        refuse_app_archive(&state, ID);
+        assert_eq!(engine_source(&state, &mac, "mps", ID), EngineSource::Parts);
+        assert_eq!(
+            engine_source(&state, &mac, "mps", "macos-arm64-mps-another"),
+            planned
+        );
+    }
+
+    /// A folder of the profile with an engine already installed and active, which every
+    /// failed attempt must leave as it was.
+    fn profile_with_engine() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let next_root = root.path().join("next");
+        let id = "macos-arm64-mps-installed";
+        let worker = next_root
+            .join("engines")
+            .join(id)
+            .join("engine")
+            .join(worker_executable_name());
+        fs::create_dir_all(worker.parent().unwrap()).unwrap();
+        fs::write(&worker, b"installed worker").unwrap();
+        write_test_engine_meta(&next_root, id);
+        fs::write(next_root.join("active-engine.txt"), id).unwrap();
+        let downloads = root.path().join("downloads");
+        fs::create_dir_all(&downloads).unwrap();
+        (root, next_root, downloads)
+    }
+
+    /// What `install_checked` does with the verified app archive `bytes`.
+    fn prepare_from_archive(
+        release: &Release,
+        bytes: &[u8],
+        next_root: &Path,
+        downloads: &Path,
+        handshake: impl FnOnce(&Path) -> AppResult<()>,
+    ) -> (AppResult<(PathBuf, Option<EngineSwap>)>, bool) {
+        let refused = std::cell::Cell::new(false);
+        let prepared = prepare_update_engine_for(
+            &mac_config("https://localsr.com/updates"),
+            ID,
+            "mps",
+            Some(&release.engine),
+            EngineFrom::AppArchive {
+                bytes,
+                refused: &refused,
+            },
+            downloads,
+            next_root,
+            || panic!("a changed engine never runs the installed one"),
+            handshake,
+            |files| {
+                Some(EngineMeta {
+                    id: ID.into(),
+                    backend: "mps".into(),
+                    os: std::env::consts::OS.into(),
+                    arch: std::env::consts::ARCH.into(),
+                    protocol_version: PROTOCOL_VERSION,
+                    handshake_passed: true,
+                    verified_install: true,
+                    version: "1.2.3-beta".into(),
+                    files: files.to_vec(),
+                })
+            },
+            Some("1.2.3-beta"),
+            || Ok(()),
+        );
+        (prepared, refused.get())
+    }
+
+    /// Nothing of the new engine is left, and the installed one is as it was.
+    fn assert_untouched(next_root: &Path, why: &str) {
+        let engines = next_root.join("engines");
+        assert!(!engines.join(ID).exists(), "{why}");
+        assert_eq!(
+            fs::read(
+                engines
+                    .join("macos-arm64-mps-installed/engine")
+                    .join(worker_executable_name())
+            )
+            .unwrap(),
+            b"installed worker",
+            "{why}"
+        );
+        assert_eq!(
+            fs::read_to_string(next_root.join("active-engine.txt")).unwrap(),
+            "macos-arm64-mps-installed",
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_mac_update_installs_the_changed_engine_from_the_app_archive_without_its_parts() {
+        let (_root, next_root, downloads) = profile_with_engine();
+        let release = matching_release();
+        release.write(&downloads);
+        // No part was downloaded: the package path could not install this engine.
+        assert!(!downloads.join(&release.engine.parts[0].name).exists());
+        let mut handshaken = None;
+        let (prepared, refused) =
+            prepare_from_archive(&release, &release.archive, &next_root, &downloads, |exe| {
+                // The handshake runs in the staging folder, on the listed worker.
+                assert!(exe
+                    .parent()
+                    .and_then(Path::parent)
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| name.to_string_lossy().starts_with(".import-")));
+                handshaken = Some(fs::read(exe).unwrap());
+                Ok(())
+            });
+        let (executable, swap) = prepared.unwrap();
+        assert!(!refused);
+        assert_eq!(handshaken.as_deref(), Some(&b"worker"[..]));
+        assert_eq!(fs::read(&executable).unwrap(), b"worker");
+        assert!(executable.starts_with(next_root.join("engines").join(ID)));
+        assert!(swap.is_some());
+        // Recorded as every verified install is: its signed list beside it, and metadata
+        // that names exactly the listed files, which every later start checks.
+        let root = next_root.join("engines").join(ID);
+        let files =
+            signed_engine_files(&root, ID, std::env::consts::OS, std::env::consts::ARCH).unwrap();
+        assert_eq!(read_engine_meta(&next_root, ID).unwrap().files, files);
+        verify_engine_directory(&root.join("engine"), &files, EngineCheck::Full).unwrap();
+        // Nothing staged is left behind.
+        assert!(fs::read_dir(next_root.join("engines"))
+            .unwrap()
+            .all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".import-")));
+    }
+
+    /// Whatever keeps the engine of the app archive from being the listed one, or from being
+    /// copied, is found before anything of it runs; the update then downloads the parts.
+    #[test]
+    fn an_app_archive_engine_that_cannot_be_used_falls_back_before_anything_runs() {
+        let differing = release(
+            &app_entries(&{
+                let mut files = engine_files();
+                files[1].1 = b"librarz".to_vec();
+                files
+            }),
+            &engine_files(),
+        );
+        let matching = matching_release();
+        type Setup = Box<dyn Fn()>;
+        let cases: Vec<(&str, &Release, Setup, &str)> = vec![
+            (
+                "a changed file",
+                &differing,
+                Box::new(|| {}),
+                "differs from its signed file list",
+            ),
+            (
+                "a full disk",
+                &matching,
+                Box::new(|| crate::engine_payload::FREE_SPACE.with(|free| free.set(Some(1024)))),
+                "Not enough free disk space",
+            ),
+        ];
+        for (case, release, setup, reason) in cases {
+            let (_root, next_root, downloads) = profile_with_engine();
+            release.write(&downloads);
+            setup();
+            let (prepared, refused) =
+                prepare_from_archive(release, &release.archive, &next_root, &downloads, |_| {
+                    panic!("{case}: nothing of a refused engine runs")
+                });
+            crate::engine_payload::FREE_SPACE.with(|free| free.set(None));
+            let error = prepared.err().unwrap().to_string();
+            assert!(error.contains(reason), "{case}: {error}");
+            assert!(refused, "{case}");
+            assert_untouched(&next_root, case);
+            let leftovers: Vec<_> = fs::read_dir(next_root.join("engines"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert_eq!(leftovers.len(), 1, "{case}: {leftovers:?}");
+        }
+    }
+
+    #[test]
+    fn a_failed_handshake_of_the_app_archive_engine_stops_the_update_as_before() {
+        let (_root, next_root, downloads) = profile_with_engine();
+        let release = matching_release();
+        release.write(&downloads);
+        let (prepared, refused) =
+            prepare_from_archive(&release, &release.archive, &next_root, &downloads, |_| {
+                Err(invalid("handshake failed"))
+            });
+        assert!(prepared.is_err());
+        // The listed engine failed to start: the engine package holds the same files.
+        assert!(!refused);
+        assert_untouched(&next_root, "handshake");
+    }
+
+    /// A failed write at any step of the copy falls back like a mismatch; a crash there leaves
+    /// the installed engines as they were and only a staging folder, which the next start
+    /// removes (`remove_abandoned_engine_staging`).
+    #[test]
+    fn a_failure_or_crash_while_copying_the_engine_from_the_app_archive_leaves_no_partial_engine() {
+        let release = matching_release();
+        let steps = {
+            let (_root, next_root, downloads) = profile_with_engine();
+            release.write(&downloads);
+            fault::arm(None);
+            let (prepared, _) =
+                prepare_from_archive(&release, &release.archive, &next_root, &downloads, |_| {
+                    Ok(())
+                });
+            prepared.unwrap();
+            fault::seen()
+        };
+        let copies: Vec<usize> = steps
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| **step == "app-engine-entry")
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(copies.len(), engine_files().len(), "{steps:?}");
+        for index in copies.clone() {
+            let (_root, next_root, downloads) = profile_with_engine();
+            release.write(&downloads);
+            fault::arm(Some((index, fault::Mode::Fail)));
+            let (prepared, refused) =
+                prepare_from_archive(&release, &release.archive, &next_root, &downloads, |_| {
+                    panic!("a partial engine never runs")
+                });
+            fault::arm(None);
+            let error = prepared.err().unwrap().to_string();
+            assert!(error.contains("injected failure"), "{index}: {error}");
+            assert!(refused, "{index}");
+            assert_untouched(&next_root, &format!("failure at {index}"));
+            assert_eq!(fs::read_dir(next_root.join("engines")).unwrap().count(), 1);
+        }
+        for index in copies {
+            let (_root, next_root, downloads) = profile_with_engine();
+            release.write(&downloads);
+            fault::arm(Some((index, fault::Mode::Crash)));
+            let crashed = fault::crashed(|| {
+                prepare_from_archive(&release, &release.archive, &next_root, &downloads, |_| {
+                    panic!("a partial engine never runs")
+                })
+            });
+            fault::arm(None);
+            assert!(crashed.is_err(), "{index}");
+            assert_untouched(&next_root, &format!("crash at {index}"));
+            for entry in fs::read_dir(next_root.join("engines")).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+                assert!(
+                    name == "macos-arm64-mps-installed"
+                        || name
+                            .strip_prefix(".import-")
+                            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
+                    "{index}: {name}"
+                );
+            }
+        }
+    }
+
+    /// Serve `files` on the loopback interface until dropped, and record every request.
+    struct Feed {
+        base: String,
+        requests: Arc<std::sync::Mutex<Vec<String>>>,
+        stop: Arc<AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Feed {
+        fn serve(files: Vec<(String, Vec<u8>)>) -> Self {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let stop = Arc::new(AtomicBool::new(false));
+            let thread = std::thread::spawn({
+                let (requests, stop) = (requests.clone(), stop.clone());
+                move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        let mut socket = match listener.accept() {
+                            Ok((socket, _)) => socket,
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(5));
+                                continue;
+                            }
+                            Err(error) => panic!("{error}"),
+                        };
+                        socket.set_nonblocking(false).unwrap();
+                        let mut request = Vec::new();
+                        let mut buffer = [0; 1024];
+                        while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                            let count = socket.read(&mut buffer).unwrap();
+                            if count == 0 {
+                                break;
+                            }
+                            request.extend_from_slice(&buffer[..count]);
+                        }
+                        let line = String::from_utf8_lossy(&request).into_owned();
+                        let name = line
+                            .split_whitespace()
+                            .nth(1)
+                            .unwrap_or("")
+                            .trim_start_matches('/')
+                            .to_owned();
+                        requests.lock().unwrap().push(name.clone());
+                        match files.iter().find(|(file, _)| *file == name) {
+                            Some((_, body)) => {
+                                let _ = write!(
+                                    socket,
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                    body.len()
+                                );
+                                let _ = socket.write_all(body);
+                            }
+                            None => {
+                                let _ = write!(
+                                    socket,
+                                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+            Self {
+                base,
+                requests,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn requests(&self) -> Vec<String> {
+            self.requests.lock().unwrap().clone()
+        }
+    }
+
+    impl Drop for Feed {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
+    /// Run `download_engine` for `release` with its app package already downloaded, and
+    /// return what it chose, the requests, the bytes counted and the reasons it fell back.
+    fn download(
+        release: &Release,
+        source: EngineSource,
+        before_parts: impl Fn() -> AppResult<()>,
+    ) -> (
+        AppResult<EngineSource>,
+        Vec<String>,
+        u64,
+        Vec<String>,
+        PathBuf,
+    ) {
+        let feed = Feed::serve(release.served());
+        let mut engine = release.engine.clone();
+        for file in std::iter::once(&mut engine.manifest)
+            .chain(&mut engine.parts)
+            .chain(engine.files.as_mut())
+        {
+            file.url = format!("{}/{}", feed.base, file.name);
+        }
+        let directory = tempfile::tempdir().unwrap().keep();
+        fs::write(directory.join(APPLICATION), &release.archive).unwrap();
+        let mut counted = 0;
+        let mut reasons = Vec::new();
+        let chosen = tauri::async_runtime::block_on(download_engine(
+            &engine,
+            source,
+            &release.application,
+            &directory,
+            &mac_config(&feed.base),
+            &AtomicBool::new(false),
+            &mut |bytes| counted += bytes,
+            |error| {
+                reasons.push(error.to_string());
+                before_parts()
+            },
+        ));
+        (chosen, feed.requests(), counted, reasons, directory)
+    }
+
+    #[test]
+    fn a_mac_update_downloads_only_the_manifest_and_the_list_when_the_app_archive_holds_the_engine()
+    {
+        let release = matching_release();
+        let (chosen, requests, counted, reasons, directory) =
+            download(&release, EngineSource::AppArchive, || {
+                panic!("the parts are not needed")
+            });
+        assert_eq!(chosen.unwrap(), EngineSource::AppArchive);
+        let list = release.engine.files.clone().unwrap();
+        assert_eq!(requests, [release.engine.manifest.name.clone(), list.name]);
+        assert_eq!(counted, release.engine.manifest.size + list.size);
+        assert!(reasons.is_empty());
+        assert!(!directory.join(&release.engine.parts[0].name).exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn a_mac_update_whose_app_archive_engine_differs_downloads_the_engine_package() {
+        let release = release(&app_entries(&engine_files()[1..]), &engine_files());
+        let (chosen, requests, counted, reasons, directory) =
+            download(&release, EngineSource::AppArchive, || Ok(()));
+        assert_eq!(chosen.unwrap(), EngineSource::Parts);
+        let list = release.engine.files.clone().unwrap();
+        let part = &release.engine.parts[0];
+        assert_eq!(
+            requests,
+            [
+                release.engine.manifest.name.clone(),
+                list.name.clone(),
+                part.name.clone()
+            ]
+        );
+        assert_eq!(
+            counted,
+            release.engine.manifest.size + list.size + part.size
+        );
+        assert_eq!(reasons.len(), 1);
+        assert!(reasons[0].contains("missing"), "{reasons:?}");
+        verify_file(
+            &directory.join(&part.name),
+            part,
+            &test_signing::public_key(),
+        )
+        .unwrap();
+        // The parts then install as every version installs them.
+        let next_root = directory.join("next");
+        fs::create_dir_all(&next_root).unwrap();
+        stage_verified_engine(
+            &next_root,
+            ID,
+            &directory,
+            &release.engine,
+            &test_signing::public_key(),
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            |_| Ok(()),
+        )
+        .unwrap();
+        fs::remove_dir_all(directory).unwrap();
+
+        // With no room for the parts, nothing more is downloaded.
+        let (chosen, requests, _, _, directory) =
+            download(&release, EngineSource::AppArchive, || {
+                Err(invalid("Not enough free disk space"))
+            });
+        assert!(chosen.is_err());
+        assert!(!requests.contains(&part.name), "{requests:?}");
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    /// Windows, Linux and a refused Mac engine download the engine package exactly as
+    /// before: manifest, parts and list, in the feed's order, and never read the app package.
+    #[test]
+    fn every_other_update_downloads_the_engine_package_as_before() {
+        let mut release = matching_release();
+        // An app package that is not even an archive: it is never read.
+        release.archive = b"not read".to_vec();
+        let (chosen, requests, counted, reasons, directory) =
+            download(&release, EngineSource::Parts, || {
+                panic!("nothing to fall back from")
+            });
+        assert_eq!(chosen.unwrap(), EngineSource::Parts);
+        assert_eq!(
+            requests,
+            release
+                .engine
+                .downloads()
+                .map(|file| file.name.clone())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            counted,
+            release
+                .engine
+                .downloads()
+                .map(|file| file.size)
+                .sum::<u64>()
+        );
+        assert!(reasons.is_empty());
+        fs::remove_dir_all(directory).unwrap();
+    }
 }

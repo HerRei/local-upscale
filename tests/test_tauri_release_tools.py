@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -10,6 +11,8 @@ import shutil
 import struct
 import subprocess
 import sys
+import tarfile
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import pytest
@@ -331,6 +334,94 @@ def test_the_feed_names_each_engine_file_list_and_the_check_refuses_a_changed_on
         verify_feed(feed_path, [downloads, mac])
 
 
+def _change(path: str, data: bytes | None) -> Callable[[Path], None]:
+    def change(engine: Path) -> None:
+        if data is None:
+            (engine / path).unlink()
+        else:
+            (engine / path).write_bytes(data)
+
+    return change
+
+
+def _link(engine: Path) -> None:
+    (engine / "lib" / "model.bin").unlink()
+    (engine / "lib" / "model.bin").symlink_to("../localsr-worker")
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (_change("lib/model.bin", bytes(range(256)) * 7 + bytes(255) + b"x"), "not the engine"),
+        (_change("lib/model.bin", None), "not the engine"),
+        (_change("lib/extra.dylib", b"extra"), "not the engine"),
+        (_link, "link or special file"),
+    ],
+    ids=["changed", "missing", "extra", "link"],
+)
+def test_the_feed_check_refuses_a_mac_app_archive_whose_engine_is_not_the_listed_one(
+    tmp_path: Path, change: Callable[[Path], None], message: str
+) -> None:
+    """The app would take the parts then, which works, but every Mac update would download
+    the engine twice: the release must not ship that."""
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    mac, _ = mac_feed(tmp_path, change_app_engine=change)
+    update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    with pytest.raises(ValueError, match=message):
+        verify_feed(feed_path, [downloads, mac])
+
+
+def test_the_feed_check_reads_the_mac_app_archives_engine_as_the_app_does(tmp_path: Path) -> None:
+    engine = fake_engine(tmp_path / "engine", "localsr-worker")
+    archive = tmp_path / "app.tar.gz"
+    write_app_archive(archive, engine)
+    assert verify_prepared.app_archive_engine(archive) == [
+        (
+            "lib/model.bin",
+            2048,
+            hashlib.sha256(bytes(range(256)) * 8).hexdigest(),
+        ),
+        ("localsr-worker", 6, hashlib.sha256(b"worker").hexdigest()),
+    ]
+
+    def written(add: Callable[[tarfile.TarFile], None]) -> Path:
+        path = tmp_path / "other.tar.gz"
+        with tarfile.open(path, "w:gz") as tar:
+            tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
+            add(tar)
+        return path
+
+    def hard_link(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/lib/copy.bin")
+        info.type = tarfile.LNKTYPE
+        info.linkname = "LocalSR.app/Contents/MacOS/LocalSR"
+        tar.addfile(info)
+
+    def second_bundle(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("Other.app/Contents/Resources/engine/x")
+        tar.addfile(info, io.BytesIO(b""))
+
+    def twice(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/LIB/MODEL.BIN")
+        tar.addfile(info, io.BytesIO(b""))
+
+    def climbing(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/../engine/x")
+        tar.addfile(info, io.BytesIO(b""))
+
+    for add, message in [
+        (hard_link, "link or special file"),
+        (second_bundle, "more than one bundle"),
+        (twice, "twice"),
+        (climbing, "unsafe path"),
+    ]:
+        with pytest.raises(ValueError, match=message):
+            verify_prepared.app_archive_engine(written(add))
+
+
 @pytest.mark.parametrize("tag", ["v0.3.0-beta", *load_script("upgrade_check").OLDER_RELEASES])
 def test_older_updaters_accept_the_engine_file_list_in_the_feed(tag: str) -> None:
     """The feed's engine object names the file list (`files`), which older updaters do not
@@ -525,17 +616,42 @@ def platform_downloads(tmp_path: Path, release_version: str = "1.2.3-beta") -> P
     return downloads
 
 
-def mac_feed(tmp_path: Path, release_version: str = "1.2.3-beta") -> tuple[Path, dict]:
-    """The files and the feed release_macos_beta.sh writes, with its signed statement."""
+def write_app_archive(archive: Path, engine: Path) -> None:
+    """The Mac app archive as release_macos_beta.sh writes it: the bundle, its host and the
+    engine it was built with in Contents/Resources/engine."""
+    with tarfile.open(archive, "w:gz") as tar:
+        app = tar.gettarinfo(str(engine), arcname="LocalSR.app")
+        tar.addfile(app)
+        for folder in ("Contents", "Contents/MacOS", "Contents/Resources"):
+            tar.addfile(tar.gettarinfo(str(engine), arcname=f"LocalSR.app/{folder}"))
+        host = tarfile.TarInfo("LocalSR.app/Contents/MacOS/LocalSR")
+        host.size = 4
+        tar.addfile(host, io.BytesIO(b"host"))
+        tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
+
+
+def mac_feed(
+    tmp_path: Path,
+    release_version: str = "1.2.3-beta",
+    change_app_engine: Callable[[Path], None] | None = None,
+) -> tuple[Path, dict]:
+    """The files and the feed release_macos_beta.sh writes, with its signed statement. With
+    `change_app_engine`, the app archive holds a changed copy of the engine package's engine."""
     mac = tmp_path / "mac"
     mac.mkdir()
     base = f"https://github.com/HerRei/local-upscale/releases/download/v{release_version}"
     stem = f"LocalSR-v{release_version}-macOS-arm64"
     archive = mac / f"{stem}.app.tar.gz"
-    archive.write_bytes(b"mac app archive" * 32)
+    engine = fake_engine(tmp_path / "mac-engine", "localsr-worker")
+    app_engine = engine
+    if change_app_engine:
+        app_engine = tmp_path / "mac-app-engine"
+        shutil.copytree(engine, app_engine, symlinks=True)
+        change_app_engine(app_engine)
+    write_app_archive(archive, app_engine)
     identity = release_targets.engine_id(release_targets.target("macos-arm64-mps"), COMMIT)
     written = engine_payload.prepare(
-        fake_engine(tmp_path / "mac-engine", "localsr-worker"),
+        engine,
         mac,
         f"{stem}.engine.tar.gz",
         backend="MPS",

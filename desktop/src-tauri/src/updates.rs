@@ -297,6 +297,9 @@ pub struct UpdateControl {
     pub cancel: AtomicBool,
     status: std::sync::Mutex<UpdateStatus>,
     staged: std::sync::Mutex<Option<PathBuf>>,
+    /// Engine ids whose engine could not be taken from the app archive in this session: their
+    /// updates download the engine package instead (`engine_source_for`).
+    app_archive_refused: std::sync::Mutex<HashSet<String>>,
 }
 pub(crate) struct Busy<'a>(&'a AtomicBool);
 impl Drop for Busy<'_> {
@@ -811,7 +814,14 @@ pub async fn check_update(
                             &resolved_engine.backend,
                         )
                     })
-                    .map_or(0, |e| e.downloads().map(|file| file.size).sum::<u64>());
+                    .map_or(0, |e| {
+                        let source =
+                            engine_source(&state, &config, &resolved_engine.backend, &e.id);
+                        engine_downloads(e, source)
+                            .iter()
+                            .map(|file| file.size)
+                            .sum::<u64>()
+                    });
             status.stage = "available".into();
             status.message = "A compatible signed update is available.".into();
             // The install checks the entry against this file: write it first, so a
@@ -1024,6 +1034,32 @@ pub(crate) fn install_engine_package_for(
     Vec<crate::engine_payload::InstalledEngineFile>,
     crate::engine_files::EngineFileList,
 )> {
+    let (manifest, _, list) =
+        verified_engine_list(directory, engine, public_key, expected_os, expected_arch)?;
+    for part in &engine.parts {
+        verify_file(&directory.join(&part.name), part, public_key)?;
+    }
+    let files =
+        crate::engine_payload::install_manifest_with_files(&manifest, directory, engine_dir)?;
+    require_listed_files(&files, &list)?;
+    Ok((files, list))
+}
+
+/// The engine package's manifest, as the verified bytes and parsed, and its signed file list,
+/// read from `directory` where they were downloaded. The list must name this engine and host
+/// and describe the manifest. Every install of a new engine starts here, from the parts or
+/// from the app archive (app_archive_engine.rs).
+pub(crate) fn verified_engine_list(
+    directory: &Path,
+    engine: &EngineUpdate,
+    public_key: &str,
+    expected_os: &str,
+    expected_arch: &str,
+) -> AppResult<(
+    Vec<u8>,
+    crate::engine_payload::ParsedManifest,
+    crate::engine_files::EngineFileList,
+)> {
     let manifest = read_verified(
         &directory.join(&engine.manifest.name),
         &engine.manifest,
@@ -1052,13 +1088,7 @@ pub(crate) fn install_engine_package_for(
             "The engine file list does not belong to this engine package or host",
         ));
     }
-    for part in &engine.parts {
-        verify_file(&directory.join(&part.name), part, public_key)?;
-    }
-    let files =
-        crate::engine_payload::install_manifest_with_files(&manifest, directory, engine_dir)?;
-    require_listed_files(&files, &list)?;
-    Ok((files, list))
+    Ok((manifest, parsed, list))
 }
 
 /// The unpacked files must be the signed list's, path for path, size and digest.
@@ -1275,14 +1305,18 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
         .map(|part| part.size)
         .max()
         .unwrap_or(0);
+    let engine_package = engine_package.filter(|engine| {
+        engine_needs_package_for(&state.paths.next_root, &config, &engine.id, &engine_backend)
+    });
+    let engine_source = engine_package.as_ref().map(|engine| {
+        let source = engine_source(&state, &config, &engine_backend, &engine.id);
+        (engine, source)
+    });
     // Files an earlier attempt left complete are on the disk already: the free space
     // measured now no longer includes them.
-    let engine_files = engine_package
+    let engine_files = engine_source
         .iter()
-        .filter(|engine| {
-            engine_needs_package_for(&state.paths.next_root, &config, &engine.id, &engine_backend)
-        })
-        .flat_map(EngineUpdate::downloads);
+        .flat_map(|(engine, source)| engine_downloads(engine, *source));
     let present = already_downloaded(&directory, std::iter::once(&file).chain(engine_files));
     let unpacked_need = contract.unpacked_size.max(engine_unpacked_size);
     let needed = status
@@ -1296,10 +1330,23 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
     status.stage = "downloading".into();
     status.downloaded = 0;
     publish(&state, &app, &mut status);
+    // The parts, if the engine in the app archive cannot be used after all.
+    let parts_size: u64 = engine_package
+        .iter()
+        .flat_map(|engine| &engine.parts)
+        .map(|part| part.size)
+        .sum();
+    let parts_present = already_downloaded(
+        &directory,
+        engine_package.iter().flat_map(|engine| &engine.parts),
+    );
+    let status = std::sync::Mutex::new(status);
     let result = async {
         let mut progress = |count| {
-            status.downloaded += count;
-            publish(&state, &app, &mut status);
+            if let Ok(mut status) = status.lock() {
+                status.downloaded += count;
+                publish(&state, &app, &mut status);
+            }
         };
         download_application(
             &file,
@@ -1310,24 +1357,38 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
             &mut progress,
         )
         .await?;
-        if let Some(engine) = engine_package.filter(|e| {
-            engine_needs_package_for(&state.paths.next_root, &config, &e.id, &engine_backend)
-        }) {
-            engine.file_list()?;
-            for file in engine.downloads() {
-                download_file(
-                    file,
-                    &directory,
-                    &config,
-                    &state.updates.cancel,
-                    &mut progress,
-                )
-                .await?;
-            }
+        if let Some((engine, source)) = engine_source {
+            download_engine(
+                engine,
+                source,
+                &file,
+                &directory,
+                &config,
+                &state.updates.cancel,
+                &mut progress,
+                |_| {
+                    refuse_app_archive(&state, &engine.id);
+                    if let Ok(mut status) = status.lock() {
+                        status.size += parts_size;
+                        publish(&state, &app, &mut status);
+                    }
+                    require_space(
+                        fs2::available_space(&directory)?,
+                        parts_size
+                            .saturating_sub(parts_present)
+                            .saturating_add(unpacked_need)
+                            .saturating_add(256 * 1024 * 1024),
+                    )
+                },
+            )
+            .await?;
         }
         Ok::<_, AppError>(())
     }
     .await;
+    let mut status = status
+        .into_inner()
+        .map_err(|_| invalid("The update status is unavailable"))?;
     status.stage = if result.is_ok() {
         "downloaded"
     } else {
@@ -2695,6 +2756,9 @@ pub async fn install_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> 
             let mut status = lock(&state.updates.status)?.clone();
             status.stage = if lock(&state.updates.staged)?.is_some() {
                 "downloaded"
+            } else if lock(&state.updates.checked)?.is_some() {
+                // The engine could not be taken from the app package: download again.
+                "available"
             } else {
                 "error"
             }
@@ -2852,6 +2916,140 @@ fn engine_needs_package_for_host(
     delivered && !installed_ok(engine_id)
 }
 
+/// Where an update takes a changed engine from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EngineSource {
+    /// The engine package's parts: every edition, every version before 0.7.0, and the
+    /// fallback.
+    Parts,
+    /// The engine inside the app archive the update downloads anyway: the Mac, whose app
+    /// carries the engine of its own backend (docs/design/delta-updates.md, step 0).
+    AppArchive,
+}
+
+/// A Mac update that brings the engine of the app's own backend takes it from the app
+/// archive, unless that failed for this engine id in this session. Everything else, and the
+/// Windows and Linux editions in every case, downloads the parts as before.
+pub(crate) fn engine_source_for(
+    os: &str,
+    config: &UpdateConfig,
+    engine_backend: &str,
+    refused: bool,
+) -> EngineSource {
+    if os == "macos"
+        && config.kind == "native"
+        && (engine_backend.is_empty() || engine_backend == config.backend)
+        && !refused
+    {
+        EngineSource::AppArchive
+    } else {
+        EngineSource::Parts
+    }
+}
+
+fn engine_source(
+    state: &AppState,
+    config: &UpdateConfig,
+    engine_backend: &str,
+    id: &str,
+) -> EngineSource {
+    let refused = state
+        .updates
+        .app_archive_refused
+        .lock()
+        .map(|refused| refused.contains(id))
+        .unwrap_or(true);
+    engine_source_for(std::env::consts::OS, config, engine_backend, refused)
+}
+
+/// After the engine could not be taken from the app archive, its update downloads the parts.
+fn refuse_app_archive(state: &AppState, id: &str) {
+    if let Ok(mut refused) = state.updates.app_archive_refused.lock() {
+        refused.insert(id.to_owned());
+    }
+}
+
+/// The files an update downloads for a changed engine: from the app archive only the
+/// manifest and the signed file list, which vouch for the engine read from it.
+pub(crate) fn engine_downloads(engine: &EngineUpdate, source: EngineSource) -> Vec<&DownloadFile> {
+    match source {
+        EngineSource::Parts => engine.downloads().collect(),
+        EngineSource::AppArchive => std::iter::once(&engine.manifest)
+            .chain(engine.files.as_ref())
+            .collect(),
+    }
+}
+
+/// Download what a changed engine needs, after the app package. From the app archive: the
+/// manifest and the list, then a check that the archive's engine is the listed one
+/// (app_archive_engine::check). If that check fails, `before_parts` is told why (it records
+/// the refusal and checks the room for the parts) and the parts are downloaded as before.
+/// Returns where the install takes the engine from.
+#[allow(clippy::too_many_arguments)]
+async fn download_engine(
+    engine: &EngineUpdate,
+    source: EngineSource,
+    application: &DownloadFile,
+    directory: &Path,
+    config: &UpdateConfig,
+    cancel: &AtomicBool,
+    progress: &mut impl FnMut(u64),
+    before_parts: impl FnOnce(&AppError) -> AppResult<()>,
+) -> AppResult<EngineSource> {
+    engine.file_list()?;
+    if source == EngineSource::AppArchive {
+        for file in engine_downloads(engine, source) {
+            download_file(file, directory, config, cancel, progress).await?;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        let task = tauri::async_runtime::spawn_blocking({
+            let (directory, application, engine) =
+                (directory.to_path_buf(), application.clone(), engine.clone());
+            let (public_key, stop) = (config.public_key.clone(), stop.clone());
+            move || {
+                crate::app_archive_engine::check(
+                    &directory,
+                    &application,
+                    &engine,
+                    &public_key,
+                    (std::env::consts::OS, std::env::consts::ARCH),
+                    &stop,
+                )
+            }
+        });
+        tokio::pin!(task);
+        let checked = loop {
+            if cancel.load(Ordering::SeqCst) {
+                stop.store(true, Ordering::SeqCst);
+            }
+            match tokio::time::timeout(Duration::from_millis(200), &mut task).await {
+                Err(_) => continue,
+                Ok(result) => break result.map_err(|e| invalid(e.to_string())).and_then(|r| r),
+            }
+        };
+        if cancel.load(Ordering::SeqCst) {
+            return Err(invalid("Update download cancelled"));
+        }
+        let Err(error) = checked else {
+            return Ok(source);
+        };
+        eprintln!(
+            "LocalSR: the engine in the app package cannot be used ({error}); \
+             downloading the engine package"
+        );
+        before_parts(&error)?;
+        // The manifest and the list are here already.
+        for part in &engine.parts {
+            download_file(part, directory, config, cancel, progress).await?;
+        }
+        return Ok(EngineSource::Parts);
+    }
+    for file in engine.downloads() {
+        download_file(file, directory, config, cancel, progress).await?;
+    }
+    Ok(source)
+}
+
 #[cfg(test)]
 fn prepare_update_engine(
     config: &UpdateConfig,
@@ -2865,6 +3063,7 @@ fn prepare_update_engine(
         &contract.engine_id,
         &contract.backend,
         contract.engine.as_ref(),
+        EngineFrom::Parts,
         directory,
         next_root,
         installed_worker,
@@ -3310,12 +3509,43 @@ fn stop_running_engine_for_publish(
     Ok(())
 }
 
+/// The app package, read and verified once, when the changed engine comes from it; None when
+/// there is no changed engine or it comes from the parts (the package is then read where it
+/// is installed, as before). A package changed since its download is refused here, before any
+/// engine is prepared.
+fn verified_app_archive(
+    source: EngineSource,
+    changed_engine: bool,
+    path: &Path,
+    file: &DownloadFile,
+    public_key: &str,
+) -> AppResult<Option<Vec<u8>>> {
+    if !changed_engine || source != EngineSource::AppArchive {
+        return Ok(None);
+    }
+    read_verified(path, file, public_key).map(Some)
+}
+
+/// Where `prepare_update_engine_for` takes a changed engine from.
+pub(crate) enum EngineFrom<'a> {
+    /// The engine package's parts in the downloads folder.
+    Parts,
+    /// The engine inside the app archive, from these bytes, which `read_verified` returned.
+    /// `refused` is set when the engine could not be staged from them before its handshake
+    /// ran: the update then downloads the engine package instead.
+    AppArchive {
+        bytes: &'a [u8],
+        refused: &'a std::cell::Cell<bool>,
+    },
+}
+
 #[allow(clippy::too_many_arguments)]
 fn prepare_update_engine_for(
     config: &UpdateConfig,
     engine_id: &str,
     engine_backend: &str,
     engine_package: Option<&EngineUpdate>,
+    from: EngineFrom<'_>,
     directory: &Path,
     next_root: &Path,
     installed_worker: impl FnOnce() -> AppResult<PathBuf>,
@@ -3350,16 +3580,48 @@ fn prepare_update_engine_for(
         stop_before_publish()?;
     }
     crate::engine_manager::recover_interrupted_reimport(next_root, engine_id)?;
-    let staged = stage_verified_engine(
-        next_root,
-        engine_id,
-        directory,
-        engine,
-        &config.public_key,
-        std::env::consts::OS,
-        std::env::consts::ARCH,
-        handshake,
-    )?;
+    let host = (std::env::consts::OS, std::env::consts::ARCH);
+    let staged = match from {
+        EngineFrom::Parts => stage_verified_engine(
+            next_root,
+            engine_id,
+            directory,
+            engine,
+            &config.public_key,
+            host.0,
+            host.1,
+            handshake,
+        )?,
+        EngineFrom::AppArchive { bytes, refused } => {
+            // The same staging, checks, handshake and swap as the parts; only the files
+            // come from the app archive.
+            let (unpack_ran, handshake_ran) =
+                (std::cell::Cell::new(false), std::cell::Cell::new(false));
+            let staged = stage_engine_with(
+                next_root,
+                engine_id,
+                |staged| {
+                    unpack_ran.set(true);
+                    crate::app_archive_engine::unpack(
+                        bytes,
+                        directory,
+                        engine,
+                        &config.public_key,
+                        staged,
+                        host,
+                    )
+                },
+                |executable| {
+                    handshake_ran.set(true);
+                    handshake(executable)
+                },
+            );
+            if staged.is_err() && unpack_ran.get() && !handshake_ran.get() {
+                refused.set(true);
+            }
+            staged?
+        }
+    };
     stop_before_publish()?;
     let meta = installed_meta(&staged.files);
     let swap = staged.publish(meta.as_ref(), app_version)?;
@@ -3416,6 +3678,29 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
     status.stage = "installing".into();
     status.message = "Backing up data and preparing the verified update…".into();
     publish(state, app, &mut status);
+    // A Mac update takes a changed engine from the app archive (app_archive_engine.rs): the
+    // archive is read and verified once, here, and these bytes also go to the Tauri updater.
+    let verified_package = verified_app_archive(
+        engine_source(state, config, &checked.engine_backend, &checked.engine_id),
+        checked.engine_package.is_some()
+            && engine_needs_package_for(
+                &state.paths.next_root,
+                config,
+                &checked.engine_id,
+                &checked.engine_backend,
+            ),
+        &directory.join(&file.name),
+        &file,
+        &config.public_key,
+    )?;
+    let archive_refused = std::cell::Cell::new(false);
+    let from = match &verified_package {
+        Some(bytes) => EngineFrom::AppArchive {
+            bytes,
+            refused: &archive_refused,
+        },
+        None => EngineFrom::Parts,
+    };
     let engine_files = lock(&state.worker.engine_files)?;
     let mut stopped_for_engine = false;
     let prepared = prepare_update_engine_for(
@@ -3423,6 +3708,7 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         &checked.engine_id,
         &checked.engine_backend,
         checked.engine_package.as_ref(),
+        from,
         &directory,
         &state.paths.next_root,
         || worker::installed_worker_path(state, app),
@@ -3464,6 +3750,24 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
                 ) {
                     eprintln!("LocalSR: could not resume after the failed update: {resume}");
                 }
+            }
+            if archive_refused.get() {
+                // Nothing was published. The next download fetches the engine package, as
+                // every version before did; the verified app package is kept.
+                eprintln!("LocalSR: the engine in the app package cannot be used: {error}");
+                refuse_app_archive(state, &checked.engine_id);
+                *lock(&state.updates.staged)? = None;
+                status.size = contract.size
+                    + checked
+                        .engine_package
+                        .as_ref()
+                        .map_or(0, |engine| engine.downloads().map(|file| file.size).sum());
+                status.stage = "available".into();
+                publish(state, app, &mut status);
+                return Err(invalid(format!(
+                    "The engine could not be taken from the app package ({error}). \
+                     Download the update again to fetch the engine package."
+                )));
             }
             return Err(error);
         }
@@ -3510,7 +3814,15 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
                 |path| update_storage::smoke(path, Duration::from_secs(60)),
             )
         } else {
-            install_package(state, app, checked, &file, &directory, &backup)
+            install_package(
+                state,
+                app,
+                checked,
+                &file,
+                &directory,
+                &backup,
+                verified_package,
+            )
         }
     })();
     if let Err(error) = result {
@@ -3597,7 +3909,9 @@ fn finish_install(backup: &Path, version: &str, downloads: &Path) -> AppResult<(
 /// Hand the verified package to the platform. macOS replaces the app bundle through the
 /// Tauri updater; Windows runs the NSIS installer, which ends this process; LocalSR swaps
 /// an AppImage itself, streaming from disk and checking the new image before it keeps it.
-/// Only bytes verified where they are installed from are handed over.
+/// Only bytes verified where they are installed from are handed over: `verified`, when the
+/// install already read and verified the package (its engine came from it), else the package
+/// read and verified now.
 fn install_package(
     state: &AppState,
     app: &AppHandle,
@@ -3605,11 +3919,12 @@ fn install_package(
     file: &DownloadFile,
     downloads: &Path,
     backup: &Path,
+    verified: Option<Vec<u8>>,
 ) -> AppResult<()> {
     let package = downloads.join(&file.name);
     #[cfg(target_os = "linux")]
     {
-        let _ = backup;
+        let _ = (backup, verified);
         let env = tauri::Manager::env(app);
         let appimage = running_appimage(
             env.appimage.map(PathBuf::from),
@@ -3635,7 +3950,10 @@ fn install_package(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = app;
-        let bytes = read_verified(&package, file, &checked.config.public_key)?;
+        let bytes = match verified {
+            Some(bytes) => bytes,
+            None => read_verified(&package, file, &checked.config.public_key)?,
+        };
         if cfg!(windows) {
             // NSIS writes the new files in place, on the install folder's own volume.
             let folder = std::env::current_exe()?
