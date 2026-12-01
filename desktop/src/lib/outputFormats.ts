@@ -1,7 +1,8 @@
 /**
  * Output formats the engine offers. PNG, JPEG, TIFF and WebP, and the MP4 and MKV
  * containers, work everywhere. HEIC images and MOV videos (HEVC or Apple ProRes) are
- * written by macOS's own encoders, so they appear only when the engine announces them.
+ * written by macOS's own encoders, so they appear only when the engine announces them. So
+ * does DNG, a Linear DNG for camera RAW photos (the engine announces it when it can write one).
  */
 import type { CapabilityInfo, UiSettings, VideoCodec } from './types';
 
@@ -14,6 +15,7 @@ const IMAGE_LABELS: Record<ImageFormat, string> = {
   tif: 'TIFF',
   webp: 'WebP',
   heic: 'HEIC',
+  dng: 'DNG',
 };
 const CONTAINER_LABELS: Record<VideoContainer, string> = {
   mp4: 'MP4',
@@ -35,7 +37,7 @@ export function imageFormatChoices(
   current?: ImageFormat,
 ): { value: ImageFormat; label: string }[] {
   const announced = (capabilities?.media?.image_output ?? []).filter(
-    (name): name is ImageFormat => name === 'heic',
+    (name): name is ImageFormat => name === 'heic' || name === 'dng',
   );
   return withCurrent([...EVERYWHERE_IMAGE, ...announced], current).map((value) => ({
     value,

@@ -301,6 +301,22 @@ export function outputFormatKeepingAlpha(
   return setsAlpha && !['png', 'tif', 'webp'].includes(format) ? 'png' : format;
 }
 
+/** The format a photo that is not a camera RAW saves in when DNG is chosen. Mirrors `NOT_RAW_FORMAT` in job_plan.rs. */
+export const NOT_RAW_FORMAT: UiSettings['output_format'] = 'tif';
+
+/**
+ * The bit depth a job saves at: a DNG is always 16-bit, a DNG that became another format (a
+ * step that sets alpha) stays 16-bit, and any other format keeps the chosen depth.
+ * Mirrors `output_bit_depth_for` in job_plan.rs.
+ */
+export function outputBitDepthFor(
+  chosen: UiSettings['output_format'],
+  saved: UiSettings['output_format'],
+  setting: 8 | 16,
+): 8 | 16 {
+  return saved === 'dng' || chosen === 'dng' ? 16 : setting;
+}
+
 /**
  * The stages the current settings will run, in order. This reads what is
  * selected (it never re-resolves), so the plan card always tells the truth

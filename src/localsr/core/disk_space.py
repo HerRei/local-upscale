@@ -211,6 +211,12 @@ def image_claims(data: Mapping[str, Any], need: ImageNeed, encoders: int = 0) ->
 def require_image_room(
     data: Mapping[str, Any], width: int, height: int, scale: int, alpha: bool = False
 ) -> None:
+    if str(data["output_format"]).lower() == "dng":
+        from localsr.core.dng_writer import MAX_PIXELS, TOO_LARGE_MESSAGE
+
+        final = int(data.get("output_scale") or scale)
+        if round(width * final) * round(height * final) > MAX_PIXELS:
+            raise ValueError(TOO_LARGE_MESSAGE)
     need = image_need(
         width,
         height,

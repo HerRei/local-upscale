@@ -27,6 +27,19 @@
   back toward the main model's result, and nothing outside the mask changes. In our measurement
   every upscaler of the model library read back worse than plain resampling on lettering enlarged
   four times from a small size, which is why the step uses resampling and no model.
+- **Save a camera RAW photo as a DNG.** Under Output, DNG saves a RAW photo (CR2, CR3, NEF,
+  ARW, RAF, ORF, RW2 and the other RAW files LocalSR opens) as a Linear DNG, 16-bit, in the
+  camera's own colours with its white balance, so Lightroom, Capture One or darktable keep
+  editing the enhanced photo as a RAW file: exposure, white balance and tone stay free. The
+  file carries the camera, lens, exposure, date, author and copyright (never GPS or serial
+  numbers), is uncompressed (about 6 bytes per pixel, 145 MB for 24 megapixels) and holds at
+  most 4 GB. A photo that is not a camera RAW is saved as a 16-bit TIFF instead, and a result
+  with a transparent background is saved as PNG. What the DNG keeps is the picture LocalSR
+  worked on, so the highlights LibRaw clipped when it brightened the photo (about 1 % of the
+  pixels) and colours outside sRGB are not in it. `localsr process --format dng` does the same
+  from the command line.
+- **RAW photos keep their date and author.** A CR3, ARW, RAF, ORF or RW2 photo now keeps its
+  date, author and copyright in every output format, as a DNG always did; they were lost before.
 - **Preview on your photo.** Under the viewer's header, Preview shows what the ticked
   fixes and the upscale will do on a square of the open photo, before you start. The
   square sits over the photo with a tab above it: one chip for Original and one for each

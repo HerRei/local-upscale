@@ -357,7 +357,7 @@ export interface Recipe {
   safe_memory: boolean;
   video_model_id?: string;
   custom_model_path?: string;
-  output_format?: 'png' | 'jpg' | 'tif' | 'webp' | 'heic';
+  output_format?: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
   output_bit_depth?: 8 | 16;
   preserve_metadata?: boolean;
   jpeg_quality?: number;
@@ -460,7 +460,7 @@ export interface UiSettings {
   trusted_checkpoint_sha256?: string[];
   output_scale: number;
   output_directory: string;
-  output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic';
+  output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
   output_bit_depth?: 8 | 16;
   preserve_metadata: boolean;
   jpeg_quality: number;

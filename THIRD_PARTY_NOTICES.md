@@ -82,6 +82,11 @@ own terms; this file is a distribution notice, not a replacement for their licen
   LittleCMS under their retained upstream terms. The optional LibRaw GPL
   demosaic packs are disabled. Matching source and the upstream macOS build
   recipe accompany the macOS source bundle.
+- **DNG output** — LocalSR writes Linear DNG files with its own code, from Adobe's published
+  Digital Negative specification; it uses no part of the Adobe DNG SDK. This product includes DNG
+  technology under license by Adobe. Adobe's patent licence for the specification is royalty-free
+  for software that reads or writes DNG files and asks for this notice in the source and the
+  documentation (`src/localsr/core/dng_writer.py`, `docs/metadata.md`).
 - **Corresponding source** — `scripts/build_source_bundle.py` assembles the source, build
   instructions and license texts for each binary from that binary's file inventory, and the
   bundle is published next to the download. Alpha packages before 0.1.0 used a different media

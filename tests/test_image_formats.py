@@ -33,7 +33,7 @@ def test_hevc_based_formats_are_only_offered_where_the_os_decodes_them():
         assert extension in image_formats.RASTER_INPUT_EXTENSIONS
 
 
-def test_heic_output_is_announced_only_where_macos_encodes_it(monkeypatch):
+def test_heic_output_is_announced_only_where_macos_encodes_it_and_dng_everywhere(monkeypatch):
     import sys
 
     from localsr.core import media_bridge
@@ -45,12 +45,12 @@ def test_heic_output_is_announced_only_where_macos_encodes_it(monkeypatch):
     )
     monkeypatch.setattr(image_formats.sys, "platform", "linux")
     assert image_formats.system_image_output_formats() == []
-    assert media_bridge.media_capabilities()["image_output"] == []
+    assert media_bridge.media_capabilities()["image_output"] == ["dng"]
     monkeypatch.setattr(image_formats.sys, "platform", "darwin")
     monkeypatch.setattr(image_formats.os, "access", lambda *_: False)
     assert image_formats.system_image_output_formats() == []
     monkeypatch.setattr(image_formats.os, "access", lambda *_: True)
-    assert media_bridge.media_capabilities()["image_output"] == ["heic"]
+    assert media_bridge.media_capabilities()["image_output"] == ["heic", "dng"]
 
 
 # RAW suffixes the app opens but does not register as file associations: the

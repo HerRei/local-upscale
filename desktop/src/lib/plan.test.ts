@@ -14,6 +14,8 @@ import {
   interpolationLabel,
   isStepModel,
   libraryModelsForTask,
+  NOT_RAW_FORMAT,
+  outputBitDepthFor,
   modelsForTask,
   pendingDownloads,
   photoModel,
@@ -292,6 +294,30 @@ describe('Kandinsky ImageSR in the plan', () => {
     expect(
       start({ task: 'denoise', primary_params: { creativity: 6 } }).primary_params,
     ).toBeUndefined();
+  });
+});
+
+describe('DNG output in the plan', () => {
+  it('is 16-bit, whatever the setting says, and stays 16-bit when a step turns it into a PNG', () => {
+    expect(outputBitDepthFor('dng', 'dng', 8)).toBe(16);
+    expect(outputBitDepthFor('dng', 'dng', 16)).toBe(16);
+    expect(outputBitDepthFor('dng', 'png', 16)).toBe(16);
+    expect(outputBitDepthFor('dng', 'png', 8)).toBe(16);
+    expect(outputBitDepthFor('tif', 'tif', 16)).toBe(16);
+    expect(outputBitDepthFor('png', 'png', 8)).toBe(8);
+    expect(NOT_RAW_FORMAT).toBe('tif');
+  });
+
+  it('sends a DNG at 16 bits and leaves every other format at the chosen depth', () => {
+    const snapshot = structuredClone(demoSnapshot());
+    const start = (output_format: UiSettings['output_format'], depth: 8 | 16 = 8) =>
+      buildStartInput(
+        { ...snapshot.settings, task: 'upscale', output_format, output_bit_depth: depth },
+        { mediaIds: ['m'], task: 'upscale', batchMode: false, hasAudio: true },
+      );
+    expect(start('dng')).toMatchObject({ output_format: 'dng', output_bit_depth: 16 });
+    expect(start('png')).toMatchObject({ output_format: 'png', output_bit_depth: 8 });
+    expect(start('tif', 16)).toMatchObject({ output_format: 'tif', output_bit_depth: 16 });
   });
 });
 

@@ -35,6 +35,19 @@ const IMAGE_EXTENSIONS: &[&str] = &[
     "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw",
     "3fr", "iiq", "erf", "rwl", "mrw", "mef", "mos", "dcr", "kdc",
 ];
+/// The camera RAW extensions in `IMAGE_EXTENSIONS`: the photos a DNG can be made from.
+const RAW_EXTENSIONS: &[&str] = &[
+    "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw",
+    "3fr", "iiq", "erf", "rwl", "mrw", "mef", "mos", "dcr", "kdc",
+];
+
+/// Whether the file is a camera RAW photo, by its extension (as the engine decides it).
+pub(crate) fn is_raw_photo(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| RAW_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
+}
 /// HEIC/HEIF (HEVC inside) and JPEG XL are decoded by macOS, which licenses the
 /// codec; LocalSR ships no decoder of its own for them.
 #[cfg(target_os = "macos")]
@@ -1490,7 +1503,7 @@ pub(crate) fn save_recipe_checked(state: &AppState, mut recipe: Recipe) -> AppRe
     if recipe.task != "video"
         && recipe.output_bit_depth == Some(16)
         && !recipe.output_format.is_empty()
-        && !matches!(recipe.output_format.as_str(), "png" | "tif")
+        && !matches!(recipe.output_format.as_str(), "png" | "tif" | "dng")
     {
         return Err(AppError::Validation(
             "16-bit output is only supported for PNG and TIFF images.".into(),
@@ -2056,6 +2069,12 @@ fn input_for_photo(
     let mut photo_input = input.clone();
     if media.kind == "video" {
         return Ok(photo_input);
+    }
+    if photo_input.output_format == "dng" && !is_raw_photo(&media.path) {
+        // Only a camera RAW photo has the camera's colours a DNG keeps: any other photo of the
+        // batch is saved as a 16-bit TIFF, as the plan says (`job_plan::NOT_RAW_FORMAT`).
+        photo_input.output_format = crate::job_plan::NOT_RAW_FORMAT.into();
+        photo_input.output_bit_depth = 16;
     }
     let mut kept = Vec::with_capacity(photo_input.step_stages.len());
     for mut selection in std::mem::take(&mut photo_input.step_stages) {
@@ -5491,7 +5510,7 @@ fn clear_completed_result_locked(runtime: &mut crate::types::RuntimeStatus) {
 
 /// HEIC, MOV and ProRes are written by macOS's own encoders, so only macOS accepts them.
 fn output_format_is_valid(format: &str) -> bool {
-    matches!(format, "png" | "jpg" | "tif" | "webp")
+    matches!(format, "png" | "jpg" | "tif" | "webp" | "dng")
         || (format == "heic" && cfg!(target_os = "macos"))
 }
 
@@ -5561,11 +5580,19 @@ fn resolve_device(state: &AppState, requested: &str) -> AppResult<String> {
 /// says (`job_plan::output_format_keeping_alpha`).
 fn keep_alpha_output_format(input: &mut StartBatchInput) {
     if input.task != "video" {
+        let chosen = std::mem::take(&mut input.output_format);
         input.output_format = crate::job_plan::output_format_keeping_alpha(
             crate::steps::registry(),
             &input.step_stages,
-            &input.output_format,
+            &chosen,
         );
+        if chosen == "dng" && input.output_format != "dng" {
+            input.output_bit_depth = crate::job_plan::output_bit_depth_for(
+                &chosen,
+                &input.output_format,
+                input.output_bit_depth,
+            );
+        }
     }
 }
 
@@ -5805,7 +5832,7 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     }
     if settings.task != "video"
         && settings.output_bit_depth == 16
-        && !matches!(settings.output_format.as_str(), "png" | "tif")
+        && !matches!(settings.output_format.as_str(), "png" | "tif" | "dng")
     {
         return Err(AppError::Validation(
             "16-bit output is only supported for PNG and TIFF images.".into(),
@@ -5883,13 +5910,17 @@ fn validate_bit_depth_engine(
     input: &StartBatchInput,
     engine: Option<&crate::types::EngineInfo>,
 ) -> AppResult<()> {
-    if input.task != "video"
-        && input.output_bit_depth == 16
-        && !engine.is_some_and(|engine| engine.features.iter().any(|f| f == "image_16bit"))
-    {
+    let has =
+        |feature: &str| engine.is_some_and(|engine| engine.features.iter().any(|f| f == feature));
+    if input.task != "video" && input.output_bit_depth == 16 && !has("image_16bit") {
         return Err(AppError::Validation(
             "This engine does not support 16-bit output. Update LocalSR or choose 8-bit output."
                 .into(),
+        ));
+    }
+    if input.task != "video" && input.output_format == "dng" && !has("image_dng") {
+        return Err(AppError::Validation(
+            "This engine cannot save DNG files. Update LocalSR or choose another format.".into(),
         ));
     }
     Ok(())

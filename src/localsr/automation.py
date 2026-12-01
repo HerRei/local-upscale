@@ -16,7 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator
 
-from localsr.core.image_formats import SUPPORTED_INPUT_EXTENSIONS, is_video_input
+from localsr.core.image_formats import (
+    SUPPORTED_INPUT_EXTENSIONS,
+    is_video_input,
+    require_dng_source,
+)
 from localsr.core.model_catalog import CATALOG_BY_ID, ModelStore
 from localsr.core.output_writer import default_work_directory
 
@@ -330,18 +334,35 @@ class AutomationRunner:
             )
             elapsed = result.elapsed_seconds
         else:
+            import numpy as np
+            import torch
+
             from localsr.core.image_io import ImageManager
             from localsr.core.output_writer import OutputWriter
 
+            if output_format == "dng":
+                require_dng_source(source)
+            wide = output_format == "dng"
             manager = ImageManager()
-            image_data = manager.load(str(source))
+            image_data = manager.load(str(source), bit_depth=16 if wide else 8)
             if model_info.architecture == "DDColor":
                 # A grey source is saved as luma only; the colour model's whole output is chroma.
                 manager.grayscale = False
             writer = None
             try:
                 if output_scale == 1 and native_scale > 1:
-                    pixels = image_data["tensor"].clamp(0, 1).mul(255).round().byte().numpy()
+                    if wide:
+                        pixels = (
+                            image_data["tensor"]
+                            .clamp(0, 1)
+                            .mul(65535)
+                            .round()
+                            .to(torch.int32)
+                            .numpy()
+                            .astype(np.uint16)
+                        )
+                    else:
+                        pixels = image_data["tensor"].clamp(0, 1).mul(255).round().byte().numpy()
                     writer = OutputWriter(
                         pixels.shape,
                         dtype=pixels.dtype,
@@ -370,6 +391,7 @@ class AutomationRunner:
                         ),
                         safe_memory=True,
                         temporary_directory=str(default_work_directory()),
+                        **({"output_bit_depth": 16} if wide else {}),
                     )
                     save_scale = native_scale
                 if self.cancel_event.is_set():
@@ -384,6 +406,7 @@ class AutomationRunner:
                     safe_exif=image_data.get("safe_exif", {}),
                     scale=save_scale,
                     output_scale=output_scale,
+                    **({"output_bit_depth": 16, "raw_source": str(source)} if wide else {}),
                 )
             finally:
                 if writer is not None:
@@ -444,7 +467,9 @@ def _add_processing_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--model", default=WORKLOAD_MODEL_ID, choices=sorted(CATALOG_BY_ID))
     parser.add_argument("--device", default="auto", help="auto, cpu, mps, cuda:0, or xpu:0.")
     parser.add_argument("--scale", type=int, default=4)
-    parser.add_argument("--format", choices=["png", "jpg", "tif", "webp", "heic"], default="png")
+    parser.add_argument(
+        "--format", choices=["png", "jpg", "tif", "webp", "heic", "dng"], default="png"
+    )
     parser.add_argument(
         "--video-container", choices=["mp4", "mkv", "mov", "sequence"], default="mp4"
     )

@@ -39,6 +39,8 @@ pub enum OutputFormat {
     Tif,
     Webp,
     Heic,
+    /// A Linear DNG in the camera colours of a RAW photo; always 16-bit.
+    Dng,
 }
 
 impl FromStr for OutputFormat {
@@ -51,6 +53,7 @@ impl FromStr for OutputFormat {
             "tif" => Ok(Self::Tif),
             "webp" => Ok(Self::Webp),
             "heic" => Ok(Self::Heic),
+            "dng" => Ok(Self::Dng),
             _ => Err(AppError::Validation(format!(
                 "unsupported output format: {value}"
             ))),

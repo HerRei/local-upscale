@@ -25,6 +25,7 @@ from PIL import Image
 import localsr.core.steps as step_registry
 from localsr.core import kandinsky_sr, repair
 from localsr.core.disk_space import failure_fields, require_image_room
+from localsr.core.dng_output import prepare_dng_source
 from localsr.core.face_compositing import blend_with_alpha, load_mask
 from localsr.core.grain import add_grain
 from localsr.core.image_io import ImageManager, require_output_format, resize_rgb_planes
@@ -358,6 +359,8 @@ def save_output(
         temporary_directory=data.get("output_temporary_directory"),
         cancel_event=cancel_event,
         **({"output_bit_depth": 16} if bit_depth == 16 else {}),
+        # A DNG is made in the camera colours of the RAW photo the job started from.
+        **({"raw_source": data["image_path"]} if str(data["output_format"]) == "dng" else {}),
     )
     return list(manager.notes)
 
@@ -1248,6 +1251,9 @@ class ImageJobRunner:
             str(data["output_format"]),
             **({"output_bit_depth": bit_depth} if bit_depth != 8 else {}),
         )
+        if str(data["output_format"]).lower() == "dng":
+            # A photo that cannot become a DNG is refused now, not after its inference.
+            prepare_dng_source(data["image_path"])
         started_at = time.monotonic()
         self.engine.neural_engine_enabled = bool(data.get("neural_engine", True))
         self.engine.status_callback = lambda message: self.emit(

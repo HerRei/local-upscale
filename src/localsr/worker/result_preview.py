@@ -23,13 +23,42 @@ def open_result_image(path):
         from localsr.core.image_io import open_image
 
         return open_image(path)
+    if _is_dng(path):
+        from localsr.core.image_io import open_dng_result
+
+        return open_dng_result(path)
     return Image.open(path, formats=PILLOW_INPUT_FORMATS)
+
+
+def _is_dng(path):
+    return str(path).lower().endswith(".dng")
+
+
+def _render_dng_preview(path, maximum):
+    """A preview of a saved DNG: LibRaw develops it (its own thumbnail is 256 pixels wide)."""
+    from localsr.core.image_io import open_dng_result
+
+    pixels, width, height = open_dng_result(path, max_dimension=maximum)
+    image = Image.fromarray(pixels)
+    image.thumbnail((maximum, maximum), Image.Resampling.LANCZOS)
+    encoded = io.BytesIO()
+    image.save(encoded, format="JPEG", quality=82, optimize=True)
+    return PreviewReady(
+        image_path=path,
+        width=width,
+        height=height,
+        jpeg_base64=base64.b64encode(encoded.getvalue()).decode("ascii"),
+        preview_width=image.width,
+        preview_height=image.height,
+    )
 
 
 def render_result_preview(data):
     path = str(data.get("image_path", ""))
     try:
         maximum = max(64, min(2048, int(data.get("max_dimension", 1600))))
+        if _is_dng(path):
+            return _render_dng_preview(path, maximum)
         with open_result_image(path) as opened:
             width, height = opened.size
             if opened.getexif().get(274, 1) in (5, 6, 7, 8):

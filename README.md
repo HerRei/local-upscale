@@ -58,7 +58,8 @@ and reports how many megapixels per second your CPU or GPU can upscale.
 
 It opens JPEG, PNG, WebP, TIFF, AVIF, GIF, JPEG 2000 and camera RAW files, and
 on the Mac also HEIC and JPEG XL. It saves PNG, JPEG, TIFF or WebP, or on the Mac
-also HEIC. Videos can be MP4, MOV, MKV, WebM and other common formats, and are
+also HEIC, and a camera RAW photo also as a DNG that Lightroom, Capture One or darktable
+keep editing. Videos can be MP4, MOV, MKV, WebM and other common formats, and are
 saved as AV1, VP9 or FFV1, or on the Mac also as HEVC or ProRes. [Video support](docs/video-support.md).
 
 Quick uses SPAN NomosUni and Best uses RealPLKSR NomosWebPhoto, both by Philip

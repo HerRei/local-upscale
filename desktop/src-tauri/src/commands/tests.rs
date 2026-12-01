@@ -6339,6 +6339,86 @@ fn a_photo_job_with_a_matte_step_saves_in_a_format_that_keeps_the_alpha() {
 }
 
 #[test]
+fn a_dng_is_16_bit_needs_an_engine_that_saves_it_and_is_named_dng() {
+    let mut options = input("upscale");
+    options.output_format = "dng".into();
+    options.output_bit_depth = 16;
+    assert_eq!(output_ending(&options).1, "dng");
+    assert!(validate_start_input(&options, false).is_ok());
+    assert!(output_format_is_valid("dng"));
+
+    let mut engine: crate::types::EngineInfo = serde_json::from_value(json!({
+        "protocol_version": 1, "minimum_protocol_version": 1, "engine_id": "test",
+        "engine_version": "test", "features": ["image", "image_16bit"],
+        "model_formats": [], "video_engines": []
+    }))
+    .unwrap();
+    // An engine that reads 16-bit pictures but has no DNG writer is refused in a sentence.
+    let refusal = validate_bit_depth_engine(&options, Some(&engine))
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("cannot save DNG"), "{refusal}");
+    assert!(validate_bit_depth_engine(&options, None).is_err());
+    engine.features.push("image_dng".into());
+    assert!(validate_bit_depth_engine(&options, Some(&engine)).is_ok());
+    // The same photo as a PNG needs no such feature.
+    options.output_format = "png".into();
+    engine.features.retain(|feature| feature != "image_dng");
+    assert!(validate_bit_depth_engine(&options, Some(&engine)).is_ok());
+}
+
+#[test]
+fn only_camera_raw_files_are_raw_photos() {
+    for path in [
+        "/p/a.dng", "/p/A.DNG", "/p/b.CR3", "/p/c.nef", "/p/d.ARW", "/p/e.raf", "/p/f.orf",
+        "/p/g.rw2", "/p/h.pef", "/p/i.3fr",
+    ] {
+        assert!(is_raw_photo(path), "{path}");
+    }
+    for path in [
+        "/p/a.jpg",
+        "/p/b.png",
+        "/p/c.tif",
+        "/p/d.heic",
+        "/p/e.webp",
+        "/p/raw",
+        "/p/dng",
+        "",
+        "/p/a.dng.jpg",
+    ] {
+        assert!(!is_raw_photo(path), "{path}");
+    }
+    // Every RAW extension the window accepts is one the engine decides is RAW.
+    for extension in RAW_EXTENSIONS {
+        assert!(IMAGE_EXTENSIONS.contains(extension), "{extension}");
+    }
+}
+
+#[test]
+fn a_dng_job_with_a_step_that_sets_alpha_saves_in_png_at_16_bit() {
+    crate::steps::testing::with_steps(vec![crate::steps::testing::cutout()], || {
+        let mut photo = input("upscale");
+        photo.output_format = "dng".into();
+        photo.output_bit_depth = 16;
+        photo.step_stages = vec![cutout_stage(Some("cutout_ready"))];
+        keep_alpha_output_format(&mut photo);
+        assert_eq!(
+            (photo.output_format.as_str(), photo.output_bit_depth),
+            ("png", 16)
+        );
+        // Without such a step the DNG stays a 16-bit DNG.
+        let mut plain = input("upscale");
+        plain.output_format = "dng".into();
+        plain.output_bit_depth = 16;
+        keep_alpha_output_format(&mut plain);
+        assert_eq!(
+            (plain.output_format.as_str(), plain.output_bit_depth),
+            ("dng", 16)
+        );
+    });
+}
+
+#[test]
 fn a_cut_out_alone_is_named_cutout() {
     let background = StepStageSelection {
         step: "remove_background".into(),
