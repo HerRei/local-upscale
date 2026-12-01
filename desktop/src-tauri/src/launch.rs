@@ -596,7 +596,7 @@ fn push_request_entry(intent: &mut LaunchIntent, value: &str, base: &Path) -> Op
 
 /// The requests for files the system opened with LocalSR (macOS hands them over as events,
 /// without arguments): the plain files together, each run file on its own.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", all(test, unix)))]
 pub fn intents_for_opened_paths(paths: &[PathBuf], policy: &LaunchPolicy) -> Vec<LaunchIntent> {
     let mut parsed = ParsedLaunch::default();
     for path in paths {
