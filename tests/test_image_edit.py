@@ -160,18 +160,44 @@ def test_sysctl_reads_the_real_free_level():
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS footprint")
-def test_supervisor_measures_the_macos_footprint():
+def test_supervisor_measures_the_macos_footprint(tmp_path):
+    """Reads a small child that holds a known 192 MiB of private memory plus 96 MiB of mapped
+    file pages (counted in RSS, not in the footprint), and compares the supervisor's reading
+    with the OS's own ``footprint`` taken at the same moment. The test process itself is far
+    too big and busy to measure twice: its footprint moves between the two readings."""
     import psutil
 
-    process = psutil.Process()
-    actual = edit_guard.process_memory(process)
-    report = subprocess.check_output(
-        ["/usr/bin/footprint", "--noCategories", "-f", "bytes", str(process.pid)], text=True
+    private = 192 * 1024**2
+    mapped_file = tmp_path / "mapped.bin"
+    mapped_file.write_bytes(b"\x07" * (96 * 1024**2))
+    program = (
+        "import mmap, sys, time\n"
+        f"held = bytearray(b'\\x01') * {private}\n"
+        f"handle = open({str(mapped_file)!r}, 'rb')\n"
+        "view = mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ)\n"
+        "total = sum(view[offset] for offset in range(0, len(view), 4096))\n"
+        "print('holding', total, flush=True)\n"
+        "time.sleep(120)\n"
     )
-    match = re.search(r"^\s*phys_footprint:\s*(\d+) B", report, re.MULTILINE)
-    assert match is not None
-    reference = int(match.group(1))
-    assert actual > 0 and abs(actual - reference) <= max(16 * 1024**2, reference // 10)
+    child = subprocess.Popen([sys.executable, "-c", program], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout.readline().startswith("holding")
+        process = psutil.Process(child.pid)
+        actual = edit_guard.process_memory(process)
+        report = subprocess.check_output(
+            ["/usr/bin/footprint", "--noCategories", "-f", "bytes", str(child.pid)], text=True
+        )
+        match = re.search(r"^\s*phys_footprint:\s*(\d+) B", report, re.MULTILINE)
+        assert match is not None
+        reference = int(match.group(1))
+        # The private memory is counted, and a few MiB of interpreter drift is the only slack.
+        assert reference >= private
+        assert abs(actual - reference) <= 8 * 1024**2, (actual, reference)
+        # The mapped file pages (RSS only) are not part of the reading.
+        assert actual < private + 80 * 1024**2, (actual, process.memory_info().rss)
+    finally:
+        child.kill()
+        child.wait()
 
 
 @pytest.mark.parametrize(

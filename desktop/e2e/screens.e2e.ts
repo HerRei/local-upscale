@@ -829,7 +829,15 @@ test.describe('screens @visual', () => {
     await expect(
       page.getByRole('group', { name: 'Preview on photo' }).getByRole('button', { name: '4×' }),
     ).toHaveAttribute('aria-pressed', 'true');
+    await patchSettled(page);
     await page.mouse.move(0, 0);
+  };
+  // The chips can show the last step while the host has not yet marked the patch ready: the
+  // frame is still dashed and the tab still counts the running step's seconds. A picture
+  // taken then differs by a few pixels from one taken a moment later.
+  const patchSettled = async (page: Page) => {
+    await expect(page.locator('.patch-frame')).not.toHaveClass(/dashed/);
+    await expect(page.locator('.patch-tab .patch-state[role="status"]')).toHaveText(/^\s*$/);
   };
 
   test('the preview patch with its bar, finished', async ({ page }) => {
@@ -915,6 +923,7 @@ test.describe('screens @visual', () => {
     await expect(
       page.getByRole('group', { name: 'Preview on photo' }).getByRole('button', { name: '4×' }),
     ).toHaveAttribute('aria-pressed', 'true');
+    await patchSettled(page);
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-two-models');
   });
