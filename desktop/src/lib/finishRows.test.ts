@@ -105,6 +105,20 @@ describe('finishRows', () => {
     expect(finishValue({ id: 'text' }, finishDefault('text'))).toBe('');
   });
 
+  it('gives Dehalo its own stop titles without "of the fix"', () => {
+    const [dehalo] = finishRows('image', ['image_dehalo']);
+    expect(dehalo.choice?.options.map((option) => [option.label, option.title])).toEqual([
+      ['Light', '40 %'],
+      ['Medium', '70 %'],
+      ['Full', '100 %'],
+    ]);
+    for (const row of finishRows('image', ALL_FEATURES)) {
+      for (const option of row.choice?.options ?? []) {
+        expect(option.title).not.toContain('of the fix');
+      }
+    }
+  });
+
   it('Text is blocked without an enlargement and the others are not', () => {
     const same = context({ enlarges: false });
     expect(finishBlock({ id: 'text' }, same)).toBe(

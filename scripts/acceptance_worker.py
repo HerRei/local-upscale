@@ -156,7 +156,7 @@ def run(worker, root, model_path, device):
         image_path=str(image),
         model_path=str(model_path),
         output_path=str(image_output),
-        output_format="PNG",
+        output_format="png",
         device=device,
         tile_size=64,
         halo=16,

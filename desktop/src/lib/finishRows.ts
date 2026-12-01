@@ -1,5 +1,5 @@
 import { formatBytes } from './format';
-import { STRENGTH_STOPS, strengthLabel, type RowChoice } from './fixRows';
+import { strengthLabel, type RowChoice } from './fixRows';
 import { fitFor, servesStep, type Fit } from './plan';
 import { PHASES, STEPS, type StepDefinition } from './steps';
 import type { CatalogModel, DeviceInfo, StepStageSelection } from './types';
@@ -16,6 +16,13 @@ export const GRAIN_STEP = 'grain';
 export const FINISH_DEFAULT_FACES = 0.7;
 export const SHARPEN_DEFAULT = 0.5;
 export const GRAIN_DEFAULT = { strength: 25, size: 1, colour: false } as const;
+
+/** Dehalo's stops: Full is the engine's default. */
+export const DEHALO_STOPS = [
+  { value: 0.4, label: 'Light', title: '40 %' },
+  { value: 0.7, label: 'Medium', title: '70 %' },
+  { value: 1, label: 'Full', title: '100 %' },
+] as const;
 
 /** Natural sharpen's stops: a quarter, a half and the whole effect. Medium is the engine's default. */
 export const SHARPEN_STOPS = [
@@ -145,7 +152,7 @@ export function finishRows(
               choice: {
                 param: 'strength' as const,
                 name: 'Strength' as const,
-                options: STRENGTH_STOPS,
+                options: DEHALO_STOPS,
                 fallback: 1,
               },
             }

@@ -300,9 +300,8 @@ def test_spandrel_compatible_models_metadata():
     assert reds.size_bytes == 271_756_689
     assert reds.download_url.startswith("https://qaihub-public-assets.s3.us-west-2.amazonaws.com/")
     assert reds.source_url == "https://github.com/megvii-research/NAFNet"
-    assert reds.quality_tier == nafnet_deblur.quality_tier
-    # Not faster than GoPro Deblur: the default pick for Blur stays with GoPro Deblur.
-    assert reds.speed_factor < nafnet_deblur.speed_factor
+    assert reds.quality_tier > nafnet_deblur.quality_tier
+    assert reds.speed_factor >= nafnet_deblur.speed_factor
 
     # 5. LocalSR Quick and Best (PULSE)
     localsr_quick = CATALOG_BY_ID.get("localsr_quick_x4_v1")
