@@ -126,7 +126,6 @@ pub struct AppState {
     pub moving_models: AtomicBool,
     /// Cached result of Windows DXGI GPU probing so `snapshot()` enumerates at most once.
     gpu_download_notice_cache: Mutex<Option<Option<String>>>,
-    engine_recommendation_cache: Mutex<Option<crate::types::EngineRecommendation>>,
     pub tray_state: Mutex<Option<crate::tray::TraySnapshot>>,
     /// Low priority chosen in Advanced for the work of this session; the saved setting
     /// is only the default. None follows the default.
@@ -242,7 +241,6 @@ impl AppState {
             grants,
             moving_models: AtomicBool::new(false),
             gpu_download_notice_cache: Mutex::new(None),
-            engine_recommendation_cache: Mutex::new(None),
             tray_state: Mutex::new(None),
             run_low_priority: Mutex::new(None),
             stay_awake: crate::stay_awake::StayAwake::default(),
@@ -306,7 +304,6 @@ impl AppState {
             runtime_path: lock(&self.edit_runtime)?.clone(),
             custom_model: crate::editing::custom_edit_model(&settings.custom_edit_model),
         };
-        let gpu_download_notice = self.gpu_download_notice(&settings, &capabilities);
         // A portable copy does not offer to add itself to this account's menu; the
         // switch in Settings still can.
         let linux_menu_offer = !self.paths.is_portable_copy()
@@ -317,8 +314,16 @@ impl AppState {
         let engines = crate::engine_manager::snapshot_for(
             self,
             &crate::updates::UpdateConfig::load(),
-            self.engine_recommendation(),
+            crate::gpu_notice::engine_recommendation_now().clone(),
         );
+
+        let recommendation = &engines.recommendation;
+        let gpu_download_notice = if recommendation.cuda_fallback() == Some(&engines.active_backend)
+        {
+            None
+        } else {
+            self.gpu_download_notice(&settings, &capabilities)
+        };
 
         Ok(AppSnapshot {
             app_version: APP_VERSION.into(),
@@ -342,19 +347,6 @@ impl AppState {
             engines,
             portable: self.paths.portable_copy.as_ref().map(|copy| copy.info()),
         })
-    }
-
-    fn engine_recommendation(&self) -> crate::types::EngineRecommendation {
-        let mut cached = self
-            .engine_recommendation_cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(recommendation) = cached.as_ref() {
-            return recommendation.clone();
-        }
-        let detected = crate::gpu_notice::detect_engine_recommendation();
-        *cached = Some(detected.clone());
-        detected
     }
 
     pub fn model_root(&self) -> PathBuf {
@@ -395,9 +387,13 @@ impl AppState {
         if let Some(notice) = cached.as_ref() {
             return notice.clone();
         }
-        let detected = crate::gpu_notice::download_notice_for_adapters(
-            &crate::gpu_notice::detect_dxgi_adapters(),
-        );
+        // Not remembered, and not shown, until the graphics card check has finished.
+        let recommendation = crate::gpu_notice::engine_recommendation_settled()?;
+        let detected = recommendation.cuda_unavailable_reason.clone().or_else(|| {
+            crate::gpu_notice::download_notice_for_adapters(
+                &crate::gpu_notice::detect_dxgi_adapters(),
+            )
+        });
         *cached = Some(detected.clone());
         detected
     }

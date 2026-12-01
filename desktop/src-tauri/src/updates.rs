@@ -2248,20 +2248,42 @@ pub(crate) fn chosen_backend_for(
     os: &str,
     arch: &str,
 ) -> String {
-    if let Some((id, _)) = active_engine_entry(
+    chosen_backend_for_host(
         paths,
-        crate::distribution::managed_by_store(),
-        &config.engine_id,
-        os,
-        arch,
-    ) {
-        if let Some(meta) = read_engine_meta(&paths.next_root, &id) {
-            if engine_meta_valid_for_host(&meta, os, arch) && !meta.backend.is_empty() {
-                return meta.backend;
-            }
+        &HostEngine {
+            compiled_id: &config.engine_id,
+            backend: &config.backend,
+            os,
+            arch,
+            store: crate::distribution::managed_by_store(),
+            cuda_fallback: crate::gpu_notice::engine_recommendation().cuda_fallback(),
+        },
+    )
+}
+
+fn chosen_backend_for_host(paths: &crate::paths::AppPaths, host: &HostEngine) -> String {
+    let installed_id = if host.cuda_fallback.is_some() {
+        let (ids, _) = worker_candidate_ids(paths, host, host.allows_backend(host.backend));
+        installed_engine_candidates(paths, host, ids)
+            .into_iter()
+            .next()
+            .map(|(id, _)| id)
+    } else {
+        active_engine_entry(paths, host.store, host.compiled_id, host.os, host.arch)
+            .map(|(id, _)| id)
+    };
+    if let Some(meta) = installed_id
+        .and_then(|id| read_engine_meta(&paths.next_root, &id))
+        .filter(|meta| !meta.backend.is_empty())
+    {
+        return meta.backend;
+    }
+    if host.backend == "cuda" {
+        if let Some(fallback) = host.cuda_fallback {
+            return fallback.to_owned();
         }
     }
-    config.backend.clone()
+    host.backend.to_owned()
 }
 
 /// The engine this host runs, given the one it ships and the one an update installed.
@@ -2300,40 +2322,103 @@ fn choose_installed_engine(
         })
 }
 
-fn installed_engine_candidates(
+fn configured_engine_ids(
     paths: &crate::paths::AppPaths,
-    managed_by_store: bool,
-    bundled_engine_id: &str,
-    os: &str,
-    arch: &str,
-) -> (Vec<(String, PathBuf)>, Option<String>) {
-    if managed_by_store {
+    host: &HostEngine,
+) -> (Vec<String>, Option<String>) {
+    if host.store {
         return (Vec::new(), None);
     }
     let active = fs::read_to_string(paths.next_root.join("active-engine.txt"))
         .ok()
         .map(|raw| raw.trim().to_owned());
-    let mut installed = Vec::new();
-    for id in [active.as_deref(), Some(bundled_engine_id)]
+    let ids = [
+        active.as_deref(),
+        (active.as_deref() != Some(host.compiled_id)).then_some(host.compiled_id),
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|id| safe_id(id))
+    .map(str::to_owned)
+    .collect();
+    (ids, active)
+}
+
+fn engine_id_allows_start(paths: &crate::paths::AppPaths, host: &HostEngine, id: &str) -> bool {
+    if host.cuda_fallback.is_none() {
+        return true;
+    }
+    if let Some(meta) = read_engine_meta(&paths.next_root, id) {
+        return host.allows_backend(&meta.backend);
+    }
+    if id == host.compiled_id {
+        return host.allows_backend(host.backend);
+    }
+    !id.contains("-cuda-")
+}
+
+fn worker_candidate_ids(
+    paths: &crate::paths::AppPaths,
+    host: &HostEngine,
+    bundled_available: bool,
+) -> (Vec<String>, Option<String>) {
+    let (mut ids, active) = configured_engine_ids(paths, host);
+    let Some(fallback) = host.cuda_fallback.filter(|_| {
+        !host.store
+            && (host.backend == "cuda"
+                || active
+                    .as_deref()
+                    .is_some_and(|id| !engine_id_allows_start(paths, host, id)))
+    }) else {
+        return (ids, active);
+    };
+
+    // A compatible engine beside the app can take over. On Windows, a verified
+    // DirectML download can also take over from a blocked CUDA selection.
+    if fallback == "directml" && host.backend == "cpu" {
+        ids.retain(|id| id != host.compiled_id || active.as_deref() == Some(id));
+    }
+    let mut alternatives: Vec<_> = fs::read_dir(paths.next_root.join("engines"))
         .into_iter()
         .flatten()
-    {
-        if !safe_id(id) {
-            continue;
-        }
-        if let Some(executable) = engine_executable_path(&paths.next_root, id) {
-            let valid = read_engine_meta(&paths.next_root, id).is_some_and(|meta| {
-                engine_meta_valid_for_host(&meta, os, arch)
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|id| !ids.contains(id))
+        .filter_map(|id| {
+            let meta = read_engine_meta(&paths.next_root, &id)?;
+            let rank = if meta.backend == fallback {
+                0
+            } else if meta.backend == "cpu" && !(bundled_available && host.backend == fallback) {
+                1
+            } else {
+                return None;
+            };
+            Some((rank, id))
+        })
+        .collect();
+    alternatives.sort_unstable();
+    ids.extend(alternatives.into_iter().map(|(_, id)| id));
+    (ids, active)
+}
+
+fn installed_engine_candidates(
+    paths: &crate::paths::AppPaths,
+    host: &HostEngine,
+    ids: Vec<String>,
+) -> Vec<(String, PathBuf)> {
+    ids.into_iter()
+        .filter_map(|id| {
+            let executable = engine_executable_path(&paths.next_root, &id)?;
+            let valid = read_engine_meta(&paths.next_root, &id).is_some_and(|meta| {
+                host.allows_backend(&meta.backend)
+                    && engine_meta_valid_for_host(&meta, host.os, host.arch)
                     && meta.id == id
-                    && engine_update_matches_host(&paths.next_root.join("engines").join(id))
-                    && quick_verify_engine_files(&paths.next_root, id, &meta)
+                    && engine_update_matches_host(&paths.next_root.join("engines").join(&id))
+                    && quick_verify_engine_files(&paths.next_root, &id, &meta)
             });
-            if valid {
-                installed.push((id.to_owned(), executable));
-            }
-        }
-    }
-    (installed, active)
+            valid.then_some((id, executable))
+        })
+        .collect()
 }
 
 /// Select a worker from validated installed engines and the bundled executable.
@@ -2353,6 +2438,24 @@ fn choose_worker_executable(
     Some((path, id))
 }
 
+fn choose_worker_for_host(
+    installed: &[(String, PathBuf)],
+    active: Option<&str>,
+    host: &HostEngine,
+    failed: &HashSet<String>,
+    bundled: Option<PathBuf>,
+) -> Option<(PathBuf, Option<String>)> {
+    if host.cuda_fallback.is_some() {
+        installed
+            .iter()
+            .find(|(id, _)| !failed.contains(id))
+            .map(|(id, path)| (path.clone(), Some(id.clone())))
+            .or_else(|| bundled.map(|path| (path, None)))
+    } else {
+        choose_worker_executable(installed, active, host.compiled_id, failed, bundled)
+    }
+}
+
 fn active_engine_entry(
     paths: &crate::paths::AppPaths,
     managed_by_store: bool,
@@ -2360,8 +2463,16 @@ fn active_engine_entry(
     os: &str,
     arch: &str,
 ) -> Option<(String, PathBuf)> {
-    let (installed, active) =
-        installed_engine_candidates(paths, managed_by_store, bundled_engine_id, os, arch);
+    let host = HostEngine {
+        compiled_id: bundled_engine_id,
+        backend: "",
+        os,
+        arch,
+        store: managed_by_store,
+        cuda_fallback: None,
+    };
+    let (ids, active) = configured_engine_ids(paths, &host);
+    let installed = installed_engine_candidates(paths, &host, ids);
     choose_installed_engine(
         &installed,
         active.as_deref(),
@@ -2379,25 +2490,25 @@ fn compiled_engine() -> (&'static str, &'static str) {
     )
 }
 
-/// The engine the window names as running, without hashing any engine.
+fn compiled_host() -> HostEngine<'static> {
+    let (compiled_id, backend) = compiled_engine();
+    HostEngine {
+        compiled_id,
+        backend,
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        store: crate::distribution::managed_by_store(),
+        cuda_fallback: crate::gpu_notice::engine_recommendation().cuda_fallback(),
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn worker_engine_choice(
     paths: &crate::paths::AppPaths,
     bundled: Option<PathBuf>,
     failed: &HashSet<String>,
 ) -> Option<(PathBuf, Option<String>)> {
-    let (compiled_id, backend) = compiled_engine();
-    worker_engine_choice_for(
-        paths,
-        bundled,
-        failed,
-        &HostEngine {
-            compiled_id,
-            backend,
-            os: std::env::consts::OS,
-            arch: std::env::consts::ARCH,
-            store: crate::distribution::managed_by_store(),
-        },
-    )
+    worker_engine_choice_for(paths, bundled, failed, &compiled_host())
 }
 
 /// Whether the engine beside the app must name the engine it is (`--install-engine` writes
@@ -2439,6 +2550,7 @@ pub(crate) fn trusted_bundled_engine(executable: Option<PathBuf>) -> Option<Path
         os: std::env::consts::OS,
         arch: std::env::consts::ARCH,
         store: crate::distribution::managed_by_store(),
+        cuda_fallback: None,
     };
     executable.filter(|path| bundled_engine_is_hosts(path, &host))
 }
@@ -2446,16 +2558,11 @@ pub(crate) fn trusted_bundled_engine(executable: Option<PathBuf>) -> Option<Path
 /// Whether the active engine or the one this host was built for waits for its signed file
 /// list (`engine_awaits_file_list`).
 fn start_waits_for_file_list(paths: &crate::paths::AppPaths, host: &HostEngine) -> bool {
-    if crate::distribution::managed_by_store() {
-        return false;
-    }
-    let active = fs::read_to_string(paths.next_root.join("active-engine.txt"))
-        .ok()
-        .map(|raw| raw.trim().to_owned());
-    let awaits = |id: &str| {
-        engine_awaits_file_list(&paths.next_root, id, host.compiled_id, host.os, host.arch)
-    };
-    active.as_deref().is_some_and(awaits) || awaits(host.compiled_id)
+    let (ids, _) = configured_engine_ids(paths, host);
+    ids.iter().any(|id| {
+        engine_id_allows_start(paths, host, id)
+            && engine_awaits_file_list(&paths.next_root, id, host.compiled_id, host.os, host.arch)
+    })
 }
 
 /// The build and computer an engine is chosen for.
@@ -2466,6 +2573,22 @@ pub(crate) struct HostEngine<'a> {
     pub arch: &'a str,
     /// A Microsoft Store package: its engine comes with the package, never named.
     pub store: bool,
+    pub cuda_fallback: Option<&'a str>,
+}
+
+impl HostEngine<'_> {
+    fn allows_backend(&self, backend: &str) -> bool {
+        backend != "cuda" || self.cuda_fallback.is_none()
+    }
+
+    fn compatible_bundle(&self, bundled: Option<PathBuf>) -> Option<PathBuf> {
+        bundled
+            .filter(|path| self.allows_backend(self.backend) && bundled_engine_is_hosts(path, self))
+    }
+}
+
+pub(crate) fn compatible_bundled_engine(bundled: Option<PathBuf>) -> Option<PathBuf> {
+    compiled_host().compatible_bundle(bundled)
 }
 
 pub(crate) fn worker_engine_choice_for(
@@ -2474,21 +2597,10 @@ pub(crate) fn worker_engine_choice_for(
     failed: &HashSet<String>,
     host: &HostEngine,
 ) -> Option<(PathBuf, Option<String>)> {
-    let (installed, active) = installed_engine_candidates(
-        paths,
-        crate::distribution::managed_by_store(),
-        host.compiled_id,
-        host.os,
-        host.arch,
-    );
-    let bundled = bundled.filter(|path| bundled_engine_is_hosts(path, host));
-    choose_worker_executable(
-        &installed,
-        active.as_deref(),
-        host.compiled_id,
-        failed,
-        bundled,
-    )
+    let bundled = host.compatible_bundle(bundled);
+    let (ids, active) = worker_candidate_ids(paths, host, bundled.is_some());
+    let installed = installed_engine_candidates(paths, host, ids);
+    choose_worker_for_host(&installed, active.as_deref(), host, failed, bundled)
 }
 
 /// What a worker start found: the engine to run (none at all), whether an installed engine
@@ -2516,19 +2628,7 @@ pub(crate) fn verified_worker_engine_start(
     bundled: Option<PathBuf>,
     failed: &mut HashSet<String>,
 ) -> EngineStart {
-    let (compiled_id, backend) = compiled_engine();
-    verified_worker_engine_start_for(
-        paths,
-        bundled,
-        failed,
-        &HostEngine {
-            compiled_id,
-            backend,
-            os: std::env::consts::OS,
-            arch: std::env::consts::ARCH,
-            store: crate::distribution::managed_by_store(),
-        },
-    )
+    verified_worker_engine_start_for(paths, bundled, failed, &compiled_host())
 }
 
 pub(crate) fn verified_worker_engine_start_for(
@@ -2537,15 +2637,11 @@ pub(crate) fn verified_worker_engine_start_for(
     failed: &mut HashSet<String>,
     host: &HostEngine,
 ) -> EngineStart {
-    let (installed, active, failed_id) =
-        start_engine_candidates(paths, failed, host.compiled_id, host.os, host.arch);
-    let choice = choose_worker_executable(
-        &installed,
-        active.as_deref(),
-        host.compiled_id,
-        failed,
-        bundled.filter(|path| bundled_engine_is_hosts(path, host)),
-    );
+    let bundled = host.compatible_bundle(bundled);
+    let (ids, active) = worker_candidate_ids(paths, host, bundled.is_some());
+    let (installed, failed_id) =
+        start_engine_candidates(paths, failed, host, ids, active.as_deref());
+    let choice = choose_worker_for_host(&installed, active.as_deref(), host, failed, bundled);
     EngineStart {
         awaiting_file_list: choice.is_none() && start_waits_for_file_list(paths, host),
         choice,
@@ -2568,14 +2664,16 @@ pub(crate) fn verify_active_engine_at_start_for(
     os: &str,
     arch: &str,
 ) -> Option<String> {
-    start_engine_candidates(
-        paths,
-        failed,
-        option_env!("LOCALSR_ENGINE_ID").unwrap_or(""),
+    let host = HostEngine {
+        compiled_id: option_env!("LOCALSR_ENGINE_ID").unwrap_or(""),
+        backend: "",
         os,
         arch,
-    )
-    .2
+        store: crate::distribution::managed_by_store(),
+        cuda_fallback: None,
+    };
+    let (ids, active) = configured_engine_ids(paths, &host);
+    start_engine_candidates(paths, failed, &host, ids, active.as_deref()).1
 }
 
 /// Check sizes and code hashes before returning any installed worker for launch.
@@ -2583,26 +2681,16 @@ pub(crate) fn verify_active_engine_at_start_for(
 fn start_engine_candidates(
     paths: &crate::paths::AppPaths,
     failed: &mut HashSet<String>,
-    compiled_id: &str,
-    os: &str,
-    arch: &str,
-) -> (Vec<(String, PathBuf)>, Option<String>, Option<String>) {
-    if crate::distribution::managed_by_store() {
-        return (Vec::new(), None, None);
-    }
-    let active = fs::read_to_string(paths.next_root.join("active-engine.txt"))
-        .ok()
-        .map(|raw| raw.trim().to_owned());
+    host: &HostEngine,
+    ids: Vec<String>,
+    active: Option<&str>,
+) -> (Vec<(String, PathBuf)>, Option<String>) {
+    let (os, arch) = (host.os, host.arch);
     let mut installed = Vec::new();
     let mut failed_id = None;
-    for id in [
-        active.as_deref(),
-        (!compiled_id.is_empty() && active.as_deref() != Some(compiled_id)).then_some(compiled_id),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !safe_id(id) || failed.contains(id) {
+    for id in ids {
+        let id = id.as_str();
+        if failed.contains(id) || !engine_id_allows_start(paths, host, id) {
             continue;
         }
         let next_root = &paths.next_root;
@@ -2614,8 +2702,11 @@ fn start_engine_candidates(
                 false
             });
         let host_meta = || {
-            read_engine_meta(next_root, id)
-                .filter(|meta| meta.id == id && engine_meta_valid_for_host(meta, os, arch))
+            read_engine_meta(next_root, id).filter(|meta| {
+                meta.id == id
+                    && host.allows_backend(&meta.backend)
+                    && engine_meta_valid_for_host(meta, os, arch)
+            })
         };
         let Some(meta) = host_meta() else {
             continue;
@@ -2637,7 +2728,7 @@ fn start_engine_candidates(
             }
         }
         mark_engine_needs_reinstall(&paths.next_root, id);
-        if active.as_deref() == Some(id) {
+        if active == Some(id) {
             let _ = deactivate_active_engine(paths);
         }
         failed.insert(id.to_owned());
@@ -2645,7 +2736,7 @@ fn start_engine_candidates(
             failed_id = Some(id.to_owned());
         }
     }
-    (installed, active, failed_id)
+    (installed, failed_id)
 }
 
 /// The engine an in-app update or engine manager installed, if valid for this host.

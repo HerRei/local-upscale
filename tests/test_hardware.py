@@ -575,3 +575,75 @@ def test_an_npu_without_its_compiler_is_not_offered_but_named_in_a_hint(monkeypa
 def test_display_name_matches_the_hardware_menu(raw, shown):
     # desktop/src/lib/hardwareRoutes.test.ts checks cleanDeviceName with the same names.
     assert hardware.display_name(raw) == shown
+
+
+def _fake_cuda_cards(monkeypatch, cards, architectures):
+    """Two-card CUDA host: ``cards`` is a list of (name, major, minor)."""
+    gib = 1024**3
+    monkeypatch.setattr(hardware, "_system_memory", lambda: (32 * gib, 20 * gib))
+    monkeypatch.setattr(hardware.torch.backends.mps, "is_available", lambda: False)
+    monkeypatch.setattr(hardware.torch.version, "hip", None)
+    attributes = {
+        "is_available": lambda: True,
+        "device_count": lambda: len(cards),
+        "device": lambda _index: nullcontext(),
+        "mem_get_info": lambda _index: (8 * gib, 8 * gib),
+        "get_device_properties": lambda index: SimpleNamespace(
+            name=cards[index][0], major=cards[index][1], minor=cards[index][2]
+        ),
+    }
+    if architectures is not None:
+        attributes["get_arch_list"] = lambda: architectures
+    monkeypatch.setattr(hardware.torch, "cuda", SimpleNamespace(**attributes))
+    monkeypatch.setattr(
+        hardware.torch, "xpu", SimpleNamespace(is_available=lambda: False), raising=False
+    )
+
+
+CUDA13_ARCHITECTURES = ["sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120", "compute_120"]
+
+
+def test_a_card_the_cuda_build_has_no_code_for_is_not_offered_beside_a_newer_one(monkeypatch):
+    # The old card is cuda:0, so before the fix the first-run and "auto" choices
+    # (the first GPU in this list) picked the one card that cannot run a job.
+    _fake_cuda_cards(
+        monkeypatch,
+        [("GeForce GTX 1070", 6, 1), ("GeForce RTX 3060", 8, 6)],
+        CUDA13_ARCHITECTURES,
+    )
+    report = hardware.get_capability_report()
+    cuda = [device for device in report["devices"] if device["type"] == "cuda"]
+    assert [device["id"] for device in cuda] == ["cuda:1"]
+    assert "RTX 3060" in cuda[0]["name"]
+    from localsr.automation import select_device
+
+    assert select_device("auto") == "cuda:1"
+
+
+def test_a_host_with_only_unsupported_cuda_cards_offers_none_of_them(monkeypatch):
+    _fake_cuda_cards(monkeypatch, [("GeForce GTX 1070", 6, 1)], CUDA13_ARCHITECTURES)
+    report = hardware.get_capability_report()
+    assert [device["id"] for device in report["devices"]] == ["cpu"]
+
+
+@pytest.mark.parametrize(
+    ("capability", "architectures", "expected"),
+    [
+        ((7, 5), CUDA13_ARCHITECTURES, True),  # RTX 20 and GTX 16 (TU116/117)
+        ((8, 9), CUDA13_ARCHITECTURES, True),  # Ada runs the sm_86 code
+        ((12, 0), CUDA13_ARCHITECTURES, True),
+        ((7, 0), CUDA13_ARCHITECTURES, False),  # Volta
+        ((6, 1), CUDA13_ARCHITECTURES, False),  # Pascal
+        ((6, 1), ["sm_61", "sm_75"], True),  # an older build still serves Pascal
+        ((7, 5), ["sm_90a"], False),
+        ((8, 0), ["compute_75"], True),  # PTX is compiled at run time
+    ],
+)
+def test_cuda_arch_support_follows_the_build(capability, architectures, expected):
+    assert hardware._cuda_arch_supported(capability, architectures) is expected
+
+
+def test_cuda_cards_stay_listed_when_the_build_cannot_name_its_architectures(monkeypatch):
+    _fake_cuda_cards(monkeypatch, [("GeForce GTX 1070", 6, 1)], None)
+    report = hardware.get_capability_report()
+    assert [device["id"] for device in report["devices"]] == ["cuda:0", "cpu"]

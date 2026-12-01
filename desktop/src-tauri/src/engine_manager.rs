@@ -465,25 +465,42 @@ pub(crate) fn snapshot_for(
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
+    let host = updates::HostEngine {
+        compiled_id: &config.engine_id,
+        backend: &config.backend,
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        store: managed_by_store,
+        cuda_fallback: recommendation.cuda_fallback(),
+    };
+    let cuda_blocked = host.cuda_fallback.is_some();
     let worker_choice = state.worker.failed_engines.lock().ok().and_then(|failed| {
-        updates::worker_engine_choice(&state.paths, bundled_path.clone(), &failed)
+        updates::worker_engine_choice_for(&state.paths, bundled_path.clone(), &failed, &host)
     });
+    if cuda_blocked {
+        // Keep installed CUDA visible for removal, with no active badge or repair offer.
+        for engine in installed.iter_mut().filter(|item| item.backend == "cuda") {
+            engine.active = false;
+            engine.selected = false;
+        }
+    }
     if let Some((_, Some(id))) = &worker_choice {
         for engine in &mut installed {
             engine.active = !engine.bundled && engine.id == *id;
         }
     }
     show_file_list_errors(state, &mut installed);
-    if state.worker.use_bundled_fallback.load(Ordering::SeqCst)
-        || matches!(worker_choice, Some((_, None)))
-    {
+    let bundled_backend = effective_bundled_backend(config);
+    let use_bundled = state.worker.use_bundled_fallback.load(Ordering::SeqCst)
+        || matches!(worker_choice, Some((_, None)));
+    if use_bundled && (!cuda_blocked || bundled_backend != "cuda") {
         for engine in &mut installed {
             engine.active = engine.bundled;
         }
         if !installed.iter().any(|engine| engine.bundled) {
             installed.push(InstalledEngine {
                 id: "bundled".into(),
-                backend: effective_bundled_backend(config),
+                backend: bundled_backend.clone(),
                 bundled: true,
                 needs_reinstall: false,
                 awaiting_file_list: false,
@@ -497,12 +514,14 @@ pub(crate) fn snapshot_for(
             });
         }
     }
-    let bundled_backend = effective_bundled_backend(config);
     let (active_backend, active_engine_id) = installed
         .iter()
         .find(|item| item.active)
         .map(|item| (item.backend.clone(), item.id.clone()))
         .unwrap_or_else(|| {
+            if cuda_blocked {
+                return (String::new(), String::new());
+            }
             (
                 bundled_backend.clone(),
                 if config.engine_id.is_empty() {
@@ -519,6 +538,7 @@ pub(crate) fn snapshot_for(
         .map(|guard| {
             guard
                 .iter()
+                .filter(|entry| !cuda_blocked || entry.backend != "cuda")
                 .map(|entry| EngineCatalogEntry {
                     backend: entry.backend.clone(),
                     engine_id: entry.engine_id.clone(),
@@ -552,7 +572,8 @@ pub(crate) fn snapshot_for(
         catalog: catalog_entries,
         catalog_error,
         download: state.engines.snapshot_status(),
-        offer_after_move: engine_after_move(&state.paths.next_root),
+        offer_after_move: engine_after_move(&state.paths.next_root)
+            .filter(|backend| !cuda_blocked || backend != "cuda"),
     }
 }
 
@@ -833,7 +854,11 @@ pub(crate) async fn refresh_engine_catalog_in(
     *lock(&state.engines.catalog)? = parsed.clone();
     *lock(&state.engines.catalog_error)? = None;
     anchor_from_catalog(state, app, config, &parsed).await;
-    let snapshot = snapshot_for(state, config, gpu_notice::detect_engine_recommendation());
+    let snapshot = snapshot_for(
+        state,
+        config,
+        gpu_notice::engine_recommendation_now().clone(),
+    );
     if let Some(app) = app {
         emit_state_changed(app);
     }
@@ -891,6 +916,7 @@ pub(crate) async fn install_engine_for(
     let _busy = acquire(&state.engines.busy)?;
     state.engines.cancel.store(false, Ordering::SeqCst);
 
+    gpu_notice::ensure_engine_supported(backend)?;
     if !backend_supported_on_os(os, backend) {
         return Err(invalid(format!(
             "The {backend} engine is not available on this platform"
@@ -1170,6 +1196,7 @@ pub(crate) fn use_engine_for(
     _handshake: impl FnOnce(&Path) -> AppResult<()>,
 ) -> AppResult<()> {
     ensure_not_managed_or_busy(state)?;
+    gpu_notice::ensure_engine_supported(backend)?;
     let _busy = acquire(&state.engines.busy)?;
     let _scheduler = lock(&state.scheduler)?;
     ensure_no_running_jobs(state)?;
@@ -1261,18 +1288,21 @@ pub(crate) fn remove_engine_in(
     if id == "bundled" || !safe_id(id) {
         return Err(invalid("Cannot remove the bundled or invalid engine"));
     }
+    let cuda_blocked = engine_id_blocked_for_hardware(&state.paths.next_root, id, config);
     let active_file_id = fs::read_to_string(state.paths.next_root.join("active-engine.txt"))
         .ok()
         .map(|s| s.trim().to_owned());
-    if active_file_id.as_deref() == Some(id)
-        || (!state.worker.use_bundled_fallback.load(Ordering::SeqCst)
-            && active_engine_id(
-                &state.paths,
-                crate::distribution::managed_by_store(),
-                &config.engine_id,
-            )
-            .as_deref()
-                == Some(id))
+    if hardware_fallback_is_running(state, id)
+        || (!cuda_blocked
+            && (active_file_id.as_deref() == Some(id)
+                || (!state.worker.use_bundled_fallback.load(Ordering::SeqCst)
+                    && active_engine_id(
+                        &state.paths,
+                        crate::distribution::managed_by_store(),
+                        &config.engine_id,
+                    )
+                    .as_deref()
+                        == Some(id))))
     {
         return Err(invalid(
             "Cannot remove the currently active engine. Switch to another engine first.",
@@ -1288,6 +1318,9 @@ pub(crate) fn remove_engine_in(
         fs::remove_dir_all(&backup)?;
     }
     fs::remove_dir_all(&engine_root)?;
+    if active_file_id.as_deref() == Some(id) {
+        updates::deactivate_active_engine(&state.paths)?;
+    }
     note_file_list_error(state, id, None);
     let updates_root = state.paths.next_root.join("updates");
     let cache_root = updates_root.join("engine-cache");
@@ -1335,7 +1368,8 @@ pub(crate) fn verify_engine_for(
     let active_file_id = fs::read_to_string(state.paths.next_root.join("active-engine.txt"))
         .ok()
         .map(|s| s.trim().to_owned());
-    let was_active = active_file_id.as_deref() == Some(id)
+    let was_active = hardware_fallback_is_running(state, id)
+        || active_file_id.as_deref() == Some(id)
         || (!state.worker.use_bundled_fallback.load(Ordering::SeqCst)
             && active_engine_id(
                 &state.paths,
@@ -1984,6 +2018,7 @@ pub(crate) fn import_engine_for(
     let parsed =
         engine_payload::parse_manifest(&manifest_bytes).map_err(|e| invalid(e.to_string()))?;
     let backend = normalized_manifest_backend(&parsed.backend)?;
+    gpu_notice::ensure_engine_supported(&backend)?;
     if !backend_supported_on_os(os, &backend) {
         return Err(invalid(format!(
             "The {backend} engine payload is not supported on {os}"
@@ -2204,6 +2239,9 @@ pub(crate) async fn anchor_installed_engines(
 ) -> Vec<String> {
     let mut anchored = Vec::new();
     for id in ids {
+        if engine_id_blocked_for_hardware(&state.paths.next_root, &id, config) {
+            continue;
+        }
         let Some(entry) = entries.iter().find(|entry| entry.engine_id == id) else {
             let backend = Some(config.backend.clone())
                 .filter(|backend| !backend.is_empty())
@@ -2224,6 +2262,9 @@ pub(crate) async fn anchor_installed_engines(
             note_file_list_error(state, &id, None);
             continue;
         };
+        if gpu_notice::ensure_engine_supported(&entry.backend).is_err() {
+            continue;
+        }
         let Some(file) = entry.engine.files.clone() else {
             continue;
         };
@@ -2338,6 +2379,27 @@ pub(crate) async fn anchor_from_catalog(
     anchor_installed_engines(state, app, config, entries, ids, os, arch, handshake).await;
 }
 
+fn hardware_fallback_is_running(state: &AppState, id: &str) -> bool {
+    gpu_notice::engine_recommendation()
+        .cuda_fallback()
+        .is_some()
+        && worker::last_run_engine_id(state).as_deref() == Some(id)
+}
+
+fn engine_id_blocked_for_hardware(next_root: &Path, id: &str, config: &UpdateConfig) -> bool {
+    if gpu_notice::engine_recommendation()
+        .cuda_fallback()
+        .is_none()
+    {
+        return false;
+    }
+    let backend = read_engine_meta(next_root, id)
+        .map(|meta| meta.backend)
+        .or_else(|| (id == config.engine_id).then(|| config.backend.clone()))
+        .or_else(|| infer_backend_from_id(id));
+    backend.as_deref() == Some("cuda")
+}
+
 /// The installed engines a start would check against the signed lists the update feed
 /// names (the active one and the one this host was built for, when an earlier version
 /// installed them), and whether this start may read the feed for them.
@@ -2354,6 +2416,7 @@ fn engines_to_anchor_at_start(
     let ids: Vec<String> = engines_without_file_list(next_root, &config.engine_id, os, arch)
         .into_iter()
         .filter(|id| active.as_deref() == Some(id.as_str()) || *id == config.engine_id)
+        .filter(|id| !engine_id_blocked_for_hardware(next_root, id, config))
         .collect();
     let allowed = lock(&state.settings).is_ok_and(|settings| {
         settings.privacy_choice_made

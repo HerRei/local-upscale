@@ -289,6 +289,12 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
                 lock(&state.launch_intents)?.append(&mut early);
             }
             app.manage(state.clone());
+            // The graphics card check (nvidia-smi can be slow) runs in the background;
+            // the window refreshes when it has the final answer.
+            let detecting_app = app.handle().clone();
+            gpu_notice::warm_engine_recommendation(&state.paths.next_root, move || {
+                state::emit_state_changed(&detecting_app)
+            });
             app.asset_protocol_scope()
                 .allow_directory(&state.paths.preview_root, false)
                 .map_err(|error| {

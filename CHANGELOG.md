@@ -6,6 +6,14 @@
   (once where the package keeps them and once at the top of the engine folder), so every
   installed copy took about 500 MB more disk and every download about 150 MB more. Each
   library is now one file. Nothing else about the engine changes.
+- **DirectML fallback for older NVIDIA cards.** When LocalSR detects only older NVIDIA
+  cards, such as the GTX 10 series, it skips the CUDA engine and recommends DirectML
+  on Windows, ROCm beside an AMD card on Linux, or the CPU on Linux. The answer is kept,
+  so a slow `nvidia-smi` at a later start (a cold boot, a laptop waking its graphics
+  card) gives the same one; the check runs in the background and never holds up the
+  window. An NVIDIA driver older than 580 gets an "update your NVIDIA driver" message
+  instead of a CUDA engine that cannot start, and an older card is no longer offered as
+  `cuda:0` beside a newer one.
 - **Face models with unclear rights are gone.** The two face-tuned HAT checkpoints (HAT-S Face and
   HAT-L Face) are no longer in the model library, are never downloaded and no longer pair with a
   stock HAT model, because we could not verify the rights to their weights. A copy you downloaded

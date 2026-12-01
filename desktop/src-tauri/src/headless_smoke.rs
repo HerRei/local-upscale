@@ -100,8 +100,8 @@ fn packaged_worker_path() -> Result<PathBuf, String> {
     // names. Use the same compiled configuration as Tauri's resource resolver.
     let context = crate::compiled_context();
     let product_name = &context.package_info().name;
-    // As a start chooses it: on Windows CUDA only the engine this version's installer named.
-    let bundled = crate::updates::trusted_bundled_engine(
+    // Apply the same compatibility and identity checks as a normal worker start.
+    let bundled = crate::updates::compatible_bundled_engine(
         worker_candidates(&executable, worker_name, appdir.as_deref(), product_name)
             .into_iter()
             .find(|path| path.is_file()),

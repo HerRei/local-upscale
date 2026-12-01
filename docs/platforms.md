@@ -37,9 +37,10 @@ one. The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in par
 
 ## What is untested or withheld
 
-- **CUDA (Windows and Linux)** is published untested. The CUDA edition needs
-  an NVIDIA RTX 20 series or newer and driver 580 or newer. On Windows, older
-  NVIDIA cards can use DirectML. It contains only the NVIDIA
+- **CUDA (Windows and Linux)** is published untested. The CUDA engine needs an
+  NVIDIA GPU with compute capability 7.5 or higher (Turing, including the RTX 20
+  series) and driver 580 or newer. Older cards such as the GTX 1070 can use DirectML
+  on Windows. The CUDA engine contains only the NVIDIA
   libraries that NVIDIA's CUDA Toolkit EULA and cuDNN supplement identify as
   distributable (`packaging/nvidia/redistributables.json`, checked on every build);
   files the license does not list are left out. The Windows engine ships as verified parts next to
@@ -190,10 +191,25 @@ Linux builds, LocalSR offers the detected GPU engine after the first-launch setu
 screen and keeps engine switching, download, removal and offline file import in
 **Settings → Performance → Engine → Change…**.
 
+When the NVIDIA driver reports that every NVIDIA card is below the CUDA engine's
+minimum, LocalSR skips installed and bundled CUDA engines. It recommends DirectML
+on Windows and CPU on Linux, and shows why. LocalSR uses an available compatible
+engine. If the copy has no compatible engine installed, download or import one
+from the Engine dialog. With a compatible or unknown NVIDIA compute capability,
+the usual engine selection applies. The last check that worked is kept in
+`gpu-verdict.json` (next to `settings.json`), keyed by the NVIDIA cards Windows or
+`lspci` lists, and answers when `nvidia-smi` is too slow or fails at a later start; it
+is never used for a different set of cards, and only the verdict about the cards is
+kept, not one about the driver. A driver older than 580 (CUDA 13's minimum, from the
+CUDA 13.0 release notes) gets an "update your NVIDIA driver" message and the same
+fallback engine. With an AMD card beside only older NVIDIA cards, Linux recommends ROCm.
+
 A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
 keeps its engines in `LocalSR-Data`. The Windows CUDA zip carries no engine: it offers the
-CUDA engine on its first start, or imports the release's engine files. After `LocalSR-Data`
-moves into a newer zip, the copy offers that version's form of the graphics engine it had.
+CUDA engine on its first start, or offers DirectML when it detects an older NVIDIA
+card. You can also import the release's compatible engine files. After `LocalSR-Data`
+moves into a newer zip, the copy offers that version's form of the graphics engine it
+had when that engine can run on the detected hardware.
 
 ## Memory guidance
 

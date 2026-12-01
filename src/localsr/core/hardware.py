@@ -305,6 +305,36 @@ def with_current_memory(report: dict) -> dict:
     }
 
 
+def _cuda_arch_list() -> list[str] | None:
+    """The architectures this torch build has code for, or None when it cannot say."""
+    getter = getattr(torch.cuda, "get_arch_list", None)
+    if not callable(getter):
+        return None
+    try:
+        architectures = [str(entry) for entry in getter()]
+    except Exception:  # noqa: BLE001 - an unreadable list means "unknown", not "unsupported"
+        return None
+    return architectures or None
+
+
+def _cuda_arch_supported(capability: tuple[int, int], architectures: list[str]) -> bool:
+    """Whether a card of this compute capability can run code built for ``architectures``.
+
+    ``sm_XY`` machine code runs on a card of the same major version with at least that
+    minor version; ``compute_XY`` PTX is compiled at run time for any card of at least XY."""
+    for entry in architectures:
+        kind, _, number = entry.partition("_")
+        digits = number.rstrip("af")  # sm_90a, sm_100f: architecture-specific suffixes
+        if not digits.isdigit() or len(digits) < 2:
+            continue
+        built = (int(digits[:-1]), int(digits[-1]))
+        if kind == "sm" and built[0] == capability[0] and built <= capability:
+            return True
+        if kind == "compute" and built <= capability:
+            return True
+    return False
+
+
 def get_capability_report() -> dict:
     total_ram, available_ram = _system_memory()
     devices = []
@@ -330,11 +360,24 @@ def get_capability_report() -> dict:
         is_rocm = bool(getattr(torch.version, "hip", None))
         backend_type = "rocm" if is_rocm else "cuda"
         backend_name = "ROCm" if is_rocm else "CUDA"
+        arch_list = None if is_rocm else _cuda_arch_list()
         for index in range(torch.cuda.device_count()):
             with torch.cuda.device(index):
                 free, total = torch.cuda.mem_get_info(index)
                 properties = torch.cuda.get_device_properties(index)
             major, minor = properties.major, properties.minor
+            if arch_list is not None and not _cuda_arch_supported((major, minor), arch_list):
+                # This build has no code for the card (the CUDA 13 engine starts at 7.5),
+                # so a job on it would fail. Skipping it keeps `cuda:0` and the first-run
+                # and automatic choices on a card that works; the ids keep torch's indices.
+                logger.info(
+                    "Skipping %s (compute capability %d.%d): not in %s",
+                    properties.name,
+                    major,
+                    minor,
+                    arch_list,
+                )
+                continue
             integrated = bool(getattr(properties, "is_integrated", False))
             if integrated:
                 # The device reports its BIOS carve-out; it really uses shared memory.

@@ -1900,13 +1900,9 @@
     snapshot.runtime.hardware_note !== snapshot.runtime.status_detail
       ? snapshot.runtime.hardware_note
       : '';
-  // A CPU-only run on a computer with a GPU or NPU it could use says so in the idle status
-  // line, where people look, instead of under Advanced.
-  // Only for a task the CPU runs (editing needs a GPU) and with an engine that is ready.
+  // The idle status line can explain an incompatible CUDA engine or a CPU-only run.
+  $: cudaUnavailableReason = snapshot.engines?.recommendation.cuda_unavailable_reason;
   $: hardwareHint =
-    settings.device_id === 'cpu' &&
-    Boolean(settings.task) &&
-    settings.task !== 'edit' &&
     snapshot.runtime.worker === 'ready' &&
     !snapshot.runtime.active_job_id &&
     !activeDownload &&
@@ -1915,7 +1911,13 @@
     !lastFailure &&
     !downloadFailureLine &&
     snapshot.runtime.status_title !== 'Warning'
-      ? cpuHint(snapshot.capabilities, detectPlatform())
+      ? cudaUnavailableReason
+        ? engineOffer || snapshot.gpu_download_notice
+          ? null
+          : { text: cudaUnavailableReason, downloads: false }
+        : settings.device_id === 'cpu' && Boolean(settings.task) && settings.task !== 'edit'
+          ? cpuHint(snapshot.capabilities, detectPlatform())
+          : null
       : null;
   $: unreadyMedia = queueSelection.find((media) => media.probe_status !== 'ready');
   const preparingNote = (media: MediaItem): string =>

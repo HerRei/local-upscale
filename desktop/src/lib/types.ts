@@ -869,6 +869,7 @@ export interface InstalledEngine {
 export interface EngineRecommendation {
   backend: string;
   adapter_name?: string | null;
+  cuda_unavailable_reason?: string | null;
 }
 
 export interface EngineCatalogEntry {

@@ -1,7 +1,230 @@
-//! Detect a DirectX 12 graphics adapter on Windows CPU builds and build a
-//! short dismissable notice pointing to the GPU download that can use it.
+//! Detect GPU engine compatibility and recommend an engine for this computer.
 
 use crate::types::{CapabilityInfo, EngineRecommendation};
+
+// The Windows and Linux x86-64 locks pin PyTorch 2.13 +cu130, whose release
+// support matrix and our packaged worker smoke checks both start at Turing (sm_75).
+// https://github.com/pytorch/pytorch/blob/v2.13.0/RELEASE.md#pytorch-cuda-support-matrix
+#[cfg(any(windows, target_os = "linux", test))]
+const MIN_CUDA_COMPUTE_CAPABILITY: (u32, u32) = (7, 5);
+
+/// CUDA 13 needs NVIDIA driver 580 or newer (580.65.06 on Linux; the same 580 branch on
+/// Windows): the "Minimum required driver version" row of the CUDA 13.0 release notes,
+/// https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/ , also stated in
+/// KNOWN_LIMITATIONS.md.
+#[cfg(any(windows, target_os = "linux", test))]
+const MIN_CUDA_DRIVER_MAJOR: u32 = 580;
+
+/// One line of `nvidia-smi --query-gpu=...`.
+#[cfg(any(windows, target_os = "linux", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NvidiaCard {
+    name: String,
+    /// `None` when the driver reports `N/A` or cannot be asked.
+    capability: Option<(u32, u32)>,
+    driver: Option<String>,
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct NvidiaProbe {
+    cards: Vec<NvidiaCard>,
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+impl NvidiaProbe {
+    /// Parse `name,compute_cap,driver_version` rows, or `name,driver_version` rows (the
+    /// query older drivers answer) when `with_capability` is false. `None` when any row
+    /// is malformed or there is no row: an unreadable answer is "unknown", never "old".
+    fn parse(output: &str, with_capability: bool) -> Option<Self> {
+        let columns = if with_capability { 3 } else { 2 };
+        let mut cards = Vec::new();
+        for line in output.lines().filter(|line| !line.trim().is_empty()) {
+            let fields: Vec<&str> = line.split(',').collect();
+            if fields.len() < columns {
+                return None;
+            }
+            let name_fields = fields.len() - (columns - 1);
+            let name = clean_adapter_name(fields[..name_fields].join(",").trim().trim_matches('"'));
+            if name.is_empty() {
+                return None;
+            }
+            let capability = if with_capability {
+                fields[name_fields]
+                    .trim()
+                    .split_once('.')
+                    .and_then(|(major, minor)| {
+                        Some((major.trim().parse().ok()?, minor.trim().parse().ok()?))
+                    })
+            } else {
+                None
+            };
+            let driver = fields[fields.len() - 1].trim();
+            cards.push(NvidiaCard {
+                name,
+                capability,
+                driver: driver
+                    .starts_with(|c: char| c.is_ascii_digit())
+                    .then(|| driver.to_string()),
+            });
+        }
+        (!cards.is_empty()).then_some(Self { cards })
+    }
+
+    fn driver_major(&self) -> Option<u32> {
+        self.cards
+            .iter()
+            .filter_map(|card| card.driver.as_deref())
+            .find_map(|driver| driver.split('.').next()?.parse().ok())
+    }
+}
+
+/// Why the CUDA engine cannot be used on this computer.
+#[cfg(any(windows, target_os = "linux", test))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum CudaBlock {
+    /// Every NVIDIA card is below compute capability 7.5.
+    OldCards(Vec<String>),
+    /// The driver is older than CUDA 13's minimum.
+    OldDriver { driver: String, card: String },
+}
+
+/// What the last successful `nvidia-smi` said, kept so that a probe that times out or
+/// fails at a later start (a cold boot, a hybrid laptop waking its dGPU) gives the same
+/// answer instead of letting an unsupported card start the CUDA engine. Keyed by the
+/// NVIDIA adapters seen without `nvidia-smi` (DXGI, `lspci`), so a different card never
+/// reuses it. Only the verdict about the cards is replayed; a driver verdict is not,
+/// because the driver may have been updated since.
+#[cfg(any(windows, target_os = "linux", test))]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct StoredVerdict {
+    seen: Vec<String>,
+    cards: Vec<String>,
+    driver: Option<String>,
+    old: bool,
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+fn sorted_names(names: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut names: Vec<String> = names.into_iter().collect();
+    names.sort();
+    names
+}
+
+/// The cached verdict of these cards, when it says they are old.
+#[cfg(any(windows, target_os = "linux", test))]
+fn cached_old_cards(seen: &[String], cached: Option<&StoredVerdict>) -> Option<CudaBlock> {
+    let cached = cached?;
+    (cached.old && !seen.is_empty() && cached.seen == seen)
+        .then(|| CudaBlock::OldCards(cached.cards.clone()))
+}
+
+/// Judge the NVIDIA hardware: the block (if any) and the verdict to keep.
+#[cfg(any(windows, target_os = "linux", test))]
+fn judge_nvidia(
+    seen: &[String],
+    probe: Option<&NvidiaProbe>,
+    cached: Option<&StoredVerdict>,
+) -> (Option<CudaBlock>, Option<StoredVerdict>) {
+    let Some(probe) = probe else {
+        return (cached_old_cards(seen, cached), None);
+    };
+    let names: Vec<String> = probe.cards.iter().map(|card| card.name.clone()).collect();
+    // Every card known, and none left unseen (nvidia-smi may list fewer cards than the
+    // system has).
+    let known =
+        probe.cards.len() >= seen.len() && probe.cards.iter().all(|card| card.capability.is_some());
+    let driver_block = || {
+        probe
+            .driver_major()
+            .filter(|major| *major < MIN_CUDA_DRIVER_MAJOR)?;
+        let card = probe.cards.iter().find(|card| card.driver.is_some())?;
+        Some(CudaBlock::OldDriver {
+            driver: card.driver.clone()?,
+            card: card.name.clone(),
+        })
+    };
+    if known {
+        let old = probe.cards.iter().all(|card| {
+            card.capability
+                .is_some_and(|cap| cap < MIN_CUDA_COMPUTE_CAPABILITY)
+        });
+        let store = StoredVerdict {
+            seen: seen.to_vec(),
+            cards: names.clone(),
+            driver: probe.cards.first().and_then(|card| card.driver.clone()),
+            old,
+        };
+        let block = if old {
+            Some(CudaBlock::OldCards(names))
+        } else {
+            driver_block()
+        };
+        return (block, Some(store));
+    }
+    (cached_old_cards(seen, cached).or_else(driver_block), None)
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+fn join_names(names: &[String]) -> String {
+    let names: Vec<String> = names
+        .iter()
+        .map(|name| {
+            if name.to_ascii_lowercase().contains("nvidia") {
+                name.clone()
+            } else {
+                format!("NVIDIA {name}")
+            }
+        })
+        .collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        Some((last, _)) => last.clone(),
+        None => String::new(),
+    }
+}
+
+/// The recommendation while CUDA is blocked: `backend` is the engine to use instead and
+/// `adapter_name` the card it runs on.
+#[cfg(any(windows, target_os = "linux", test))]
+fn blocked_recommendation(
+    block: &CudaBlock,
+    backend: &str,
+    adapter_name: Option<String>,
+) -> EngineRecommendation {
+    let engine = match backend {
+        "directml" => "DirectML engine",
+        "rocm" => "ROCm engine",
+        _ => "CPU engine (slower than a graphics card)",
+    };
+    let reason = match block {
+        CudaBlock::OldCards(names) => {
+            let (major, minor) = MIN_CUDA_COMPUTE_CAPABILITY;
+            format!(
+                "Your {} {} below compute capability {major}.{minor}, which LocalSR's CUDA \
+                 engine needs (Turing, including the RTX 20 series, or newer). Use the {engine} \
+                 on this computer.",
+                join_names(names),
+                if names.len() == 1 { "is" } else { "are" },
+            )
+        }
+        CudaBlock::OldDriver { driver, card } => format!(
+            "Your NVIDIA driver ({driver}) is older than {MIN_CUDA_DRIVER_MAJOR}, which \
+             LocalSR's CUDA engine needs for your {}. Update your NVIDIA driver, or use the \
+             {engine} on this computer.",
+            join_names(std::slice::from_ref(card)),
+        ),
+    };
+    let first = match block {
+        CudaBlock::OldCards(names) => names.first().cloned(),
+        CudaBlock::OldDriver { card, .. } => Some(card.clone()),
+    };
+    EngineRecommendation {
+        backend: backend.into(),
+        adapter_name: adapter_name.or(first),
+        cuda_unavailable_reason: Some(reason),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GpuVendor {
@@ -132,6 +355,37 @@ pub fn detect_dxgi_adapters() -> Vec<DxgiAdapter> {
     Vec::new()
 }
 
+/// The NVIDIA adapters Windows lists without asking `nvidia-smi`, sorted.
+#[cfg(any(windows, test))]
+fn windows_nvidia_seen(adapters: &[DxgiAdapter]) -> Vec<String> {
+    sorted_names(
+        adapters
+            .iter()
+            .filter(|adapter| {
+                !adapter.is_software
+                    && GpuVendor::from_pci_id(adapter.vendor_id) == GpuVendor::Nvidia
+            })
+            .map(|adapter| clean_adapter_name(&adapter.name)),
+    )
+}
+
+/// The recommendation and the verdict to keep for the next start. A block on Windows
+/// recommends DirectML. (Not checked: that the old card can do Direct3D 12; a Fermi or
+/// Kepler card without it would still get DirectML.)
+#[cfg(any(windows, test))]
+fn recommend_for_windows_outputs(
+    adapters: &[DxgiAdapter],
+    probe: Option<&NvidiaProbe>,
+    cached: Option<&StoredVerdict>,
+) -> (EngineRecommendation, Option<StoredVerdict>) {
+    let (block, store) = judge_nvidia(&windows_nvidia_seen(adapters), probe, cached);
+    let recommendation = match block {
+        Some(block) => blocked_recommendation(&block, "directml", None),
+        None => recommend_for_dxgi_adapters(adapters),
+    };
+    (recommendation, store)
+}
+
 /// Recommend an engine backend and adapter name from DXGI adapters on Windows.
 #[cfg(any(windows, test))]
 pub fn recommend_for_dxgi_adapters(adapters: &[DxgiAdapter]) -> EngineRecommendation {
@@ -139,6 +393,7 @@ pub fn recommend_for_dxgi_adapters(adapters: &[DxgiAdapter]) -> EngineRecommenda
         return EngineRecommendation {
             backend: "cpu".into(),
             adapter_name: None,
+            cuda_unavailable_reason: None,
         };
     };
     let backend = match GpuVendor::from_pci_id(adapter.vendor_id) {
@@ -149,6 +404,7 @@ pub fn recommend_for_dxgi_adapters(adapters: &[DxgiAdapter]) -> EngineRecommenda
     EngineRecommendation {
         backend: backend.into(),
         adapter_name: (backend != "cpu").then(|| clean_adapter_name(&adapter.name)),
+        cuda_unavailable_reason: None,
     }
 }
 
@@ -239,51 +495,69 @@ pub fn parse_lspci_gpus(output: &str) -> Vec<LinuxGpu> {
     gpus
 }
 
-/// Parse the primary GPU name from `nvidia-smi --query-gpu=name --format=csv,noheader`.
+/// The NVIDIA adapters `lspci` lists, sorted.
 #[cfg(any(target_os = "linux", test))]
-pub fn parse_nvidia_smi_name(output: &str) -> Option<String> {
-    for line in output.lines() {
-        let cleaned = clean_adapter_name(line.trim());
-        if !cleaned.is_empty() {
-            return Some(cleaned);
-        }
-    }
-    None
+fn linux_nvidia_seen(gpus: &[LinuxGpu]) -> Vec<String> {
+    sorted_names(
+        gpus.iter()
+            .filter(|gpu| gpu.vendor == GpuVendor::Nvidia)
+            .map(|gpu| gpu.name.clone()),
+    )
 }
 
-/// Recommend a Linux engine backend and adapter name from `lspci -nn` and `nvidia-smi` outputs.
 #[cfg(any(target_os = "linux", test))]
-pub fn recommend_for_linux_outputs(
+fn linux_blocked_recommendation(block: &CudaBlock, gpus: &[LinuxGpu]) -> EngineRecommendation {
+    match gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Amd) {
+        Some(amd) => blocked_recommendation(block, "rocm", Some(amd.name.clone())),
+        None => blocked_recommendation(block, "cpu", None),
+    }
+}
+
+/// Recommend a Linux engine backend and adapter name from `lspci -nn` and `nvidia-smi`
+/// outputs, with the verdict to keep for the next start. A block recommends ROCm when an
+/// AMD GPU is there and the CPU otherwise.
+#[cfg(any(target_os = "linux", test))]
+fn recommend_for_linux_outputs(
     lspci_output: Option<&str>,
-    nvidia_smi_output: Option<&str>,
-) -> EngineRecommendation {
+    probe: Option<&NvidiaProbe>,
+    cached: Option<&StoredVerdict>,
+) -> (EngineRecommendation, Option<StoredVerdict>) {
     let gpus = lspci_output.map(parse_lspci_gpus).unwrap_or_default();
-    let smi_name = nvidia_smi_output.and_then(parse_nvidia_smi_name);
-    if let Some(name) = smi_name {
-        return EngineRecommendation {
+    let amd = gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Amd);
+    let (block, store) = judge_nvidia(&linux_nvidia_seen(&gpus), probe, cached);
+    if let Some(block) = block {
+        return (linux_blocked_recommendation(&block, &gpus), store);
+    }
+    let nvidia_name = probe
+        .and_then(|probe| probe.cards.first().map(|card| card.name.clone()))
+        .or_else(|| {
+            gpus.iter()
+                .find(|gpu| gpu.vendor == GpuVendor::Nvidia)
+                .map(|gpu| gpu.name.clone())
+        });
+    let recommendation = if let Some(name) = nvidia_name {
+        EngineRecommendation {
             backend: "cuda".into(),
             adapter_name: Some(name),
-        };
-    }
-    if let Some(nvidia) = gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Nvidia) {
-        return EngineRecommendation {
-            backend: "cuda".into(),
-            adapter_name: Some(nvidia.name.clone()),
-        };
-    }
-    if let Some(amd) = gpus.iter().find(|gpu| gpu.vendor == GpuVendor::Amd) {
-        return EngineRecommendation {
+            cuda_unavailable_reason: None,
+        }
+    } else if let Some(amd) = amd {
+        EngineRecommendation {
             backend: "rocm".into(),
             adapter_name: Some(amd.name.clone()),
-        };
-    }
-    EngineRecommendation {
-        backend: "cpu".into(),
-        adapter_name: None,
-    }
+            cuda_unavailable_reason: None,
+        }
+    } else {
+        EngineRecommendation {
+            backend: "cpu".into(),
+            adapter_name: None,
+            cuda_unavailable_reason: None,
+        }
+    };
+    (recommendation, store)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(windows, target_os = "linux", test))]
 fn run_tool_with_timeout(
     program: &str,
     args: &[&str],
@@ -292,7 +566,10 @@ fn run_tool_with_timeout(
     use std::io::Read;
     use std::process::{Command, Stdio};
 
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    crate::process_priority::configure_command(&mut command, false);
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -300,65 +577,266 @@ fn run_tool_with_timeout(
         .spawn()
         .ok()?;
     let stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.take(256 * 1024).read_to_end(&mut buf);
-        buf
-    });
     let start = std::time::Instant::now();
-    let success = loop {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        const MAX_OUTPUT: u64 = 256 * 1024;
+        let mut buf = Vec::new();
+        if stdout.take(MAX_OUTPUT + 1).read_to_end(&mut buf).is_ok()
+            && buf.len() as u64 <= MAX_OUTPUT
+        {
+            let _ = send.send(buf);
+        }
+    });
+    loop {
         match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) if start.elapsed() >= timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if start.elapsed() < timeout => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-            Err(_) => {
+            _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                break false;
+                return None;
             }
         }
-    };
-    let bytes = reader.join().ok()?;
-    if !success {
-        return None;
     }
-    String::from_utf8(bytes).ok()
+    let bytes = receive
+        .recv_timeout(timeout.saturating_sub(start.elapsed()))
+        .ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-pub fn detect_engine_recommendation() -> EngineRecommendation {
+/// `nvidia-smi` can take several seconds on the first call after boot, longer while a
+/// hybrid laptop wakes its graphics card. It runs on a background thread
+/// (`warm_engine_recommendation`), so a long wait costs nothing.
+#[cfg(any(windows, target_os = "linux", test))]
+const NVIDIA_SMI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(any(target_os = "linux", test))]
+const LSPCI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+const VERDICT_FILE: &str = "gpu-verdict.json";
+
+/// One `nvidia-smi` query with the compute capability and driver, then, when the driver
+/// does not know `compute_cap` (it fails the whole query), one with names and driver.
+#[cfg(any(windows, target_os = "linux", test))]
+fn probe_nvidia(timeout: std::time::Duration) -> Option<NvidiaProbe> {
+    let started = std::time::Instant::now();
+    let ask = |fields: &str, timeout| {
+        run_tool_with_timeout(
+            "nvidia-smi",
+            &[&format!("--query-gpu={fields}"), "--format=csv,noheader"],
+            timeout,
+        )
+    };
+    let full = ask("name,compute_cap,driver_version", timeout)
+        .and_then(|output| NvidiaProbe::parse(&output, true));
+    if full.is_some() {
+        return full;
+    }
+    let remaining = timeout
+        .checked_sub(started.elapsed())
+        .filter(|left| *left > std::time::Duration::from_millis(500))?;
+    ask("name,driver_version", remaining).and_then(|output| NvidiaProbe::parse(&output, false))
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+fn load_verdict(file: Option<&std::path::Path>) -> Option<StoredVerdict> {
+    serde_json::from_slice(&std::fs::read(file?).ok()?).ok()
+}
+
+/// Keep the verdict of a probe that worked, unless it is already what the file holds.
+#[cfg(any(windows, target_os = "linux", test))]
+fn keep_verdict(
+    file: Option<&std::path::Path>,
+    cached: Option<&StoredVerdict>,
+    verdict: Option<StoredVerdict>,
+) {
+    let (Some(file), Some(verdict)) = (file, verdict) else {
+        return;
+    };
+    if cached == Some(&verdict) {
+        return;
+    }
+    let Ok(bytes) = serde_json::to_vec(&verdict) else {
+        return;
+    };
+    if let Err(error) = crate::update_storage::write_atomic(file, &bytes) {
+        eprintln!("LocalSR could not keep the graphics card check: {error}");
+    }
+}
+
+/// The engine detection runs once, on its own thread, so the first window state and the
+/// first worker start never wait for `nvidia-smi` or `lspci`.
+struct Detection {
+    /// Where the last good verdict is kept (set before the thread starts).
+    cache_file: std::sync::OnceLock<std::path::PathBuf>,
+    /// An answer from the kept verdict, available before the probe is done.
+    provisional: std::sync::OnceLock<EngineRecommendation>,
+    settled: std::sync::OnceLock<EngineRecommendation>,
+    started: std::sync::Once,
+    wake: (std::sync::Mutex<()>, std::sync::Condvar),
+}
+
+static DETECTION: Detection = Detection {
+    cache_file: std::sync::OnceLock::new(),
+    provisional: std::sync::OnceLock::new(),
+    settled: std::sync::OnceLock::new(),
+    started: std::sync::Once::new(),
+    wake: (std::sync::Mutex::new(()), std::sync::Condvar::new()),
+};
+
+/// What the window shows while the detection is still running: no engine is recommended
+/// and none is blocked.
+static DETECTING: EngineRecommendation = EngineRecommendation {
+    backend: String::new(),
+    adapter_name: None,
+    cuda_unavailable_reason: None,
+};
+
+impl Detection {
+    fn wake_waiters(&self) {
+        let _held = self.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+        self.wake.1.notify_all();
+    }
+
+    fn known(&self) -> Option<&EngineRecommendation> {
+        self.settled.get().or_else(|| self.provisional.get())
+    }
+}
+
+fn start_detection(on_settled: Option<Box<dyn FnOnce() + Send>>) {
+    DETECTION.started.call_once(|| {
+        std::thread::spawn(move || {
+            let provisional = |recommendation| {
+                let _ = DETECTION.provisional.set(recommendation);
+                DETECTION.wake_waiters();
+            };
+            let settled = detect_engine_recommendation(
+                DETECTION.cache_file.get().map(|file| file.as_path()),
+                &provisional,
+            );
+            let _ = DETECTION.settled.set(settled);
+            DETECTION.wake_waiters();
+            if let Some(on_settled) = on_settled {
+                on_settled();
+            }
+        });
+    });
+}
+
+/// Start the detection in the background, with the verdict kept in `next_root`;
+/// `on_settled` runs when the answer is final (the window then refreshes).
+pub(crate) fn warm_engine_recommendation(
+    next_root: &std::path::Path,
+    on_settled: impl FnOnce() + Send + 'static,
+) {
+    let _ = DETECTION.cache_file.set(next_root.join(VERDICT_FILE));
+    start_detection(Some(Box::new(on_settled)));
+}
+
+/// What is known right now, never waiting: the final answer, the one from the kept
+/// verdict, or the "detecting" placeholder.
+pub(crate) fn engine_recommendation_now() -> &'static EngineRecommendation {
+    start_detection(None);
+    DETECTION.known().unwrap_or(&DETECTING)
+}
+
+/// The final answer, when there is one.
+pub(crate) fn engine_recommendation_settled() -> Option<&'static EngineRecommendation> {
+    DETECTION.settled.get()
+}
+
+/// The answer for deciding which engine to start or install: the final one, or the one
+/// from the kept verdict for the same cards, and otherwise it waits for the probe (it is
+/// bounded; a stuck detection gives the placeholder after 30 s).
+pub(crate) fn engine_recommendation() -> &'static EngineRecommendation {
+    start_detection(None);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut held = DETECTION.wake.0.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some(known) = DETECTION.known() {
+            return known;
+        }
+        if std::time::Instant::now() >= deadline {
+            return &DETECTING;
+        }
+        held = DETECTION
+            .wake
+            .1
+            .wait_timeout(held, std::time::Duration::from_millis(500))
+            .unwrap_or_else(|e| e.into_inner())
+            .0;
+    }
+}
+
+pub(crate) fn ensure_engine_supported(backend: &str) -> crate::error::AppResult<()> {
+    if backend == "cuda" {
+        if let Some(reason) = &engine_recommendation().cuda_unavailable_reason {
+            return Err(crate::error::AppError::Validation(reason.clone()));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn detect_windows(
+    cache: Option<&std::path::Path>,
+    provisional: &dyn Fn(EngineRecommendation),
+) -> EngineRecommendation {
+    let adapters = detect_dxgi_adapters();
+    let cached = load_verdict(cache);
+    if let Some(block) = cached_old_cards(&windows_nvidia_seen(&adapters), cached.as_ref()) {
+        provisional(blocked_recommendation(&block, "directml", None));
+    }
+    let probe = probe_nvidia(NVIDIA_SMI_TIMEOUT);
+    let (recommendation, verdict) =
+        recommend_for_windows_outputs(&adapters, probe.as_ref(), cached.as_ref());
+    keep_verdict(cache, cached.as_ref(), verdict);
+    recommendation
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn detect_linux(
+    cache: Option<&std::path::Path>,
+    provisional: &dyn Fn(EngineRecommendation),
+) -> EngineRecommendation {
+    let lspci = run_tool_with_timeout("lspci", &["-nn"], LSPCI_TIMEOUT);
+    let gpus = lspci.as_deref().map(parse_lspci_gpus).unwrap_or_default();
+    let cached = load_verdict(cache);
+    if let Some(block) = cached_old_cards(&linux_nvidia_seen(&gpus), cached.as_ref()) {
+        provisional(linux_blocked_recommendation(&block, &gpus));
+    }
+    // Without lspci, ask nvidia-smi anyway.
+    let has_nvidia = lspci.is_none() || gpus.iter().any(|gpu| gpu.vendor == GpuVendor::Nvidia);
+    let probe = has_nvidia
+        .then(|| probe_nvidia(NVIDIA_SMI_TIMEOUT))
+        .flatten();
+    let (recommendation, verdict) =
+        recommend_for_linux_outputs(lspci.as_deref(), probe.as_ref(), cached.as_ref());
+    keep_verdict(cache, cached.as_ref(), verdict);
+    recommendation
+}
+
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_variables))]
+fn detect_engine_recommendation(
+    cache: Option<&std::path::Path>,
+    provisional: &dyn Fn(EngineRecommendation),
+) -> EngineRecommendation {
     #[cfg(windows)]
     {
-        recommend_for_dxgi_adapters(&detect_dxgi_adapters())
+        detect_windows(cache, provisional)
     }
     #[cfg(target_os = "linux")]
     {
-        let timeout = std::time::Duration::from_secs(3);
-        let lspci = run_tool_with_timeout("lspci", &["-nn"], timeout);
-        let has_nvidia = lspci.as_deref().is_some_and(|out| {
-            parse_lspci_gpus(out)
-                .iter()
-                .any(|g| g.vendor == GpuVendor::Nvidia)
-        });
-        let smi = if lspci.is_none() || has_nvidia {
-            run_tool_with_timeout(
-                "nvidia-smi",
-                &["--query-gpu=name", "--format=csv,noheader"],
-                timeout,
-            )
-        } else {
-            None
-        };
-        recommend_for_linux_outputs(lspci.as_deref(), smi.as_deref())
+        detect_linux(cache, provisional)
     }
     #[cfg(target_os = "macos")]
     {
         EngineRecommendation {
             backend: "mps".into(),
             adapter_name: None,
+            cuda_unavailable_reason: None,
         }
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -366,6 +844,7 @@ pub fn detect_engine_recommendation() -> EngineRecommendation {
         EngineRecommendation {
             backend: "cpu".into(),
             adapter_name: None,
+            cuda_unavailable_reason: None,
         }
     }
 }
@@ -773,6 +1252,7 @@ mod tests {
             EngineRecommendation {
                 backend: "cuda".into(),
                 adapter_name: Some("NVIDIA GeForce RTX 4070".into()),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -788,6 +1268,7 @@ mod tests {
             EngineRecommendation {
                 backend: "directml".into(),
                 adapter_name: Some("AMD Radeon RX 7900 XT".into()),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -803,6 +1284,7 @@ mod tests {
             EngineRecommendation {
                 backend: "directml".into(),
                 adapter_name: Some("Intel Arc A770 Graphics".into()),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -818,6 +1300,7 @@ mod tests {
             EngineRecommendation {
                 backend: "cpu".into(),
                 adapter_name: None,
+                cuda_unavailable_reason: None,
             }
         );
     }
@@ -830,18 +1313,23 @@ mod tests {
 01:00.1 Audio device [0403]: NVIDIA Corporation AD104 High Definition Audio Controller [10de:22bd] (rev a1)
 ";
         assert_eq!(
-            recommend_for_linux_outputs(Some(lspci_nvidia), Some("NVIDIA GeForce RTX 4070\n")),
+            linux(
+                Some(lspci_nvidia),
+                Some("NVIDIA GeForce RTX 4070, 8.9, 581.15\n")
+            ),
             EngineRecommendation {
                 backend: "cuda".into(),
                 adapter_name: Some("NVIDIA GeForce RTX 4070".into()),
+                cuda_unavailable_reason: None,
             }
         );
         // Without nvidia-smi, falls back to the parsed lspci NVIDIA adapter name.
         assert_eq!(
-            recommend_for_linux_outputs(Some(lspci_nvidia), None),
+            linux(Some(lspci_nvidia), None),
             EngineRecommendation {
                 backend: "cuda".into(),
                 adapter_name: Some("NVIDIA Corporation AD104 [GeForce RTX 4070]".into()),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -850,12 +1338,13 @@ mod tests {
 03:00.1 Audio device [0403]: Advanced Micro Devices, Inc. [AMD/ATI] Audio [1002:ab40]
 ";
         assert_eq!(
-            recommend_for_linux_outputs(Some(lspci_amd), None),
+            linux(Some(lspci_amd), None),
             EngineRecommendation {
                 backend: "rocm".into(),
                 adapter_name: Some(
                     "Advanced Micro Devices, Inc. [AMD/ATI] Navi 44 [Radeon RX 9060 XT]".into()
                 ),
+                cuda_unavailable_reason: None,
             }
         );
 
@@ -865,30 +1354,361 @@ mod tests {
 00:1f.3 Audio device [0403]: Advanced Micro Devices, Inc. [AMD/ATI] Audio [1002:ab40]
 ";
         assert_eq!(
-            recommend_for_linux_outputs(Some(lspci_intel_plus_audio), None),
+            linux(Some(lspci_intel_plus_audio), None),
             EngineRecommendation {
                 backend: "cpu".into(),
                 adapter_name: None,
+                cuda_unavailable_reason: None,
             }
         );
 
         // Missing lspci with working nvidia-smi still recommends CUDA.
         assert_eq!(
-            recommend_for_linux_outputs(None, Some("NVIDIA GeForce RTX 3080\n")),
+            linux(None, Some("NVIDIA GeForce RTX 3080, 8.6, 581.1\n")),
             EngineRecommendation {
                 backend: "cuda".into(),
                 adapter_name: Some("NVIDIA GeForce RTX 3080".into()),
+                cuda_unavailable_reason: None,
             }
         );
 
         // Missing tools never panic and fall back to CPU.
         assert_eq!(
-            recommend_for_linux_outputs(None, None),
+            linux(None, None),
             EngineRecommendation {
                 backend: "cpu".into(),
                 adapter_name: None,
+                cuda_unavailable_reason: None,
             }
         );
+    }
+
+    fn smi(output: &str) -> Option<NvidiaProbe> {
+        NvidiaProbe::parse(output, true)
+    }
+
+    fn windows(
+        adapters: &[DxgiAdapter],
+        output: Option<&str>,
+        cached: Option<&StoredVerdict>,
+    ) -> (EngineRecommendation, Option<StoredVerdict>) {
+        recommend_for_windows_outputs(adapters, output.and_then(smi).as_ref(), cached)
+    }
+
+    fn linux(lspci: Option<&str>, output: Option<&str>) -> EngineRecommendation {
+        linux_with_cache(lspci, output, None).0
+    }
+
+    fn linux_with_cache(
+        lspci: Option<&str>,
+        output: Option<&str>,
+        cached: Option<&StoredVerdict>,
+    ) -> (EngineRecommendation, Option<StoredVerdict>) {
+        recommend_for_linux_outputs(lspci, output.and_then(smi).as_ref(), cached)
+    }
+
+    fn nvidia_adapter(name: &str) -> DxgiAdapter {
+        adapter(name, 0x10DE, 8 * GIB, false, true)
+    }
+
+    const GTX_1070: &str = "NVIDIA GeForce GTX 1070";
+    const RTX_2080: &str = "NVIDIA GeForce RTX 2080";
+
+    #[test]
+    fn older_nvidia_windows_recommends_directml_with_a_reason() {
+        let adapters = [nvidia_adapter(GTX_1070)];
+        let (recommendation, _) = windows(
+            &adapters,
+            Some(" NVIDIA  GeForce GTX 1070 , 6.1 , 472.12 "),
+            None,
+        );
+        assert_eq!(recommendation.backend, "directml");
+        assert_eq!(recommendation.adapter_name.as_deref(), Some(GTX_1070));
+        let reason = recommendation.cuda_unavailable_reason.unwrap();
+        assert!(reason.contains("Your NVIDIA GeForce GTX 1070 is below compute capability 7.5"));
+        assert!(!reason.contains("NVIDIA NVIDIA"), "{reason}");
+        assert!(reason.contains("DirectML"));
+
+        for output in [
+            None,
+            Some("NVIDIA GeForce GTX 1070, N/A, 581.15"),
+            Some("NVIDIA RTX 2080, 7.5, 581.15"),
+            Some("NVIDIA GeForce GTX 1070, 6.1, 581.15\r\nNVIDIA RTX 2080, 7.5, 581.15\r\n"),
+            Some("NVIDIA GeForce GTX 1070, 6.1, 581.15\nNVIDIA GPU, N/A, 581.15"),
+        ] {
+            let (recommendation, _) = windows(&adapters, output, None);
+            assert_eq!(recommendation.backend, "cuda", "{output:?}");
+            assert!(recommendation.cuda_unavailable_reason.is_none());
+        }
+        let two_adapters = [adapters[0].clone(), adapters[0].clone()];
+        assert_eq!(
+            windows(&two_adapters, Some("GTX 1070, 6.1, 581.15"), None)
+                .0
+                .backend,
+            "cuda"
+        );
+    }
+
+    #[test]
+    fn the_reason_names_every_old_card_once() {
+        let adapters = [
+            nvidia_adapter(GTX_1070),
+            nvidia_adapter("NVIDIA GeForce GTX 960"),
+        ];
+        let (recommendation, _) = windows(
+            &adapters,
+            Some("NVIDIA GeForce GTX 1070, 6.1, 472.12\nNVIDIA GeForce GTX 960, 5.2, 472.12\n"),
+            None,
+        );
+        let reason = recommendation.cuda_unavailable_reason.unwrap();
+        assert!(
+            reason.starts_with(
+                "Your NVIDIA GeForce GTX 1070 and NVIDIA GeForce GTX 960 are below compute capability 7.5"
+            ),
+            "{reason}"
+        );
+        // A name without the vendor gets it once.
+        let (recommendation, _) = windows(
+            &[nvidia_adapter("Tesla K80")],
+            Some("Tesla K80, 3.7, 470.1\n"),
+            None,
+        );
+        assert!(recommendation
+            .cuda_unavailable_reason
+            .unwrap()
+            .starts_with("Your NVIDIA Tesla K80 is below"));
+    }
+
+    #[test]
+    fn nvidia_rows_parse_with_and_without_the_compute_capability() {
+        let probe = smi(" GTX 1070 , 6.1 , 472.12 \n Tesla V100, 7.0, 472.12\n").unwrap();
+        assert_eq!(probe.cards.len(), 2);
+        assert_eq!(probe.cards[0].name, "GTX 1070");
+        assert_eq!(probe.cards[0].capability, Some((6, 1)));
+        assert_eq!(probe.cards[0].driver.as_deref(), Some("472.12"));
+        assert_eq!(probe.driver_major(), Some(472));
+        assert_eq!(
+            smi("GTX 1070, N/A, 472.12").unwrap().cards[0].capability,
+            None
+        );
+        assert_eq!(smi("GTX 1070, 6.1"), None);
+        assert_eq!(smi(""), None);
+        let names = NvidiaProbe::parse("GeForce GTX 560, 340.108\n", false).unwrap();
+        assert_eq!(names.cards[0].name, "GeForce GTX 560");
+        assert_eq!(names.cards[0].capability, None);
+        assert_eq!(names.driver_major(), Some(340));
+    }
+
+    #[test]
+    fn old_nvidia_recommends_cpu_on_linux_and_rocm_beside_an_amd_card() {
+        let output = Some(" NVIDIA GeForce GTX 1070 , 6.1 , 535.1\n");
+        let recommendation = linux(None, output);
+        assert_eq!(recommendation.backend, "cpu");
+        let reason = recommendation.cuda_unavailable_reason.unwrap();
+        assert!(
+            reason.contains("CPU engine (slower than a graphics card)"),
+            "{reason}"
+        );
+
+        let lspci = "\
+01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GP104 [GeForce GTX 1070] [10de:1b81] (rev a1)
+03:00.0 Display controller [0380]: Advanced Micro Devices, Inc. [AMD/ATI] Navi 44 [Radeon RX 9060 XT] [1002:7590] (rev c0)
+";
+        let recommendation = linux(Some(lspci), output);
+        assert_eq!(recommendation.backend, "rocm");
+        assert_eq!(
+            recommendation.adapter_name.as_deref(),
+            Some("Advanced Micro Devices, Inc. [AMD/ATI] Navi 44 [Radeon RX 9060 XT]")
+        );
+        let reason = recommendation.cuda_unavailable_reason.unwrap();
+        assert!(reason.contains("GeForce GTX 1070") && reason.contains("ROCm engine"));
+    }
+
+    #[test]
+    fn linux_with_several_cards_and_an_integrated_one() {
+        let lspci_two_nvidia = "\
+00:02.0 VGA compatible controller [0300]: Intel Corporation UHD Graphics 770 [8086:4680] (rev 0c)
+01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GP104 [GeForce GTX 1070] [10de:1b81] (rev a1)
+02:00.0 VGA compatible controller [0300]: NVIDIA Corporation TU104 [GeForce RTX 2080] [10de:1e82] (rev a1)
+";
+        // Old card beside a Turing card, and beside an iGPU only: the RTX keeps CUDA,
+        // the old card with an iGPU gets the CPU.
+        let mixed = "NVIDIA GeForce GTX 1070, 6.1, 581.15\nNVIDIA GeForce RTX 2080, 7.5, 581.15\n";
+        assert_eq!(linux(Some(lspci_two_nvidia), Some(mixed)).backend, "cuda");
+        let lspci_igpu_old = "\
+00:02.0 VGA compatible controller [0300]: Intel Corporation UHD Graphics 770 [8086:4680] (rev 0c)
+01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GP104 [GeForce GTX 1070] [10de:1b81] (rev a1)
+";
+        let old = "NVIDIA GeForce GTX 1070, 6.1, 535.1\n";
+        assert_eq!(linux(Some(lspci_igpu_old), Some(old)).backend, "cpu");
+        // nvidia-smi lists one of the two NVIDIA cards lspci sees: the other is unknown.
+        let one_of_two = "NVIDIA GeForce GTX 1070, 6.1, 581.15\n";
+        assert_eq!(
+            linux(Some(lspci_two_nvidia), Some(one_of_two)).backend,
+            "cuda"
+        );
+        // lspci missing: the names alone decide.
+        assert_eq!(linux(None, Some(old)).backend, "cpu");
+    }
+
+    #[test]
+    fn a_driver_older_than_580_gets_an_update_reason() {
+        // Turing card, driver 535: CUDA 13 cannot start, and the card is not the problem.
+        let rtx = "NVIDIA GeForce RTX 2080, 7.5, 535.183.01\n";
+        let recommendation = linux(None, Some(rtx));
+        assert_eq!(recommendation.backend, "cpu");
+        let reason = recommendation.cuda_unavailable_reason.unwrap();
+        assert!(reason.contains("535.183.01"), "{reason}");
+        assert!(reason.contains("Update your NVIDIA driver"), "{reason}");
+        let (recommendation, store) = windows(
+            &[nvidia_adapter(RTX_2080)],
+            Some("NVIDIA GeForce RTX 2080, 7.5, 576.80\n"),
+            None,
+        );
+        assert_eq!(recommendation.backend, "directml");
+        assert!(recommendation
+            .cuda_unavailable_reason
+            .unwrap()
+            .contains("Update your NVIDIA driver"));
+        assert!(
+            !store.unwrap().old,
+            "a driver verdict is never kept as an old card"
+        );
+        // 580 and newer are fine.
+        for driver in ["580.65.06", "581.15", "595.1"] {
+            let output = format!("NVIDIA GeForce RTX 2080, 7.5, {driver}\n");
+            assert_eq!(linux(None, Some(&output)).backend, "cuda", "{driver}");
+        }
+        // A driver too old to know compute_cap answers the names-and-driver query only.
+        let names = NvidiaProbe::parse("GeForce GTX 560, 340.108\n", false);
+        let (recommendation, _) = recommend_for_linux_outputs(None, names.as_ref(), None);
+        assert_eq!(recommendation.backend, "cpu");
+        assert!(recommendation
+            .cuda_unavailable_reason
+            .unwrap()
+            .contains("Update your NVIDIA driver"));
+        let names = NvidiaProbe::parse("NVIDIA GeForce RTX 3080, 585.1\n", false);
+        let (recommendation, _) = recommend_for_linux_outputs(None, names.as_ref(), None);
+        assert_eq!(recommendation.backend, "cuda");
+        assert_eq!(
+            recommendation.adapter_name.as_deref(),
+            Some("NVIDIA GeForce RTX 3080")
+        );
+    }
+
+    #[test]
+    fn a_failed_probe_repeats_the_last_verdict_for_the_same_cards_only() {
+        let adapters = [nvidia_adapter(GTX_1070)];
+        let (first, verdict) = windows(
+            &adapters,
+            Some("NVIDIA GeForce GTX 1070, 6.1, 472.12\n"),
+            None,
+        );
+        assert_eq!(first.backend, "directml");
+        let verdict = verdict.unwrap();
+        assert!(verdict.old);
+        assert_eq!(verdict.driver.as_deref(), Some("472.12"));
+
+        // The cold-start timeout: same card, no answer -> still DirectML, not CUDA.
+        let (again, kept) = windows(&adapters, None, Some(&verdict));
+        assert_eq!(again, first);
+        assert_eq!(kept, None);
+        // Windows lists a different card (or none): the verdict is not used.
+        assert_eq!(
+            windows(&[nvidia_adapter(RTX_2080)], None, Some(&verdict))
+                .0
+                .backend,
+            "cuda"
+        );
+        assert_eq!(
+            windows(
+                &[nvidia_adapter(GTX_1070), nvidia_adapter(RTX_2080)],
+                None,
+                Some(&verdict)
+            )
+            .0
+            .backend,
+            "cuda"
+        );
+        assert_eq!(windows(&[], None, Some(&verdict)).0.backend, "cpu");
+        // A fresh answer beats the kept one: the old card was replaced by an RTX that
+        // Windows names the same way is impossible, but a fresh "supported" is final.
+        let (fresh, kept) = windows(
+            &adapters,
+            Some("NVIDIA GeForce GTX 1070, 7.5, 581.15\n"),
+            Some(&verdict),
+        );
+        assert_eq!(fresh.backend, "cuda");
+        assert!(!kept.unwrap().old);
+        // A kept "supported" verdict never blocks anything.
+        let supported = StoredVerdict {
+            old: false,
+            ..verdict.clone()
+        };
+        assert_eq!(windows(&adapters, None, Some(&supported)).0.backend, "cuda");
+        // A names-and-driver answer (no capability) also falls back on the kept verdict.
+        let names = NvidiaProbe::parse("NVIDIA GeForce GTX 1070, 472.12\n", false);
+        let (again, _) = recommend_for_windows_outputs(&adapters, names.as_ref(), Some(&verdict));
+        assert_eq!(again.backend, "directml");
+    }
+
+    #[test]
+    fn the_last_verdict_is_kept_in_a_file_and_read_back() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(VERDICT_FILE);
+        assert_eq!(load_verdict(Some(&file)), None);
+        let verdict = StoredVerdict {
+            seen: vec![GTX_1070.into()],
+            cards: vec![GTX_1070.into()],
+            driver: Some("472.12".into()),
+            old: true,
+        };
+        keep_verdict(Some(&file), None, Some(verdict.clone()));
+        assert_eq!(load_verdict(Some(&file)), Some(verdict.clone()));
+        // Nothing to keep, or no place to keep it, changes nothing.
+        keep_verdict(Some(&file), Some(&verdict), None);
+        keep_verdict(None, None, Some(verdict.clone()));
+        assert_eq!(load_verdict(Some(&file)), Some(verdict));
+        // A damaged file is "no verdict".
+        std::fs::write(&file, b"{not json").unwrap();
+        assert_eq!(load_verdict(Some(&file)), None);
+    }
+
+    #[test]
+    fn linux_failed_probe_repeats_the_last_verdict_for_the_same_cards() {
+        let lspci = "01:00.0 VGA compatible controller [0300]: NVIDIA Corporation GP104 [GeForce GTX 1070] [10de:1b81] (rev a1)\n";
+        let (first, verdict) = linux_with_cache(
+            Some(lspci),
+            Some("NVIDIA GeForce GTX 1070, 6.1, 535.1\n"),
+            None,
+        );
+        assert_eq!(first.backend, "cpu");
+        let (again, _) = linux_with_cache(Some(lspci), None, verdict.as_ref());
+        assert_eq!(again, first);
+        // Without a verdict the old behaviour holds: CUDA from the lspci name.
+        assert_eq!(linux_with_cache(Some(lspci), None, None).0.backend, "cuda");
+    }
+
+    #[test]
+    fn the_platform_detections_run_without_the_tools_and_keep_nothing_then() {
+        // lspci, nvidia-smi and DXGI are not all here (or not NVIDIA): no panic, an answer.
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join(VERDICT_FILE);
+        let none = |_: EngineRecommendation| {};
+        let _ = detect_linux(Some(&file), &none);
+        let _ = detect_windows(Some(&file), &none);
+    }
+
+    #[test]
+    fn the_engine_recommendation_never_waits_for_the_probe_in_the_window_state() {
+        // The window's state reads what is known (the placeholder at worst) and returns.
+        let started = std::time::Instant::now();
+        let _ = engine_recommendation_now();
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // The deciding callers get a final answer (this host's engine).
+        let settled = engine_recommendation();
+        assert!(!settled.backend.is_empty());
+        assert_eq!(engine_recommendation_settled(), Some(settled));
     }
 
     #[test]
