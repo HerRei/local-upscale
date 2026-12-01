@@ -470,10 +470,10 @@ STEPS: tuple[StepDefinition, ...] = (
         # Text (Labs): finds the lines of text in a photo (core/text_recovery.py), makes them
         # again from the photo as the main model received it by plain resampling (measured to
         # read back better than the catalog's upscalers), and mixes the result into the main
-        # model's by a soft mask and a strength. It runs after
-        # the main model and Faces, because the mask must map onto the finished picture; a job
-        # without a main model (Same size) runs it on the photo itself. A stage's `mask_path` is
-        # the user's edit of the detected mask, not a compositing mask.
+        # model's by a soft mask and a strength. It runs after the main model and Faces, because
+        # the mask must map onto the finished picture; a job without a main model (Same size)
+        # has nothing to protect the text from, so the step does nothing there. A stage's
+        # `mask_path` is the user's edit of the detected mask, not a compositing mask.
         id="text",
         media=("image",),
         phase="grade",

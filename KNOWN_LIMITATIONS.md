@@ -241,7 +241,13 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   bicubic resampling, which is sharp enough to read and invents nothing. Lettering under about 10
   pixels high stays hard to read whatever is done (41 % of its characters wrong with bicubic, 45 to
   65 % with the upscalers). Detection on photos of 640 pixels along the long side missed about
-  one line in ten (91 % found) and on 1280-pixel photos about one in forty (98 %). Low light and Colour
+  one line in ten (91 % found) and on 1280-pixel photos about one in forty (98 %). A photo with a side
+  above 2500 pixels is also read at its own resolution, in overlapping 1920-pixel tiles, because the
+  shrunk view loses small lettering: on four synthetic 6000 x 4000 and 8000 x 6000 photos the lines of 12 and 16 pixels cap
+  height found went from 1 of 40 to 40 of 40, and those of 20 and 24 pixels from 21 of 40 to 40 of 40,
+  at the cost of a few seconds of CPU time before the main model starts. Read at their own resolution, textures (gravel, sand, cloth) also look like large lines, so
+  only the small, line-shaped boxes of the tiles count: on four text-free photos of 12 to 16 MP the area
+  marked as text stayed under 0.5 % (it was 2 to 4 % on three of them when every tile box counted). Low light and Colour
   are not kept out of the mask: Low light left the recogniser's error rate on 863 characters of
   darkened photos at 1.4 %, against 1.6 % without it and 1.5 % with a plain gain, and Colour keeps
   the photo's own luminance. SeedVR2 (video only) and Edit (a task of its own that rewrites the

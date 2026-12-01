@@ -7,6 +7,7 @@ resamples the photo and keeps every level.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -37,10 +38,12 @@ class _Writer:
 
 
 class _MainModel:
-    """The main model repeats each pixel and takes one level off."""
+    """The main model repeats each pixel and takes one level off. With a ``tint`` it also adds
+    that much to each channel, as a model that colours a grey photo does."""
 
-    def __init__(self, scale: int = 2) -> None:
+    def __init__(self, scale: int = 2, tint: tuple[int, int, int] | None = None) -> None:
         self.scale = scale
+        self.tint = tint
         self.calls = 0
 
     def process_image(self, **kwargs):
@@ -48,7 +51,12 @@ class _MainModel:
         pixels = kwargs["img_data"]["tensor"].clamp(0, 1).mul(255).round().byte().numpy()
         kwargs["progress_callback"](1, 1, kwargs["tile_size"])
         out = pixels.repeat(self.scale, axis=1).repeat(self.scale, axis=2)
-        return _Writer(np.where(out > 0, out - 1, out).astype(np.uint8))
+        out = np.where(out > 0, out - 1, out)
+        if self.tint is not None:
+            out = np.clip(
+                out.astype(np.int16) + np.array(self.tint, np.int16)[:, None, None], 0, 255
+            )
+        return _Writer(out.astype(np.uint8))
 
     def release_model(self, path=None) -> None:
         pass
@@ -103,6 +111,8 @@ def _run(
     scale: int = 2,
     before: list[dict] | None = None,
     name: str = "job",
+    tint: tuple[int, int, int] | None = None,
+    engines: list[_MainModel] | None = None,
 ) -> tuple[Path, _MainModel]:
     main_stage = {"kind": "upscale", "model_id": "main", "model_path": MAIN, "role": "primary"}
     data = {
@@ -125,7 +135,9 @@ def _run(
     }
     server = WorkerServer()
     server.model_adapter = _Adapter(scale)
-    engine = _MainModel(scale)
+    engine = _MainModel(scale, tint)
+    if engines is not None:
+        engines.append(engine)  # the caller still has it when the job raises
     server.engine = engine
     server._run_job(name, data)
     return Path(data["output_path"]), engine
@@ -269,13 +281,162 @@ def test_the_mask_follows_the_photo_through_an_exif_turn(tmp_path) -> None:
     assert out[180, 100].min() >= 225
 
 
-def test_a_detector_that_cannot_be_had_ends_the_job_with_the_reason(monkeypatch, tmp_path) -> None:
+def test_a_detector_that_cannot_be_had_ends_the_job_before_the_main_model_runs(
+    monkeypatch, tmp_path
+) -> None:
     def unavailable(**_kw):
         raise text_recovery.TextDetectionUnavailable("The text detector could not be installed.")
 
     monkeypatch.setattr(text_recovery, "detector_file", unavailable)
+    engines: list[_MainModel] = []
     with pytest.raises(Exception, match="could not be installed"):
-        _run(tmp_path, _write(tmp_path, "in.png", _photo()), [_stage()])
+        _run(tmp_path, _write(tmp_path, "in.png", _photo()), [_stage()], engines=engines)
+    assert engines and engines[0].calls == 0  # no minutes of upscaling thrown away
+
+
+def test_a_detector_that_cannot_be_opened_ends_the_job_before_the_main_model_runs(
+    monkeypatch, tmp_path
+) -> None:
+    def broken(_path):
+        raise RuntimeError("onnxruntime could not load the model")
+
+    monkeypatch.setattr(text_recovery, "open_detector", broken)
+    engines: list[_MainModel] = []
+    with pytest.raises(Exception, match="could not load the model"):
+        _run(tmp_path, _write(tmp_path, "in.png", _photo()), [_stage()], engines=engines)
+    assert engines and engines[0].calls == 0
+
+
+def test_a_cancel_while_the_text_is_found_ends_the_job_quietly(monkeypatch, tmp_path) -> None:
+    def cancelled(**_kw):
+        raise InterruptedError("Model download cancelled.")
+
+    monkeypatch.setattr(text_recovery, "detector_file", cancelled)
+    engines: list[_MainModel] = []
+    output = tmp_path / "job.png"
+    _run(tmp_path, _write(tmp_path, "in.png", _photo()), [_stage()], engines=engines)
+    assert not output.exists() and engines[0].calls == 0
+
+
+def test_a_job_that_has_no_use_for_the_detector_does_not_fetch_it(monkeypatch, tmp_path) -> None:
+    def forbidden(**_kw):
+        raise AssertionError("the detector was asked for")
+
+    monkeypatch.setattr(text_recovery, "detector_file", forbidden)
+    source = _write(tmp_path, "in.png", _photo())
+    _run(tmp_path, source, [_stage()], scale=1, name="same-size")  # no main model
+    _run(tmp_path, source, [_stage(text_strength=0)], name="strength-0")  # nothing to mix
+    _run(tmp_path, source, [], name="no-text-step")
+
+
+def test_the_mask_is_found_before_the_main_model_runs(monkeypatch, tmp_path) -> None:
+    order: list[str] = []
+    real_open = text_recovery.open_detector
+
+    def opening(path):
+        order.append("detector")
+        return real_open(path)
+
+    monkeypatch.setattr(text_recovery, "open_detector", opening)
+    engines: list[_MainModel] = []
+    real = _MainModel.process_image
+
+    def running(self, **kwargs):
+        order.append("main model")
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(_MainModel, "process_image", running)
+    _run(tmp_path, _write(tmp_path, "in.png", _photo()), [_stage()], engines=engines)
+    assert order == ["detector", "main model"]
+
+
+def test_a_window_worked_on_in_bands_gives_the_picture_of_one_pass(monkeypatch, tmp_path) -> None:
+    rng = np.random.default_rng(5)
+    photo = np.full((HEIGHT, WIDTH, 3), 150, dtype=np.uint8)
+    photo[20:100, 20:140] = rng.integers(0, 40, (80, 120, 3), dtype=np.uint8)  # one big window
+    source = _write(tmp_path, "in.png", photo)
+    whole = _read(_run(tmp_path, source, [_stage()], name="whole")[0])
+    monkeypatch.setattr(text_recovery, "BAND_OUTPUT_PIXELS", 3000)  # bands of 16 source rows
+    banded = _read(_run(tmp_path, source, [_stage()], name="banded")[0])
+    assert np.abs(whole - banded).max() <= 1
+    assert (whole != banded).mean() < 0.001
+    assert whole[40:200, 40:280].std() > 5  # the window did have texture to disagree about
+
+
+def test_the_text_of_a_photo_the_model_coloured_keeps_its_colour(monkeypatch, tmp_path) -> None:
+    from localsr.worker import image_job
+
+    # The main model counts as one that colours (Colour as the main step), so the saved picture
+    # is not turned back to grey because the photo was.
+    monkeypatch.setattr(image_job, "_PRIMARY_GRAYSCALE_CLEARING_STEPS", frozenset({"upscale"}))
+    photo = np.full((HEIGHT, WIDTH, 3), 150, dtype=np.uint8)
+    photo[20:40, 20:120] = 40  # a grey photo with a dark bar of text
+    source = _write(tmp_path, "in.png", photo)
+    tint = (20, 0, -10)  # the main model gives the picture a colour cast
+    with_text = _read(_run(tmp_path, source, [_stage()], tint=tint, name="with")[0])
+    without = _read(_run(tmp_path, source, [], tint=tint, name="without")[0])
+    core = (slice(50, 70), slice(60, 220))
+    # The bar's brightness is the photo's own (39 + the model's cast, 40 without it) ...
+    luma = (
+        0.299 * with_text[core][..., 0]
+        + 0.587 * with_text[core][..., 1]
+        + 0.114 * with_text[core][..., 2]
+    )
+    assert np.all(np.abs(luma - 40) <= 2)
+    # ... and the colour is still the model's: red above blue by the cast, not grey.
+    assert np.all(with_text[core][..., 0] - with_text[core][..., 2] >= 25)
+    assert np.all(without[core][..., 0] - without[core][..., 2] >= 25)
+    # Outside the text nothing changed.
+    assert np.array_equal(with_text[200:], without[200:])
+
+
+def test_text_alone_after_the_main_model_is_mixed_into_the_output_in_place(
+    monkeypatch, tmp_path
+) -> None:
+    """No second output file and no float copy of the whole picture is made for it."""
+    from localsr.worker import image_job
+
+    made: list[int] = []
+    real = image_job.OutputWriter
+
+    class Counting(real):
+        def __init__(self, *args, **kwargs):
+            made.append(1)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(image_job, "OutputWriter", Counting)
+    source = _write(tmp_path, "in.png", _photo())
+    in_place, _ = _run(tmp_path, source, [_stage()], name="in-place")
+    assert made == []
+    out = _read(in_place)
+    assert np.all(out[50:70, 60:220] == 10) and np.all(out[170:190, 70:130] == 239)
+
+
+def test_the_in_place_and_the_tensor_route_give_the_same_picture(monkeypatch, tmp_path) -> None:
+    from localsr.worker import image_job
+
+    source = _write(tmp_path, "in.png", _photo())
+    in_place, _ = _run(tmp_path, source, [_stage()], name="in-place")
+    # A writer whose array cannot be written to makes the step take the tensor route.
+    real_writer = _Writer
+
+    class Frozen(real_writer):
+        def __init__(self, array):
+            array.flags.writeable = False
+            super().__init__(array)
+
+    monkeypatch.setattr(sys.modules[__name__], "_Writer", Frozen)
+    seen: list[str] = []
+    real_stage = image_job.ImageJobRunner._run_stage
+
+    def watching(self, image, stage, *args, **kwargs):
+        seen.append(stage.step_id)
+        return real_stage(self, image, stage, *args, **kwargs)
+
+    monkeypatch.setattr(image_job.ImageJobRunner, "_run_stage", watching)
+    by_tensor, _ = _run(tmp_path, source, [_stage()], name="tensor")
+    assert "text" in seen
+    assert np.array_equal(_read(in_place), _read(by_tensor))
 
 
 def test_the_text_is_remade_from_the_photo_as_the_steps_before_it_left_it(tmp_path) -> None:

@@ -18,10 +18,29 @@ from typing import Any
 
 import numpy as np
 
-from .model_catalog import TEXT_DETECTOR_MODEL, ModelStore, download_model
+from .model_catalog import (
+    TEXT_DETECTOR_MODEL,
+    ModelDownloadCancelled,
+    ModelStore,
+    download_model,
+)
 
 # The detector sees the photo with its long side at most this many pixels, in multiples of 32.
 DETECT_LONG_SIDE = 1920
+# A photo whose long side is above this is also read at its own resolution, in tiles of
+# ``TILE_SIZE`` pixels that overlap by ``TILE_OVERLAP`` (more than a line is high, so a line on a
+# tile's border lies whole in the next tile). Shrunk to ``DETECT_LONG_SIDE``, the small lettering
+# of a 24 to 48 MP photo is a few pixels high and goes unseen.
+TILE_ABOVE = 2500
+TILE_SIZE = 1920
+TILE_OVERLAP = 256
+# What the tiles add is the small lettering: at its own resolution a texture (gravel, sand, a
+# knitted cloth) is also read as large, squarish "lines". So of the boxes the tiles find only
+# those up to ``TILE_MAX_SHORT`` pixels high and ``TILE_MIN_ASPECT`` times longer than high are
+# kept, and a box that a whole-photo box already covers is not counted twice. Larger lettering is
+# the whole-photo pass's.
+TILE_MAX_SHORT = 60.0
+TILE_MIN_ASPECT = 1.5
 # A photo whose short side is smaller than this is enlarged for the detector, so small lettering
 # is not lost in a small picture.
 DETECT_MIN_SHORT_SIDE = 1280
@@ -82,6 +101,9 @@ def detector_file(
                 )
             except InterruptedError:
                 raise
+            except ModelDownloadCancelled as error:
+                # A stop is not a failure: the job ends as cancelled, the partial file stays.
+                raise InterruptedError(str(error)) from error
             except Exception as error:  # noqa: BLE001 - keep the cause for the user
                 raise TextDetectionUnavailable(
                     f"The text detector could not be installed: {error} Connect once to fetch "
@@ -157,6 +179,40 @@ def probability_map(
     return prob
 
 
+def _tile_starts(size: int, tile: int, overlap: int) -> list[int]:
+    """Where tiles of ``tile`` pixels start along ``size`` pixels: evenly spread, the first at 0
+    and the last ending at ``size``, neighbours overlapping by at least ``overlap``."""
+    if size <= tile:
+        return [0]
+    count = -(-(size - overlap) // (tile - overlap))
+    return sorted({int(round(start)) for start in np.linspace(0, size - tile, count)})
+
+
+def tile_probability_map(
+    session: Any,
+    rgb: np.ndarray,
+    *,
+    tile: int = TILE_SIZE,
+    overlap: int = TILE_OVERLAP,
+    mean: np.ndarray = _MEAN,
+    std: np.ndarray = _STD,
+) -> np.ndarray:
+    """The text probability of a large photo read at its own resolution (float32, height x
+    width): overlapping tiles, each pixel keeping the largest of its values, so that a line
+    across a tile's border is one region and not two."""
+    height, width = int(rgb.shape[0]), int(rgb.shape[1])
+    prob = np.zeros((height, width), dtype=np.float32)
+    for top in _tile_starts(height, tile, overlap):
+        for left in _tile_starts(width, tile, overlap):
+            crop = np.ascontiguousarray(rgb[top : top + tile, left : left + tile])
+            part = probability_map(
+                session, crop, long_side=tile, min_short_side=0, mean=mean, std=std
+            )
+            window = prob[top : top + crop.shape[0], left : left + crop.shape[1]]
+            np.maximum(window, part, out=window)
+    return prob
+
+
 def _rect_score(prob: np.ndarray, contour: np.ndarray) -> float:
     """The mean probability inside a contour."""
     import cv2
@@ -227,6 +283,44 @@ def boxes_from_probability(
     return boxes
 
 
+def _small_lines(boxes: list[TextBox]) -> list[TextBox]:
+    """The boxes of the tile pass that are line-shaped and small (see ``TILE_MAX_SHORT``)."""
+    kept: list[TextBox] = []
+    for box in boxes:
+        corners = np.array(box.corners, dtype=np.float32)
+        short = _short_side(corners)
+        long = float(
+            max(np.linalg.norm(corners[0] - corners[1]), np.linalg.norm(corners[1] - corners[2]))
+        )
+        if short <= TILE_MAX_SHORT and long >= TILE_MIN_ASPECT * short:
+            kept.append(box)
+    return kept
+
+
+def _not_yet_covered(
+    boxes: list[TextBox], found: list[TextBox], height: int, width: int
+) -> list[TextBox]:
+    """The ``boxes`` that the ``found`` boxes do not already cover by half or more."""
+    import cv2
+
+    if not boxes or not found:
+        return boxes
+    covered = np.zeros((height, width), dtype=np.uint8)
+    for box in found:
+        cv2.fillPoly(covered, [np.rint(np.array(box.corners)).astype(np.int32)], 1)
+    kept: list[TextBox] = []
+    for box in boxes:
+        corners = np.rint(np.array(box.corners)).astype(np.int32)
+        left, top = corners.min(axis=0)
+        right, bottom = corners.max(axis=0) + 1
+        own = np.zeros((bottom - top, right - left), dtype=np.uint8)
+        cv2.fillPoly(own, [corners - (left, top)], 1)
+        inside = int((own & covered[top:bottom, left:right]).sum())
+        if inside < 0.5 * max(1, int(own.sum())):
+            kept.append(box)
+    return kept
+
+
 def detect_text(
     session: Any,
     rgb: np.ndarray,
@@ -236,55 +330,71 @@ def detect_text(
     binary_threshold: float = BINARY_THRESHOLD,
     box_threshold: float = BOX_THRESHOLD,
     unclip_ratio: float = UNCLIP_RATIO,
+    tile_above: int | None = TILE_ABOVE,
 ) -> list[TextBox]:
-    """The lines of text in ``rgb`` (uint8, height x width x 3), in the photo's pixels."""
+    """The lines of text in ``rgb`` (uint8, height x width x 3), in the photo's pixels. A photo
+    with a side above ``tile_above`` (None: never) is read a second time at its own resolution,
+    in tiles, for the small lettering the shrunk view loses (see ``TILE_MAX_SHORT``)."""
     height, width = int(rgb.shape[0]), int(rgb.shape[1])
+    post = {
+        "binary_threshold": binary_threshold,
+        "box_threshold": box_threshold,
+        "unclip_ratio": unclip_ratio,
+    }
     prob = probability_map(session, rgb, long_side=long_side, min_short_side=min_short_side)
-    return (
-        boxes_from_probability(
-            prob,
-            binary_threshold=binary_threshold,
-            box_threshold=box_threshold,
-            unclip_ratio=unclip_ratio,
-        )
-        if prob.shape == (height, width)
-        else []
-    )
+    boxes = boxes_from_probability(prob, **post) if prob.shape == (height, width) else []
+    del prob
+    if tile_above is not None and max(height, width) > tile_above:
+        tiled = boxes_from_probability(tile_probability_map(session, rgb), **post)
+        boxes += _not_yet_covered(_small_lines(tiled), boxes, height, width)
+    return boxes
 
 
 # --- the mask -------------------------------------------------------------------------------
 
-# The soft edge of the mask is this fraction of the lines' median height, kept between the bounds.
+# The soft edge of a line's mask is this fraction of the line's short side (its height, whatever
+# the line's direction), kept between the bounds.
 FEATHER_RATIO = 0.3
 FEATHER_MIN, FEATHER_MAX = 2.0, 24.0
 
 
+def _short_side(corners: np.ndarray) -> float:
+    """The height of a line: the shorter of a box's two sides, for a line in any direction."""
+    return float(
+        min(np.linalg.norm(corners[0] - corners[1]), np.linalg.norm(corners[1] - corners[2]))
+    )
+
+
 def boxes_mask(boxes: list[TextBox], height: int, width: int, *, grow: int = 0) -> np.ndarray:
     """The boxes as a soft mask (float32, height x width, 0..1): 1 inside each box grown by
-    ``grow`` pixels, falling to 0 over a feather that follows the lines' height."""
+    ``grow`` pixels, falling to 0 over a feather that follows that box's own height (small
+    lettering gets a narrow edge, a banner a wide one)."""
     import cv2
 
-    hard = np.zeros((height, width), dtype=np.uint8)
-    heights: list[float] = []
+    mask = np.zeros((height, width), dtype=np.float32)
     for box in boxes:
         corners = np.array(box.corners, dtype=np.float32)
-        cv2.fillPoly(hard, [np.rint(corners).astype(np.int32)], 1)
-        heights.append(
-            float(
-                min(
-                    np.linalg.norm(corners[0] - corners[3]), np.linalg.norm(corners[1] - corners[2])
-                )
-            )
-        )
-    if not boxes:
-        return hard.astype(np.float32)
-    feather = float(np.clip(FEATHER_RATIO * float(np.median(heights)), FEATHER_MIN, FEATHER_MAX))
-    reach = int(grow) + int(round(feather))
-    if reach > 0:
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * reach + 1, 2 * reach + 1))
-        hard = cv2.dilate(hard, kernel)
-    soft = cv2.GaussianBlur(hard.astype(np.float32), (0, 0), sigmaX=feather / 2.0)
-    return np.clip(soft * 1.0, 0.0, 1.0).astype(np.float32, copy=False)
+        feather = float(np.clip(FEATHER_RATIO * _short_side(corners), FEATHER_MIN, FEATHER_MAX))
+        reach = int(grow) + int(round(feather))
+        # The part of the picture this box can touch: its corners, the reach, and the blur's tail.
+        margin = reach + int(np.ceil(1.5 * feather)) + 1
+        left = max(0, int(np.floor(corners[:, 0].min())) - margin)
+        top = max(0, int(np.floor(corners[:, 1].min())) - margin)
+        right = min(width, int(np.ceil(corners[:, 0].max())) + margin + 1)
+        bottom = min(height, int(np.ceil(corners[:, 1].max())) + margin + 1)
+        if right <= left or bottom <= top:
+            continue
+        hard = np.zeros((bottom - top, right - left), dtype=np.uint8)
+        local = np.rint(corners - np.array([left, top], dtype=np.float32)).astype(np.int32)
+        cv2.fillPoly(hard, [local], 1)
+        if reach > 0:
+            kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * reach + 1, 2 * reach + 1))
+            hard = cv2.dilate(hard, kernel)
+        soft = cv2.GaussianBlur(hard.astype(np.float32), (0, 0), sigmaX=feather / 2.0)
+        window = mask[top:bottom, left:right]
+        # Where two lines' edges meet, 1 - (1 - a)(1 - b): a gap between lines stays in the mask.
+        window += soft - window * soft
+    return np.clip(mask, 0.0, 1.0, out=mask)
 
 
 def merge_edit(auto: np.ndarray, edit: np.ndarray | None) -> np.ndarray:
@@ -357,6 +467,33 @@ def plan_windows(mask: np.ndarray) -> tuple[Window, ...]:
     return tuple(sorted(windows, key=lambda win: (win.top, win.left)))
 
 
+# A window of a page full of text can be the whole photo. It is worked on in bands of rows, each
+# at most this many pixels at the output's size, so that the float copies a band needs (the remade
+# lettering, the mask, the mix) stay near 100 MB each at any photo size.
+BAND_OUTPUT_PIXELS = 8_000_000
+# Source rows a band reads beyond its own (where the window goes on), so that the remade band is
+# what the whole window's remake would be (the bicubic kernel reaches two pixels).
+BAND_PAD = 4
+
+
+def split_window(window: Window, scale: int) -> list[tuple[Window, int, int]]:
+    """The rows of ``window`` in bands of at most ``BAND_OUTPUT_PIXELS`` pixels at ``scale``:
+    each band with the rows of padding that the window has above and below it (at most
+    ``BAND_PAD``), as (band, pad above, pad below)."""
+    rows = max(16, BAND_OUTPUT_PIXELS // max(1, window.width * scale * scale))
+    bands: list[tuple[Window, int, int]] = []
+    for top in range(window.top, window.bottom, rows):
+        bottom = min(window.bottom, top + rows)
+        bands.append(
+            (
+                Window(window.left, top, window.right, bottom),
+                min(BAND_PAD, top - window.top),
+                min(BAND_PAD, window.bottom - bottom),
+            )
+        )
+    return bands
+
+
 # The lettering is made again by plain bicubic resampling of the photo as the main model
 # received it. `REMAKE_SHARPEN` is the amount of unsharp masking added to that (0 is none).
 REMAKE_SHARPEN = 0.0
@@ -385,6 +522,17 @@ def remake_window(crop: np.ndarray, scale: int) -> np.ndarray:
     return np.clip(np.stack(planes), 0.0, 1.0)
 
 
+# Rec. 601 luma weights, the grey of a colour picture.
+_LUMA = np.array([0.299, 0.587, 0.114], dtype=np.float32)
+# A window of the photo whose channels differ by no more than this (0..1) has no colour.
+NEUTRAL_SPREAD = 2.0 / 255.0
+
+
+def _is_neutral(crop: np.ndarray) -> bool:
+    """Whether a window of the photo (float, channels x height x width) has no colour."""
+    return crop.shape[0] < 3 or float(np.ptp(crop[:3], axis=0).max()) <= NEUTRAL_SPREAD
+
+
 def blend_window(
     output: np.ndarray,
     window: Window,
@@ -392,12 +540,19 @@ def blend_window(
     result: np.ndarray,
     mask: np.ndarray,
     strength: float,
+    *,
+    source: np.ndarray | None = None,
 ) -> None:
     """Mix a window's faithful ``result`` into ``output`` in place, by the mask and strength.
 
-    ``output`` is float, channels x height x width at ``scale`` times the photo; ``result`` is
-    float, channels x window height x window width at the same ``scale``; ``mask`` is the
+    ``output`` is channels x height x width at ``scale`` times the photo: float (0..1), or the
+    8 or 16 bit integers of an output file, which are changed only inside the window. ``result``
+    is float, channels x window height x window width at the same ``scale``; ``mask`` is the
     whole photo's mask at the photo's size.
+
+    ``source``, the window of the photo as the main model got it, tells whether the photo had
+    no colour there. A model that colours it (Colour as the main step) gives an output with
+    colour while ``result`` is grey, so only the brightness is mixed and the colour stays.
     """
     import cv2
 
@@ -405,8 +560,27 @@ def blend_window(
     height, width = window.height * scale, window.width * scale
     part = np.ascontiguousarray(mask[window.top : window.bottom, window.left : window.right])
     weight = cv2.resize(part, (width, height), interpolation=cv2.INTER_LINEAR) * float(strength)
-    target = output[:, top : top + height, left : left + width]
-    target += weight[None] * (result - target)
+    channels = min(int(output.shape[0]), 3)
+    target = output[:channels, top : top + height, left : left + width]
+    integer = np.issubdtype(output.dtype, np.integer)
+    peak = float(np.iinfo(output.dtype).max) if integer else 1.0
+    current = np.asarray(target, dtype=np.float32)
+    if integer:
+        current = current / peak
+    made = result[:channels]
+    if made.shape[0] != channels:
+        made = np.repeat(made[:1], channels, axis=0)
+    if channels == 3 and source is not None and _is_neutral(source):
+        # Only the brightness: the same step in every channel keeps what the channels differ by.
+        step = np.tensordot(_LUMA, made - current, axes=1)
+        mixed = current + weight[None] * step[None]
+    else:
+        mixed = current + weight[None] * (made - current)
+    np.clip(mixed, 0.0, 1.0, out=mixed)
+    if integer:
+        target[...] = np.rint(mixed * peak).astype(output.dtype)
+    else:
+        target[...] = mixed
 
 
 # --- the step -------------------------------------------------------------------------------
