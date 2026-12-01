@@ -152,6 +152,7 @@ def engine_id(entry: dict, commit: str, *, root: Path = ROOT) -> str:
         root / "scripts/build_media_helper.py",
         root / "scripts/build_source_bundle.py",
         root / "scripts/thin_macho_binaries.py",
+        root / "scripts/collapse_engine_links.py",
         root / "scripts/collect_xpu_runtime.py",
         root / "scripts/filter_macho_architecture.py",
     ]
