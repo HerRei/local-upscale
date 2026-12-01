@@ -6041,10 +6041,26 @@ fn step_stages_are_checked_against_the_registry_and_their_media() {
     ] {
         assert!(validate_step_stages(&stages, Some("image")).is_err());
     }
-    let video = validate_step_stages(std::slice::from_ref(&valid), Some("video"))
+    // Grain runs on both; Temporal denoise runs on video only.
+    assert!(validate_step_stages(std::slice::from_ref(&valid), Some("video")).is_ok());
+    let temporal = StepStageSelection {
+        step: "temporal_denoise".into(),
+        params: json!({"strength": 70}).as_object().cloned(),
+        ..StepStageSelection::default()
+    };
+    assert!(validate_step_stages(std::slice::from_ref(&temporal), Some("video")).is_ok());
+    let photo = validate_step_stages(std::slice::from_ref(&temporal), Some("image"))
         .unwrap_err()
         .to_string();
-    assert!(video.contains("Film grain"), "{video}");
+    assert!(photo.contains("Temporal denoise"), "{photo}");
+    assert!(validate_step_stages(
+        &[StepStageSelection {
+            params: json!({"strength": 101}).as_object().cloned(),
+            ..temporal
+        }],
+        Some("video")
+    )
+    .is_err());
 
     let mut settings = UiSettings {
         step_stages: vec![grain_stage(json!({"strength": 300}), None)],
@@ -6075,12 +6091,12 @@ fn step_stages_need_their_engine_feature_and_a_start_that_can_run_them() {
     let refusal = validate_step_stages_engine(std::slice::from_ref(&plain), Some(&without_grain))
         .unwrap_err()
         .to_string();
-    assert!(refusal.contains("LOCALSR_DEV_STEPS=1"), "{refusal}");
+    assert!(refusal.contains("Update LocalSR"), "{refusal}");
     assert!(validate_step_stages_engine(std::slice::from_ref(&plain), None).is_err());
-    let grain_only = engine(&["image", "image_grain"]);
+    let grain_only = engine(&["image", "film_grain"]);
     assert!(validate_step_stages_engine(std::slice::from_ref(&plain), Some(&grain_only)).is_ok());
     assert!(validate_step_stages_engine(std::slice::from_ref(&tuned), Some(&grain_only)).is_err());
-    let full = engine(&["image", "image_grain", "stage_params_and_masks"]);
+    let full = engine(&["image", "film_grain", "stage_params_and_masks"]);
     assert!(validate_step_stages_engine(&[tuned], Some(&full)).is_ok());
     assert!(validate_step_stages_engine(&[], Some(&without_grain)).is_ok());
 

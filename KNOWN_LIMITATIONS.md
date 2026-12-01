@@ -122,6 +122,18 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   a rolling shutter or blur that the shake left in single frames, it cannot be used while
   HDR is kept, and a scene cut starts a new path. It costs extra time and holds back a
   second or two of frames while it looks ahead.
+- Temporal denoise averages a frame with up to four frames on each side, so it holds back that
+  many frames while it looks ahead and never averages across a cut. It follows motion with
+  optical flow: fast motion, motion blur, objects that turn or are uncovered, and flicker
+  that changes whole frames are kept as they are rather than averaged, so noise stays on
+  them and a moving object is only denoised where it moved little. It measures the noise
+  from the frames, so a clip with almost none is left almost unchanged, and noise that is
+  the same in neighbouring frames (compression blocks, a fixed-pattern sensor) is not
+  noise to it. It cannot be used while HDR is kept, and the preview patch does not show it.
+- Film grain on video is added to the finished frames and compressed with them: at the same
+  quality setting a clip with grain is several times the size of one without, and a coarser
+  grain (size 3) is the cheaper of the two. The live preview while a video exports shows
+  the frames before the grain.
 - Estimates are measured from completed tiles and frames, so they appear only
   after the first results and change with the scene.
 

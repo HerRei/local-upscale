@@ -631,11 +631,18 @@ def test_the_worker_splits_the_finish_steps_from_sdr_to_hdr(tmp_path, monkeypatc
         "model_id": "up",
         "model_path": str(tmp_path / "up.pth"),
     }
-    stages = [upscale, _stage("dehalo"), _stage("sharpen", strength=0.3), _stage("sdr_to_hdr")]
+    stages = [
+        upscale,
+        _stage("dehalo"),
+        _stage("sharpen", strength=0.3),
+        _stage("grain"),
+        _stage("sdr_to_hdr"),
+    ]
     server._run_video_job("with-main-model", {**data, "stages": stages})
     config = captured[-1]
-    # The finish steps stay SDR steps in the frame chain; SDR to HDR is the job's own field.
-    assert [stage.step_id for stage in config.postprocess_stages] == ["dehalo", "sharpen"]
+    # The finish steps and Film grain stay SDR steps in the frame chain; SDR to HDR is the
+    # job's own field.
+    assert [stage.step_id for stage in config.postprocess_stages] == ["dehalo", "sharpen", "grain"]
     assert config.sdr_to_hdr is not None
     assert config.preprocess_stages == ()
 
@@ -646,11 +653,11 @@ def test_the_worker_splits_the_finish_steps_from_sdr_to_hdr(tmp_path, monkeypatc
             **data,
             "model_path": "",
             "output_scale": 1,
-            "stages": [_stage("sharpen"), _stage("sdr_to_hdr")],
+            "stages": [_stage("sharpen"), _stage("grain"), _stage("sdr_to_hdr")],
         },
     )
     config = captured[-1]
-    assert [stage.step_id for stage in config.postprocess_stages] == ["sharpen"]
+    assert [stage.step_id for stage in config.postprocess_stages] == ["sharpen", "grain"]
     assert config.sdr_to_hdr is not None
     assert config.preprocess_stages == ()
 
@@ -706,20 +713,24 @@ def test_the_video_chain_converts_to_hdr_after_the_finish_steps(monkeypatch):
     for name, label in {
         "_postprocess_stage": "post",
         "_frame_complete_stage": "complete",
+        "_dispatch_preprocess_stage": "grain",
         "_sdr_to_hdr_stage": "hdr",
     }.items():
         original = getattr(video_chain, name)
 
-        def recorder(*args, _original=original, _label=label):
+        def recorder(*args, _original=original, _label=label, **kwargs):
             calls.append(_label)
-            return _original(*args)
+            return _original(*args, **kwargs)
 
         monkeypatch.setattr(video_chain, name, recorder)
     ctx = SimpleNamespace(
         colour_index=None,
         config=SimpleNamespace(
             preprocess_stages=(),
-            postprocess_stages=(VideoFixStage("", None, step_id="dehalo"),),
+            postprocess_stages=(
+                VideoFixStage("", None, step_id="dehalo"),
+                VideoFixStage("", None, step_id="grain", params={"strength": 20}),
+            ),
             deflicker=False,
             slow_motion=False,
         ),
@@ -734,8 +745,9 @@ def test_the_video_chain_converts_to_hdr_after_the_finish_steps(monkeypatch):
         release_after_last_fn=lambda frames, *_args: frames,
     )
     video_chain.build_video_stages(ctx)  # type: ignore[arg-type]
-    # Dehalo finishes the SDR frames; the HDR conversion is after everything else.
-    assert calls == ["post", "complete", "hdr"]
+    # Dehalo finishes the SDR frames, Film grain follows the added frames and the HDR
+    # conversion is after everything else.
+    assert calls == ["post", "complete", "grain", "hdr"]
 
 
 @pytest.mark.parametrize(

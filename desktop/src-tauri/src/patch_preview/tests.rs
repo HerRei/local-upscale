@@ -293,13 +293,21 @@ fn the_patch_plan_leaves_video_only_steps_out() {
             mask_path: None,
             model_id: None,
         },
+        // Neighbouring frames are what it works on: one decoded picture shows nothing of it.
+        StepStageSelection {
+            step: "temporal_denoise".into(),
+            params: serde_json::from_str(r#"{"strength": 60}"#).ok(),
+            mask_path: None,
+            model_id: None,
+        },
     ];
     request_checked(&harness.state, video_ask(&harness, video)).unwrap();
     let sent = harness.messages();
     let stages = sent[0]["data"]["stages"].as_array().unwrap();
-    assert!(stages
-        .iter()
-        .all(|stage| !matches!(stage["kind"].as_str(), Some("deinterlace" | "stabilise"))));
+    assert!(stages.iter().all(|stage| !matches!(
+        stage["kind"].as_str(),
+        Some("deinterlace" | "stabilise" | "temporal_denoise")
+    )));
 }
 
 #[test]

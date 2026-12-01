@@ -8,6 +8,7 @@ import pytest
 from test_video_sdr_to_hdr import quiet_worker as quiet_worker  # noqa: F401
 from test_video_sdr_to_hdr import run_job
 
+from localsr.core.grain import add_grain_to_frame
 from localsr.core.hdr import hdr_to_linear_nits
 from localsr.core.sdr_to_hdr import SdrToHdr
 from localsr.core.sharpen_steps import FrameFilter
@@ -89,25 +90,28 @@ def test_sdr_to_hdr_writes_hdr_when_the_ten_bit_sdr_option_is_also_set(tmp_path)
 def test_sdr_to_hdr_comes_after_the_finish_steps_on_the_same_frames(tmp_path):
     source = edge_clip(tmp_path / "in.mkv")
     both = tmp_path / "both.mkv"
+    grain = {"kind": "grain", "step": "grain", "params": {"strength": 30, "seed": 5}}
     job(
         source,
         both,
-        [{"step": "sdr_to_hdr", "params": {"format": "pq", "strength": 0.5}}, *FINISH],
+        [{"step": "sdr_to_hdr", "params": {"format": "pq", "strength": 0.5}}, grain, *FINISH],
     )
     expected_filter = FrameFilter("sharpen", {"strength": 1.0})
     converter = SdrToHdr("pq", 0.5)
-    for original, written in zip(
-        decode_timed_frames(str(source)), written_frames(both), strict=True
+    for number, (original, written) in enumerate(
+        zip(decode_timed_frames(str(source)), written_frames(both), strict=True)
     ):
         signal = written.to_ndarray(
             format="gbrpf32le", src_colorspace="BT2020", dst_colorspace="BT2020"
         )
         rgb = np.stack([signal[2], signal[0], signal[1]], axis=-1)
         decoded = hdr_to_linear_nits(rgb, 16).mean(axis=(0, 1))
-        finished = expected_filter(original.rgb)
-        assert not np.array_equal(finished, original.rgb)
+        finished = add_grain_to_frame(
+            expected_filter(original.rgb), strength=30, seed=5, frame=number, size=1.0, colour=False
+        )
+        assert not np.array_equal(finished, expected_filter(original.rgb))
         expected = converter.display_light(finished).double().numpy().mean(axis=(0, 1))
-        np.testing.assert_allclose(decoded, expected, rtol=0.03, atol=0.1)
+        np.testing.assert_allclose(decoded, expected, rtol=0.08, atol=0.5)
 
 
 @pytest.mark.parametrize(

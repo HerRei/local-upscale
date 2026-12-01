@@ -424,6 +424,30 @@ author sets those.
   so their folder holds a second copy of it. Every file is checked by size and SHA-256 before it is
   used; the weights are not part of the installers.
 
+## Temporal denoise (no model)
+
+Temporal denoise (`temporal_denoise`, 0.7.0) runs no model: it is LocalSR's own motion-compensated
+average over neighbouring frames, written from the published method (Dubois and Sabri, 1984, with
+the match weighting of non-local means, Buades et al., 2005) on OpenCV's DIS optical flow
+(Apache-2.0; Kroeger et al., ECCV 2016). It adds no download and no licence.
+
+Considered and **not shipped**, with the reason:
+
+- **FastDVDnet** (Tassano, Delon, Veit, CVPR 2020; code and the weights in the repository are MIT).
+  The weights were trained on the 2017 DAVIS training videos, which are licensed CC BY-NC 4.0
+  (`davischallenge.org`, non-commercial), so the weights do not have clear commercial rights.
+  Measured only as a reference in the bake-off (`Notes/070-work/vtemp`). Retraining the same
+  network on clear-rights clips would remove the objection.
+- **DVDnet** (same author): GPL-3.0 code.
+- **VRT and RVRT** (Liang et al.): GitHub detects no standard licence in either repository, and
+  their video-denoising weights were trained on DAVIS as well, per the papers.
+- **FFmpeg `hqdn3d`, `vaguedenoiser`, `owdenoise`, `pp7`, `spp`, `fspp`, `uspp`**: GPL-gated in
+  FFmpeg's `configure` (`*_filter_deps="gpl"`), so they cannot be in the LGPL media runtime.
+  `nlmeans`, `atadenoise`, `bm3d`, `fftdnoiz` and `dctdnoiz` are LGPL, but none is in the runtime's
+  filter allowlist (`packaging/ffmpeg/codec-policy.json`: buffer, scale, format, bwdif); adding one means
+  rebuilding the runtime on every platform, and the own filter measured better than `fftdnoiz`,
+  the best of them, at 10 and 20 noise levels.
+
 ## Frame interpolation
 
 ### RIFE 4.26 (`rife_4_26`)

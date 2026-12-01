@@ -32,6 +32,7 @@ from .frame_interpolation import ORDERS, InterpolationTarget
 from .inference import InferenceEngine
 from .media_codecs import EXTERNAL_OUTPUT_CODECS, validate_output
 from .sdr_to_hdr import SdrToHdr
+from .sharpen_steps import SHARPENING_STEPS
 from .steps import STEPS_BY_ID
 from .tiling import generate_tiles
 from .video_chain import VideoChainContext, build_video_stages, run_video_chain
@@ -214,8 +215,8 @@ class VideoJobConfig:
     # The worker resolves the initial codec before inference; retain retry intent.
     automatic_codec: bool = False
     preprocess_stages: tuple[VideoFixStage, ...] = ()
-    # Model-less steps that run on each frame at its final size, after the main model (Dehalo,
-    # Natural sharpen), in registry order.
+    # Model-less steps that run after the main model, in registry order: Dehalo and Natural
+    # sharpen on each frame at its final size, Film grain on every frame the job writes.
     postprocess_stages: tuple[VideoFixStage, ...] = ()
     primary_time_factor: float = 1.0
     # Restore's own model as a fix: how much of its result is kept (1.0 is all of it).
@@ -403,11 +404,16 @@ def _run_video_job(
             raise ValueError("De-flicker is not yet supported with HDR preservation.")
         if any(stage.step_id == "stabilise" for stage in config.preprocess_stages):
             raise ValueError("Stabilise is not yet supported with HDR preservation.")
-        if config.postprocess_stages:
+        finishing = [
+            stage for stage in config.postprocess_stages if stage.step_id in SHARPENING_STEPS
+        ]
+        if finishing:
             raise ValueError(
-                f"{STEPS_BY_ID[config.postprocess_stages[0].step_id].label} is not yet "
+                f"{STEPS_BY_ID[finishing[0].step_id].label} is not yet "
                 "supported with HDR preservation."
             )
+        if any(stage.step_id == "temporal_denoise" for stage in config.preprocess_stages):
+            raise ValueError("Temporal denoise is not yet supported with HDR preservation.")
         if any(
             stage.step_id == "colour" or stage.fix == "colour" for stage in config.preprocess_stages
         ):

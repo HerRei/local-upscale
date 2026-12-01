@@ -106,27 +106,40 @@ describe('step registry', () => {
     );
   });
 
-  it('names grain a step a job adds by id, after the main model, for developers only', () => {
+  it('names grain a step a job adds by id, after the main model, for photos and video', () => {
     expect(stepStage('grain')).toEqual({
       step: STEPS.find((step) => step.id === 'grain'),
       placement: 'after_primary',
     });
     const grain = stepStage('grain')!.step;
-    expect(grain.dev_only).toBe(true);
-    expect(grain.media).toEqual(['image']);
+    expect(grain.dev_only).toBe(false);
+    expect(grain.media).toEqual(['image', 'video']);
     expect(grain.supports_mask).toBe(true);
-    expect(grain.required_feature).toBe('image_grain');
-    expect(STEPS.filter((step) => step.dev_only).map((step) => step.id)).toEqual(['grain']);
-    // grain, deinterlace, stabilise, remove, repair, dereflect, lowlight, remove_background,
-    // dehalo, sharpen and sdr_to_hdr.
-    expect(STEP_LIMITS.max_step_stages).toBe(11);
+    expect(grain.required_feature).toBe('film_grain');
+    expect(STEPS.filter((step) => step.dev_only)).toEqual([]);
+    // grain, temporal denoise, deinterlace, stabilise, remove, repair, dereflect, lowlight,
+    // remove_background, dehalo, sharpen and sdr_to_hdr.
+    expect(STEP_LIMITS.max_step_stages).toBe(12);
+    expect(stepStage('temporal_denoise')!.placement).toBe('before_fixes');
+    expect(stepStage('temporal_denoise')!.step.media).toEqual(['video']);
     for (const id of ['upscale', 'noise', 'face_restore', 'deflicker', 'edit', 'missing']) {
       expect(stepStage(id)).toBeUndefined();
     }
     expect(validateStageParams('grain', { strength: 100, seed: 2147483647 })).toBeNull();
-    for (const bad of [{ strength: 101 }, { strength: -1 }, { strength: 2.5 }, { seed: -1 }]) {
+    expect(validateStageParams('grain', { size: 8, colour: true })).toBeNull();
+    for (const bad of [
+      { strength: 101 },
+      { strength: -1 },
+      { strength: 2.5 },
+      { seed: -1 },
+      { size: 0.5 },
+      { size: 8.5 },
+      { colour: 'yes' },
+    ]) {
       expect(validateStageParams('grain', bad)).not.toBeNull();
     }
+    expect(validateStageParams('temporal_denoise', { strength: 100 })).toBeNull();
+    expect(validateStageParams('temporal_denoise', { strength: 101 })).not.toBeNull();
   });
 
   it('names Dehalo and Natural sharpen model-less steps after the main model, on photos and video', () => {

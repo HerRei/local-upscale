@@ -211,6 +211,55 @@ with HDR preservation. It needs the engine to list `video_stabilise`. On a 1080p
 with a random shake of up to 24 px, Medium brought the frame-to-frame jitter from 29.8 px to
 0.6 px.
 
+### Temporal denoise
+
+Temporal denoise is off by default. A ticked **Temporal denoise** row takes noise out of a
+video over time (`src/localsr/core/temporal_denoise.py`, engine feature
+`video_temporal_denoise`). Each frame is averaged with the frames around it of the same
+shot: up to 1, 2, 3 or 4 on each side (strength 1 to 25, 26 to 50, 51 to 75, 76 to 100;
+the nearer ones count in full first, so a strength between two steps brings the next
+frames in part). Motion is measured with OpenCV's DIS optical flow on a grey copy of at most
+960 px, a neighbour counts at a pixel by how well it matches the frame there (a 5 px window,
+against what two frames of the same surface differ by through noise alone), and a pixel that
+motion could not follow keeps its own value. The noise level comes from the frames
+themselves: the lower part of the spread of the differences between aligned frames,
+smoothed over each shot (a cut starts a new level), taken from the nearest neighbour that is not
+the same picture as the frame: a repeated frame (24 to 30 fps conversion, a screen capture)
+shows no noise to measure and adds nothing to the average, so it is left out. A cut is a
+fall of the correlation of two 32 x 24 grey copies below 0.5 (a flat frame: a mean difference
+above 40). Where the frames have times, a neighbour's distance is its time apart in usual frame
+intervals, so a pause or dropped frames count as the time they take. Frames with a side under
+16 px are handed back unchanged. The step runs on the decoded frames after Scan and Stabilise and
+before added frames, Colour, the fixes and the main model, so the fixes see the cleaned
+frame; a cut or a new frame size starts a new shot. It works on 8-bit frames and is refused
+with HDR preservation. The preview patch leaves it out: it needs neighbouring frames.
+
+The choice of method came from a bake-off on three Wikimedia Commons CC0 clips (see
+`Notes/070-work/vtemp`): the clip scaled to 960 px wide as the clean reference, Gaussian noise
+of 5, 10 and 20 levels added, 32 frames. Mean over the clips at 10 levels: the noisy frames
+28.1 dB, this filter at strength 75 35.4 dB (SSIM 0.952, from 0.790), FFmpeg's `fftdnoiz` with
+the noise level given 34.3 dB (0.924), `atadenoise` 32.0 dB, `hqdn3d` (GPL, not shippable)
+29.7 dB. At 5 levels `fftdnoiz` is ahead by about a decibel; at 20 levels this filter is ahead by
+about four and a half decibels.
+
+### Film grain on video
+
+**Film grain** adds grain after the main model, De-flicker and added frames, to the frames
+that are written (`src/localsr/core/grain.py`, engine feature `film_grain`). The parameters are
+the strength (0 to 100; 100 is a standard deviation of 10 % of the range), the size
+(1 to 8 px; 1 is one noise value per pixel, larger values are softer and coarser), mono or
+colour grain and the seed. The pattern of frame `n` is drawn from the seed and `n`, so
+no two frames share a pattern and every frame has the same strength. Measured on 120 frames of
+a flat 1080p grey: the per-frame standard deviation varies by 0.05 to 0.13 % between frames,
+the correlation between neighbouring frames is 0.000 to 0.0004 and the grain averaged over all
+frames falls as one over the square root of the frame count, as independent noise does (a
+pattern that stays put would stay at full strength). The grain is compressed with the video: at
+CRF 18 in SVT-AV1 a strength of 15 made the file twice and 30 four times the size of the
+same clip without grain, and most of it survives (measured standard deviation left: 100 to
+120 % of what was added, the clean encode's own coding error included). A size of 3 costs less
+(2.6 times the size instead of 4 at strength 30), and AV1's film-grain synthesis, which stores
+a grain description instead of grain, adds about 1 %: see `Notes/070-work/vtemp`.
+
 ### De-flicker
 
 De-flicker is off by default and remains Labs. Since 0.6.0 it decides everything from the original video, not from the upscaled frames, and works with every frame-by-frame model (`src/localsr/core/deflicker.py`):

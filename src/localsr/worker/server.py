@@ -2538,6 +2538,7 @@ class WorkerServer:
         from localsr.core.media_bridge import load_media_bridge
         from localsr.core.sharpen_steps import SHARPENING_STEPS
         from localsr.core.steps import PHASES, STEPS_BY_ID, is_model_step_stage
+        from localsr.core.video_chain import VIDEO_STEP_HANDLERS
         from localsr.core.video_pipeline import VideoFixStage, VideoJobConfig
 
         synthesizer = self._interpolation_synthesizer(job_id, data) if interpolating else None
@@ -2578,16 +2579,21 @@ class WorkerServer:
                     "run in this version."
                 )
         # The steps that run after the main model; a job without a main model lists them with
-        # its other stages. Dehalo and Natural sharpen run on every frame at its final size
-        # (VideoJobConfig.postprocess_stages); SDR to HDR runs on the finished frames
-        # (VideoJobConfig.sdr_to_hdr). Every other step after the main model is a photo step.
+        # its other stages. Dehalo and Natural sharpen run on every frame at its final size and
+        # Film grain on every frame the job writes (VideoJobConfig.postprocess_stages); SDR to
+        # HDR runs on the finished frames (VideoJobConfig.sdr_to_hdr). Every other step after
+        # the main model is a photo step.
         after_main = [
             stage
             for stage in pipeline.stages
             if PHASES.index(STEPS_BY_ID[stage.step_id].phase) > PHASES.index("face")
         ]
         for stage in after_main:
-            if stage.step_id not in SHARPENING_STEPS and stage.step_id != SDR_TO_HDR_STEP:
+            if (
+                stage.step_id not in SHARPENING_STEPS
+                and stage.step_id not in VIDEO_STEP_HANDLERS
+                and stage.step_id != SDR_TO_HDR_STEP
+            ):
                 raise ValueError(
                     f"Video stage {stage.step_id!r} cannot run after the main model in this "
                     "version."
@@ -2922,6 +2928,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.repair",
     "localsr.core.sharpen_steps",
     "localsr.core.steps",
+    "localsr.core.video_chain",
     "localsr.core.video_engines",
     "localsr.core.video_io",
     "localsr.core.video_memory",

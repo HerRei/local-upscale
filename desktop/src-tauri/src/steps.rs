@@ -719,13 +719,13 @@ mod tests {
     }
 
     #[test]
-    fn grain_is_a_dev_only_step_stage_that_runs_after_the_main_model() {
+    fn grain_is_a_step_stage_for_photos_and_video_that_runs_after_the_main_model() {
         let reg = registry();
         let grain = reg.step("grain").unwrap();
-        assert!(grain.dev_only && grain.supports_mask && !grain.needs_model);
-        assert_eq!(grain.media, vec!["image".to_owned()]);
+        assert!(!grain.dev_only && grain.supports_mask && !grain.needs_model);
+        assert_eq!(grain.media, vec!["image".to_owned(), "video".to_owned()]);
         assert_eq!(grain.label, "Film grain");
-        assert_eq!(grain.required_feature.as_deref(), Some("image_grain"));
+        assert_eq!(grain.required_feature.as_deref(), Some("film_grain"));
         assert_eq!(
             reg.step_stage("grain").map(|(_, placement)| placement),
             Some(StepPlacement::AfterPrimary)
@@ -740,11 +740,16 @@ mod tests {
         ] {
             assert!(reg.step_stage(id).is_none(), "{id} is not a step stage");
         }
-        assert_eq!(reg.limits().max_step_stages, 11);
-        assert!(reg
-            .steps
-            .iter()
-            .all(|step| step.dev_only == (step.id == "grain")));
+        assert_eq!(reg.limits().max_step_stages, 12);
+        assert!(reg.steps.iter().all(|step| !step.dev_only));
+        // Temporal denoise runs on video before the fixes.
+        let temporal = reg.step("temporal_denoise").unwrap();
+        assert_eq!(temporal.media, vec!["video".to_owned()]);
+        assert_eq!(
+            reg.step_stage("temporal_denoise")
+                .map(|(_, placement)| placement),
+            Some(StepPlacement::BeforeFixes)
+        );
 
         let check = |params: serde_json::Value, mask: Option<&str>| {
             reg.validate_step_stage("grain", params.as_object(), mask)

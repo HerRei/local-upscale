@@ -542,8 +542,30 @@ STEPS: tuple[StepDefinition, ...] = (
         ),
     ),
     StepDefinition(
+        # Temporal denoise (video): averages each frame with the frames around it, lined up by
+        # the motion between them (core/temporal_denoise.py). Runs on the decoded frames, ahead
+        # of the fixes and the main model, which then see a frame with the noise already gone.
+        id="temporal_denoise",
+        media=("video",),
+        phase="cleanup",
+        order=7,
+        needs_model=False,
+        in_image_pipeline=True,
+        label="Temporal denoise",
+        stage_label="Denoising over time",
+        required_feature="video_temporal_denoise",
+        parameters=(
+            # 0 leaves the frames as they are; higher lets a neighbour count where it matches
+            # the frame less well, which removes more noise and risks ghosts behind motion.
+            StepParameter(name="strength", kind="int", default=75, minimum=0, maximum=100),
+        ),
+    ),
+    StepDefinition(
+        # Film grain: seeded grain added after the main model. A photo gets one pattern; a
+        # video gets a new one on every frame (core/grain.py), so it never reads as a dirty
+        # screen, and the same strength on every frame.
         id="grain",
-        media=("image",),
+        media=("image", "video"),
         phase="grade",
         order=10,
         needs_model=False,
@@ -551,10 +573,13 @@ STEPS: tuple[StepDefinition, ...] = (
         in_image_pipeline=True,
         label="Film grain",
         stage_label="Adding grain",
-        required_feature="image_grain",
-        dev_only=True,
+        required_feature="film_grain",
         parameters=(
             StepParameter(name="strength", kind="int", default=25, minimum=0, maximum=100),
+            # Grain size in output pixels: 1 is one noise value per pixel, larger is coarser.
+            StepParameter(name="size", kind="number", default=1.0, minimum=1.0, maximum=8.0),
+            # Mono grain moves brightness only; colour grain moves each channel on its own.
+            StepParameter(name="colour", kind="bool", default=False),
             StepParameter(name="seed", kind="int", default=0, minimum=0, maximum=2_147_483_647),
         ),
     ),
