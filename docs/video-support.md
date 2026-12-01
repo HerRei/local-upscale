@@ -35,6 +35,9 @@ On macOS the container menu offers **MOV** for every export; Windows and Linux o
 ## 10-bit SDR and editing intermediates
 
 The API's `video_bit_depth=10` and CLI's `--video-bit-depth 10` select 10-bit SDR.
+The worker announces it as the engine feature `video_high_depth_sdr`; the sequences below
+are `video_sequence_output` and `video_sequence_input`. Whether a codec can be written on
+this computer is still decided per job.
 AV1 (SVT), VP9 and HEVC Main 10 use 4:2:0. FFV1 uses lossless 4:4:4 in MKV.
 These SDR exports are tagged BT.709 with limited range. The frame-by-frame
 pipeline keeps floating-point RGB through restoration and resizing, using FP32

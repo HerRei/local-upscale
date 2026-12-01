@@ -281,6 +281,11 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("model_speeds")
     features.append("dust_find")
     features.append("video_slow_motion")
+    # 10-bit SDR export, and image sequences written or read by a video job.
+    from localsr.core.image_sequence import SEQUENCE_INPUT_FEATURE, SEQUENCE_OUTPUT_FEATURE
+    from localsr.core.media_codecs import HIGH_DEPTH_SDR_FEATURE
+
+    features.extend([HIGH_DEPTH_SDR_FEATURE, SEQUENCE_OUTPUT_FEATURE, SEQUENCE_INPUT_FEATURE])
     # Film and detect on the Deinterlace step, and scan_check_request: FFmpeg's fieldmatch,
     # decimate and idet, in media runtimes built since 0.7.0.
     from localsr.core.video_normalization import inverse_telecine_available
