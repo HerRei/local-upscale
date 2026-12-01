@@ -14,6 +14,7 @@
   import { customModels } from './lib/customModels';
   import { DEREFLECT_FAMILY } from './lib/dereflect';
   import { FIX_ROW_LABELS } from './lib/steps';
+  import { chooseFixModel } from './lib/fixStages';
   import {
     EDIT_FIT_LABELS,
     EDIT_LIGHTNING_FEATURE,
@@ -100,6 +101,8 @@
     paintRepair,
     setSize,
     resetPicks,
+    pickFixModel,
+    pickUpscaler,
     openLibrary,
     moveFix,
     chooseCustomModel,
@@ -848,6 +851,9 @@
                 bind:moreOpen={moreFixesOpen}
                 {changedPicks}
                 {qualityName}
+                {pickFixModel}
+                presetFixModel={(fix, quality) =>
+                  chooseFixModel(snapshot, fix, quality, settings.preset_pins)?.model_id}
               />
             </section>
           {/if}

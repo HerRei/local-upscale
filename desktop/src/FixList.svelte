@@ -25,9 +25,9 @@
     fitFor,
     FIT_LABELS,
     libraryModelsForTask,
-    modelsAvailableBeyondSelection,
+    rightsAllowPreset,
   } from './lib/plan';
-  import { FIX_NAMES, type FixStageKind } from './lib/steps';
+  import type { FixStageKind } from './lib/steps';
   import type { EnhancePanelActions } from './lib/enhancePanel';
   import {
     choiceShown,
@@ -60,6 +60,8 @@
   import { repairModel, withStepStage } from './lib/stepRows';
   import type { PlanStage } from './lib/plan';
   import type { ChangedPick } from './lib/picks';
+  import { pickerOptions } from './lib/modelPicker';
+  import ModelPicker from './ModelPicker.svelte';
   import type {
     CapabilityInfo,
     CatalogModel,
@@ -100,10 +102,20 @@
   export let repairDownload = false;
   export let paintRepair: EnhancePanelActions['paintRepair'] = () => {};
   export let moreOpen = false;
+  /** A model chosen in a row's list for this job (a pick, nothing saved). */
+  export let pickFixModel: EnhancePanelActions['pickFixModel'] = () => {};
+  /** The model Quick or Best uses for a fix here, with the saved pins. */
+  export let presetFixModel: (
+    fix: Exclude<FixKind, 'faces'>,
+    quality: 'quick' | 'best',
+  ) => string | undefined = () => undefined;
   /** The models chosen for this job in a row's list that differ from the pressed preset's. */
   export let changedPicks: readonly ChangedPick[] = [];
   /** The pressed preset's name (`Quick`, `Best`) for the marked rows' titles. */
   export let qualityName = '';
+
+  const PICKER_TIP =
+    'Quick and Best mark the models those two choices use. A model you choose here is used for this job; press Quick or Best to go back. All models opens the library, with an example picture, the time on this computer and the licence of each, and the buttons that keep a model for good.';
 
   const STABILISE_FEATURE = 'video_stabilise';
   const REPAIR_FEATURE = 'image_repair';
@@ -448,19 +460,32 @@
           .filter(Boolean)
           .join(' · ')
       : ''}
-    {@const moreCount =
-      row.id !== 'colour'
-        ? modelsAvailableBeyondSelection(
-            libraryModelsForTask(
-              [...models],
-              settings.task,
-              settings.content,
-              row.id as FixStageKind,
-              'upscale',
-            ),
-            model?.model_id ?? '',
+    {@const libraryList =
+      row.id !== 'colour' && row.source === 'fix_stage'
+        ? libraryModelsForTask(
+            [...models],
+            settings.task,
+            settings.content,
+            row.id as FixStageKind,
+            'upscale',
           )
-        : 0}
+        : []}
+    {@const listed = libraryList.length > 1}
+    {@const options = listed
+      ? pickerOptions({
+          models: libraryList,
+          quickId: presetFixModel(row.id as Exclude<FixKind, 'faces'>, 'quick'),
+          bestId: presetFixModel(row.id as Exclude<FixKind, 'faces'>, 'best'),
+          chosenId: model?.model_id ?? (stage?.custom !== undefined ? '__custom__' : ''),
+          own:
+            stage?.custom !== undefined
+              ? { id: '__custom__', name: parts?.name ?? '', line: 'Your own file' }
+              : undefined,
+          device: activeDevice,
+          scale: 1,
+          blocked: (candidate) => (rightsAllowPreset(candidate) ? '' : 'Not offered for a preset'),
+        })
+      : []}
     <div class="fix-row" class:disabled={rowDisabled && !settingsLocked} title={title || undefined}>
       <label class="fix-check" class:disabled={rowDisabled && !settingsLocked}>
         <input
@@ -665,6 +690,7 @@
           triggerClass={`fix-value${value === 'Needs your file' || value === 'No model for this fix' ? ' warn' : ''}`}
           triggerTitle={valueTitle}
           disabled={settingsLocked}
+          width={listed ? 280 : 230}
         >
           <svelte:fragment slot="trigger">
             {#if pick}<span class="pick-mark" aria-hidden="true"></span>{/if}<span
@@ -713,10 +739,23 @@
               {/each}
             </div>
           {/if}
-          <div class="fix-pop-model">
-            <span>Model</span><strong>{model ? displayName(model) : value}</strong>
-          </div>
-          {#if meta}<p class="fix-pop-note">{meta}</p>{/if}
+          {#if listed}
+            <ModelPicker
+              {options}
+              menuName={`Model for ${row.label}`}
+              tip={PICKER_TIP}
+              choose={(modelId) => {
+                const chosen = models.find((candidate) => candidate.model_id === modelId);
+                if (chosen) pickFixModel(chosen, row.id as Exclude<FixKind, 'faces'>);
+              }}
+            />
+          {:else}
+            <div class="fix-pop-model">
+              <span>Model</span><strong>{model ? displayName(model) : value}</strong>
+            </div>
+            {#if model?.role}<p class="fix-pop-note">{model.role}</p>{/if}
+            {#if meta}<p class="fix-pop-note">{meta}</p>{/if}
+          {/if}
           {#if model && mayBeUnstable(model)}<p class="fix-pop-note">
               Can add artifacts to sharp pictures and line art. Skipped if the result is unstable.
             </p>{/if}
@@ -725,8 +764,8 @@
                 ? "Adds colour to black-and-white videos. Colours are the model's guess and are carried between frames so they stay steady."
                 : "Adds colour to black-and-white photos. The colours are the model's guess. A photo that already has colour is recoloured too."}
             </p>{/if}
-          {#if patchLink}
-            <div class="fix-pop-change">
+          <div class="fix-pop-foot">
+            {#if patchLink}
               {#if model && stage?.installed && patchLink === 'photo'}
                 <button
                   class="link-button"
@@ -748,32 +787,20 @@
                         )}>See an example</button
                 >
               {/if}
-            </div>
-          {/if}
-          {#if row.id !== 'colour'}
-            <div class="fix-pop-change">
-              <button
-                class="link-button"
-                type="button"
-                aria-label={`Change the ${FIX_NAMES[row.id as FixStageKind] ?? row.id} fix model`}
-                on:click={() =>
-                  openLibrary(
-                    stage?.role === 'primary' ? 'primary' : 'fix',
-                    row.id as FixStageKind,
-                  )}>Change…</button
-              >
-            </div>
-            {#if moreCount}<button
-                class="link-button fix-pop-more"
-                type="button"
-                aria-label={`${moreCount} more ${moreCount === 1 ? 'model' : 'models'} in the library`}
-                on:click={() =>
-                  openLibrary(
-                    stage?.role === 'primary' ? 'primary' : 'fix',
-                    row.id as FixStageKind,
-                  )}>{moreCount} more {moreCount === 1 ? 'model' : 'models'}</button
-              >{/if}
-          {/if}
+            {:else}<span></span>{/if}
+            <button
+              class="link-button"
+              type="button"
+              on:click={() =>
+                row.id === 'colour'
+                  ? openLibrary('browse', undefined, model?.model_id)
+                  : openLibrary(
+                      stage?.role === 'primary' ? 'primary' : 'fix',
+                      row.id as FixStageKind,
+                    )}
+              >{listed ? `All ${libraryList.length} models…` : 'Open in the library…'}</button
+            >
+          </div>
         </Popover>
       {/if}
     </div>

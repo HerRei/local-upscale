@@ -158,6 +158,20 @@ test.describe('screens @visual', () => {
     await shoot(page, 'viewer-paint');
   });
 
+  test('the Noise list under its row, with the strength and a model to download', async ({
+    page,
+  }) => {
+    await openApp(page, strength);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const noise = page.getByRole('checkbox', { name: 'Noise', exact: true });
+    await noise.check();
+    await noise.locator('../..').getByRole('button').click();
+    await expect(page.getByRole('menu', { name: 'Model for Noise' })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'panel-picker-noise');
+  });
+
   test('plan with Noise at Light', async ({ page }) => {
     await openApp(page, strength);
     await showPane(page, 'enhance');
@@ -873,7 +887,7 @@ test.describe('screens @visual', () => {
       .click();
     await page
       .getByRole('group', { name: 'Noise options' })
-      .getByRole('button', { name: 'Change the noise fix model' })
+      .getByRole('button', { name: /^(All \d+ models|Open in the library)…$/ })
       .click();
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^SCUNet Color/ }).click();

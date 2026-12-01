@@ -367,6 +367,9 @@ vi.mock('./lib/jobPlanClient', async (importOriginal) => {
   };
 });
 
+/** The link at the foot of a fix popover that opens the Model library. */
+const LIBRARY_LINK = /^(All \d+ models|Open in the library)…$/;
+
 function readySnapshot(media: MediaItem[] = []): AppSnapshot {
   const snapshot = demoSnapshot();
   snapshot.media = media;
@@ -537,7 +540,7 @@ async function openRestoreModel(user: ReturnType<typeof userEvent.setup>): Promi
   const name = selections.at(-1)?.closest('label')?.textContent?.trim();
   if (!name) throw new Error('No selected fix for the restore model');
   const popover = await openFixPopover(user, name);
-  await user.click(within(popover).getByRole('button', { name: /Change the .* fix model/ }));
+  await user.click(within(popover).getByRole('button', { name: LIBRARY_LINK }));
 }
 
 async function openOutputSheet(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
@@ -5507,7 +5510,7 @@ describe('LocalSR desktop interface', () => {
     expect(within(stages).getByText('Noise')).toBeTruthy();
     await openPlanSheet(user);
     await openFixPopover(user, 'Noise');
-    await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     const library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · Noise')).toBeTruthy();
     // Only models that fix noise; the JPEG model is not offered for this job.
@@ -5516,9 +5519,7 @@ describe('LocalSR desktop interface', () => {
     expect(within(library).queryByRole('button', { name: 'Use for this job' })).toBeNull();
     await user.click(within(library).getByRole('button', { name: 'Use for Noise · Best' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-    expect(document.activeElement).toBe(
-      screen.getByRole('button', { name: 'Change the noise fix model' }),
-    );
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: LIBRARY_LINK }));
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -5568,7 +5569,7 @@ describe('LocalSR desktop interface', () => {
 
     await openPlanSheet(user);
     await openFixPopover(user, 'Noise');
-    await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     const again = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(again).getByRole('button', { name: 'Back to the default' }));
     await waitFor(() =>
@@ -5592,7 +5593,7 @@ describe('LocalSR desktop interface', () => {
     await openPlanSheet(user);
     await openPlanSheet(user);
     await openFixPopover(user, 'Noise');
-    await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /SCUNet/ }));
     // Quick stays pressed, so the library's button names Quick and saves the pin.
@@ -6132,7 +6133,7 @@ describe('Several fixes in one pass', () => {
 
     await openPlanSheet(user);
     await openFixPopover(user, 'Noise');
-    await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     let library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · Noise')).toBeTruthy();
     // The library opens on the model this fix uses now.
@@ -6150,7 +6151,7 @@ describe('Several fixes in one pass', () => {
     expect(within(rows()[1]).getByText(/Your pick/)).toBeTruthy();
     expect(within(rows()[2]).queryByText(/Your pick/)).toBeNull();
     await openFixPopover(user, 'JPEG artifacts');
-    await user.click(screen.getByRole('button', { name: 'Change the JPEG fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · JPEG artifacts')).toBeTruthy();
     expect(within(library).getByRole('heading', { name: 'FBCNN Color' })).toBeTruthy();
@@ -6259,7 +6260,7 @@ describe('Several fixes in one pass', () => {
     expect(labels()).toEqual(['JPEG', 'Noise']);
     // A fix before the model is chosen like one before an upscale; the model stays.
     await openFixPopover(user, 'JPEG artifacts');
-    await user.click(screen.getByRole('button', { name: 'Change the JPEG fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     const fixLibrary = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(fixLibrary).getByText('Choosing for Same size · JPEG artifacts')).toBeTruthy();
     await user.click(
@@ -6564,7 +6565,7 @@ describe('Several fixes in one pass', () => {
       (screen.getByRole('button', { name: 'Upscale selected' }) as HTMLButtonElement).disabled,
     ).toBe(true);
     await openFixPopover(user, 'Blur');
-    await user.click(screen.getByRole('button', { name: 'Change the blur fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     expect(
       within(screen.getByRole('dialog', { name: 'Model library' })).getByText(
         'Choosing for Upscale · Blur',
@@ -6641,7 +6642,7 @@ describe('Several fixes in one pass', () => {
 
     await openPlanSheet(user);
     await openFixPopover(user, 'JPEG artifacts');
-    await user.click(screen.getByRole('button', { name: 'Change the JPEG fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('checkbox', { name: /reviewed.*license/i }));
     await user.click(within(library).getByRole('button', { name: /^Download/ }));
@@ -6665,7 +6666,7 @@ describe('Several fixes in one pass', () => {
     await openPlanSheet(user);
     await openPlanSheet(user);
     await openFixPopover(user, 'Noise');
-    await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     await user.click(screen.getByRole('button', { name: 'Back to the default' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
@@ -14328,7 +14329,7 @@ describe('Strength', () => {
     expect(within(group).getByRole('radio', { name: 'Full' }).getAttribute('aria-checked')).toBe(
       'true',
     );
-    const model = document.querySelector('.fix-pop-model') as HTMLElement;
+    const model = document.querySelector('.picker-head') as HTMLElement;
     expect(group.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -16272,7 +16273,7 @@ describe('Kandinsky ImageSR', () => {
     fixing.settings.fix_stages = [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }];
     const fixUser = await mountWith(fixing);
     const popover = await openFixPopover(fixUser, 'Noise');
-    await fixUser.click(within(popover).getByRole('button', { name: /Change the .* fix model/ }));
+    await fixUser.click(within(popover).getByRole('button', { name: LIBRARY_LINK }));
     library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).queryByText('Generative · Labs')).toBeNull();
   });

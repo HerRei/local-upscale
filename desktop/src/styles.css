@@ -2249,6 +2249,13 @@ input:focus-visible {
 .fix-pop-change {
   text-align: right;
 }
+.fix-pop-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
 .fix-pop-more {
   margin-top: 4px;
 }

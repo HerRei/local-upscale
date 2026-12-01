@@ -164,7 +164,11 @@ test('video scrolls above a visible foot and sheets dismiss with Escape', async 
   await expect(page.locator('.foot-plan')).toBeFocused();
 });
 
-test('fix popover opens by keyboard and returns focus', async ({ page }) => {
+// WebKit on macOS reaches buttons with Alt+Tab, not Tab.
+const tabKey = (browserName: string) =>
+  browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+
+test('fix popover opens by keyboard and returns focus', async ({ page, browserName }) => {
   await openApp(page, ready);
   await showPane(page, 'enhance');
   await fix(page, 'Noise').check();
@@ -173,12 +177,19 @@ test('fix popover opens by keyboard and returns focus', async ({ page }) => {
   await page.keyboard.press('Enter');
   const pop = page.getByRole('group', { name: 'Noise options' });
   await expect(pop).toBeVisible();
-  await expect(pop.getByRole('button', { name: 'Change the noise fix model' })).toBeFocused();
+  // The focus starts on the chosen model; Tab goes on to the foot.
+  await expect(pop.getByRole('menuitemradio', { checked: true })).toBeFocused();
+  await page.keyboard.press(tabKey(browserName));
+  await expect(
+    pop.getByRole('button', { name: /^(All \d+ models|Open in the library)…$/ }),
+  ).toBeFocused();
+  await page.keyboard.press(`Shift+${tabKey(browserName)}`);
+  await expect(pop.getByRole('menuitemradio', { checked: true })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
   await page.keyboard.press('Enter');
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
+  for (let step = 0; step < 6 && (await pop.count()) > 0; step += 1)
+    await page.keyboard.press(tabKey(browserName));
   await expect(pop).toHaveCount(0);
 });
 
@@ -1092,6 +1103,59 @@ test('Reflections: a popover opened near the foot of the panel scrolls until it 
   const scroll = (await page.locator('.inspector-scroll').boundingBox())!;
   expect(pop.y).toBeGreaterThanOrEqual(scroll.y);
   expect(pop.y + pop.height).toBeLessThanOrEqual(scroll.y + scroll.height);
+});
+
+for (const scale of [100, 125]) {
+  test(`the Noise list is inside the window and its footer can be reached at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...strength,
+      settings: { ...strength.settings, interface_scale: scale },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await fix(page, 'Noise').check();
+    await value(page, 'Noise').click();
+    const pop = page.locator('.pop');
+    const menu = pop.getByRole('menu', { name: 'Model for Noise' });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole('menuitemradio')).toHaveCount(3);
+    const view = page.viewportSize()!;
+    const box = (await pop.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+    // Every name is whole, the pills wrap under a long name, nothing runs out of the popover.
+    const cut = await pop
+      .locator('.picker-name, .picker-sub, .picker-option')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    for (const option of await menu.getByRole('menuitemradio').all()) {
+      const inner = (await option.boundingBox())!;
+      expect(inner.x).toBeGreaterThanOrEqual(box.x);
+      expect(inner.x + inner.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+    }
+    // The foot is reachable: the library link is inside the popover and the window.
+    const foot = pop.getByRole('button', { name: 'All 3 models…' });
+    await foot.scrollIntoViewIfNeeded();
+    const footBox = (await foot.boundingBox())!;
+    expect(footBox.y + footBox.height).toBeLessThanOrEqual(view.height);
+    expect(footBox.x + footBox.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+  });
+}
+
+test('All 3 models… opens the library on Noise', async ({ page }) => {
+  await openApp(page, strength);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await fix(page, 'Noise').check();
+  await value(page, 'Noise').click();
+  await page.locator('.pop').getByRole('button', { name: 'All 3 models…' }).click();
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  await expect(library).toBeVisible();
+  await expect(library).toContainText('Noise');
 });
 
 for (const scale of [100, 125]) {

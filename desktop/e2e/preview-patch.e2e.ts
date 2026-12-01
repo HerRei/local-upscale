@@ -389,7 +389,7 @@ test.describe('preview patch', () => {
       await fix(page, 'Noise').locator('../..').locator('.fix-value').click();
       await page
         .getByRole('group', { name: 'Noise options' })
-        .getByRole('button', { name: 'Change the noise fix model' })
+        .getByRole('button', { name: /^(All \d+ models|Open in the library)…$/ })
         .click();
       return page.getByRole('dialog', { name: 'Model library' });
     };
