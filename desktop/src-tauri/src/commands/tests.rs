@@ -1733,6 +1733,8 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         field_order: String::new(),
         repair_marks: 0,
         repair_rev: 0,
+        remove_marks: 0,
+        remove_rev: 0,
         error: String::new(),
         selected: true,
     };
@@ -1898,6 +1900,8 @@ fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
         field_order: String::new(),
         repair_marks: 0,
         repair_rev: 0,
+        remove_marks: 0,
+        remove_rev: 0,
         error: String::new(),
         selected: true,
     };
@@ -2209,6 +2213,8 @@ fn video_media() -> crate::types::MediaItem {
         field_order: String::new(),
         repair_marks: 0,
         repair_rev: 0,
+        remove_marks: 0,
+        remove_rev: 0,
         error: String::new(),
         selected: true,
     }
@@ -3069,6 +3075,8 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         field_order: String::new(),
         repair_marks: 0,
         repair_rev: 0,
+        remove_marks: 0,
+        remove_rev: 0,
         error: String::new(),
         selected: true,
     };
@@ -3436,6 +3444,8 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         field_order: String::new(),
         repair_marks: 0,
         repair_rev: 0,
+        remove_marks: 0,
+        remove_rev: 0,
         audio_warning: String::new(),
         error: String::new(),
         selected: true,
@@ -6090,6 +6100,8 @@ fn photo_media() -> crate::types::MediaItem {
         field_order: String::new(),
         repair_marks: 0,
         repair_rev: 0,
+        remove_marks: 0,
+        remove_rev: 0,
         error: String::new(),
         selected: true,
     }
@@ -6479,6 +6491,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         field_order: String::new(),
         repair_marks: 0,
         repair_rev: 0,
+        remove_marks: 0,
+        remove_rev: 0,
         error: String::new(),
         selected: true,
     };
@@ -7097,6 +7111,8 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         field_order: String::new(),
         repair_marks: 0,
         repair_rev: 0,
+        remove_marks: 0,
+        remove_rev: 0,
         error: String::new(),
         selected: true,
     };
@@ -7956,15 +7972,19 @@ mod repair {
         let (_directory, state) = repairing_state();
         for id in ["a", "b"] {
             set_repair_strokes_checked(&state, id, &[paint(10.0, 10.0)]).unwrap();
-            let path = repair_mask_path(&state, id, true).unwrap().unwrap();
+            let path = step_mask_path(&state, id, "repair", true).unwrap().unwrap();
             assert!(path.is_file(), "{path:?}");
         }
         assert_eq!(mask_files(&state), ["a-1.png", "b-1.png"]);
         // A newer state of the paint replaces the older file on its first use.
         set_repair_strokes_checked(&state, "a", &[paint(20.0, 20.0)]).unwrap();
-        repair_mask_path(&state, "a", true).unwrap().unwrap();
+        step_mask_path(&state, "a", "repair", true)
+            .unwrap()
+            .unwrap();
         assert_eq!(mask_files(&state), ["a-2.png", "b-1.png"]);
-        assert!(repair_mask_path(&state, "c", true).unwrap().is_none());
+        assert!(step_mask_path(&state, "c", "repair", true)
+            .unwrap()
+            .is_none());
         remove_media_checked(&state, "a").unwrap();
         assert_eq!(mask_files(&state), ["b-1.png"]);
         clear_media_checked(&state).unwrap();
@@ -8052,6 +8072,190 @@ mod repair {
         // Without paint the photo runs no repair, which is other work.
         set_repair_strokes_checked(&state, "c", &[]).unwrap();
         assert_eq!(ask(&["c"]), None);
+    }
+
+    fn remove_step(method: &str) -> StepStageSelection {
+        StepStageSelection {
+            step: "remove".into(),
+            params: Some(serde_json::Map::from_iter([(
+                "remove_method".to_owned(),
+                serde_json::Value::String(method.to_owned()),
+            )])),
+            ..StepStageSelection::default()
+        }
+    }
+
+    fn removal_marks(state: &AppState, id: &str) -> (u32, u32) {
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media(id)
+            .unwrap()
+            .unwrap();
+        (media.remove_marks, media.remove_rev)
+    }
+
+    #[test]
+    fn remove_objects_keeps_its_own_paint_and_mask_beside_dust_and_scratches() {
+        let (_directory, state) = repairing_state();
+        set_step_strokes_checked(
+            &state,
+            "a",
+            "remove",
+            &[paint(10.0, 10.0), paint(40.0, 40.0)],
+        )
+        .unwrap();
+        set_repair_strokes_checked(&state, "a", &[paint(70.0, 70.0)]).unwrap();
+        assert_eq!(removal_marks(&state, "a"), (2, 1));
+        assert_eq!(marks(&state, "a"), (1, 1));
+        assert_eq!(
+            get_step_strokes_checked(&state, "a", "remove")
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            get_step_strokes_checked(&state, "a", "repair")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(get_step_strokes_checked(&state, "a", "grain").is_err());
+        assert!(set_step_strokes_checked(&state, "a", "grain", &[paint(1.0, 1.0)]).is_err());
+        step_mask_path(&state, "a", "remove", true)
+            .unwrap()
+            .unwrap();
+        step_mask_path(&state, "a", "repair", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(mask_files(&state), ["a-1.png", "a-remove-1.png"]);
+        // A new state of one step's paint replaces only that step's file.
+        set_step_strokes_checked(&state, "a", "remove", &[paint(12.0, 12.0)]).unwrap();
+        step_mask_path(&state, "a", "remove", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(mask_files(&state), ["a-1.png", "a-remove-2.png"]);
+        remove_media_checked(&state, "a").unwrap();
+        assert!(mask_files(&state).is_empty());
+    }
+
+    #[test]
+    fn drawing_new_paint_keeps_a_failed_jobs_retry_mask() {
+        let (_directory, state) = repairing_state();
+        set_step_strokes_checked(&state, "a", "remove", &[paint(10.0, 10.0)]).unwrap();
+        let old = step_mask_path(&state, "a", "remove", true)
+            .unwrap()
+            .unwrap();
+        let request = serde_json::json!({"type": "job_request", "data": {
+            "stages": [{"step": "remove", "mask_path": old.to_string_lossy()}]
+        }})
+        .to_string();
+        {
+            let db = lock(&state.database).unwrap();
+            db.insert_job("failed-remove", "a", &request).unwrap();
+            db.finish_job("failed-remove", "failed", "", "failed")
+                .unwrap();
+        }
+        set_step_strokes_checked(&state, "a", "remove", &[paint(20.0, 20.0)]).unwrap();
+        step_mask_path(&state, "a", "remove", true)
+            .unwrap()
+            .unwrap();
+        assert!(old.is_file(), "retry mask was deleted: {}", old.display());
+    }
+
+    #[test]
+    fn paint_saves_wait_for_job_admission() {
+        let (_directory, state) = repairing_state();
+        let scheduler = lock(&state.scheduler).unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let worker_state = Arc::clone(&state);
+        let worker = std::thread::spawn(move || {
+            let result =
+                set_step_strokes_checked(&worker_state, "a", "remove", &[paint(10.0, 10.0)]);
+            sent.send(result).unwrap();
+        });
+        let early = received.recv_timeout(std::time::Duration::from_millis(250));
+        drop(scheduler);
+        worker.join().unwrap();
+        assert!(
+            early.is_err(),
+            "paint was saved while admission held the scheduler"
+        );
+        received.recv().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_removal_runs_before_the_repair_with_its_own_mask_and_names_the_result() {
+        let (_directory, state) = repairing_state();
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_remove_objects".into());
+        set_step_strokes_checked(&state, "a", "remove", &[paint(10.0, 10.0)]).unwrap();
+        set_repair_strokes_checked(&state, "a", &[paint(60.0, 60.0)]).unwrap();
+        start_jobs_checked(
+            &state,
+            StartBatchInput {
+                step_stages: vec![repair_step(), remove_step("classic")],
+                ..repair_alone(&["a", "b"])
+            },
+        )
+        .unwrap();
+        let requests = queued_requests(&state);
+        // The unpainted photo has nothing to do and is not queued.
+        assert_eq!(requests.len(), 1);
+        let stages = requests[0]["data"]["stages"].as_array().unwrap();
+        assert_eq!(stages[0]["step"], "remove");
+        assert_eq!(stages[1]["step"], "repair");
+        let mask = stages[0]["mask_path"].as_str().unwrap();
+        assert!(mask.ends_with("a-remove-1.png"), "{mask}");
+        assert!(stages[1]["mask_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("a-1.png"));
+        // Classic carries no model.
+        assert!(stages[0].get("model_id").is_none_or(Value::is_null));
+        assert_eq!(stages[0]["params"]["remove_method"], "classic");
+        let output = requests[0]["data"]["output_path"].as_str().unwrap();
+        assert!(output.ends_with("a_removed.png"), "{output}");
+    }
+
+    #[test]
+    fn a_generative_removal_needs_the_engine_and_the_downloaded_model() {
+        let (_directory, state) = repairing_state();
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_remove_objects".into());
+        set_step_strokes_checked(&state, "a", "remove", &[paint(10.0, 10.0)]).unwrap();
+        let start = |method: &str| {
+            start_jobs_checked(
+                &state,
+                StartBatchInput {
+                    step_stages: vec![remove_step(method)],
+                    ..repair_alone(&["a"])
+                },
+            )
+        };
+        let error = start("generative").unwrap_err().to_string();
+        assert!(error.contains("cannot run the generative fill"), "{error}");
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push(REMOVE_GENERATIVE_FEATURE.into());
+        let error = start("generative").unwrap_err().to_string();
+        assert!(
+            error.contains("Download the generative fill model"),
+            "{error}"
+        );
+        // Auto never downloads it: without it, it runs (Classic and, where listed, MI-GAN).
+        start("auto").unwrap();
+        assert_eq!(queued_requests(&state).len(), 1);
     }
 
     /// The state of `repairing_state` with an engine that lists `image_repair_model`; MI-GAN is
@@ -8325,6 +8529,34 @@ mod repair {
         let plan = patch_plan(&state, input, &media).unwrap();
         assert!(plan.missing.is_empty());
         assert_eq!(plan.stages[0].model_path.as_deref(), Some(path.as_str()));
+    }
+
+    #[test]
+    fn patch_keeps_remove_without_resolving_its_model() {
+        let (_directory, state, _path) = repair_model_state(false);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .extend([
+                "image_remove_objects".into(),
+                "image_remove_objects_model".into(),
+            ]);
+        set_step_strokes_checked(&state, "a", "remove", &[paint(10.0, 10.0)]).unwrap();
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        let input = StartBatchInput {
+            media_ids: vec!["a".into()],
+            step_stages: vec![remove_step("gan")],
+            ..estimate_input(4)
+        };
+        let plan = patch_plan(&state, input, &media).unwrap();
+        assert!(plan.missing.is_empty(), "{:?}", plan.missing);
+        assert_eq!(plan.stages[0].step.as_deref(), Some("remove"));
     }
 
     #[test]

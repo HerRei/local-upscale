@@ -574,10 +574,13 @@
       ? undefined
       : (snapshot.catalog.models.find((model) => model.model_id === selectedId) ?? rows[0]);
   // What the selected model's row uses it for, when a step does: the warning under Remove.
+  // A model several steps use (MI-GAN: Dust & scratches and Remove objects) names a ticked one.
+  $: selectedSteps =
+    selected && isStepModel(selected) ? STEPS.filter((step) => servesStep(selected, step)) : [];
   $: selectedStep =
-    selected && isStepModel(selected)
-      ? STEPS.find((step) => servesStep(selected, step))
-      : undefined;
+    selectedSteps.find((step) =>
+      (settings.step_stages ?? []).some((entry) => entry.step === step.id),
+    ) ?? selectedSteps[0];
   $: selectedStepTicked = Boolean(
     selectedStep && (settings.step_stages ?? []).some((entry) => entry.step === selectedStep.id),
   );

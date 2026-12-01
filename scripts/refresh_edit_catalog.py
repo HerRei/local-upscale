@@ -81,16 +81,28 @@ def edit_memory_fields(model: dict, addon: dict | None) -> dict:
     return fields
 
 
-def step_memory_fields(model_id: str) -> dict:
-    """The Mac numbers of a step model: none until a Mac measured it, then the smallest Mac
-    and the free memory one tile needs (core/dereflect.py)."""
-    from localsr.core.dereflect import UNIFIED_PEAKS, unified_memory_gb, unified_required
+def step_module(task: str):
+    """The engine module that admits a step model of ``task``: Reflections' (core/dereflect.py)
+    or Remove objects' generative fill (core/remove_generative.py). Both keep the measured Mac
+    budgets in ``UNIFIED_PEAKS`` with ``unified_required`` and ``unified_memory_gb``."""
+    if task == "remove":
+        from localsr.core import remove_generative
 
-    if model_id not in UNIFIED_PEAKS:
+        return remove_generative
+    from localsr.core import dereflect
+
+    return dereflect
+
+
+def step_memory_fields(model_id: str, task: str = "dereflect") -> dict:
+    """The Mac numbers of a step model: none until a Mac measured it, then the smallest Mac
+    and the free memory one tile or window needs."""
+    module = step_module(task)
+    if model_id not in module.UNIFIED_PEAKS:
         return {}
     return {
-        "min_unified_memory_gb": unified_memory_gb(model_id),
-        "peak_unified_bytes": unified_required(model_id),
+        "min_unified_memory_gb": module.unified_memory_gb(model_id),
+        "peak_unified_bytes": module.unified_required(model_id),
     }
 
 
@@ -106,7 +118,7 @@ def apply_memory(entries: list[dict]) -> None:
         elif kind == "step_model":
             for key in ("min_unified_memory_gb", "peak_unified_bytes"):
                 entry.pop(key, None)
-            entry.update(step_memory_fields(entry["model_id"]))
+            entry.update(step_memory_fields(entry["model_id"], entry.get("task", "dereflect")))
 
 
 def gpu_tier(model: dict) -> int:
@@ -237,8 +249,6 @@ def write_catalog(entries: list[dict]) -> None:
 
 def memory_cases(entries: list[dict]) -> dict:
     """What the host and the window recompute from the catalog, worked out by the engine."""
-    from localsr.core.dereflect import UNIFIED_PEAKS, unified_memory_gb, unified_required
-
     models = [entry for entry in entries if "kind" not in entry]
     steps = [entry for entry in entries if entry.get("kind") == "step_model"]
     addons = [entry for entry in entries if entry.get("kind") == "speed_addon"]
@@ -254,9 +264,10 @@ def memory_cases(entries: list[dict]) -> dict:
             "quick": unified_peak_bytes(model, addon) if addon else None,
         }
     for step in steps:
-        known = step["model_id"] in UNIFIED_PEAKS
+        module = step_module(step.get("task", "dereflect"))
+        known = step["model_id"] in module.UNIFIED_PEAKS
         peaks[step["model_id"]] = {
-            "unified": unified_required(step["model_id"]) if known else None,
+            "unified": module.unified_required(step["model_id"]) if known else None,
             "quick": None,
         }
 
@@ -282,9 +293,10 @@ def memory_cases(entries: list[dict]) -> dict:
                     }
                 )
         for step in steps:
-            known = step["model_id"] in UNIFIED_PEAKS
-            tier = unified_memory_gb(step["model_id"]) if known else None
-            peak = unified_required(step["model_id"]) if known else None
+            module = step_module(step.get("task", "dereflect"))
+            known = step["model_id"] in module.UNIFIED_PEAKS
+            tier = module.unified_memory_gb(step["model_id"]) if known else None
+            peak = module.unified_required(step["model_id"]) if known else None
             fits.append(
                 {
                     "model_id": step["model_id"],

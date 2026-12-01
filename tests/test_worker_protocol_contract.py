@@ -281,6 +281,7 @@ def test_stage_results_are_an_engine_feature_with_an_additive_request_field_and_
         "preview_width",
         "preview_height",
         "image_path",
+        "variations",
     ]
     # Older hosts read stage messages without the new optional fields.
     started = _message(StageStarted("job", 1, 3, "restore", "noise_model"))["data"]

@@ -62,6 +62,9 @@ LOWLIGHT_STEP = "lowlight"
 
 FACE_NOTE = "Face restoration is not shown in the preview patch."
 MASK_NOTE = "A masked step is not shown in the preview patch."
+# Remove objects fills each object from a window around the whole object, which the patch's
+# square does not hold, so the patch would show another fill than the job's.
+REMOVE_NOTE = "Remove objects shows in the result, not in the preview patch."
 ALPHA_NOTE = "This step changes transparency, which the preview patch cannot show."
 
 
@@ -830,6 +833,8 @@ class PatchRunner:
         if chip is None:
             return FACE_NOTE
         step = step_registry.STEPS_BY_ID.get(chip.step_id)
+        if chip.step_id == "remove":
+            return REMOVE_NOTE
         # A step that needs paint is cut to the region with its mask; another mask is not shown.
         if chip.mask_path and not (step is not None and step.requires_mask):
             return MASK_NOTE

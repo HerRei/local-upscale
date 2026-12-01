@@ -174,6 +174,21 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   four marks. The window and the host draw the paint separately and can differ by a pixel at
   a stroke's edge; the result follows the host. On a trackpad, move the picture with Space
   held or the zoom controls while painting. Videos cannot be repaired.
+- **Remove objects** fills the places you paint over an object, each object in a window about
+  twice its size around it. Classic (no model) copies patches from that window at full
+  resolution: it is good for thin things (cables, posts, small signs, specks on plain ground,
+  objects up to about 48 px thick) and poor for large objects, where it can copy another object
+  of the photo into the gap or leave a flat patch. GAN uses MI-GAN at 512 px: plausible ground
+  and walls, soft and sometimes smeared for objects larger than a few hundred pixels, because
+  the window is reduced to 512 px and enlarged again. Automatic picks Classic for thin objects
+  and the learned fill for thicker ones. There is no generative fill in 0.7.0: the engine
+  carries the code for one, but no fill model is in the catalog, so it is never offered. Tried
+  on photos with 512 to 768 px windows: FLUX.2 klein (4 steps) paints a new scene into the hole
+  (a bush, a forest) instead of removing the object, and Flex.2 preview (the one real
+  inpainting model, 20 steps) paints a new object (a second car, a flower) in most cases and
+  removed people cleanly in one, at 15 to 75 minutes and 8 GiB per window on a CPU. Neither
+  beat Classic and GAN, which at least invent nothing. The preview patch does not show the step.
+  Videos are not supported.
 - **Low light** (HVI-CIDNet) is Labs, for photos only, and has been measured on one machine (an
   M1 Pro). It looks at the whole photo reduced to about 1.9 megapixels whatever its shape
   (1600 × 1200 for a 4:3 photo, 1386 × 1386 for a square one), or 1.3 megapixels on a device

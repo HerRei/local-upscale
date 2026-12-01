@@ -1241,13 +1241,39 @@ fn old_databases_gain_the_paint_columns() {
     let db = Database::open(&path).unwrap();
     db.insert_media("m1", "/tmp/a.png", "a.png", "image")
         .unwrap();
-    assert_eq!(db.repair_strokes("m1").unwrap().as_deref(), Some(""));
-    assert_eq!(db.set_repair_strokes("m1", "[]", 2).unwrap(), Some(1));
-    assert_eq!(db.set_repair_strokes("m1", "[]", 3).unwrap(), Some(2));
-    assert_eq!(db.set_repair_strokes("missing", "[]", 1).unwrap(), None);
+    assert_eq!(
+        db.step_strokes("m1", "repair").unwrap().as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        db.set_step_strokes("m1", "repair", "[]", 2).unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        db.set_step_strokes("m1", "repair", "[]", 3).unwrap(),
+        Some(2)
+    );
+    assert_eq!(
+        db.set_step_strokes("missing", "repair", "[]", 1).unwrap(),
+        None
+    );
+    // Remove objects keeps its own paint beside it.
+    assert_eq!(
+        db.set_step_strokes("m1", "remove", "[]", 5).unwrap(),
+        Some(1)
+    );
+    assert!(db.step_strokes("m1", "grain").is_err());
     let media = db.get_media("m1").unwrap().unwrap();
     assert_eq!((media.repair_marks, media.repair_rev), (3, 2));
-    for column in ["repair_strokes", "repair_marks", "repair_rev"] {
+    assert_eq!((media.remove_marks, media.remove_rev), (5, 1));
+    for column in [
+        "repair_strokes",
+        "repair_marks",
+        "repair_rev",
+        "remove_strokes",
+        "remove_marks",
+        "remove_rev",
+    ] {
         db.connection
             .execute(&format!("ALTER TABLE media DROP COLUMN {column}"), [])
             .unwrap();
@@ -1256,5 +1282,39 @@ fn old_databases_gain_the_paint_columns() {
     let reopened = Database::open(&path).unwrap();
     let media = reopened.get_media("m1").unwrap().unwrap();
     assert_eq!((media.repair_marks, media.repair_rev), (0, 0));
-    assert_eq!(reopened.repair_strokes("m1").unwrap().as_deref(), Some(""));
+    assert_eq!((media.remove_marks, media.remove_rev), (0, 0));
+    assert_eq!(
+        reopened.step_strokes("m1", "repair").unwrap().as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        reopened.step_strokes("m1", "remove").unwrap().as_deref(),
+        Some("")
+    );
+}
+
+#[test]
+fn adding_remove_columns_preserves_existing_repair_paint() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    let db = Database::open(&path).unwrap();
+    db.insert_media("m1", "/tmp/a.png", "a.png", "image")
+        .unwrap();
+    db.set_step_strokes("m1", "repair", "[{\"points\":[1,2]}]", 3)
+        .unwrap();
+    db.set_step_strokes("m1", "repair", "[{\"points\":[3,4]}]", 4)
+        .unwrap();
+    for column in ["remove_strokes", "remove_marks", "remove_rev"] {
+        db.connection
+            .execute(&format!("ALTER TABLE media DROP COLUMN {column}"), [])
+            .unwrap();
+    }
+    drop(db);
+    let reopened = Database::open(&path).unwrap();
+    let media = reopened.get_media("m1").unwrap().unwrap();
+    assert_eq!((media.repair_marks, media.repair_rev), (4, 2));
+    assert_eq!(
+        reopened.step_strokes("m1", "repair").unwrap().as_deref(),
+        Some("[{\"points\":[3,4]}]")
+    );
 }

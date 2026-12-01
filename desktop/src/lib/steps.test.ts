@@ -117,9 +117,9 @@ describe('step registry', () => {
     expect(grain.supports_mask).toBe(true);
     expect(grain.required_feature).toBe('image_grain');
     expect(STEPS.filter((step) => step.dev_only).map((step) => step.id)).toEqual(['grain']);
-    // grain, deinterlace, stabilise, repair, dereflect, lowlight, remove_background, dehalo,
-    // sharpen and sdr_to_hdr.
-    expect(STEP_LIMITS.max_step_stages).toBe(10);
+    // grain, deinterlace, stabilise, remove, repair, dereflect, lowlight, remove_background,
+    // dehalo, sharpen and sdr_to_hdr.
+    expect(STEP_LIMITS.max_step_stages).toBe(11);
     for (const id of ['upscale', 'noise', 'face_restore', 'deflicker', 'edit', 'missing']) {
       expect(stepStage(id)).toBeUndefined();
     }

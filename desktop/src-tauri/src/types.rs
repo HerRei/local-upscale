@@ -209,6 +209,11 @@ pub struct MediaItem {
     /// Counts each save of the paint, so a view can tell when it changed.
     #[serde(default)]
     pub repair_rev: u32,
+    /// The same two for the paint of Remove objects, kept apart from Dust & scratches'.
+    #[serde(default)]
+    pub remove_marks: u32,
+    #[serde(default)]
+    pub remove_rev: u32,
     pub error: String,
     pub selected: bool,
 }

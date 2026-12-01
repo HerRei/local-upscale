@@ -387,6 +387,25 @@ def test_repair_is_cut_to_the_region(harness, tmp_path):
     assert np.array_equal(_png(_done(far)[0]), source)
 
 
+def test_remove_objects_is_skipped_with_its_note_and_the_picture_goes_on(harness, tmp_path):
+    from localsr.worker.patch_preview import REMOVE_NOTE
+
+    harness.image, clean = _smooth(tmp_path / "object.png", (100, 100))
+    with Image.open(harness.image) as opened:
+        source = np.asarray(opened.convert("RGB"))[30:222, 40:232]
+    mask = _paint(tmp_path / "remove-mask.png", 100, 100)
+    messages = harness.run([{"kind": "remove", "step": "remove", "mask_path": mask}, _repair(mask)])
+    skipped = [m["data"] for m in messages if m["data"].get("state") == "skipped"]
+    assert [entry["note"] for entry in skipped] == [REMOVE_NOTE]
+    # Dust & scratches after it starts from the unchanged picture.
+    repaired = _png(_done(messages)[-1])
+    reference = clean[30:222, 40:232].astype(np.int16)
+    assert np.abs(repaired[70:75, 60:65].astype(np.int16) - reference[70:75, 60:65]).max() <= 4
+    outside = np.ones(repaired.shape[:2], dtype=bool)
+    outside[68:77, 58:67] = False
+    assert np.array_equal(repaired[outside], source[outside])
+
+
 def test_more_paint_runs_the_repair_and_the_steps_after_it_again(harness, tmp_path):
     harness.image, _clean = _smooth(tmp_path / "speck.png", (100, 100))
     first = _paint(tmp_path / "media-1.png", 100, 100)

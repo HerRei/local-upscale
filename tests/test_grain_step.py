@@ -149,9 +149,9 @@ def test_grain_is_a_dev_only_modelless_image_step_with_bounded_parameters():
     )
     seed = parameter_for("grain", "seed")
     assert (seed.kind, seed.minimum, seed.maximum, seed.default) == ("int", 0, 2_147_483_647, 0)
-    # grain, deinterlace, stabilise, repair, reflections, lowlight, remove_background, dehalo,
-    # natural sharpen and sdr_to_hdr.
-    assert LIMITS.max_step_stages == 10
+    # grain, deinterlace, stabilise, remove, repair, dereflect, lowlight, remove_background,
+    # dehalo, natural sharpen and sdr_to_hdr.
+    assert LIMITS.max_step_stages == 11
     assert {step.id for step in STEPS_BY_ID.values() if step.dev_only} == {"grain"}
 
 

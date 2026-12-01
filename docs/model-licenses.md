@@ -273,8 +273,13 @@ they take about ten times as long as Best. A model pinned to Best by the user is
 - Asset: `migan_pipeline_v2.onnx` (MI-GAN-512-Places2 pipeline), revision
   `406830d0fa60666da0071c342ad2fbc8f30c5c64`, size `28,079,181` bytes.
 - SHA-256: `6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b`.
-- Dust & scratches runs it on ONNX Runtime (CPU) for painted marks wider than a hairline; it is
+- Dust & scratches runs it on ONNX Runtime (CPU) for painted marks wider than a hairline, and
+  Remove objects for its GAN fill (a window around each object reduced to 512 px); it is
   never a fix, an upscaler or a preset choice. Places2, its training set, was not re-checked.
+- Remove objects' Classic fill uses no model: it is LocalSR's own implementation of the
+  published exemplar fill of Wexler, Shechtman and Irani (2007) with the PatchMatch search of
+  Barnes et al. (2009) (`src/localsr/core/exemplar_fill.py`); no code of another
+  implementation is used.
 
 ### HVI-CIDNet (`cidnet_lowlight`)
 

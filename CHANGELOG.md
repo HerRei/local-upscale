@@ -50,6 +50,17 @@
   photo batch. The cost line says "about 28 min for 12 edits" once each photo size has
   been measured twice. After a stop or a failed photo, Edit the other 3 edits only the
   photos that have no result yet (#199).
+- **Remove objects (engine and host).** A photo step that fills the places painted over an
+  object with what could be behind it, before Dust & scratches, the other fixes and the
+  upscale. Each object is filled in a window about twice its size around it and faded into the
+  photo, which keeps its full resolution everywhere else. Methods: Classic (no model: patches
+  copied from the photo at full resolution, for thin objects such as cables and posts), GAN
+  (MI-GAN, the 28 MB Dust & scratches model, at 512 px) and Automatic (Classic up to about 48 px
+  thick, the learned fill above). The engine can also run a generative fill from the editing
+  catalog with up to three variations, which the step's result lists by seed; no fill model is
+  in the catalog yet. Each photo keeps its Remove objects paint apart from its Dust & scratches
+  paint. With nothing else ticked at Same size the file ends in `_removed`. The window does not
+  offer the step yet.
 - **Dust & scratches on photos.** A photo gets a Dust & scratches row, first in the Fix
   list. Its value, `Paint…` or the number of marks, opens a paint bar in the viewer:
   paint over each speck, scratch or spot (Paint and Erase, a brush size, Undo, Clear,

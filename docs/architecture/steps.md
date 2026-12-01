@@ -21,7 +21,7 @@ Each `StepDefinition` in `STEPS` declares:
 - `order`: sort rank within the phase (and `fix_chip_order` for Fix chip display order).
 - `needs_model`: whether the step requires a model/bundle checkpoint.
 - `supports_mask`: whether stages for this step may carry a `mask_path` for linear compositing (`mask * stage_output + (1 - mask) * stage_input`).
-- `requires_mask`: the step has nothing to do without a mask, so a stage of it must carry one (`The <id> stage needs a mask.`). The window never sends one: the host draws it from the photo's painted strokes (`repair_mask.rs`), names it on that photo's job and patch, and leaves the step out for a photo without paint; a `mask_path` the window sends on such a step is refused. Both planners leave the step out unless the open photo is listed in `masked_steps`. Only `repair` (Dust & scratches) sets it.
+- `requires_mask`: the step has nothing to do without a mask, so a stage of it must carry one (`The <id> stage needs a mask.`). The window never sends one: the host draws it from the photo's painted strokes (`repair_mask.rs`), names it on that photo's job and patch, and leaves the step out for a photo without paint; a `mask_path` the window sends on such a step is refused. Both planners leave the step out unless the open photo is listed in `masked_steps`. `repair` (Dust & scratches) and `remove` (Remove objects) set it; each keeps its own paint per photo (database columns `repair_*` and `remove_*`, commands `get_step_strokes` / `set_step_strokes` with the step id; `get_repair_strokes` / `set_repair_strokes` stay for Dust & scratches), and the host draws each step's mask into its own file (`step_mask_file_name`).
 - `stage_kind` / `role` / `fix_kind`: protocol stage kind, pipeline role, and optional Fix chip id.
 - `in_image_pipeline` / `in_recipe_stages`: whether the step appears in bounded image `stages[]` requests and saved `Recipe.stages`.
 - `label` / `row_label` / `short_name` / `stage_label`: UI and worker status strings.
@@ -42,7 +42,7 @@ The registry orders steps by phase, in the order of `PHASES`, and then by `order
 | --- | --- |
 | `audio` | `audio_denoise` (10) |
 | `geometry` | `deinterlace` (10), `stabilise` (20) |
-| `cleanup` | `repair` (3), `dereflect` (4), `lowlight` (5), `remove_background` (6) |
+| `cleanup` | `remove` (2), `repair` (3), `dereflect` (4), `lowlight` (5), `remove_background` (6) |
 | `restore` | `blur` (10), `jpeg` (20), `noise` (30), `colour` (40) |
 | `primary` | `restore` (10), `upscale` (20), `video` (30), `edit` (40) |
 | `face` | `face_restore` (10) |
@@ -50,7 +50,7 @@ The registry orders steps by phase, in the order of `PHASES`, and then by `order
 | `grade` | `dehalo` (3), `sharpen` (5), `grain` (10, `dev_only`), `sdr_to_hdr` (20) |
 | `encode` | none |
 
-`repair` is Dust & scratches, `dereflect` is Reflections, `lowlight` is Low light and `remove_background` is Remove background (the `label` of each step). A step stage whose phase comes before `primary` runs before the fixes, and one whose phase comes after `face` runs after the primary and Faces (`image_pipeline_stages`).
+`remove` is Remove objects, `repair` is Dust & scratches, `dereflect` is Reflections, `lowlight` is Low light and `remove_background` is Remove background (the `label` of each step). A step stage whose phase comes before `primary` runs before the fixes, and one whose phase comes after `face` runs after the primary and Faces (`image_pipeline_stages`).
 
 The Fix list shows the steps that have a Fix row, in the same order (`fixRowOrder`, pinned in `desktop/src/lib/fixRows.test.ts`):
 
@@ -95,6 +95,41 @@ Some of these rows appear only when the engine lists the step's `required_featur
 - A video's `FrameFilter` blends itself. The video chain runs the stages after the main model in `postprocess_stages` of `VideoJobConfig`, between `_resize_and_anchor_stage` and `_frame_complete_stage`, in registry order. The server sends these steps there whether or not the job has a main model (at Same size the pipeline lists them with its other stages, `after_main` in `_run_video_job`) and refuses any other step after the main model except SDR to HDR (below). The engine refuses them with HDR preservation, and temporal video engines get no step stages, as before.
 - Natural sharpen's noise figure is measured on the picture (`luma_ops.noise_sigma`, the median response of a Laplacian-difference mask) and, for a video, smoothed over frames (`NOISE_SMOOTHING`), so a still scene is sharpened the same in every frame. Because the figure belongs to the whole picture, a preview patch of a crop can differ slightly from the job's pixels at the crop; Dehalo has no global figure and a crop with `reach` pixels of margin equals the whole picture exactly (`tests/test_sharpen_steps.py`).
 - Both steps are placed after the main model on purpose (measured in the design doc): Dehalo gains 1.5 to 2 times as much after an upscaler as before it, and Natural sharpen gains nothing by running before one. The halo width Dehalo looks for follows the job's output scale (`output_scale` of the job; `core/dehalo.py` `default_radius`), so the handler reads it from the job data and a video chain from `ctx.output_scale`.
+
+## Remove objects
+
+`remove` (Remove objects) is a masked step without a model of its own: phase `cleanup`, order 2,
+before Dust & scratches. The user paints over each object; the host keeps the strokes (`remove_*`
+columns) and draws the mask as for Dust & scratches. Parameters: `remove_method` (`auto`,
+`classic`, `gan`, `generative`; default `auto`), `remove_seed` (0 to 2^31-1) and
+`remove_variations` (1 to 3). The engine (`core/remove_objects.py`) splits the paint into
+objects and fills each in a window `CONTEXT` (2) times its longer side, at least the method's
+working size, moved inside the photo; a long thin object (a cable, a mast) is cut into cells of
+the working size at full resolution. Classic is the exemplar fill (`core/exemplar_fill.py`,
+Wexler et al. with PatchMatch, written from the papers) at full resolution; GAN is MI-GAN at
+512 px; Generative is a diffusion inpainting bundle of the editing catalog (kind `step_model`,
+task `remove`) run in the editing runtime with `--mask` (`core/remove_generative.py`, admission
+like Reflections'). A learned fill is enlarged back into the photo and fades over a band of a few
+pixels outside the paint (`band_for`); the step sets `blends_mask_itself`, an engine-only
+registry field, so the runner does not cut that band off again. `auto` picks Classic for objects
+up to `AUTO_CLASSIC_THICKNESS` px thick and the stage's learned fill for thicker ones.
+
+The stage carries one model: the host names none for Classic, MI-GAN for GAN (the optional-model
+rule above, feature `image_remove_objects_model`), and for Generative the first installed fill
+bundle and its folder (`removal_model` in `commands.rs`; the engine must list
+`image_remove_objects_generative`). Auto takes an installed bundle when the engine can run it and
+otherwise MI-GAN; it never downloads the bundle. A generative fill with variations makes one
+picture per seed (`remove_seed`, `remove_seed + 1`, ...); the first continues through the job and
+the others go out in the step's `stage_result` as `variations` (`{seed, image_path}`, files
+`<stage_index>-v<n>.png` beside the step's picture). Running the job again with a variation's
+seed and one variation reproduces it. A result of Remove objects alone at Same size ends in
+`_removed`. The preview patch does not show the step yet (see the UI needs in the lane report).
+
+0.7.0 ships no generative bundle (bake-off 2026-12-01, `Notes/070-work/objremove/bake/sheets`):
+klein with the neutral prompt returns a blank patch, with "photo, natural surroundings, seamless
+continuation of the surroundings, no objects" it paints a new scene; Flex.2 preview paints a new
+object. The catalog has no `remove` bundle, so `image_remove_objects_generative` is not listed
+and the window must not offer Generative or variations.
 
 ## Main-model parameters: Kandinsky ImageSR's creativity
 

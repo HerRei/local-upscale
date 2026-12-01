@@ -82,6 +82,9 @@ class StepDefinition:
     # not models the engine loads: a stage names one by `model_id` and its folder as
     # `model_path`.
     native_bundle: bool = False
+    # The handler fades its result into the picture around the mask itself, so the runner
+    # does not cut it back to the mask (engine only; not exported).
+    blends_mask_itself: bool = False
 
 
 @dataclass(frozen=True)
@@ -405,6 +408,39 @@ STEPS: tuple[StepDefinition, ...] = (
                 default="medium",
                 choices=("light", "medium", "strong"),
             ),
+        ),
+    ),
+    StepDefinition(
+        # Remove objects: the user paints over each object and it is filled with what could be
+        # behind it (core/remove_objects.py), before Dust & scratches. Classic runs without a
+        # model; the GAN fill uses the catalog's inpainting model (MI-GAN, feature
+        # `image_remove_objects_model`, named on the stage like Dust & scratches'), the
+        # generative fill a bundle of the editing catalog (task `remove`, feature
+        # `image_remove_objects_generative`) whose id and folder the stage names instead.
+        id="remove",
+        media=("image",),
+        phase="cleanup",
+        order=2,
+        needs_model=False,
+        supports_mask=True,
+        requires_mask=True,
+        in_image_pipeline=True,
+        label="Remove objects",
+        stage_label="Removing objects",
+        required_feature="image_remove_objects",
+        model_task="inpaint",
+        blends_mask_itself=True,
+        parameters=(
+            StepParameter(
+                name="remove_method",
+                kind="choice",
+                default="auto",
+                choices=("auto", "classic", "gan", "generative"),
+            ),
+            StepParameter(
+                name="remove_seed", kind="int", default=0, minimum=0, maximum=2_147_483_647
+            ),
+            StepParameter(name="remove_variations", kind="int", default=1, minimum=1, maximum=3),
         ),
     ),
     StepDefinition(
@@ -760,4 +796,8 @@ def validate_step_params(step: StepDefinition, raw_params: object) -> dict[str, 
             raise ValueError(f"Missing required parameter {param.name!r} for {step.id} stage.")
     for key, value in params.items():
         _validate_param_value(step.id, by_name[key], value)
+    if step.id == "remove" and (
+        params.get("remove_seed", 0) + params.get("remove_variations", 1) - 1 > 2_147_483_647
+    ):
+        raise ValueError("The seed and variations exceed the supported seed range.")
     return params

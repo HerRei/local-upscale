@@ -13,7 +13,7 @@ use crate::{
     types::{JobRecord, MediaItem},
 };
 
-const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, fps, duration_seconds, preview_data_url, probe_status, error, selected, hdr_format, audio_warning, has_audio, field_order, repair_marks, repair_rev";
+const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, fps, duration_seconds, preview_data_url, probe_status, error, selected, hdr_format, audio_warning, has_audio, field_order, repair_marks, repair_rev, remove_marks, remove_rev";
 
 /// A job that `admit_jobs` inserts. `ui_json` is host-only metadata.
 #[derive(Clone, Debug)]
@@ -173,6 +173,10 @@ impl Database {
             ("repair_strokes", "TEXT NOT NULL DEFAULT ''"),
             ("repair_marks", "INTEGER NOT NULL DEFAULT 0"),
             ("repair_rev", "INTEGER NOT NULL DEFAULT 0"),
+            // The paint of Remove objects, the same three.
+            ("remove_strokes", "TEXT NOT NULL DEFAULT ''"),
+            ("remove_marks", "INTEGER NOT NULL DEFAULT 0"),
+            ("remove_rev", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let present: bool = connection.query_row(
                 "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name=?1)",
@@ -401,35 +405,53 @@ impl Database {
         Ok(())
     }
 
-    /// The strokes stored for a photo as JSON (empty when it has none); `None` for an unknown id.
-    pub fn repair_strokes(&self, id: &str) -> AppResult<Option<String>> {
+    /// The column prefix of a painted step's strokes, marks and revision.
+    fn paint_columns(step: &str) -> AppResult<&'static str> {
+        match step {
+            "repair" => Ok("repair"),
+            "remove" => Ok("remove"),
+            _ => Err(crate::error::AppError::Validation(format!(
+                "{step} keeps no paint"
+            ))),
+        }
+    }
+
+    /// The strokes of one painted step on a photo as JSON (empty when it has none); `None`
+    /// for an unknown id.
+    pub fn step_strokes(&self, id: &str, step: &str) -> AppResult<Option<String>> {
+        let prefix = Self::paint_columns(step)?;
         Ok(self
             .connection
             .query_row(
-                "SELECT repair_strokes FROM media WHERE id=?1",
+                &format!("SELECT {prefix}_strokes FROM media WHERE id=?1"),
                 [id],
                 |row| row.get(0),
             )
             .optional()?)
     }
 
-    /// Stores a photo's strokes, their count of marks, and a new revision of the paint.
-    /// Returns the revision, or `None` for an unknown id.
-    pub fn set_repair_strokes(
+    /// Stores one painted step's strokes on a photo, their count of marks, and a new revision
+    /// of that paint. Returns the revision, or `None` for an unknown id.
+    pub fn set_step_strokes(
         &self,
         id: &str,
+        step: &str,
         strokes: &str,
         marks: u32,
     ) -> AppResult<Option<u32>> {
+        let prefix = Self::paint_columns(step)?;
         let changed = self.connection.execute(
-            "UPDATE media SET repair_strokes=?2, repair_marks=?3, repair_rev=repair_rev+1 WHERE id=?1",
+            &format!(
+                "UPDATE media SET {prefix}_strokes=?2, {prefix}_marks=?3, \
+                 {prefix}_rev={prefix}_rev+1 WHERE id=?1"
+            ),
             params![id, strokes, marks],
         )?;
         if changed == 0 {
             return Ok(None);
         }
         Ok(Some(self.connection.query_row(
-            "SELECT repair_rev FROM media WHERE id=?1",
+            &format!("SELECT {prefix}_rev FROM media WHERE id=?1"),
             [id],
             |row| row.get(0),
         )?))
@@ -1206,6 +1228,18 @@ impl Database {
             .optional()?)
     }
 
+    /// The stored requests of a photo's failed jobs: each can still be retried on CPU, so
+    /// the files they name must stay.
+    pub fn failed_job_requests(&self, media_id: &str) -> AppResult<Vec<String>> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT request_json FROM jobs WHERE media_id=?1 AND status='failed'")?;
+        let requests = statement
+            .query_map([media_id], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(requests)
+    }
+
     pub fn update_job_progress(&self, id: &str, progress: f64) -> AppResult<()> {
         self.connection.execute(
             "UPDATE jobs SET status=CASE WHEN status='cancelling' THEN status ELSE 'running' END,
@@ -1355,6 +1389,8 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         field_order: row.get(16)?,
         repair_marks: u32::try_from(row.get::<_, i64>(17)?).unwrap_or_default(),
         repair_rev: u32::try_from(row.get::<_, i64>(18)?).unwrap_or_default(),
+        remove_marks: u32::try_from(row.get::<_, i64>(19)?).unwrap_or_default(),
+        remove_rev: u32::try_from(row.get::<_, i64>(20)?).unwrap_or_default(),
     })
 }
 

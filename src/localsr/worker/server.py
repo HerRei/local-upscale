@@ -256,6 +256,15 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
 
     if has_onnxruntime():
         features.append("image_repair_model")
+        # Remove objects' GAN fill uses the same model.
+        from localsr.core.remove_objects import GAN_FEATURE
+
+        features.append(GAN_FEATURE)
+    from localsr.core.remove_generative import feature_available as generative_fill_available
+    from localsr.core.remove_objects import GENERATIVE_FEATURE
+
+    if generative_fill_available():
+        features.append(GENERATIVE_FEATURE)
     features.append("compare_regions")
     features.append("preview_regions")
     features.append("patch_preview")
@@ -2846,6 +2855,8 @@ DEFERRED_IMPORTS = (
     "localsr.core.media_codecs",
     "localsr.core.model_adapter",
     "localsr.core.onnx_runtime",
+    "localsr.core.remove_generative",
+    "localsr.core.remove_objects",
     "localsr.core.repair",
     "localsr.core.sharpen_steps",
     "localsr.core.steps",

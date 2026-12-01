@@ -1264,6 +1264,31 @@ function buildCorpus(): ParityCase[] {
     });
   }
 
+  // 15. Remove objects with Classic fills from the photo itself: no model row and nothing to
+  // download, though the engine lists the feature that gives the step's other methods MI-GAN.
+  push('classic-remove-without-model', {
+    maskedSteps: ['remove'],
+    features: ['image_remove_objects', 'image_remove_objects_model'],
+    settingsPatch: {
+      task: 'upscale',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 4,
+      step_stages: [{ step: 'remove', params: { remove_method: 'classic' } }],
+    },
+    installedIds: ['span_photo_x4', 'denoise_realplksr_1x', 'birefnet_general'],
+  });
+  push('gan-remove-waits-for-its-model', {
+    maskedSteps: ['remove'],
+    features: ['image_remove_objects', 'image_remove_objects_model'],
+    settingsPatch: {
+      task: 'upscale',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 4,
+      step_stages: [{ step: 'remove', params: { remove_method: 'gan' } }],
+    },
+    installedIds: ['span_photo_x4', 'denoise_realplksr_1x', 'birefnet_general'],
+  });
+
   return cases;
 }
 
@@ -1291,6 +1316,7 @@ describe('job_plan parity corpus', () => {
         'grain',
         'remove_background',
         'repair',
+        'remove',
         'dereflect',
         'lowlight',
         'deinterlace',
@@ -1483,6 +1509,20 @@ describe('job_plan parity corpus', () => {
       expect(light!.expected_start_input.fix_stages[0].params).toEqual({ strength: 0.4 });
       expect(full!.expected_start_input.fix_stages[0].params).toBeUndefined();
     }
+
+    const removal = (method: string) =>
+      cases.find((c) =>
+        c.id.endsWith(
+          `${method}-remove-${method === 'gan' ? 'waits-for-its-model' : 'without-model'}`,
+        ),
+      )!;
+    const classicRow = removal('classic').expected_plan.find((row) => row.kind === 'remove')!;
+    expect(classicRow.model_id).toBeUndefined();
+    expect(classicRow.installed).toBe(true);
+    expect(classicRow.can_download).toBe(false);
+    expect(removal('gan').expected_plan.find((row) => row.kind === 'remove')!.model_id).toBe(
+      'migan',
+    );
 
     const serialized = `{\n  "schema_version": 1,\n  "cases": [\n${cases.map((c) => `    ${JSON.stringify(c)}`).join(',\n')}\n  ]\n}\n`;
     if (process.env.UPDATE_JOB_PLAN_FIXTURE === '1') {

@@ -93,6 +93,7 @@ PROBE_TIMEOUTS = {"--help": 90, "--list-devices": 120}
 _CHECKED_RUNTIMES: set[tuple[str, int, int]] = set()
 _LORA_RUNTIMES: set[tuple[str, int, int]] = set()
 _ONE_STEP_RUNTIMES: set[tuple[str, int, int]] = set()
+_MASK_RUNTIMES: set[tuple[str, int, int]] = set()
 
 
 def probe_runtime(runtime: Path, option: str):
@@ -495,6 +496,11 @@ def supports_one_step(runtime: Path) -> bool:
     return (str(runtime), stat.st_size, stat.st_mtime_ns) in _ONE_STEP_RUNTIMES
 
 
+def supports_mask(runtime: Path) -> bool:
+    stat = runtime.stat()
+    return (str(runtime), stat.st_size, stat.st_mtime_ns) in _MASK_RUNTIMES
+
+
 def check_runtime(path: str) -> Path:
     runtime = Path(path).resolve(strict=True)
     if not runtime.is_file():
@@ -517,6 +523,8 @@ def check_runtime(path: str) -> Path:
         _LORA_RUNTIMES.add(key)
     if all(flag in listed for flag in ONE_STEP_FLAGS):
         _ONE_STEP_RUNTIMES.add(key)
+    if re.search(r"(?<![\w-])--mask(?![\w-])", listed):
+        _MASK_RUNTIMES.add(key)
     _CHECKED_RUNTIMES.add(key)
     return runtime
 
@@ -642,6 +650,7 @@ def run_guarded(
     step: str = "edit",
     what: str = "Editing",
     log=None,
+    deadline_seconds: float | None = None,
 ) -> None:
     """Run one native sd-cli command under the edit guard (worker/edit_guard.py).
 
@@ -698,8 +707,11 @@ def run_guarded(
     reader = threading.Thread(target=read_logs, daemon=True)
     reader.start()
     device_type = "cpu" if memory.unified else "cuda"
+    deadline = time.monotonic() + deadline_seconds if deadline_seconds is not None else None
     try:
         while process.poll() is None:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise TimeoutError(f"{what} timed out. Try again.")
             if cancel.wait(0.5):
                 process.stdin.close()
                 try:

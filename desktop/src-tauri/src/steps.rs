@@ -740,7 +740,7 @@ mod tests {
         ] {
             assert!(reg.step_stage(id).is_none(), "{id} is not a step stage");
         }
-        assert_eq!(reg.limits().max_step_stages, 10);
+        assert_eq!(reg.limits().max_step_stages, 11);
         assert!(reg
             .steps
             .iter()
