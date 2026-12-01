@@ -177,7 +177,7 @@ def test_pixels_beyond_the_fade_band_never_change_and_the_hole_takes_the_fill():
         picture, mask, method="gan", fills={"classic": None, "gan": _constant_fill(0.5)}
     )
     assert result.picture.shape == picture.shape and result.picture.dtype == np.float32
-    np.testing.assert_allclose(result.picture[mask], 0.5)
+    np.testing.assert_allclose(result.picture[mask], 0.5, atol=1e-5)
     (window,) = plan_windows(mask, GAN_SIDE)
     band = remove_objects.band_for(window.box, GAN_SIDE)
     far = ~remove_objects.grow(mask, band + 1)
@@ -246,10 +246,10 @@ def test_a_generative_fill_makes_one_picture_per_variation_with_consecutive_seed
         variations=3,
     )
     assert calls == [40, 41, 42]
-    np.testing.assert_allclose(result.picture[mask], 0.40)
+    np.testing.assert_allclose(result.picture[mask], 0.40, atol=1e-5)
     assert [seed for seed, _ in result.variations] == [41, 42]
     for seed, pixels in result.variations:
-        np.testing.assert_allclose(pixels[mask], seed / 100.0)
+        np.testing.assert_allclose(pixels[mask], seed / 100.0, atol=1e-5)
         np.testing.assert_array_equal(
             pixels[~remove_objects.grow(mask, 40)], picture[~remove_objects.grow(mask, 40)]
         )

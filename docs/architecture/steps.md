@@ -115,6 +115,12 @@ the others go out in the step's `stage_result` as `variations` (`{seed, image_pa
 seed and one variation reproduces it. A result of Remove objects alone at Same size ends in
 `_removed`. The preview patch does not show the step yet (see the UI needs in the lane report).
 
+0.7.0 ships no generative bundle (bake-off 2026-12-01, `Notes/070-work/objremove/bake/sheets`):
+klein with the neutral prompt returns a blank patch, with "photo, natural surroundings, seamless
+continuation of the surroundings, no objects" it paints a new scene; Flex.2 preview paints a new
+object. The catalog has no `remove` bundle, so `image_remove_objects_generative` is not listed
+and the window must not offer Generative or variations.
+
 ## Main-model parameters: Kandinsky ImageSR's creativity
 
 The `upscale` step declares `creativity` (0 to 8, default 4), the one parameter of the main

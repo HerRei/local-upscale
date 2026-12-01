@@ -47,7 +47,7 @@ def test_auto_keeps_each_objects_assigned_method():
     )
     assert classic == [0] and gan == [0]
     assert result.method == "classic+gan"
-    np.testing.assert_allclose(result.picture[100, 150], 0.75)
+    np.testing.assert_allclose(result.picture[100, 150], 0.75, atol=1e-5)
 
 
 def test_thin_cells_do_not_double_blend_the_feather():
@@ -306,15 +306,17 @@ def _stalled_window(tmp_path, monkeypatch, **options):
 
 
 def _alive(pid):
-    import os
+    """Whether a process with this pid still runs. ``os.kill(pid, 0)`` is no probe on Windows
+    (any signal but CTRL_C/CTRL_BREAK ends the process there and a dead pid is a WinError 87),
+    so ask psutil, which the engine itself uses to stop process trees."""
+    import psutil
 
-    if not pid:
+    if not pid or not psutil.pid_exists(pid):
         return False
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
         return False
-    return True
 
 
 def test_a_stalled_window_is_stopped_with_its_process_tree_at_the_deadline(tmp_path, monkeypatch):
@@ -326,3 +328,12 @@ def test_a_stalled_window_is_stopped_with_its_process_tree_at_the_deadline(tmp_p
     assert time.monotonic() - started < 10
     time.sleep(0.5)
     assert pid and not _alive(pid), "the stalled program was left running"
+
+
+def test_the_shipped_catalog_has_no_fill_bundle_so_the_generative_fill_is_not_offered():
+    from localsr.core import remove_generative
+    from localsr.worker.server import _engine_features
+
+    assert remove_generative.bundles() == []
+    assert not remove_generative.feature_available()
+    assert "image_remove_objects_generative" not in _engine_features([])

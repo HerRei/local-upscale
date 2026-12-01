@@ -158,8 +158,13 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   of the photo into the gap or leave a flat patch. GAN uses MI-GAN at 512 px: plausible ground
   and walls, soft and sometimes smeared for objects larger than a few hundred pixels, because
   the window is reduced to 512 px and enlarged again. Automatic picks Classic for thin objects
-  and the learned fill for thicker ones. The generative fill and its variations run only with a
-  fill model from the catalog (none is offered yet). The preview patch does not show the step.
+  and the learned fill for thicker ones. There is no generative fill in 0.7.0: the engine
+  carries the code for one, but no fill model is in the catalog, so it is never offered. Tried
+  on photos with 512 to 768 px windows: FLUX.2 klein (4 steps) paints a new scene into the hole
+  (a bush, a forest) instead of removing the object, and Flex.2 preview (the one real
+  inpainting model, 20 steps) paints a new object (a second car, a flower) in most cases and
+  removed people cleanly in one, at 15 to 75 minutes and 8 GiB per window on a CPU. Neither
+  beat Classic and GAN, which at least invent nothing. The preview patch does not show the step.
   Videos are not supported.
 - **Low light** (HVI-CIDNet) is Labs, for photos only, and has been measured on one machine (an
   M1 Pro). It looks at the whole photo reduced to about 1.9 megapixels whatever its shape
