@@ -75,8 +75,11 @@
   $: transparent = setsAlpha(settings);
   $: savedFormat = savedPhotoFormat(settings);
   $: qualityName = imageQualityName(savedFormat);
-  $: containers = containerChoices(capabilities, settings.video_container);
-  $: codecs = codecsForContainer(settings.video_container ?? 'mp4');
+  $: containers = containerChoices(capabilities, settings.video_container, features);
+  $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities);
+  // ProRes and the image sequences have no quality setting.
+  $: hasCrf =
+    settings.video_container !== 'sequence' && codec !== 'prores' && codec !== 'prores_hq';
   $: bitDepth = bitDepthState(settings, { features, usingTemporalVideo, preservingHdr });
 
   $: colourOutputTip = selectedMedia?.hdr_format
@@ -104,6 +107,12 @@
         return `HEVC · ${codecSuffix}`;
       case 'prores':
         return `Apple ProRes 422 · ${codecSuffix}`;
+      case 'prores_hq':
+        return `Apple ProRes 422 HQ · 10-bit · ${codecSuffix}`;
+      case 'png16':
+        return 'PNG 16-bit';
+      case 'tiff16':
+        return 'TIFF 16-bit';
       default:
         return value.toUpperCase();
     }
@@ -114,7 +123,7 @@
   }
 
   function chooseContainer(value: UiSettings['video_container']): void {
-    updateSettings(containerPatch(value, codec));
+    updateSettings(containerPatch(value, codec, codecsForContainer(value ?? 'mp4', capabilities)));
   }
 </script>
 
@@ -186,7 +195,7 @@
       <span class="label-with-tip"
         ><label for="container">Container</label><HelpTip
           label="Container"
-          text="The file type of the result. MP4 is the default; MKV keeps any audio LocalSR can decode as it is; MOV, on a Mac only, holds HEVC or ProRes. The video format list follows this choice."
+          text={`The file type of the result. MP4 is the default; MKV keeps any audio LocalSR can decode as it is; MOV, on a Mac only, holds HEVC or ProRes. The video format list follows this choice.${containers.some((choice) => choice.value === 'sequence') ? ' Image sequence writes one 16-bit picture per frame into a folder, with the sound beside it as WAV, for editing programs.' : ''}`}
         /></span
       ><select
         id="container"
@@ -272,25 +281,25 @@
         >
       </div>
     </div>
-    <div class="range-row">
-      <div class="range-head">
-        <span class="label-with-tip"
-          ><label for="crf">Video quality · CRF</label><HelpTip
-            label="Video quality"
-            text="Lower numbers keep more detail and make larger files; higher numbers make smaller files. It has no effect on lossless FFV1 or on ProRes. The default is 18."
-          /></span
-        ><b>{settings.video_crf}</b>
-      </div>
-      <input
-        id="crf"
-        type="range"
-        min="12"
-        max="30"
-        {disabled}
-        value={settings.video_crf}
-        on:change={(event) => updateSettings({ video_crf: Number(event.currentTarget.value) })}
-      />
-    </div>
+    {#if hasCrf}<div class="range-row">
+        <div class="range-head">
+          <span class="label-with-tip"
+            ><label for="crf">Video quality · CRF</label><HelpTip
+              label="Video quality"
+              text="Lower numbers keep more detail and make larger files; higher numbers make smaller files. It has no effect on lossless FFV1 or on ProRes. The default is 18."
+            /></span
+          ><b>{settings.video_crf}</b>
+        </div>
+        <input
+          id="crf"
+          type="range"
+          min="12"
+          max="30"
+          {disabled}
+          value={settings.video_crf}
+          on:change={(event) => updateSettings({ video_crf: Number(event.currentTarget.value) })}
+        />
+      </div>{/if}
     {#if selectedMedia?.hdr_format}
       <div class="field-row">
         <span class="label-with-tip"

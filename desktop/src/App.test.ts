@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import App from './App.svelte';
 import { demoSnapshot } from './lib/demo';
+import { fileManagerName, systemPlatform } from './lib/platform';
 import { progressBytes } from './lib/downloadProgress';
 import { formatBytes } from './lib/format';
 import { modelDisplayName } from './lib/modelNames';
@@ -7033,6 +7034,68 @@ describe('Comparing saved results', () => {
       expect(screen.queryByRole('group', { name: 'Video playback controls' })).toBeNull();
       expect(document.querySelector('.source-image')).toBeTruthy();
     });
+    it('a sequence result is opened as a folder, shown in the file manager and by its first frame', async () => {
+      const snapshot = pairHost(readySnapshot([video('clip', true)]));
+      snapshot.settings.task = 'video';
+      snapshot.runtime.active_job_id = 'running';
+      snapshot.jobs = [
+        {
+          ...completedJob('running', 'clip'),
+          media_kind: 'video',
+          status: 'running',
+          output_path: '',
+        },
+      ];
+      const history = historyOf('clip', [
+        row('seq', {
+          kind: 'video',
+          output_path: '/out/clip_x4.frames',
+          output_name: 'clip_x4.frames',
+        }),
+      ]);
+      api.listAllMediaResults.mockResolvedValue([history]);
+      const user = await mountWith(snapshot);
+      await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+      expect(await screen.findByText(/clip_x4\.frames/)).toBeTruthy();
+      await user.click(await screen.findByRole('button', { name: 'Show seq, clip.mp4' }));
+      const manager = fileManagerName(systemPlatform());
+      const openFolder = await screen.findByRole('button', { name: 'Open folder' });
+      const reveal = screen.getByRole('button', { name: `Show in ${manager}` });
+      expect(screen.queryByRole('button', { name: 'Open' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Reveal' })).toBeNull();
+      await user.click(openFolder);
+      expect(api.openResult).toHaveBeenLastCalledWith('/out/clip_x4.frames');
+      await user.click(reveal);
+      expect(api.revealResult).toHaveBeenLastCalledWith('/out/clip_x4.frames');
+      expect(document.querySelector('.comparison-note')?.textContent?.trim()).toBe(
+        'An image sequence is shown by its first frame.',
+      );
+    });
+
+    it('a file result keeps Open and Reveal and has no sequence note', async () => {
+      const snapshot = pairHost(readySnapshot([video('clip', true)]));
+      snapshot.settings.task = 'video';
+      snapshot.runtime.active_job_id = 'running';
+      snapshot.jobs = [
+        {
+          ...completedJob('running', 'clip'),
+          media_kind: 'video',
+          status: 'running',
+          output_path: '',
+        },
+      ];
+      const history = historyOf('clip', [
+        row('old', { kind: 'video', output_path: '/out/old.mp4', output_name: 'old.mp4' }),
+      ]);
+      api.listAllMediaResults.mockResolvedValue([history]);
+      const user = await mountWith(snapshot);
+      await user.click(screen.getByRole('tab', { name: /Outputs/ }));
+      await user.click(await screen.findByRole('button', { name: 'Show old, clip.mp4' }));
+      expect(await screen.findByRole('button', { name: 'Reveal' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Open folder' })).toBeNull();
+      expect(document.querySelector('.comparison-note')).toBeNull();
+    });
+
     const open = async (answer?: (target: string) => Promise<void>) => {
       const snapshot = pairHost(readySnapshot([image('photo', true)]));
       snapshot.jobs = [completedJob('a1'), completedJob('a2')];

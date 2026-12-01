@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import FileName from './FileName.svelte';
   import { MAX_SLOTS, pickKey, pickKindBlock, type OutputGroup } from './lib/compareOutputs';
+  import { isSequenceName } from './lib/outputFormats';
   import { unfinishedLabel } from './lib/unfinished';
   import { editDimensions } from './lib/editing';
   import { followAllowed } from './lib/rowRun';
@@ -74,6 +75,8 @@
         ? `${Number(result.output_fps.toFixed(2))} fps`
         : '',
       result.kind === 'video' && result.size_bytes ? formatBytes(result.size_bytes) : '',
+      // An image sequence is a folder: the row names it.
+      result.kind === 'video' && isSequenceName(result.output_name) ? result.output_name : '',
       result.kind !== 'video' && result.elapsed_seconds
         ? formatDuration(result.elapsed_seconds)
         : '',

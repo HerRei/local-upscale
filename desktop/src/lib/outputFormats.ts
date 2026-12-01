@@ -26,6 +26,7 @@ const CONTAINER_LABELS: Record<VideoContainer, string> = {
 const EVERYWHERE_IMAGE: ImageFormat[] = ['png', 'jpg', 'tif', 'webp'];
 const EVERYWHERE_CONTAINERS: VideoContainer[] = ['mp4', 'mkv'];
 const MOV_CODECS: VideoCodec[] = ['hevc', 'prores'];
+const SEQUENCE_CODECS: VideoCodec[] = ['png16', 'tiff16'];
 
 /** `current` stays listed, so a saved choice the engine has not announced yet shows as chosen. */
 function withCurrent<T extends string>(values: T[], current?: T): T[] {
@@ -110,32 +111,96 @@ function movAvailable(capabilities?: CapabilityInfo | null): boolean {
   return Boolean(system?.containers?.includes('mov') && system.encode?.includes('prores'));
 }
 
+/** An FFmpeg the worker found writes ProRes 422 HQ into MOV where the system codecs cannot. */
+function ffmpegWritesProres(capabilities?: CapabilityInfo | null): boolean {
+  return (capabilities?.media?.external_ffmpeg?.detected ?? []).length > 0;
+}
+
+/** The engine lists image-sequence export (`server.py`; the host names it for the window, H3). */
+export const SEQUENCE_OUTPUT_FEATURE = 'video_sequence_output';
+
+/** A container as the Output line writes it: `MP4`, `Image sequence`. */
+export function containerLabel(container: VideoContainer | undefined): string {
+  return CONTAINER_LABELS[container ?? 'mp4'];
+}
+
+/** Whether a name or path is an image sequence result: a `.frames` folder. */
+export function isSequenceName(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && name.slice(dot + 1).toLowerCase() === 'frames';
+}
+
+/**
+ * What the status bar's two buttons for a finished result say: a sequence is a folder, so it is
+ * opened as one and shown in the file manager (`Finder`); a file keeps Open and Reveal.
+ */
+export function resultActionLabels(
+  path: string,
+  fileManager: string,
+): { open: string; reveal: string } {
+  return isSequenceName(path)
+    ? { open: 'Open folder', reveal: `Show in ${fileManager}` }
+    : { open: 'Open', reveal: 'Reveal' };
+}
+
+/**
+ * The Container list: MP4 and MKV everywhere, MOV where the system codecs or an FFmpeg write
+ * it, Image sequence where the engine lists it (a stored choice stays listed either way).
+ */
 export function containerChoices(
   capabilities?: CapabilityInfo | null,
   current?: VideoContainer,
+  features: readonly string[] = [],
 ): { value: VideoContainer; label: string }[] {
-  const values: VideoContainer[] = movAvailable(capabilities)
-    ? [...EVERYWHERE_CONTAINERS, 'mov']
-    : EVERYWHERE_CONTAINERS;
+  const values: VideoContainer[] = [
+    ...EVERYWHERE_CONTAINERS,
+    ...(movAvailable(capabilities) || ffmpegWritesProres(capabilities) ? (['mov'] as const) : []),
+    ...(features.includes(SEQUENCE_OUTPUT_FEATURE) ? (['sequence'] as const) : []),
+  ];
   return withCurrent(values, current).map((value) => ({ value, label: CONTAINER_LABELS[value] }));
 }
 
-/** The codecs a container holds. MOV: HEVC or ProRes; MP4 and MKV keep the usual choices. */
-export function codecsForContainer(container: VideoContainer): VideoCodec[] {
-  return container === 'mov' ? MOV_CODECS : ['auto', 'av1', 'vp9', 'ffv1', 'h264', 'hevc'];
+/**
+ * The codecs a container holds. MOV: HEVC and ProRes where the system codecs write them, and
+ * ProRes 422 HQ where they or an FFmpeg do. Image sequence: PNG and TIFF, 16-bit. MP4 and MKV
+ * keep the usual choices.
+ */
+export function codecsForContainer(
+  container: VideoContainer,
+  capabilities?: CapabilityInfo | null,
+): VideoCodec[] {
+  if (container === 'sequence') return SEQUENCE_CODECS;
+  if (container !== 'mov') return ['auto', 'av1', 'vp9', 'ffv1', 'h264', 'hevc'];
+  const system = movAvailable(capabilities);
+  const list: VideoCodec[] = [
+    ...(system ? MOV_CODECS : []),
+    ...(system || ffmpegWritesProres(capabilities) ? (['prores_hq'] as const) : []),
+  ];
+  // A stored MOV on a computer that cannot write it still lists what it held.
+  return list.length > 0 ? list : MOV_CODECS;
 }
 
 /**
  * Choosing a container moves the codec to one it holds. Both settings change in one
- * update: the host rejects a pair such as MOV with AV1.
+ * update: the host rejects a pair such as MOV with AV1. Image sequence takes PNG 16-bit, and
+ * leaving it, or a ProRes, goes to Automatic.
  */
-export function containerPatch(container: VideoContainer, codec: VideoCodec): Partial<UiSettings> {
-  if (container === 'mov') {
-    return MOV_CODECS.includes(codec)
+export function containerPatch(
+  container: VideoContainer,
+  codec: VideoCodec,
+  holds: readonly VideoCodec[] = MOV_CODECS,
+): Partial<UiSettings> {
+  if (container === 'sequence') {
+    return SEQUENCE_CODECS.includes(codec)
       ? { video_container: container }
-      : { video_container: container, video_codec: 'hevc' };
+      : { video_container: container, video_codec: 'png16' };
   }
-  return codec === 'prores'
+  if (container === 'mov') {
+    return [...MOV_CODECS, 'prores_hq'].includes(codec)
+      ? { video_container: container }
+      : { video_container: container, video_codec: holds.includes('hevc') ? 'hevc' : holds[0] };
+  }
+  return codec === 'prores' || codec === 'prores_hq' || SEQUENCE_CODECS.includes(codec)
     ? { video_container: container, video_codec: 'auto' }
     : { video_container: container };
 }
@@ -150,9 +215,11 @@ export function codecPatch(codec: VideoCodec, bitDepth: 8 | 10 = 8): Partial<UiS
   const patch: Partial<UiSettings> =
     codec === 'ffv1'
       ? { video_codec: codec, video_container: 'mkv' }
-      : codec === 'prores'
+      : codec === 'prores' || codec === 'prores_hq'
         ? { video_codec: codec, video_container: 'mov' }
-        : { video_codec: codec };
+        : codec === 'png16' || codec === 'tiff16'
+          ? { video_codec: codec, video_container: 'sequence' }
+          : { video_codec: codec };
   return eight ? { ...patch, video_bit_depth: 8 } : patch;
 }
 

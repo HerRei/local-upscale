@@ -5,6 +5,10 @@ import {
   bitDepthState,
   codecsForContainer,
   containerChoices,
+  containerLabel,
+  SEQUENCE_OUTPUT_FEATURE,
+  isSequenceName,
+  resultActionLabels,
   containerPatch,
   codecPatch,
   highDepthBlocks,
@@ -162,11 +166,17 @@ describe('DNG output', () => {
 });
 
 describe('video containers and codecs', () => {
-  it('offer MOV only with the macOS ProRes and MOV encoders', () => {
+  it('offer MOV only with the macOS ProRes and MOV encoders, or an FFmpeg for ProRes 422 HQ', () => {
     expect(containerChoices(mac).map((choice) => choice.value)).toEqual(['mp4', 'mkv', 'mov']);
-    for (const capabilities of [base, linuxWithFfmpeg, undefined]) {
+    for (const capabilities of [base, undefined]) {
       expect(containerChoices(capabilities).map((choice) => choice.value)).toEqual(['mp4', 'mkv']);
     }
+    // An FFmpeg writes ProRes 422 HQ into MOV where the system codecs are missing.
+    expect(containerChoices(linuxWithFfmpeg).map((choice) => choice.value)).toEqual([
+      'mp4',
+      'mkv',
+      'mov',
+    ]);
     const withoutProres: CapabilityInfo = {
       ...mac,
       media: {
@@ -189,6 +199,49 @@ describe('video containers and codecs', () => {
     expect(codecsForContainer('mp4')).not.toContain('prores');
   });
 
+  it('ProRes 422 HQ is listed in MOV when the system codecs or an FFmpeg offer it', () => {
+    expect(codecsForContainer('mov', mac)).toEqual(['hevc', 'prores', 'prores_hq']);
+    expect(codecsForContainer('mov', linuxWithFfmpeg)).toEqual(['prores_hq']);
+    expect(codecsForContainer('mov', base)).toEqual(['hevc', 'prores']);
+    expect(codecsForContainer('mp4', mac)).not.toContain('prores_hq');
+  });
+
+  it('Image sequence lists PNG 16-bit and TIFF 16-bit and nothing else', () => {
+    expect(codecsForContainer('sequence')).toEqual(['png16', 'tiff16']);
+    expect(codecsForContainer('sequence', mac)).toEqual(['png16', 'tiff16']);
+  });
+
+  it('Image sequence is offered where the engine lists the feature, or when it is stored', () => {
+    expect(SEQUENCE_OUTPUT_FEATURE).toBe('video_sequence_output');
+    const values = (features: string[], current?: 'sequence') =>
+      containerChoices(base, current, features).map((choice) => choice.value);
+    expect(values([SEQUENCE_OUTPUT_FEATURE])).toEqual(['mp4', 'mkv', 'sequence']);
+    expect(values([])).toEqual(['mp4', 'mkv']);
+    expect(values([], 'sequence')).toEqual(['mp4', 'mkv', 'sequence']);
+    expect(containerChoices(mac, undefined, [SEQUENCE_OUTPUT_FEATURE]).map((c) => c.value)).toEqual(
+      ['mp4', 'mkv', 'mov', 'sequence'],
+    );
+    expect(
+      containerChoices(base, undefined, [SEQUENCE_OUTPUT_FEATURE]).find(
+        (choice) => choice.value === 'sequence',
+      )?.label,
+    ).toBe('Image sequence');
+  });
+
+  it('names a container as the Output line writes it', () => {
+    expect(containerLabel('mp4')).toBe('MP4');
+    expect(containerLabel('sequence')).toBe('Image sequence');
+    expect(containerLabel(undefined)).toBe('MP4');
+  });
+
+  it('knows an image sequence result by its .frames folder name', () => {
+    expect(isSequenceName('clip_x4.frames')).toBe(true);
+    expect(isSequenceName('/Users/me/clip_x4.FRAMES')).toBe(true);
+    expect(isSequenceName('clip.mp4')).toBe(false);
+    expect(isSequenceName('frames')).toBe(false);
+    expect(isSequenceName('')).toBe(false);
+  });
+
   it('change both settings together so the host never sees a pair it rejects', () => {
     expect(containerPatch('mov', 'auto')).toEqual({ video_container: 'mov', video_codec: 'hevc' });
     expect(containerPatch('mov', 'av1')).toEqual({ video_container: 'mov', video_codec: 'hevc' });
@@ -206,6 +259,38 @@ describe('video containers and codecs', () => {
     expect(codecPatch('ffv1')).toEqual({ video_codec: 'ffv1', video_container: 'mkv' });
     expect(codecPatch('prores')).toEqual({ video_codec: 'prores', video_container: 'mov' });
     expect(codecPatch('hevc')).toEqual({ video_codec: 'hevc' });
+  });
+
+  it('choosing Image sequence moves the format to PNG 16-bit in one update, and leaving it to Automatic', () => {
+    expect(containerPatch('sequence', 'av1')).toEqual({
+      video_container: 'sequence',
+      video_codec: 'png16',
+    });
+    expect(containerPatch('sequence', 'tiff16')).toEqual({ video_container: 'sequence' });
+    expect(containerPatch('mp4', 'png16')).toEqual({ video_container: 'mp4', video_codec: 'auto' });
+    expect(containerPatch('mkv', 'tiff16')).toEqual({
+      video_container: 'mkv',
+      video_codec: 'auto',
+    });
+    expect(containerPatch('mov', 'png16')).toEqual({ video_container: 'mov', video_codec: 'hevc' });
+  });
+
+  it('choosing PNG or TIFF 16-bit, or ProRes 422 HQ, moves the container with it', () => {
+    expect(codecPatch('png16')).toEqual({ video_codec: 'png16', video_container: 'sequence' });
+    expect(codecPatch('tiff16')).toEqual({ video_codec: 'tiff16', video_container: 'sequence' });
+    expect(codecPatch('prores_hq')).toEqual({ video_codec: 'prores_hq', video_container: 'mov' });
+    expect(containerPatch('mp4', 'prores_hq')).toEqual({
+      video_container: 'mp4',
+      video_codec: 'auto',
+    });
+    expect(containerPatch('mov', 'prores_hq')).toEqual({ video_container: 'mov' });
+  });
+
+  it('MOV without HEVC falls to the first codec it holds', () => {
+    expect(containerPatch('mov', 'auto', ['prores_hq'])).toEqual({
+      video_container: 'mov',
+      video_codec: 'prores_hq',
+    });
   });
 });
 
@@ -361,5 +446,21 @@ describe('Bit depth', () => {
     });
     expect(codecPatch('h264', 8)).toEqual({ video_codec: 'h264' });
     expect(codecPatch('hevc', 10)).toEqual({ video_codec: 'hevc' });
+  });
+});
+
+describe('the actions of a sequence result', () => {
+  it('a sequence offers Open folder and Show in the file manager, other results keep Open and Reveal', () => {
+    expect(resultActionLabels('/out/clip_x4.frames', 'Finder')).toEqual({
+      open: 'Open folder',
+      reveal: 'Show in Finder',
+    });
+    expect(resultActionLabels('/out/clip_x4.frames', 'the file manager').reveal).toBe(
+      'Show in the file manager',
+    );
+    expect(resultActionLabels('/out/clip_x4.mp4', 'Finder')).toEqual({
+      open: 'Open',
+      reveal: 'Reveal',
+    });
   });
 });

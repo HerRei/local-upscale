@@ -1,7 +1,7 @@
 import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
 import type { PlanState } from './jobPlanClient';
-import { imageQualityName, isRawName } from './outputFormats';
+import { containerLabel, imageQualityName, isRawName } from './outputFormats';
 import type { ChangedPick } from './picks';
 import {
   ALPHA_FORMAT_NOTE,
@@ -115,10 +115,16 @@ export function outputSummary(
 ): string {
   const folder = options.includeFolder === false ? '' : outputFolderName(settings.output_directory);
   if (settings.task === 'video') {
-    const container = (settings.video_container ?? 'mp4').toUpperCase();
+    const container = containerLabel(settings.video_container);
     const codec = settings.video_codec ?? 'auto';
     const codecName = VIDEO_CODEC_NAMES[codec] ?? codec.toUpperCase();
-    const crf = codec === 'ffv1' || codec === 'prores' ? '' : `CRF ${settings.video_crf}`;
+    const crf =
+      codec === 'ffv1' ||
+      codec === 'prores' ||
+      codec === 'prores_hq' ||
+      settings.video_container === 'sequence'
+        ? ''
+        : `CRF ${settings.video_crf}`;
     const hdr = options.preservingHdr ? 'HDR' : '';
     const audio = options.audioDisabled
       ? ''

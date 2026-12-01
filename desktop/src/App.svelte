@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { detectPlatform } from './lib/platform';
+  import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
+  import { isSequenceName, resultActionLabels } from './lib/outputFormats';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
   import { DownloadRun } from './lib/downloadSummary';
   import { modelDisplayName, modelDownloadSize } from './lib/modelNames';
@@ -1582,6 +1583,15 @@
   $: videoResult = videoHistory?.results.find(
     (row) => row.job_id === videoChoice.showing && row.available,
   );
+  // A video result written as an image sequence is shown by its first frame.
+  $: sequenceNote =
+    selectedMedia?.kind === 'video' &&
+    videoChoice.showing !== ORIGINAL &&
+    videoResult &&
+    isSequenceName(videoResult.output_name)
+      ? 'An image sequence is shown by its first frame.'
+      : '';
+  $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()));
   $: selectedOutputPath =
     selectedMedia?.kind === 'video'
       ? selectedMedia.id === activeJobMediaId && !videoChoice.pinned
@@ -6416,7 +6426,7 @@
           referenceUnfinished={shownView.referenceUnfinished}
           videoFps={(completedVideoOutput && videoResult?.output_fps) || selectedMedia?.fps || 0}
           loadingLabel={pairLoadingLabel}
-          {comparisonNote}
+          comparisonNote={comparisonNote || sequenceNote}
           showLiveTiles={selectedMedia?.kind === 'video' ? !videoChoice.pinned : !choice.pinned}
           comparisonError={selectedComparisonError}
           {completedVideoOutput}
@@ -6599,13 +6609,13 @@
           title={`Show ${selectedOutputName} in its folder`}
           on:click={() =>
             attempt('Could not show the result', () => api.revealResult(selectedOutputPath))}
-          >Reveal</button
+          >{resultActions.reveal}</button
         ><button
           class="button"
           title={`Open ${selectedOutputName}`}
           on:click={() =>
             attempt('Could not open the result', () => api.openResult(selectedOutputPath))}
-          >Open</button
+          >{resultActions.open}</button
         ><button
           class="button"
           title="Add this result to Inputs so it can be processed again"

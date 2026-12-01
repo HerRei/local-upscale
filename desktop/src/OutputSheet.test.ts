@@ -353,10 +353,10 @@ describe('Format limits', () => {
 });
 
 describe('MOV video output', () => {
-  it('lists only HEVC and ProRes for MOV and switches the pair together', async () => {
+  it('lists only HEVC and the ProRes codecs for MOV and switches the pair together', async () => {
     const update = renderSheet({ task: 'video', video_container: 'mov', video_codec: 'hevc' }, mac);
     expect(options('Container')).toEqual(['mp4', 'mkv', 'mov']);
-    expect(options('Video format')).toEqual(['hevc', 'prores']);
+    expect(options('Video format')).toEqual(['hevc', 'prores', 'prores_hq']);
     await fireEvent.change(screen.getByLabelText('Video format'), { target: { value: 'prores' } });
     expect(update).toHaveBeenLastCalledWith({ video_codec: 'prores', video_container: 'mov' });
     await fireEvent.change(screen.getByLabelText('Container'), { target: { value: 'mp4' } });
@@ -374,6 +374,88 @@ describe('MOV video output', () => {
     renderSheet({ task: 'video', video_container: 'mp4', video_codec: 'av1' }, base);
     expect(options('Container')).toEqual(['mp4', 'mkv']);
     expect(options('Video format')).not.toContain('prores');
+  });
+});
+
+describe('Image sequence and ProRes 422 HQ output', () => {
+  const FEATURES = ['video_sequence_output'];
+  const video = (patch: Partial<UiSettings> = {}) => ({
+    task: 'video' as const,
+    video_container: 'mp4' as const,
+    video_codec: 'av1' as const,
+    ...patch,
+  });
+  const labels = (label: string) =>
+    Array.from(screen.getByLabelText(label).querySelectorAll('option')).map(
+      (option) => option.textContent,
+    );
+
+  it('Image sequence is a Container option where the engine lists it', () => {
+    renderSheet(video(), base, { features: FEATURES });
+    expect(labels('Container')).toEqual(['MP4', 'MKV', 'Image sequence']);
+    cleanup();
+    renderSheet(video(), base, { features: [] });
+    expect(labels('Container')).toEqual(['MP4', 'MKV']);
+  });
+
+  it('choosing it writes PNG 16-bit in the same update, and leaving it writes Automatic', async () => {
+    const update = renderSheet(video(), base, { features: FEATURES });
+    await fireEvent.change(screen.getByLabelText('Container'), { target: { value: 'sequence' } });
+    expect(update).toHaveBeenLastCalledWith({ video_container: 'sequence', video_codec: 'png16' });
+    cleanup();
+    const back = renderSheet(video({ video_container: 'sequence', video_codec: 'tiff16' }), base, {
+      features: FEATURES,
+    });
+    await fireEvent.change(screen.getByLabelText('Container'), { target: { value: 'mp4' } });
+    expect(back).toHaveBeenLastCalledWith({ video_container: 'mp4', video_codec: 'auto' });
+  });
+
+  it('lists PNG 16-bit and TIFF 16-bit and nothing else for it, with no quality slider', () => {
+    renderSheet(video({ video_container: 'sequence', video_codec: 'png16' }), base, {
+      features: FEATURES,
+    });
+    expect(labels('Video format')).toEqual(['PNG 16-bit', 'TIFF 16-bit']);
+    expect(document.getElementById('crf')).toBeNull();
+  });
+
+  it('the Container tip describes the sequence only where it is listed', () => {
+    renderSheet(video(), base, { features: FEATURES });
+    expect(document.getElementById('help-container')?.textContent).toContain(
+      ' Image sequence writes one 16-bit picture per frame into a folder, with the sound beside it as WAV, for editing programs.',
+    );
+    cleanup();
+    renderSheet(video(), base, { features: [] });
+    expect(document.getElementById('help-container')?.textContent).not.toContain('Image sequence');
+  });
+
+  it('ProRes 422 HQ is listed in MOV with its suffix, and has no quality slider', () => {
+    renderSheet(video({ video_container: 'mov', video_codec: 'prores_hq' }), mac, {
+      features: [],
+    });
+    expect(labels('Video format')).toEqual([
+      'HEVC · via macOS',
+      'Apple ProRes 422 · via macOS',
+      'Apple ProRes 422 HQ · 10-bit · via macOS',
+    ]);
+    expect(document.getElementById('crf')).toBeNull();
+  });
+
+  it('Apple ProRes 422 has no quality slider either', () => {
+    renderSheet(video({ video_container: 'mov', video_codec: 'prores' }), mac);
+    expect(document.getElementById('crf')).toBeNull();
+  });
+
+  it('the quality slider stays for the codecs that use it', () => {
+    renderSheet(video(), base);
+    expect(document.getElementById('crf')).not.toBeNull();
+  });
+
+  it('choosing ProRes 422 HQ writes it with the MOV container', async () => {
+    const update = renderSheet(video({ video_container: 'mov', video_codec: 'hevc' }), mac);
+    await fireEvent.change(screen.getByLabelText('Video format'), {
+      target: { value: 'prores_hq' },
+    });
+    expect(update).toHaveBeenLastCalledWith({ video_codec: 'prores_hq', video_container: 'mov' });
   });
 });
 
@@ -494,6 +576,28 @@ describe('Bit depth row', () => {
   it('a photo has no Bit depth row', () => {
     renderSheet({ task: 'upscale' }, mac, { features: FEATURES });
     expect(row()).toBeNull();
+  });
+});
+
+describe('the Output line of a sequence and ProRes 422 HQ', () => {
+  const settings = {
+    ...demoSnapshot().settings,
+    task: 'video' as const,
+    video_crf: 18,
+    output_directory: '/Users/hermes/Desktop',
+  };
+  it('reads Image sequence · PNG 16-bit · folder', () => {
+    expect(outputSummary({ ...settings, video_container: 'sequence', video_codec: 'png16' })).toBe(
+      'Image sequence · PNG 16-bit · Desktop',
+    );
+    expect(outputSummary({ ...settings, video_container: 'sequence', video_codec: 'tiff16' })).toBe(
+      'Image sequence · TIFF 16-bit · Desktop',
+    );
+  });
+  it('has no quality for ProRes 422 HQ', () => {
+    expect(outputSummary({ ...settings, video_container: 'mov', video_codec: 'prores_hq' })).toBe(
+      'MOV · ProRes 422 HQ · Desktop',
+    );
   });
 });
 

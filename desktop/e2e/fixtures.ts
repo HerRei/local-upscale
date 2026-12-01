@@ -6,6 +6,7 @@ const FEATURES = [
   'image_dehalo',
   'image_sharpen',
   'video_high_depth_sdr',
+  'video_sequence_output',
 ];
 const QUICK = 'localsr_quick_x4_v1';
 

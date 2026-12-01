@@ -294,3 +294,38 @@ test.describe('Bit depth', () => {
     );
   });
 });
+
+test.describe('Image sequence output', () => {
+  test('choosing it writes PNG 16-bit, drops the quality slider and the Output line names it', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...videoScenario,
+      worker: 'ready',
+      settings: { ...videoScenario.settings, video_interpolation: 'off' },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    await expect(page.locator('#crf')).toHaveCount(1);
+    await page.locator('#container').selectOption('sequence');
+    const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { video_container: string; video_codec: string };
+    };
+    expect(saved.settings.video_container).toBe('sequence');
+    expect(saved.settings.video_codec).toBe('png16');
+    await expect(page.locator('#video-codec option')).toHaveText(['PNG 16-bit', 'TIFF 16-bit']);
+    await expect(page.locator('#crf')).toHaveCount(0);
+    // 16-bit by its name: the Bit depth row is not shown, and the line has no CRF.
+    await expect(page.getByRole('radiogroup', { name: 'Bit depth' })).toHaveCount(0);
+    await expect(page.locator('.foot-output')).toContainText('Image sequence · PNG 16-bit');
+    await expect(page.locator('.foot-output')).not.toContainText('CRF');
+    // Leaving it goes back to Automatic.
+    await page.locator('#container').selectOption('mp4');
+    const back = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { video_container: string; video_codec: string };
+    };
+    expect(back.settings.video_codec).toBe('auto');
+    await expect(page.locator('#crf')).toHaveCount(1);
+  });
+});
