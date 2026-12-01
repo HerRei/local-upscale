@@ -250,6 +250,12 @@ export const scratched: Scenario = {
   },
 };
 
+/** `scratched` on an engine that finds marks by itself: a search finds 312. */
+export const dusty: Scenario = {
+  ...scratched,
+  features: [...(scratched.features ?? []), 'dust_find'],
+};
+
 /**
  * `scratched` on an engine that fills the wider marks with MI-GAN, which is not downloaded: the
  * first start with a painted photo fetches it. The plan wants its 28 MB, and the patch's chip

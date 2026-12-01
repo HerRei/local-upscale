@@ -94,7 +94,7 @@
   <button
     type="button"
     class="paint-action"
-    title="Take every mark off this photo"
+    title="Take your paint off this photo"
     disabled={!canClear}
     on:click={onClear}>Clear</button
   >

@@ -123,6 +123,14 @@
     withStepStage,
   } from './lib/stepRows';
   import {
+    answerSearch,
+    DEFAULT_SENSITIVITY,
+    failSearch,
+    idleSearches,
+    searchOf,
+    startSearch,
+  } from './lib/foundMarks';
+  import {
     fillBlock,
     paintedSteps,
     REMOVE_STEP,
@@ -5013,8 +5021,66 @@
     paintTargets.set(key, { target, id });
   }
 
+  // Find marks (`dust_find`). The search of a photo is the window's state per photo for the
+  // session; paint made while it runs is sent after its answer.
+  let searches = idleSearches();
+  let findSensitivity = DEFAULT_SENSITIVITY;
+  let answeredSearches = new Set<string>();
+  const heldSaves = new Set<string>();
+  $: findOffered = Boolean(snapshot.engine?.features.includes('dust_find'));
+  $: openSearch = selectedImage ? searchOf(searches, selectedImage.id) : searchOf(searches, '');
+
+  async function findMarksOpen(): Promise<void> {
+    const photo = selectedImage;
+    if (!photo || searchOf(searches, photo.id).status === 'searching') return;
+    const id = photo.id;
+    searches = startSearch(searches, id);
+    try {
+      const answer = await api.findMarks(id, findSensitivity);
+      searches = answerSearch(searches, id, answer);
+      answeredSearches = new Set(answeredSearches).add(id);
+      await refresh();
+    } catch (error) {
+      searches = failSearch(searches, id, String(error).replace(/^Error: /, ''));
+    }
+    // What was painted while it looked goes to the host now.
+    const waiting = [...heldSaves].filter((key) => key.endsWith(`|${id}`));
+    for (const key of waiting) {
+      heldSaves.delete(key);
+      const entry = paintTargets.get(key);
+      if (entry) void savePaint(entry.target, entry.id);
+    }
+  }
+
+  async function stopFind(): Promise<void> {
+    try {
+      await api.cancelFindMarks();
+    } catch (error) {
+      showModal('Could not stop the search', String(error));
+    }
+  }
+
+  async function clearFound(): Promise<void> {
+    const photo = selectedImage;
+    if (!photo) return;
+    try {
+      await api.clearFoundMarks(photo.id);
+      await refresh();
+    } catch (error) {
+      showModal('Could not take the marks off', String(error));
+    }
+  }
+
   async function savePaint(target: PaintTarget, id: string): Promise<void> {
     const key = paintKey(target, id);
+    // The host takes no paint while it looks for marks on this photo: the strokes wait for it.
+    if (searchOf(searches, id).status === 'searching') {
+      clearTimeout(paintSaves.get(key));
+      paintSaves.delete(key);
+      heldSaves.add(key);
+      paintTargets.set(key, { target, id });
+      return;
+    }
     clearTimeout(paintSaves.get(key));
     paintSaves.delete(key);
     paintTargets.delete(key);
@@ -6509,6 +6575,17 @@
           onPaint={paintChanged}
           onPaintSize={(size) => (paintBrush = size)}
           onPaintDone={() => void endPainting(true)}
+          {findOffered}
+          findFound={selectedImage?.repair_found ?? 0}
+          findStatus={openSearch.status}
+          findMany={openSearch.many}
+          findMessage={openSearch.message}
+          findSearched={selectedImage ? answeredSearches.has(selectedImage.id) : false}
+          {findSensitivity}
+          onFindSensitivity={(value) => (findSensitivity = value)}
+          onFind={() => void findMarksOpen()}
+          onStopFind={() => void stopFind()}
+          onClearFound={() => void clearFound()}
           {removeMethod}
           removeBlocked={removeFillBlocked}
           onRemoveMethod={chooseRemoveMethod}

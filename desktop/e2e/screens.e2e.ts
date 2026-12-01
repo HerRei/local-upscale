@@ -12,6 +12,7 @@ import {
   glassMid,
   grainy,
   kandinsky,
+  dusty,
   kandinskyMid,
   lettered,
   noisyClip,
@@ -217,6 +218,25 @@ test.describe('screens @visual', () => {
     await page.mouse.move(0, 0);
     await shoot(page, 'panel-remove');
   });
+
+  for (const many of [false, true]) {
+    test(`Find marks: the popover after a search${many ? ' with many marks' : ''}`, async ({
+      page,
+    }) => {
+      await openApp(page, many ? { ...dusty, dust: { count: 900, many: true } } : dusty);
+      await showPane(page, 'enhance');
+      await page.getByRole('button', { name: 'Not now' }).click();
+      await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
+      await page.locator('.fix-value[data-paints="repair"]').click();
+      await page.getByRole('button', { name: /^Find…/ }).click();
+      await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+      await expect(page.getByRole('button', { name: /^\d+ found/ })).toBeVisible();
+      // The pointer leaves the viewer, and its zoom bar fades out before the picture is taken.
+      await page.mouse.move(0, 0, { steps: 8 });
+      await expect(page.locator('.zoom-hud')).not.toHaveClass(/shown/);
+      await shoot(page, many ? 'paint-find-many' : 'paint-find');
+    });
+  }
 
   test('plan with Stabilise, the band in the viewer', async ({ page }) => {
     await openApp(page, shaky);

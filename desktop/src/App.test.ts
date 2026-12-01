@@ -259,6 +259,18 @@ const api = vi.hoisted(() => ({
   ),
   openResult: vi.fn(async () => undefined),
   importImageSequence: vi.fn(async (_firstFrame: boolean) => undefined),
+  findMarks: vi.fn(
+    async (_id: string, _sensitivity: number): Promise<import('./lib/types').FoundSummary> => ({
+      count: 0,
+      marks: [],
+      seconds: 0,
+      rev: 0,
+      marks_per_megapixel: 0,
+      many: false,
+    }),
+  ),
+  cancelFindMarks: vi.fn(async () => undefined),
+  clearFoundMarks: vi.fn(async (_id: string) => undefined),
   setImageSequenceFps: vi.fn(async (_mediaId: string, _fps: number | null) => undefined),
   openUserGuide: vi.fn(async () => undefined),
   useResultAsInput: vi.fn(async (): Promise<string> => 'new-input'),
@@ -1422,6 +1434,8 @@ beforeEach(() => {
   api.takeLaunchIntents.mockResolvedValue([]);
   api.chooseMediaFolder.mockReset().mockResolvedValue(null);
   api.importImageSequence.mockReset().mockResolvedValue(undefined);
+  api.cancelFindMarks.mockReset().mockResolvedValue(undefined);
+  api.clearFoundMarks.mockReset().mockResolvedValue(undefined);
   api.setImageSequenceFps.mockReset().mockResolvedValue(undefined);
   api.requestImageComparison.mockReset().mockResolvedValue(undefined);
   api.listMediaResults.mockReset().mockImplementation(async (id: string) => historyOf(id, []));
@@ -17937,5 +17951,188 @@ describe('Remove objects', () => {
     expect(api.getStepStrokes).toHaveBeenCalledWith('photo', 'remove');
     // One target at a time: nothing of Remove objects went to Dust & scratches.
     expect(api.setStepStrokes).not.toHaveBeenCalled();
+  });
+});
+
+describe('Find marks', () => {
+  const answer = (count: number, many = false) => ({
+    count,
+    marks: [],
+    seconds: 1,
+    rev: 2,
+    marks_per_megapixel: many ? 40 : 0.3,
+    many,
+  });
+  function dustSnapshot(found = 0, listed = true, painted = 0): AppSnapshot {
+    const snapshot = readySnapshot([
+      {
+        ...image('photo', true),
+        repair_marks: found + painted,
+        repair_found: found,
+        repair_rev: 1,
+      },
+    ]);
+    snapshot.engine!.features.push('image_repair', 'stage_params_and_masks');
+    if (listed) snapshot.engine!.features.push('dust_find');
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 2,
+      step_stages: [{ step: 'repair' }],
+    });
+    return snapshot;
+  }
+  const trigger = () =>
+    screen.queryByRole('button', {
+      name: /^(Find…|\d+ found|Looking…)/,
+    }) as HTMLButtonElement | null;
+  const toolbar = () => screen.queryByRole('toolbar', { name: 'Dust & scratches' });
+  const popover = () => screen.getByRole('group', { name: 'Find marks' });
+
+  async function painting(snapshot: AppSnapshot) {
+    const user = await mountWith(snapshot);
+    await user.click(
+      document.querySelector<HTMLButtonElement>('.fix-value[data-paints="repair"]')!,
+    );
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    return user;
+  }
+
+  it('Find… is absent without dust_find', async () => {
+    await painting(dustSnapshot(0, false));
+    expect(trigger()).toBeNull();
+    expect(within(toolbar()!).getByRole('button', { name: 'Undo' })).toBeTruthy();
+  });
+
+  it('Find marks calls the command with 0.35 and the trigger reads 312 found', async () => {
+    const user = await painting(dustSnapshot());
+    expect(trigger()!.textContent?.trim()).toBe('Find…');
+    api.findMarks.mockImplementationOnce(async () => {
+      api.refreshSnapshot.mockResolvedValue(structuredClone(dustSnapshot(312)));
+      return answer(312);
+    });
+    await user.click(trigger()!);
+    await user.click(within(popover()).getByRole('button', { name: 'Find marks' }));
+    await waitFor(() => expect(api.findMarks).toHaveBeenLastCalledWith('photo', 0.35));
+    await waitFor(() => expect(trigger()!.textContent?.trim()).toBe('312 found'));
+    expect(within(popover()).getByRole('button', { name: 'Find again' })).toBeTruthy();
+    expect(within(popover()).getByText('312 found')).toBeTruthy();
+  });
+
+  it('Thorough then Find again sends 0.6', async () => {
+    const user = await painting(dustSnapshot(312));
+    await user.click(trigger()!);
+    await user.click(within(popover()).getByRole('radio', { name: 'Thorough' }));
+    expect(api.findMarks).not.toHaveBeenCalled();
+    await user.click(within(popover()).getByRole('button', { name: /^Find/ }));
+    await waitFor(() => expect(api.findMarks).toHaveBeenLastCalledWith('photo', 0.6));
+  });
+
+  it('the busy line replaces the button and Stop cancels, returning to the state before', async () => {
+    let fail: (error: string) => void = () => undefined;
+    api.findMarks.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (fail = reject as (error: string) => void)),
+    );
+    const user = await painting(dustSnapshot(5));
+    await user.click(trigger()!);
+    await user.click(within(popover()).getByRole('button', { name: 'Find again' }));
+    expect(await within(popover()).findByText('Looking for marks…')).toBeTruthy();
+    expect(within(popover()).queryByRole('button', { name: /^Find/ })).toBeNull();
+    expect(trigger()!.textContent?.trim()).toBe('Looking…');
+    await user.click(within(popover()).getByRole('button', { name: 'Stop' }));
+    expect(api.cancelFindMarks).toHaveBeenCalledTimes(1);
+    fail('Stopped.');
+    await waitFor(() => expect(trigger()!.textContent?.trim()).toBe('5 found'));
+    expect(within(popover()).queryByRole('alert')).toBeNull();
+    expect(within(popover()).getByRole('button', { name: 'Find again' })).toBeTruthy();
+  });
+
+  it('Esc closes the popover and the search goes on with Looking… on the trigger', async () => {
+    api.findMarks.mockImplementationOnce(() => new Promise(() => undefined));
+    const user = await painting(dustSnapshot());
+    await user.click(trigger()!);
+    await user.click(within(popover()).getByRole('button', { name: 'Find marks' }));
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Find marks' })).toBeNull();
+    expect(toolbar()).toBeTruthy();
+    expect(trigger()!.textContent?.trim()).toBe('Looking…');
+  });
+
+  it('many shows the warning line and the hidden text', async () => {
+    api.findMarks.mockImplementationOnce(async () => {
+      api.refreshSnapshot.mockResolvedValue(structuredClone(dustSnapshot(312)));
+      return answer(312, true);
+    });
+    const user = await painting(dustSnapshot());
+    await user.click(trigger()!);
+    await user.click(within(popover()).getByRole('button', { name: 'Find marks' }));
+    expect(await within(popover()).findByText('Many marks. Check them first.')).toBeTruthy();
+    expect(trigger()!.querySelector('.visually-hidden')?.textContent).toBe(', many');
+  });
+
+  it('Remove found marks calls clear and keeps the paint', async () => {
+    const user = await painting(dustSnapshot(312, true, 2));
+    await user.click(trigger()!);
+    expect(within(popover()).getByText('312 found')).toBeTruthy();
+    await user.click(within(popover()).getByRole('button', { name: 'Remove found marks' }));
+    await waitFor(() => expect(api.clearFoundMarks).toHaveBeenCalledWith('photo'));
+    expect(api.setStepStrokes).not.toHaveBeenCalled();
+    expect(within(toolbar()!).getByRole('button', { name: 'Clear' }).getAttribute('title')).toBe(
+      'Take your paint off this photo',
+    );
+  });
+
+  it('strokes made during a search are saved after the answer', async () => {
+    let resolve: (value: ReturnType<typeof answer>) => void = () => undefined;
+    api.findMarks.mockImplementationOnce(() => new Promise((done) => (resolve = done)));
+    const user = await mountWith(dustSnapshot());
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const picture = await waitFor(() => {
+      const element = document.querySelector<HTMLImageElement>('.source-image');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    Object.defineProperty(picture, 'naturalWidth', { value: 640, configurable: true });
+    Object.defineProperty(picture, 'naturalHeight', { value: 480, configurable: true });
+    await fireEvent.load(picture);
+    await user.click(
+      document.querySelector<HTMLButtonElement>('.fix-value[data-paints="repair"]')!,
+    );
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
+    await user.click(trigger()!);
+    await user.click(within(popover()).getByRole('button', { name: 'Find marks' }));
+    await waitFor(() => expect(api.findMarks).toHaveBeenCalled());
+    await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 400, clientY: 300 });
+    await fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 440, clientY: 300 });
+    await fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 440, clientY: 300 });
+    // Longer than the save delay: nothing reaches the host while it looks.
+    await new Promise((done) => setTimeout(done, 450));
+    expect(api.setStepStrokes).not.toHaveBeenCalled();
+    resolve(answer(4));
+    await waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledTimes(1));
+    expect(api.setStepStrokes.mock.calls[0][1]).toBe('repair');
+    expect(api.setStepStrokes.mock.calls[0][2]).toHaveLength(1);
+  });
+
+  it('a refusal shows the host’s text', async () => {
+    api.findMarks.mockRejectedValueOnce('Marks can be changed when the queue is done.');
+    const user = await painting(dustSnapshot());
+    await user.click(trigger()!);
+    await user.click(within(popover()).getByRole('button', { name: 'Find marks' }));
+    const alert = await within(popover()).findByRole('alert');
+    expect(alert.textContent).toBe('Marks can be changed when the queue is done.');
+    expect(within(popover()).getByRole('button', { name: 'Find marks' })).toBeTruthy();
   });
 });

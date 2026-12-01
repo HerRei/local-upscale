@@ -1765,6 +1765,59 @@ input:focus-visible {
 .paint-action:hover:not(:disabled) {
   background: var(--control-active);
 }
+.find-trigger {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.find-trigger .find-trigger-text.warn {
+  color: var(--warning-text);
+}
+.find-trigger .pop-chevron {
+  margin-left: 4px;
+}
+.find-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.find-busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  color: var(--secondary);
+  font-size: calc(12px * var(--ui-scale));
+}
+.find-busy .link-button {
+  margin-left: auto;
+}
+.find-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--hairline);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: find-spin 0.9s linear infinite;
+}
+@keyframes find-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .find-spinner {
+    animation: none;
+  }
+}
+.find-go {
+  width: 100%;
+  margin-top: 2px;
+}
+.find-count {
+  font-variant-numeric: tabular-nums;
+}
 .paint-action:disabled {
   cursor: default;
   opacity: 0.38;

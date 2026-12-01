@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
-import { objects, ready } from './fixtures';
+import { dusty, objects, ready } from './fixtures';
 
 // A four-step photo job (JPEG, Colour, Noise, 4x) as the engine reports it, against the fake host.
 // Between the steps the viewer keeps the sharpest picture it has; after the job the chips show
@@ -342,4 +342,76 @@ test('painting an object and pressing Done shows 1 area and Remove objects in th
   );
   expect(saved).toContain('remove');
   expect(saved).not.toContain('repair');
+});
+
+const trigger = (page: Page) => page.getByRole('button', { name: /^(Find…|\d+ found|Looking…)/ });
+
+async function dustBar(page: Page, scenario: Parameters<typeof openApp>[1] = dusty) {
+  await openApp(page, scenario);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
+  const value = page.locator('.fix-value[data-paints="repair"]');
+  await expect(value).toHaveText('3 marks');
+  await value.click();
+  const bar = page.getByRole('toolbar', { name: 'Dust & scratches' });
+  await expect(bar).toBeVisible();
+  return { bar, value };
+}
+
+test('Find marks: after a search the Dust & scratches row reads 315 marks', async ({ page }) => {
+  const { bar } = await dustBar(page);
+  await expect(trigger(page)).toHaveText('Find…');
+  await trigger(page).click();
+  await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+  await expect(trigger(page)).toHaveText('312 found');
+  await expect(page.getByText('312 found · 3 painted by you')).toBeVisible();
+  const calls = (await hostCalls(page, 'find_marks')).map((call) => call.args);
+  expect(calls).toEqual([{ mediaId: 'photo-1', sensitivity: 0.35 }]);
+  await page.keyboard.press('Escape');
+  await expect(bar).toBeVisible();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await showPane(page, 'enhance');
+  await expect(page.locator('.fix-value[data-paints="repair"]')).toHaveText('315 marks');
+});
+
+test('Find marks: Thorough then Find again sends 0.6, and many warns', async ({ page }) => {
+  await dustBar(page, { ...dusty, dust: { count: 900, many: true } });
+  await trigger(page).click();
+  await page.getByRole('radio', { name: 'Thorough' }).click();
+  await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+  await expect(page.getByText('Many marks. Check them first.')).toBeVisible();
+  await expect(trigger(page)).toHaveText('900 found, many');
+  await page.getByRole('button', { name: 'Find again' }).click();
+  await expect
+    .poll(async () =>
+      (await hostCalls(page, 'find_marks')).map(
+        (c) => (c.args as { sensitivity: number }).sensitivity,
+      ),
+    )
+    .toEqual([0.6, 0.6]);
+  await page.getByRole('button', { name: 'Remove found marks' }).click();
+  await expect(trigger(page)).toHaveText('Find…');
+});
+
+test('Find marks: the popover is inside the window and the bar keeps ? and Done on its first row', async ({
+  page,
+}) => {
+  await dustBar(page, { ...dusty, dust: { count: 312, delayMs: 800 } });
+  await trigger(page).click();
+  const pop = (await page.locator('.pop').boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(pop.x).toBeGreaterThanOrEqual(0);
+  expect(pop.y).toBeGreaterThanOrEqual(0);
+  expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+  expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+  await page.keyboard.press('Escape');
+  const bar = page.getByRole('toolbar', { name: 'Dust & scratches' });
+  const box = (await bar.boundingBox())!;
+  const done = (await bar.getByRole('button', { name: 'Done' }).boundingBox())!;
+  const help = (await bar.getByRole('button', { name: 'About Dust & scratches' }).boundingBox())!;
+  expect(done.y).toBeLessThan(box.y + 40);
+  expect(help.y).toBeLessThan(box.y + 40);
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
 });

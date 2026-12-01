@@ -5,6 +5,7 @@
   import EmptyStage from './EmptyStage.svelte';
   import CropGuide from './CropGuide.svelte';
   import MaskPaint from './MaskPaint.svelte';
+  import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
   import RemoveFill from './RemoveFill.svelte';
   import FileName from './FileName.svelte';
@@ -26,6 +27,7 @@
     brushLimits,
     commit,
     emptyHistory,
+    paintMarks,
     redo,
     removeTip,
     repairTip,
@@ -200,6 +202,18 @@
   export let removeBlocked: (method: RemoveMethod) => string = () => '';
   export let onRemoveMethod: (method: RemoveMethod) => void = () => {};
   export let removeModelMissing = '';
+  /** Find marks (`dust_find`): the popover of Dust & scratches' bar. */
+  export let findOffered = false;
+  export let findFound = 0;
+  export let findStatus: 'idle' | 'searching' | 'failed' = 'idle';
+  export let findMany = false;
+  export let findSearched = false;
+  export let findMessage = '';
+  export let findSensitivity = 0.35;
+  export let onFindSensitivity: (value: number) => void = () => {};
+  export let onFind: () => void = () => {};
+  export let onStopFind: () => void = () => {};
+  export let onClearFound: () => void = () => {};
   export let videoEngineBusy = false;
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
@@ -1362,6 +1376,8 @@
       onPaintSize(stepBrush(brush, event.key, paintImage));
     } else if (event.key === 'Escape') {
       if (event.defaultPrevented) return false;
+      // An open popover of the bar (Find marks) takes this Escape and closes.
+      if (document.querySelector('.paint-bar .pop')) return false;
       onPaintDone();
     } else {
       return false;
@@ -2069,6 +2085,21 @@
                 ? removeTip(removeModelMissing)
                 : ''}
           >
+            {#if paintTarget.kind === 'repair' && findOffered}
+              <FindMarks
+                found={findFound}
+                painted={paintMarks(paintHistory.strokes)}
+                status={findStatus}
+                many={findMany}
+                searched={findSearched}
+                message={findMessage}
+                sensitivity={findSensitivity}
+                setSensitivity={onFindSensitivity}
+                find={onFind}
+                stop={onStopFind}
+                clearFound={onClearFound}
+              />
+            {/if}
             {#if paintTarget.kind === 'remove'}
               <RemoveFill method={removeMethod} blocked={removeBlocked} choose={onRemoveMethod} />
             {/if}

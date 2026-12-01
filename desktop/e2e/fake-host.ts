@@ -33,6 +33,8 @@ export interface Scenario {
   videoFieldOrder?: 'progressive' | 'tff' | 'bff' | 'unknown';
   /** The fake video's frame rate when it is not the usual one (29.97 for an NTSC tape). */
   videoFps?: number;
+  /** With `dust_find`: what a search of the photo finds (312 marks by default). */
+  dust?: { count?: number; many?: boolean; delayMs?: number; fail?: string };
   /** The fake video is a numbered image sequence (a folder of PNG frames) at 24 fps. */
   imageSequence?: boolean;
   /** Completed 15/60 fps outputs with tiny real playback sources. */
@@ -1971,6 +1973,45 @@ function hostScript(scenario: Scenario): void {
       case 'plugin:path|join':
         return (args.paths as string[]).join('/');
       case 'import_image_sequence':
+        return null;
+      case 'find_marks': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (!media) throw new Error('that photo is no longer in the queue');
+        if (scenario.dust?.fail) throw new Error(scenario.dust.fail);
+        const count = scenario.dust?.count ?? 312;
+        if (scenario.dust?.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, scenario.dust?.delayMs));
+        }
+        // A new search replaces the marks an earlier one found and keeps the person's paint.
+        const own = (media.repair_marks ?? 0) - (media.repair_found ?? 0);
+        media.repair_found = count;
+        media.repair_marks = own + count;
+        media.repair_rev = (media.repair_rev ?? 0) + 1;
+        emit('state-changed', null);
+        return {
+          count,
+          marks: [],
+          seconds: 1.2,
+          rev: media.repair_rev,
+          marks_per_megapixel: scenario.dust?.many ? 40 : 0.3,
+          many: Boolean(scenario.dust?.many),
+        };
+      }
+      case 'cancel_find_marks':
+        return null;
+      case 'clear_found_marks': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (media) {
+          media.repair_marks = (media.repair_marks ?? 0) - (media.repair_found ?? 0);
+          media.repair_found = 0;
+          media.repair_rev = (media.repair_rev ?? 0) + 1;
+          emit('state-changed', null);
+        }
+        return null;
+      }
+      case 'get_found_marks':
+        return [];
+      case 'get_found_mask':
         return null;
       case 'set_image_sequence_fps': {
         // The host stores the override and probes the sequence again: its rate follows it.
