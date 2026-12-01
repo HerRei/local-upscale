@@ -263,37 +263,20 @@ TEXT_DETECTOR_MODEL = CatalogModel(
     commercial_use_status="allowed",
 )
 
-# The slot of LocalSR's own face model (Faces, task `face_recovery`), shaped like the other step
-# models (Low light's HVI-CIDNet): a 1x checkpoint of aligned 512 px face crops that is never a fix,
-# upscaler or preset choice. It is NOT in MODEL_CATALOG: it has no file yet, so no size, digest or
-# download URL, and nothing may list or fetch it. To release it, set `size_bytes`, `sha256`,
-# `download_url`, `license_name` and `source_url` from the exported file and its card, move the
-# entry into MODEL_CATALOG, re-run `scripts/export_desktop_catalog.py`, and record the training
-# data and licence in docs/model-licenses.md (tests/test_faces_catalog.py checks the shape).
-FACE_RECOVERY_SLOT = CatalogModel(
-    model_id="localsr_faces_x1",
-    name="LocalSR Faces",
-    filename="localsr_faces_x1.safetensors",
-    description=(
-        "Restores the faces of a photo for the Faces step. It looks at each face on its own, "
-        "aligned in a 512 px square, and its change is pasted back with the strength you set."
-    ),
-    size_bytes=0,
-    sha256="",
-    download_url="",
-    architecture="NAFNet",
-    native_scale=1,
-    purposes=(ModelPurpose.FACE_RECOVERY,),
-    stage="face_recovery",
-    role="Restores faces in the Faces step",
-    speed_tier=SpeedTier.MEDIUM,
-    recommended_halo=0,
-    source_url="",
-    license_name="",
-    author="LocalSR",
-    preset_eligible=False,
-    commercial_use_status="unclear",
-)
+# The detectors the steps fetch for themselves (see `StepDefinition.downloads`): not models to
+# pick, listed by id so the registry export can name them with their sizes.
+STEP_DOWNLOADS: dict[str, CatalogModel] = {
+    FACE_DETECTOR_MODEL.model_id: FACE_DETECTOR_MODEL,
+    TEXT_DETECTOR_MODEL.model_id: TEXT_DETECTOR_MODEL,
+}
+
+# LocalSR's own face model (Faces, task `face_recovery`) is hosted in the folder `faces/` of
+# the Hugging Face repository HerRei/localsr-models, at the revision of the commit that added
+# the file. Until that is set the catalog's URL names UNSET_REVISION and
+# scripts/check_beta_readiness.py reports a BLOCKING item, so no release ships with the pilot
+# model that stands in for it (the file and its numbers: Notes/070-work/faces/pilot, pilot A).
+UNSET_REVISION = "revision-not-set"
+FACES_MODEL_REVISION = UNSET_REVISION
 
 
 MODEL_CATALOG = (
@@ -1026,6 +1009,42 @@ MODEL_CATALOG = (
         # instead (`LOWLIGHT_CPU_MEMORY` in fixRows.ts).
         vram_estimate_mb=7450,
         preset_eligible=False,
+    ),
+    # PILOT STAND-IN for LocalSR's own face model: the c6 pilot A (NAFNet width 32, 17.1 M
+    # parameters, 4,538 training steps on public-domain portraits and Apache-2.0 synthetic faces),
+    # so the step, its row and its plan can ship and be tested. The file, size, digest, licence line,
+    # card and speed below are the pilot's and are replaced in one commit when the trained model
+    # arrives (docs/model-licenses.md, "Swapping in the trained face model"). It is not hosted:
+    # FACES_MODEL_REVISION is unset, so the download URL points nowhere and the release check refuses.
+    CatalogModel(
+        model_id="localsr_faces_x1",
+        name="LocalSR Faces",
+        filename="localsr_faces_x1.safetensors",
+        description=(
+            "Restores the faces of a photo for the Faces step. It looks at each face on its own, "
+            "aligned in a 512 px square, and its change is pasted back with the strength you set."
+        ),
+        size_bytes=68_510_412,
+        sha256="d4aa1348f8486cd612095d13a80b4fc14cdcfd6a8522e70ae8257a68123ad711",
+        download_url=(
+            "https://huggingface.co/HerRei/localsr-models/resolve/"
+            f"{FACES_MODEL_REVISION}/faces/localsr_faces_x1.safetensors"
+        ),
+        architecture="NAFNet",
+        native_scale=1,
+        purposes=(ModelPurpose.FACE_RECOVERY,),
+        stage="face_recovery",
+        role="Restores faces in the Faces step",
+        speed_tier=SpeedTier.MEDIUM,
+        recommended_halo=0,
+        source_url="https://github.com/HerRei/localsr-models",
+        license_name="CC BY 4.0",
+        author="Hermes Reisner",
+        # Peak driver memory of the pilot on an Apple GPU, fp32, 512 px crops in batches of 4
+        # (the engine's batch off Core ML): 3.4 GB; one crop at a time 1.2 GB (2026-12-01).
+        vram_estimate_mb=3400,
+        preset_eligible=False,
+        commercial_use_status="allowed",
     ),
 )
 

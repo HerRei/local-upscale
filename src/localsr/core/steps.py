@@ -88,6 +88,10 @@ class StepDefinition:
     # A stage's `mask_path` is not a compositing mask: the step's handler reads it itself, as an
     # edit of the mask the step finds on its own (Text), so the job applies no mask blend after it.
     mask_edits_detection: bool = False
+    # Files the step fetches for itself at its first job, by id in
+    # `model_catalog.STEP_DOWNLOADS` (a detector). The export lists them with their sizes so the
+    # window can show them before Start; they are not models to pick.
+    downloads: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -336,19 +340,20 @@ STEPS: tuple[StepDefinition, ...] = (
         # restored by LocalSR's own face model and pasted back as the change only (core/faces).
         # It takes the `grade` phase, since a step of phase `face` is not one a job adds by id
         # (Faces' older fused stage, `face_restore` above, is kept for saved recipes), so a job adds it
-        # by id like Low light and the host places it after the primary. Order 1 makes it the first step
-        # after the main model, which is the order of the Finish list. On a video it runs on every frame,
-        # SDR only (core/faces/video.py).
+        # by id like Low light and the host places it after the primary. Order 2 puts it after Text
+        # (1), which stays the first step after the main model, and before Dehalo and Natural
+        # sharpen. On a video it runs on every frame, SDR only (core/faces/video.py).
         id="faces",
         media=("image", "video"),
         phase="grade",
-        order=1,
+        order=2,
         needs_model=True,
         in_image_pipeline=True,
         label="Faces",
         stage_label="Restoring faces",
         required_feature="image_faces",
         model_task="face_recovery",
+        downloads=("face_landmarker_bundle",),
         parameters=(
             # How much of the model's change reaches the face: 0 leaves it as it is, 1 is the
             # model's whole result (what a request without the parameter gets, as a fix's strength).
@@ -616,15 +621,14 @@ STEPS: tuple[StepDefinition, ...] = (
         # model's by a soft mask and a strength. It runs after the main model and Faces, because
         # the mask must map onto the finished picture; a job without a main model (Same size)
         # has nothing to protect the text from, so the step does nothing there. A stage's
-        # `mask_path` is the user's edit of the detected mask, not a compositing mask. Order 2
-        # puts it before Dehalo and Natural sharpen, which then finish the lettering like the
-        # rest of the picture. Its in-place route (image_job.py `_run_text_in_place`) needs it to
-        # be the first step after the main model, so a job that also ticks Faces (order 1) runs
-        # it through the usual route instead.
+        # `mask_path` is the user's edit of the detected mask, not a compositing mask. Order 1
+        # puts it before Faces (2), Dehalo (3) and Natural sharpen (5), which then work on the
+        # picture with its lettering already protected, and keeps it the first step after the
+        # main model, which its in-place route (image_job.py `_run_text_in_place`) needs.
         id="text",
         media=("image",),
         phase="grade",
-        order=2,
+        order=1,
         needs_model=False,
         supports_mask=True,
         mask_edits_detection=True,
@@ -632,6 +636,7 @@ STEPS: tuple[StepDefinition, ...] = (
         label="Text",
         stage_label="Restoring text",
         required_feature="image_text",
+        downloads=("ppocrv4_text_detector",),
         parameters=(
             # 0 leaves the main model's result in the text, 1 replaces it with the faithful one.
             StepParameter(

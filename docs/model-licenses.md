@@ -134,13 +134,45 @@ Finds and aligns the faces that Faces restores: a BlazeFace short-range detector
   0.4.2 as `SCUNet` (17.9M parameters), finite 64×64 output at native 1× on CPU. The GAN variant
   was not added: same license and size, but it invents texture and duplicates the slot.
 
+### LocalSR Faces (`localsr_faces_x1`), pilot stand-in
+
+Restores the faces of a photo for the Faces step: each face is aligned to a 512 px square, restored
+and pasted back as the change only. **This entry is the pilot model, not the trained one.** It is
+listed so that the step, its row and its plan ship and can be tested; the release check
+(`scripts/check_beta_readiness.py`, item `hosted-faces-model`) refuses to ship while
+`FACES_MODEL_REVISION` in `src/localsr/core/model_catalog.py` is unset, which it is until the
+trained model is hosted. The file is not hosted anywhere yet.
+
+- File: `faces_a_nafnet32_pilot.safetensors` (pilot A of the training session: NAFNet width 32,
+  17,111,907 parameters, 4,538 training steps), `68,510,412` bytes, SHA-256
+  `d4aa1348f8486cd612095d13a80b4fc14cdcfd6a8522e70ae8257a68123ad711`. The catalog names it
+  `localsr_faces_x1.safetensors`, to be hosted in the folder `faces/` of
+  [`HerRei/localsr-models`](https://huggingface.co/HerRei/localsr-models).
+- Weights: LocalSR's own training run. The licence line is a placeholder, `CC BY 4.0` as for the
+  other LocalSR models; the line for the trained model is set from its card.
+- Training data (pilot): public-domain photographs of long-dead sitters (`pd-v1`) and synthetic
+  faces made with Z-Image-Turbo (Apache-2.0, `synth-v1`); no FFHQ, CelebA or other face dataset
+  with research-only terms, and no face-recognition model. DINOv2 ViT-S/14 (Apache-2.0, trained on
+  LVD-142M) was a training loss only and is not part of the weights.
+- Pilot numbers and pictures: `Notes/070-work/faces/pilot` (metrics, order test, video flicker).
+
+#### Swapping in the trained face model
+
+One commit: host `faces/localsr_faces_x1.safetensors` in `HerRei/localsr-models`; set
+`FACES_MODEL_REVISION` to that commit; in the `localsr_faces_x1` entry of the catalog set
+`size_bytes`, `sha256`, `license_name`, `source_url`, `vram_estimate_mb`, `description` and
+`relative_time`; replace this section with the trained model's card (training data, licence,
+sizes); add the model card and an example picture (`docs/models`, the examples folder); run
+`scripts/export_desktop_catalog.py`; update `THIRD_PARTY_NOTICES.md`; move the window's Faces
+strength default (`ui_default` of the step) to what the blind comparison set.
+
 ### HAT-S Face and HAT-L Face (removed in 0.7.0)
 
 `hat_s_x4_face` and `hat_l_x4_face` were face-tuned HAT checkpoints made by a private fine-tune.
 The HAT code is Apache-2.0, but no independent right to the checkpoints or their training data was
 ever established, so they are no longer in the catalog: not listed, not downloaded, not paired with
 a stock HAT model. A copy a user downloaded earlier stays on disk untouched, and LocalSR ignores
-it. A replacement face model with clear rights is planned; until then the Faces option is absent.
+it. The Faces step uses LocalSR's own face model instead (below); until the trained one is hosted, the catalog lists the pilot as a stand-in that no release ships.
 
 RestoreFormer was considered for this role, but no exact checkpoint with independently verified
 redistribution and training-data terms was established for this release. It is therefore not in the

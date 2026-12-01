@@ -326,3 +326,38 @@ def test_a_video_with_a_face_model_changes_the_face_region_of_every_frame_and_no
         if index >= 2:  # the change fades in over the first frames
             assert diff[150:330, 220:420].sum() > 500
         assert not diff[:30].any() and not diff[:, :60].any() and not diff[:, 580:].any()
+
+
+def test_faces_on_a_video_that_keeps_its_hdr_is_refused_like_the_other_finish_steps():
+    from types import SimpleNamespace
+
+    from localsr.core.video_chain import _require_sdr_for_finish
+    from localsr.core.video_io import VideoStageError
+
+    frames = [SimpleNamespace(frame=SimpleNamespace(rgb=np.zeros((4, 4, 3), np.uint8)))]
+    kept = SimpleNamespace(preserve_hdr=True, high_depth_sdr=False)
+    with pytest.raises(VideoStageError, match="Faces, Dehalo, Natural sharpen and Film grain"):
+        list(_require_sdr_for_finish(kept)(iter(frames)))
+    sdr = SimpleNamespace(preserve_hdr=False, high_depth_sdr=False)
+    assert len(list(_require_sdr_for_finish(sdr)(iter(frames)))) == 1
+
+
+def test_the_video_chain_adds_the_check_when_only_faces_is_set(monkeypatch):
+    from types import SimpleNamespace
+
+    from localsr.core import video_chain
+
+    class Reached(Exception):
+        pass
+
+    def check(_ctx):
+        raise Reached
+
+    monkeypatch.setattr(video_chain, "_require_sdr_for_finish", check)
+    config = SimpleNamespace(postprocess_stages=(), faces=object())
+    with pytest.raises(Reached):
+        video_chain.build_video_stages(SimpleNamespace(config=config))
+    # Neither a finish step nor Faces: no check, and the chain goes on (to the missing fields).
+    config = SimpleNamespace(postprocess_stages=(), faces=None)
+    with pytest.raises(AttributeError):
+        video_chain.build_video_stages(SimpleNamespace(config=config))

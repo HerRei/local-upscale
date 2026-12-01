@@ -752,6 +752,9 @@ mod tests {
         };
         assert!(strength(0.6).is_ok());
         assert!(strength(1.5).is_err());
+        // Text first (its in-place route needs it), then Faces, Dehalo and Natural sharpen.
+        let order = |id: &str| reg.step(id).unwrap().order;
+        assert!(order("text") < order("faces") && order("faces") < order("dehalo"));
     }
 
     #[test]

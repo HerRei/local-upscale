@@ -56,6 +56,8 @@ export interface StepDefinition {
    * `model_task`) that the native editing runtime runs, not catalog models.
    */
   native_bundle?: boolean;
+  /** Files the step fetches for itself at its first job (a detector), with their sizes. */
+  downloads?: readonly { id: string; name: string; size_bytes: number }[];
   parameters: readonly StepParameter[];
 }
 

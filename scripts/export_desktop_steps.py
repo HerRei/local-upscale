@@ -14,6 +14,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from localsr.core.model_catalog import STEP_DOWNLOADS  # noqa: E402
 from localsr.core.steps import LIMITS, PHASES, STEPS, StepParameter  # noqa: E402
 
 DEFAULT_OUTPUT = ROOT / "desktop" / "src-tauri" / "resources" / "steps.json"
@@ -65,6 +66,14 @@ def build_manifest() -> dict[str, Any]:
                 "output_alpha": step.output_alpha,
                 "native_bundle": step.native_bundle,
                 "mask_edits_detection": step.mask_edits_detection,
+                "downloads": [
+                    {
+                        "id": STEP_DOWNLOADS[file_id].model_id,
+                        "name": STEP_DOWNLOADS[file_id].name,
+                        "size_bytes": STEP_DOWNLOADS[file_id].size_bytes,
+                    }
+                    for file_id in step.downloads
+                ],
                 "parameters": [_encode_parameter(param) for param in step.parameters],
             }
         )

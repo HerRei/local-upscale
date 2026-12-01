@@ -35,11 +35,11 @@ describe('finishRows', () => {
     ]);
     expect(finishRows('image', ['image_sharpen']).map((row) => row.id)).toEqual(['sharpen']);
     expect(finishRows('image', []).map((row) => row.id)).toEqual([]);
-    // Faces is the first step after the main model (order 1), and only with a catalog model.
+    // Faces comes after Text (orders 2 and 1) and before Dehalo, and only with a catalog model.
     const features = [...ALL_FEATURES, 'image_faces'];
     expect(finishRows('image', features, [], ['faces']).map((row) => row.id)).toEqual([
-      'faces',
       'text',
+      'faces',
       'dehalo',
       'sharpen',
       'grain',
@@ -63,8 +63,8 @@ describe('finishRows', () => {
   it('carries Labs on Faces and Text only', () => {
     const rows = finishRows('image', [...ALL_FEATURES, 'image_faces'], [], ['faces']);
     expect(rows.filter((row) => row.tag === 'Labs').map((row) => row.id)).toEqual([
-      'faces',
       'text',
+      'faces',
     ]);
   });
 

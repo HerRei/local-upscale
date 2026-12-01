@@ -118,6 +118,15 @@ describe('step registry', () => {
     expect(validateStageParams('faces', { creativity: 2 })).not.toBeNull();
   });
 
+  it('lists the detectors a step fetches for itself, with their sizes', () => {
+    const downloads = (id: string) => STEPS.find((step) => step.id === id)?.downloads ?? [];
+    expect(downloads('faces')).toEqual([
+      { id: 'face_landmarker_bundle', name: 'Face Landmarker bundle', size_bytes: 3_758_596 },
+    ]);
+    expect(downloads('text').map((file) => file.size_bytes)).toEqual([4_745_517]);
+    expect(downloads('dehalo')).toEqual([]);
+  });
+
   it('names grain a step a job adds by id, after the main model, for photos and video', () => {
     expect(stepStage('grain')).toEqual({
       step: STEPS.find((step) => step.id === 'grain'),

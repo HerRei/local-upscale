@@ -27,6 +27,7 @@
   "steps": [
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "audio_denoise",
@@ -71,6 +72,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": 2,
       "fix_kind": "blur",
       "id": "blur",
@@ -116,6 +118,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": 3,
       "fix_kind": "jpeg",
       "id": "jpeg",
@@ -161,6 +164,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": 1,
       "fix_kind": "noise",
       "id": "noise",
@@ -206,6 +210,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": 4,
       "fix_kind": "colour",
       "id": "colour",
@@ -236,6 +241,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "restore",
@@ -266,6 +272,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "upscale",
@@ -325,6 +332,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "video",
@@ -411,6 +419,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "edit",
@@ -487,6 +496,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": 5,
       "fix_kind": "faces",
       "id": "face_restore",
@@ -546,6 +556,13 @@
     },
     {
       "dev_only": false,
+      "downloads": [
+        {
+          "id": "face_landmarker_bundle",
+          "name": "Face Landmarker bundle",
+          "size_bytes": 3758596
+        }
+      ],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "faces",
@@ -561,7 +578,7 @@
       "model_task": "face_recovery",
       "native_bundle": false,
       "needs_model": true,
-      "order": 1,
+      "order": 2,
       "output_alpha": false,
       "parameters": [
         {
@@ -591,6 +608,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "deflicker",
@@ -649,6 +667,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "interpolate",
@@ -730,6 +749,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "deinterlace",
@@ -797,6 +817,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "stabilise",
@@ -845,6 +866,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "remove",
@@ -922,6 +944,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "repair",
@@ -951,6 +974,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "dereflect",
@@ -980,6 +1004,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "lowlight",
@@ -1024,6 +1049,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "remove_background",
@@ -1053,6 +1079,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "dehalo",
@@ -1098,6 +1125,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "sharpen",
@@ -1143,6 +1171,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "temporal_denoise",
@@ -1187,6 +1216,13 @@
     },
     {
       "dev_only": false,
+      "downloads": [
+        {
+          "id": "ppocrv4_text_detector",
+          "name": "PP-OCRv4 Text Detector (mobile)",
+          "size_bytes": 4745517
+        }
+      ],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "text",
@@ -1201,7 +1237,7 @@
       "model_task": null,
       "native_bundle": false,
       "needs_model": false,
-      "order": 2,
+      "order": 1,
       "output_alpha": false,
       "parameters": [
         {
@@ -1259,6 +1295,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "grain",
@@ -1346,6 +1383,7 @@
     },
     {
       "dev_only": false,
+      "downloads": [],
       "fix_chip_order": null,
       "fix_kind": null,
       "id": "sdr_to_hdr",

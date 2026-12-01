@@ -83,14 +83,15 @@ def test_catalog_has_all_curated_models():
         "birefnet_general",
         "migan",
         "cidnet_lowlight",
+        "localsr_faces_x1",
     ]
     catalog_ids = [model.model_id for model in MODEL_CATALOG]
     assert catalog_ids == expected_ids
-    assert len(MODEL_CATALOG) == 24
+    assert len(MODEL_CATALOG) == 25
 
     # Verify uniqueness of IDs and filenames
-    assert len({model.model_id for model in MODEL_CATALOG}) == 24
-    assert len({model.filename for model in MODEL_CATALOG}) == 24
+    assert len({model.model_id for model in MODEL_CATALOG}) == 25
+    assert len({model.filename for model in MODEL_CATALOG}) == 25
 
 
 def test_recent_same_size_rewrite_cannot_reuse_a_checksum_verdict(tmp_path, monkeypatch):
@@ -758,6 +759,7 @@ def test_specialist_models_stay_out_of_the_presets():
         "birefnet_general",
         "migan",
         "cidnet_lowlight",
+        "localsr_faces_x1",
     }
 
 

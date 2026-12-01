@@ -10713,6 +10713,25 @@ fn pq_preservation_refuses_photo_finish_in_video_jobs_and_patches() {
 }
 
 #[test]
+fn faces_is_refused_on_a_clip_whose_hdr_is_preserved_like_the_other_finish_steps() {
+    let mut options = input("video");
+    options.step_stages = vec![crate::types::StepStageSelection {
+        step: "faces".into(),
+        model_id: Some("localsr_faces_x1".into()),
+        ..Default::default()
+    }];
+    let mut hdr = video_media();
+    hdr.hdr_format = "PQ".into();
+    options.video_hdr_mode = "preserve".into();
+    let refused = refuse_finish_steps_on_preserved_hdr(&options, &hdr).unwrap_err();
+    assert!(refused.to_string().contains("Faces"), "{refused}");
+    // A clip without HDR, or HDR converted to SDR, is not refused.
+    assert!(refuse_finish_steps_on_preserved_hdr(&options, &video_media()).is_ok());
+    options.video_hdr_mode = "tone_map".into();
+    assert!(refuse_finish_steps_on_preserved_hdr(&options, &hdr).is_ok());
+}
+
+#[test]
 fn image_sequence_is_one_video_row_with_a_rate_override_in_the_worker_job() {
     let directory = tempfile::tempdir().unwrap();
     let (state, _) = trial_state(directory.path(), 0, |_| false);

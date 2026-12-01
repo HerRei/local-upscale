@@ -230,4 +230,3 @@ age
 last_transform
 detector_calls
 faces_restored
-FACE_RECOVERY_SLOT

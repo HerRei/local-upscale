@@ -7713,7 +7713,7 @@ pub(crate) struct PatchPlan {
 
 /// The plan of a preview patch: validated as Start validates it, without the output
 /// checks, and resolved to the same stages `build_job_request` sends for `media`.
-/// Dehalo, Natural sharpen and Film grain work on SDR pictures: an HDR clip whose HDR is to be
+/// Faces, Dehalo, Natural sharpen and Film grain work on SDR pictures: an HDR clip whose HDR is to be
 /// kept is refused for them, whatever the size (a Same size job without a model would otherwise be
 /// rewritten to tone mapping and save an SDR file the user did not ask for). Job and patch
 /// share this check.
@@ -7721,13 +7721,15 @@ fn refuse_finish_steps_on_preserved_hdr(
     input: &StartBatchInput,
     media: &crate::types::MediaItem,
 ) -> AppResult<()> {
-    let finishing = input
-        .step_stages
-        .iter()
-        .any(|selection| matches!(selection.step.as_str(), "dehalo" | "sharpen" | "grain"));
+    let finishing = input.step_stages.iter().any(|selection| {
+        matches!(
+            selection.step.as_str(),
+            "faces" | "dehalo" | "sharpen" | "grain"
+        )
+    });
     if finishing && input.video_hdr_mode == "preserve" && !media.hdr_format.is_empty() {
         return Err(AppError::Validation(format!(
-            "Dehalo, Natural sharpen and Film grain are not available with HDR preservation. Choose Convert to SDR for {}, or turn off the finish steps.",
+            "Faces, Dehalo, Natural sharpen and Film grain are not available with HDR preservation. Choose Convert to SDR for {}, or turn off the finish steps.",
             media.name
         )));
     }
