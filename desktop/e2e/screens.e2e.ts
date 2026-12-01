@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { emit, failDownload, progressDownload } from './fake-host';
 import {
   cutout,
@@ -12,6 +12,7 @@ import {
   glassMid,
   kandinsky,
   kandinskyMid,
+  patchNine,
   photoTimes,
   qwenMac16,
   qwenMac36,
@@ -157,6 +158,30 @@ test.describe('screens @visual', () => {
     await shoot(page, 'viewer-paint');
   });
 
+  test('the Noise list under its row, with the strength and a model to download', async ({
+    page,
+  }) => {
+    await openApp(page, strength);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const noise = page.getByRole('checkbox', { name: 'Noise', exact: true });
+    await noise.check();
+    await noise.locator('../..').getByRole('button').click();
+    await expect(page.getByRole('menu', { name: 'Model for Noise' })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'panel-picker-noise');
+  });
+
+  test('the Upscaler list under its row, with Quick and Best marked', async ({ page }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    await expect(page.getByRole('menu', { name: 'Upscaler model' })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'panel-picker-upscaler');
+  });
+
   test('plan with Noise at Light', async ({ page }) => {
     await openApp(page, strength);
     await showPane(page, 'enhance');
@@ -170,6 +195,25 @@ test.describe('screens @visual', () => {
       .click();
     await expect(page.locator('.foot-plan')).toContainText('Noise (light)');
     await shoot(page, 'panel-strength');
+  });
+
+  test('plan with a model chosen for this job: the changed line, Reset and the mark', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await openUpscalerLibrary(page);
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library
+      .getByRole('button', { name: /^HAT-L/ })
+      .first()
+      .click();
+    await library.getByRole('button', { name: 'Use for this job' }).click();
+    await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
+    await expect(page.locator('.changed-line')).toContainText('1 changed by you');
+    await page.mouse.move(0, 0);
+    await shoot(page, 'panel-changed');
   });
 
   test('plan with Low light that has to download its model', async ({ page }) => {
@@ -546,6 +590,21 @@ test.describe('screens @visual', () => {
     await shoot(page, 'edit-quality-mac');
   });
 
+  test('Edit quality on FLUX.2 klein: the row is in its place and greyed', async ({ page }) => {
+    await openApp(page, {
+      ...qwenMac16,
+      settings: { ...qwenMac16.settings, edit_model_id: 'flux2_klein_4b_q4_0' },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page
+      .getByLabel('What to change')
+      .fill('Add natural colour to this black-and-white photo');
+    await expect(page.getByRole('radio', { name: 'Quick' })).toBeDisabled();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'edit-quality-fixed');
+  });
+
   test('Edit quality with everything installed and Advanced open, Steps disabled', async ({
     page,
   }) => {
@@ -591,7 +650,7 @@ test.describe('screens @visual', () => {
     await openApp(page, kandinskyMid);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library.getByText('Generative · Labs')).toBeVisible();
     const q8 = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ });
@@ -759,17 +818,41 @@ test.describe('screens @visual', () => {
   const finishedPatch = async (page: Page) => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
-    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
     await expect(
-      page.getByRole('group', { name: 'Preview patch' }).getByRole('button', { name: '4×' }),
+      page.getByRole('group', { name: 'Preview on photo' }).getByRole('button', { name: '4×' }),
     ).toHaveAttribute('aria-pressed', 'true');
     await page.mouse.move(0, 0);
   };
 
-  test('the preview patch with its tab, finished', async ({ page }) => {
+  test('the preview patch with its bar, finished', async ({ page }) => {
     await openApp(page, patchScenario);
     await finishedPatch(page);
     await shoot(page, 'patch-ready');
+  });
+
+  test('the preview patch after a job with a result: the head keeps the file and the button', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...stepsScenario,
+      features: [...(ready.features ?? []), 'patch_preview'],
+      finished: true,
+      outputs: { 1: [{ id: 'job-steps', label: 'SPAN ×4', quality: 'Quick', seconds: 40 }] },
+      lastSteps: {
+        job_id: 'job-steps',
+        media_id: 'photo-1',
+        steps: stepKinds.map((step, index) => ({ ...step, state: 'done', kept: index < 3 })),
+      },
+    });
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await showPane(page, 'preview');
+    await expect(page.getByRole('group', { name: 'Result after each step' })).toBeVisible();
+    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
+    await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
+    await expect(page.getByRole('group', { name: 'Result after each step' })).toHaveCount(0);
+    await page.mouse.move(0, 0);
+    await shoot(page, 'patch-after-job');
   });
 
   test('the preview patch waiting for a click', async ({ page }) => {
@@ -779,10 +862,28 @@ test.describe('screens @visual', () => {
     });
     await page.getByRole('button', { name: 'Not now' }).click();
     await showPane(page, 'preview');
-    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
     await expect(page.getByRole('button', { name: /^Update preview/ })).toBeVisible();
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-update');
+  });
+
+  test('the preview bar wrapped onto rows, nine chips waiting for a click', async ({ page }) => {
+    test.skip(!test.info().project.name.endsWith('-1024'), 'the wrapped bar is a 1024 px picture');
+    await openApp(page, {
+      ...patchNine,
+      settings: { ...patchNine.settings, preview_patch: 'manual' },
+    });
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await showPane(page, 'preview');
+    await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
+    const bar = page.getByRole('group', { name: 'Preview on photo' });
+    await expect(bar.getByRole('button', { name: /^Update preview/ })).toBeVisible();
+    await expect(
+      bar.getByRole('group', { name: 'Step the preview shows' }).getByRole('button'),
+    ).toHaveCount(9);
+    await page.mouse.move(0, 0);
+    await shoot(page, 'patch-bar-wrapped');
   });
 
   test('the preview patch comparing two models', async ({ page }) => {
@@ -796,16 +897,16 @@ test.describe('screens @visual', () => {
       .click();
     await page
       .getByRole('group', { name: 'Noise options' })
-      .getByRole('button', { name: 'Change the noise fix model' })
+      .getByRole('button', { name: /^(All \d+ models|Open in the library)…$/ })
       .click();
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^SCUNet Color/ }).click();
     await library.getByRole('button', { name: 'Try on this photo' }).click();
-    await page.keyboard.press('Escape');
+    await expect(library).toHaveCount(0);
     await showPane(page, 'preview');
     await expect(page.getByRole('group', { name: 'Compare models' })).toBeVisible();
     await expect(
-      page.getByRole('group', { name: 'Preview patch' }).getByRole('button', { name: '4×' }),
+      page.getByRole('group', { name: 'Preview on photo' }).getByRole('button', { name: '4×' }),
     ).toHaveAttribute('aria-pressed', 'true');
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-two-models');

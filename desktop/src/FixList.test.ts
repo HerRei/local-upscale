@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FixList from './FixList.svelte';
@@ -74,5 +74,168 @@ describe('FixList', () => {
     expect(start.showCropGuide).toHaveBeenLastCalledWith(expect.any(Number));
     await view.rerender({ mediaKind: 'image' });
     expect(start.showCropGuide).toHaveBeenLastCalledWith(null);
+  });
+
+  describe('a ticked fix row', () => {
+    const noise = { fix: 'noise' as const, model_id: 'denoise_realplksr_1x' };
+    const value = () => screen.getByRole('button', { name: /^RealPLKSR Denoise/ });
+
+    it('names its model and nothing after it at Full', () => {
+      render(FixList, props('image', { fix_stages: [noise], fixes: ['noise'] }, ['fix_strength']));
+      expect(value().textContent?.trim()).toBe('RealPLKSR Denoise');
+      expect(value().getAttribute('title')).toBe('RealPLKSR Denoise');
+      expect(value().querySelector('.fix-value-strength')).toBeNull();
+    });
+
+    it('puts the strength in a part of its own that never shortens', () => {
+      render(
+        FixList,
+        props(
+          'image',
+          { fix_stages: [{ ...noise, params: { strength: 0.4 } }], fixes: ['noise'] },
+          ['fix_strength'],
+        ),
+      );
+      expect(value().textContent?.trim()).toBe('RealPLKSR Denoise · Light');
+      expect(value().getAttribute('title')).toBe('RealPLKSR Denoise · Light');
+      expect(value().querySelector('.fix-value-name')?.textContent).toBe('RealPLKSR Denoise');
+      expect(value().querySelector('.fix-value-strength')?.textContent).toBe(' · Light');
+    });
+
+    it('marks a row whose model was chosen for this job, with hidden text and the preset name', () => {
+      const snapshot = demoSnapshot();
+      const byId = (id: string) => snapshot.catalog.models.find((model) => model.model_id === id)!;
+      const picked = { ...noise, model_id: 'scunet_color_real_psnr' };
+      const start = props('image', { fix_stages: [picked], fixes: ['noise'] }, ['fix_strength']);
+      render(FixList, {
+        ...start,
+        changedPicks: [
+          { key: 'noise', model: byId(picked.model_id), preset: byId('denoise_realplksr_1x') },
+        ],
+        qualityName: 'Quick',
+      });
+      const button = screen.getByRole('button', { name: /^SCUNet Color/ });
+      expect(button.querySelector('.pick-mark')).not.toBeNull();
+      expect(button.querySelector('.visually-hidden')!.textContent).toBe(', chosen by you');
+      expect(button.getAttribute('title')).toBe('Chosen by you. Quick uses RealPLKSR Denoise.');
+      expect(button.textContent?.trim()).toBe('SCUNet Color, chosen by you');
+    });
+
+    it('the Fix tip says a row names its model and what the strength does', async () => {
+      const user = userEvent.setup();
+      render(FixList, props('image', {}, ['fix_strength']));
+      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      const tip = screen.getByRole('tooltip').textContent ?? '';
+      expect(tip).toContain(
+        'A ticked row names its model. Click the name for another model, or for how strongly the fix is applied: Light and Medium mix the fixed picture with the picture before the fix, so more of its grain and texture stays.',
+      );
+      expect(tip).not.toContain('remembers');
+    });
+  });
+
+  describe('the list under a row', () => {
+    const noise = { fix: 'noise' as const, model_id: 'denoise_realplksr_1x' };
+    const presets = (fix: string, quality: 'quick' | 'best') =>
+      fix === 'noise'
+        ? quality === 'quick'
+          ? 'denoise_realplksr_1x'
+          : 'nafnet_sidd_width64'
+        : undefined;
+
+    async function openNoise(extra: Record<string, unknown> = {}, model = noise) {
+      const user = userEvent.setup();
+      const start = props('image', { fix_stages: [model], fixes: ['noise'] }, ['fix_strength']);
+      const view = { ...start, presetFixModel: presets, pickFixModel: vi.fn(), ...extra };
+      render(FixList, view);
+      await user.click(
+        screen.getByRole('button', {
+          name: model.model_id === noise.model_id ? /^RealPLKSR Denoise/ : /^NAFNet SIDD/,
+        }),
+      );
+      return { user, view };
+    }
+
+    it('Noise lists three models and choosing one calls pickFixModel', async () => {
+      const { user, view } = await openNoise();
+      const menu = screen.getByRole('menu', { name: 'Model for Noise' });
+      const items = within(menu).getAllByRole('menuitemradio');
+      expect(items.map((item) => item.querySelector('.picker-name')?.textContent)).toEqual([
+        'RealPLKSR Denoise',
+        'NAFNet SIDD Width64',
+        'SCUNet Color',
+      ]);
+      expect(items[0].getAttribute('aria-checked')).toBe('true');
+      expect(items[0].querySelector('.pill.quick')).not.toBeNull();
+      expect(items[1].querySelector('.pill.best')).not.toBeNull();
+      expect(items[2].textContent).toContain('download');
+      await user.click(items[2]);
+      expect(view.pickFixModel).toHaveBeenCalledTimes(1);
+      expect(view.pickFixModel).toHaveBeenCalledWith(
+        expect.objectContaining({ model_id: 'scunet_color_real_psnr' }),
+        'noise',
+      );
+      // The popover stays open, so another model can be chosen.
+      expect(screen.getByRole('menu', { name: 'Model for Noise' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'All 3 models…' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Change the noise fix model' })).toBeNull();
+    });
+
+    it('arrow keys move focus and choose nothing', async () => {
+      const { user, view } = await openNoise();
+      const items = within(screen.getByRole('menu', { name: 'Model for Noise' })).getAllByRole(
+        'menuitemradio',
+      );
+      items[0].focus();
+      await user.keyboard('{ArrowDown}');
+      expect(document.activeElement).toBe(items[1]);
+      await user.keyboard('{ArrowDown}{ArrowDown}');
+      expect(document.activeElement).toBe(items[0]);
+      await user.keyboard('{End}');
+      expect(document.activeElement).toBe(items[2]);
+      await user.keyboard('{Home}{ArrowUp}');
+      expect(document.activeElement).toBe(items[2]);
+      expect(view.pickFixModel).not.toHaveBeenCalled();
+      // Enter chooses the one with the focus.
+      await user.keyboard('{Enter}');
+      expect(view.pickFixModel).toHaveBeenCalledTimes(1);
+      // Tab goes on to the footer, past the other options.
+      expect(items.filter((item) => item.tabIndex === 0)).toHaveLength(1);
+    });
+
+    it('opened by keyboard, the focus starts on the chosen strength above the list', async () => {
+      const user = userEvent.setup();
+      const start = props('image', { fix_stages: [noise], fixes: ['noise'] }, ['fix_strength']);
+      render(FixList, { ...start, presetFixModel: presets, pickFixModel: vi.fn() });
+      screen.getByRole('button', { name: /^RealPLKSR Denoise/ }).focus();
+      await user.keyboard('{Enter}');
+      await waitFor(() => {
+        const focused = document.activeElement as HTMLElement | null;
+        expect(focused?.getAttribute('role')).toBe('radio');
+        expect(focused?.getAttribute('aria-checked')).toBe('true');
+        expect(focused?.closest('.strength-switch')).not.toBeNull();
+      });
+    });
+
+    it('Colour has no list and reads Open in the library…', async () => {
+      const user = userEvent.setup();
+      const start = props(
+        'image',
+        {
+          fix_stages: [{ fix: 'colour' as const, model_id: 'ddcolor_modelscope' }],
+          fixes: ['colour'],
+        },
+        [],
+      );
+      render(FixList, { ...start, presetFixModel: presets });
+      await user.click(screen.getByRole('button', { name: /^DDColor/ }));
+      expect(screen.queryByRole('menu')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Open in the library…' })).toBeTruthy();
+      expect(screen.queryByText(/^All \d+ models/)).toBeNull();
+    });
+
+    it('the artifact note stays for NAFNet', async () => {
+      await openNoise({}, { fix: 'noise' as const, model_id: 'nafnet_sidd_width64' });
+      expect(screen.getByText(/Can add artifacts to sharp pictures/)).toBeTruthy();
+    });
   });
 });

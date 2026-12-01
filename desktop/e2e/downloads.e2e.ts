@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrastOnPage, openApp, showPane } from './app';
+import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
 import { emit, failDownload, finishDownload, hostCalls, progressDownload } from './fake-host';
 import {
   dim,
@@ -282,7 +282,7 @@ test.describe('downloads', () => {
     await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
     await progressDownload(page, 'ddcolor_modelscope', 40);
 
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library.getByRole('button', { name: /^RealPLKSR ×4 NomosWebPhoto/ }).click();
     const use = library.getByRole('button', { name: 'Use for this job' });

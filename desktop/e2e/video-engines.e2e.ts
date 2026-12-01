@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
 import { hostCalls, type Scenario } from './fake-host';
 
 // A 16 GB Apple silicon Mac whose worker runs both Labs video engines.
@@ -30,7 +30,7 @@ async function openPlanSheet(page: Page): Promise<void> {
 async function openUpscalerLibrary(page: Page): Promise<Locator> {
   if ((await page.locator('.foot-plan').getAttribute('aria-expanded')) === 'true')
     await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  await openFromRow(page);
   const library = page.getByRole('dialog', { name: 'Model library' });
   await expect(library).toBeVisible();
   return library;
@@ -57,7 +57,7 @@ test('FlashVSR is chosen from the library on a Mac that can run it, with its own
   await expect(page.locator('#video-engine')).toHaveCount(0);
   await expect(page.locator('.model-output-note')).toHaveCount(0);
 
-  await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  await openFromRow(page);
   const library = page.getByRole('dialog', { name: 'Model library' });
   await expect(library).toBeVisible();
   await expect(library.locator('.list-head').nth(0)).toContainText('Frame by frame');

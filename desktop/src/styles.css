@@ -1662,6 +1662,10 @@ input:focus-visible {
 .canvas-well.moving {
   cursor: grab;
 }
+/* The preview is on: a click places its square. A drag still pans. */
+.canvas-well.placing {
+  cursor: crosshair;
+}
 .canvas-well.panning {
   cursor: grabbing;
 }
@@ -1990,6 +1994,10 @@ input:focus-visible {
   top: 14px;
   pointer-events: none;
 }
+/* The preview's bar sits where this label is and names what shows with its own chips. */
+.canvas-well:has(.patch-bar) .original-chip {
+  display: none;
+}
 .step-label {
   position: absolute;
   z-index: 6;
@@ -2241,6 +2249,39 @@ input:focus-visible {
 .fix-pop-change {
   text-align: right;
 }
+.result-model > .pop-anchor {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.result-value {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: calc(24px * var(--ui-scale));
+  padding: 2px 4px 2px 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font-size: inherit;
+  text-align: left;
+}
+.result-value:hover:not(:disabled) {
+  background: var(--hover);
+}
+.result-value .pop-chevron {
+  margin-left: auto;
+}
+.fix-pop-foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+}
 .fix-pop-more {
   margin-top: 4px;
 }
@@ -2273,6 +2314,27 @@ input:focus-visible {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* A model chosen by hand for this job: a dot before its name. */
+.pick-mark {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text);
+}
+/* A model's name and its strength: the name shortens with an ellipsis, the strength never does. */
+.fix-value-split {
+  display: flex;
+}
+.fix-value-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fix-value-strength {
+  flex: none;
+  white-space: pre;
 }
 .fix-more {
   align-self: flex-start;
@@ -5738,7 +5800,7 @@ label.setting-label {
   border-top: 0;
 }
 
-/* The preview patch: the frame follows the photo's zoom, the tab keeps its size. */
+/* The preview patch: the frame follows the photo's zoom; its bar keeps its size. */
 .patch-toggle {
   display: inline-flex;
   align-items: center;
@@ -5761,18 +5823,13 @@ label.setting-label {
   color: var(--text);
 }
 .patch-toggle[aria-pressed='true'] {
+  border-color: var(--accent);
   background: var(--raised);
   color: var(--text);
 }
 .patch-toggle:disabled {
   cursor: default;
   opacity: 0.4;
-}
-.patch-toggle .activity-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
 }
 .patch-layer {
   position: absolute;
@@ -5789,12 +5846,26 @@ label.setting-label {
 .patch-frame {
   position: absolute;
   box-sizing: border-box;
-  /* The line stays 1 px on screen at every zoom. */
-  border: calc(1px / var(--zoom, 1)) solid var(--accent);
-  box-shadow: 0 0 0 calc(1px / var(--zoom, 1)) rgba(0, 0, 0, 0.55);
   pointer-events: none;
 }
-.patch-frame.dashed {
+/* The line is 1 px on the screen at every zoom. A border inside the zoomed stage would be rounded
+   up to a whole pixel before the zoom applies (8 px at 800 %), so the line is drawn on a box
+   made `--zoom` times larger and scaled back down: its own pixels are screen pixels. */
+.patch-frame::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: calc(100% * var(--zoom, 1));
+  height: calc(100% * var(--zoom, 1));
+  box-sizing: border-box;
+  border: 1px solid var(--accent);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55);
+  transform: scale(calc(1 / var(--zoom, 1)));
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+.patch-frame.dashed::after {
   border-style: dashed;
 }
 .patch-frame img {
@@ -5805,63 +5876,9 @@ label.setting-label {
   object-fit: fill;
   user-select: none;
 }
-.patch-tab {
-  position: absolute;
-  display: flex;
-  flex-direction: column;
-  box-sizing: border-box;
-  max-width: calc(100% - 8px);
-  padding: 0 6px;
-  border: 1px solid var(--surface-border);
-  border-radius: var(--radius);
-  background: var(--dialog-bg);
-  color: var(--text);
-  font-size: calc(11.5px * var(--ui-scale));
-  white-space: nowrap;
-  pointer-events: auto;
-  cursor: grab;
-  touch-action: none;
-}
-.patch-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 26px;
-}
-.patch-compare {
-  justify-content: space-between;
-  border-top: 1px solid var(--hairline);
-}
 .patch-switch {
   display: inline-flex;
   gap: 4px;
-  margin-left: 18px;
-}
-.patch-tab:active {
-  cursor: grabbing;
-}
-.patch-tab:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 1px;
-}
-.patch-tab .step-chips-row {
-  flex-wrap: nowrap;
-}
-.patch-grip {
-  color: var(--secondary);
-  user-select: none;
-}
-.patch-label {
-  color: var(--text);
-  white-space: nowrap;
-  cursor: default;
-}
-.patch-state {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--secondary);
-  cursor: default;
 }
 .patch-action,
 .patch-link {
@@ -5882,6 +5899,134 @@ label.setting-label {
 .patch-action:hover,
 .patch-link:hover {
   background: var(--hover);
+}
+
+/* The bar of the preview on the photo: docked like the paint bar, the close control fixed at
+   the right end of the first row (the end cluster is out of the flow, the row keeps room). */
+.patch-bar {
+  position: absolute;
+  z-index: 8;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  /* One width in every state, so the close control stays where it is. */
+  width: calc(100% - 16px);
+  box-sizing: border-box;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--hud-bg);
+  color: var(--hud-text);
+  font-size: calc(12px * var(--ui-scale));
+  cursor: default;
+}
+.patch-bar-line {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-height: 30px;
+  padding-right: 62px;
+}
+.patch-bar-end {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 30px;
+}
+.patch-bar-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--hud-text);
+  font-size: calc(13px * var(--ui-scale));
+  line-height: 1;
+}
+.patch-bar-close:hover {
+  background: var(--control-active);
+}
+.patch-bar-note {
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.patch-bar-state {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  color: var(--secondary);
+}
+/* An empty status stays in the page for screen readers and takes no room. */
+/* The help text of the bar: its anchor is the two-icon cluster, so it needs a width of its own,
+   kept inside the canvas. */
+.patch-bar .help-tip-text {
+  right: 0;
+  left: auto;
+  width: min(340px, calc(100vw - 48px));
+}
+.patch-bar-state:empty {
+  width: 0;
+  margin-left: -10px;
+}
+.patch-bar-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.patch-bar-running .activity-dot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 50%;
+  background: var(--activity-dot);
+}
+.patch-bar-square {
+  margin-left: auto;
+}
+.patch-bar-square:has(~ .patch-bar-back) {
+  margin-left: 0;
+}
+.patch-bar-back {
+  margin-left: auto;
+}
+.patch-bar-compare {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  padding-top: 4px;
+  border-top: 1px solid var(--hairline);
+}
+.patch-bar-compare-label {
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.patch-action:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+.patch-action:disabled:hover {
+  background: var(--raised);
+}
+.patch-action:focus-visible,
+.patch-link:focus-visible,
+.patch-bar-close:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 
 /* Model library: the times a rating gives, and the sizes of one design side by side */

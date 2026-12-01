@@ -4,7 +4,7 @@ import { emit, hostCalls } from './fake-host';
 import { dim, glass, kandinsky, ready, scratchedModel, video } from './fixtures';
 
 // The preview patch (section 3 of docs/design/previews-and-recipes.md) against the fake host:
-// the Preview button, the request the app sends, the tab with its chips, moving it, the states
+// the Preview button, the request the app sends, the bar with its chips, moving it, the states
 // of the host, the Settings row, the fix popover link and the two-model comparison.
 
 const QUICK = 'localsr_quick_x4_v1';
@@ -28,15 +28,17 @@ const patchScenario = {
 const tabKey = (browserName: string) =>
   browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
 
-const previewButton = (page: Page) => page.getByRole('button', { name: 'Preview', exact: true });
-const patchTab = (page: Page) => page.getByRole('group', { name: 'Preview patch' });
-const chips = (page: Page) => patchTab(page).getByRole('group', { name: 'Preview steps' });
+const previewButton = (page: Page) =>
+  page.getByRole('button', { name: 'Preview on photo', exact: true });
+const patchBar = (page: Page) => page.getByRole('group', { name: 'Preview on photo' });
+const chips = (page: Page) => patchBar(page).getByRole('group', { name: 'Step the preview shows' });
 const frame = (page: Page) => page.getByTestId('patch-frame');
 const fix = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
 
 type Region = { x: number; y: number; width: number; height: number };
 type Request = {
+  mediaId: string;
   slot: string;
   region: Region;
   force: boolean;
@@ -67,19 +69,22 @@ async function turnOn(page: Page) {
 }
 
 test.describe('preview patch', () => {
-  test('Preview turns the patch on, saves it and it stays on', async ({ page }) => {
+  test('Preview on photo opens the preview, it stays through other work, and the button closes it', async ({
+    page,
+  }) => {
     await openApp(page, patchScenario);
     await showPane(page, 'preview');
     const button = previewButton(page);
     await expect(button).toHaveAttribute('aria-pressed', 'false');
     await expect(button).toHaveAttribute(
       'title',
-      'Show what the ticked fixes do on a part of this photo',
+      'Shows what the ticked fixes and the size do on a part of this photo (P)',
     );
-    await expect(patchTab(page)).toHaveCount(0);
+    await expect(patchBar(page)).toHaveCount(0);
     await button.click();
     await expect(button).toHaveAttribute('aria-pressed', 'true');
-    await expect(patchTab(page)).toBeVisible();
+    await expect(button).toHaveAttribute('title', 'Close the preview (P or Esc)');
+    await expect(patchBar(page)).toBeVisible();
     await expect(frame(page)).toBeVisible();
     expect(await hostCalls(page, 'set_preference')).toContainEqual(
       expect.objectContaining({ args: { name: 'preview_patch_shown', value: true } }),
@@ -94,13 +99,13 @@ test.describe('preview patch', () => {
     await fix(page, 'Blur').uncheck();
     await showPane(page, 'preview');
     await expect(button).toHaveAttribute('aria-pressed', 'true');
-    await expect(patchTab(page)).toBeVisible();
+    await expect(patchBar(page)).toBeVisible();
     await button.click();
     await expect(button).toHaveAttribute('aria-pressed', 'false');
-    await expect(patchTab(page)).toHaveCount(0);
+    await expect(patchBar(page)).toHaveCount(0);
   });
 
-  test('the frame lies over the photo at the region and the tab stays on the canvas', async ({
+  test('the frame lies over the photo at the region and the bar stays on the canvas', async ({
     page,
   }) => {
     await openApp(page, patchScenario);
@@ -120,26 +125,13 @@ test.describe('preview patch', () => {
     expect(Math.abs(square.width - 384 * scale)).toBeLessThanOrEqual(1);
 
     const well = await box(page.locator('.canvas-well'));
-    const tab = await box(patchTab(page));
-    expect(tab.x).toBeGreaterThanOrEqual(well.x - 1);
-    expect(tab.y).toBeGreaterThanOrEqual(well.y - 1);
-    expect(tab.x + tab.width).toBeLessThanOrEqual(well.x + well.width + 1);
-    expect(tab.y + tab.height).toBeLessThanOrEqual(well.y + well.height + 1);
-  });
-
-  test('with the frame at the top edge the tab is below it', async ({ page }) => {
-    await openApp(page, patchScenario);
-    await turnOn(page);
-    await patchTab(page).focus();
-    for (let i = 0; i < 12; i++) await page.keyboard.press('Shift+ArrowUp');
-    await expect.poll(async () => (await requests(page)).at(-1)?.region.y).toBe(0);
-    await expect(frame(page)).toBeVisible();
-    const square = await box(frame(page));
-    const tab = await box(patchTab(page));
-    const well = await box(page.locator('.canvas-well'));
-    expect(tab.y).toBeGreaterThanOrEqual(well.y - 1);
-    // Above the frame there is no room, so the tab hangs from its lower edge.
-    expect(Math.abs(tab.y - (square.y + square.height))).toBeLessThanOrEqual(1);
+    const docked = await box(patchBar(page));
+    expect(docked.x).toBeGreaterThanOrEqual(well.x - 1);
+    expect(docked.y).toBeGreaterThanOrEqual(well.y - 1);
+    expect(docked.x + docked.width).toBeLessThanOrEqual(well.x + well.width + 1);
+    expect(docked.y + docked.height).toBeLessThanOrEqual(well.y + well.height + 1);
+    // Docked at the top of the viewer, above the photo's frame.
+    expect(docked.y + docked.height).toBeLessThanOrEqual(square.y);
   });
 
   test('one request goes out 400 ms after the last settings change', async ({ page }) => {
@@ -169,12 +161,12 @@ test.describe('preview patch', () => {
     const row = chips(page).getByRole('button');
     await expect(row).toHaveText(['Original', 'Noise', '4×']);
     // Running: the state text names the step with whole seconds.
-    await expect(patchTab(page).getByRole('status')).toHaveText(/^Noise · \d+ s$/);
+    await expect(patchBar(page).getByRole('status')).toHaveText(/^\s*Noise · \d+ s$/);
     await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
       'aria-pressed',
       'true',
     );
-    await expect(patchTab(page).getByRole('status')).toHaveText('');
+    await expect(patchBar(page).getByRole('status')).toHaveText('');
     await expect(frame(page).locator('img')).toHaveCount(1);
     await expect(chips(page).getByRole('button', { name: 'Noise' })).toHaveAttribute(
       'title',
@@ -248,39 +240,8 @@ test.describe('preview patch', () => {
     ]);
   });
 
-  test('dragging the tab moves the patch and asks again 250 ms after release', async ({ page }) => {
-    await openApp(page, patchScenario);
-    await turnOn(page);
-    await expect.poll(async () => (await requests(page)).length).toBe(1);
-    const before = (await requests(page))[0].region;
-    const grip = page.locator('.patch-grip');
-    const from = await box(grip);
-    const start = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
-    const photo = await box(page.locator('.image-stage .source-image').first());
-    const scale = photo.width / 1600;
-    const dx = Math.round(-96 * scale);
-    const dy = Math.round(64 * scale);
-    await page.mouse.move(start.x, start.y);
-    await page.mouse.down();
-    await page.mouse.move(start.x + dx / 2, start.y + dy / 2, { steps: 4 });
-    await page.mouse.move(start.x + dx, start.y + dy, { steps: 4 });
-    // While dragging the frame shows the original.
-    await expect(frame(page).locator('img')).toHaveCount(0);
-    await page.mouse.up();
-    await expect.poll(async () => (await requests(page)).length).toBe(2);
-    const after = (await requests(page))[1].region;
-    expect(Math.abs(after.x - (before.x - 96))).toBeLessThanOrEqual(16);
-    expect(Math.abs(after.y - (before.y + 64))).toBeLessThanOrEqual(16);
-    expect(after.x % 16).toBe(0);
-    expect(after.y % 16).toBe(0);
-    const square = await box(frame(page));
-    const now = await box(page.locator('.image-stage .source-image').first());
-    expect(Math.abs(square.x - (now.x + after.x * scale))).toBeLessThanOrEqual(1);
-  });
-
-  test('keyboard only: Tab reaches the button, the tab and each chip; arrows move the patch', async ({
+  test('arrow keys on Show square move the square by 32 and with Shift by 128', async ({
     page,
-    browserName,
   }) => {
     await openApp(page, patchScenario);
     await turnOn(page);
@@ -289,15 +250,8 @@ test.describe('preview patch', () => {
       'true',
     );
     await expect.poll(async () => (await requests(page)).length).toBe(1);
-    const key = tabKey(browserName);
-    await previewButton(page).focus();
-    await page.keyboard.press(key);
-    await expect(patchTab(page)).toBeFocused();
-    for (const name of ['Original', 'Noise', '4×']) {
-      await page.keyboard.press(key);
-      await expect(chips(page).getByRole('button', { name })).toBeFocused();
-    }
-    await patchTab(page).focus();
+    const square = patchBar(page).getByRole('button', { name: 'Show square' });
+    await square.focus();
     const start = (await requests(page))[0].region;
     await page.keyboard.press('ArrowRight');
     await expect.poll(async () => (await requests(page)).length).toBe(2);
@@ -309,29 +263,31 @@ test.describe('preview patch', () => {
     const down = (await requests(page))[2].region;
     expect(down.y - right.y).toBe(128);
     expect(down.x).toBe(right.x);
-    await expect(patchTab(page)).toBeFocused();
+    await expect(square).toBeFocused();
+    // The arrow keys belong to Show square: on a chip they do nothing.
+    await chips(page).getByRole('button', { name: 'Noise' }).focus();
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(500);
+    expect(await requests(page)).toHaveLength(3);
   });
 
-  test('a job hides the patch and it returns when the job is done', async ({ page }) => {
-    await openApp(page, { ...patchScenario, startRuns: true });
+  test('the close control is at the right end of the first row, and closes the preview', async ({
+    page,
+  }) => {
+    await openApp(page, patchScenario);
     await turnOn(page);
-    await expect.poll(async () => (await requests(page)).length).toBe(1);
-    await showPane(page, 'enhance');
-    await page.locator('.status-actions button.primary.start').click();
-    await showPane(page, 'preview');
-    await expect(patchTab(page)).toHaveCount(0);
+    const close = patchBar(page).getByRole('button', { name: 'Close preview' });
+    await expect(close).toHaveAttribute('title', 'Close (Esc)');
+    const where = await box(close);
+    const well = await box(page.locator('.canvas-well'));
+    expect(well.x + well.width - (where.x + where.width)).toBeLessThanOrEqual(16);
+    await close.click();
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect(patchBar(page)).toHaveCount(0);
     await expect(frame(page)).toHaveCount(0);
-    await expect(previewButton(page)).toBeDisabled();
-    await expect(previewButton(page)).toHaveAttribute('title', 'Available when the job finishes.');
-    await emit(page, 'worker-message', {
-      type: 'job_completed',
-      data: { job_id: 'job-photo-1', output_path: '/fixture/results/job-photo-1.png' },
-    });
-    await expect(previewButton(page)).toBeEnabled();
-    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
-    await expect(patchTab(page)).toBeVisible();
-    await expect(frame(page)).toBeVisible();
-    await expect.poll(async () => (await requests(page)).length).toBe(2);
+    expect(await hostCalls(page, 'set_preference')).toContainEqual(
+      expect.objectContaining({ args: { name: 'preview_patch_shown', value: false } }),
+    );
   });
 
   test('the host waits: Update preview asks again and forces the run', async ({ page }) => {
@@ -340,8 +296,8 @@ test.describe('preview patch', () => {
       settings: { ...patchScenario.settings, preview_patch: 'manual' },
     });
     await turnOn(page);
-    const update = patchTab(page).getByRole('button', { name: /^Update preview/ });
-    await expect(update).toHaveText('Update preview · about 12 s');
+    const update = patchBar(page).getByRole('button', { name: /^Update preview/ });
+    await expect(update).toHaveText('Update preview · about 10 s');
     // The frame is dashed while its picture is older than the settings.
     await expect(frame(page)).toHaveClass(/dashed/);
     expect((await requests(page)).at(-1)!.force).toBe(false);
@@ -364,7 +320,7 @@ test.describe('preview patch', () => {
     await turnOn(page);
     const noise = chips(page).getByRole('button', { name: 'Noise' });
     await expect(noise).toHaveAttribute('title', 'RealPLKSR Denoise is not downloaded.');
-    const download = patchTab(page).getByRole('button', { name: /^Download .* and preview$/ });
+    const download = patchBar(page).getByRole('button', { name: /^Download .* and preview$/ });
     await expect(download).toBeVisible();
     await download.click();
     await expect
@@ -375,7 +331,7 @@ test.describe('preview patch', () => {
   test('a failed preview says so and Try again asks once more', async ({ page }) => {
     await openApp(page, { ...patchScenario, patch: { fail: 'Out of memory' } });
     await turnOn(page);
-    const state = patchTab(page).getByRole('status');
+    const state = patchBar(page).getByRole('status');
     await expect(state).toContainText('Preview failed.');
     await expect(state.getByText('Preview failed.')).toHaveAttribute('title', 'Out of memory');
     const before = (await requests(page)).length;
@@ -383,29 +339,23 @@ test.describe('preview patch', () => {
     await expect.poll(async () => (await requests(page)).length).toBeGreaterThan(before);
   });
 
-  test('Settings Off hides the button and the patch', async ({ page }) => {
+  test('the Settings row writes its value and the preview stays available', async ({ page }) => {
     await openApp(page, patchScenario);
     await turnOn(page);
     await emit(page, 'native-menu-action', 'app.settings');
     const dialog = page.getByRole('dialog', { name: 'Settings' });
     await expect(dialog).toBeVisible();
-    const row = dialog.getByLabel('Preview fixes on your photo');
+    const row = dialog.getByLabel('Preview on photo');
     await expect(row).toHaveValue('auto');
-    await expect(row.locator('option')).toHaveText([
-      'Automatic',
-      'Always update by itself',
-      'Update when I click',
-      'Off',
-    ]);
-    await row.selectOption('off');
+    await expect(row.locator('option')).toHaveText(['Automatic', 'When I click']);
+    await row.selectOption('manual');
     expect(await hostCalls(page, 'set_preference')).toContainEqual(
-      expect.objectContaining({ args: { name: 'preview_patch', value: 'off' } }),
+      expect.objectContaining({ args: { name: 'preview_patch', value: 'manual' } }),
     );
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await showPane(page, 'preview');
-    await expect(previewButton(page)).toHaveCount(0);
-    await expect(patchTab(page)).toHaveCount(0);
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('See it on this photo from a fix popover turns the patch on at that fix', async ({
@@ -420,7 +370,7 @@ test.describe('preview patch', () => {
     await pop.getByRole('button', { name: 'See it on this photo' }).click();
     await showPane(page, 'preview');
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
-    await expect(patchTab(page)).toBeVisible();
+    await expect(patchBar(page)).toBeVisible();
     await expect(chips(page).getByRole('button', { name: 'Noise' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -428,7 +378,7 @@ test.describe('preview patch', () => {
     await expect.poll(async () => (await requests(page)).length).toBe(1);
   });
 
-  test('Try on this photo shows A and B; X flips; Use B applies it; Done drops B', async ({
+  test('Try on this photo shows A and B; X flips; Use B applies it; Keep A drops B', async ({
     page,
   }) => {
     await openApp(page, patchScenario);
@@ -439,7 +389,7 @@ test.describe('preview patch', () => {
       await fix(page, 'Noise').locator('../..').locator('.fix-value').click();
       await page
         .getByRole('group', { name: 'Noise options' })
-        .getByRole('button', { name: 'Change the noise fix model' })
+        .getByRole('button', { name: /^(All \d+ models|Open in the library)…$/ })
         .click();
       return page.getByRole('dialog', { name: 'Model library' });
     };
@@ -452,7 +402,7 @@ test.describe('preview patch', () => {
     await tryB();
     await showPane(page, 'preview');
     await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
-    const compare = patchTab(page).getByRole('group', { name: 'Compare models' });
+    const compare = patchBar(page).getByRole('group', { name: 'Compare models' });
     await expect(compare).toHaveAttribute('title', 'Press X to flip');
     const sides = compare.getByRole('button');
     await expect(sides).toHaveCount(2);
@@ -463,6 +413,16 @@ test.describe('preview patch', () => {
       .poll(async () => (await requests(page, 'b')).at(-1)?.replace)
       .toEqual({ slot: 'b', fix: 'noise', model_id: 'scunet_color_real_psnr' });
     expect(await requests(page, 'a')).not.toHaveLength(0);
+    await expect(chips(page).getByRole('button', { name: 'Noise' })).toHaveAttribute(
+      'title',
+      /^After Noise · /,
+    );
+    await chips(page).getByRole('button', { name: 'Noise' }).click();
+    await expect(chips(page).getByRole('button', { name: 'Noise' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(frame(page).locator('img')).toHaveCount(1);
 
     await page.keyboard.press('x');
     await expect(sides.nth(0)).toHaveAttribute('aria-pressed', 'true');
@@ -471,16 +431,16 @@ test.describe('preview patch', () => {
     await sides.nth(0).click();
     await expect(sides.nth(0)).toHaveAttribute('aria-pressed', 'true');
 
-    // Done drops the second row and keeps the patch.
-    await patchTab(page).getByRole('button', { name: 'Done' }).click();
+    // Keep A drops the second row and keeps the preview.
+    await patchBar(page).getByRole('button', { name: 'Keep A' }).click();
     await expect(compare).toHaveCount(0);
-    await expect(patchTab(page)).toBeVisible();
+    await expect(patchBar(page)).toBeVisible();
 
     // Use B makes B the job's model for that fix.
     await tryB();
     await showPane(page, 'preview');
     await expect(compare).toBeVisible();
-    await patchTab(page).getByRole('button', { name: 'Use B' }).click();
+    await patchBar(page).getByRole('button', { name: 'Use B' }).click();
     await expect(compare).toHaveCount(0);
     await expect
       .poll(async () => {
@@ -490,10 +450,592 @@ test.describe('preview patch', () => {
       })
       .toEqual([{ fix: 'noise', model_id: 'scunet_color_real_psnr' }]);
   });
+});
 
-  test('a video shows its first frame with the This frame label', async ({ page }) => {
+test.describe('preview patch, lifecycle', () => {
+  const setPreferences = async (page: Page) =>
+    (await hostCalls(page, 'set_preference')).map(
+      (call) => call.args as { name: string; value: unknown },
+    );
+
+  test('a saved "shown" is written back to false at start and no preview opens', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...patchScenario,
+      settings: { ...patchScenario.settings, preview_patch_shown: true },
+    });
+    await showPane(page, 'preview');
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect
+      .poll(async () => await setPreferences(page))
+      .toContainEqual({ name: 'preview_patch_shown', value: false });
+    await page.waitForTimeout(700);
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
+    expect(await requests(page)).toHaveLength(0);
+  });
+
+  test('an answer that arrives after closing shows nothing', async ({ page }) => {
+    await openApp(page, { ...patchScenario, patch: { delayMs: 500 } });
+    await turnOn(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    await previewButton(page).click();
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect
+      .poll(async () => (await hostCalls(page, 'cancel_patch_preview')).map((call) => call.args))
+      .toContainEqual({ slot: 'a' });
+    // Longer than both steps take: nothing comes back onto the photo.
+    await page.waitForTimeout(1500);
+    await expect(frame(page)).toHaveCount(0);
+    await expect(patchBar(page)).toHaveCount(0);
+    expect(await requests(page)).toHaveLength(1);
+    await expect
+      .poll(async () => (await setPreferences(page)).at(-1))
+      .toEqual({
+        name: 'preview_patch_shown',
+        value: false,
+      });
+  });
+
+  test('a second photo has no square and no request', async ({ page }) => {
+    await openApp(page, { ...patchScenario, photos: 2, patch: { delayMs: 500 } });
+    await turnOn(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    expect((await requests(page))[0].mediaId).toBe('photo-1');
+    await showPane(page, 'media');
+    await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
+    await showPane(page, 'preview');
+    // Another file ends the preview: no bar, no square, not pressed, and nothing is asked for.
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
+    await page.waitForTimeout(1200);
+    expect(await requests(page)).toHaveLength(1);
+    expect(await hostCalls(page, 'cancel_patch_preview')).not.toHaveLength(0);
+    // The button opens it on the second photo, with a square of its own.
+    await previewButton(page).click();
+    await expect(frame(page)).toBeVisible();
+    await expect.poll(async () => (await requests(page)).at(-1)?.mediaId).toBe('photo-2');
+  });
+
+  /** The frame is inside the canvas, below the bar, and the canvas is not scrolled away. */
+  async function expectWholeFrameInView(page: Page) {
+    const well = await box(page.locator('.canvas-well'));
+    const square = await box(frame(page));
+    const docked = await box(patchBar(page));
+    expect(square.x).toBeGreaterThanOrEqual(well.x - 1);
+    expect(square.y).toBeGreaterThanOrEqual(docked.y + docked.height - 1);
+    expect(square.x + square.width).toBeLessThanOrEqual(well.x + well.width + 1);
+    expect(square.y + square.height).toBeLessThanOrEqual(well.y + well.height + 1);
+  }
+
+  for (const [name, photoSize, viewport] of [
+    ['1600 px photo', undefined, undefined],
+    ['24 MP photo', { width: 6000, height: 4000 }, undefined],
+    ['24 MP photo in a short window', { width: 6000, height: 4000 }, { width: 1024, height: 560 }],
+  ] as const)
+    test(`the whole frame is inside the canvas after opening: ${name}`, async ({ page }) => {
+      if (viewport) await page.setViewportSize(viewport);
+      await openApp(page, { ...patchScenario, photoSize });
+      await turnOn(page);
+      await expectWholeFrameInView(page);
+      // One source pixel per screen pixel, or less when the canvas is short.
+      const square = await box(frame(page));
+      expect(square.width).toBeLessThanOrEqual(384 + 1);
+      expect(square.width).toBeGreaterThan(200);
+      // Show square gets it back after the photo was moved.
+      await page.locator('.canvas-well').hover();
+      await page.mouse.wheel(0, 300);
+      await patchBar(page).getByRole('button', { name: 'Show square' }).click();
+      await expectWholeFrameInView(page);
+    });
+
+  test('closing puts the view back', async ({ page }) => {
+    await openApp(page, { ...patchScenario, photoSize: { width: 6000, height: 4000 } });
+    await showPane(page, 'preview');
+    const hud = page.getByRole('group', { name: 'Preview zoom' });
+    const zoomText = () => hud.locator('span').textContent();
+    await page.locator('.canvas-well').hover();
+    expect(await zoomText()).toBe('100%');
+    const fitted = await box(page.locator('.image-stage .source-image').first());
+    await previewButton(page).click();
+    await expect(frame(page)).toBeVisible();
+    // Opened at 1:1: far above Fit.
+    await expect.poll(async () => parseInt((await zoomText()) ?? '0')).toBeGreaterThan(500);
+    await patchBar(page).getByRole('button', { name: 'Close preview' }).click();
+    await expect(patchBar(page)).toHaveCount(0);
+    await page.locator('.canvas-well').hover();
+    await expect.poll(zoomText).toBe('100%');
+    const back = await box(page.locator('.image-stage .source-image').first());
+    expect(Math.abs(back.x - fitted.x)).toBeLessThan(1.5);
+    expect(Math.abs(back.width - fitted.width)).toBeLessThan(1.5);
+    // Focus is back on the head button, which opened it.
+    await expect(previewButton(page)).toBeFocused();
+    // A close by a job or another file puts nothing back.
+    await previewButton(page).click();
+    await expect(frame(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect.poll(zoomText).toBe('100%');
+  });
+
+  /** A point on the photo, clear of the bar at the top and the zoom bar at the bottom. */
+  async function pointOnPhoto(page: Page, fractionX: number, fractionY: number) {
+    const well = await box(page.locator('.canvas-well'));
+    return { x: well.x + well.width * fractionX, y: well.y + well.height * fractionY };
+  }
+
+  /** The square the app should ask for when a click lands at `at`, from the photo's own box. */
+  async function squareFor(page: Page, at: { x: number; y: number }) {
+    const photo = await box(page.locator('.image-stage .source-image').first());
+    const sx = ((at.x - photo.x) / photo.width) * 1600;
+    const sy = ((at.y - photo.y) / photo.height) * 1067;
+    const snap = (value: number, extent: number) =>
+      Math.max(
+        0,
+        Math.min(Math.round((value - 192) / 16) * 16, Math.floor((extent - 384) / 16) * 16),
+      );
+    return { x: snap(sx, 1600), y: snap(sy, 1067) };
+  }
+
+  test('a click on the photo sends one request for the place of the click', async ({ page }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    await expect(patchBar(page)).toBeVisible();
+    await expect(page.locator('.canvas-well')).toHaveAttribute(
+      'title',
+      'Click to move the preview here',
+    );
+    await expect(page.locator('.canvas-well')).toHaveCSS('cursor', 'crosshair');
+    for (const [fx, fy] of [
+      [0.3, 0.55],
+      [0.7, 0.45],
+    ]) {
+      const before = (await requests(page)).length;
+      const at = await pointOnPhoto(page, fx, fy);
+      const want = await squareFor(page, at);
+      await page.mouse.click(at.x, at.y);
+      // The frame moved at once and shows the original until the answer.
+      await expect(frame(page).locator('img')).toHaveCount(0);
+      await expect.poll(async () => (await requests(page)).length).toBe(before + 1);
+      await page.waitForTimeout(600);
+      expect(await requests(page)).toHaveLength(before + 1);
+      const got = (await requests(page)).at(-1)!.region;
+      expect(Math.abs(got.x - want.x)).toBeLessThanOrEqual(16);
+      expect(Math.abs(got.y - want.y)).toBeLessThanOrEqual(16);
+      expect(got.x % 16).toBe(0);
+      expect(got.y % 16).toBe(0);
+      // The square sits where the click was.
+      const square = await box(frame(page));
+      expect(Math.abs(square.x + square.width / 2 - at.x)).toBeLessThanOrEqual(20);
+      expect(Math.abs(square.y + square.height / 2 - at.y)).toBeLessThanOrEqual(20);
+    }
+    // A click inside the square moves it too.
+    const inside = await box(frame(page));
+    const before = (await requests(page)).length;
+    await page.mouse.click(inside.x + inside.width * 0.25, inside.y + inside.height * 0.25);
+    await expect.poll(async () => (await requests(page)).length).toBe(before + 1);
+  });
+
+  test('a drag sends none', async ({ page }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    const photo = page.locator('.image-stage .source-image').first();
+    const start = await box(photo);
+    const from = await pointOnPhoto(page, 0.5, 0.55);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x - 60, from.y - 30, { steps: 5 });
+    await page.mouse.up();
+    // The photo moved under the pointer; the square rode along with it, and nothing was asked.
+    const moved = await box(photo);
+    // (The view stops at the photo's edge, so it may move less than the pointer did.)
+    expect(Math.hypot(moved.x - start.x, moved.y - start.y)).toBeGreaterThan(20);
+    expect(moved.x).toBeLessThanOrEqual(start.x + 1);
+    expect(moved.y).toBeLessThanOrEqual(start.y + 1);
+    await page.waitForTimeout(700);
+    expect(await requests(page)).toHaveLength(1);
+    // The picture of the square is still there.
+    await expect(frame(page).locator('img')).toHaveCount(1);
+  });
+
+  test('a changed plan keeps the last picture, dashed, until the new one lands', async ({
+    page,
+  }) => {
+    await openApp(page, { ...patchScenario, patch: { delayMs: 600 } });
+    await turnOn(page);
+    // The first run ends: the 4× picture is of the current settings, solid.
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await expect(patchBar(page).getByRole('status')).toHaveText('');
+    const first = await frame(page).locator('img').getAttribute('src');
+    // 2× instead of 4×: the plan changes behind the square.
+    await showPane(page, 'enhance');
+    await page.getByRole('radio', { name: '2×', exact: true }).click();
+    await showPane(page, 'preview');
+    // While the new run works, the 4× picture of the earlier settings stays, dashed, and says so.
+    await expect(frame(page)).toHaveClass(/dashed/);
+    await expect(frame(page).locator('img')).toHaveAttribute('src', first!);
+    await expect(patchBar(page).getByRole('status')).toContainText('Out of date');
+    // The new picture replaces it and the line turns solid.
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await expect(frame(page).locator('img')).not.toHaveAttribute('src', first!);
+    await expect(patchBar(page).getByRole('status')).toHaveText('');
+  });
+
+  test('a changed setting dashes the picture and says Out of date at once, before the new run', async ({
+    page,
+  }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await showPane(page, 'enhance');
+    await page.getByRole('radio', { name: '2×', exact: true }).click();
+    await showPane(page, 'preview');
+    // The request waits 400 ms for more changes; the picture is of the old size from now on.
+    await expect(frame(page)).toHaveClass(/dashed/, { timeout: 250 });
+    await expect(patchBar(page).getByRole('status')).toContainText('Out of date', {
+      timeout: 250,
+    });
+    // The new picture lands and the square is solid again.
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+    await expect(patchBar(page).getByRole('status')).toHaveText('');
+  });
+
+  test('the help text of the bar is as wide as a paragraph needs and stays inside the canvas', async ({
+    page,
+  }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    await patchBar(page).getByRole('button', { name: 'About Preview on photo' }).hover();
+    const tip = patchBar(page).getByRole('tooltip');
+    await expect(tip).toBeVisible();
+    const text = await box(tip);
+    const canvas = await box(page.getByRole('application', { name: 'Media comparison canvas' }));
+    expect(text.width).toBeGreaterThan(220);
+    expect(text.x).toBeGreaterThanOrEqual(canvas.x);
+    expect(text.x + text.width).toBeLessThanOrEqual(canvas.x + canvas.width);
+    expect(text.y + text.height).toBeLessThanOrEqual(canvas.y + canvas.height);
+  });
+
+  /** The widest run of the frame's colour that a horizontal line across its left edge shows. */
+  async function lineWidth(page: Page): Promise<number> {
+    const square = await box(frame(page));
+    const accent = await frame(page).evaluate(
+      (element) => getComputedStyle(element, '::after').borderTopColor,
+    );
+    const shot = (await page.screenshot()).toString('base64');
+    return await page.evaluate(
+      async ({ shot, accent, left, top, height }) => {
+        const [r, g, b] = (accent.match(/[\d.]+/g) ?? []).map(Number);
+        const image = await createImageBitmap(
+          await (await fetch(`data:image/png;base64,${shot}`)).blob(),
+        );
+        const canvas = new OffscreenCanvas(image.width, image.height);
+        const context = canvas.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        let widest = 0;
+        // Rows in the middle half of the left edge: a dashed line has gaps, a row may miss it.
+        for (let y = Math.round(top + height * 0.25); y < top + height * 0.75; y += 1) {
+          const row = context.getImageData(Math.round(left) - 8, y, 16, 1).data;
+          let run = 0;
+          let best = 0;
+          for (let x = 0; x < 16; x += 1) {
+            const near =
+              Math.abs(row[4 * x] - r) +
+                Math.abs(row[4 * x + 1] - g) +
+                Math.abs(row[4 * x + 2] - b) <
+              90;
+            run = near ? run + 1 : 0;
+            best = Math.max(best, run);
+          }
+          widest = Math.max(widest, best);
+        }
+        return widest;
+      },
+      { shot, accent, left: square.x, top: square.y, height: square.height },
+    );
+  }
+
+  for (const [name, settings] of [
+    ['solid', {}],
+    ['dashed', { preview_patch: 'manual' }],
+  ] as const)
+    test(`the frame line is 1 px at the 24 MP opening zoom: ${name}`, async ({ page }) => {
+      await openApp(page, {
+        ...patchScenario,
+        photoSize: { width: 6000, height: 4000 },
+        settings: { ...patchScenario.settings, ...settings },
+      });
+      await turnOn(page);
+      await expect(frame(page)).toBeVisible();
+      if (name === 'dashed') await expect(frame(page)).toHaveClass(/dashed/);
+      const hud = page.getByRole('group', { name: 'Preview zoom' });
+      await page.locator('.canvas-well').hover();
+      await expect
+        .poll(async () => parseInt((await hud.locator('span').textContent()) ?? '0'))
+        .toBeGreaterThan(500);
+      await page.mouse.move(0, 0);
+      const width = await lineWidth(page);
+      expect(width).toBeGreaterThanOrEqual(1);
+      expect(width).toBeLessThanOrEqual(3);
+    });
+
+  test('Back to Noise returns to the Enhance page with focus on the Noise row', async ({
+    page,
+  }) => {
+    test.skip(!test.info().project.name.endsWith('-1024'), 'one page at a time below 1280 px');
+    await openApp(page, patchScenario);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await fix(page, 'Noise').locator('../..').locator('.fix-value').click();
+    await page
+      .getByRole('group', { name: 'Noise options' })
+      .getByRole('button', { name: 'See it on this photo' })
+      .click();
+    await expect(patchBar(page)).toBeVisible();
+    const back = patchBar(page).getByRole('button', { name: 'Back to Noise' });
+    await expect(back).toBeVisible();
+    await back.click();
+    await expect(fix(page, 'Noise')).toBeVisible();
+    await expect(fix(page, 'Noise').locator('../..').locator('.fix-value')).toBeFocused();
+    // The preview is still on when the viewer comes back.
+    await showPane(page, 'preview');
+    await expect(patchBar(page)).toBeVisible();
+    // Opened with the button, it has no row to go back to.
+    await previewButton(page).click();
+    await previewButton(page).click();
+    await expect(patchBar(page)).toBeVisible();
+    await expect(patchBar(page).getByRole('button', { name: /^Back to/ })).toHaveCount(0);
+  });
+
+  test('the bar names the file a model needs, and leads to the panel when it is a page of its own', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...patchScenario,
+      installed: [QUICK],
+      needsFile: [NOISE],
+      patch: { missing: 0 },
+    });
+    await turnOn(page);
+    await expect(patchBar(page).getByRole('status')).toContainText('Noise needs your file');
+    await expect(patchBar(page).getByRole('button', { name: /^Download/ })).toHaveCount(0);
+    const open = patchBar(page).getByRole('button', { name: 'Open Enhance' });
+    if (test.info().project.name.endsWith('-1024')) {
+      await open.click();
+      await expect(fix(page, 'Noise')).toBeVisible();
+    } else {
+      await expect(open).toHaveCount(0);
+    }
+  });
+
+  test('Zoom to the result keeps the bar and the close control in place', async ({ page }) => {
+    await openApp(page, patchScenario);
+    await turnOn(page);
+    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(frame(page).locator('img')).toHaveCount(1);
+    const hud = page.getByRole('group', { name: 'Preview zoom' });
+    const zoomText = () => hud.locator('span').textContent();
+    await page.locator('.canvas-well').hover();
+    const before = parseInt((await zoomText()) ?? '0');
+    const close = patchBar(page).getByRole('button', { name: 'Close preview' });
+    const closeBefore = await box(close);
+    const barBefore = await box(patchBar(page));
+    // Not inside the square at the opening zoom, and the button names where it goes.
+    await expect(patchBar(page).getByText('Inside the square')).toHaveCount(0);
+    const zoom = patchBar(page).getByRole('button', { name: /^Zoom to \d+%$/ });
+    await expect(zoom).toBeVisible();
+    const target = parseInt(((await zoom.textContent()) ?? '').replace(/\D/g, ''));
+    expect(target).toBeGreaterThan(before);
+    await zoom.click();
+    await page.locator('.canvas-well').hover();
+    await expect.poll(async () => parseInt((await zoomText()) ?? '0')).toBe(target);
+    // The view lies inside the square, the button is gone, and the bar did not move.
+    await expect(patchBar(page).getByText('Inside the square')).toBeVisible();
+    await expect(zoom).toHaveCount(0);
+    expect(await box(close)).toEqual(closeBefore);
+    const barAfter = await box(patchBar(page));
+    expect(barAfter.x).toBe(barBefore.x);
+    expect(barAfter.y).toBe(barBefore.y);
+    // Pressing the 1× chip has no result zoom to offer.
+    await chips(page).getByRole('button', { name: 'Noise' }).click();
+    await expect(patchBar(page).getByRole('button', { name: /^Zoom to/ })).toHaveCount(0);
+    // Show square comes back out of the picture.
+    await patchBar(page).getByRole('button', { name: 'Show square' }).click();
+    await expect(patchBar(page).getByText('Inside the square')).toHaveCount(0);
+  });
+
+  test('P opens and closes the preview, and Esc closes it', async ({ page }) => {
+    await openApp(page, patchScenario);
+    await showPane(page, 'preview');
+    await page.locator('.canvas-well').hover();
+    await page.keyboard.press('p');
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
+    await expect(frame(page)).toBeVisible();
+    await page.keyboard.press('p');
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect(patchBar(page)).toHaveCount(0);
+    await page.keyboard.press('p');
+    await expect(patchBar(page)).toBeVisible();
+    // The tip of the bar takes the first Esc.
+    await patchBar(page).getByRole('button', { name: 'About Preview on photo' }).focus();
+    await expect(page.getByRole('tooltip')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('tooltip')).toBeHidden();
+    await expect(patchBar(page)).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    // One request for each time it was opened, none for the time it was closed.
+    await page.waitForTimeout(700);
+    expect(await requests(page)).toHaveLength(2);
+  });
+
+  test('a job closes the preview and no request follows job_completed', async ({ page }) => {
+    await openApp(page, { ...patchScenario, startRuns: true });
+    await turnOn(page);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+    await showPane(page, 'enhance');
+    await page.locator('.status-actions button.primary.start').click();
+    await showPane(page, 'preview');
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
+    await expect(previewButton(page)).toBeDisabled();
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect(previewButton(page)).toHaveAttribute('title', 'Available when the job finishes.');
+    expect(await setPreferences(page)).toContainEqual({
+      name: 'preview_patch_shown',
+      value: false,
+    });
+    await emit(page, 'worker-message', {
+      type: 'job_completed',
+      data: { job_id: 'job-photo-1', output_path: '/fixture/results/job-photo-1.png' },
+    });
+    await expect(previewButton(page)).toBeEnabled();
+    // It does not come back by itself: not pressed, no tab, no frame, and no new request.
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await page.waitForTimeout(900);
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
+    expect(await requests(page)).toHaveLength(1);
+  });
+
+  test('after a job with a result one click opens the preview', async ({ page }) => {
+    const job = 'job-photo-1';
+    const steps = [
+      { kind: 'restore', fix: 'jpeg', model_id: 'fbcnn_color' },
+      { kind: 'restore', fix: 'colour', model_id: 'ddcolor_modelscope' },
+      { kind: 'restore', fix: 'noise', model_id: 'scunet_color_real_gan' },
+      { kind: 'upscale', fix: '', model_id: 'span_photo_x4' },
+    ] as const;
+    await openApp(page, {
+      ...ready,
+      photos: 1,
+      running: true,
+      pairs: true,
+      features: [...FEATURES, 'stage_results'],
+      settings: {
+        ...ready.settings,
+        output_scale: 4,
+        fix_stages: steps
+          .filter((step) => step.fix)
+          .map((step) => ({ fix: step.fix, model_id: step.model_id })),
+      },
+      jobSteps: steps.map((step, index) => ({
+        ...step,
+        state: index === 0 ? ('running' as const) : ('waiting' as const),
+      })),
+    });
+    await showPane(page, 'preview');
+    for (const [index, step] of steps.entries()) {
+      const data = { job_id: job, stage_index: index, stage_count: steps.length };
+      await emit(page, 'worker-message', {
+        type: 'stage_started',
+        data: { ...data, step: step.kind, fix: step.fix },
+      });
+      await emit(page, 'worker-message', {
+        type: 'stage_result',
+        data: {
+          ...data,
+          step: step.kind,
+          fix: step.fix,
+          skipped: false,
+          note: '',
+          image_path: `/fixture/steps/${job}/${index}.png`,
+        },
+      });
+      await emit(page, 'worker-message', { type: 'stage_completed', data });
+    }
+    await emit(page, 'worker-message', {
+      type: 'job_completed',
+      data: { job_id: job, output_path: `/fixture/results/${job}.png` },
+    });
+    // The result opens in Split with its steps and its view switch; nothing asks for a preview.
+    const stepChips = page.getByRole('group', { name: 'Result after each step' });
+    const views = page.getByRole('radiogroup', { name: 'Comparison view' });
+    await expect(stepChips).toBeVisible();
+    await expect(views.getByRole('radio', { name: 'Split' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await expect(previewButton(page)).toBeEnabled();
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await page.waitForTimeout(500);
+    expect(await requests(page)).toHaveLength(0);
+
+    // One click: the square, on the Original, and the head keeps the file and the button only.
+    await previewButton(page).click();
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'true');
+    await expect(patchBar(page)).toBeVisible();
+    await expect(frame(page)).toBeVisible();
+    await expect(stepChips).toHaveCount(0);
+    await expect(views).toHaveCount(0);
+    await expect(page.getByRole('slider', { name: 'Before and after comparison' })).toHaveCount(0);
+    await expect.poll(async () => (await requests(page)).length).toBe(1);
+
+    // Esc: gone, with the result's own controls back.
+    await page.locator('.canvas-well').hover();
+    await page.keyboard.press('Escape');
+    await expect(patchBar(page)).toHaveCount(0);
+    await expect(frame(page)).toHaveCount(0);
+    await expect(previewButton(page)).toHaveAttribute('aria-pressed', 'false');
+    await expect(stepChips).toBeVisible();
+    await expect(views).toBeVisible();
+  });
+
+  test('a request the host refuses shows as failed and Try again asks once more', async ({
+    page,
+  }) => {
+    await openApp(page, { ...patchScenario, patch: { reject: 'That file has moved.' } });
+    await turnOn(page);
+    const state = patchBar(page).getByRole('status');
+    await expect(state).toContainText('Preview failed.');
+    await expect(state.getByText('Preview failed.')).toHaveAttribute(
+      'title',
+      /That file has moved\./,
+    );
+    await expect(chips(page).getByRole('button')).toHaveText(['Original']);
+    const before = (await hostCalls(page, 'request_patch_preview')).length;
+    await state.getByRole('button', { name: 'Try again' }).click();
+    await expect
+      .poll(async () => (await hostCalls(page, 'request_patch_preview')).length)
+      .toBeGreaterThan(before);
+  });
+
+  test('a video has no Preview button and asks for nothing, with a working player', async ({
+    page,
+  }) => {
     await openApp(page, {
       ...video,
+      videoSource: true,
       worker: 'ready',
       features: FEATURES,
       installed: [QUICK, NOISE],
@@ -506,22 +1048,16 @@ test.describe('preview patch', () => {
         output_scale: 1,
         fix_stages: NOISE_STAGES,
         fixes: ['noise'],
+        preview_patch_shown: true,
       },
     });
     await showPane(page, 'preview');
-    await expect(previewButton(page)).toHaveAttribute(
-      'title',
-      'Show what the ticked fixes do on a part of this frame',
-    );
-    await previewButton(page).click();
-    const label = patchTab(page).getByText('This frame', { exact: true });
-    await expect(label).toBeVisible();
-    await expect(label).toHaveAttribute(
-      'title',
-      'Stabilise, De-flicker, added frames and sound cannot be shown on one frame.',
-    );
-    await expect.poll(async () => (await requests(page)).length).toBe(1);
-    expect((await requests(page))[0]).toMatchObject({ slot: 'a' });
+    // The source player is up, as the real host gives it.
+    await expect(page.locator('video').first()).toBeAttached();
+    await expect(previewButton(page)).toHaveCount(0);
+    await page.waitForTimeout(700);
+    await expect(patchBar(page)).toHaveCount(0);
+    expect(await requests(page)).toHaveLength(0);
   });
 });
 
@@ -548,7 +1084,7 @@ test.describe('preview patch, Low light', () => {
       'HVI-CIDNet is not downloaded.',
     );
     await expect(
-      patchTab(page).getByRole('button', { name: 'Download 8 MB and preview' }),
+      patchBar(page).getByRole('button', { name: 'Download 8 MB and preview' }),
     ).toBeVisible();
   });
 
@@ -693,8 +1229,8 @@ test.describe('preview patch, Reflections', () => {
     });
     await turnOn(page);
     await expect(chips(page).getByRole('button')).toHaveText(['Original', 'Reflections', '4×']);
-    const update = patchTab(page).getByRole('button', { name: /^Update preview/ });
-    await expect(update).toHaveText('Update preview · about 14 s');
+    const update = patchBar(page).getByRole('button', { name: /^Update preview/ });
+    await expect(update).toHaveText('Update preview · about 15 s');
     await expect(frame(page)).toHaveClass(/dashed/);
     // The step never runs by itself under Automatic: the request waits and asks for no force.
     expect((await requests(page)).every((request) => !request.force)).toBe(true);
@@ -717,7 +1253,7 @@ test.describe('preview patch, Reflections', () => {
   test('says no time before one is measured', async ({ page }) => {
     await openApp(page, { ...glassPatch, installed: [...(glass.installed ?? []), WINDOWSEAT] });
     await turnOn(page);
-    await expect(patchTab(page).getByRole('button', { name: /^Update preview/ })).toHaveText(
+    await expect(patchBar(page).getByRole('button', { name: /^Update preview/ })).toHaveText(
       'Update preview',
     );
     await expect(frame(page)).toHaveClass(/dashed/);
@@ -735,7 +1271,7 @@ test.describe('preview patch, Reflections', () => {
       'title',
       'WindowSeat is not downloaded.',
     );
-    const download = patchTab(page).getByRole('button', { name: 'Download 10.2 GB and preview' });
+    const download = patchBar(page).getByRole('button', { name: 'Download 10.2 GB and preview' });
     await expect(download).toBeVisible();
     await download.click();
     await expect
@@ -757,7 +1293,7 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
     await openApp(page, kandinskyPatch);
     await turnOn(page);
     await expect(chips(page).getByRole('button')).toHaveText(['Original', '4×']);
-    const update = patchTab(page).getByRole('button', { name: /^Update preview/ });
+    const update = patchBar(page).getByRole('button', { name: /^Update preview/ });
     // No time until this computer has timed the model: it would load 4 to 8 GB by itself.
     await expect(update).toHaveText('Update preview');
     await expect(frame(page)).toHaveClass(/dashed/);
@@ -778,7 +1314,7 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
   }) => {
     await openApp(page, kandinskyPatch);
     await turnOn(page);
-    await patchTab(page)
+    await patchBar(page)
       .getByRole('button', { name: /^Update preview/ })
       .click();
     await expect(frame(page).locator('img')).toHaveCount(1);
@@ -796,8 +1332,8 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
       (last.input as unknown as { primary_params?: { creativity: number } }).primary_params,
     ).toEqual({ creativity: 8 });
     await expect(frame(page)).toHaveClass(/dashed/);
-    await expect(patchTab(page).getByRole('button', { name: /^Update preview/ })).toHaveText(
-      'Update preview · about 36 s',
+    await expect(patchBar(page).getByRole('button', { name: /^Update preview/ })).toHaveText(
+      'Update preview · about 35 s',
     );
   });
 
@@ -806,7 +1342,7 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
     await turnOn(page);
     await expect(chips(page).getByRole('button')).toHaveText(['Original', /^↓\s*4×$/]);
     await expect(
-      patchTab(page).getByRole('button', { name: 'Download 4.4 GB and preview' }),
+      patchBar(page).getByRole('button', { name: 'Download 4.4 GB and preview' }),
     ).toBeVisible();
   });
 });

@@ -130,7 +130,13 @@
     await positionSurface();
     if (!open) return;
     if (byKeyboard) {
-      (surfaceEl?.querySelector<HTMLElement>(FOCUSABLE) ?? surfaceEl)?.focus();
+      // The first control that marks its chosen item (`data-autofocus`: the strength, else the
+      // model list) takes the focus before a tip above it.
+      (
+        surfaceEl?.querySelector<HTMLElement>('[data-autofocus]:not(:disabled)') ??
+        surfaceEl?.querySelector<HTMLElement>(FOCUSABLE) ??
+        surfaceEl
+      )?.focus();
     }
   }
 

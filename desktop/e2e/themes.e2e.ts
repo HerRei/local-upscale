@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { contrastOnPage, openApp, showPane } from './app';
+import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
 import { emit } from './fake-host';
 import { ready, withOutputs } from './fixtures';
 
@@ -37,6 +37,66 @@ for (const [name, appearance, colourBlind, contrast, allShots] of [
       await showPane(page, 'enhance');
       await expect(page).toHaveScreenshot(`theme-${name}-enhance.png`);
     }
+  });
+}
+
+for (const [name, appearance, colourBlind, contrast] of [
+  ['light', 'light', false, undefined],
+  ['dark', 'dark', false, undefined],
+  ['dark-colour-blind', 'dark', true, undefined],
+  ['light-colour-blind', 'light', true, undefined],
+  ['high-contrast-dark', 'dark', false, 'high'],
+  ['high-contrast-light', 'light', false, 'high'],
+] as const) {
+  test(`the changed line and the mark have a contrast of at least 4.5 in ${name}`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...ready,
+      settings: {
+        ...ready.settings,
+        appearance,
+        colour_blind_palette: colourBlind,
+        ...(contrast ? { contrast } : {}),
+      },
+    });
+    await showPane(page, 'enhance');
+    await openUpscalerLibrary(page);
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library
+      .getByRole('button', { name: /^HAT-L/ })
+      .first()
+      .click();
+    await library.getByRole('button', { name: 'Use for this job' }).click();
+    const line = page.locator('.changed-line');
+    await expect(line).toContainText('1 changed by you');
+    expect(await contrastOnPage(line.locator('span'))).toBeGreaterThanOrEqual(4.5);
+    expect(
+      await contrastOnPage(line.getByRole('button', { name: 'Reset the models you changed' })),
+    ).toBeGreaterThanOrEqual(4.5);
+    expect(await contrastOnPage(page.locator('.result-model-name'))).toBeGreaterThanOrEqual(4.5);
+    // The dot is drawn in the text colour on the row's own background.
+    const dot = await page.locator('.result-model .pick-mark').evaluate((element) => {
+      const rgb = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number).slice(0, 3);
+      let back = [0, 0, 0];
+      for (let node = element.parentElement; node; node = node.parentElement) {
+        const parts = (getComputedStyle(node).backgroundColor.match(/[\d.]+/g) ?? []).map(Number);
+        if ((parts[3] ?? 1) >= 1 && parts.length >= 3) {
+          back = parts.slice(0, 3);
+          break;
+        }
+      }
+      const lum = (c: number[]) =>
+        c
+          .map((v) => v / 255)
+          .map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const [hi, lo] = [lum(rgb(getComputedStyle(element).backgroundColor)), lum(back)].sort(
+        (x, y) => y - x,
+      );
+      return (hi + 0.05) / (lo + 0.05);
+    });
+    expect(dot).toBeGreaterThanOrEqual(4.5);
   });
 }
 
@@ -137,7 +197,7 @@ for (const appearance of ['dark', 'light'] as const) {
       7,
     );
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library).toBeVisible();
     expect(await contrastOnPage(library.locator('.pill.quick').first())).toBeGreaterThanOrEqual(7);

@@ -13,8 +13,13 @@
   import VideoMemory from './VideoMemory.svelte';
   import { customModels } from './lib/customModels';
   import { DEREFLECT_FAMILY } from './lib/dereflect';
+  import { FIX_ROW_LABELS } from './lib/steps';
+  import { chooseFixModel } from './lib/fixStages';
+  import { pickerOptions } from './lib/modelPicker';
+  import ModelPicker from './ModelPicker.svelte';
   import {
     EDIT_FIT_LABELS,
+    EDIT_LIGHTNING_FEATURE,
     editExpert,
     editExpertChanges,
     editFamilyLabel,
@@ -30,9 +35,11 @@
   import { formatEta } from './lib/eta-display';
   import { formatBytes, formatDuration } from './lib/format';
   import {
+    choosePresetModel,
     displayName,
     fitFor,
     FIT_LABELS,
+    libraryModelsForTask,
     photoModel,
     photoModelRunsAt1x,
     resultFps,
@@ -97,6 +104,9 @@
     showCropGuide,
     paintRepair,
     setSize,
+    resetPicks,
+    pickFixModel,
+    pickUpscaler,
     openLibrary,
     moveFix,
     chooseCustomModel,
@@ -155,6 +165,7 @@
     noRestoreModel,
     planState,
     plan,
+    changedPicks,
     activeDevice,
     downloadMap,
     canOpenTrials,
@@ -347,6 +358,8 @@
     );
   }, 0);
 
+  const qualityTipPhoto =
+    "Quick and Best are starting points. They choose the upscaler, and the model of each ticked fix that has more than one; a fix with a single model uses it either way. Quick takes faster models, Best slower and more careful ones. You can change one step's model in its row: that holds for this job until you press Quick or Best again, and the row is marked. For a video, Quick and Best go back to a frame-by-frame model.";
   $: quickMissing = editSpeed === 'lightning' && editAddon && !editAddon.installed;
   $: addonDownload = quickMissing && editAddon ? formatBytes(editAddon.total_size_bytes) : '';
   $: bestSteps = settings.edit_steps || editModel?.default_steps || 40;
@@ -361,6 +374,23 @@
   ]
     .filter(Boolean)
     .join(' ');
+  // Why Quick and Best cannot be chosen: your own model, an engine without Quick, a family
+  // that has one setting.
+  $: editQualityReason = !editModel
+    ? 'Choose an edit model to see what Quick and Best do.'
+    : editModel.model_id === '__custom__'
+      ? 'Your own edit model runs the steps you set under Advanced, so there is nothing to choose here.'
+      : (snapshot.edit.addons ?? []).some(
+            (addon) =>
+              addon.kind === 'speed_addon' &&
+              addon.speed === 'lightning' &&
+              addon.family === editModel.family,
+          ) && !(snapshot.engine?.features ?? []).includes(EDIT_LIGHTNING_FEATURE)
+        ? 'This engine cannot run Quick edits. Update LocalSR.'
+        : `${editFamilyLabel(editModel.family)} always runs in ${editModel.default_steps} steps, so there is nothing to choose here.`;
+  $: editQualityTipText = editSpeed
+    ? `${qualityTip}${addonDownload ? ` The first Quick edit downloads ${addonDownload}.` : ''}`
+    : editQualityReason;
   $: costTime = startSeconds === null ? null : formatEta(startSeconds);
   // An Edit is saved with its instruction and model; Enhance needs only a task.
   $: editInstructionReady = editPrompt.trim().length > 0 && editPrompt.length <= 4000;
@@ -414,6 +444,64 @@
           : 'Plan: Nothing to run';
 
   $: primaryStage = plan.find((stage) => stage.role === 'primary');
+  // Models chosen by hand for this job (a pick), or the setup the segments do not describe.
+  $: qualityName = activeQuality === 'quick' ? 'Quick' : activeQuality === 'best' ? 'Best' : '';
+  $: upscalerPick = changedPicks.find((entry) => entry.key === 'upscaler');
+  // The list under the Upscaler row: Photo and Illustration upscalers. A video model and Same
+  // size's own file keep the library behind their button.
+  $: upscalerListed =
+    !restoring && !usingTemporalVideo && Boolean(settings.task) && settings.task !== 'edit';
+  $: upscalerModels = upscalerListed
+    ? libraryModelsForTask([...snapshot.catalog.models], settings.task, settings.content)
+    : [];
+  $: presetUpscalers = (['quick', 'best'] as const).map((quality) =>
+    upscalerListed && settings.task
+      ? choosePresetModel(
+          snapshot,
+          settings.task,
+          quality,
+          settings.content,
+          settings.preset_pins,
+          'upscale',
+        )?.model_id
+      : undefined,
+  );
+  $: upscalerOptions = upscalerListed
+    ? pickerOptions({
+        models: upscalerModels,
+        quickId: presetUpscalers[0],
+        bestId: presetUpscalers[1],
+        chosenId:
+          primaryStage?.model?.model_id ??
+          (settings.selected_model_id === '__custom__'
+            ? '__custom__'
+            : (chosenPhotoModel?.model_id ?? '')),
+        own:
+          settings.selected_model_id === '__custom__'
+            ? { id: '__custom__', name: primaryName, line: 'Your own file' }
+            : chosenPhotoModel
+              ? { id: chosenPhotoModel.model_id, name: primaryName, line: 'Labs' }
+              : undefined,
+        device: activeDevice,
+        scale: settings.output_scale,
+      })
+    : [];
+  $: upscalerTitle = upscalerPick
+    ? `Chosen by you.${upscalerPick.preset ? ` ${qualityName} uses ${displayName(upscalerPick.preset)}.` : ''}`
+    : activeQuality === 'custom'
+      ? chosenTitle
+      : undefined;
+  $: changedTitle = changedPicks
+    .map(
+      (entry) =>
+        `${entry.key === 'upscaler' ? 'Upscaler' : FIX_ROW_LABELS[entry.key]}: ${displayName(entry.model)}${
+          entry.preset ? ` in place of ${displayName(entry.preset)}` : ''
+        }`,
+    )
+    .join('\n');
+  $: chosenTitle = usingTemporalVideo
+    ? 'Chosen by you. Fix, Same size, De-flicker and Frame rate need a frame-by-frame model: pick Quick or Best to go back.'
+    : 'Chosen by you. Pick Quick or Best to go back.';
   $: primaryName = primaryStage
     ? stageName(primaryStage)
     : usingTemporalVideo && selectedVideoModel
@@ -423,7 +511,6 @@
         : '';
   $: primaryMeta = primaryStage?.model
     ? [
-        primaryStage.remembered || activeQuality === 'custom' ? 'your pick' : '',
         primaryStage.model.support_tier === 'labs' ? 'Labs' : '',
         primaryStage.model.commercial_use_allowed === false ? 'Non-commercial' : '',
         ['heavy', 'too_heavy'].includes(fitFor(primaryStage.model, activeDevice))
@@ -476,15 +563,8 @@
     const rate = resultFps(target, baseRate);
     return `${target === 'x2' ? '2×' : '4×'}${rate === null ? '' : ` · ${Number(rate.toFixed(3))} fps`}`;
   }
-  function qualityBlurb(
-    quality: 'quick' | 'best',
-    isRestoring = restoring,
-    task: TaskKind | '' = settings.task,
-  ): string {
-    if (isRestoring) return quality === 'quick' ? 'Fast clean-up' : 'Most careful, slower';
-    if (task === 'video')
-      return quality === 'quick' ? 'Fast, frame by frame' : 'More detail, slower';
-    return quality === 'quick' ? 'Fast, clean result' : 'Finest detail, slower';
+  function qualityBlurb(quality: 'quick' | 'best'): string {
+    return quality === 'quick' ? 'Faster models' : 'Slower, more careful models';
   }
 </script>
 
@@ -592,6 +672,70 @@
             >
           </div>
         </div>
+        <div class="panel-row">
+          <div class="panel-key">
+            <span class="panel-label">Quality</span><HelpTip
+              label="Quality"
+              text={settings.task === 'edit' ? editQualityTipText : qualityTipPhoto}
+            />
+          </div>
+          {#if settings.task === 'edit'}
+            <div class="seg-inline" role="radiogroup" aria-label="Quality">
+              <button
+                role="radio"
+                aria-checked={editSpeed === 'lightning'}
+                class:active={editSpeed === 'lightning'}
+                disabled={!editSpeed}
+                title={editSpeed
+                  ? `${editAddon?.default_steps ?? 4} steps${addonDownload ? ` · ${addonDownload} download` : ''}`
+                  : undefined}
+                on:keydown={radioGroupKeydown}
+                on:click={() => updateSettings({ edit_speed: 'lightning' })}>Quick</button
+              >
+              <button
+                role="radio"
+                aria-checked={editSpeed === 'full'}
+                class:active={editSpeed === 'full'}
+                disabled={!editSpeed}
+                title={editSpeed ? `${bestSteps} steps` : undefined}
+                on:keydown={radioGroupKeydown}
+                on:click={() => updateSettings({ edit_speed: 'full' })}>Best</button
+              >
+            </div>
+          {:else}
+            <div class="seg-inline" role="group" aria-label="Quality">
+              {#each ['quick', 'best'] as quality}<button
+                  class:active={activeQuality === quality}
+                  aria-pressed={activeQuality === quality}
+                  disabled={!settings.task}
+                  title={`${qualityBlurb(quality as 'quick' | 'best')}${(quality === 'quick' ? quickDownload : bestDownload) ? ` · ${quality === 'quick' ? quickDownload : bestDownload}` : ''}`}
+                  on:click={() => applyPreset(quality as 'quick' | 'best')}
+                  >{quality === 'quick' ? 'Quick' : 'Best'}</button
+                >{/each}
+            </div>
+          {/if}
+        </div>
+        {#if settings.task && settings.task !== 'edit'}
+          {#if activeQuality === 'custom' && primaryName}
+            <div class="panel-row">
+              <span></span>
+              <div class="changed-line"><span title={chosenTitle}>Chosen by you</span></div>
+            </div>
+          {:else if changedPicks.length > 0}
+            <div class="panel-row">
+              <span></span>
+              <div class="changed-line">
+                <span title={changedTitle}>{changedPicks.length} changed by you</span><button
+                  type="button"
+                  class="link-button"
+                  aria-label="Reset the models you changed"
+                  title={`Back to ${qualityName}'s models`}
+                  on:click={resetPicks}>Reset</button
+                >
+              </div>
+            </div>
+          {/if}
+        {/if}
       </section>
 
       {#if settings.task}
@@ -753,6 +897,11 @@
                 {patchLink}
                 {updateSettings}
                 bind:moreOpen={moreFixesOpen}
+                {changedPicks}
+                {qualityName}
+                {pickFixModel}
+                presetFixModel={(fix, quality) =>
+                  chooseFixModel(snapshot, fix, quality, settings.preset_pins)?.model_id}
               />
             </section>
           {/if}
@@ -826,41 +975,114 @@
                 </div>
               {/if}
             </div>
-            <div class="panel-row">
-              <div class="panel-key">
-                <span class="panel-label">Quality</span><HelpTip
-                  label="Quality"
-                  text="Quick picks fast models that give a clean result. Best picks the most careful ones and takes longer. Both choose the upscaler and the model for each fix."
-                />
-              </div>
-              <div class="seg-inline" role="group" aria-label="Quality">
-                {#each ['quick', 'best'] as quality}<button
-                    class:active={activeQuality === quality}
-                    aria-pressed={activeQuality === quality}
-                    title={`${qualityBlurb(quality as 'quick' | 'best', restoring, settings.task)}${(quality === 'quick' ? quickDownload : bestDownload) ? ` · ${quality === 'quick' ? quickDownload : bestDownload}` : ''}`}
-                    on:click={() => applyPreset(quality as 'quick' | 'best')}
-                    >{quality === 'quick' ? 'Quick' : 'Best'}</button
-                  >{/each}
-              </div>
-            </div>
-            {#if (!restoring || primaryStage?.custom !== undefined) && primaryName}<div
-                class="panel-row"
-              >
-                <span></span>
+            {#if (!restoring || primaryStage?.custom !== undefined) && primaryName}{@const upscalerLabel =
+                restoring ? 'Restore model' : usingTemporalVideo ? 'Video model' : 'Upscaler'}
+              <div class="panel-row upscaler-row">
+                <div class="panel-key">
+                  <span class="panel-label">{upscalerLabel}</span><HelpTip
+                    label={upscalerLabel}
+                    text="The model that enlarges the picture. Quality chooses it; the list under its name has others, with what each is good at."
+                  />
+                </div>
                 <div class="result-model">
-                  <span
-                    class="result-model-name"
-                    title={activeQuality === 'custom'
-                      ? usingTemporalVideo
-                        ? 'Chosen by you. Fix, Same size, De-flicker and Frame rate need a frame-by-frame model: pick Quick or Best to go back.'
-                        : 'Chosen by you. Pick Quick or Best to go back.'
-                      : undefined}>{primaryName}{primaryMeta ? ` · ${primaryMeta}` : ''}</span
-                  ><button
-                    type="button"
-                    class="link-button"
-                    aria-label={restoring ? 'Change the restore model' : 'Change the upscaler'}
-                    on:click={() => openLibrary('primary')}>Models…</button
-                  >
+                  {#if upscalerListed}
+                    <Popover
+                      label="Upscaler options"
+                      triggerClass="result-value"
+                      triggerLabel="Change the upscaler"
+                      triggerTitle={upscalerTitle}
+                      width={280}
+                      disabled={settingsLocked}
+                      let:close
+                    >
+                      <svelte:fragment slot="trigger">
+                        {#if upscalerPick}<span class="pick-mark" aria-hidden="true"
+                          ></span>{/if}<span class="result-model-name"
+                          >{primaryName}{primaryMeta ? ` · ${primaryMeta}` : ''}</span
+                        >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}
+                        <svg
+                          class="pop-chevron"
+                          aria-hidden="true"
+                          xmlns="http://www.w3.org/2000/svg"
+                          width="12"
+                          height="12"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2.25"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                        >
+                      </svelte:fragment>
+                      <div class="fix-pop-head">Upscaler</div>
+                      <ModelPicker
+                        options={upscalerOptions}
+                        menuName="Upscaler model"
+                        choose={(modelId) => {
+                          const chosen = snapshot.catalog.models.find(
+                            (candidate) => candidate.model_id === modelId,
+                          );
+                          if (chosen) pickUpscaler(chosen);
+                        }}
+                      />
+                      <div class="fix-pop-foot">
+                        {#if patchLink}
+                          {#if patchLink === 'photo' && primaryStage?.installed}
+                            <button
+                              class="link-button"
+                              type="button"
+                              on:click={() => {
+                                close(true);
+                                seeFixOnPhoto('upscale');
+                              }}>See it on this photo</button
+                            >
+                          {:else}
+                            <button
+                              class="link-button"
+                              type="button"
+                              on:click={() => {
+                                close(true);
+                                openLibrary('primary', undefined, primaryStage?.model?.model_id);
+                              }}>See an example</button
+                            >
+                          {/if}
+                        {:else}<span></span>{/if}
+                        <button
+                          class="link-button"
+                          type="button"
+                          on:click={() => {
+                            close(true);
+                            openLibrary('primary');
+                          }}>All {upscalerModels.length} models…</button
+                        >
+                      </div>
+                    </Popover>
+                  {:else}
+                    <button
+                      type="button"
+                      class="result-value"
+                      aria-label={restoring ? 'Change the restore model' : 'Change the upscaler'}
+                      title={upscalerTitle}
+                      on:click={() => openLibrary('primary')}
+                      >{#if upscalerPick}<span class="pick-mark" aria-hidden="true"
+                        ></span>{/if}<span class="result-model-name"
+                        >{primaryName}{primaryMeta ? ` · ${primaryMeta}` : ''}</span
+                      >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}
+                      <svg
+                        class="pop-chevron"
+                        aria-hidden="true"
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.25"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                      >
+                    </button>
+                  {/if}
                 </div>
               </div>{/if}
             {#if creativityShown && primaryStage?.photoModel}<CreativityRow
@@ -1060,34 +1282,6 @@
                 </div>
               {/each}
             </div>
-            {#if editSpeed}
-              <div class="panel-row">
-                <div class="panel-key">
-                  <span class="panel-label">Quality</span><HelpTip
-                    label="Quality"
-                    text={`${qualityTip}${addonDownload ? ` The first Quick edit downloads ${addonDownload}.` : ''}`}
-                  />
-                </div>
-                <div class="seg-inline" role="radiogroup" aria-label="Quality">
-                  <button
-                    role="radio"
-                    aria-checked={editSpeed === 'lightning'}
-                    class:active={editSpeed === 'lightning'}
-                    title={`${editAddon?.default_steps ?? 4} steps${addonDownload ? ` · ${addonDownload} download` : ''}`}
-                    on:keydown={radioGroupKeydown}
-                    on:click={() => updateSettings({ edit_speed: 'lightning' })}>Quick</button
-                  >
-                  <button
-                    role="radio"
-                    aria-checked={editSpeed === 'full'}
-                    class:active={editSpeed === 'full'}
-                    title={`${bestSteps} steps`}
-                    on:keydown={radioGroupKeydown}
-                    on:click={() => updateSettings({ edit_speed: 'full' })}>Best</button
-                  >
-                </div>
-              </div>
-            {/if}
           </section>
         {/if}
 
@@ -1369,11 +1563,22 @@
 </aside>
 
 <style>
-  .result-model {
+  /* The label and its tip may be wider than the shared key column at a larger interface. */
+  .upscaler-row {
+    grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
+  }
+  .changed-line {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 6px;
+    gap: 8px;
+    min-width: 0;
+    min-height: calc(24px * var(--ui-scale));
+    color: var(--secondary);
+    font-size: calc(12px * var(--ui-scale));
+  }
+  .result-model {
+    display: flex;
     min-width: 0;
     min-height: calc(30px * var(--ui-scale));
     font-size: calc(12px * var(--ui-scale));
@@ -1383,8 +1588,5 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .result-model button {
-    flex: none;
   }
 </style>

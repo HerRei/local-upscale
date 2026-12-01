@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { hostCalls, progressDownload } from './fake-host';
 import { ready, upscale } from './fixtures';
 
@@ -124,8 +124,10 @@ test.describe('plan card', () => {
     await expect(fix(page, 'Faces')).toHaveCount(0);
   });
 
-  test('Change… opens the model library on the upscaler and closes again', async ({ page }) => {
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  test('the upscaler row opens its list, and All models… opens the library and closes again', async ({
+    page,
+  }) => {
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library).toBeVisible();
     await expect(library.getByRole('region', { name: 'Models' })).toBeVisible();
@@ -133,10 +135,10 @@ test.describe('plan card', () => {
     await expect(library).toHaveCount(0);
   });
 
-  test('a fix has its own Change… for its model', async ({ page }) => {
+  test('a fix popover opens the model library from its foot', async ({ page }) => {
     await fix(page, 'JPEG artifacts').click();
     await fix(page, 'JPEG artifacts').locator('..').locator('..').getByRole('button').click();
-    await page.getByRole('button', { name: 'Change the JPEG fix model' }).click();
+    await page.getByRole('button', { name: /^(All \d+ models|Open in the library)…$/ }).click();
     await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
   });
 
@@ -149,10 +151,11 @@ test.describe('plan card', () => {
     await page.keyboard.press('Enter');
     const options = page.getByRole('group', { name: 'Noise options' });
     await expect(options).toBeVisible();
-    await expect(options.getByRole('button', { name: 'Change the noise fix model' })).toBeFocused();
+    await expect(options.getByRole('menuitemradio', { checked: true })).toBeFocused();
     await expect(options).toContainText('Model');
+    await expect(options.getByRole('menu', { name: 'Model for Noise' })).toBeVisible();
     await expect(
-      options.getByRole('button', { name: /more models? in the library/ }),
+      options.getByRole('button', { name: /^(All \d+ models|Open in the library)…$/ }),
     ).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(noise).toBeFocused();

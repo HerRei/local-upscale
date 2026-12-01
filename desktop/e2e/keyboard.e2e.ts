@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { withOutputs } from './fixtures';
+import { ready, withOutputs } from './fixtures';
 
 // Safari, and so WebKit on macOS, skips buttons and checkboxes with a plain Tab
 // unless the "Press Tab to highlight each item" preference is on; Option+Tab does it.
@@ -113,5 +113,46 @@ test.describe('keyboard navigation', () => {
       await page.keyboard.press(tabKey(browserName));
     }
     expect(missing).toEqual([]);
+  });
+});
+
+test.describe('keyboard navigation, the preview on the photo', () => {
+  test('Tab goes from the head button through the bar in reading order, each stop with a focus ring', async ({
+    page,
+    browserName,
+  }) => {
+    await openApp(page, {
+      ...ready,
+      features: [...(ready.features ?? []), 'patch_preview'],
+      installed: ['localsr_quick_x4_v1', 'denoise_realplksr_1x'],
+      settings: {
+        ...ready.settings,
+        output_scale: 4,
+        // Waiting for a click, so the bar has its state button.
+        preview_patch: 'manual',
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+        fixes: ['noise'],
+      },
+    });
+    await showPane(page, 'preview');
+    const button = page.getByRole('button', { name: 'Preview on photo', exact: true });
+    await button.click();
+    const bar = page.getByRole('group', { name: 'Preview on photo' });
+    await expect(bar.getByRole('button', { name: /^Update preview/ })).toBeVisible();
+    await button.focus();
+    const order = [
+      bar.getByRole('button', { name: 'Original' }),
+      bar.getByRole('button', { name: 'Noise' }),
+      bar.getByRole('button', { name: '4×' }),
+      bar.getByRole('button', { name: /^Update preview/ }),
+      bar.getByRole('button', { name: 'Show square' }),
+      bar.getByRole('button', { name: 'About Preview on photo' }),
+      bar.getByRole('button', { name: 'Close preview' }),
+    ];
+    for (const stop of order) {
+      await page.keyboard.press(tabKey(browserName));
+      await expect(stop).toBeFocused();
+      expect(await hasFocusRing(stop)).toBe(true);
+    }
   });
 });

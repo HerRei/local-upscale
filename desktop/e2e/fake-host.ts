@@ -93,6 +93,8 @@ export interface Scenario {
   >;
   /** Catalog model ids marked as installed. */
   installed?: string[];
+  /** Catalog model ids that are not installed and that LocalSR may not download itself. */
+  needsFile?: string[];
   settings?: Record<string, unknown>;
   /** Saved recipes the host lists. */
   recipes?: Record<string, unknown>[];
@@ -154,6 +156,8 @@ export interface Scenario {
   jobPhotos?: number;
   /** With `running`: the photo (1-based) that is selected; the first by default. */
   selected?: number;
+  /** The photos' size in pixels; 1600 × 1067 by default. The picture drawn is the same. */
+  photoSize?: { width: number; height: number };
   /** The first photo could not be read: its name and the reason the host gives. */
   unreadable?: { name: string; error: string };
   /** Simulate up to 3 concurrent model downloads with queue, progress, cancel, and errors. */
@@ -170,6 +174,8 @@ export interface Scenario {
   patch?: {
     delayMs?: number;
     fail?: string;
+    /** The host refuses `request_patch_preview` with this message (a file that moved, say). */
+    reject?: string;
     missing?: number;
     /** The seconds the button says for Reflections under Automatic; none until measured. */
     reflectionSeconds?: number;
@@ -244,8 +250,8 @@ function hostScript(scenario: Scenario): void {
     path: `/fixture/alpine-lake-${n}.jpg`,
     name: `Alpine lake ${n}.jpg`,
     kind: 'image',
-    width: 1600,
-    height: 1067,
+    width: scenario.photoSize?.width ?? 1600,
+    height: scenario.photoSize?.height ?? 1067,
     frame_count: 1,
     fps: 0,
     duration_seconds: 0,
@@ -688,6 +694,12 @@ function hostScript(scenario: Scenario): void {
       ].find((m: Json) => m.model_id === id);
       if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
       model.installed = true;
+    }
+    for (const id of scenario.needsFile ?? []) {
+      const model = s.catalog.models.find((m: Json) => m.model_id === id);
+      if (!model) throw new Error(`Fixture model ${id} is not in the catalog`);
+      model.installed = false;
+      model.automated_download_allowed = false;
     }
     if (scenario.relativeTime) {
       // A scenario that sets weights sets all of them: the others have none, so the library
@@ -1534,6 +1546,7 @@ function hostScript(scenario: Scenario): void {
       }
       case 'request_patch_preview': {
         if (!snapshot.runtime.patches) return null;
+        if (scenario.patch?.reject) throw scenario.patch.reject;
         const slot = args.slot as string;
         const patches = snapshot.runtime.patches;
         stopPatch(slot);
@@ -1559,6 +1572,18 @@ function hostScript(scenario: Scenario): void {
             old.model_id === step.model_id &&
             old.url &&
             ['done', 'running'].includes(old.state);
+          // The host keeps the last picture of a step that is still to run (same photo, place and
+          // step, and not for a slider's request): the window shows it dashed until the new one
+          // lands (patch_preview.rs, request_checked).
+          const kept =
+            samePlace &&
+            (args.stageLimit === null || args.stageLimit === undefined) &&
+            old?.url &&
+            old.kind === step.kind &&
+            old.fix === step.fix &&
+            old.model_id === step.model_id
+              ? { url: old.url, width: old.width, height: old.height, seconds: old.seconds }
+              : { url: '', width: 0, height: 0, seconds: 0 };
           return remixed
             ? { ...old, ...step, state: 'running' }
             : {
@@ -1575,10 +1600,7 @@ function hostScript(scenario: Scenario): void {
                     ))
                     ? 'missing'
                     : 'waiting',
-                url: '',
-                width: 0,
-                height: 0,
-                seconds: 0,
+                ...kept,
                 note: '',
               };
         });

@@ -363,20 +363,23 @@
 
           <div class="setting-row">
             <div class="setting-copy">
-              <label class="setting-label" for="settings-preview-patch"
-                >Preview fixes on your photo</label
-              >
+              <label class="setting-label" for="settings-preview-patch">Preview on photo</label>
               <p class="setting-desc" id="settings-preview-patch-desc">
-                Shows what the ticked fixes do on a part of the open photo before you start.
-                Automatic updates the preview by itself when that takes about 5 seconds or less on
-                this computer, and waits for a click when it takes longer.
+                Shows what the ticked fixes and the size do on a part of the open photo before you
+                start. Automatic updates the square by itself when that takes about 5 seconds or
+                less on this computer. It waits for a click when it takes longer, and for
+                Reflections and Kandinsky ImageSR until they have been timed here.
               </p>
             </div>
             <div class="setting-control">
+              <!-- A stored `off` reads as When I click and `live` as Automatic: the window
+                   writes them once at start, and until then it shows what they now mean. -->
               <select
                 id="settings-preview-patch"
                 aria-describedby="settings-preview-patch-desc"
-                value={settings.preview_patch ?? 'auto'}
+                value={settings.preview_patch === 'manual' || settings.preview_patch === 'off'
+                  ? 'manual'
+                  : 'auto'}
                 on:change={(event) =>
                   setPreference(
                     'preview_patch',
@@ -384,9 +387,7 @@
                   )}
               >
                 <option value="auto">Automatic</option>
-                <option value="live">Always update by itself</option>
-                <option value="manual">Update when I click</option>
-                <option value="off">Off</option>
+                <option value="manual">When I click</option>
               </select>
             </div>
           </div>

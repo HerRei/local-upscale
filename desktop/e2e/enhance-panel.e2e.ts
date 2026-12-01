@@ -1,10 +1,11 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrastOnPage, openApp, showPane } from './app';
+import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
 import { hostCalls } from './fake-host';
 import {
   cutout,
   dim,
   dimSmall,
+  empty,
   glass,
   glassMid,
   glassSmall,
@@ -22,6 +23,106 @@ import {
 const fix = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
 const value = (page: Page, name: string) => fix(page, name).locator('../..').locator('.fix-value');
+
+for (const scale of [100, 125]) {
+  test(`the Upscaler row is labelled, names its model and opens the library, at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: scale } });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const result = page.getByRole('region', { name: 'Result' });
+    const label = result.locator('.panel-label', { hasText: 'Upscaler' });
+    const row = label.locator('xpath=ancestor::*[contains(@class,"panel-row")][1]');
+    const button = row.getByRole('button', { name: 'Change the upscaler' });
+    await expect(button).toHaveText('LocalSR Photo S');
+    // It sits under Size, nothing in it is cut, and the label and value share a line.
+    const size = (await page.getByRole('radiogroup', { name: 'Size' }).boundingBox())!;
+    const box = (await row.boundingBox())!;
+    expect(box.y).toBeGreaterThan(size.y);
+    const cut = await row
+      .locator('.panel-label, .result-model-name')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    const column = (await page.locator('.inspector-scroll').boundingBox())!;
+    const value = (await button.boundingBox())!;
+    expect(value.x + value.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+    // The row opens its list; the library is one click further.
+    await button.click();
+    await expect(page.getByRole('menu', { name: 'Upscaler model' })).toBeVisible();
+    await page.getByRole('button', { name: /^All \d+ models…$/ }).click();
+    await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
+    // At Same size the row is gone.
+    await page.keyboard.press('Escape');
+    await page.getByRole('radio', { name: 'Same size' }).click();
+    await expect(page.getByRole('button', { name: 'Change the upscaler' })).toHaveCount(0);
+  });
+}
+
+for (const scale of [100, 125]) {
+  test(`the Upscaler list is inside the window at interface_scale ${scale}`, async ({ page }) => {
+    await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: scale } });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    const pop = page.locator('.pop');
+    const menu = pop.getByRole('menu', { name: 'Upscaler model' });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole('menuitemradio')).toHaveCount(4);
+    const view = page.viewportSize()!;
+    const box = (await pop.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+    const cut = await pop
+      .locator('.picker-name, .picker-sub, .picker-option')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    // The foot can be reached: its library link is whole, inside the popover and the window.
+    const foot = pop.getByRole('button', { name: /^All \d+ models…$/ });
+    await foot.scrollIntoViewIfNeeded();
+    const footBox = (await foot.boundingBox())!;
+    expect(footBox.x + footBox.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+    expect(footBox.y + footBox.height).toBeLessThanOrEqual(view.height);
+  });
+}
+
+test('Quality is the second row for a photo, a video and with no file', async ({ page }) => {
+  for (const scenario of [ready, video, empty]) {
+    await openApp(page, scenario);
+    await showPane(page, 'enhance');
+    const notNow = page.getByRole('button', { name: 'Not now' });
+    if (await notNow.isVisible()) await notNow.click();
+    const task = page.getByRole('group', { name: 'Task' });
+    const quality = page.getByRole('group', { name: 'Quality' });
+    await expect(quality).toBeVisible();
+    const taskBox = (await task.boundingBox())!;
+    const qualityBox = (await quality.boundingBox())!;
+    expect(qualityBox.y).toBeGreaterThan(taskBox.y);
+    // Directly under Task, before the photo's own section and before Size.
+    expect(qualityBox.y - (taskBox.y + taskBox.height)).toBeLessThan(40);
+    const content = page.getByRole('radiogroup', { name: 'Content' });
+    if (await content.isVisible())
+      expect((await content.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
+    const size = page.getByRole('radiogroup', { name: 'Size' });
+    if (await size.isVisible()) expect((await size.boundingBox())!.y).toBeGreaterThan(qualityBox.y);
+    await expect(quality.getByRole('button', { name: 'Quick' })).toBeVisible();
+    await expect(quality.getByRole('button', { name: 'Best' })).toBeVisible();
+  }
+});
+
+test('pressing Best changes the Noise row to NAFNet SIDD Width64', async ({ page }) => {
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await fix(page, 'Noise').check();
+  await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
+  await page.getByRole('group', { name: 'Quality' }).getByRole('button', { name: 'Best' }).click();
+  await expect(value(page, 'Noise')).toHaveText('NAFNet SIDD Width64');
+  await page.getByRole('group', { name: 'Quality' }).getByRole('button', { name: 'Quick' }).click();
+  await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise');
+});
 
 test('photo rows stay put as fixes and Same size are chosen', async ({ page }) => {
   await openApp(page, ready);
@@ -95,7 +196,11 @@ test('video scrolls above a visible foot and sheets dismiss with Escape', async 
   await expect(page.locator('.foot-plan')).toBeFocused();
 });
 
-test('fix popover opens by keyboard and returns focus', async ({ page }) => {
+// WebKit on macOS reaches buttons with Alt+Tab, not Tab.
+const tabKey = (browserName: string) =>
+  browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
+
+test('fix popover opens by keyboard and returns focus', async ({ page, browserName }) => {
   await openApp(page, ready);
   await showPane(page, 'enhance');
   await fix(page, 'Noise').check();
@@ -104,12 +209,19 @@ test('fix popover opens by keyboard and returns focus', async ({ page }) => {
   await page.keyboard.press('Enter');
   const pop = page.getByRole('group', { name: 'Noise options' });
   await expect(pop).toBeVisible();
-  await expect(pop.getByRole('button', { name: 'Change the noise fix model' })).toBeFocused();
+  // The focus starts on the chosen model; Tab goes on to the foot.
+  await expect(pop.getByRole('menuitemradio', { checked: true })).toBeFocused();
+  await page.keyboard.press(tabKey(browserName));
+  await expect(
+    pop.getByRole('button', { name: /^(All \d+ models|Open in the library)…$/ }),
+  ).toBeFocused();
+  await page.keyboard.press(`Shift+${tabKey(browserName)}`);
+  await expect(pop.getByRole('menuitemradio', { checked: true })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
   await page.keyboard.press('Enter');
-  await page.keyboard.press('Tab');
-  await page.keyboard.press('Tab');
+  for (let step = 0; step < 6 && (await pop.count()) > 0; step += 1)
+    await page.keyboard.press(tabKey(browserName));
   await expect(pop).toHaveCount(0);
 });
 
@@ -178,7 +290,7 @@ test('a hand-picked temporal video model has its own controls', async ({ page })
     },
   });
   await showPane(page, 'enhance');
-  await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  await openUpscalerLibrary(page);
   const library = page.getByRole('dialog', { name: 'Model library' });
   const flash = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
   await flash.click();
@@ -395,6 +507,45 @@ test('Strength: the three segments fit the popover and arrow keys move between t
   await expect(group.getByRole('radio', { name: 'Full' })).toHaveAttribute('aria-checked', 'true');
 });
 
+for (const scale of [100, 125]) {
+  test(`Strength: a ticked row reads its model's name with the strength engine on, at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...strength,
+      settings: { ...strength.settings, interface_scale: scale },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    for (const name of ['Blur', 'JPEG artifacts', 'Noise', 'Colour']) await fix(page, name).check();
+    const names = ['NAFNet GoPro Deblur', 'FBCNN Color', 'RealPLKSR Denoise', 'DDColor'];
+    const rowNames = ['Blur', 'JPEG artifacts', 'Noise', 'Colour'];
+    for (const [i, name] of rowNames.entries()) {
+      // No size on the row, and no `Full`.
+      await expect(value(page, name)).toHaveText(names[i]);
+    }
+    // Light on Noise: the name stays and the strength follows it.
+    await value(page, 'Noise').click();
+    await strengthGroup(page).getByRole('radio', { name: 'Light' }).click();
+    await page.keyboard.press('Escape');
+    await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise · Light');
+    await expect(value(page, 'Noise')).toHaveAttribute('title', 'RealPLKSR Denoise · Light');
+    // Whatever shortens, the strength is whole.
+    const strengthCut = await page
+      .locator('.fix-value-strength')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(strengthCut).toBe(0);
+    const strengthBox = (await page.locator('.fix-value-strength').boundingBox())!;
+    const rowBox = (await fix(page, 'Noise').locator('../..').boundingBox())!;
+    expect(strengthBox.x + strengthBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width);
+    // The row names are never cut.
+    const cut = await page
+      .locator('.fix-row .fix-name, .fix-row .fix-tag')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+  });
+}
+
 test('Strength: choosing one moves no row', async ({ page }) => {
   await openNoise(page);
   const rows = page.locator('.fix-row');
@@ -402,7 +553,7 @@ test('Strength: choosing one moves no row', async ({ page }) => {
     Promise.all((await rows.all()).map(async (row) => (await row.boundingBox())!.y));
   const before = await tops();
   await strengthGroup(page).getByRole('radio', { name: 'Light' }).click();
-  await expect(value(page, 'Noise')).toHaveText(/^Light/);
+  await expect(value(page, 'Noise')).toHaveText('RealPLKSR Denoise · Light');
   await expect(page.locator('.foot-plan')).toContainText('Noise (light)');
   await expect(strengthGroup(page)).toBeVisible();
   expect(await tops()).toEqual(before);
@@ -984,6 +1135,59 @@ test('Reflections: a popover opened near the foot of the panel scrolls until it 
   const scroll = (await page.locator('.inspector-scroll').boundingBox())!;
   expect(pop.y).toBeGreaterThanOrEqual(scroll.y);
   expect(pop.y + pop.height).toBeLessThanOrEqual(scroll.y + scroll.height);
+});
+
+for (const scale of [100, 125]) {
+  test(`the Noise list is inside the window and its footer can be reached at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...strength,
+      settings: { ...strength.settings, interface_scale: scale },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await fix(page, 'Noise').check();
+    await value(page, 'Noise').click();
+    const pop = page.locator('.pop');
+    const menu = pop.getByRole('menu', { name: 'Model for Noise' });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole('menuitemradio')).toHaveCount(3);
+    const view = page.viewportSize()!;
+    const box = (await pop.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+    // Every name is whole, the pills wrap under a long name, nothing runs out of the popover.
+    const cut = await pop
+      .locator('.picker-name, .picker-sub, .picker-option')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    for (const option of await menu.getByRole('menuitemradio').all()) {
+      const inner = (await option.boundingBox())!;
+      expect(inner.x).toBeGreaterThanOrEqual(box.x);
+      expect(inner.x + inner.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+    }
+    // The foot is reachable: the library link is inside the popover and the window.
+    const foot = pop.getByRole('button', { name: 'All 3 models…' });
+    await foot.scrollIntoViewIfNeeded();
+    const footBox = (await foot.boundingBox())!;
+    expect(footBox.y + footBox.height).toBeLessThanOrEqual(view.height);
+    expect(footBox.x + footBox.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+  });
+}
+
+test('All 3 models… opens the library on Noise', async ({ page }) => {
+  await openApp(page, strength);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await fix(page, 'Noise').check();
+  await value(page, 'Noise').click();
+  await page.locator('.pop').getByRole('button', { name: 'All 3 models…' }).click();
+  const library = page.getByRole('dialog', { name: 'Model library' });
+  await expect(library).toBeVisible();
+  await expect(library).toContainText('Noise');
 });
 
 for (const scale of [100, 125]) {

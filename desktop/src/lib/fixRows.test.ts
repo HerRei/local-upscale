@@ -20,6 +20,7 @@ import {
   smoothingOf,
   smoothingStop,
   fixRowValue,
+  fixRowValueParts,
   splitFixRows,
   strengthLabel,
   strengthOf,
@@ -175,8 +176,9 @@ describe('fixRows', () => {
       needsFile: false,
       sizeBytes: 28 * 1024 * 1024,
     };
+    // A model that is not installed shows its name; the download size is in the list, the cost line and Start.
     expect(fixRowValue(noiseRow, [missingStage], settings, [model], emptyDownloads)).toBe(
-      'RealPLKSR Denoise · 29 MB',
+      'RealPLKSR Denoise',
     );
 
     const downloading = new Map<string, ModelDownloadStatus>([
@@ -274,22 +276,22 @@ describe('fixRows', () => {
       expect(takesStrength('noise')).toBe(true);
     });
 
-    it('fixRowValue shows the strength in place of the model name', () => {
+    describe('fixRowValue with the strength engine on', () => {
       const snap = demoSnapshot();
       const model = snap.catalog.models.find((m) => m.model_id === 'denoise_realplksr_1x')!;
-      const row = fixRows('image', ['multi_fix', 'stage_params_and_masks', 'fix_strength']).find(
-        (entry) => entry.id === 'noise',
-      )!;
-      const settings = {
+      const rows = fixRows('image', ['multi_fix', 'stage_params_and_masks', 'fix_strength']);
+      const row = rows.find((entry) => entry.id === 'noise')!;
+      const colour = rows.find((entry) => entry.id === 'colour')!;
+      const withStrength = (params?: Record<string, unknown>) => ({
         ...snap.settings,
         fix_stages: [
           {
             fix: 'noise' as const,
             model_id: 'denoise_realplksr_1x',
-            params: { strength: 0.4 },
+            ...(params ? { params } : {}),
           },
         ],
-      };
+      });
       const none = new Map<string, ModelDownloadStatus>();
       const stage: PlanStage = {
         kind: 'restore',
@@ -302,27 +304,83 @@ describe('fixRows', () => {
         needsFile: false,
         sizeBytes: 28 * 1024 * 1024,
       };
-      expect(fixRowValue(row, [], settings, [model], none, true)).toBe('Light');
-      expect(fixRowValue(row, [stage], settings, [model], none, true)).toBe('Light · 29 MB');
-      expect(fixRowValue(row, [stage], settings, [model], none, false)).toBe(
-        'RealPLKSR Denoise · 29 MB',
-      );
-      expect(
-        fixRowValue(
-          row,
-          [{ ...stage, canDownload: false, needsFile: true }],
-          settings,
-          [model],
-          none,
-          true,
-        ),
-      ).toBe('Needs your file');
-      const colour = fixRows('image', ['multi_fix', 'stage_params_and_masks', 'fix_strength']).find(
-        (entry) => entry.id === 'colour',
-      )!;
-      expect(
-        fixRowValue(colour, [{ ...stage, fix: 'colour' }], settings, [model], none, true),
-      ).toBe('RealPLKSR Denoise · 29 MB');
+
+      it('gives the model name at Full, from the plan and from the settings', () => {
+        const settings = withStrength();
+        expect(fixRowValue(row, [stage], settings, [model], none, true)).toBe('RealPLKSR Denoise');
+        expect(fixRowValue(row, [], settings, [model], none, true)).toBe('RealPLKSR Denoise');
+        expect(fixRowValue(row, [stage], withStrength({ strength: 1 }), [model], none, true)).toBe(
+          'RealPLKSR Denoise',
+        );
+      });
+
+      it('names the strength after the model when it is not Full', () => {
+        const light = withStrength({ strength: 0.4 });
+        expect(fixRowValue(row, [stage], light, [model], none, true)).toBe(
+          'RealPLKSR Denoise · Light',
+        );
+        expect(fixRowValue(row, [], light, [model], none, true)).toBe('RealPLKSR Denoise · Light');
+        expect(
+          fixRowValue(row, [stage], withStrength({ strength: 0.7 }), [model], none, true),
+        ).toBe('RealPLKSR Denoise · Medium');
+        expect(
+          fixRowValue(row, [stage], withStrength({ strength: 0.55 }), [model], none, true),
+        ).toBe('RealPLKSR Denoise · 55%');
+        expect(fixRowValueParts(row, [stage], light, [model], none, true)).toEqual({
+          name: 'RealPLKSR Denoise',
+          strength: 'Light',
+          text: 'RealPLKSR Denoise · Light',
+        });
+      });
+
+      it('adds no suffix for a stored strength that rounds to the Full stop', () => {
+        const near = withStrength({ strength: 0.997 });
+        expect(fixRowValue(row, [stage], near, [model], none, true)).toBe('RealPLKSR Denoise');
+        expect(fixRowValueParts(row, [stage], near, [model], none, true).strength).toBe('');
+      });
+
+      it('has no download size, and no strength where the engine does not offer it', () => {
+        const light = withStrength({ strength: 0.4 });
+        expect(fixRowValue(row, [stage], light, [model], none, true)).not.toMatch(/MB|GB/);
+        expect(fixRowValue(row, [stage], light, [model], none, false)).toBe('RealPLKSR Denoise');
+      });
+
+      it('keeps Needs your file and No model for this fix', () => {
+        const light = withStrength({ strength: 0.4 });
+        expect(
+          fixRowValue(
+            row,
+            [{ ...stage, canDownload: false, needsFile: true }],
+            light,
+            [model],
+            none,
+            true,
+          ),
+        ).toBe('Needs your file');
+        expect(
+          fixRowValue(
+            row,
+            [{ ...stage, model: undefined, missing: true }],
+            light,
+            [model],
+            none,
+            true,
+          ),
+        ).toBe('No model for this fix');
+      });
+
+      it('shows no strength on a fix that takes none', () => {
+        expect(
+          fixRowValue(
+            colour,
+            [{ ...stage, fix: 'colour' }],
+            withStrength({ strength: 0.4 }),
+            [model],
+            none,
+            true,
+          ),
+        ).toBe('RealPLKSR Denoise');
+      });
     });
   });
 });

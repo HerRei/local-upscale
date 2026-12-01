@@ -367,6 +367,19 @@ vi.mock('./lib/jobPlanClient', async (importOriginal) => {
   };
 });
 
+/** The link at the foot of a fix popover that opens the Model library. */
+const LIBRARY_LINK = /^(All \d+ models|Open in the library)…$/;
+
+/**
+ * Opens the Model library from the Upscaler row: the row's list has `All N models…` at its
+ * foot, while a video model or Same size's own file open it directly.
+ */
+async function openFromUpscalerRow(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+  const all = screen.queryByRole('button', { name: LIBRARY_LINK });
+  if (all) await user.click(all);
+}
+
 function readySnapshot(media: MediaItem[] = []): AppSnapshot {
   const snapshot = demoSnapshot();
   snapshot.media = media;
@@ -489,6 +502,21 @@ async function chooseTask(user: ReturnType<typeof userEvent.setup>, name: RegExp
   await user.click(screen.getByRole('button', { name }));
 }
 
+/** Presses the viewer's Preview button and waits until it reads pressed. */
+async function openPatchPreview(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(screen.getByRole('button', { name: 'Preview on photo' }));
+  // The head draws another button while the preview is on: ask again for it.
+  await waitFor(() =>
+    expect(
+      screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+    ).toBe('true'),
+  );
+  // Saving the choice makes the app ask the host for its state: let that answer come first, so
+  // it cannot undo what a test changes next.
+  await waitFor(() => expect(api.refreshSnapshot).toHaveBeenCalled());
+  await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
 async function openPlanSheet(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
   const trigger = document.querySelector('.foot-plan') as HTMLButtonElement;
   if (trigger.getAttribute('aria-expanded') !== 'true') {
@@ -522,7 +550,7 @@ async function openRestoreModel(user: ReturnType<typeof userEvent.setup>): Promi
   const name = selections.at(-1)?.closest('label')?.textContent?.trim();
   if (!name) throw new Error('No selected fix for the restore model');
   const popover = await openFixPopover(user, name);
-  await user.click(within(popover).getByRole('button', { name: /Change the .* fix model/ }));
+  await user.click(within(popover).getByRole('button', { name: LIBRARY_LINK }));
 }
 
 async function openOutputSheet(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
@@ -1020,13 +1048,15 @@ describe('Edit quality', () => {
     within(quality()).getByRole('radio', { name }) as HTMLButtonElement;
   const footCost = () => document.querySelector('.foot-cost')?.textContent?.replace(/\s+/g, ' ');
 
-  it('puts the row under the model, with Quick checked and the measured sentence in its tip', async () => {
+  it('puts the row under Task, with Quick checked and the measured sentence in its tip', async () => {
     const user = await mountWith(qualitySnapshot(16));
-    const section = screen.getByRole('region', { name: 'Model plan' });
-    expect(section.contains(quality())).toBe(true);
-    const note = await within(section).findByText('Compact · Needs most of the memory');
-    // The row follows the model's note line.
-    expect(note.compareDocumentPosition(quality()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const task = screen.getByRole('group', { name: 'Task' });
+    // The second row of the first section, as for a photo; not in the Model section.
+    expect(quality().closest('.panel-row')!.previousElementSibling).toBe(
+      task.closest('.panel-row'),
+    );
+    expect(quality().closest('section')).toBe(task.closest('section'));
+    expect(screen.getByRole('region', { name: 'Model plan' }).contains(quality())).toBe(false);
     expect(radio('Quick').getAttribute('aria-checked')).toBe('true');
     expect(radio('Best').getAttribute('aria-checked')).toBe('false');
     await user.click(screen.getByRole('button', { name: 'About Quality' }));
@@ -1039,17 +1069,35 @@ describe('Edit quality', () => {
     expect(tip.endsWith(' The first Quick edit downloads 850 MB.')).toBe(true);
   });
 
-  it('is absent for FLUX.2 klein, without the engine feature and for your own model', async () => {
+  it('is disabled for FLUX.2 klein, without the engine feature and for your own model, and its tip says why', async () => {
+    const disabled = () => [radio('Quick').disabled, radio('Best').disabled];
+    const neither = () => [
+      radio('Quick').getAttribute('aria-checked'),
+      radio('Best').getAttribute('aria-checked'),
+    ];
+    const tipOf = async () => {
+      const user = userEvent.setup();
+      const button = screen.getByRole('button', { name: 'About Quality' });
+      expect(button.hasAttribute('disabled')).toBe(false);
+      expect(button.getAttribute('aria-disabled')).not.toBe('true');
+      await user.click(button);
+      return screen.getByRole('tooltip').textContent;
+    };
     const klein = qualitySnapshot(16, [], 'flux2_klein_4b_q4_0');
     await mountWith(klein);
-    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+    expect(disabled()).toEqual([true, true]);
+    expect(neither()).toEqual(['false', 'false']);
+    expect(await tipOf()).toBe(
+      'FLUX.2 klein 4B always runs in 4 steps, so there is nothing to choose here.',
+    );
     cleanup();
     const noFeature = qualitySnapshot(16);
     noFeature.engine!.features = noFeature.engine!.features.filter(
       (feature) => feature !== 'edit_lightning',
     );
     await mountWith(noFeature);
-    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+    expect(disabled()).toEqual([true, true]);
+    expect(await tipOf()).toBe('This engine cannot run Quick edits. Update LocalSR.');
     cleanup();
     const own = qualitySnapshot(32);
     own.settings.edit_model_id = '__custom__';
@@ -1063,7 +1111,10 @@ describe('Edit quality', () => {
     const base = own.edit.models.find((entry) => entry.model_id === 'qwen_edit_2511_q4_k_m')!;
     own.edit.custom_model = { ...base, model_id: '__custom__', name: 'Your edit model' };
     await mountWith(own);
-    expect(screen.queryByRole('radiogroup', { name: 'Quality' })).toBeNull();
+    expect(disabled()).toEqual([true, true]);
+    expect(await tipOf()).toBe(
+      'Your own edit model runs the steps you set under Advanced, so there is nothing to choose here.',
+    );
   });
 
   it('lists one model row and never a row for Quick', async () => {
@@ -2355,7 +2406,7 @@ describe('LocalSR desktop interface', () => {
     user: ReturnType<typeof userEvent.setup>,
     rowName: RegExp,
   ): Promise<void> {
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: rowName }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -2412,7 +2463,7 @@ describe('LocalSR desktop interface', () => {
       'preserve',
     );
     api.chooseCustomModel.mockResolvedValueOnce('/models/mine.safetensors' as never);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     await user.click(screen.getByRole('button', { name: /Your own file/ }));
     await user.click(screen.getByRole('button', { name: 'Choose checkpoint…' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
@@ -3012,7 +3063,7 @@ describe('LocalSR desktop interface', () => {
     expect(document.querySelectorAll('.model-output-note')).toHaveLength(0);
 
     await openPlanSheet(user);
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ }));
     expect(
@@ -3102,7 +3153,7 @@ describe('LocalSR desktop interface', () => {
       ).toBe(true);
       expect(screen.queryByLabelText('FlashVSR memory')).toBeNull();
 
-      await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+      await openFromUpscalerRow(user);
       const library = screen.getByRole('dialog', { name: 'Model library' });
       const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
       expect(within(flashRow).getByText(tag)).toBeTruthy();
@@ -3134,7 +3185,8 @@ describe('LocalSR desktop interface', () => {
     oldSettingsSnapshot.settings.selected_video_model_id = 'seedvr2_3b';
     const user = await mountWith(oldSettingsSnapshot);
     expect(screen.getByRole('button', { name: 'Recipes' })).toBeTruthy();
-    expect(screen.getByTitle(/Chosen by you\. Fix, Same size/)).toBeTruthy();
+    // The changed line and the model row both carry the sentence.
+    expect(screen.getAllByTitle(/Chosen by you\. Fix, Same size/)).toHaveLength(2);
     expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
       'false',
     );
@@ -3161,7 +3213,7 @@ describe('LocalSR desktop interface', () => {
     });
     const user = await mountWith(flashJob);
     await openPlanSheet(user);
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
     expect(flashRow.getAttribute('aria-pressed')).toBe('true');
@@ -3191,7 +3243,7 @@ describe('LocalSR desktop interface', () => {
     photoSnap.settings.task = 'upscale';
     const photoUser = await mountWith(photoSnap);
     await openPlanSheet(photoUser);
-    await photoUser.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(photoUser);
     const photoLib = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(photoLib).queryByText('Several frames at once · Labs')).toBeNull();
     await photoUser.click(within(photoLib).getByRole('button', { name: /Video \(Labs\)/ }));
@@ -3205,7 +3257,7 @@ describe('LocalSR desktop interface', () => {
     snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
     snapshot.engine!.video_engines.push('flashvsr');
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByRole('button', { name: /^SeedVR2-3B — Labs/ })).toBeTruthy();
     expect(within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ })).toBeTruthy();
@@ -5468,7 +5520,7 @@ describe('LocalSR desktop interface', () => {
     expect(within(stages).getByText('Noise')).toBeTruthy();
     await openPlanSheet(user);
     await openFixPopover(user, 'Noise');
-    await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     const library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · Noise')).toBeTruthy();
     // Only models that fix noise; the JPEG model is not offered for this job.
@@ -5477,8 +5529,14 @@ describe('LocalSR desktop interface', () => {
     expect(within(library).queryByRole('button', { name: 'Use for this job' })).toBeNull();
     await user.click(within(library).getByRole('button', { name: 'Use for Noise · Best' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-    expect(document.activeElement).toBe(
-      screen.getByRole('button', { name: 'Change the noise fix model' }),
+    // The popover closed with the link and handed the focus to the row's value, which the
+    // library gives back to.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(screen.getByRole('group', { name: 'Fix' })).getByRole('button', {
+          name: /^SCUNet Color/,
+        }),
+      ),
     );
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
@@ -5529,7 +5587,7 @@ describe('LocalSR desktop interface', () => {
 
     await openPlanSheet(user);
     await openFixPopover(user, 'Noise');
-    await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     const again = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(again).getByRole('button', { name: 'Back to the default' }));
     await waitFor(() =>
@@ -5542,10 +5600,10 @@ describe('LocalSR desktop interface', () => {
     );
   });
 
-  it('keeps a fix chosen for a hand-picked upscaler through a chip round trip', async () => {
+  it('keeps a fix chosen in the library for an upscaler chosen for this job through a chip round trip', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     let library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /HAT-L ×4 ImageNet/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -5553,18 +5611,20 @@ describe('LocalSR desktop interface', () => {
     await openPlanSheet(user);
     await openPlanSheet(user);
     await openFixPopover(user, 'Noise');
-    await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /SCUNet/ }));
-    await user.click(within(library).getByRole('button', { name: 'Use for Noise' }));
+    // Quick stays pressed, so the library's button names Quick and saves the pin.
+    await user.click(within(library).getByRole('button', { name: 'Use for Noise · Quick' }));
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          quality: 'custom',
+          quality: 'quick',
           selected_model_id: 'hat_l_x4_imagenet',
           fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
+          preset_pins: { 'fix/noise/quick': 'scunet_color_real_psnr' },
         }),
       ),
     );
@@ -5713,12 +5773,12 @@ describe('LocalSR desktop interface', () => {
     const snapshot = readySnapshot([image('portrait', true)]);
     snapshot.engine!.features.push('face_aware');
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     let library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /HAT-L ×4 ImageNet/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
     expect(screen.queryByRole('button', { name: 'Faces' })).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /HAT-S ×4/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -5824,10 +5884,10 @@ describe('LocalSR desktop interface', () => {
     );
   });
 
-  it('picks a model for this job from the library and marks the recipe as custom', async () => {
+  it('picks a model for this job from the library and keeps Quick pressed until Best is pressed', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByRole('button', { name: /For this job/ })).toBeTruthy();
     await user.click(within(library).getByRole('button', { name: /HAT-L ×4 ImageNet/ }));
@@ -5837,11 +5897,14 @@ describe('LocalSR desktop interface', () => {
     ).toBeTruthy();
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-    expect(screen.getByTitle('Chosen by you. Pick Quick or Best to go back.')).toBeTruthy();
+    expect(screen.queryByTitle('Chosen by you. Pick Quick or Best to go back.')).toBeNull();
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ selected_model_id: 'hat_l_x4_imagenet', quality: 'custom' }),
+        expect.objectContaining({ selected_model_id: 'hat_l_x4_imagenet', quality: 'quick' }),
       ),
+    );
+    expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
+      'true',
     );
     await user.click(screen.getByRole('button', { name: /^Best/ }));
     await waitFor(() =>
@@ -5856,7 +5919,7 @@ describe('LocalSR desktop interface', () => {
 
   it('shows compatible models left and opens the library filtered to the current job', async () => {
     const user = await mountWith(readySnapshot([image('photo', true)]));
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
 
     const library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · Quick · Photo')).toBeTruthy();
@@ -5868,7 +5931,7 @@ describe('LocalSR desktop interface', () => {
   it('uses the tile overlap a library model needs', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /DAT2 ×4 BHI Real/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -5890,7 +5953,7 @@ describe('LocalSR desktop interface', () => {
     api.removeModel.mockResolvedValue(undefined);
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('button', { name: /^Best/ }));
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /HAT-L ×4 ImageNet/ }));
     await user.click(within(library).getByRole('button', { name: 'Make my Best · Photo' }));
@@ -5903,7 +5966,7 @@ describe('LocalSR desktop interface', () => {
         }),
       ),
     );
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const reopened = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(reopened).getByRole('button', { name: /^Installed/ }));
     await user.click(within(reopened).getByRole('button', { name: 'Remove SPAN ×4 NomosUni' }));
@@ -6088,7 +6151,7 @@ describe('Several fixes in one pass', () => {
 
     await openPlanSheet(user);
     await openFixPopover(user, 'Noise');
-    await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     let library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · Noise')).toBeTruthy();
     // The library opens on the model this fix uses now.
@@ -6106,7 +6169,7 @@ describe('Several fixes in one pass', () => {
     expect(within(rows()[1]).getByText(/Your pick/)).toBeTruthy();
     expect(within(rows()[2]).queryByText(/Your pick/)).toBeNull();
     await openFixPopover(user, 'JPEG artifacts');
-    await user.click(screen.getByRole('button', { name: 'Change the JPEG fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · JPEG artifacts')).toBeTruthy();
     expect(within(library).getByRole('heading', { name: 'FBCNN Color' })).toBeTruthy();
@@ -6215,7 +6278,7 @@ describe('Several fixes in one pass', () => {
     expect(labels()).toEqual(['JPEG', 'Noise']);
     // A fix before the model is chosen like one before an upscale; the model stays.
     await openFixPopover(user, 'JPEG artifacts');
-    await user.click(screen.getByRole('button', { name: 'Change the JPEG fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     const fixLibrary = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(fixLibrary).getByText('Choosing for Same size · JPEG artifacts')).toBeTruthy();
     await user.click(
@@ -6520,7 +6583,7 @@ describe('Several fixes in one pass', () => {
       (screen.getByRole('button', { name: 'Upscale selected' }) as HTMLButtonElement).disabled,
     ).toBe(true);
     await openFixPopover(user, 'Blur');
-    await user.click(screen.getByRole('button', { name: 'Change the blur fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     expect(
       within(screen.getByRole('dialog', { name: 'Model library' })).getByText(
         'Choosing for Upscale · Blur',
@@ -6597,7 +6660,7 @@ describe('Several fixes in one pass', () => {
 
     await openPlanSheet(user);
     await openFixPopover(user, 'JPEG artifacts');
-    await user.click(screen.getByRole('button', { name: 'Change the JPEG fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('checkbox', { name: /reviewed.*license/i }));
     await user.click(within(library).getByRole('button', { name: /^Download/ }));
@@ -6621,7 +6684,7 @@ describe('Several fixes in one pass', () => {
     await openPlanSheet(user);
     await openPlanSheet(user);
     await openFixPopover(user, 'Noise');
-    await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     await user.click(screen.getByRole('button', { name: 'Back to the default' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
@@ -8593,7 +8656,8 @@ describe('Concurrent model downloads in the Model Library', () => {
     const clickRowAndDownload = async (rowPattern: RegExp) => {
       await user.click(within(dialog).getByRole('button', { name: rowPattern }));
       const button = within(dialog).getByRole('button', { name: /^Download / });
-      expect((button as HTMLButtonElement).disabled).toBe(false);
+      expect(button.hasAttribute('disabled')).toBe(false);
+      expect(button.getAttribute('aria-disabled')).not.toBe('true');
       await user.click(button);
     };
 
@@ -8920,7 +8984,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     expect(sameSizeFixes).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
     await user1.click(screen.getByRole('button', { name: 'About Fix' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Tick what is wrong with the picture. Each problem gets its own fix at the original size, before the picture is enlarged. Quick picks a fast model for each problem, Best the most careful one. A ticked row names its model; click the name to change it, and LocalSR remembers your choice for that problem. The plan line at the bottom shows the order and lets you change it.',
+      'Tick what is wrong with the picture. Each problem gets its own fix at the original size, before the picture is enlarged. Quick picks a fast model for each problem, Best the most careful one. A ticked row names its model; click the name to choose another one for this job. Pressing Quick or Best again goes back to their models. The plan line at the bottom shows the order and lets you change it.',
     );
 
     // Enlarging uses the same Fix rows.
@@ -9807,12 +9871,12 @@ describe('custom checkpoint library', () => {
   it('names a checkpoint, renames it and selects it from the custom group', async () => {
     const user = await mountWith(readySnapshot([image('photo', true)]));
     api.chooseCustomModel.mockResolvedValueOnce('/models/my_model.safetensors' as never);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     await user.click(screen.getByRole('button', { name: /Your own file/ }));
     await user.click(screen.getByRole('button', { name: 'Choose checkpoint…' }));
     await openPlanSheet(user);
     expect(within(screen.getByRole('list', { name: 'Stages' })).getByText('my model')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     await user.click(screen.getByRole('button', { name: /Your own file/ }));
     await user.click(screen.getByRole('button', { name: 'Rename my model' }));
     const name = screen.getByRole('textbox', { name: 'Model name' });
@@ -9842,7 +9906,7 @@ describe('remembered custom checkpoint consent', () => {
     api.checkpointConsent.mockResolvedValue(true);
     const user = await mountWith(snapshot);
     await waitFor(() => expect(api.checkpointConsent).toHaveBeenCalledWith('/models/mine.pth'));
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     await user.click(screen.getByRole('button', { name: /Your own file/ }));
     await user.click(screen.getByRole('button', { name: 'Use Mine' }));
     await waitFor(() =>
@@ -10435,10 +10499,10 @@ describe('Size decides', () => {
     expect(within(screen.getByRole('list', { name: 'Stages' })).getByText('Noise')).toBeTruthy();
     await user.keyboard('{Escape}');
     expect(screen.getByRole('button', { name: 'Quick' }).getAttribute('title')).toContain(
-      'Fast clean-up',
+      'Faster models',
     );
     expect(screen.getByRole('button', { name: 'Best' }).getAttribute('title')).toContain(
-      'Most careful, slower',
+      'Slower, more careful models',
     );
     expect(screen.getByRole('button', { name: 'Restore selected' })).toBeTruthy();
 
@@ -10506,7 +10570,7 @@ describe('Size decides', () => {
   it('clamps scale to a 2× upscaler and disables 3× and 4× with a tooltip', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /Real-ESRGAN ×2/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -10523,44 +10587,54 @@ describe('Size decides', () => {
     }
   });
 
-  it('remembers a hand-picked upscaler across Same size and forgets it when a preset is clicked there', async () => {
+  async function useInLibrary(user: ReturnType<typeof userEvent.setup>, rowName: RegExp) {
+    await openFromUpscalerRow(user);
+    const library = screen.getByRole('dialog', { name: 'Model library' });
+    await user.click(within(library).getByRole('button', { name: rowName }));
+    await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
+  }
+  const fixStageModels = () =>
+    Object.fromEntries(lastSaved().fix_stages.map((stage) => [stage.fix, stage.model_id]));
+
+  it('an upscaler chosen for this job keeps Quick pressed and comes back after Same size', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
-    const library = screen.getByRole('dialog', { name: 'Model library' });
-    await user.click(within(library).getByRole('button', { name: /HAT-L ×4 ImageNet/ }));
-    await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
-    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         selected_model_id: 'hat_l_x4_imagenet',
-        quality: 'custom',
+        quality: 'quick',
       }),
     );
+    expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await waitFor(() => expect(fixStageModels().noise).toBeTruthy());
+    expect(lastSaved()).toMatchObject({ selected_model_id: 'hat_l_x4_imagenet', quality: 'quick' });
 
-    // Same size falls to best (not quick), keeping nafnet_sidd_width64.
+    // Same size keeps Quick, and Quick's own fix model.
     await user.click(screen.getByRole('radio', { name: 'Same size' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         task: 'denoise',
-        quality: 'best',
-        selected_model_id: 'nafnet_sidd_width64',
+        quality: 'quick',
+        selected_model_id: 'denoise_realplksr_1x',
       }),
     );
 
-    // Back to 4× brings the hand-picked upscaler and Model · chosen by you.
+    // Back to 4× brings the upscaler chosen for this job.
     await user.click(screen.getByRole('radio', { name: '4×' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         task: 'upscale',
         output_scale: 4,
-        quality: 'custom',
+        quality: 'quick',
         selected_model_id: 'hat_l_x4_imagenet',
       }),
     );
-    expect(screen.getByTitle('Chosen by you. Pick Quick or Best to go back.')).toBeTruthy();
 
-    // Clicking Quick at Same size forgets the remembered upscaler.
+    // Pressing Quick forgets it, also at Same size and back.
     await user.click(screen.getByRole('radio', { name: 'Same size' }));
     await user.click(screen.getByRole('button', { name: /^Quick/ }));
     await user.click(screen.getByRole('radio', { name: '4×' }));
@@ -10572,6 +10646,172 @@ describe('Size decides', () => {
       }),
     );
   });
+
+  it("a fix ticked after an upscaler pick takes Quick's model, not Best's", async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await waitFor(() => expect(fixStageModels().noise).toBe('denoise_realplksr_1x'));
+    expect(lastSaved().quality).toBe('quick');
+  });
+
+  it('an upscaler pick at 2× keeps 2×', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    await waitFor(() => expect(lastSaved().output_scale).toBe(2));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        selected_model_id: 'hat_l_x4_imagenet',
+        output_scale: 2,
+        quality: 'quick',
+      }),
+    );
+  });
+
+  it('pressing Quick again forgets the picks, and Best does too', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(lastSaved().selected_model_id).toBe('hat_l_x4_imagenet'));
+    // The pressed segment too.
+    await user.click(screen.getByRole('button', { name: /^Quick/ }));
+    await waitFor(() => expect(lastSaved().selected_model_id).toBe('localsr_quick_x4_v1'));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(lastSaved().selected_model_id).toBe('hat_l_x4_imagenet'));
+    await user.click(screen.getByRole('button', { name: /^Best/ }));
+    await waitFor(() => expect(lastSaved().quality).toBe('best'));
+    await user.click(screen.getByRole('button', { name: /^Quick/ }));
+    await waitFor(() => expect(lastSaved()).toMatchObject({ quality: 'quick' }));
+    expect(lastSaved().selected_model_id).toBe('localsr_quick_x4_v1');
+  });
+
+  const changedLine = () => document.querySelector('.changed-line') as HTMLElement | null;
+
+  it('the line counts the picks in the plan', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    // No pick: no line.
+    expect(changedLine()).toBeNull();
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(changedLine()).not.toBeNull());
+    expect(changedLine()!.textContent).toContain('1 changed by you');
+    expect(changedLine()!.querySelector('span')!.getAttribute('title')).toBe(
+      'Upscaler: HAT-L ×4 ImageNet in place of LocalSR Photo S',
+    );
+    // A pick holds through ticking another fix, and the count stays.
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await waitFor(() => expect(fixStageModels().noise).toBe('denoise_realplksr_1x'));
+    expect(changedLine()!.textContent).toContain('1 changed by you');
+    // Pressing Best is a Quality press: the picks are forgotten and the line goes.
+    await user.click(screen.getByRole('button', { name: /^Best/ }));
+    await waitFor(() => expect(changedLine()).toBeNull());
+  });
+
+  it('Reset removes them and the line', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(changedLine()).not.toBeNull());
+    const reset = within(changedLine()!).getByRole('button', {
+      name: 'Reset the models you changed',
+    });
+    expect(reset.getAttribute('title')).toBe("Back to Quick's models");
+    expect(reset.textContent).toBe('Reset');
+    await user.click(reset);
+    await waitFor(() => expect(lastSaved().selected_model_id).toBe('localsr_quick_x4_v1'));
+    expect(changedLine()).toBeNull();
+    expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+  });
+
+  it('the marked row carries its hidden text, its title and the preset name', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    const row = await screen.findByRole('button', { name: /^Change the upscaler/ });
+    await waitFor(() => expect(row.querySelector('.pick-mark')).not.toBeNull());
+    expect(row.textContent).toContain('HAT-L ×4 ImageNet');
+    expect(row.querySelector('.visually-hidden')!.textContent).toBe(', chosen by you');
+    expect(row.getAttribute('title')).toBe('Chosen by you. Quick uses LocalSR Photo S.');
+    // An unchanged row has no mark.
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    const noise = await within(screen.getByRole('group', { name: 'Fix' })).findByRole('button', {
+      name: 'RealPLKSR Denoise',
+    });
+    expect(noise.querySelector('.pick-mark')).toBeNull();
+  });
+
+  it('says Chosen by you, without Reset, when neither segment is pressed', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = 'hat_l_x4_imagenet';
+    await mountWith(snapshot);
+    const line = changedLine()!;
+    expect(line.textContent?.trim()).toBe('Chosen by you');
+    expect(line.querySelector('span')!.getAttribute('title')).toBe(
+      'Chosen by you. Pick Quick or Best to go back.',
+    );
+    expect(within(line).queryByRole('button')).toBeNull();
+  });
+
+  it('forgets a pick that was saved before a restart: only a live pick is counted', async () => {
+    // What a pick leaves in the saved settings after a restart: another model in the plan,
+    // no pick behind it.
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = 'hat_l_x4_imagenet';
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }];
+    snapshot.settings.fixes = ['noise'];
+    await mountWith(snapshot);
+    expect(changedLine()).toBeNull();
+    expect(document.querySelector('.pick-mark')).toBeNull();
+  });
+
+  it('nothing is written to preset_pins', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    await user.click(screen.getByRole('radio', { name: '4×' }));
+    await waitFor(() => expect(lastSaved().selected_model_id).toBe('hat_l_x4_imagenet'));
+    for (const call of api.saveSettings.mock.calls) {
+      expect((call[0] as UiSettings).preset_pins).toEqual({});
+    }
+  });
+
+  it("a recipe's own models hold through a later tick", async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.recipes = [
+      {
+        id: 'scunet',
+        name: 'Scunet',
+        task: 'upscale',
+        quality: 'quick',
+        model_id: 'localsr_quick_x4_v1',
+        output_scale: 4,
+        tile_size: 256,
+        halo: 8,
+        precision: 'fp32',
+        safe_memory: false,
+        fixes: ['noise'],
+        stages: [
+          { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
+          { kind: 'upscale', model_id: 'localsr_quick_x4_v1' },
+        ],
+      },
+    ];
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: /^Scunet/ }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recipes' })).toBeNull());
+    await waitFor(() => expect(fixStageModels().noise).toBe('scunet_color_real_psnr'));
+    await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
+    await waitFor(() => expect(Object.keys(fixStageModels())).toContain('blur'));
+    // Quick would have chosen RealPLKSR Denoise: the recipe's model held.
+    expect(fixStageModels().noise).toBe('scunet_color_real_psnr');
+    expect(lastSaved().quality).toBe('quick');
+    // Pressing Quick forgets it.
+    await user.click(screen.getByRole('button', { name: /^Quick/ }));
+    await waitFor(() => expect(fixStageModels().noise).toBe('denoise_realplksr_1x'));
+  }, 20_000);
 
   it('switches fix models between Quick and Best, shows Same size downloads, and honours Use for Noise · Quick', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
@@ -10761,7 +11001,7 @@ describe('Size decides', () => {
     const snapshot = readySnapshot([video('clip', true)]);
     snapshot.settings.task = 'video';
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^SeedVR2-3B — Labs/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -10786,10 +11026,10 @@ describe('Size decides', () => {
     await user.selectOptions(res, '512');
     await waitFor(() => expect(lastSaved()).toMatchObject({ video_target_resolution: 512 }));
     expect(
-      screen.getByTitle(
+      screen.getAllByTitle(
         'Chosen by you. Fix, Same size, De-flicker and Frame rate need a frame-by-frame model: pick Quick or Best to go back.',
       ),
-    ).toBeTruthy();
+    ).toHaveLength(2);
   });
 });
 
@@ -11306,6 +11546,19 @@ describe('Enhance panel foot', () => {
     expect(input.task).toBe('upscale');
   });
 
+  it('a window closed before the run-time request is due never asks the host', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    Object.assign(snapshot.settings, { task: 'upscale', quality: 'quick', fixes: ['noise'] });
+    api.estimateStart.mockResolvedValue(40);
+    await mountWith(snapshot);
+    const foot = document.querySelector('.panel-foot') as HTMLElement;
+    await within(foot).findByText(/Upscale/);
+    expect(api.estimateStart).not.toHaveBeenCalled();
+    cleanup();
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(api.estimateStart).not.toHaveBeenCalled();
+  });
+
   it('shows no time while the host has no estimate or fails', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     Object.assign(snapshot.settings, { task: 'upscale', quality: 'quick', fixes: ['noise'] });
@@ -11432,19 +11685,164 @@ describe('Enhance panel foot', () => {
 });
 
 describe('Result', () => {
-  it('shows size, quality and the model library in the Result block', async () => {
+  const lastSaved = (): UiSettings => api.saveSettings.mock.calls.at(-1)![0] as UiSettings;
+
+  it('shows task and quality first, and size and the model in the Result block', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    const user = await mountWith(snapshot);
+    const task = screen.getByRole('group', { name: 'Task' });
+    const quality = screen.getByRole('group', { name: 'Quality' });
+    // Quality is the second row of the first section, directly under Task.
+    expect(quality.closest('.panel-row')!.previousElementSibling).toBe(task.closest('.panel-row'));
+    expect(quality.closest('section')).toBe(task.closest('section'));
+    expect(quality.querySelectorAll('button')).toHaveLength(2);
+    const result = screen.getByRole('region', { name: 'Result' });
+    expect(within(result).queryByRole('group', { name: 'Quality' })).toBeNull();
+    expect(within(result).getByRole('radiogroup', { name: 'Size' })).toBeTruthy();
+    expect(within(result).getByRole('radio', { name: 'Same size' })).toBeTruthy();
+    await openFromUpscalerRow(user);
+    expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+  });
+
+  it('puts Quality under Task for a video as well', async () => {
+    const snapshot = readySnapshot([video('clip', true)]);
+    snapshot.settings.task = 'video';
+    await mountWith(snapshot);
+    const task = screen.getByRole('group', { name: 'Task' });
+    const quality = screen.getByRole('group', { name: 'Quality' });
+    expect(quality.closest('.panel-row')!.previousElementSibling).toBe(task.closest('.panel-row'));
+    expect(
+      within(screen.getByRole('region', { name: 'Result' })).queryByRole('group', {
+        name: 'Quality',
+      }),
+    ).toBeNull();
+  });
+
+  it('names what Quick and Best do in the segment titles and the tip', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    const user = await mountWith(snapshot);
+    const quality = screen.getByRole('group', { name: 'Quality' });
+    expect(within(quality).getByRole('button', { name: 'Quick' }).getAttribute('title')).toMatch(
+      /^Faster models/,
+    );
+    expect(within(quality).getByRole('button', { name: 'Best' }).getAttribute('title')).toMatch(
+      /^Slower, more careful models/,
+    );
+    await user.click(screen.getByRole('button', { name: 'About Quality' }));
+    const tip = screen.getByRole('tooltip').textContent ?? '';
+    expect(tip).toContain('a fix with a single model uses it either way');
+    expect(tip).toContain('For a video, Quick and Best go back to a frame-by-frame model.');
+  });
+
+  it('the Upscaler row names the model and opens the library', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.settings.task = 'upscale';
     snapshot.settings.output_scale = 4;
     const user = await mountWith(snapshot);
     const result = screen.getByRole('region', { name: 'Result' });
-    expect(within(result).getByRole('radiogroup', { name: 'Size' })).toBeTruthy();
-    expect(within(result).getByRole('radio', { name: 'Same size' })).toBeTruthy();
-    expect(
-      within(result).getByRole('group', { name: 'Quality' }).querySelectorAll('button'),
-    ).toHaveLength(2);
-    await user.click(within(result).getByRole('button', { name: 'Change the upscaler' }));
+    const row = within(result).getByText('Upscaler').closest('.panel-row') as HTMLElement;
+    const value = within(row).getByRole('button', { name: 'Change the upscaler' });
+    expect(value.textContent?.trim()).toBe('LocalSR Photo S');
+    expect(within(row).queryByText('Models…')).toBeNull();
+    // The row sits under Size, and the label has its own tip.
+    const size = within(result).getByRole('radiogroup', { name: 'Size' }).closest('.panel-row')!;
+    expect(size.nextElementSibling).toBe(row);
+    await user.click(within(row).getByRole('button', { name: 'About Upscaler' }));
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      'The model that enlarges the picture. Quality chooses it; the list under its name has others, with what each is good at.',
+    );
+    await user.click(value);
+    // The row opens its list; `All N models…` at its foot opens the library.
+    expect(screen.getByRole('menu', { name: 'Upscaler model' })).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+  });
+
+  it('the Upscaler list has four models and choosing one calls pickUpscaler', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    const menu = screen.getByRole('menu', { name: 'Upscaler model' });
+    const items = within(menu).getAllByRole('menuitemradio');
+    expect(items).toHaveLength(4);
+    const names = items.map((item) => item.querySelector('.picker-name')?.textContent);
+    // Quick's, then Best's, then the library's order; the chosen one is Quick's.
+    expect(names[0]).toBe('LocalSR Photo S');
+    expect(names[1]).toBe('RealPLKSR ×4 NomosWebPhoto');
+    expect(items[0].getAttribute('aria-checked')).toBe('true');
+    expect(items[0].querySelector('.pill.quick')).not.toBeNull();
+    expect(items[1].querySelector('.pill.best')).not.toBeNull();
+    // Each option says what it is good at.
+    for (const item of items) expect(item.querySelector('.picker-sub')!.textContent).not.toBe('');
+    expect(screen.getByRole('button', { name: /^All \d+ models…$/ })).toBeTruthy();
+    // Choosing one is a pick: Quick stays pressed, the popover stays open, the line counts it.
+    await user.click(items[3]);
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        quality: 'quick',
+        selected_model_id: expect.not.stringMatching(/^localsr_quick_x4_v1$/),
+      }),
+    );
+    expect(screen.getByRole('menu', { name: 'Upscaler model' })).toBeTruthy();
+    expect(
+      within(screen.getByRole('menu', { name: 'Upscaler model' }))
+        .getAllByRole('menuitemradio')
+        .map((item) => item.getAttribute('aria-checked')),
+    ).toEqual(['false', 'false', 'false', 'true']);
+    expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    expect(document.querySelector('.changed-line')!.textContent).toContain('1 changed by you');
+    // The saved defaults are untouched.
+    for (const call of api.saveSettings.mock.calls) {
+      expect((call[0] as UiSettings).preset_pins).toEqual({});
+    }
+  });
+
+  it('with an own file it is listed first', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = '__custom__';
+    snapshot.settings.custom_model_path = '/models/mine.safetensors';
+    const user = await mountWith(snapshot);
+    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    const items = within(screen.getByRole('menu', { name: 'Upscaler model' })).getAllByRole(
+      'menuitemradio',
+    );
+    expect(items.length).toBeLessThanOrEqual(4);
+    expect(items[0].getAttribute('aria-checked')).toBe('true');
+    expect(items[0].textContent).toContain('Your own file');
+    expect((items[0] as HTMLButtonElement).disabled).toBe(true);
+    // Choosing a catalog model swaps it in, as today: no preset is pressed, so it is no pick.
+    await user.click(items[1]);
+    await waitFor(() => expect(lastSaved().selected_model_id).not.toBe('__custom__'));
+    expect(lastSaved().quality).toBe('custom');
+  });
+
+  it('has no Upscaler row at Same size, and calls a SeedVR2 or FlashVSR model a video model', async () => {
+    const same = readySnapshot([image('photo', true)]);
+    same.settings.task = 'upscale';
+    same.settings.output_scale = 1;
+    await mountWith(same);
+    expect(screen.queryByRole('button', { name: 'Change the upscaler' })).toBeNull();
+    expect(screen.queryByText('Upscaler')).toBeNull();
+    cleanup();
+    const clip = readySnapshot([video('clip', true)]);
+    clip.settings.task = 'video';
+    clip.settings.selected_video_model_id = clip.catalog.video_models[0].model_id;
+    await mountWith(clip);
+    const result = screen.getByRole('region', { name: 'Result' });
+    expect(within(result).getByText('Video model')).toBeTruthy();
+    expect(within(result).queryByText('Upscaler')).toBeNull();
+    expect(within(result).getByRole('button', { name: 'Change the upscaler' })).toBeTruthy();
   });
 
   it('saves Frames target and order together and shows the resulting rate', async () => {
@@ -11815,7 +12213,7 @@ describe('Fix list', () => {
     ).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
   });
 
-  it('shows download size on a ticked row whose model is missing', async () => {
+  it('names the model without its download size on a ticked row whose model is missing', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.catalog = structuredClone(snapshot.catalog);
     const denoise = snapshot.catalog.models.find((m) => m.model_id === 'denoise_realplksr_1x')!;
@@ -11825,9 +12223,10 @@ describe('Fix list', () => {
 
     const group = screen.getByRole('group', { name: 'Fix' });
     await user.click(within(group).getByRole('checkbox', { name: 'Noise' }));
-    expect(
-      await within(group).findByRole('button', { name: 'RealPLKSR Denoise · 29 MB' }),
-    ).toBeTruthy();
+    const value = await within(group).findByRole('button', { name: 'RealPLKSR Denoise' });
+    expect(value.textContent?.trim()).toBe('RealPLKSR Denoise');
+    // The size is in the cost line, which Start follows.
+    expect(document.querySelector('.panel-foot')?.textContent).toContain('29 MB');
   });
 
   it('shows Compression, De-flicker with Labs, Video/Animation Content, and disables De-flicker when HDR is preserved', async () => {
@@ -13363,7 +13762,7 @@ describe('Patch', () => {
     snapshot.engine!.features.push('patch_preview');
     snapshot.settings = {
       ...snapshot.settings,
-      preview_patch_shown: true,
+      preview_patch_shown: false,
       task: 'upscale',
       ...settings,
     };
@@ -13375,6 +13774,7 @@ describe('Patch', () => {
 
   it('10. asks once, 400 ms after the last of several settings changes', async () => {
     const user = await mountWith(patchSnapshot([image('photo', true)]));
+    await openPatchPreview(user);
     await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
     expect(sent()[0]).toMatchObject({
       mediaId: 'photo',
@@ -13395,6 +13795,36 @@ describe('Patch', () => {
     expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
     const input = sent()[0].input as StartBatchInput;
     expect(input.fix_stages.map((stage) => stage.fix).sort()).toEqual(['blur', 'colour', 'noise']);
+  });
+
+  it('3. a request waiting out its delay does not go out while the plan for a newer change is worked out', async () => {
+    const user = await mountWith(patchSnapshot([image('photo', true)]));
+    await openPatchPreview(user);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    api.requestPatchPreview.mockClear();
+
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await pause(100);
+    // The second change: its plan is still being worked out when the first one's delay ends.
+    const baseImpl = planFetch.defaultImpl!;
+    let release: () => void = () => undefined;
+    planFetch.mock.mockImplementationOnce(
+      (snapshot, settings, options) =>
+        new Promise((resolve) => {
+          release = () => resolve(baseImpl(snapshot, settings, options));
+        }),
+    );
+    await user.click(screen.getByRole('checkbox', { name: 'Colour' }));
+    await pause(600);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    release();
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1), {
+      timeout: 2000,
+    });
+    await pause(600);
+    expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
+    const input = sent()[0].input as StartBatchInput;
+    expect(input.fix_stages.map((stage) => stage.fix).sort()).toEqual(['colour', 'noise']);
   });
 
   it('13. the fix popover link turns the patch on; with a missing model it opens the library', async () => {
@@ -13422,38 +13852,402 @@ describe('Patch', () => {
     expect(await screen.findByRole('dialog', { name: 'Model library' })).toBeTruthy();
   });
 
-  it('14. another file gets its own region and the request carries it', async () => {
+  it('14. another file closes it and no request goes out for the next one', async () => {
     const first = patchSnapshot([image('one', true), image('two')]);
-    await mountWith(first);
+    const user = await mountWith(first);
+    await openPatchPreview(user);
     await waitFor(() => expect(sent().at(-1)).toMatchObject({ mediaId: 'one' }));
+    api.requestPatchPreview.mockClear();
+    api.setPreference.mockClear();
     const next = patchSnapshot([image('one'), image('two', true)]);
     api.refreshSnapshot.mockResolvedValue(structuredClone(next));
     (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
-    await waitFor(() => expect(sent().at(-1)).toMatchObject({ mediaId: 'two' }));
-  });
-
-  it('15. Off removes the button and the link and asks for nothing', async () => {
-    const user = await mountWith(patchSnapshot([image('photo', true)], { preview_patch: 'off' }));
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
-    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
-    const popover = await openFixPopover(user, 'Noise');
-    expect(within(popover).queryByRole('button', { name: 'See it on this photo' })).toBeNull();
-    expect(within(popover).queryByRole('button', { name: 'See an example' })).toBeNull();
-    await pause(500);
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+      ).toBe('false'),
+    );
+    await pause(700);
+    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    expect(document.querySelector('.patch-frame')).toBeNull();
     expect(api.requestPatchPreview).not.toHaveBeenCalled();
   });
 
-  it('16. an empty plan disables the button, hides the patch and cancels the request', async () => {
+  it('16. an empty plan keeps the preview and a solid square showing the original, says so and cancels the request', async () => {
     const user = await mountWith(patchSnapshot([image('photo', true)]));
+    await openPatchPreview(user);
     await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    api.requestPatchPreview.mockClear();
     planFetch.mock.mockImplementation(async () => []);
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+    const bar = await screen.findByRole('group', { name: 'Preview on photo' });
     await waitFor(() =>
-      expect((screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement).disabled).toBe(
-        true,
-      ),
+      expect(bar.querySelector('[role="status"]')?.textContent).toContain('Nothing to run.'),
+    );
+    const square = document.querySelector('.patch-frame');
+    expect(square).not.toBeNull();
+    expect(square?.classList.contains('dashed')).toBe(false);
+    expect(square?.querySelector('img')).toBeNull();
+    // Still pressed and able to close it; no requests go out.
+    const button = screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.disabled).toBe(false);
+    await pause(700);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    await user.click(button);
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+      ).toBe('false'),
+    );
+    expect(
+      (screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+});
+
+describe('Patch lifecycle', () => {
+  function lifecycleSnapshot(
+    media: MediaItem[] = [image('photo', true)],
+    settings: Partial<UiSettings> = {},
+  ): AppSnapshot {
+    const snapshot = readySnapshot(media);
+    snapshot.engine!.features.push('patch_preview');
+    snapshot.settings = { ...snapshot.settings, task: 'upscale', ...settings };
+    return snapshot;
+  }
+
+  const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const previewButton = () =>
+    screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
+  const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+  const queuedJob = (status: 'queued' | 'running') => ({
+    id: 'job-1',
+    media_id: 'photo',
+    media_name: 'photo.png',
+    media_kind: 'image' as const,
+    status,
+    progress: 0,
+    output_path: '',
+    error: '',
+    created_at: 1,
+  });
+
+  it('a saved "shown" is written back to false at start and no preview opens', async () => {
+    await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch_shown: true }));
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    await pause(600);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(document.querySelector('.patch-frame')).toBeNull();
+  });
+
+  it('a stored off is written as manual, a stored live as auto', async () => {
+    await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch: 'off' }));
+    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('preview_patch', 'manual'));
+    // Nothing runs by itself, and the button is there again for a click.
+    expect(previewButton()).toBeTruthy();
+    await pause(500);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    cleanup();
+    api.setPreference.mockClear();
+
+    await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch: 'live' }));
+    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('preview_patch', 'auto'));
+    cleanup();
+    api.setPreference.mockClear();
+
+    await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch: 'auto' }));
+    await pause(300);
+    expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch', expect.anything());
+  });
+
+  it('12. a stored live is not written over the mode the user picks while the first write is under way', async () => {
+    let release: () => void = () => undefined;
+    onTestFinished(() => {
+      api.setPreference.mockImplementation(async () => undefined);
+    });
+    api.setPreference.mockImplementation(async (name: string) => {
+      if (name === 'preview_patch_shown') {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+    });
+    const user = await mountWith(
+      lifecycleSnapshot([image('photo', true)], {
+        preview_patch_shown: true,
+        preview_patch: 'live',
+      }),
+    );
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    await chooseMenuItem('app.settings');
+    const dialog = await screen.findByRole('dialog', { name: 'Settings' });
+    await user.selectOptions(within(dialog).getByLabelText('Preview on photo'), 'manual');
+    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('preview_patch', 'manual'));
+    release();
+    await pause(300);
+    expect(api.setPreference).not.toHaveBeenCalledWith('preview_patch', 'auto');
+  });
+
+  it('12. the preview is not offered until a stored off has been written as manual', async () => {
+    let release: () => void = () => undefined;
+    onTestFinished(() => {
+      api.setPreference.mockImplementation(async () => undefined);
+    });
+    api.setPreference.mockImplementation(async (name: string) => {
+      if (name === 'preview_patch') {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+    });
+    await mountWith(lifecycleSnapshot([image('photo', true)], { preview_patch: 'off' }));
+    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('preview_patch', 'manual'));
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
+    release();
+    await waitFor(() => expect(previewButton()).toBeTruthy());
+  });
+
+  it('a queued job closes the preview and it stays closed when the job is done', async () => {
+    const snapshot = lifecycleSnapshot();
+    const user = await mountWith(snapshot);
+    await openPatchPreview(user);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    api.setPreference.mockClear();
+
+    const queued = structuredClone(snapshot);
+    queued.jobs = [queuedJob('queued')];
+    api.refreshSnapshot.mockResolvedValue(queued);
+    stateChanged();
+    await waitFor(() => expect(previewButton().disabled).toBe(true));
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false);
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+
+    api.requestPatchPreview.mockClear();
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    stateChanged();
+    await waitFor(() => expect(previewButton().disabled).toBe(false));
+    await pause(700);
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    expect(document.querySelector('.patch-frame')).toBeNull();
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+  });
+
+  it('a running job closes it too', async () => {
+    const snapshot = lifecycleSnapshot();
+    const user = await mountWith(snapshot);
+    await openPatchPreview(user);
+    const running = structuredClone(snapshot);
+    running.runtime.active_job_id = 'job-1';
+    running.jobs = [queuedJob('running')];
+    api.refreshSnapshot.mockResolvedValue(running);
+    stateChanged();
+    await waitFor(() => expect(previewButton().getAttribute('aria-pressed')).toBe('false'));
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    stateChanged();
+    await waitFor(() => expect(previewButton().disabled).toBe(false));
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false);
+  });
+
+  it('a task without a preview closes it and sends nothing more', async () => {
+    const snapshot = lifecycleSnapshot();
+    snapshot.engine!.features.push('image_edit');
+    const user = await mountWith(snapshot);
+    await openPatchPreview(user);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    api.setPreference.mockClear();
+    await user.click(screen.getByRole('button', { name: /^Edit/ }));
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    await user.click(screen.getByRole('button', { name: /^Upscale/ }));
+    await pause(700);
+    expect(
+      screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+    ).toBe('false');
+    expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it('open, close, open writes true last, one write at a time', async () => {
+    const user = await mountWith(lifecycleSnapshot());
+    let inFlight = 0;
+    let overlapped = false;
+    const written: unknown[] = [];
+    onTestFinished(() => {
+      api.setPreference.mockImplementation(async () => undefined);
+    });
+    api.setPreference.mockImplementation(async (name: string, value: unknown) => {
+      if (name !== 'preview_patch_shown') return;
+      inFlight++;
+      if (inFlight > 1) overlapped = true;
+      written.push(value);
+      await pause(40);
+      inFlight--;
+    });
+    // The head draws another button while the preview is on: ask again for it each time.
+    await user.click(previewButton());
+    await user.click(previewButton());
+    await user.click(previewButton());
+    await waitFor(() => expect(written.length).toBeGreaterThan(0));
+    await pause(300);
+    expect(overlapped).toBe(false);
+    expect(written.at(-1)).toBe(true);
+    expect(previewButton().getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('a rejected request shows as failed with Try again', async () => {
+    const user = await mountWith(lifecycleSnapshot());
+    api.requestPatchPreview.mockRejectedValueOnce('That file has moved.');
+    await openPatchPreview(user);
+    const failed = await screen.findByText('Preview failed.');
+    expect(failed.getAttribute('title')).toContain('That file has moved.');
+    api.requestPatchPreview.mockClear();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    expect(api.requestPatchPreview.mock.calls[0][0]).toMatchObject({ force: true });
+    await waitFor(() => expect(screen.queryByText('Preview failed.')).toBeNull());
+  });
+
+  /** Photo with a finished result, as after a job: the viewer opens in Split. */
+  function resultSnapshot(): AppSnapshot {
+    const snapshot = lifecycleSnapshot();
+    snapshot.jobs = [
+      {
+        id: 'done',
+        media_id: 'photo',
+        media_name: 'photo.png',
+        media_kind: 'image',
+        status: 'completed',
+        progress: 100,
+        output_path: '/out/photo_up.png',
+        error: '',
+        created_at: 1,
+      },
+    ];
+    snapshot.runtime.last_output_path = '/out/photo_up.png';
+    snapshot.runtime.result_preview_data_url = 'data:image/jpeg;base64,result';
+    snapshot.runtime.comparison_pair = {
+      media_id: '',
+      generation: 0,
+      showing: { target_id: '', preview_data_url: '' },
+      against: { target_id: '', preview_data_url: '' },
+    };
+    api.listMediaResults.mockRejectedValue(new Error('history unavailable'));
+    return snapshot;
+  }
+
+  it('after a result one click opens the preview on Original; Split from the View menu closes it and requests stop', async () => {
+    const user = await mountWith(resultSnapshot());
+    expect(await screen.findByRole('slider', { name: 'Before and after comparison' })).toBeTruthy();
+    // Split shows, so the button is not pressed: no bar, no frame, no request.
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+
+    await openPatchPreview(user);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole('group', { name: 'Preview on photo' })).toBeTruthy();
+    expect(screen.queryByRole('slider', { name: 'Before and after comparison' })).toBeNull();
+    expect(document.querySelector('.patch-frame')).not.toBeNull();
+
+    api.setPreference.mockClear();
+    api.cancelPatchPreview.mockClear();
+    api.requestPatchPreview.mockClear();
+    await chooseMenuItem('view.compare-split');
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
     );
     await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+    expect(await screen.findByRole('slider', { name: 'Before and after comparison' })).toBeTruthy();
+    expect(previewButton().getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    // Hidden means silent: a settings change asks for nothing.
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await pause(700);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+  });
+
+  it('Esc and P close and open the preview with focus on nothing', async () => {
+    const user = await mountWith(lifecycleSnapshot());
+    await user.keyboard('p');
+    await waitFor(() => expect(previewButton().getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
+    api.setPreference.mockClear();
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(previewButton().getAttribute('aria-pressed')).toBe('false'));
+    await waitFor(() =>
+      expect(api.setPreference).toHaveBeenCalledWith('preview_patch_shown', false),
+    );
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+  });
+
+  it('on a page of its own, the preview opened from a row says Back to it, and goes there with focus on it', async () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({
+        matches: true,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      })),
+    );
+    const snapshot = lifecycleSnapshot([image('photo', true)], {
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      fixes: ['noise'],
+    });
+    const user = await mountWith(snapshot);
+    const popover = await openFixPopover(user, 'Noise');
+    await user.click(within(popover).getByRole('button', { name: 'See it on this photo' }));
+    const back = await screen.findByRole('button', { name: 'Back to Noise' });
+    await user.click(back);
+    await waitFor(() =>
+      expect(document.querySelector('.compact-nav button.active')?.textContent).toBe('Enhance'),
+    );
+    await waitFor(() =>
+      expect(document.activeElement?.closest('.fix-row')?.textContent).toContain('Noise'),
+    );
+    // Closed, it forgets the row: opened with the button there is no Back.
+    await user.click(screen.getByRole('button', { name: 'Close preview' }));
+    await user.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await screen.findByRole('group', { name: 'Preview on photo' });
+    expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
+  });
+
+  it('on the three-pane layout there is no Back to', async () => {
+    const snapshot = lifecycleSnapshot([image('photo', true)], {
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      fixes: ['noise'],
+    });
+    const user = await mountWith(snapshot);
+    const popover = await openFixPopover(user, 'Noise');
+    await user.click(within(popover).getByRole('button', { name: 'See it on this photo' }));
+    await screen.findByRole('group', { name: 'Preview on photo' });
+    expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
+  });
+
+  it('a video has no Preview button and no request, also with a source player', async () => {
+    const snapshot = lifecycleSnapshot([video('clip', true)], {
+      task: 'video',
+      video_task: 'denoise',
+      selected_video_model_id: 'frame_by_frame',
+      output_scale: 1,
+      preview_patch_shown: true,
+    });
+    await mountWith(snapshot);
+    await waitFor(() => expect(api.prepareVideoComparison).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
+    await pause(600);
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
     expect(document.querySelector('.patch-frame')).toBeNull();
   });
 });
@@ -13464,7 +14258,7 @@ describe('Patch, two models', () => {
     snapshot.engine!.features.push('patch_preview');
     snapshot.settings = {
       ...snapshot.settings,
-      preview_patch_shown: true,
+      preview_patch_shown: false,
       task: 'upscale',
       output_scale: 4,
       ...settings,
@@ -13476,22 +14270,24 @@ describe('Patch, two models', () => {
 
   async function tryCandidate(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
     await openPlanSheet(user);
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     await user.click(within(library).getByRole('button', { name: 'Try on this photo' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-    return await screen.findByRole('group', { name: 'Preview patch' });
+    return await screen.findByRole('group', { name: 'Preview on photo' });
   }
 
   it('Try on this photo closes the library, asks for slot b with replace, shows both names', async () => {
     const user = await mountWith(pairSnapshot());
+    await openPatchPreview(user);
     await waitFor(() => expect(sent().some((request) => request.slot === 'a')).toBe(true));
     const tab = await tryCandidate(user);
     await waitFor(() => expect(sent().some((request) => request.slot === 'b')).toBe(true));
     const request = sent().find((entry) => entry.slot === 'b')!;
     expect(request.replace).toEqual({ slot: 'b', fix: 'upscale', model_id: 'hat_s_x4' });
     expect(request).toMatchObject({ mediaId: 'photo', force: false });
+    expect(tab.querySelector('.patch-bar-compare-label')?.textContent).toBe('Upscaler');
     const compare = within(tab).getByRole('group', { name: 'Compare models' });
     const [a, b] = within(compare).getAllByRole('button');
     expect(a.textContent).toMatch(/^\s*A .+/);
@@ -13500,10 +14296,14 @@ describe('Patch, two models', () => {
     expect(compare.getAttribute('title')).toBe('Press X to flip');
   });
 
-  it('the button is hidden when the setting is Off and disabled without a photo or download', async () => {
-    const off = await mountWith(pairSnapshot({ preview_patch: 'off' }));
+  it('the button is hidden without the engine feature and disabled without a photo or download', async () => {
+    const without = pairSnapshot();
+    without.engine!.features = without.engine!.features.filter(
+      (feature) => feature !== 'patch_preview',
+    );
+    const off = await mountWith(without);
     await openPlanSheet(off);
-    await off.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(off);
     let library = screen.getByRole('dialog', { name: 'Model library' });
     await off.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     expect(within(library).queryByRole('button', { name: 'Try on this photo' })).toBeNull();
@@ -13513,7 +14313,7 @@ describe('Patch, two models', () => {
     snapshot.catalog.models.find((model) => model.model_id === 'hat_s_x4')!.installed = false;
     const user = await mountWith(snapshot);
     await openPlanSheet(user);
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     const button = within(library).getByRole('button', {
@@ -13557,10 +14357,28 @@ describe('Patch, two models', () => {
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
   });
 
-  it('Done drops B and cancels its request', async () => {
+  it('closing cancels both slots and their timers', async () => {
+    const user = await mountWith(pairSnapshot());
+    await openPatchPreview(user);
+    await waitFor(() => expect(sent().some((request) => request.slot === 'a')).toBe(true));
+    await tryCandidate(user);
+    await waitFor(() => expect(sent().some((request) => request.slot === 'b')).toBe(true));
+    api.cancelPatchPreview.mockClear();
+    api.requestPatchPreview.mockClear();
+    // A settings change starts the 400 ms wait of both slots; closing ends it.
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await user.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
+    expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(api.requestPatchPreview).not.toHaveBeenCalled();
+    expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull();
+  });
+
+  it('Keep A drops B and cancels its request', async () => {
     const user = await mountWith(pairSnapshot());
     const tab = await tryCandidate(user);
-    await user.click(within(tab).getByRole('button', { name: 'Done' }));
+    await user.click(within(tab).getByRole('button', { name: 'Keep A' }));
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull());
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
     expect(sent().filter((request) => request.slot === 'b')).toHaveLength(1);
@@ -13888,20 +14706,20 @@ describe('Strength', () => {
 
   async function tickNoise(user: ReturnType<typeof userEvent.setup>) {
     await user.click(within(fixGroup()).getByRole('checkbox', { name: 'Noise' }));
-    return within(fixGroup()).findByRole('button', { name: 'Full' });
+    return within(fixGroup()).findByRole('button', { name: 'RealPLKSR Denoise' });
   }
 
-  it('shows Full with the model in its title, and the segments before the model', async () => {
+  it('shows the model name at Full, with the segments before the model in its popover', async () => {
     const user = await mountWith(strengthSnapshot());
     const value = await tickNoise(user);
-    expect(value.textContent?.trim()).toBe('Full');
-    expect(value.getAttribute('title')).toBe('Full · RealPLKSR Denoise');
+    expect(value.textContent?.trim()).toBe('RealPLKSR Denoise');
+    expect(value.getAttribute('title')).toBe('RealPLKSR Denoise');
     await user.click(value);
     const group = await screen.findByRole('radiogroup', { name: 'Strength' });
     expect(within(group).getByRole('radio', { name: 'Full' }).getAttribute('aria-checked')).toBe(
       'true',
     );
-    const model = document.querySelector('.fix-pop-model') as HTMLElement;
+    const model = document.querySelector('.picker-head') as HTMLElement;
     expect(group.compareDocumentPosition(model) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -13927,9 +14745,14 @@ describe('Strength', () => {
     expect(screen.getByRole('radio', { name: 'Light' }).getAttribute('aria-checked')).toBe('true');
     expect(
       within(fixGroup())
-        .getByRole('button', { name: /^Light/ })
+        .getByRole('button', { name: /Light$/ })
         .textContent?.trim(),
-    ).toBe('Light');
+    ).toBe('RealPLKSR Denoise · Light');
+    expect(
+      within(fixGroup())
+        .getByRole('button', { name: /Light$/ })
+        .getAttribute('title'),
+    ).toBe('RealPLKSR Denoise · Light');
     expect(await within(foot()).findByText('Noise (light) → Upscale 4×')).toBeTruthy();
 
     await user.click(screen.getByRole('radio', { name: 'Full' }));
@@ -13963,7 +14786,9 @@ describe('Strength', () => {
     );
     await user.click(within(fixGroup()).getByRole('checkbox', { name: 'Noise' }));
     await user.click(within(fixGroup()).getByRole('checkbox', { name: 'Noise' }));
-    expect(await within(fixGroup()).findByRole('button', { name: /^Full/ })).toBeTruthy();
+    expect(
+      await within(fixGroup()).findByRole('button', { name: 'RealPLKSR Denoise' }),
+    ).toBeTruthy();
   });
 
   it('Colour keeps its model name and has no strength', async () => {
@@ -14030,7 +14855,7 @@ describe('Strength', () => {
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     await user.click(screen.getByRole('button', { name: /^Grain/ }));
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Recipes' })).toBeNull());
-    await user.click(await within(fixGroup()).findByRole('button', { name: 'Light' }));
+    await user.click(await within(fixGroup()).findByRole('button', { name: /Light$/ }));
     await user.click(await screen.findByRole('radio', { name: 'Medium' }));
     await user.click(screen.getByRole('button', { name: 'Recipes' }));
     expect(await screen.findByRole('button', { name: 'Update “Grain”' })).toBeTruthy();
@@ -14041,7 +14866,7 @@ describe('Strength', () => {
     snapshot.settings.fix_stages = [{ ...noiseEntry, params: { strength: 0.4 } }];
     snapshot.settings.fixes = ['noise'];
     const user = await mountWith(snapshot);
-    await user.click(await within(fixGroup()).findByRole('button', { name: /^Light/ }));
+    await user.click(await within(fixGroup()).findByRole('button', { name: /Light$/ }));
     const group = await screen.findByRole('radiogroup', { name: 'Strength' });
     expect(group.getAttribute('title')).toBe(
       "This engine cannot change a fix's strength. Update LocalSR.",
@@ -14076,8 +14901,8 @@ describe('Strength', () => {
       },
     ];
     const user = await mountWith(snapshot);
-    const value = await within(fixGroup()).findByRole('button', { name: /^Light/ });
-    expect(value.textContent?.trim()).toBe('Light');
+    const value = await within(fixGroup()).findByRole('button', { name: /Light$/ });
+    expect(value.textContent?.trim()).toBe('RealPLKSR Denoise · Light');
     await user.click(value);
     expect(screen.queryByRole('radiogroup', { name: 'Strength' })).toBeNull();
   });
@@ -14709,7 +15534,6 @@ describe('Low light', () => {
     function patchSnapshot(lowlight: 'done' | 'waiting'): AppSnapshot {
       const snapshot = dimSnapshot(true);
       snapshot.engine!.features.push('patch_preview');
-      snapshot.settings.preview_patch_shown = true;
       snapshot.settings.step_stages = [stored()];
       const step = (kind: string, state: 'done' | 'waiting') => ({
         kind,
@@ -14738,6 +15562,7 @@ describe('Low light', () => {
 
     it('input at 70 asks within 100 ms with the strength and stageLimit 1, and saves nothing', async () => {
       const user = await mountWith(patchSnapshot('done'));
+      await openPatchPreview(user);
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
       api.requestPatchPreview.mockClear();
       await user.click(value()!);
@@ -14754,6 +15579,7 @@ describe('Low light', () => {
 
     it('sends at most one request every 100 ms and the last one always', async () => {
       const user = await mountWith(patchSnapshot('done'));
+      await openPatchPreview(user);
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
       api.requestPatchPreview.mockClear();
       await user.click(value()!);
@@ -14771,6 +15597,7 @@ describe('Low light', () => {
 
     it('asks for nothing on input while the photo is not analysed yet', async () => {
       const user = await mountWith(patchSnapshot('waiting'));
+      await openPatchPreview(user);
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
       api.requestPatchPreview.mockClear();
       await user.click(value()!);
@@ -14782,6 +15609,7 @@ describe('Low light', () => {
 
     it('on change the setting is saved and the next request has no stageLimit', async () => {
       const user = await mountWith(patchSnapshot('done'));
+      await openPatchPreview(user);
       await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
       await user.click(value()!);
       await fireEvent.input(slider(), { target: { value: '70' } });
@@ -15337,7 +16165,7 @@ describe('Dust & scratches', () => {
 
   it('ticking a photo without paint stores the step and opens painting with focus on Paint', async () => {
     const user = await mountWith(scratchedSnapshot());
-    expect(screen.getByRole('button', { name: 'Preview' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Preview on photo' })).toBeTruthy();
     await user.click(box()!);
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
@@ -15349,7 +16177,7 @@ describe('Dust & scratches', () => {
     const paint = within(toolbar()!).getByRole('radio', { name: 'Paint' });
     await waitFor(() => expect(document.activeElement).toBe(paint));
     expect(paint.getAttribute('aria-checked')).toBe('true');
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
     expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
     expect(value()!.textContent?.trim()).toBe('Paint…');
     expect(value()!.title).toBe('Paint over the marks on this photo');
@@ -15598,10 +16426,10 @@ describe('Dust & scratches', () => {
     expect(value()!.title).toBe('Available when the job finishes.');
   });
 
-  it('the preview patch runs the repair, stops while painting and asks again for new paint', async () => {
+  it('the preview patch runs the repair, painting closes it for good and a reopened one asks for the new paint', async () => {
     const snapshot = ticked(scratchedSnapshot([1]));
-    snapshot.settings.preview_patch_shown = true;
     const user = await mountWith(snapshot);
+    await openPatchPreview(user);
     await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(1));
     const first = api.requestPatchPreview.mock.calls[0][0];
     expect((first.input as StartBatchInput).step_stages).toEqual([{ step: 'repair' }]);
@@ -15609,14 +16437,19 @@ describe('Dust & scratches', () => {
     await waitFor(() => expect(toolbar()).toBeTruthy());
     await waitFor(() => expect(api.cancelPatchPreview).toHaveBeenCalledWith('a'));
     await press('Escape');
-    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(2));
-    // The host saved more paint: the same plan with a new mask asks again.
+    await waitFor(() => expect(toolbar()).toBeNull());
+    // Painting started and ended: the preview is closed and nothing asks again by itself.
+    const button = screen.getByRole('button', { name: 'Preview on photo' });
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    // The host saved more paint; the reopened preview asks with the new mask.
     const painted = ticked(scratchedSnapshot([2]));
-    painted.settings.preview_patch_shown = true;
     painted.media[0].repair_rev = 2;
     api.refreshSnapshot.mockResolvedValue(structuredClone(painted));
     (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
-    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(3), {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(api.requestPatchPreview).toHaveBeenCalledTimes(1);
+    await openPatchPreview(user);
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalledTimes(2), {
       timeout: 2000,
     });
   });
@@ -15775,7 +16608,7 @@ describe('Kandinsky ImageSR', () => {
   async function openUpscalerLibrary(
     user: ReturnType<typeof userEvent.setup>,
   ): Promise<HTMLElement> {
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     return screen.getByRole('dialog', { name: 'Model library' });
   }
 
@@ -15830,7 +16663,7 @@ describe('Kandinsky ImageSR', () => {
     fixing.settings.fix_stages = [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }];
     const fixUser = await mountWith(fixing);
     const popover = await openFixPopover(fixUser, 'Noise');
-    await fixUser.click(within(popover).getByRole('button', { name: /Change the .* fix model/ }));
+    await fixUser.click(within(popover).getByRole('button', { name: LIBRARY_LINK }));
     library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).queryByText('Generative · Labs')).toBeNull();
   });
@@ -16060,7 +16893,7 @@ describe('Kandinsky ImageSR', () => {
     snapshot.settings.primary_params = { creativity: 8 };
     const user = await mountWith(snapshot);
     expect(planLineText()).toBe('Upscale 4× (Creative)');
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openUpscalerLibrary(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^SPAN/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));

@@ -1,7 +1,7 @@
 import { DEREFLECT_FAMILY } from './dereflect';
 import { displayName, type PlanStage } from './plan';
 import { planLine } from './planLine';
-import type { Size } from './viewport';
+import { zoomLimits, type Size } from './viewport';
 import type { PatchRegion, PatchState, PatchStep, StartBatchInput, UiSettings } from './types';
 
 /** The patch is this many source pixels on a side, or the picture's shorter side when smaller. */
@@ -27,6 +27,68 @@ function snapAxis(value: number, side: number, extent: number): number {
   return Math.max(0, Math.min(snapped, Math.floor(room / SNAP) * SNAP));
 }
 
+/** Screen pixels kept free around the square when the preview opens: the bar and some air. */
+const OPENING_MARGIN = 120;
+
+/**
+ * The viewer's zoom for opening the preview: one source pixel per screen pixel, or lower when the
+ * canvas's shorter side minus 120 px is smaller than the square, so the whole square is in view.
+ * The viewer's zoom is relative to Fit (1 is Fit), so it comes from the fitted size: a 6000 px
+ * photo fitted to 768 px is 7.8 at 1:1. It never goes above the viewer's own limits.
+ */
+export function openingZoom(image: Size, fitted: Size, canvas: Size, square: number): number {
+  const limits = zoomLimits(image, fitted);
+  const room = Math.max(1, Math.min(canvas.width, canvas.height) - OPENING_MARGIN);
+  const roomZoom = (room * image.width) / (Math.max(1, square) * Math.max(1, fitted.width));
+  return Math.max(limits.min, Math.min(limits.max, limits.actual, roomZoom));
+}
+
+/**
+ * The zoom at which one pixel of an upscaled result is one screen pixel: the 1:1 zoom of the
+ * source times the step's scale, held to the viewer's ceiling. Null for a step that is not
+ * larger than the source, which 1:1 already shows.
+ */
+export function resultZoom(image: Size, fitted: Size, scale: number): number | null {
+  if (!(scale > 1)) return null;
+  const limits = zoomLimits(image, fitted);
+  return Math.min(limits.max, limits.actual * scale);
+}
+
+export interface ScreenRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** Where the square is on the canvas (px from its top left), for the viewer's zoom and pan. */
+export function frameOnScreen(
+  region: PatchRegion,
+  image: Size,
+  stage: Size,
+  zoom: number,
+  pan: { x: number; y: number },
+  canvas: Size,
+): ScreenRect {
+  const width = stage.width * zoom;
+  const height = stage.height * zoom;
+  const left = canvas.width / 2 + pan.x + (region.x / image.width - 0.5) * width;
+  const top = canvas.height / 2 + pan.y + (region.y / image.height - 0.5) * height;
+  return {
+    left,
+    top,
+    right: left + (region.width / image.width) * width,
+    bottom: top + (region.height / image.height) * height,
+  };
+}
+
+/** The canvas lies wholly inside the square: no edge of its frame is in view. */
+export function viewInsideFrame(frame: ScreenRect, canvas: Size): boolean {
+  return (
+    frame.left < 0 && frame.top < 0 && frame.right > canvas.width && frame.bottom > canvas.height
+  );
+}
+
 /** Positions snap to 16 px and stay inside the picture. */
 export function snapRegion(
   region: Pick<PatchRegion, 'x' | 'y'> & Partial<PatchRegion>,
@@ -39,6 +101,12 @@ export function snapRegion(
     width: side,
     height: side,
   };
+}
+
+/** The square centred on a point of the picture (source pixels), snapped and kept inside. */
+export function placeRegion(point: { x: number; y: number }, image: Size): PatchRegion {
+  const side = sideFor(image);
+  return snapRegion({ x: point.x - side / 2, y: point.y - side / 2 }, image);
 }
 
 export function centreRegion(image: Size): PatchRegion {
@@ -131,6 +199,10 @@ export interface PatchPlanEntry {
   modelName?: string;
   /** The model needs a licence tick or an own file, which only the panel can give. */
   needsPanel?: boolean;
+  /** The step's key (`patchStepKey` of the host's step): the fix, or the kind. */
+  key?: string;
+  /** The model the plan runs for the step, when it has one. */
+  modelId?: string;
 }
 
 const VIDEO_ONLY_KINDS: ReadonlySet<PlanStage['kind']> = new Set([
@@ -167,6 +239,9 @@ export function patchPlanEntries(
           ? DEREFLECT_FAMILY.label
           : undefined,
     needsPanel: !stage.installed && stage.needsFile ? true : undefined,
+    key: stage.fix ?? stage.kind,
+    modelId:
+      stage.model?.model_id ?? stage.photoModel?.model_id ?? stage.editModel?.model_id ?? undefined,
   }));
 }
 
@@ -196,18 +271,19 @@ export function patchChips(
   const chips: PatchChip[] = [
     { id: 'original', index: -1, label: 'Original', state: 'original', disabled: false, title: '' },
   ];
+  const steps = matchedSteps(state, plan);
   plan.forEach((entry, index) => {
-    const step = state?.steps[index];
-    const id = step ? patchStepKey(step) : `step-${index}`;
-    const stepState = step?.state ?? 'waiting';
+    const step = steps[index];
+    const id = patchStepKey(step) || `step-${index}`;
+    const stepState = step.state;
     let label = entry.name;
     let title = '';
     if (stepState === 'missing') {
       label = `↓ ${entry.name}`;
       title = `${entry.modelName ?? entry.name} is not downloaded.`;
     } else if (stepState === 'skipped') {
-      title = step?.note ?? '';
-    } else if (stepState === 'done' && step?.seconds) {
+      title = step.note;
+    } else if (stepState === 'done' && step.seconds) {
       title = `After ${entry.name} · ${seconds(step.seconds)} s`;
     }
     chips.push({
@@ -223,11 +299,43 @@ export function patchChips(
 }
 
 /**
- * Whether a step has a picture to show: it is done, or the host mixes it again (a new strength)
- * and it keeps its last picture until the new one lands.
+ * The host's steps lined up with the plan: a step counts for the plan's step at its place only
+ * when its key and model are the plan's. While the plan settles after a fix was removed or a
+ * model was changed, the answer still describes the old plan; its picture then does not sit
+ * under another name, and the step waits.
+ */
+export function matchedSteps(
+  state: PatchState | null | undefined,
+  plan: PatchPlanEntry[],
+): PatchStep[] {
+  return plan.map((entry, index) => {
+    const step = state?.steps[index];
+    const sameKey = !entry.key || !step || patchStepKey(step) === entry.key;
+    const sameModel = !entry.modelId || !step?.model_id || step.model_id === entry.modelId;
+    if (step && sameKey && sameModel) return step;
+    return {
+      kind: entry.key ?? '',
+      fix: '',
+      model_id: entry.modelId ?? '',
+      state: 'waiting',
+      url: '',
+      width: 0,
+      height: 0,
+      seconds: 0,
+      note: '',
+    };
+  });
+}
+
+/**
+ * Whether a step has a picture to show: it is done, or it keeps the last picture of earlier
+ * settings (mixed again with a new strength, or waiting for its new one) until that lands.
  */
 function hasPicture(step: PatchStep): boolean {
-  return step.state === 'done' || (step.state === 'running' && Boolean(step.url));
+  return (
+    step.state === 'done' ||
+    (Boolean(step.url) && (step.state === 'running' || step.state === 'waiting'))
+  );
 }
 
 /**

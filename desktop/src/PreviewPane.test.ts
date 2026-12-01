@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { boundedPreviewSize, canvasTileRect } from './lib/progressive-preview';
+import { pickPatchRegion } from './lib/previewPatch';
 import PreviewPane from './PreviewPane.svelte';
 import type { MediaItem, WorkerEnvelope } from './lib/types';
 
@@ -1912,33 +1913,36 @@ describe('Patch', () => {
   }
 
   const frame = (container: HTMLElement) => container.querySelector<HTMLElement>('.patch-frame');
+  const bar = () => screen.queryByRole('group', { name: 'Preview on photo' });
+  const chipsGroup = () => screen.getByRole('group', { name: 'Step the preview shows' });
 
   it('1. shows the button for a photo with a plan, and hides it in Edit or without the feature', async () => {
     const view = await open({ patchShown: false });
-    expect(screen.getByRole('button', { name: 'Preview' }).getAttribute('aria-pressed')).toBe(
-      'false',
-    );
+    expect(
+      screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+    ).toBe('false');
     await view.rerender({ editing: true });
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
     await view.rerender({ editing: false, patchAvailable: false });
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
   });
 
   it('2. disables the button while a job runs and does not render the patch', async () => {
     const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
     expect(frame(view.container)).not.toBeNull();
     await view.rerender({ patchJobBusy: true });
-    const button = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+    const button = screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(button.title).toBe('Available when the job finishes.');
     expect(frame(view.container)).toBeNull();
+    expect(bar()).toBeNull();
   });
 
   it('3. turns on at a low zoom: 1:1, the Original, and the shown setting', async () => {
     const view = await open({ patchShown: false, resultPreview: 'data:image/png;base64,r' });
     // The window decides what a fit is worth; this 2000 px photo is shown at 744 px.
     await fireEvent.click(screen.getByRole('radio', { name: 'Split' }));
-    await fireEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
     expect(view.setPatchShown).toHaveBeenCalledWith(true);
     expect(screen.getByRole('radio', { name: 'Original' }).getAttribute('aria-checked')).toBe(
       'true',
@@ -1948,13 +1952,13 @@ describe('Patch', () => {
     expect(view.patchMoved.mock.calls[0][0]).toBe('photo');
   });
 
-  it('4. names the running step in the tab and marks its chip', async () => {
+  it('4. names the running step in the bar and marks its chip', async () => {
     vi.useFakeTimers();
     try {
       const view = await open({
         patch: patchState('running', stepsOf(['done', 'running', 'waiting'])),
       });
-      const group = screen.getByRole('group', { name: 'Preview steps' });
+      const group = chipsGroup();
       const chip = (name: string) =>
         [...group.querySelectorAll('.step-chip')].find((node) =>
           node.textContent?.includes(name),
@@ -1962,16 +1966,166 @@ describe('Patch', () => {
       expect(chip('Noise').querySelector('.activity-dot')).not.toBeNull();
       expect(chip('JPEG').querySelector('.activity-dot')).toBeNull();
       await vi.advanceTimersByTimeAsync(3000);
-      expect(view.container.querySelector('.patch-state')?.textContent?.trim()).toBe('Noise · 3 s');
-      expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
+      expect(bar()!.querySelector('[role="status"]')!.textContent?.trim()).toBe('Noise · 3 s');
+      // The picture on the square is the finished first step's: of the current settings.
+      expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
     } finally {
       vi.useRealTimers();
     }
   });
 
+  it('Out of date shows while waiting and while running with a kept picture', async () => {
+    const status = () => bar()!.querySelector('[role="status"]')!.textContent!.replace(/\s+/g, ' ');
+    // Waiting for a click with the last picture of the earlier settings kept on the 4× step.
+    const kept = stepsOf(['done', 'done', 'waiting'], {
+      2: { url: 'asset://old-4x.png', seconds: 1 },
+    });
+    const view = await open({
+      patch: patchState('stale', kept, { estimate_seconds: 12 }),
+    });
+    expect(status()).toContain('Out of date');
+    expect(status()).toContain('Update preview · about 10 s');
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
+    // The kept 4× picture is the one on the square.
+    expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+      'asset://old-4x.png',
+    );
+
+    // Waiting with nothing kept: dashed, the original or the finished steps, and no Out of date.
+    await view.rerender({
+      patch: patchState('stale', stepsOf(['done', 'done', 'waiting']), { estimate_seconds: 12 }),
+    });
+    expect(status()).not.toContain('Out of date');
+    expect(status()).toContain('Update preview');
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
+
+    // Running with the older picture kept: Out of date, then the step and its seconds.
+    await view.rerender({
+      patch: patchState(
+        'running',
+        stepsOf(['done', 'done', 'running'], { 2: { url: 'asset://old-4x.png' } }),
+      ),
+    });
+    expect(status()).toMatch(/^ ?Out of date · .*4× · \d+ s$/);
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
+
+    // Running with no older picture: no Out of date, and the finished step's picture is solid.
+    await view.rerender({ patch: patchState('running', stepsOf(['done', 'done', 'running'])) });
+    expect(status()).not.toContain('Out of date');
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
+
+    // Done: solid, nothing said.
+    await view.rerender({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    expect(status().trim()).toBe('');
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
+  });
+
+  it('a step of another model does not give its picture to the chip', async () => {
+    const view = await open({
+      patchPlan: [
+        { name: 'JPEG', key: 'jpeg', modelId: 'm0' },
+        { name: 'Noise', key: 'noise', modelId: 'changed' },
+        { name: '4×', key: 'upscale', modelId: 'm2' },
+      ],
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    // The picture of step 2 is the old model's: its chip waits, and so does the 4× after it
+    // only if its own entry differs; here the 4× matches and its picture shows.
+    expect(within(chipsGroup(), 'Noise').title).toBe('');
+    expect(within(chipsGroup(), 'JPEG').title).toBe('After JPEG · 2.1 s');
+    expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+      'asset://step2.png',
+    );
+  });
+
+  it('a removed fix leaves no picture under the next chip', async () => {
+    // The plan was JPEG, Noise, 4×; JPEG was unticked and the answer still describes the old plan.
+    const view = await open({
+      patchPlan: [
+        { name: 'Noise', key: 'noise', modelId: 'm1' },
+        { name: '4×', key: 'upscale', modelId: 'm2' },
+      ],
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    expect(within(chipsGroup(), 'Noise').title).toBe('');
+    expect(within(chipsGroup(), '4×').title).toBe('');
+    // No chip has a picture: the square shows the original.
+    expect(frame(view.container)?.querySelector('img')).toBeNull();
+  });
+
+  it('the bar offers Back to the row that opened it and Open Enhance for a step that needs a file', async () => {
+    const patchBack = vi.fn();
+    const patchOpenEnhance = vi.fn();
+    const view = await open({
+      patchBackTo: 'Noise',
+      patchBack,
+      patchOpenEnhanceOffered: true,
+      patchOpenEnhance,
+      patchPlan: [plan[0], { ...plan[1], needsPanel: true }, plan[2]],
+      patch: patchState('ready', stepsOf(['done', 'missing', 'waiting'])),
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to Noise' }));
+    expect(patchBack).toHaveBeenCalledTimes(1);
+    expect(bar()!.querySelector('[role="status"]')!.textContent).toContain('Noise needs your file');
+    await fireEvent.click(screen.getByRole('button', { name: 'Open Enhance' }));
+    expect(patchOpenEnhance).toHaveBeenCalledTimes(1);
+    // On the three-pane layout there is neither.
+    await view.rerender({ patchBackTo: '', patchOpenEnhanceOffered: false });
+    expect(screen.queryByRole('button', { name: /^Back to/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Open Enhance' })).toBeNull();
+  });
+
+  it('with nothing to run the bar shows the panel`s own line', async () => {
+    await open({
+      patchPlan: [],
+      patch: null,
+      patchEmptyReason: 'Nothing to run. Paint over the marks first, or pick another fix.',
+    });
+    expect(bar()!.querySelector('[role="status"]')!.textContent).toContain(
+      'Nothing to run. Paint over the marks first, or pick another fix.',
+    );
+  });
+
+  it('the first position of a file comes from its own pixels, not from the picture still shown', async () => {
+    const pixels = new Uint8ClampedArray(128 * 64 * 4).fill(128);
+    // A textured cell far from the middle, so a pick differs from the centre.
+    for (let y = 4; y < 20; y += 1) {
+      for (let x = 100; x < 116; x += 1) {
+        if ((x + y) % 2 === 0) {
+          const at = 4 * (y * 128 + x);
+          pixels[at] = pixels[at + 1] = pixels[at + 2] = 255;
+        }
+      }
+    }
+    const complete = vi.spyOn(HTMLImageElement.prototype, 'complete', 'get').mockReturnValue(true);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(2000);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(1000);
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+      drawImage: vi.fn(),
+      getImageData: () => ({ data: pixels }),
+    } as unknown as CanvasRenderingContext2D);
+    expect(complete).toBeDefined();
+    const picked = pickPatchRegion(
+      { width: 128, height: 64, data: pixels },
+      { width: 2000, height: 1000 },
+    );
+    expect(picked).not.toEqual(region);
+
+    const first = await open({ patchShown: false });
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    expect(first.patchMoved).toHaveBeenLastCalledWith('photo', picked);
+    first.unmount();
+
+    // The shared element still holds another file's picture: the centre, not a guess from it.
+    const second = await open({ patchShown: false });
+    document.querySelector('.source-image')?.setAttribute('src', 'data:image/jpeg;base64,other');
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    expect(second.patchMoved).toHaveBeenLastCalledWith('photo', region);
+  });
+
   it('5. presses the newest chip and places its picture with the region crop', async () => {
     const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
-    const group = screen.getByRole('group', { name: 'Preview steps' });
+    const group = chipsGroup();
     expect(within(group, '4×').getAttribute('aria-pressed')).toBe('true');
     const img = frame(view.container)?.querySelector('img');
     expect(img?.getAttribute('src')).toBe('asset://step2.png');
@@ -1993,7 +2147,7 @@ describe('Patch', () => {
       patch: patchState('stale', stepsOf(['done', 'done', 'waiting']), { estimate_seconds: 12 }),
     });
     expect(frame(view.container)?.classList.contains('dashed')).toBe(true);
-    await fireEvent.click(screen.getByRole('button', { name: 'Update preview · about 12 s' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Update preview · about 10 s' }));
     expect(view.updatePatch).toHaveBeenCalledTimes(1);
   });
 
@@ -2011,9 +2165,7 @@ describe('Patch', () => {
       patchPlan: [plan[0], { ...plan[1], needsPanel: true }, plan[2]],
     });
     expect(screen.queryByRole('button', { name: /Download/ })).toBeNull();
-    expect(view.container.querySelector('.patch-state')?.textContent).toContain(
-      'Noise needs a step in the panel first.',
-    );
+    expect(bar()!.querySelector('[role="status"]')!.textContent).toContain('Noise needs your file');
   });
 
   it('8. says the preview failed and tries again', async () => {
@@ -2025,42 +2177,117 @@ describe('Patch', () => {
     expect(screen.getByText('Preview failed.').title).toBe('Out of memory');
     await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(view.updatePatch).toHaveBeenCalledTimes(1);
-    const group = screen.getByRole('group', { name: 'Preview steps' });
-    expect(group.querySelectorAll('.step-chip')).toHaveLength(1);
+    expect(chipsGroup().querySelectorAll('.step-chip')).toHaveLength(1);
   });
 
-  it('9. shows the original while the tab is dragged, asks once 250 ms after release, and moves by keys', async () => {
+  it('9. Show square owns the arrow keys: the frame shows the original, one request follows 250 ms after the last key', async () => {
     vi.useFakeTimers();
     try {
       const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
       // The first position per file is announced when it is chosen.
       view.patchMoved.mockClear();
-      const tab = screen.getByRole('group', { name: 'Preview patch' });
+      const square = screen.getByRole('button', { name: 'Show square' });
       expect(frame(view.container)?.querySelector('img')).not.toBeNull();
 
-      await fireEvent.pointerDown(tab, { pointerId: 1, button: 0, clientX: 100, clientY: 100 });
-      // 744 px for 2000 source pixels: 37.2 screen pixels are 100 source pixels.
-      await fireEvent.pointerMove(tab, { pointerId: 1, clientX: 137.2, clientY: 100 });
+      await fireEvent.keyDown(square, { key: 'ArrowRight' });
+      await fireEvent.keyDown(square, { key: 'ArrowDown', shiftKey: true });
       expect(frame(view.container)?.querySelector('img')).toBeNull();
-      await fireEvent.pointerUp(tab, { pointerId: 1, clientX: 137.2, clientY: 100 });
       await vi.advanceTimersByTimeAsync(249);
       expect(view.patchMoved).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2);
       expect(view.patchMoved).toHaveBeenCalledTimes(1);
-      const [, moved] = view.patchMoved.mock.calls[0];
-      expect(moved.x).toBe(912);
-      expect(moved.y).toBe(region.y);
+      const [mediaId, moved] = view.patchMoved.mock.calls[0];
+      expect(mediaId).toBe('photo');
+      expect(moved).toMatchObject({ x: region.x + 32, y: region.y + 128 });
 
-      await view.rerender({ patchShown: true });
+      // A chip does not move it.
       view.patchMoved.mockClear();
-      await fireEvent.keyDown(tab, { key: 'ArrowRight' });
-      await fireEvent.keyDown(tab, { key: 'ArrowDown', shiftKey: true });
-      await vi.advanceTimersByTimeAsync(260);
-      expect(view.patchMoved).toHaveBeenCalledTimes(1);
-      expect(view.patchMoved.mock.calls[0][1]).toMatchObject({ x: 944, y: 432 });
+      await fireEvent.keyDown(screen.getByRole('button', { name: 'Noise' }), { key: 'ArrowRight' });
+      await vi.advanceTimersByTimeAsync(400);
+      expect(view.patchMoved).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('10. the close control turns the preview off', async () => {
+    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+  });
+
+  it('the bar is inside the canvas at 320 px and at 1200 px with nine chips', async () => {
+    const nine = Array.from({ length: 8 }, (_, index) => ({ name: `Step ${index + 1}` })).concat([
+      { name: '4×' },
+    ]);
+    for (const width of [320, 1200]) {
+      cleanup();
+      vi.restoreAllMocks();
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        width,
+        height: 600,
+        top: 0,
+        left: 0,
+        right: width,
+        bottom: 600,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect);
+      const view = render(PreviewPane, {
+        selectedMedia: photo,
+        resultPreview: '',
+        completedVideoOutput: '',
+        patchAvailable: true,
+        patchShown: true,
+        patchPlan: nine,
+        patch: patchState(
+          'ready',
+          nine.map((_, index) => ({
+            kind: index === 8 ? 'upscale' : 'fix',
+            fix: `fix${index}`,
+            model_id: `m${index}`,
+            state: 'done',
+            url: `asset://s${index}.png`,
+            width: 384,
+            height: 384,
+            seconds: 1,
+            note: '',
+          })) as never,
+        ),
+      });
+      await waitFor(() => expect(bar()).not.toBeNull());
+      const well = view.container.querySelector('.canvas-well') as HTMLElement;
+      expect(well.contains(bar())).toBe(true);
+      // The bar is not part of the zoomed stage: it keeps its size at every zoom.
+      expect(view.container.querySelector('.image-stage')?.contains(bar())).toBe(false);
+      expect(chipsGroup().querySelectorAll('.step-chip')).toHaveLength(10);
+    }
+  });
+
+  it('the bar stays while the photo loads and the frame does not show', async () => {
+    const view = await open({
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+      loadingLabel: 'Loading the result',
+    });
+    expect(bar()).not.toBeNull();
+    expect(frame(view.container)).toBeNull();
+    expect(
+      [...chipsGroup().querySelectorAll('.step-chip')].map((chip) => chip.textContent?.trim()),
+    ).toEqual(['Original']);
+    await view.rerender({ loadingLabel: '' });
+    expect(frame(view.container)).not.toBeNull();
+    expect(chipsGroup().querySelectorAll('.step-chip')).toHaveLength(4);
+  });
+
+  it('the bar stays with nothing left to run, and says so', async () => {
+    const view = await open({ patchPlan: [], patch: null });
+    expect(bar()).not.toBeNull();
+    // On, plan empty: a solid square showing the original (spec, State rules).
+    expect(frame(view.container)).not.toBeNull();
+    expect(frame(view.container)?.classList.contains('dashed')).toBe(false);
+    expect(frame(view.container)?.querySelector('img')).toBeNull();
+    expect(bar()!.querySelector('[role="status"]')!.textContent).toContain('Nothing to run.');
   });
 
   it('11. shows the original in the patch while M is held', async () => {
@@ -2084,21 +2311,855 @@ describe('Patch', () => {
     (view.component as unknown as { showPatchStep: (key: string) => void }).showPatchStep('noise');
     expect(view.setPatchShown).toHaveBeenCalledWith(true);
     await view.rerender({ patchShown: true });
-    const group = screen.getByRole('group', { name: 'Preview steps' });
+    const group = chipsGroup();
     expect(within(group, 'Noise').getAttribute('aria-pressed')).toBe('true');
     expect(within(group, '4×').getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('12. hides the patch in Split and brings it back with Original', async () => {
+  it('12. Split from the View menu closes the preview, and Split shows', async () => {
     const view = await open({
+      patchShown: false,
       patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
       resultPreview: 'data:image/png;base64,result',
-      patchShown: true,
     });
-    await fireEvent.click(screen.getByRole('radio', { name: 'Split' }));
-    expect(frame(view.container)).toBeNull();
-    await fireEvent.click(screen.getByRole('radio', { name: 'Original' }));
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(true);
+    await view.rerender({ patchShown: true });
     expect(frame(view.container)).not.toBeNull();
+    view.setPatchShown.mockClear();
+    (view.component as unknown as { setComparisonView: (view: string) => void }).setComparisonView(
+      'split',
+    );
+    await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
+    await view.rerender({ patchShown: false });
+    expect(bar()).toBeNull();
+    expect(frame(view.container)).toBeNull();
+    expect(screen.getByRole('radio', { name: 'Split' }).getAttribute('aria-checked')).toBe('true');
+    // Original from the menu keeps the preview.
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    view.setPatchShown.mockClear();
+    (view.component as unknown as { setComparisonView: (view: string) => void }).setComparisonView(
+      'original',
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    (view.component as unknown as { setComparisonView: (view: string) => void }).setComparisonView(
+      'enhanced',
+    );
+    await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
+  });
+
+  /** A result in Split, zoomed in and panned, as a person leaves it before opening the preview. */
+  async function zoomedInSplit() {
+    const view = await open({
+      patchShown: false,
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+      resultPreview: 'data:image/png;base64,result',
+    });
+    const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
+    const zoomText = () =>
+      screen
+        .getByRole('group', { name: 'Preview zoom' })
+        .querySelector('span')
+        ?.textContent?.trim();
+    const transform = () =>
+      view.container.querySelector<HTMLElement>('.image-stage')?.style.transform;
+    for (let step = 0; step < 4; step += 1) {
+      await fireEvent.wheel(canvas, { deltaY: -100, clientX: 400, clientY: 300 });
+    }
+    await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 400, clientY: 300 });
+    await fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 440, clientY: 320 });
+    await fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 440, clientY: 320 });
+    return { view, zoomText, transform };
+  }
+
+  it('opens with the whole square in view: 1:1, centred on the square', async () => {
+    const { view, zoomText } = await zoomedInSplit();
+    const zoomedIn = zoomText();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    // 2000 source pixels shown over 744: one source pixel per screen pixel is 269 % of Fit.
+    expect(zoomText()).toBe('269%');
+    expect(zoomText()).not.toBe(zoomedIn);
+    expect(screen.getByRole('button', { name: '1:1' }).className).toContain('active');
+  });
+
+  it('closing returns to Split and to the zoom and pan before', async () => {
+    const { view, zoomText, transform } = await zoomedInSplit();
+    const zoomBefore = zoomText();
+    const transformBefore = transform();
+    expect(zoomBefore).not.toBe('100%');
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    expect(transform()).not.toBe(transformBefore);
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(false);
+    await view.rerender({ patchShown: false });
+    expect(zoomText()).toBe(zoomBefore);
+    expect(transform()).toBe(transformBefore);
+    expect(screen.getByRole('radio', { name: 'Split' }).getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('every way the user closes it puts the view back: Esc, P, and the head button', async () => {
+    for (const close of [
+      () => fireEvent.keyDown(document.body, { key: 'Escape' }),
+      () => fireEvent.keyDown(document.body, { key: 'p' }),
+      () => fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' })),
+    ]) {
+      cleanup();
+      const { view, zoomText } = await zoomedInSplit();
+      const zoomBefore = zoomText();
+      await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+      await view.rerender({ patchShown: true });
+      expect(zoomText()).toBe('269%');
+      await close();
+      await waitFor(() => expect(view.setPatchShown).toHaveBeenLastCalledWith(false));
+      await view.rerender({ patchShown: false });
+      await waitFor(() => expect(zoomText()).toBe(zoomBefore));
+      expect(screen.getByRole('radio', { name: 'Split' }).getAttribute('aria-checked')).toBe(
+        'true',
+      );
+    }
+  });
+
+  it('a close the app makes does not put the view back', async () => {
+    const { view, zoomText } = await zoomedInSplit();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    // A job starts: the window closes the preview and the viewer keeps what it shows.
+    await view.rerender({ patchShown: false, patchJobBusy: true });
+    expect(zoomText()).toBe('269%');
+    await view.rerender({ patchJobBusy: false });
+    expect(zoomText()).toBe('269%');
+    // Opening again remembers the view it finds now, not an earlier one.
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    await view.rerender({ patchShown: false });
+    expect(zoomText()).toBe('269%');
+  });
+
+  it('closing after another file was selected restores nothing', async () => {
+    const { view, zoomText } = await zoomedInSplit();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    await view.rerender({ selectedMedia: { ...photo, id: 'second', name: 'second.jpg' } });
+    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    // The new file is at Fit, not at the old file's zoom.
+    expect(zoomText()).toBe('100%');
+  });
+
+  it('focus goes to the pressed chip on opening, and returns to the popover link that opened it', async () => {
+    const link = document.createElement('button');
+    link.textContent = 'See it on this photo';
+    document.body.append(link);
+    const view = await open({
+      patchShown: false,
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    link.focus();
+    (view.component as unknown as { showPatchStep: (key: string) => void }).showPatchStep('noise');
+    await view.rerender({ patchShown: true });
+    await waitFor(() => expect(document.activeElement?.textContent?.trim()).toBe('Noise'));
+    expect(document.activeElement?.getAttribute('aria-pressed')).toBe('true');
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    await view.rerender({ patchShown: false });
+    await waitFor(() => expect(document.activeElement).toBe(link));
+    link.remove();
+  });
+
+  it('focus goes to the head button when the element that had it is gone', async () => {
+    const link = document.createElement('button');
+    document.body.append(link);
+    const view = await open({
+      patchShown: false,
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    link.focus();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    link.remove();
+    await fireEvent.click(screen.getByRole('button', { name: 'Close preview' }));
+    await view.rerender({ patchShown: false });
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Preview on photo' })),
+    );
+  });
+
+  it('Show square sets the opening zoom again and centres on the square', async () => {
+    const { view, zoomText } = await zoomedInSplit();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
+    for (let step = 0; step < 3; step += 1) {
+      await fireEvent.wheel(canvas, { deltaY: -100, clientX: 300, clientY: 200 });
+    }
+    expect(zoomText()).not.toBe('269%');
+    await fireEvent.click(screen.getByRole('button', { name: 'Show square' }));
+    expect(zoomText()).toBe('269%');
+  });
+
+  const canvasOf = () => screen.getByRole('application', { name: 'Media comparison canvas' });
+  const press = async (
+    from: [number, number],
+    to: [number, number] = from,
+    pointerId = 1,
+  ): Promise<void> => {
+    const canvas = canvasOf();
+    await fireEvent.pointerDown(canvas, {
+      pointerId,
+      button: 0,
+      clientX: from[0],
+      clientY: from[1],
+    });
+    if (to[0] !== from[0] || to[1] !== from[1]) {
+      await fireEvent.pointerMove(canvas, { pointerId, clientX: to[0], clientY: to[1] });
+    }
+    await fireEvent.pointerUp(canvas, { pointerId, clientX: to[0], clientY: to[1] });
+  };
+
+  it('a click calls patchMoved once, 250 ms later, with the region around the point', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      view.patchMoved.mockClear();
+      // The photo's 2000 px are 744 px wide, centred on 400, 300: (200, 250) is source (462, 366).
+      await press([200, 250]);
+      await vi.advanceTimersByTimeAsync(249);
+      expect(view.patchMoved).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(2);
+      expect(view.patchMoved).toHaveBeenCalledTimes(1);
+      expect(view.patchMoved).toHaveBeenCalledWith('photo', {
+        x: 272,
+        y: 176,
+        width: 384,
+        height: 384,
+      });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(view.patchMoved).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('the frame moves at once and shows the original until the answer', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      expect(frame(view.container)?.querySelector('img')).not.toBeNull();
+      const before = frame(view.container)?.getAttribute('style');
+      await press([200, 250]);
+      // At once: another place, no picture of the old one.
+      expect(frame(view.container)?.getAttribute('style')).not.toBe(before);
+      expect(frame(view.container)?.getAttribute('style')).toContain('left: 13.6%');
+      expect(frame(view.container)?.querySelector('img')).toBeNull();
+      await vi.advanceTimersByTimeAsync(300);
+      // The host has not answered for the new place: still the original.
+      expect(frame(view.container)?.querySelector('img')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a click inside the square moves it too', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      view.patchMoved.mockClear();
+      // The square is around (406, 298); (380, 290) is inside it.
+      await press([380, 290]);
+      await vi.advanceTimersByTimeAsync(260);
+      expect(view.patchMoved).toHaveBeenCalledTimes(1);
+      expect(view.patchMoved.mock.calls[0][1]).toMatchObject({ x: 752, y: 288 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a few pixels of shake still count as a click', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      view.patchMoved.mockClear();
+      await press([200, 250], [203, 252]);
+      await vi.advanceTimersByTimeAsync(260);
+      expect(view.patchMoved).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a 10 px drag pans and moves nothing', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      const canvas = canvasOf();
+      for (let step = 0; step < 4; step += 1) {
+        await fireEvent.wheel(canvas, { deltaY: -100, clientX: 400, clientY: 300 });
+      }
+      view.patchMoved.mockClear();
+      const transform = () =>
+        view.container.querySelector<HTMLElement>('.image-stage')?.style.transform;
+      const before = transform();
+      await press([300, 300], [310, 300]);
+      expect(transform()).not.toBe(before);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(view.patchMoved).not.toHaveBeenCalled();
+      // The frame stayed where it was, with its picture.
+      expect(frame(view.container)?.querySelector('img')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a click outside the picture or on a control moves nothing', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      view.patchMoved.mockClear();
+      // The photo is 372 px high: (400, 40) is above it.
+      await press([400, 40]);
+      await fireEvent.pointerDown(screen.getByRole('button', { name: 'Fit' }), {
+        pointerId: 1,
+        button: 0,
+        clientX: 400,
+        clientY: 300,
+      });
+      await fireEvent.pointerUp(screen.getByRole('button', { name: 'Fit' }), { pointerId: 1 });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(view.patchMoved).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('with the preview off a click places nothing, and the canvas has no title or cursor', async () => {
+    vi.useFakeTimers();
+    try {
+      const view = await open({ patchShown: false });
+      view.patchMoved.mockClear();
+      expect(canvasOf().getAttribute('title')).toBeNull();
+      expect(canvasOf().classList.contains('placing')).toBe(false);
+      await press([200, 250]);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(view.patchMoved).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('while the preview is on the canvas says where a click goes, with a crosshair', async () => {
+    await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    expect(canvasOf().getAttribute('title')).toBe('Click to move the preview here');
+    expect(canvasOf().classList.contains('placing')).toBe(true);
+  });
+
+  it('P and Esc work with focus on the workspace navigation', async () => {
+    const nav = document.createElement('nav');
+    nav.setAttribute('aria-label', 'Workspace');
+    const viewer = document.createElement('button');
+    nav.append(viewer);
+    document.body.append(nav);
+    const view = await open({ patchShown: false });
+    await fireEvent.keyDown(viewer, { key: 'p' });
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(true);
+    await view.rerender({ patchShown: true });
+    view.setPatchShown.mockClear();
+    await fireEvent.keyDown(viewer, { key: 'Escape' });
+    await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
+    nav.remove();
+  });
+
+  describe('Zoom to the result`s pixels and Inside the square', () => {
+    // The 4× step's picture is 1536 px for the 384 px square.
+    const fourTimes = () =>
+      patchState('ready', stepsOf(['done', 'done', 'done'], { 2: { width: 1536, height: 1536 } }));
+    const hudZoom = () =>
+      screen
+        .getByRole('group', { name: 'Preview zoom' })
+        .querySelector('span')
+        ?.textContent?.trim();
+    const zoomButton = () => screen.queryByRole('button', { name: /^Zoom to/ });
+
+    it('the button names the zoom it reaches and is absent at or above it', async () => {
+      await open({ patch: fourTimes() });
+      // 1:1 of this 2000 px photo is 269 %; the viewer stops at 800 %: 4× of 269 % is above that.
+      const button = screen.getByRole('button', { name: 'Zoom to 800%' });
+      expect(hudZoom()).toBe('100%');
+      await fireEvent.click(button);
+      expect(hudZoom()).toBe('800%');
+      expect(zoomButton()).toBeNull();
+    });
+
+    it('is absent for a 1× step and for the original', async () => {
+      await open({ patch: fourTimes() });
+      expect(zoomButton()).not.toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: 'Noise' }));
+      expect(zoomButton()).toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: 'Original' }));
+      expect(zoomButton()).toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: '4×' }));
+      expect(zoomButton()).not.toBeNull();
+    });
+
+    it('is absent while the step has no picture of its own size', async () => {
+      // Every step's picture is the square's size here: nothing larger to zoom to.
+      await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+      expect(zoomButton()).toBeNull();
+    });
+
+    it('Inside the square shows only while no edge of the frame is in the canvas', async () => {
+      await open({ patch: fourTimes() });
+      expect(screen.queryByText('Inside the square')).toBeNull();
+      await fireEvent.click(screen.getByRole('button', { name: 'Zoom to 800%' }));
+      // The square is 1142 px on a 800 × 600 canvas, centred: its edges are out of sight.
+      expect(screen.getByText('Inside the square')).toBeTruthy();
+      await fireEvent.click(screen.getByRole('button', { name: 'Show square' }));
+      expect(screen.queryByText('Inside the square')).toBeNull();
+    });
+
+    it('zooms to the result centred on the square, whatever the view was', async () => {
+      const view = await open({ patch: fourTimes() });
+      const transform = () =>
+        view.container.querySelector<HTMLElement>('.image-stage')?.style.transform;
+      await fireEvent.click(screen.getByRole('button', { name: 'Show square' }));
+      const opened = transform();
+      await fireEvent.click(screen.getByRole('button', { name: 'Zoom to 800%' }));
+      expect(transform()).not.toBe(opened);
+      expect(transform()).toContain('scale(8)');
+    });
+  });
+
+  it('14. the button reads Preview on photo and is pressed only while the bar exists', async () => {
+    const view = await open({ patchShown: false });
+    const get = () => screen.getByRole('button', { name: 'Preview on photo' }) as HTMLButtonElement;
+    let button = get();
+    expect(button.textContent?.trim()).toBe('Preview on photo');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.querySelector('.activity-dot')).toBeNull();
+    expect(button.title).toBe(
+      'Shows what the ticked fixes and the size do on a part of this photo (P)',
+    );
+    expect(bar()).toBeNull();
+
+    await view.rerender({ patchShown: true });
+    expect(bar()).not.toBeNull();
+    button = get();
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.title).toBe('Close the preview (P or Esc)');
+
+    // A job: not pressed, no bar, disabled with its reason.
+    await view.rerender({ patchJobBusy: true });
+    expect(bar()).toBeNull();
+    button = get();
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe('Available when the job finishes.');
+    await view.rerender({ patchJobBusy: false, patchShown: false });
+
+    // Nothing to run: disabled and says what to do, until the preview is on; then it can close.
+    await view.rerender({ patchPlan: [] });
+    button = get();
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe('Tick a fix or choose a larger size first.');
+    await view.rerender({ patchShown: true });
+    expect(bar()).not.toBeNull();
+    button = get();
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.disabled).toBe(false);
+    await fireEvent.click(button);
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(false);
+  });
+
+  it('with a result in Split it is not pressed and one click opens the preview on Original', async () => {
+    const view = await open({
+      patchShown: false,
+      resultPreview: 'data:image/png;base64,result',
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    expect(screen.getByRole('radio', { name: 'Split' }).getAttribute('aria-checked')).toBe('true');
+    const button = screen.getByRole('button', { name: 'Preview on photo' });
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    await fireEvent.click(button);
+    expect(view.setPatchShown).toHaveBeenCalledTimes(1);
+    expect(view.setPatchShown).toHaveBeenCalledWith(true);
+    await view.rerender({ patchShown: true });
+    expect(
+      screen.getByRole('button', { name: 'Preview on photo' }).getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(bar()).not.toBeNull();
+    expect(frame(view.container)).not.toBeNull();
+    // The head has the file and the button only: no Steps chips, no view switch.
+    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+  });
+
+  it('while it is on, the head hides the Steps chips and the view switch, and they come back', async () => {
+    const stepChips = [
+      { id: 'a', label: 'JPEG' },
+      { id: 'b', label: '4×', pressed: true },
+    ];
+    const view = await open({
+      patchShown: false,
+      resultPreview: 'data:image/png;base64,result',
+      stepChips,
+    });
+    expect(screen.getByRole('group', { name: 'Result after each step' })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy();
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+    await view.rerender({ patchShown: true });
+    expect(screen.queryByRole('group', { name: 'Result after each step' })).toBeNull();
+    expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Preview on photo' })).toBeTruthy();
+    await view.rerender({ patchShown: false });
+    expect(screen.getByRole('group', { name: 'Result after each step' })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: 'Comparison view' })).toBeTruthy();
+  });
+
+  it('Esc closes with focus in the viewer and does nothing while a tip is open', async () => {
+    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    const later = () => new Promise((resolve) => setTimeout(resolve, 20));
+    // A tip of the bar takes the first Esc.
+    const tip = screen.getByRole('button', { name: 'About Preview on photo' });
+    await fireEvent.focus(tip);
+    await fireEvent.keyDown(tip, { key: 'Escape' });
+    await later();
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    // Focus in the viewer pane: closes.
+    const chip = screen.getByRole('button', { name: 'Noise' });
+    await fireEvent.keyDown(chip, { key: 'Escape' });
+    await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
+    expect(view.setPatchShown).toHaveBeenCalledTimes(1);
+    view.setPatchShown.mockClear();
+    // On nothing: closes.
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(view.setPatchShown).toHaveBeenCalledWith(false));
+    view.setPatchShown.mockClear();
+    // Focus somewhere else in the app, in a field, or in a dialog: not ours.
+    const elsewhere = document.createElement('button');
+    const field = document.createElement('input');
+    const dialog = document.createElement('div');
+    dialog.setAttribute('aria-modal', 'true');
+    const inDialog = document.createElement('button');
+    dialog.append(inDialog);
+    document.body.append(elsewhere, field, dialog);
+    for (const target of [elsewhere, field, inDialog]) {
+      await fireEvent.keyDown(target, { key: 'Escape' });
+    }
+    // A key another handler took, before or after ours.
+    const taken = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    taken.preventDefault();
+    chip.dispatchEvent(taken);
+    const lateTaken = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    window.addEventListener('keydown', (event) => event.preventDefault(), { once: true });
+    chip.dispatchEvent(lateTaken);
+    await later();
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    elsewhere.remove();
+    field.remove();
+    dialog.remove();
+  });
+
+  it('Esc does nothing while the preview is off', async () => {
+    const view = await open({ patchShown: false });
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+  });
+
+  it('P toggles and is ignored in a text field', async () => {
+    const view = await open({ patchShown: false });
+    await fireEvent.keyDown(document.body, { key: 'p' });
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(true);
+    view.setPatchShown.mockClear();
+    await view.rerender({ patchShown: true });
+    await fireEvent.keyDown(document.body, { key: 'P' });
+    expect(view.setPatchShown).toHaveBeenLastCalledWith(false);
+    view.setPatchShown.mockClear();
+    const field = document.createElement('input');
+    const select = document.createElement('select');
+    document.body.append(field, select);
+    for (const target of [field, select]) await fireEvent.keyDown(target, { key: 'p' });
+    await fireEvent.keyDown(document.body, { key: 'p', metaKey: true });
+    await fireEvent.keyDown(document.body, { key: 'p', ctrlKey: true });
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    field.remove();
+    select.remove();
+  });
+
+  it('P does not open the preview with nothing to run, while a job runs or on a video', async () => {
+    const view = await open({ patchShown: false, patchPlan: [] });
+    await fireEvent.keyDown(document.body, { key: 'p' });
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    await view.rerender({ patchPlan: plan, patchJobBusy: true });
+    await fireEvent.keyDown(document.body, { key: 'p' });
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+  });
+
+  it('another file closes it', async () => {
+    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    // The first file shown does not count.
+    expect(view.setPatchShown).not.toHaveBeenCalled();
+    await view.rerender({ selectedMedia: { ...photo, id: 'second', name: 'second.jpg' } });
+    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+  });
+
+  it('a saved result pair closes it, and the button is not offered for the pair', async () => {
+    const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+    await view.rerender({
+      referenceIsResult: true,
+      resultPreview: 'data:image/png;base64,result',
+    });
+    expect(view.setPatchShown).toHaveBeenCalledWith(false);
+    await view.rerender({ patchShown: false });
+    expect(bar()).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
+  });
+
+  describe('review findings', () => {
+    const planned = [
+      { name: 'JPEG', key: 'jpeg', modelId: 'm0' },
+      { name: 'Noise', key: 'noise', modelId: 'm1', modelName: 'RealPLKSR Denoise' },
+      { name: '4×', key: 'upscale', modelId: 'm2' },
+    ];
+
+    it('2. a picture of variant B counts for the slot B replaced, not only for A`s models', async () => {
+      const view = await open({
+        patchPlan: planned,
+        patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+        patchB: patchState(
+          'ready',
+          stepsOf(['done', 'done', 'done'], {
+            1: { model_id: 'b1', url: 'asset://b-noise.png' },
+          }),
+        ),
+        patchCompare: {
+          label: 'Noise model',
+          aName: 'RealPLKSR Denoise',
+          bName: 'SCUNet Color',
+          fix: 'noise',
+          modelId: 'b1',
+        },
+        patchSide: 'b',
+      });
+      await fireEvent.click(within(chipsGroup(), 'Noise'));
+      expect(within(chipsGroup(), 'Noise').title).toMatch(/^After Noise/);
+      expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+        'asset://b-noise.png',
+      );
+      // A slot B did not replace still has to be made by A's model.
+      await view.rerender({
+        patchB: patchState(
+          'ready',
+          stepsOf(['done', 'done', 'done'], {
+            0: { model_id: 'other', url: 'asset://wrong.png' },
+            1: { model_id: 'b1', url: 'asset://b-noise.png' },
+          }),
+        ),
+      });
+      await fireEvent.click(within(chipsGroup(), 'JPEG'));
+      expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).not.toBe(
+        'asset://wrong.png',
+      );
+    });
+
+    it('2. the upscaler slot of variant B shows its own picture too', async () => {
+      const view = await open({
+        patchPlan: planned,
+        patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+        patchB: patchState(
+          'ready',
+          stepsOf(['done', 'done', 'done'], {
+            2: { model_id: 'b2', url: 'asset://b-up.png' },
+          }),
+        ),
+        patchCompare: {
+          label: 'Upscaler',
+          aName: 'A',
+          bName: 'B',
+          fix: 'upscale',
+          modelId: 'b2',
+        },
+        patchSide: 'b',
+      });
+      expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+        'asset://b-up.png',
+      );
+    });
+
+    it('5. a photo without a source picture still has the bar the pressed button stands for', async () => {
+      const bare = { ...photo, preview_data_url: '' };
+      const view = render(PreviewPane, {
+        selectedMedia: bare,
+        resultPreview: '',
+        completedVideoOutput: '',
+        patchAvailable: true,
+        patchShown: true,
+        patchPlan: plan,
+        setPatchShown: vi.fn(),
+        patchMoved: vi.fn(),
+      });
+      const button = screen.getByRole('button', { name: 'Preview on photo' });
+      expect(button.getAttribute('aria-pressed')).toBe('true');
+      await waitFor(() => expect(bar()).not.toBeNull());
+      expect(frame(view.container)).toBeNull();
+      expect(
+        [...chipsGroup().querySelectorAll('.step-chip')].map((chip) => chip.textContent?.trim()),
+      ).toEqual(['Original']);
+    });
+
+    it('5. a photo of unknown size does not turn the preview on without a place for it', async () => {
+      const setPatchShown = vi.fn();
+      render(PreviewPane, {
+        selectedMedia: { ...photo, width: 0, height: 0, probe_status: 'pending' },
+        resultPreview: '',
+        completedVideoOutput: '',
+        patchAvailable: true,
+        patchShown: false,
+        patchPlan: plan,
+        setPatchShown,
+        patchMoved: vi.fn(),
+      });
+      await fireEvent.click(screen.getByRole('button', { name: 'Preview on photo' }));
+      expect(setPatchShown).not.toHaveBeenCalledWith(true);
+    });
+
+    it('6. a saved result in its own framing ends the preview, which is cut from the photo', async () => {
+      const view = await open({
+        patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+        resultPreview: 'data:image/png;base64,saved',
+      });
+      view.setPatchShown.mockClear();
+      await view.rerender({ singleFrame: { width: 1000, height: 1000 } });
+      expect(view.setPatchShown).toHaveBeenCalledWith(false);
+      await view.rerender({ patchShown: false });
+      expect(bar()).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
+    });
+
+    it('8. Update preview sends the square the user moved to, not the one before', async () => {
+      vi.useFakeTimers();
+      try {
+        const view = await open({
+          patch: patchState('stale', stepsOf(['done', 'done', 'waiting']), {
+            estimate_seconds: 12,
+          }),
+        });
+        view.patchMoved.mockClear();
+        await fireEvent.keyDown(screen.getByRole('button', { name: 'Show square' }), {
+          key: 'ArrowRight',
+        });
+        await vi.advanceTimersByTimeAsync(100);
+        await fireEvent.click(screen.getByRole('button', { name: /^Update preview/ }));
+        expect(view.patchMoved).toHaveBeenCalledTimes(1);
+        expect(view.patchMoved.mock.calls[0][1]).toMatchObject({ x: region.x + 32 });
+        await vi.advanceTimersByTimeAsync(600);
+        expect(view.patchMoved).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(view.updatePatch).toHaveBeenCalledTimes(1));
+        // The move went out before the update asked for it.
+        expect(view.patchMoved.mock.invocationCallOrder[0]).toBeLessThan(
+          view.updatePatch.mock.invocationCallOrder[0],
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('8. Show square centres on the square on screen, not on the one before the move', async () => {
+      vi.useFakeTimers();
+      try {
+        const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+        view.patchMoved.mockClear();
+        const square = screen.getByRole('button', { name: 'Show square' });
+        await fireEvent.keyDown(square, { key: 'ArrowRight', shiftKey: true });
+        await fireEvent.click(square);
+        expect(view.patchMoved).toHaveBeenCalledTimes(1);
+        expect(view.patchMoved.mock.calls[0][1]).toMatchObject({ x: region.x + 128 });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('9. a drag that comes back to where it began pans and places nothing', async () => {
+      vi.useFakeTimers();
+      try {
+        const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+        const canvas = canvasOf();
+        for (let step = 0; step < 4; step += 1) {
+          await fireEvent.wheel(canvas, { deltaY: -100, clientX: 400, clientY: 300 });
+        }
+        view.patchMoved.mockClear();
+        await fireEvent.pointerDown(canvas, {
+          pointerId: 1,
+          button: 0,
+          clientX: 300,
+          clientY: 300,
+        });
+        await fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 340, clientY: 300 });
+        await fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 300, clientY: 300 });
+        await fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 300, clientY: 300 });
+        await vi.advanceTimersByTimeAsync(600);
+        expect(view.patchMoved).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('11. P does nothing from a Workspace button while the Viewer is not on screen', async () => {
+      const style = document.createElement('style');
+      style.textContent = '.compact-hidden { display: none !important; }';
+      document.head.append(style);
+      onTestFinished(() => style.remove());
+      const nav = document.createElement('nav');
+      nav.setAttribute('aria-label', 'Workspace');
+      const workspaceButton = document.createElement('button');
+      nav.append(workspaceButton);
+      document.body.append(nav);
+      onTestFinished(() => nav.remove());
+      const view = await open({ patchShown: false, compactHidden: true });
+      workspaceButton.focus();
+      await fireEvent.keyDown(workspaceButton, { key: 'p' });
+      expect(view.setPatchShown).not.toHaveBeenCalled();
+      // With the Viewer on screen the same key opens it.
+      await view.rerender({ compactHidden: false });
+      await fireEvent.keyDown(workspaceButton, { key: 'p' });
+      expect(view.setPatchShown).toHaveBeenCalledWith(true);
+    });
+
+    it('14. Zoom to hands focus to Show square when it goes away', async () => {
+      await open({
+        patch: patchState(
+          'ready',
+          stepsOf(['done', 'done', 'done'], { 2: { width: 1536, height: 1536 } }),
+        ),
+      });
+      const zoomTo = screen.getByRole('button', { name: /^Zoom to/ });
+      zoomTo.focus();
+      await fireEvent.click(zoomTo);
+      expect(screen.queryByRole('button', { name: /^Zoom to/ })).toBeNull();
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Show square' }));
+    });
+
+    it('14. an Escape queued for a session that has ended does not close the next one', async () => {
+      vi.useFakeTimers();
+      try {
+        const view = await open({ patch: patchState('ready', stepsOf(['done', 'done', 'done'])) });
+        view.setPatchShown.mockClear();
+        await fireEvent.keyDown(window, { key: 'Escape' });
+        // The preview ends and another one begins before the queued callback runs.
+        await view.rerender({ patchShown: false });
+        await view.rerender({ patchShown: true });
+        await vi.advanceTimersByTimeAsync(10);
+        expect(view.setPatchShown).not.toHaveBeenCalledWith(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
 
@@ -2119,7 +3180,7 @@ describe('Patch, video', () => {
     selected: true,
   };
 
-  it('labels the frame `This frame` and shows only the chips the frame can show', async () => {
+  it('has no Preview button and no bar, even when the app says the preview is on', async () => {
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
       width: 800,
       height: 600,
@@ -2137,22 +3198,12 @@ describe('Patch, video', () => {
       completedVideoOutput: '',
       patchAvailable: true,
       patchShown: true,
-      // The plan of a video with De-flicker and 2x frames, as the app filters it.
       patchPlan: [{ name: 'Noise' }, { name: '2×' }],
     });
-    await waitFor(() => expect(view.container.querySelector('.patch-tab')).not.toBeNull());
-    const label = view.container.querySelector<HTMLElement>('.patch-label');
-    expect(label?.textContent).toBe('This frame');
-    expect(label?.getAttribute('title')).toBe(
-      'Stabilise, De-flicker, added frames and sound cannot be shown on one frame.',
-    );
-    const chips = [...view.container.querySelectorAll('.patch-tab .step-chip')].map((node) =>
-      node.textContent?.trim(),
-    );
-    expect(chips).toEqual(['Original', 'Noise', '2×']);
-    expect(screen.getByRole('button', { name: 'Preview' }).getAttribute('title')).toBe(
-      'Show what the ticked fixes do on a part of this frame',
-    );
+    await waitFor(() => expect(view.container.querySelector('.canvas-well')).not.toBeNull());
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Preview on photo' })).toBeNull();
+    expect(view.container.querySelector('.patch-frame')).toBeNull();
   });
 });
 
@@ -2245,7 +3296,7 @@ describe('painting Dust & scratches', () => {
       painting: true,
     });
     expect(screen.queryByRole('radiogroup', { name: 'Comparison view' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Preview on photo' })).toBeNull();
     const paint = () => container.querySelector('.mask-paint');
     expect(paint()?.classList.contains('hidden')).toBe(false);
     await fireEvent.keyDown(window, { key: 'm' });

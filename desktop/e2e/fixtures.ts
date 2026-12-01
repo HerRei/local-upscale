@@ -193,6 +193,47 @@ export const scratchedModel: Scenario = {
   features: [...(scratched.features ?? []), 'image_repair_model'],
 };
 
+/**
+ * The preview on a photo with the longest plan the window can show: Dust & scratches (three
+ * marks), Low light, Background, the four fixes and the 4× upscale, every model downloaded. The
+ * bar has nine chips with Original.
+ */
+export const patchNine: Scenario = {
+  ...scratched,
+  features: [
+    ...(scratched.features ?? []),
+    'image_lowlight',
+    'image_background_removal',
+    'patch_preview',
+  ],
+  installed: [
+    'localsr_quick_x4_v1',
+    'nafnet_gopro_deblur',
+    'fbcnn_color',
+    'denoise_realplksr_1x',
+    'ddcolor_modelscope',
+    'cidnet_lowlight',
+    'birefnet_general',
+  ],
+  settings: {
+    ...ready.settings,
+    output_directory: '/Users/test/Desktop',
+    output_scale: 4,
+    step_stages: [
+      { step: 'repair' },
+      { step: 'lowlight', model_id: 'cidnet_lowlight', params: { lowlight_strength: 0.5 } },
+      { step: 'remove_background', model_id: 'birefnet_general' },
+    ],
+    fix_stages: [
+      { fix: 'blur', model_id: 'nafnet_gopro_deblur' },
+      { fix: 'jpeg', model_id: 'fbcnn_color' },
+      { fix: 'noise', model_id: 'denoise_realplksr_1x' },
+      { fix: 'colour', model_id: 'ddcolor_modelscope' },
+    ],
+    fixes: ['blur', 'jpeg', 'noise', 'colour'],
+  },
+};
+
 /** Two finished results of photo 1 on a host with pair slots: an upscale and an Edit at 512 px. */
 export const withEdit: Scenario = {
   ...ready,

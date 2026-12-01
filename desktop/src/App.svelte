@@ -94,6 +94,7 @@
     displayName,
     effectiveVideoTask,
     fixesOf,
+    FIX_LABELS,
     isRestoreTask,
     modelsForTask,
     pendingDownloads,
@@ -116,6 +117,15 @@
   import { REPAIR_STEP, type MediaFacts } from './lib/fixRows';
   import { brushLimits, emptyHistory, type PaintHistory } from './lib/maskPaint';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
+  import {
+    NO_PICKS,
+    changedPicks,
+    clearedOn,
+    pinsFor,
+    withPick,
+    withoutPick,
+    type SessionPicks,
+  } from './lib/picks';
   import {
     chooseFixModel,
     fitsFix,
@@ -1675,6 +1685,9 @@
     if (quickModel && settings.selected_model_id === quickModel.model_id) return 'quick';
     return 'custom';
   })();
+  // Models chosen in a row's list for this job (docs/design/gui-070-round.md, part 2). They live
+  // in the window only: nothing here reaches `preset_pins`, and quitting forgets them.
+  let sessionPicks: SessionPicks = NO_PICKS;
   const planClient = createPlanClient(fetchPlan);
   const planState = planClient.state;
   let planErrorRecorded = false;
@@ -1686,6 +1699,7 @@
     });
   }
   $: plan = $planState.stages;
+  $: pickedChanges = changedPicks(snapshot, settings, plan, sessionPicks);
   // The run time on the cost line: asked for what Start would process, never while a job
   // runs (the host reads every measured run from the queue database to answer).
   const startEstimate = createStartEstimate();
@@ -2025,6 +2039,13 @@
     };
     const unlisteners: (() => void)[] = [];
     let disposed = false;
+    const compactQuery =
+      typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 1279px)') : null;
+    const syncCompact = (): void => {
+      compactLayout = Boolean(compactQuery?.matches);
+    };
+    syncCompact();
+    compactQuery?.addEventListener?.('change', syncCompact);
     async function subscribe(register: () => Promise<() => void>): Promise<void> {
       if (disposed) return;
       const unlisten = await register();
@@ -2064,6 +2085,7 @@
           updateSettings({ video_hdr_mode: 'tone_map' });
         }
         booting = false;
+        void settlePatchPreferences();
         await subscribe(() => api.listenForWorker(handleWorkerMessage));
         if (disposed) return;
         const checkUpdatesAtLaunch =
@@ -2123,6 +2145,10 @@
       if (autoStartTimer) clearTimeout(autoStartTimer);
       for (const timer of Object.values(patchTimers)) if (timer) clearTimeout(timer);
       if (etaTimer) clearInterval(etaTimer);
+      // A pending run-time request must not reach the host once the window is gone.
+      startEstimate.dispose();
+      editEstimate.dispose();
+      compactQuery?.removeEventListener?.('change', syncCompact);
       for (const unlisten of unlisteners) unlisten();
     };
   });
@@ -2655,6 +2681,8 @@
     if (!task || task === 'edit') return;
     const quality: 'quick' | 'best' =
       current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
+    // The saved pins with this job's picks over the pressed quality's slots.
+    const pins = pinsFor(current, sessionPicks);
     const byId = (id: string): CatalogModel | undefined =>
       snapshot.catalog.models.find((model) => model.model_id === id);
     const keepPrimary = current.quality === 'custom';
@@ -2685,8 +2713,7 @@
       chosen.add(selection.fix);
       return {
         ...selection,
-        model_id:
-          chooseFixModel(snapshot, selection.fix, quality, current.preset_pins)?.model_id ?? '',
+        model_id: chooseFixModel(snapshot, selection.fix, quality, pins)?.model_id ?? '',
       };
     });
     const patchSettings: Partial<UiSettings> = {
@@ -2724,14 +2751,7 @@
     } else {
       const primary = keepPrimary
         ? undefined
-        : choosePresetModel(
-            snapshot,
-            task,
-            quality,
-            current.content,
-            current.preset_pins,
-            currentVideoTask,
-          );
+        : choosePresetModel(snapshot, task, quality, current.content, pins, currentVideoTask);
       if (primary) {
         patchSettings.selected_model_id = primary.model_id;
         // Quick and Best are frame-by-frame recipes; a saved SeedVR2 or FlashVSR
@@ -2756,11 +2776,17 @@
 
   function setContent(content: UiSettings['content']): void {
     if (settings.content === content) return;
+    // The upscaler pick was for the other content's slot.
+    sessionPicks = clearedOn(sessionPicks, { type: 'content' });
     resolveRecipe({ content, quality: activeQuality }, { keepScale: true });
   }
 
   function toggleFix(fix: FixKind): void {
     if (fix === 'faces') return;
+    // Unticking a fix ends its pick.
+    if (settings.fix_stages.some((stage) => stage.fix === fix)) {
+      sessionPicks = clearedOn(sessionPicks, { type: 'unticked', fix });
+    }
     // Noise, JPEG and blur each run as their own fix before the main model.
     resolveRecipe(
       { fix_stages: toggleFixStage(settings.fix_stages, fix), quality: activeQuality },
@@ -2799,8 +2825,104 @@
 
   function useModelForJob(model: CatalogModel | undefined): void {
     if (!model) return;
-    selectPrimaryModel(model.model_id);
+    // With Quick or Best pressed the library's `Use for this job` is a pick: the preset stays
+    // pressed and later fixes still take its models. Otherwise the model replaces the setup.
+    if (!restoring && (activeQuality === 'quick' || activeQuality === 'best')) pickUpscaler(model);
+    else selectPrimaryModel(model.model_id);
     libraryOpen = false;
+  }
+
+  /**
+   * The upscaler for this job, chosen in its list or in the library. While Quick or Best is
+   * pressed it is a pick (window state, nothing saved) and Size stays when the model reaches
+   * it; choosing the model the preset would use ends the pick.
+   */
+  function pickUpscaler(model: CatalogModel): void {
+    const quality = activeQuality;
+    if (!settings.task || settings.task === 'edit' || restoring) return;
+    if (quality !== 'quick' && quality !== 'best') {
+      selectPrimaryModel(model.model_id);
+      return;
+    }
+    const preset = choosePresetModel(
+      snapshot,
+      settings.task,
+      quality,
+      settings.content,
+      settings.preset_pins,
+      videoTask,
+    );
+    sessionPicks =
+      preset?.model_id === model.model_id
+        ? withoutPick(sessionPicks, 'upscaler')
+        : withPick(sessionPicks, 'upscaler', model.model_id);
+    resolveRecipe({ quality }, { keepScale: true });
+  }
+
+  /**
+   * A fix model for this job, chosen in its row's list. A pick while Quick or Best is
+   * pressed; with neither pressed the model is swapped in as it is (nothing is saved).
+   */
+  function pickFixModel(model: CatalogModel, fix: Exclude<FixKind, 'faces'>): void {
+    const quality = activeQuality;
+    if (quality !== 'quick' && quality !== 'best') {
+      const fix_stages = settings.fix_stages.map((selection) =>
+        selection.fix === fix ? { ...selection, model_id: model.model_id } : selection,
+      );
+      updateSettings({
+        fix_stages,
+        ...(restoring && fix_stages.at(-1)?.fix === fix
+          ? { selected_model_id: model.model_id, output_scale: 1, halo: model.recommended_halo }
+          : {}),
+      });
+      return;
+    }
+    const preset = chooseFixModel(snapshot, fix, quality, settings.preset_pins);
+    sessionPicks =
+      preset?.model_id === model.model_id
+        ? withoutPick(sessionPicks, fix)
+        : withPick(sessionPicks, fix, model.model_id);
+    resolveRecipe({ quality }, { keepScale: true });
+  }
+
+  /** Forgets every pick and resolves the plan again with the pressed preset's models. */
+  function resetPicks(): void {
+    sessionPicks = clearedOn(sessionPicks, { type: 'reset' });
+    if (activeQuality === 'quick' || activeQuality === 'best') {
+      resolveRecipe({ quality: activeQuality }, { keepScale: true });
+    }
+  }
+
+  /**
+   * The models of a recipe that differ from what its quality chooses here, with the saved
+   * pins, become picks: they hold through later ticks, are counted and Reset removes them.
+   */
+  function picksOfRecipe(applied: UiSettings): SessionPicks {
+    const quality = applied.quality;
+    if ((quality !== 'quick' && quality !== 'best') || !applied.task || applied.task === 'edit') {
+      return NO_PICKS;
+    }
+    let picks = NO_PICKS;
+    for (const stage of applied.fix_stages) {
+      const preset = chooseFixModel(snapshot, stage.fix, quality, applied.preset_pins);
+      if (stage.model_id && preset?.model_id !== stage.model_id) {
+        picks = withPick(picks, stage.fix, stage.model_id);
+      }
+    }
+    if (!isRestoreTask(applied) && applied.selected_model_id) {
+      const preset = choosePresetModel(
+        snapshot,
+        applied.task,
+        quality,
+        applied.content,
+        applied.preset_pins,
+        applied.video_task === 'denoise' ? 'denoise' : 'upscale',
+      );
+      if (preset && preset.model_id !== applied.selected_model_id) {
+        picks = withPick(picks, 'upscaler', applied.selected_model_id);
+      }
+    }
+    return picks;
   }
 
   function pinPreset(model: CatalogModel, quality: 'quick' | 'best'): void {
@@ -4041,6 +4163,8 @@
     // Quick and Best never choose Kandinsky ImageSR: at its Same size they go to Same size's
     // own task first, and the fixes stay ticked.
     if (chosenPhotoModel && settings.output_scale === 1) setTask('denoise');
+    // Every press, also on the pressed segment, forgets the picks.
+    sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
     // Keep the current size: Quick and Best choose the upscaler and every fix model.
     resolveRecipe({ quality: kind }, { keepScale: true });
   }
@@ -4165,6 +4289,26 @@
   const patchLatest: Record<PatchSlot, PatchWanted | null> = { a: null, b: null };
   // Set by Download and preview: the request that follows the install must run, not wait.
   let patchForceNext = false;
+  // A request the host refused: shown as that slot's failed state until the next request.
+  let patchErrors: Record<PatchSlot, string> = { a: '', b: '' };
+  const patchSentCount: Record<PatchSlot, number> = { a: 0, b: 0 };
+  // The picture on a slot is of earlier settings from the moment the wanted request differs from
+  // the last one the host answered, until the host has had time to report the new run.
+  const patchWantedKey: Record<PatchSlot, string> = { a: '', b: '' };
+  const patchAnsweredKey: Record<PatchSlot, string> = { a: '', b: '' };
+  const patchSettleTimers: Record<PatchSlot, ReturnType<typeof setTimeout> | undefined> = {
+    a: undefined,
+    b: undefined,
+  };
+  const PATCH_REPORT_DELAY = 300;
+  let patchPending: Record<PatchSlot, boolean> = { a: false, b: false };
+  function setPatchPending(slot: PatchSlot, pending: boolean): void {
+    if (patchPending[slot] !== pending) patchPending = { ...patchPending, [slot]: pending };
+  }
+  function markPatchPending(slot: PatchSlot): void {
+    const differs = patchWantedKey[slot] !== '' && patchWantedKey[slot] !== patchAnsweredKey[slot];
+    if (differs || !patchSettleTimers[slot]) setPatchPending(slot, differs);
+  }
   type PatchSlot = 'a' | 'b';
   type PatchWanted = {
     mediaId: string;
@@ -4182,23 +4326,26 @@
   let patchBPick: PatchReplace | null = null;
   let patchSide: PatchSlot = 'a';
   const patchSeen = { pick: '', shown: false };
-  $: patchSetting = snapshot.settings.preview_patch ?? 'auto';
-  $: patchShown = snapshot.settings.preview_patch_shown ?? false;
+  // The preview is a tool that is opened and left: it is window state, never saved, and it is
+  // not offered for a video (the player takes the still picture's place).
+  let patchOn = false;
+  $: patchShown = patchOn;
+  let patchSettling = false;
   $: patchAvailable =
     Boolean(snapshot.engine?.features.includes('patch_preview')) &&
-    patchSetting !== 'off' &&
-    (settings.task === 'upscale' ||
-      settings.task === 'denoise' ||
-      (settings.task === 'video' && !usingTemporalVideo));
-  // The file the patch is cut from: a photo, or a frame-by-frame video's first frame.
-  $: patchMedia =
-    patchAvailable && selectedMedia?.kind === (settings.task === 'video' ? 'video' : 'image')
-      ? selectedMedia
-      : undefined;
+    (settings.task === 'upscale' || settings.task === 'denoise') &&
+    !patchSettling;
+  // The file the patch is cut from.
+  $: patchMedia = patchAvailable && selectedMedia?.kind === 'image' ? selectedMedia : undefined;
   $: patchJobBusy =
     Boolean(snapshot.runtime.active_job_id) ||
     startingJob ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
+  // A job that starts or waits, a task without the preview, painting and the Compare tab end
+  // it. It does not come back when the job is done.
+  $: if (patchOn && (patchJobBusy || !patchAvailable || paintingRepair || mainTab === 'compare')) {
+    closePatch();
+  }
   $: patchPlan = patchPlanEntries(plan, settings);
   // A step's own bundle (Reflections' size) is the missing model of its chip too.
   $: patchMissingStage = plan.find(
@@ -4214,7 +4361,7 @@
   $: patchRegion = patchMedia ? (patchRegions[patchMedia.id] ?? null) : null;
   $: patchActive =
     patchAvailable &&
-    patchShown &&
+    patchOn &&
     !patchJobBusy &&
     patchMedia?.probe_status === 'ready' &&
     patchPlan.length > 0 &&
@@ -4309,6 +4456,23 @@
       renewed,
       patchDragReady.b,
     );
+  } else {
+    // The plan of a newer change is being worked out: what waits for its delay, and what was
+    // sent before, belongs to the settings that are going away.
+    holdPatch('a');
+    holdPatch('b');
+  }
+  function holdPatch(slot: PatchSlot): void {
+    patchLatest[slot] = null;
+    patchSentCount[slot]++;
+    // What is on the square is about to be of earlier settings.
+    if (patchWantedKey[slot]) setPatchPending(slot, true);
+    if (patchTimers[slot]) {
+      clearTimeout(patchTimers[slot]);
+      patchTimers[slot] = undefined;
+      // Never sent: the request is made again from the plan that follows.
+      patchKeys[slot] = '';
+    }
   }
   function patchSlotStage(fix: string): PlanStage | undefined {
     return plan.find((stage) =>
@@ -4338,12 +4502,119 @@
   $: patchCompare =
     patchBPick && patchBModel
       ? {
+          label:
+            patchBPick.fix === 'upscale'
+              ? 'Upscaler'
+              : `${FIX_LABELS[patchBPick.fix as FixKind]} model`,
           aName: patchSlotStage(patchBPick.fix)?.model
             ? displayName(patchSlotStage(patchBPick.fix)!.model!)
             : 'Current',
           bName: displayName(patchBModel),
+          fix: patchBPick.fix,
+          modelId: patchBPick.model_id,
         }
       : null;
+
+  // Below 1280 px each pane is a page of its own. The preview then offers a way back to the
+  // row that opened it, and to the panel for a step that needs a file.
+  let compactLayout = false;
+  // The key of the row that opened the preview (`noise`, `upscale`), until it closes.
+  let patchOpener = '';
+  const PATCH_ROW_LABELS: Record<string, string> = {
+    lowlight: 'Low light',
+    dereflect: 'Reflections',
+    upscale: 'Upscaler',
+  };
+  function patchRowLabel(key: string): string {
+    return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
+  }
+  $: patchBackTo = compactLayout && patchOn ? patchRowLabel(patchOpener) : '';
+
+  /** `Back to Noise`: the Enhance page, with focus on the row the preview was opened from. */
+  async function backToPatchRow(): Promise<void> {
+    const key = patchOpener;
+    page = 'enhance';
+    await tick();
+    if (key === 'upscale') {
+      document
+        .querySelector<HTMLElement>(
+          'button[aria-label="Change the upscaler"], button[aria-label="Change the restore model"]',
+        )
+        ?.focus();
+      return;
+    }
+    const label = patchRowLabel(key);
+    const row = [...document.querySelectorAll('.fix-row')].find(
+      (entry) => entry.querySelector('.fix-name')?.textContent?.trim() === label,
+    );
+    // The value that opened the preview, else the row's checkbox.
+    (
+      row?.querySelector<HTMLElement>('.fix-value') ?? row?.querySelector<HTMLElement>('input')
+    )?.focus();
+  }
+
+  function openPatch(): void {
+    if (patchOn) return;
+    patchOn = true;
+    void queuePatchShown(true);
+  }
+
+  /** Ends the preview: both slots and their timers stop, a comparison and any error end. */
+  function closePatch(): void {
+    const wasOn = patchOn;
+    patchOn = false;
+    patchOpener = '';
+    patchBPick = null;
+    patchForceNext = false;
+    for (const slot of ['a', 'b'] as const) syncPatch(slot, null, '');
+    if (wasOn) void queuePatchShown(false);
+  }
+
+  // The host keeps one saved value for the preview. Writes go one after the other and only the
+  // newest value is sent once the one before has answered, so a late "false" cannot follow a
+  // newer "true".
+  let patchWriteNext: boolean | null = null;
+  let patchWriteLast: boolean | null = null;
+  let patchWriting = false;
+  async function queuePatchShown(value: boolean): Promise<void> {
+    patchWriteNext = value;
+    if (patchWriting) return;
+    patchWriting = true;
+    try {
+      while (patchWriteNext !== null) {
+        const next: boolean = patchWriteNext;
+        patchWriteNext = null;
+        if (next === patchWriteLast) continue;
+        patchWriteLast = next;
+        await setPreference('preview_patch_shown', next);
+      }
+    } finally {
+      patchWriting = false;
+    }
+  }
+
+  /** Once, at start: a preview left open is closed, and the two retired Settings values move. */
+  async function settlePatchPreferences(): Promise<void> {
+    const stored = snapshot.settings;
+    if (
+      !stored.preview_patch_shown &&
+      stored.preview_patch !== 'off' &&
+      stored.preview_patch !== 'live'
+    ) {
+      return;
+    }
+    // No preview is offered while the old values are being written: a request must not reach the
+    // host under `off`, and a mode the user picks meanwhile is theirs.
+    patchSettling = true;
+    try {
+      if (stored.preview_patch_shown) await queuePatchShown(false);
+      const mode = snapshot.settings.preview_patch;
+      if (mode === 'off') await setPreference('preview_patch', 'manual');
+      else if (mode === 'live') await setPreference('preview_patch', 'auto');
+    } finally {
+      patchSettling = false;
+    }
+  }
 
   /** The library's `Try on this photo`: the candidate for the slot the library was opened for. */
   async function tryOnPhoto(model: CatalogModel, fix: string): Promise<void> {
@@ -4354,6 +4625,7 @@
     page = 'preview';
     await tick();
     previewPane?.showPatch();
+    if (patchOn) patchOpener = fix;
   }
 
   function useCandidate(): void {
@@ -4368,6 +4640,38 @@
   let patchLinkOffer: 'photo' | 'example' | '';
   $: patchLinkOffer = patchAvailable ? (patchMedia ? 'photo' : 'example') : '';
 
+  /** The host's answer for a slot, or a failed state when the host refused the request. */
+  function patchAnswer(
+    answer: PatchState | undefined,
+    error: string,
+    mediaId: string | undefined,
+    region: PatchRegion | null,
+  ): PatchState | null {
+    if (error && mediaId) {
+      return {
+        state: 'failed',
+        media_id: mediaId,
+        region,
+        estimate_seconds: 0,
+        error,
+        steps: [],
+      };
+    }
+    return answer ?? null;
+  }
+  $: patchAnswerA = patchAnswer(
+    snapshot.runtime.patches?.a,
+    patchErrors.a,
+    patchMedia?.id,
+    patchRegion,
+  );
+  $: patchAnswerB = patchAnswer(
+    snapshot.runtime.patches?.b,
+    patchErrors.b,
+    patchMedia?.id,
+    patchRegion,
+  );
+
   function sendPatch(request: PatchWanted, force: boolean): void {
     const { slot } = request;
     if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
@@ -4375,6 +4679,9 @@
     if (!api.isTauri()) return;
     const forced = force || patchForceNext;
     patchForceNext = false;
+    const sentAt = ++patchSentCount[slot];
+    const sentKey = patchRequestKey(request);
+    if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
     api
       .requestPatchPreview({
         mediaId: request.mediaId,
@@ -4385,7 +4692,23 @@
         stageLimit: request.stageLimit ?? null,
         force: forced,
       })
-      .catch((error) => console.error('Could not ask for the preview patch', error));
+      .then(() => {
+        if (sentAt !== patchSentCount[slot]) return;
+        patchAnsweredKey[slot] = sentKey;
+        // The host reports the run a moment after it has answered.
+        clearTimeout(patchSettleTimers[slot]);
+        patchSettleTimers[slot] = setTimeout(() => {
+          patchSettleTimers[slot] = undefined;
+          markPatchPending(slot);
+        }, PATCH_REPORT_DELAY);
+      })
+      .catch((error) => {
+        console.error('Could not ask for the preview patch', error);
+        // Only the newest request of a slot says what is on screen.
+        if (patchOn && sentAt === patchSentCount[slot]) {
+          patchErrors = { ...patchErrors, [slot]: String(error) };
+        }
+      });
   }
 
   const PATCH_DRAG_INTERVAL = 100;
@@ -4412,6 +4735,12 @@
   ): void {
     patchLatest[slot] = request;
     if (!request) {
+      patchWantedKey[slot] = '';
+      patchAnsweredKey[slot] = '';
+      clearTimeout(patchSettleTimers[slot]);
+      patchSettleTimers[slot] = undefined;
+      setPatchPending(slot, false);
+      if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
       if (patchTimers[slot]) clearTimeout(patchTimers[slot]);
       patchTimers[slot] = undefined;
       if (patchKeys[slot] && api.isTauri()) {
@@ -4421,6 +4750,8 @@
       patchPlaces[slot] = '';
       return;
     }
+    patchWantedKey[slot] = patchRequestKey(request);
+    markPatchPending(slot);
     const key = `${patchRequestKey(request)}|${installed}`;
     if (key === patchKeys[slot]) return;
     if (request.stageLimit != null) {
@@ -4455,10 +4786,13 @@
   }
 
   function updatePatch(): void {
-    for (const slot of ['a', 'b'] as const) {
-      const request = patchLatest[slot];
-      if (request) sendPatch(request, true);
-    }
+    // A move the bar has just reported reaches the requests on the next update of the window.
+    void tick().then(() => {
+      for (const slot of ['a', 'b'] as const) {
+        const request = patchLatest[slot];
+        if (request) sendPatch(request, true);
+      }
+    });
   }
 
   async function downloadPatchModel(): Promise<void> {
@@ -4583,6 +4917,8 @@
   function seeFixOnPhoto(fix: FixKind | 'lowlight' | 'dereflect' | 'upscale'): void {
     page = 'preview';
     previewPane?.showPatchStep(fix);
+    // Only a preview that opened remembers the row (a refused one leaves nothing behind).
+    if (patchOn) patchOpener = fix;
   }
 
   async function start(mediaIds?: string[]): Promise<void> {
@@ -5057,6 +5393,7 @@
     lastAppliedRecipeId = recipe.id;
     const patch = recipeSettingsPatch(recipe, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
+    sessionPicks = picksOfRecipe({ ...settings, ...patch });
     updateSettings({
       ...patch,
       recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
@@ -5097,6 +5434,7 @@
     lastAppliedRecipeId = '';
     const patch = workflowSettings(workflow, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
+    sessionPicks = NO_PICKS;
     updateSettings({
       ...patch,
       recipe_recent: recordUse(snapshot.settings.recipe_recent, workflow.id),
@@ -5722,6 +6060,9 @@
     setContent,
     radioGroupKeydown,
     toggleFix,
+    pickFixModel,
+    pickUpscaler,
+    resetPicks,
     seeFixOnPhoto,
     previewStepParams,
     showCropGuide,
@@ -5798,6 +6139,7 @@
     noRestoreModel,
     planState: $planState,
     plan,
+    changedPicks: pickedChanges,
     videoAvailable,
     activeDevice,
     downloadMap,
@@ -6068,16 +6410,22 @@
           dropping={filesDragging}
           {patchAvailable}
           {patchShown}
-          setPatchShown={(shown) => void setPreference('preview_patch_shown', shown)}
+          setPatchShown={(shown) => (shown ? openPatch() : closePatch())}
           {patchJobBusy}
-          patch={snapshot.runtime.patches?.a ?? null}
-          patchB={patchCompare ? (snapshot.runtime.patches?.b ?? null) : null}
+          patch={patchAnswerA}
+          patchB={patchCompare ? patchAnswerB : null}
+          {patchPending}
           {patchCompare}
           bind:patchSide
           {useCandidate}
           endCandidate={() => (patchBPick = null)}
           {patchPlan}
           {patchDownloadSize}
+          patchEmptyReason={nothingToRunReason}
+          {patchBackTo}
+          patchBack={() => void backToPatchRow()}
+          patchOpenEnhanceOffered={compactLayout}
+          patchOpenEnhance={() => (page = 'enhance')}
           patchMoved={(mediaId, region) => (patchRegions = { ...patchRegions, [mediaId]: region })}
           {updatePatch}
           downloadPatchModel={() => void downloadPatchModel()}

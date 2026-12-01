@@ -14,7 +14,13 @@
   import BackgroundSwitch from './BackgroundSwitch.svelte';
   import StepChips from './StepChips.svelte';
   import PreviewPatch from './PreviewPatch.svelte';
-  import { centreRegion, pickPatchRegion, type PatchPlanEntry } from './lib/previewPatch';
+  import {
+    centreRegion,
+    openingZoom,
+    pickPatchRegion,
+    placeRegion,
+    type PatchPlanEntry,
+  } from './lib/previewPatch';
   import {
     brushLimits,
     commit,
@@ -123,13 +129,30 @@
   export let patch: PatchState | null = null;
   /** Two models: variant B's state, the two names, and which side the frame shows. */
   export let patchB: PatchState | null = null;
-  export let patchCompare: { aName: string; bName: string } | null = null;
+  export let patchCompare: {
+    label?: string;
+    aName: string;
+    bName: string;
+    /** The plan slot B replaces (`noise`, `upscale`) and the model it runs there. */
+    fix?: string;
+    modelId?: string;
+  } | null = null;
   export let patchSide: 'a' | 'b' = 'a';
+  /** The picture on a slot is of settings that have since changed; its new run is not reported yet. */
+  export let patchPending: { a: boolean; b: boolean } = { a: false, b: false };
   export let useCandidate: () => void = () => {};
   export let endCandidate: () => void = () => {};
   /** The plan line's names, one per step; empty when nothing would run. */
   export let patchPlan: PatchPlanEntry[] = [];
   export let patchDownloadSize = '';
+  /** The panel's line for a plan with nothing in it. */
+  export let patchEmptyReason = '';
+  /** The row that opened the preview, when the Enhance panel is a page of its own (`Noise`). */
+  export let patchBackTo = '';
+  export let patchBack: () => void = () => {};
+  /** The Enhance panel is a page of its own: a step that needs a file can lead there. */
+  export let patchOpenEnhanceOffered = false;
+  export let patchOpenEnhance: () => void = () => {};
   /** The patch moved (and once for a file's first position): ask for a new preview. */
   export let patchMoved: (mediaId: string, region: PatchRegion) => void = () => {};
   export let updatePatch: () => void = () => {};
@@ -444,36 +467,46 @@
   // the host through `patch`.
   let patchPositions: Record<string, PatchRegion> = {};
   let patchPicked: string | null = null;
+  // Not offered for a video: the player takes the still picture's place.
+  // Nor while two saved results are compared: the square is cut from the photo itself.
+  // Nor while a saved result in its own framing is shown: its pixels are not the photo's.
   $: patchOffered =
-    patchAvailable &&
-    !editing &&
-    (selectedMedia?.kind === 'image' || selectedMedia?.kind === 'video');
-  $: patchOnVideo = selectedMedia?.kind === 'video';
+    patchAvailable && !editing && selectedMedia?.kind === 'image' && !pairShown && !singleFrame;
   $: patchEmpty = patchPlan.length === 0;
   $: patchBlocked = processing || patchJobBusy;
+  // Pressed exactly while the bar is on screen.
+  $: patchPressed = patchBar;
   $: patchButtonTitle = patchBlocked
     ? 'Available when the job finishes.'
-    : patchEmpty
-      ? 'Tick a fix or choose a larger size first.'
-      : `Show what the ticked fixes do on a part of this ${patchOnVideo ? 'frame' : 'photo'}`;
+    : patchPressed
+      ? 'Close the preview (P or Esc)'
+      : patchEmpty
+        ? 'Tick a fix or choose a larger size first.'
+        : 'Shows what the ticked fixes and the size do on a part of this photo (P)';
   $: patchRegion = selectedMedia ? (patchPositions[selectedMedia.id] ?? null) : null;
   $: patchState = patch && selectedMedia && patch.media_id === selectedMedia.id ? patch : null;
   $: patchStateB = patchB && selectedMedia && patchB.media_id === selectedMedia.id ? patchB : null;
-  $: patchVisible = Boolean(
-    patchOffered &&
-    patchShown &&
-    !patchBlocked &&
-    !patchEmpty &&
-    !pairShown &&
-    !loading &&
-    !videoComparison &&
-    sourcePreview &&
-    selectedMedia?.probe_status === 'ready' &&
-    (!canCompare || comparisonView === 'original') &&
-    patch?.state !== 'busy' &&
-    !painting &&
-    patchRegion,
+  // The bar is there whenever the preview is on; the frame only when its picture can be placed.
+  $: patchBar = Boolean(
+    patchOffered && patchShown && !patchBlocked && !painting && selectedMedia && patchRegion,
   );
+  $: patchLoading = loading || !sourcePreview || selectedMedia?.probe_status !== 'ready';
+  $: patchVisible = Boolean(
+    patchBar &&
+    !pairShown &&
+    !patchLoading &&
+    (!canCompare || comparisonView === 'original') &&
+    patch?.state !== 'busy',
+  );
+  // The preview ends by itself where the photo it is cut from is not what the viewer shows: a
+  // result view (Split, Enhanced), two saved results, or a mode that has no preview. It does
+  // not come back, and the user's choice is what shows.
+  $: if (
+    patchShown &&
+    (!patchOffered || (canCompare && comparisonView !== 'original') || pairShown)
+  ) {
+    setPatchShown(false);
+  }
   // A remembered "on" has no position yet for a file opened later.
   $: if (patchOffered && patchShown && selectedMedia && !patchPositions[selectedMedia.id]) {
     const first = startingPatchPosition(selectedMedia);
@@ -483,9 +516,15 @@
     }
   }
 
-  function sourcePixels() {
+  function sourcePixels(media: MediaItem) {
     const img = sourceImg;
     if (!img || !img.complete || img.naturalWidth < 2 || img.naturalHeight < 2) return null;
+    // The element is shared by every file: while it still holds the picture of another one, its
+    // pixels say nothing about this photo.
+    if (img.getAttribute('src') !== displayedSourcePreview) return null;
+    if (Math.abs(img.naturalWidth / img.naturalHeight / (media.width / media.height) - 1) > 0.02) {
+      return null;
+    }
     try {
       const factor = Math.min(1, 128 / Math.max(img.naturalWidth, img.naturalHeight));
       const width = Math.max(2, Math.round(img.naturalWidth * factor));
@@ -506,7 +545,7 @@
   function startingPatchPosition(media: MediaItem): PatchRegion | null {
     if (media.width <= 0 || media.height <= 0) return null;
     const image = { width: media.width, height: media.height };
-    const pixels = sourcePixels();
+    const pixels = sourcePixels(media);
     return pixels ? pickPatchRegion(pixels, image) : centreRegion(image);
   }
 
@@ -516,9 +555,77 @@
     patchMoved(selectedMedia.id, region);
   }
 
-  /** Turning it on shows the Original, and at less than 1:1 zooms to the patch. */
+  /**
+   * The view the preview opens with: the zoom at which the whole square is in view (one source
+   * pixel per screen pixel, or lower; see `openingZoom`), centred on the square.
+   */
+  function openingView(region: PatchRegion): void {
+    if (!selectedMedia) return;
+    centreSquare(
+      region,
+      openingZoom(
+        { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
+        { width: stageWidth, height: stageHeight },
+        { width: canvasWidth, height: canvasHeight },
+        region.width,
+      ),
+    );
+  }
+
+  /** The viewer at `next` (relative to Fit), centred on the square. */
+  function centreSquare(region: PatchRegion, next: number): void {
+    if (!selectedMedia) return;
+    const offsetX = ((region.x + region.width / 2) / selectedMedia.width - 0.5) * stageWidth;
+    const offsetY = ((region.y + region.height / 2) / selectedMedia.height - 0.5) * stageHeight;
+    zoom = next;
+    const bounded = clampPan(
+      { x: -offsetX * next, y: -offsetY * next },
+      panBounds(
+        { width: canvasWidth, height: canvasHeight },
+        { width: stageWidth, height: stageHeight },
+        next,
+      ),
+    );
+    panX = bounded.x;
+    panY = bounded.y;
+  }
+
+  /** `Zoom to N%`: the result's own pixels, centred on the square. */
+  function zoomToResult(next: number): void {
+    patchLayer?.flushMove();
+    const region = selectedMedia ? patchPositions[selectedMedia.id] : null;
+    if (region) centreSquare(region, Math.max(minZoom, Math.min(maxZoom, next)));
+  }
+
+  /** The bar's Show square: the square as it is on screen, also while a move is still settling. */
+  function showSquare(): void {
+    const region = selectedMedia ? patchPositions[selectedMedia.id] : null;
+    if (region) openingView(region);
+  }
+
+  // What to put back when the user closes the preview: the file, its zoom and pan, the
+  // comparison view, and the element that had focus. A close the app makes does not use it.
+  let patchReturn: {
+    mediaId: string;
+    zoom: number;
+    panX: number;
+    panY: number;
+    view: ComparisonView;
+    focus: Element | null;
+  } | null = null;
+  let paneRoot: HTMLElement | undefined;
+  $: if (!patchShown) patchReturn = null;
+  // Each time the preview opens is a session; a callback queued for one does not act on the next.
+  let patchSession = 0;
+  let patchWasShown = false;
+  $: if (patchShown !== patchWasShown) {
+    patchWasShown = patchShown;
+    if (patchShown) patchSession += 1;
+  }
+
+  /** Turning it on shows the Original, with the whole square in view, and focus on its chip. */
   export function showPatch(): void {
-    if (!patchOffered || patchBlocked || patchEmpty || !selectedMedia) return;
+    if (!patchOffered || patchBlocked || patchEmpty || painting || !selectedMedia) return;
     let region: PatchRegion | null = patchPositions[selectedMedia.id] ?? null;
     if (!region) {
       region = startingPatchPosition(selectedMedia);
@@ -527,24 +634,66 @@
         patchMoved(selectedMedia.id, region);
       }
     }
-    comparisonView = 'original';
-    if (region && zoom < actualPixelZoom) {
-      const next = actualPixelZoom;
-      const offsetX = ((region.x + region.width / 2) / selectedMedia.width - 0.5) * stageWidth;
-      const offsetY = ((region.y + region.height / 2) / selectedMedia.height - 0.5) * stageHeight;
-      zoom = next;
-      const bounded = clampPan(
-        { x: -offsetX * next, y: -offsetY * next },
-        panBounds(
-          { width: canvasWidth, height: canvasHeight },
-          { width: stageWidth, height: stageHeight },
-          next,
-        ),
-      );
-      panX = bounded.x;
-      panY = bounded.y;
+    // A photo whose size is not known has no place for the square yet: nothing opens.
+    if (!region) return;
+    if (!patchPressed) {
+      patchReturn = {
+        mediaId: selectedMedia.id,
+        zoom,
+        panX,
+        panY,
+        view: comparisonView,
+        focus: document.activeElement,
+      };
+      comparisonView = 'original';
+      if (region) openingView(region);
     }
     setPatchShown(true);
+    void focusPressedChip();
+  }
+
+  async function focusPressedChip(): Promise<void> {
+    const focus = (): boolean => {
+      const chip = paneRoot?.querySelector<HTMLElement>(
+        '.patch-bar .step-chip[aria-pressed="true"]',
+      );
+      chip?.focus();
+      return Boolean(chip);
+    };
+    await tick();
+    if (!focus()) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      focus();
+    }
+  }
+
+  /**
+   * The user closes the preview (✕, Esc, P or the head button): the zoom, pan and view from
+   * before come back if the same file is still shown, and focus goes back to where it was.
+   */
+  function closeByUser(): void {
+    const back = patchReturn;
+    patchReturn = null;
+    setPatchShown(false);
+    if (back && selectedMedia?.id === back.mediaId) {
+      zoom = back.zoom;
+      panX = back.panX;
+      panY = back.panY;
+      comparisonView = back.view;
+    }
+    void restoreFocus(back?.focus ?? null, patchSession);
+  }
+
+  async function restoreFocus(opener: Element | null, session: number): Promise<void> {
+    // The head draws another button once the preview is off: look for it after that.
+    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (disposed || session !== patchSession) return;
+    if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
+      opener.focus();
+    } else if (!document.activeElement || document.activeElement === document.body) {
+      paneRoot?.querySelector<HTMLElement>('.patch-toggle')?.focus();
+    }
   }
 
   /** Shows the patch with this step's chip pressed (the fix popover's link). */
@@ -554,7 +703,7 @@
   }
 
   function togglePatch(): void {
-    if (patchShown) setPatchShown(false);
+    if (patchPressed) closeByUser();
     else showPatch();
   }
 
@@ -603,6 +752,8 @@
   }
 
   $: if ((selectedMedia?.id ?? '') !== viewedMediaId) {
+    // Another file ends the preview; the first file shown does not count.
+    if (viewedMediaId !== '' && patchShown) setPatchShown(false);
     viewedMediaId = selectedMedia?.id ?? '';
     previewNaturalWidth = Math.max(1, selectedMedia?.width ?? 1);
     previewNaturalHeight = Math.max(1, selectedMedia?.height ?? 1);
@@ -1238,7 +1389,46 @@
       return;
     }
     if (target?.closest('button, input, select, textarea')) return;
+    // With the preview on, a press and release within a few pixels places the square there; a
+    // longer drag pans, as always.
+    clickStart = patchBar
+      ? { pointerId: event.pointerId, x: event.clientX, y: event.clientY, panX, panY }
+      : null;
     startPan(event);
+  }
+
+  const CLICK_SLOP = 4;
+  let clickStart: { pointerId: number; x: number; y: number; panX: number; panY: number } | null =
+    null;
+  let patchLayer: PreviewPatch | undefined;
+
+  /** The press at (x, y) of the canvas, as a point of the photo in source pixels; null off it. */
+  function sourcePointAt(
+    clientX: number,
+    clientY: number,
+    pan: { x: number; y: number },
+  ): { x: number; y: number } | null {
+    if (!canvasWell || !selectedMedia || stageWidth <= 0 || stageHeight <= 0) return null;
+    const rectangle = canvasWell.getBoundingClientRect();
+    const fx = (clientX - rectangle.left - rectangle.width / 2 - pan.x) / (zoom * stageWidth) + 0.5;
+    const fy =
+      (clientY - rectangle.top - rectangle.height / 2 - pan.y) / (zoom * stageHeight) + 0.5;
+    if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return null;
+    return { x: fx * selectedMedia.width, y: fy * selectedMedia.height };
+  }
+
+  function placeByClick(event: PointerEvent): void {
+    const start = clickStart;
+    clickStart = null;
+    if (!start || event.pointerId !== start.pointerId || event.type !== 'pointerup') return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > CLICK_SLOP) return;
+    if (!patchBar || !selectedMedia) return;
+    // Where the photo was when the press began: a slip of the hand does not move the target.
+    const point = sourcePointAt(start.x, start.y, { x: start.panX, y: start.panY });
+    if (!point) return;
+    patchLayer?.moveTo(
+      placeRegion(point, { width: selectedMedia.width, height: selectedMedia.height }),
+    );
   }
 
   function startPan(event: PointerEvent): void {
@@ -1287,6 +1477,13 @@
       updateComparisonFromPointer(event.clientX);
       return;
     }
+    // A press that has gone beyond the slop is a drag, also when it comes back to where it began.
+    if (
+      clickStart &&
+      Math.hypot(event.clientX - clickStart.x, event.clientY - clickStart.y) > CLICK_SLOP
+    ) {
+      clickStart = null;
+    }
     if (!dragging) return;
     const bounded = clampPan(
       {
@@ -1300,6 +1497,8 @@
   }
 
   function pointerUp(event?: PointerEvent): void {
+    if (event) placeByClick(event);
+    else clickStart = null;
     if (maskPaint?.stroking()) maskPaint.end();
     dragging = false;
     draggingComparison = false;
@@ -1349,8 +1548,47 @@
     return event.key.toLowerCase() === 'm' && !event.metaKey && !event.ctrlKey && !event.altKey;
   }
 
+  /** Focus is in the viewer pane or on nothing: where the preview's own keys work. */
+  function focusInViewer(event: KeyboardEvent): boolean {
+    // A pane that is not on screen (another page of the narrow layout) takes no keys.
+    if (paneRoot && getComputedStyle(paneRoot).display === 'none') return false;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target || target === document.body || target === document.documentElement) return true;
+    if (target.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) {
+      return false;
+    }
+    // The Workspace buttons that show the viewer at 1024 px keep focus after a press.
+    return target.closest('.preview-pane, nav[aria-label="Workspace"]') !== null;
+  }
+
+  /**
+   * `P` opens or closes the preview, Esc closes it. True when the key was taken. A tip, a
+   * popover or a dialog takes its Escape with preventDefault, and which listener of the window
+   * runs first depends on when each was mounted; so the Escape is judged once all have run.
+   */
+  function patchKey(event: KeyboardEvent): boolean {
+    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return false;
+    const isP = event.key.toLowerCase() === 'p';
+    if (!isP && event.key !== 'Escape') return false;
+    if (event.defaultPrevented || !focusInViewer(event)) return false;
+    if (event.key === 'Escape') {
+      if (!patchPressed) return false;
+      const session = patchSession;
+      setTimeout(() => {
+        if (session === patchSession && !event.defaultPrevented && patchPressed) closeByUser();
+      }, 0);
+      return false;
+    }
+    if (!patchPressed && !patchOffered) return false;
+    if (patchPressed) closeByUser();
+    else showPatch();
+    event.preventDefault();
+    return true;
+  }
+
   function windowKeyDown(event: KeyboardEvent): void {
     if (paintsHere && paintKey(event)) return;
+    if (patchKey(event)) return;
     if (!canPeek || slowResult || !holdsOriginalKey(event)) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) return;
@@ -1562,7 +1800,7 @@
   }}
 />
 
-<section class="preview-pane" class:compact-hidden={compactHidden}>
+<section bind:this={paneRoot} class="preview-pane" class:compact-hidden={compactHidden}>
   {#snippet viewSwitch()}
     {#if canCompare}
       <div class="view-switch" role="radiogroup" aria-label="Comparison view">
@@ -1582,23 +1820,64 @@
     {/if}
   {/snippet}
 
+  {#snippet patchView()}
+    {#if patchBar && patchRegion && selectedMedia}
+      <PreviewPatch
+        bind:this={patchLayer}
+        media={{ width: selectedMedia.width, height: selectedMedia.height }}
+        stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
+        {zoom}
+        canvas={{ width: canvasWidth, height: canvasHeight }}
+        stage={{ width: stageWidth, height: stageHeight }}
+        pan={{ x: panX, y: panY }}
+        onZoomTo={zoomToResult}
+        region={patchRegion}
+        showFrame={patchVisible}
+        loadingPhoto={patchLoading}
+        patch={patchState}
+        patchB={patchStateB}
+        pending={patchPending}
+        compare={patchCompare}
+        bind:side={patchSide}
+        onUseB={useCandidate}
+        onKeepA={endCandidate}
+        plan={patchPlan}
+        bind:picked={patchPicked}
+        {holdingOriginal}
+        downloadSize={patchDownloadSize}
+        emptyReason={patchEmptyReason || undefined}
+        backTo={patchBackTo}
+        onBack={patchBack}
+        openEnhance={patchOpenEnhanceOffered}
+        onOpenEnhance={patchOpenEnhance}
+        onMove={movePatchTo}
+        onUpdate={updatePatch}
+        onDownload={downloadPatchModel}
+        onRetry={updatePatch}
+        onShowSquare={showSquare}
+        onClose={closeByUser}
+      />
+    {/if}
+  {/snippet}
+
   {#snippet patchButton()}
     {#if patchOffered}
       <button
         type="button"
         class="patch-toggle"
-        class:on={patchShown}
-        aria-pressed={patchShown}
-        disabled={patchBlocked || patchEmpty}
+        aria-pressed={patchPressed}
+        disabled={patchBlocked || (patchEmpty && !patchPressed)}
         title={patchButtonTitle}
-        on:click={togglePatch}
+        on:click={togglePatch}>Preview on photo</button
       >
-        {#if patchShown}<span class="activity-dot" aria-hidden="true"></span>{/if}Preview
-      </button>
     {/if}
   {/snippet}
 
-  <div class="preview-header" class:has-steps={stepChips.length > 0} data-tauri-drag-region>
+  <div
+    class="preview-header"
+    class:has-steps={stepChips.length > 0 && !patchPressed}
+    data-tauri-drag-region
+  >
     <div class="header-file" data-tauri-drag-region>
       {#if selectedMedia}<span class="header-name"><FileName name={selectedMedia.name} /></span
         >{/if}<span class="header-size" data-tauri-drag-region
@@ -1609,6 +1888,9 @@
     </div>
     {#if painting}
       <!-- While painting the head names the photo only. -->
+    {:else if patchPressed}
+      <!-- While the preview is on, the bar has the steps; the head keeps the file and the button. -->
+      {@render patchButton()}
     {:else if stepChips.length > 0}
       <div class="header-steps" data-tauri-drag-region>
         <StepChips
@@ -1631,11 +1913,13 @@
     class="canvas-well"
     class:rendering={liveTilesShown}
     class:panning={dragging}
+    class:placing={patchBar}
     class:comparing={draggingComparison}
     class:painting={paintsHere && !spaceHeld}
     class:moving={paintsHere && spaceHeld}
     role="application"
     aria-label="Media comparison canvas"
+    title={patchBar ? 'Click to move the preview here' : undefined}
     on:wheel={onWheel}
     on:pointerenter={() => (pointerOverCanvas = true)}
     on:pointerleave={() => {
@@ -1769,32 +2053,7 @@
             missingSize={repairModelMissing}
           />
         {/if}
-        {#if patchVisible && patchRegion && selectedMedia}
-          <PreviewPatch
-            media={{ width: selectedMedia.width, height: selectedMedia.height }}
-            stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
-            canvas={{ width: canvasWidth, height: canvasHeight }}
-            stage={{ width: stageWidth, height: stageHeight }}
-            {zoom}
-            pan={{ x: panX, y: panY }}
-            region={patchRegion}
-            patch={patchState}
-            patchB={patchStateB}
-            compare={patchCompare}
-            bind:side={patchSide}
-            onUseB={useCandidate}
-            onDone={endCandidate}
-            plan={patchPlan}
-            video={patchOnVideo}
-            bind:picked={patchPicked}
-            {holdingOriginal}
-            downloadSize={patchDownloadSize}
-            onMove={movePatchTo}
-            onUpdate={updatePatch}
-            onDownload={downloadPatchModel}
-            onRetry={updatePatch}
-          />
-        {/if}
+        {@render patchView()}
         {#if loading}<div class="pair-loading">
             <PreviewActivity media={selectedMedia} loading={loadingLabel} />
           </div>{/if}
@@ -1874,6 +2133,7 @@
             >
           </div>
         {/if}
+        {@render patchView()}
       {/if}
       {#each marks as { side, mark } (side)}
         {#if mark.tiles && !videoComparison}

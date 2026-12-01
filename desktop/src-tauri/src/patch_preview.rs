@@ -223,6 +223,8 @@ pub(crate) fn cancel_checked(state: &AppState, slot: &str) -> AppResult<()> {
     let mut runtime = lock(&state.runtime)?;
     let mut book = lock(&state.patch)?;
     stop_run(state, book.slot(slot));
+    // A message the engine already sent for the stopped run must not reach the slot.
+    book.slot(slot).patch_id.clear();
     let patch = slot_state(&mut runtime, slot);
     if matches!(patch.state.as_str(), "running" | "stale") {
         patch.state = "idle".into();
@@ -732,6 +734,33 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                         state: "running".into(),
                         ..old.clone()
                     };
+                }
+            }
+        }
+        // The steps still to run keep their last picture, which the window shows dashed until the
+        // new one lands (`apply_done` replaces it and removes its file). Only for the same photo
+        // and place and the same step at that place: a picture never moves to another step. A
+        // slider asks for the steps up to its own alone, and then the later ones show nothing.
+        let same_place = ask.stage_limit.is_none()
+            && patch.media_id == ask.media_id
+            && patch.region.as_ref() == Some(&ask.region);
+        if same_place {
+            for (index, step) in steps.iter_mut().enumerate().skip(shown) {
+                if !step.url.is_empty() || step.state != "waiting" {
+                    continue;
+                }
+                let Some(old) = patch.steps.get(index) else {
+                    continue;
+                };
+                if !old.url.is_empty()
+                    && old.kind == step.kind
+                    && old.fix == step.fix
+                    && old.model_id == step.model_id
+                {
+                    step.url.clone_from(&old.url);
+                    step.width = old.width;
+                    step.height = old.height;
+                    step.seconds = old.seconds;
                 }
             }
         }

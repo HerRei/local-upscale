@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
   PATCH_SIZE,
+  frameOnScreen,
+  matchedSteps,
   movePatch,
+  openingZoom,
   patchChips,
+  resultZoom,
+  viewInsideFrame,
   patchPlanEntries,
   patchRequestKey,
   pickPatchRegion,
+  placeRegion,
   shownStep,
   snapRegion,
 } from './previewPatch';
@@ -135,6 +141,65 @@ describe('previewPatch', () => {
     expect(shownStep(steps.slice(1), 'jpeg')).toBe(0);
     expect(shownStep([steps[0], steps[2]], 'noise')).toBe(0);
     expect(shownStep([step({ state: 'waiting' })], null)).toBe(-1);
+  });
+
+  it('a step of another model does not give its picture to the chip', () => {
+    // The Noise model was changed: the host's picture is the old model's.
+    const chips = patchChips(
+      state([
+        step({ fix: 'jpeg', model_id: 'fbcnn', state: 'done', url: 'a.png', seconds: 1 }),
+        step({ fix: 'noise', model_id: 'old_denoiser', state: 'done', url: 'b.png', seconds: 1 }),
+      ]),
+      [
+        { name: 'JPEG', key: 'jpeg', modelId: 'fbcnn' },
+        { name: 'Noise', key: 'noise', modelId: 'new_denoiser' },
+      ],
+    );
+    expect(chips.map((chip) => chip.state)).toEqual(['original', 'done', 'waiting']);
+    expect(chips[2].title).toBe('');
+    const steps = matchedSteps(
+      state([step({ fix: 'noise', model_id: 'old_denoiser', state: 'done', url: 'b.png' })]),
+      [{ name: 'Noise', key: 'noise', modelId: 'new_denoiser' }],
+    );
+    expect(steps[0].url).toBe('');
+    expect(steps[0].state).toBe('waiting');
+  });
+
+  it('a removed fix leaves no picture under the next chip', () => {
+    // The plan was JPEG, Noise, 4×; JPEG was unticked and the answer is still the old one.
+    const old = state([
+      step({ fix: 'jpeg', model_id: 'j', state: 'done', url: 'j.png', seconds: 1 }),
+      step({ fix: 'noise', model_id: 'n', state: 'done', url: 'n.png', seconds: 1 }),
+      step({ kind: 'upscale', model_id: 'u', state: 'done', url: 'u.png', seconds: 1 }),
+    ]);
+    const plan = [
+      { name: 'Noise', key: 'noise', modelId: 'n' },
+      { name: '4×', key: 'upscale', modelId: 'u' },
+    ];
+    const chips = patchChips(old, plan);
+    expect(chips.map((chip) => chip.state)).toEqual(['original', 'waiting', 'waiting']);
+    expect(chips.map((chip) => chip.id)).toEqual(['original', 'noise', 'upscale']);
+    const steps = matchedSteps(old, plan);
+    expect(steps.map((entry) => entry.url)).toEqual(['', '']);
+    expect(shownStep(steps, null)).toBe(-1);
+  });
+
+  it('a step without a known key or model still counts, as before', () => {
+    const chips = patchChips(
+      state([step({ fix: 'noise', model_id: 'n', state: 'done', seconds: 1 })]),
+      [{ name: 'Noise' }],
+    );
+    expect(chips[1].state).toBe('done');
+  });
+
+  it('shownStep keeps the last picture of a step that waits for its new one', () => {
+    const steps = [
+      step({ fix: 'noise', state: 'done', url: 'n.png' }),
+      step({ kind: 'upscale', state: 'waiting', url: 'u-old.png' }),
+    ];
+    // The 4× picture of the earlier settings stays on the square, dashed, until the new one lands.
+    expect(shownStep(steps, null)).toBe(1);
+    expect(shownStep([step({ kind: 'upscale', state: 'waiting', url: '' })], null)).toBe(-1);
   });
 
   it('shownStep keeps showing a step the host mixes again with its last picture', () => {
@@ -433,5 +498,179 @@ describe('Patch, strength', () => {
     expect(patchRequestKey(request({ creativity: 8 }))).toBe(
       patchRequestKey(request({ creativity: 8 })),
     );
+  });
+});
+
+describe('openingZoom', () => {
+  const photo = { width: 6000, height: 4000 };
+  // The viewer fits the photo into the canvas; 768 × 512 is its fitted size here.
+  const fitted = { width: 768, height: 512 };
+
+  it('is the 1:1 zoom when the whole square fits, not 1', () => {
+    // 6000 source pixels over 768 screen pixels: one source pixel per screen pixel is 7.8 times Fit.
+    const zoom = openingZoom(photo, fitted, { width: 824, height: 739 }, 384);
+    expect(zoom).toBeCloseTo(6000 / 768, 5);
+    expect(zoom).toBeGreaterThan(7.8);
+    expect(zoom).toBeLessThan(7.82);
+  });
+
+  it('is lower when the canvas`s shorter side minus 120 px is smaller than the square', () => {
+    const zoom = openingZoom(photo, fitted, { width: 748, height: 487 }, 384);
+    // The square then takes 367 screen pixels: 487 − 120.
+    expect(zoom).toBeCloseTo((367 * 6000) / (384 * 768), 5);
+    expect(zoom).toBeLessThan(6000 / 768);
+    const screenSide = (384 * zoom * fitted.width) / photo.width;
+    expect(screenSide).toBeCloseTo(367, 3);
+  });
+
+  it('puts the whole square inside the canvas with 60 px to spare on each side', () => {
+    for (const canvas of [
+      { width: 320, height: 500 },
+      { width: 748, height: 487 },
+      { width: 1200, height: 600 },
+    ]) {
+      const zoom = openingZoom(photo, fitted, canvas, 384);
+      const screenSide = (384 * zoom * fitted.width) / photo.width;
+      expect(screenSide).toBeLessThanOrEqual(Math.min(canvas.width, canvas.height) - 120 + 0.001);
+    }
+  });
+
+  it('is never above 1:1, also for a canvas with room to spare', () => {
+    const zoom = openingZoom(photo, fitted, { width: 4000, height: 4000 }, 384);
+    expect(zoom).toBeCloseTo(6000 / 768, 5);
+  });
+
+  it('never exceeds the viewer`s maximum zoom', () => {
+    // 300000 source pixels over 768: 1:1 would be 390 times Fit, the viewer stops at 64.
+    const huge = openingZoom(
+      { width: 300000, height: 200000 },
+      fitted,
+      { width: 4000, height: 4000 },
+      384,
+    );
+    expect(huge).toBe(64);
+  });
+
+  it('opens a small photo at 1:1, which is below Fit', () => {
+    // 640 × 480 shown at 744 px: Fit enlarges it, 1:1 is 0.86 of Fit and stays reachable.
+    const zoom = openingZoom(
+      { width: 640, height: 480 },
+      { width: 744, height: 558 },
+      { width: 800, height: 600 },
+      384,
+    );
+    expect(zoom).toBeCloseTo(640 / 744, 5);
+  });
+
+  it('stops at the lowest zoom the viewer has for a small photo', () => {
+    const zoom = openingZoom(
+      { width: 300, height: 300 },
+      { width: 600, height: 600 },
+      { width: 400, height: 300 },
+      300,
+    );
+    // 180 px of room would ask for 0.3, but the viewer goes no lower than 1:1 (0.5 of Fit) here.
+    expect(zoom).toBeCloseTo(0.5, 5);
+  });
+});
+
+describe('placeRegion', () => {
+  const image = { width: 2000, height: 1400 };
+
+  it('centres the square on the point', () => {
+    // 1008 − 192 = 816 and 704 − 192 = 512, both on the 16 px grid already.
+    expect(placeRegion({ x: 1008, y: 704 }, image)).toEqual({
+      x: 816,
+      y: 512,
+      width: 384,
+      height: 384,
+    });
+  });
+
+  it('snaps to 16 px', () => {
+    // 1010 − 192 = 818 is 2 past 816; 700 − 192 = 508 is 4 short of 512.
+    expect(placeRegion({ x: 1010, y: 700 }, image)).toMatchObject({ x: 816, y: 512 });
+    expect(placeRegion({ x: 1017, y: 705 }, image)).toMatchObject({ x: 832, y: 512 });
+  });
+
+  it('stays inside the picture at every edge and corner', () => {
+    const last = { x: 1616, y: 1008 }; // the last 16 px step that keeps 384 px inside
+    const cases: [number, number, { x: number; y: number }][] = [
+      [0, 0, { x: 0, y: 0 }],
+      [1000, 0, { x: 816, y: 0 }],
+      [2000, 0, { x: last.x, y: 0 }],
+      [0, 700, { x: 0, y: 512 }],
+      [2000, 700, { x: last.x, y: 512 }],
+      [0, 1400, { x: 0, y: last.y }],
+      [1000, 1400, { x: 816, y: last.y }],
+      [2000, 1400, last],
+      [-50, 1500, { x: 0, y: last.y }],
+    ];
+    for (const [x, y, expected] of cases) {
+      const region = placeRegion({ x, y }, image);
+      expect(region, `${x},${y}`).toMatchObject(expected);
+      expect(region.x + region.width).toBeLessThanOrEqual(image.width);
+      expect(region.y + region.height).toBeLessThanOrEqual(image.height);
+    }
+  });
+
+  it('uses the picture`s shorter side for a small picture', () => {
+    expect(placeRegion({ x: 100, y: 100 }, { width: 300, height: 200 })).toEqual({
+      x: 0,
+      y: 0,
+      width: 200,
+      height: 200,
+    });
+  });
+});
+
+describe('resultZoom', () => {
+  const photo = { width: 6000, height: 4000 };
+  const fitted = { width: 768, height: 512 };
+
+  it('is the zoom at which one pixel of the result is one screen pixel', () => {
+    // 1:1 of the source is 7.8 times Fit; at 2× the result's pixels are twice that.
+    expect(resultZoom(photo, fitted, 2)).toBeCloseTo((6000 / 768) * 2, 5);
+  });
+
+  it('never exceeds the viewer`s maximum', () => {
+    // A 6000 px photo: the viewer goes to twice its source pixels, 15.6 times Fit.
+    expect(resultZoom(photo, fitted, 4)).toBeCloseTo(2 * (6000 / 768), 5);
+    expect(resultZoom({ width: 300000, height: 200000 }, fitted, 4)).toBe(64);
+  });
+
+  it('is null for a picture the size of the source, which 1:1 already shows', () => {
+    expect(resultZoom(photo, fitted, 1)).toBeNull();
+    expect(resultZoom(photo, fitted, 0.5)).toBeNull();
+  });
+});
+
+describe('frameOnScreen and viewInsideFrame', () => {
+  const image = { width: 2000, height: 1000 };
+  const stage = { width: 744, height: 372 };
+  const canvas = { width: 800, height: 600 };
+  const region = { x: 816, y: 304, width: 384, height: 384 };
+
+  it('places the square on the canvas for a zoom and a pan', () => {
+    const rect = frameOnScreen(region, image, stage, 1, { x: 0, y: 0 }, canvas);
+    // 384 of 2000 source pixels over 744 screen pixels; the stage is centred on (400, 300).
+    expect(rect.right - rect.left).toBeCloseTo(384 * (744 / 2000), 5);
+    expect(rect.left).toBeCloseTo(400 + (816 / 2000 - 0.5) * 744, 5);
+    expect(rect.top).toBeCloseTo(300 + (304 / 1000 - 0.5) * 372, 5);
+    const zoomed = frameOnScreen(region, image, stage, 2, { x: 10, y: -20 }, canvas);
+    expect(zoomed.right - zoomed.left).toBeCloseTo(2 * 384 * (744 / 2000), 5);
+    expect(zoomed.left).toBeCloseTo(400 + 10 + (816 / 2000 - 0.5) * 744 * 2, 5);
+  });
+
+  it('is inside only while no edge of the frame is in the canvas', () => {
+    const covers = { left: -50, top: -40, right: 900, bottom: 700 };
+    expect(viewInsideFrame(covers, canvas)).toBe(true);
+    // Any edge in view: not inside.
+    expect(viewInsideFrame({ ...covers, left: 10 }, canvas)).toBe(false);
+    expect(viewInsideFrame({ ...covers, right: 790 }, canvas)).toBe(false);
+    expect(viewInsideFrame({ ...covers, top: 5 }, canvas)).toBe(false);
+    expect(viewInsideFrame({ ...covers, bottom: 590 }, canvas)).toBe(false);
+    // A frame beside the canvas is not "inside" either.
+    expect(viewInsideFrame({ left: 1000, top: 0, right: 1400, bottom: 400 }, canvas)).toBe(false);
   });
 });

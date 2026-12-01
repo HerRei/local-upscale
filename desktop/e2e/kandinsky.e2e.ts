@@ -1,5 +1,5 @@
-import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { hostCalls } from './fake-host';
 import { kandinsky, kandinskyMid, kandinskySmall, ready, upscale, video } from './fixtures';
 
@@ -31,7 +31,7 @@ const size = (page: Page, name: string) =>
   page.getByRole('radiogroup', { name: 'Size' }).getByRole('radio', { name });
 
 async function openLibrary(page: Page) {
-  await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  await openUpscalerLibrary(page);
   return page.getByRole('dialog', { name: 'Model library' });
 }
 
@@ -112,7 +112,9 @@ test.describe('Kandinsky ImageSR', () => {
     expect(input).toMatchObject({ task: 'upscale', output_scale: 1, model_id: Q8 });
   });
 
-  test('the line adds one row and moves nothing above it', async ({ page }) => {
+  test('the Creativity line and the Chosen by you line add their rows and move nothing above them', async ({
+    page,
+  }) => {
     const withCutout = {
       ...kandinsky,
       installed: [QUICK, Q8],
@@ -121,10 +123,19 @@ test.describe('Kandinsky ImageSR', () => {
     };
     await openApp(page, withCutout);
     await panel(page);
+    // Rows are measured inside the scrolling body: opening the library from the row below
+    // may scroll it.
+    const top = (locator: Locator) =>
+      locator.evaluate(
+        (el) =>
+          el.getBoundingClientRect().y -
+          el.closest('.inspector-scroll')!.getBoundingClientRect().y +
+          el.closest('.inspector-scroll')!.scrollTop,
+      );
     const tops = async () => ({
-      size: (await page.locator('#size-label').boundingBox())!.y,
-      quality: (await page.getByRole('group', { name: 'Quality' }).boundingBox())!.y,
-      background: (await page.getByRole('radiogroup', { name: 'Background' }).boundingBox())!.y,
+      size: await top(page.locator('#size-label')),
+      quality: await top(page.getByRole('group', { name: 'Quality' })),
+      background: await top(page.getByRole('radiogroup', { name: 'Background' })),
     });
     const before = await tops();
     const library = await openLibrary(page);
@@ -132,10 +143,16 @@ test.describe('Kandinsky ImageSR', () => {
     await library.getByRole('button', { name: 'Use for this job' }).click();
     await expect(creativity(page)).toBeVisible();
     const after = await tops();
-    expect(Math.abs(after.size - before.size)).toBeLessThanOrEqual(0.5);
+    // Neither segment is pressed now: the line under Quality says `Chosen by you` and adds
+    // its row; nothing above that row moves.
+    const chosen = (await page.locator('.changed-line').locator('..').boundingBox())!;
+    expect(chosen.height).toBeGreaterThan(20);
     expect(Math.abs(after.quality - before.quality)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(after.size - before.size - chosen.height)).toBeLessThanOrEqual(0.5);
     const row = (await page.locator('.creativity-row').boundingBox())!;
-    expect(Math.abs(after.background - before.background - row.height)).toBeLessThanOrEqual(0.5);
+    expect(
+      Math.abs(after.background - before.background - chosen.height - row.height),
+    ).toBeLessThanOrEqual(0.5);
     expect(row.height).toBeGreaterThan(20);
     expect(row.height).toBeLessThan(40);
   });
@@ -157,7 +174,7 @@ test.describe('Kandinsky ImageSR', () => {
         );
       expect(cut).toEqual([]);
       // The model name may end in an ellipsis; its title holds the name.
-      await expect(page.locator('.result-model-name')).toHaveAttribute(
+      await expect(page.locator('.result-model button')).toHaveAttribute(
         'title',
         'Chosen by you. Pick Quick or Best to go back.',
       );
