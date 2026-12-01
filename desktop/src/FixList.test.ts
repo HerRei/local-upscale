@@ -102,6 +102,25 @@ describe('FixList', () => {
       expect(value().querySelector('.fix-value-strength')?.textContent).toBe(' · Light');
     });
 
+    it('marks a row whose model was chosen for this job, with hidden text and the preset name', () => {
+      const snapshot = demoSnapshot();
+      const byId = (id: string) => snapshot.catalog.models.find((model) => model.model_id === id)!;
+      const picked = { ...noise, model_id: 'scunet_color_real_psnr' };
+      const start = props('image', { fix_stages: [picked], fixes: ['noise'] }, ['fix_strength']);
+      render(FixList, {
+        ...start,
+        changedPicks: [
+          { key: 'noise', model: byId(picked.model_id), preset: byId('denoise_realplksr_1x') },
+        ],
+        qualityName: 'Quick',
+      });
+      const button = screen.getByRole('button', { name: /^SCUNet Color/ });
+      expect(button.querySelector('.pick-mark')).not.toBeNull();
+      expect(button.querySelector('.visually-hidden')!.textContent).toBe(', chosen by you');
+      expect(button.getAttribute('title')).toBe('Chosen by you. Quick uses RealPLKSR Denoise.');
+      expect(button.textContent?.trim()).toBe('SCUNet Color, chosen by you');
+    });
+
     it('the Fix tip says a row names its model and what the strength does', async () => {
       const user = userEvent.setup();
       render(FixList, props('image', {}, ['fix_strength']));

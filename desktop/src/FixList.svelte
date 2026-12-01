@@ -59,6 +59,7 @@
   import { formatBytes } from './lib/format';
   import { repairModel, withStepStage } from './lib/stepRows';
   import type { PlanStage } from './lib/plan';
+  import type { ChangedPick } from './lib/picks';
   import type {
     CapabilityInfo,
     CatalogModel,
@@ -99,6 +100,10 @@
   export let repairDownload = false;
   export let paintRepair: EnhancePanelActions['paintRepair'] = () => {};
   export let moreOpen = false;
+  /** The models chosen for this job in a row's list that differ from the pressed preset's. */
+  export let changedPicks: readonly ChangedPick[] = [];
+  /** The pressed preset's name (`Quick`, `Best`) for the marked rows' titles. */
+  export let qualityName = '';
 
   const STABILISE_FEATURE = 'video_stabilise';
   const REPAIR_FEATURE = 'image_repair';
@@ -418,7 +423,11 @@
       ticked && row.source === 'fix_stage'
         ? fixRowValueParts(row, plan, settings, models, downloadMap, showStrength)
         : undefined}
+    {@const pick = changedPicks.find((entry) => entry.key === row.id)}
     {@const value = parts?.text ?? ''}
+    {@const valueTitle = pick
+      ? `Chosen by you.${pick.preset ? ` ${qualityName} uses ${displayName(pick.preset)}.` : ''}`
+      : value}
     {@const stage = plan.find((candidate) => candidate.fix === row.id)}
     {@const model =
       stage?.model ??
@@ -654,14 +663,15 @@
         <Popover
           label={`${row.label} options`}
           triggerClass={`fix-value${value === 'Needs your file' || value === 'No model for this fix' ? ' warn' : ''}`}
-          triggerTitle={value}
+          triggerTitle={valueTitle}
           disabled={settingsLocked}
         >
           <svelte:fragment slot="trigger">
-            <span class="fix-value-text fix-value-split"
+            {#if pick}<span class="pick-mark" aria-hidden="true"></span>{/if}<span
+              class="fix-value-text fix-value-split"
               ><span class="fix-value-name">{parts?.name}</span>{#if parts?.strength}<span
                   class="fix-value-strength">{` · ${parts.strength}`}</span
-                >{/if}</span
+                >{/if}{#if pick}<span class="visually-hidden">, chosen by you</span>{/if}</span
             ><svg
               class="pop-chevron"
               aria-hidden="true"

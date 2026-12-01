@@ -13,6 +13,7 @@
   import VideoMemory from './VideoMemory.svelte';
   import { customModels } from './lib/customModels';
   import { DEREFLECT_FAMILY } from './lib/dereflect';
+  import { FIX_ROW_LABELS } from './lib/steps';
   import {
     EDIT_FIT_LABELS,
     EDIT_LIGHTNING_FEATURE,
@@ -98,6 +99,7 @@
     showCropGuide,
     paintRepair,
     setSize,
+    resetPicks,
     openLibrary,
     moveFix,
     chooseCustomModel,
@@ -156,6 +158,7 @@
     noRestoreModel,
     planState,
     plan,
+    changedPicks,
     activeDevice,
     downloadMap,
     canOpenTrials,
@@ -434,6 +437,20 @@
           : 'Plan: Nothing to run';
 
   $: primaryStage = plan.find((stage) => stage.role === 'primary');
+  // Models chosen by hand for this job (a pick), or the setup the segments do not describe.
+  $: qualityName = activeQuality === 'quick' ? 'Quick' : activeQuality === 'best' ? 'Best' : '';
+  $: upscalerPick = changedPicks.find((entry) => entry.key === 'upscaler');
+  $: changedTitle = changedPicks
+    .map(
+      (entry) =>
+        `${entry.key === 'upscaler' ? 'Upscaler' : FIX_ROW_LABELS[entry.key]}: ${displayName(entry.model)}${
+          entry.preset ? ` in place of ${displayName(entry.preset)}` : ''
+        }`,
+    )
+    .join('\n');
+  $: chosenTitle = usingTemporalVideo
+    ? 'Chosen by you. Fix, Same size, De-flicker and Frame rate need a frame-by-frame model: pick Quick or Best to go back.'
+    : 'Chosen by you. Pick Quick or Best to go back.';
   $: primaryName = primaryStage
     ? stageName(primaryStage)
     : usingTemporalVideo && selectedVideoModel
@@ -647,6 +664,27 @@
             </div>
           {/if}
         </div>
+        {#if settings.task && settings.task !== 'edit'}
+          {#if activeQuality === 'custom' && primaryName}
+            <div class="panel-row">
+              <span></span>
+              <div class="changed-line"><span title={chosenTitle}>Chosen by you</span></div>
+            </div>
+          {:else if changedPicks.length > 0}
+            <div class="panel-row">
+              <span></span>
+              <div class="changed-line">
+                <span title={changedTitle}>{changedPicks.length} changed by you</span><button
+                  type="button"
+                  class="link-button"
+                  aria-label="Reset the models you changed"
+                  title={`Back to ${qualityName}'s models`}
+                  on:click={resetPicks}>Reset</button
+                >
+              </div>
+            </div>
+          {/if}
+        {/if}
       </section>
 
       {#if settings.task}
@@ -808,6 +846,8 @@
                 {patchLink}
                 {updateSettings}
                 bind:moreOpen={moreFixesOpen}
+                {changedPicks}
+                {qualityName}
               />
             </section>
           {/if}
@@ -894,15 +934,16 @@
                   <button
                     type="button"
                     aria-label={restoring ? 'Change the restore model' : 'Change the upscaler'}
-                    title={activeQuality === 'custom'
-                      ? usingTemporalVideo
-                        ? 'Chosen by you. Fix, Same size, De-flicker and Frame rate need a frame-by-frame model: pick Quick or Best to go back.'
-                        : 'Chosen by you. Pick Quick or Best to go back.'
-                      : undefined}
+                    title={upscalerPick
+                      ? `Chosen by you.${upscalerPick.preset ? ` ${qualityName} uses ${displayName(upscalerPick.preset)}.` : ''}`
+                      : activeQuality === 'custom'
+                        ? chosenTitle
+                        : undefined}
                     on:click={() => openLibrary('primary')}
-                    ><span class="result-model-name"
+                    >{#if upscalerPick}<span class="pick-mark" aria-hidden="true"></span>{/if}<span
+                      class="result-model-name"
                       >{primaryName}{primaryMeta ? ` · ${primaryMeta}` : ''}</span
-                    ><svg
+                    >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}<svg
                       class="pop-chevron"
                       aria-hidden="true"
                       xmlns="http://www.w3.org/2000/svg"
@@ -1400,6 +1441,16 @@
   .upscaler-row {
     grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
   }
+  .changed-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    min-height: calc(24px * var(--ui-scale));
+    color: var(--secondary);
+    font-size: calc(12px * var(--ui-scale));
+  }
   .result-model {
     display: flex;
     min-width: 0;
@@ -1411,7 +1462,6 @@
     min-width: 0;
     display: inline-flex;
     align-items: center;
-    justify-content: space-between;
     gap: 6px;
     min-height: calc(24px * var(--ui-scale));
     padding: 2px 4px 2px 0;
@@ -1424,6 +1474,9 @@
   }
   .result-model button:hover:not(:disabled) {
     background: var(--hover);
+  }
+  .result-model button :global(.pop-chevron) {
+    margin-left: auto;
   }
   .result-model-name {
     min-width: 0;

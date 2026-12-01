@@ -3172,7 +3172,8 @@ describe('LocalSR desktop interface', () => {
     oldSettingsSnapshot.settings.selected_video_model_id = 'seedvr2_3b';
     const user = await mountWith(oldSettingsSnapshot);
     expect(screen.getByRole('button', { name: 'Recipes' })).toBeTruthy();
-    expect(screen.getByTitle(/Chosen by you\. Fix, Same size/)).toBeTruthy();
+    // The changed line and the model row both carry the sentence.
+    expect(screen.getAllByTitle(/Chosen by you\. Fix, Same size/)).toHaveLength(2);
     expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
       'false',
     );
@@ -10665,6 +10666,86 @@ describe('Size decides', () => {
     expect(lastSaved().selected_model_id).toBe('localsr_quick_x4_v1');
   });
 
+  const changedLine = () => document.querySelector('.changed-line') as HTMLElement | null;
+
+  it('the line counts the picks in the plan', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    // No pick: no line.
+    expect(changedLine()).toBeNull();
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(changedLine()).not.toBeNull());
+    expect(changedLine()!.textContent).toContain('1 changed by you');
+    expect(changedLine()!.querySelector('span')!.getAttribute('title')).toBe(
+      'Upscaler: HAT-L ×4 ImageNet in place of LocalSR Photo S',
+    );
+    // A pick holds through ticking another fix, and the count stays.
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await waitFor(() => expect(fixStageModels().noise).toBe('denoise_realplksr_1x'));
+    expect(changedLine()!.textContent).toContain('1 changed by you');
+    // Pressing Best is a Quality press: the picks are forgotten and the line goes.
+    await user.click(screen.getByRole('button', { name: /^Best/ }));
+    await waitFor(() => expect(changedLine()).toBeNull());
+  });
+
+  it('Reset removes them and the line', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(changedLine()).not.toBeNull());
+    const reset = within(changedLine()!).getByRole('button', {
+      name: 'Reset the models you changed',
+    });
+    expect(reset.getAttribute('title')).toBe("Back to Quick's models");
+    expect(reset.textContent).toBe('Reset');
+    await user.click(reset);
+    await waitFor(() => expect(lastSaved().selected_model_id).toBe('localsr_quick_x4_v1'));
+    expect(changedLine()).toBeNull();
+    expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+  });
+
+  it('the marked row carries its hidden text, its title and the preset name', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    const row = await screen.findByRole('button', { name: /^Change the upscaler/ });
+    await waitFor(() => expect(row.querySelector('.pick-mark')).not.toBeNull());
+    expect(row.textContent).toContain('HAT-L ×4 ImageNet');
+    expect(row.querySelector('.visually-hidden')!.textContent).toBe(', chosen by you');
+    expect(row.getAttribute('title')).toBe('Chosen by you. Quick uses LocalSR Photo S.');
+    // An unchanged row has no mark.
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    const noise = await within(screen.getByRole('group', { name: 'Fix' })).findByRole('button', {
+      name: 'RealPLKSR Denoise',
+    });
+    expect(noise.querySelector('.pick-mark')).toBeNull();
+  });
+
+  it('says Chosen by you, without Reset, when neither segment is pressed', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = 'hat_l_x4_imagenet';
+    await mountWith(snapshot);
+    const line = changedLine()!;
+    expect(line.textContent?.trim()).toBe('Chosen by you');
+    expect(line.querySelector('span')!.getAttribute('title')).toBe(
+      'Chosen by you. Pick Quick or Best to go back.',
+    );
+    expect(within(line).queryByRole('button')).toBeNull();
+  });
+
+  it('forgets a pick that was saved before a restart: only a live pick is counted', async () => {
+    // What a pick leaves in the saved settings after a restart: another model in the plan,
+    // no pick behind it.
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.quality = 'quick';
+    snapshot.settings.selected_model_id = 'hat_l_x4_imagenet';
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }];
+    snapshot.settings.fixes = ['noise'];
+    await mountWith(snapshot);
+    expect(changedLine()).toBeNull();
+    expect(document.querySelector('.pick-mark')).toBeNull();
+  });
+
   it('nothing is written to preset_pins', async () => {
     const user = await mountWith(readySnapshot([image('photo', true)]));
     await useInLibrary(user, /HAT-L ×4 ImageNet/);
@@ -10926,10 +11007,10 @@ describe('Size decides', () => {
     await user.selectOptions(res, '512');
     await waitFor(() => expect(lastSaved()).toMatchObject({ video_target_resolution: 512 }));
     expect(
-      screen.getByTitle(
+      screen.getAllByTitle(
         'Chosen by you. Fix, Same size, De-flicker and Frame rate need a frame-by-frame model: pick Quick or Best to go back.',
       ),
-    ).toBeTruthy();
+    ).toHaveLength(2);
   });
 });
 

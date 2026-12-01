@@ -173,6 +173,25 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-strength');
   });
 
+  test('plan with a model chosen for this job: the changed line, Reset and the mark', async ({
+    page,
+  }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    const library = page.getByRole('dialog', { name: 'Model library' });
+    await library
+      .getByRole('button', { name: /^HAT-L/ })
+      .first()
+      .click();
+    await library.getByRole('button', { name: 'Use for this job' }).click();
+    await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
+    await expect(page.locator('.changed-line')).toContainText('1 changed by you');
+    await page.mouse.move(0, 0);
+    await shoot(page, 'panel-changed');
+  });
+
   test('plan with Low light that has to download its model', async ({ page }) => {
     await openApp(page, dim);
     await showPane(page, 'enhance');

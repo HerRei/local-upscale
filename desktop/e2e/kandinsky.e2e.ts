@@ -112,7 +112,9 @@ test.describe('Kandinsky ImageSR', () => {
     expect(input).toMatchObject({ task: 'upscale', output_scale: 1, model_id: Q8 });
   });
 
-  test('the line adds one row and moves nothing above it', async ({ page }) => {
+  test('the Creativity line and the Chosen by you line add their rows and move nothing above them', async ({
+    page,
+  }) => {
     const withCutout = {
       ...kandinsky,
       installed: [QUICK, Q8],
@@ -141,10 +143,16 @@ test.describe('Kandinsky ImageSR', () => {
     await library.getByRole('button', { name: 'Use for this job' }).click();
     await expect(creativity(page)).toBeVisible();
     const after = await tops();
-    expect(Math.abs(after.size - before.size)).toBeLessThanOrEqual(0.5);
+    // Neither segment is pressed now: the line under Quality says `Chosen by you` and adds
+    // its row; nothing above that row moves.
+    const chosen = (await page.locator('.changed-line').locator('..').boundingBox())!;
+    expect(chosen.height).toBeGreaterThan(20);
     expect(Math.abs(after.quality - before.quality)).toBeLessThanOrEqual(0.5);
+    expect(Math.abs(after.size - before.size - chosen.height)).toBeLessThanOrEqual(0.5);
     const row = (await page.locator('.creativity-row').boundingBox())!;
-    expect(Math.abs(after.background - before.background - row.height)).toBeLessThanOrEqual(0.5);
+    expect(
+      Math.abs(after.background - before.background - chosen.height - row.height),
+    ).toBeLessThanOrEqual(0.5);
     expect(row.height).toBeGreaterThan(20);
     expect(row.height).toBeLessThan(40);
   });
