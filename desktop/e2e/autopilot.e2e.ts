@@ -12,8 +12,8 @@ import { ready } from './fixtures';
 
 // Suggestions (Settings › Labs): the check on a click, Found and Suggested, Use and Undo
 // (docs/design/autopilot.md, 4.1 and 4.3). The host is the fake one; its plan follows the
-// scenario, and the screenshots go to the notes folder.
-const SHOTS = '/Users/hermesheiniger/Projects/LocalSR/Notes/070-work/gui-build/autopilot/copy';
+// scenario. Screenshots for review are written only when LOCALSR_E2E_SHOTS_DIR names a folder.
+const SHOTS = process.env.LOCALSR_E2E_SHOTS_DIR;
 const NAFNET = 'nafnet_sidd_width64';
 
 const scenario = (suggestions: NonNullable<Scenario['suggestions']> = {}): Scenario => ({
@@ -33,8 +33,9 @@ async function open(page: Page, scene: Scenario): Promise<void> {
 const rows = (page: Page) => page.getByRole('group', { name: 'Suggestions' });
 const fix = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
-const shot = async (page: Page, name: string, testInfo: { project: { name: string } }) =>
-  page.screenshot({ path: `${SHOTS}/${name}-${testInfo.project.name}.png` });
+const shot = async (page: Page, name: string, testInfo: { project: { name: string } }) => {
+  if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}-${testInfo.project.name}.png` });
+};
 
 test('Suggestions off: neither line is drawn', async ({ page }) => {
   await open(page, { ...scenario(), settings: { ...ready.settings, suggestions: false } });
