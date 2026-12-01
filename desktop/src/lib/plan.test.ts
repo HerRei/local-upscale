@@ -426,8 +426,9 @@ describe('model library resolution', () => {
     for (const quality of ['quick', 'best'] as const) {
       expect(chooseFixModel(snapshot, 'blur', quality)?.model_id).toBe('nafnet_reds_deblur');
       expect(
-        chooseFixModel(snapshot, 'blur', quality, { [`fix/blur/${quality}`]: 'nafnet_gopro_deblur' })
-          ?.model_id,
+        chooseFixModel(snapshot, 'blur', quality, {
+          [`fix/blur/${quality}`]: 'nafnet_gopro_deblur',
+        })?.model_id,
       ).toBe('nafnet_gopro_deblur');
       expect(chooseFixModel(snapshot, 'jpeg', quality)?.model_id).toBe('fbcnn_color');
       expect(chooseFixModel(snapshot, 'colour', quality)?.model_id).toBe('ddcolor_modelscope');
