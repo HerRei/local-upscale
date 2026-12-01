@@ -5514,3 +5514,43 @@ fn a_portable_copy_without_any_engine_waits_for_one_instead_of_failing() {
         )
     );
 }
+
+#[test]
+fn with_cuda_ruled_out_no_installed_engine_is_reported_as_no_compatible_engine() {
+    // Without a blocked CUDA engine an absent engine is "no engine".
+    assert!(matches!(
+        missing_engine_error(false),
+        AppError::Worker(message) if message == NO_ENGINE
+    ));
+    // With it blocked, the engines that are installed do not fit this card.
+    let blocked = missing_engine_error(true);
+    assert!(matches!(&blocked, AppError::Worker(message) if message == NO_COMPATIBLE_ENGINE));
+
+    let recommendation = crate::types::EngineRecommendation {
+        backend: "directml".into(),
+        adapter_name: Some("NVIDIA GeForce GTX 1070".into()),
+        cuda_unavailable_reason: Some(
+            "Your NVIDIA GeForce GTX 1070 is below compute capability 7.5.".into(),
+        ),
+    };
+    let (worker, title, detail) =
+        start_failure_for(false, true, "cuda", &blocked, &recommendation, false);
+    assert_eq!(
+        (worker, title),
+        ("unavailable", "No compatible engine installed")
+    );
+    assert!(
+        detail.starts_with("Your NVIDIA GeForce GTX 1070 is below"),
+        "{detail}"
+    );
+    assert!(
+        detail.ends_with("Download or import an engine under Settings › Performance › Engine."),
+        "{detail}"
+    );
+    let (_, _, store_detail) =
+        start_failure_for(false, true, "cuda", &blocked, &recommendation, true);
+    assert!(
+        store_detail.ends_with("Install the DirectML edition of LocalSR to use this card."),
+        "{store_detail}"
+    );
+}

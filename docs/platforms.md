@@ -196,7 +196,13 @@ minimum, LocalSR skips installed and bundled CUDA engines. It recommends DirectM
 on Windows and CPU on Linux, and shows why. LocalSR uses an available compatible
 engine. If the copy has no compatible engine installed, download or import one
 from the Engine dialog. With a compatible or unknown NVIDIA compute capability,
-the usual engine selection applies.
+the usual engine selection applies. The last check that worked is kept in
+`gpu-verdict.json` (next to `settings.json`), keyed by the NVIDIA cards Windows or
+`lspci` lists, and answers when `nvidia-smi` is too slow or fails at a later start; it
+is never used for a different set of cards, and only the verdict about the cards is
+kept, not one about the driver. A driver older than 580 (CUDA 13's minimum, from the
+CUDA 13.0 release notes) gets an "update your NVIDIA driver" message and the same
+fallback engine. With an AMD card beside only older NVIDIA cards, Linux recommends ROCm.
 
 A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
 keeps its engines in `LocalSR-Data`. The Windows CUDA zip carries no engine: it offers the

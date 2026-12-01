@@ -312,7 +312,7 @@ impl AppState {
         let engines = crate::engine_manager::snapshot_for(
             self,
             &crate::updates::UpdateConfig::load(),
-            crate::gpu_notice::engine_recommendation().clone(),
+            crate::gpu_notice::engine_recommendation_now().clone(),
         );
 
         let recommendation = &engines.recommendation;
@@ -385,7 +385,8 @@ impl AppState {
         if let Some(notice) = cached.as_ref() {
             return notice.clone();
         }
-        let recommendation = crate::gpu_notice::engine_recommendation();
+        // Not remembered, and not shown, until the graphics card check has finished.
+        let recommendation = crate::gpu_notice::engine_recommendation_settled()?;
         let detected = recommendation.cuda_unavailable_reason.clone().or_else(|| {
             crate::gpu_notice::download_notice_for_adapters(
                 &crate::gpu_notice::detect_dxgi_adapters(),

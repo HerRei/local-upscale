@@ -3237,7 +3237,7 @@ fn resolve_worker_command(state: &AppState, app: &AppHandle) -> AppResult<Worker
         .is_some();
     let use_bundled = state.worker.use_bundled_fallback.load(Ordering::SeqCst);
     if use_bundled && bundled.is_none() && !cuda_blocked {
-        return Err(AppError::Worker(NO_ENGINE.into()));
+        return Err(missing_engine_error(false));
     }
     let selected = if use_bundled && bundled.is_some() {
         bundled.map(|path| (path, None))
@@ -3282,10 +3282,10 @@ fn resolve_worker_command(state: &AppState, app: &AppHandle) -> AppResult<Worker
     }
 
     if cuda_blocked {
-        return Err(AppError::Worker(NO_COMPATIBLE_ENGINE.into()));
+        return Err(missing_engine_error(true));
     }
     #[cfg(not(debug_assertions))]
-    return Err(AppError::Worker(NO_ENGINE.into()));
+    return Err(missing_engine_error(false));
 
     #[cfg(debug_assertions)]
     {
@@ -3422,6 +3422,19 @@ pub(crate) const NO_ENGINE: &str =
 
 const NO_COMPATIBLE_ENGINE: &str = "no installed engine can run on this computer";
 
+/// No engine can be started: with the CUDA engine ruled out for this computer's graphics
+/// card, none that is installed fits, which is not the same as having none.
+fn missing_engine_error(cuda_blocked: bool) -> AppError {
+    AppError::Worker(
+        if cuda_blocked {
+            NO_COMPATIBLE_ENGINE
+        } else {
+            NO_ENGINE
+        }
+        .into(),
+    )
+}
+
 /// A start that runs nothing while the engine an update installed waits for its signed
 /// file list, and nothing else here may run (`updates::verified_worker_engine_start`).
 pub(crate) const ENGINE_AWAITS_FILE_LIST: &str =
@@ -3450,14 +3463,31 @@ pub(crate) fn start_failure(
     backend: &str,
     error: &AppError,
 ) -> (&'static str, &'static str, String) {
+    start_failure_for(
+        portable,
+        engine_outside_package,
+        backend,
+        error,
+        crate::gpu_notice::engine_recommendation(),
+        crate::distribution::managed_by_store(),
+    )
+}
+
+fn start_failure_for(
+    portable: bool,
+    engine_outside_package: bool,
+    backend: &str,
+    error: &AppError,
+    recommendation: &crate::types::EngineRecommendation,
+    managed_by_store: bool,
+) -> (&'static str, &'static str, String) {
     match error {
         AppError::Worker(message) if message == NO_COMPATIBLE_ENGINE => {
-            let recommendation = crate::gpu_notice::engine_recommendation();
             let reason = recommendation
                 .cuda_unavailable_reason
                 .as_deref()
                 .unwrap_or_default();
-            let action = if crate::distribution::managed_by_store() {
+            let action = if managed_by_store {
                 "Install the DirectML edition of LocalSR to use this card."
             } else {
                 "Download or import an engine under Settings › Performance › Engine."

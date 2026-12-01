@@ -854,7 +854,11 @@ pub(crate) async fn refresh_engine_catalog_in(
     *lock(&state.engines.catalog)? = parsed.clone();
     *lock(&state.engines.catalog_error)? = None;
     anchor_from_catalog(state, app, config, &parsed).await;
-    let snapshot = snapshot_for(state, config, gpu_notice::engine_recommendation().clone());
+    let snapshot = snapshot_for(
+        state,
+        config,
+        gpu_notice::engine_recommendation_now().clone(),
+    );
     if let Some(app) = app {
         emit_state_changed(app);
     }
