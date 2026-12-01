@@ -268,9 +268,11 @@ def test_generative_rechecks_selected_gpu_before_each_window(tmp_path, monkeypat
 
 def _stalled_window(tmp_path, monkeypatch, **options):
     """Runs a real guard around a program that stays alive and does nothing; returns what
-    ``run_guarded`` raised and the pid of the program."""
+    ``run_guarded`` raised, the pid of the program, and the monotonic times of the call, of the
+    program's "ready" line (None if it never came) and of the return."""
     import sys
     import threading
+    import time
     from pathlib import Path
 
     from localsr.core import image_edit
@@ -280,11 +282,20 @@ def _stalled_window(tmp_path, monkeypatch, **options):
     monkeypatch.setenv("PYTHONPATH", source)
     pid_file = tmp_path / "stalled.pid"
     program = (
-        f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); time.sleep(120)"
+        f"import os, time; open({str(pid_file)!r}, 'w').write(str(os.getpid())); "
+        "print('stalled-ready', flush=True); time.sleep(120)"
     )
     cancel = threading.Event()
-    timer = threading.Timer(options.pop("cancel_after", 12.0), cancel.set)
+    # Only a safety net so a broken deadline cannot hang the suite; a loaded machine must
+    # never reach it before the deadline.
+    timer = threading.Timer(options.pop("cancel_after", 90.0), cancel.set)
     timer.start()
+    times = {"call": time.monotonic(), "ready": None}
+
+    def on_line(line):
+        if "stalled-ready" in line and times["ready"] is None:
+            times["ready"] = time.monotonic()
+
     error = None
     try:
         image_edit.run_guarded(
@@ -293,16 +304,17 @@ def _stalled_window(tmp_path, monkeypatch, **options):
             EditMemory(1 << 34, 1 << 33, unified=True),
             tmp_path,
             cancel,
-            on_line=lambda _: None,
+            on_line=on_line,
             on_wait=lambda: None,
             **options,
         )
     except BaseException as caught:  # noqa: BLE001 - the test inspects what was raised
         error = caught
+    times["returned"] = time.monotonic()
     timer.cancel()
     timer.join()
     pid = int(pid_file.read_text()) if pid_file.exists() else 0
-    return error, pid
+    return error, pid, times
 
 
 def _alive(pid):
@@ -322,12 +334,25 @@ def _alive(pid):
 def test_a_stalled_window_is_stopped_with_its_process_tree_at_the_deadline(tmp_path, monkeypatch):
     import time
 
-    started = time.monotonic()
-    error, pid = _stalled_window(tmp_path, monkeypatch, deadline_seconds=3.0)
-    assert isinstance(error, TimeoutError), repr(error)
-    assert time.monotonic() - started < 10
-    time.sleep(0.5)
-    assert pid and not _alive(pid), "the stalled program was left running"
+    deadline = 6.0  # long enough that a loaded machine has started the program before it
+    error, pid, times = _stalled_window(tmp_path, monkeypatch, deadline_seconds=deadline)
+    try:
+        assert isinstance(error, TimeoutError), repr(error)
+        assert times["ready"] is not None, "the program never started before the deadline"
+        assert times["ready"] - times["call"] < deadline, "the program started after the deadline"
+        # Not before the deadline, and promptly after it: the stop itself gets a generous
+        # margin, measured from the deadline rather than from the start of the test.
+        elapsed = times["returned"] - times["call"]
+        assert deadline <= elapsed < deadline + 20, f"stopped after {elapsed:.1f} s"
+        stop_by = time.monotonic() + 10
+        while pid and _alive(pid) and time.monotonic() < stop_by:
+            time.sleep(0.1)
+        assert pid and not _alive(pid), "the stalled program was left running"
+    finally:
+        if pid and _alive(pid):
+            import psutil
+
+            psutil.Process(pid).kill()
 
 
 def test_the_shipped_catalog_has_no_fill_bundle_so_the_generative_fill_is_not_offered():

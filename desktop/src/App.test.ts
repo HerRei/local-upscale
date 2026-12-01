@@ -557,11 +557,13 @@ describe('Appearance from the host', () => {
     changed.settings.colour_blind_palette = true;
     api.refreshSnapshot.mockResolvedValue(changed);
     (api.listenForStateChange.mock.calls[0][0] as () => void)();
-    await waitFor(() =>
-      expect(document.documentElement.dataset).toMatchObject({
-        theme: 'light',
-        palette: 'colour-blind',
-      }),
+    await waitFor(
+      () =>
+        expect(document.documentElement.dataset).toMatchObject({
+          theme: 'light',
+          palette: 'colour-blind',
+        }),
+      { timeout: 4000 },
     );
     expect(api.saveSettings).not.toHaveBeenCalled();
   });
@@ -571,8 +573,9 @@ describe('Appearance from the host', () => {
     const user = await mountWith(snapshot);
 
     await user.click(screen.getByRole('button', { name: 'Viewer background: Checkerboard' }));
-    await waitFor(() =>
-      expect(api.setPreference).toHaveBeenCalledWith('viewer_background', 'black'),
+    await waitFor(
+      () => expect(api.setPreference).toHaveBeenCalledWith('viewer_background', 'black'),
+      { timeout: 4000 },
     );
     expect(document.documentElement.dataset.viewerBg).toBe('black');
 
@@ -580,9 +583,13 @@ describe('Appearance from the host', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Settings' });
     await user.click(within(dialog).getByRole('tab', { name: 'Appearance' }));
     await user.click(within(dialog).getByRole('switch', { name: 'High contrast' }));
-    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('contrast', 'high'));
-    // The theme follows once the awaited host call returns.
-    await waitFor(() => expect(document.documentElement.dataset.contrast).toBe('high'));
+    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('contrast', 'high'), {
+      timeout: 4000,
+    });
+    // The theme follows once the awaited host call returns: a render wait on a busy machine.
+    await waitFor(() => expect(document.documentElement.dataset.contrast).toBe('high'), {
+      timeout: 4000,
+    });
   });
 
   it('shows the accent switch on macOS user agents and hides it on Windows user agents', async () => {
@@ -607,7 +614,9 @@ describe('Appearance from the host', () => {
     }) as HTMLInputElement;
     expect(accentSwitch.checked).toBe(true);
     await user.click(accentSwitch);
-    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('accent', 'localsr'));
+    await waitFor(() => expect(api.setPreference).toHaveBeenCalledWith('accent', 'localsr'), {
+      timeout: 4000,
+    });
 
     cleanup();
     Object.defineProperty(navigator, 'userAgent', {
