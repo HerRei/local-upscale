@@ -85,6 +85,9 @@ class StepDefinition:
     # The handler fades its result into the picture around the mask itself, so the runner
     # does not cut it back to the mask (engine only; not exported).
     blends_mask_itself: bool = False
+    # A stage's `mask_path` is not a compositing mask: the step's handler reads it itself, as an
+    # edit of the mask the step finds on its own (Text), so the job applies no mask blend after it.
+    mask_edits_detection: bool = False
 
 
 @dataclass(frozen=True)
@@ -558,6 +561,41 @@ STEPS: tuple[StepDefinition, ...] = (
             # 0 leaves the frames as they are; higher lets a neighbour count where it matches
             # the frame less well, which removes more noise and risks ghosts behind motion.
             StepParameter(name="strength", kind="int", default=75, minimum=0, maximum=100),
+        ),
+    ),
+    StepDefinition(
+        # Text (Labs): finds the lines of text in a photo (core/text_recovery.py), makes them
+        # again from the photo as the main model received it by plain resampling (measured to
+        # read back better than the catalog's upscalers), and mixes the result into the main
+        # model's by a soft mask and a strength. It runs after the main model and Faces, because
+        # the mask must map onto the finished picture; a job without a main model (Same size)
+        # has nothing to protect the text from, so the step does nothing there. A stage's
+        # `mask_path` is the user's edit of the detected mask, not a compositing mask. Order 2
+        # puts it before Dehalo and Natural sharpen, which then finish the lettering like the
+        # rest of the picture, and keeps it the first step after the main model, which its
+        # in-place route (image_job.py `_run_text_in_place`) needs.
+        id="text",
+        media=("image",),
+        phase="grade",
+        order=2,
+        needs_model=False,
+        supports_mask=True,
+        mask_edits_detection=True,
+        in_image_pipeline=True,
+        label="Text",
+        stage_label="Restoring text",
+        required_feature="image_text",
+        parameters=(
+            # 0 leaves the main model's result in the text, 1 replaces it with the faithful one.
+            StepParameter(
+                name="text_strength", kind="number", default=1.0, minimum=0.0, maximum=1.0
+            ),
+            # How readily the detector marks something as text, 0 strict to 1 eager.
+            StepParameter(
+                name="text_sensitivity", kind="number", default=0.5, minimum=0.0, maximum=1.0
+            ),
+            # Pixels of the photo the mask reaches beyond each detected line.
+            StepParameter(name="text_grow", kind="int", default=2, minimum=0, maximum=32),
         ),
     ),
     StepDefinition(

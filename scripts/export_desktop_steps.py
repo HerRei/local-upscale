@@ -64,6 +64,7 @@ def build_manifest() -> dict[str, Any]:
                 "model_task": step.model_task,
                 "output_alpha": step.output_alpha,
                 "native_bundle": step.native_bundle,
+                "mask_edits_detection": step.mask_edits_detection,
                 "parameters": [_encode_parameter(param) for param in step.parameters],
             }
         )

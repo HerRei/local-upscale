@@ -66,6 +66,7 @@ MASK_NOTE = "A masked step is not shown in the preview patch."
 # square does not hold, so the patch would show another fill than the job's.
 REMOVE_NOTE = "Remove objects shows in the result, not in the preview patch."
 ALPHA_NOTE = "This step changes transparency, which the preview patch cannot show."
+TEXT_NOTE = "Text is found on the whole photo, which the preview patch does not see."
 
 
 def _strength_of(chip: PipelineStage | None) -> float:
@@ -835,6 +836,8 @@ class PatchRunner:
         step = step_registry.STEPS_BY_ID.get(chip.step_id)
         if chip.step_id == "remove":
             return REMOVE_NOTE
+        if step is not None and step.mask_edits_detection:
+            return TEXT_NOTE
         # A step that needs paint is cut to the region with its mask; another mask is not shown.
         if chip.mask_path and not (step is not None and step.requires_mask):
             return MASK_NOTE

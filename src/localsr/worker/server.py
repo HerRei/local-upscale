@@ -262,6 +262,9 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         from localsr.core.remove_objects import GAN_FEATURE
 
         features.append(GAN_FEATURE)
+    else:
+        # Text recovery finds its lines with an ONNX model on the CPU.
+        features = [feature for feature in features if feature != "image_text"]
     from localsr.core.remove_generative import feature_available as generative_fill_available
     from localsr.core.remove_objects import GENERATIVE_FEATURE
 

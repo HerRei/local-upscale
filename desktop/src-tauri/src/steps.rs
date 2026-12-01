@@ -740,7 +740,7 @@ mod tests {
         ] {
             assert!(reg.step_stage(id).is_none(), "{id} is not a step stage");
         }
-        assert_eq!(reg.limits().max_step_stages, 12);
+        assert_eq!(reg.limits().max_step_stages, 13);
         assert!(reg.steps.iter().all(|step| !step.dev_only));
         // Temporal denoise runs on video before the fixes.
         let temporal = reg.step("temporal_denoise").unwrap();

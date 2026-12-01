@@ -12,6 +12,7 @@ from localsr.core.model_catalog import (
     INTERPOLATION_MODEL_CATALOG,
     MODEL_CATALOG,
     PHOTO_MODEL_CATALOG,
+    TEXT_DETECTOR_MODEL,
     VIDEO_MODEL_CATALOG,
 )
 
@@ -25,7 +26,7 @@ SPEC.loader.exec_module(exporter)
 
 
 def test_every_python_catalog_model_has_author_source_and_license() -> None:
-    for model in (*MODEL_CATALOG, FACE_DETECTOR_MODEL):
+    for model in (*MODEL_CATALOG, FACE_DETECTOR_MODEL, TEXT_DETECTOR_MODEL):
         assert model.author.strip(), model.model_id
         assert model.source_url.startswith("https://"), model.model_id
         assert model.license_name.strip(), model.model_id

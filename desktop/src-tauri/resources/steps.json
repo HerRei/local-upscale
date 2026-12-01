@@ -6,7 +6,7 @@
     "max_fix_stages": 4,
     "max_image_pipeline_stages": 6,
     "max_recipe_stages": 6,
-    "max_step_stages": 12,
+    "max_step_stages": 13,
     "max_upscale_prefix_stages": 4,
     "max_video_upscale_prefix_stages": 3,
     "multi_fix_feature": "image_multi_fix",
@@ -34,6 +34,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Clean up audio",
+      "mask_edits_detection": false,
       "media": [
         "video"
       ],
@@ -77,6 +78,7 @@
       "in_recipe_stages": true,
       "is_fix_stage": true,
       "label": "Blur",
+      "mask_edits_detection": false,
       "media": [
         "image",
         "video"
@@ -121,6 +123,7 @@
       "in_recipe_stages": true,
       "is_fix_stage": true,
       "label": "JPEG artifacts",
+      "mask_edits_detection": false,
       "media": [
         "image",
         "video"
@@ -165,6 +168,7 @@
       "in_recipe_stages": true,
       "is_fix_stage": true,
       "label": "Noise",
+      "mask_edits_detection": false,
       "media": [
         "image",
         "video"
@@ -209,6 +213,7 @@
       "in_recipe_stages": true,
       "is_fix_stage": true,
       "label": "Colour",
+      "mask_edits_detection": false,
       "media": [
         "image",
         "video"
@@ -238,6 +243,7 @@
       "in_recipe_stages": true,
       "is_fix_stage": false,
       "label": "Restore",
+      "mask_edits_detection": false,
       "media": [
         "image",
         "video"
@@ -267,6 +273,7 @@
       "in_recipe_stages": true,
       "is_fix_stage": false,
       "label": "Upscale",
+      "mask_edits_detection": false,
       "media": [
         "image",
         "video"
@@ -325,6 +332,7 @@
       "in_recipe_stages": true,
       "is_fix_stage": false,
       "label": "Video",
+      "mask_edits_detection": false,
       "media": [
         "video"
       ],
@@ -410,6 +418,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Edit",
+      "mask_edits_detection": false,
       "media": [
         "image"
       ],
@@ -485,6 +494,7 @@
       "in_recipe_stages": true,
       "is_fix_stage": false,
       "label": "Faces",
+      "mask_edits_detection": false,
       "media": [
         "image",
         "video"
@@ -543,6 +553,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "De-flicker",
+      "mask_edits_detection": false,
       "media": [
         "video"
       ],
@@ -600,6 +611,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Frame interpolation",
+      "mask_edits_detection": false,
       "media": [
         "video"
       ],
@@ -680,6 +692,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Deinterlace",
+      "mask_edits_detection": false,
       "media": [
         "video"
       ],
@@ -746,6 +759,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Stabilise",
+      "mask_edits_detection": false,
       "media": [
         "video"
       ],
@@ -793,6 +807,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Remove objects",
+      "mask_edits_detection": false,
       "media": [
         "image"
       ],
@@ -869,6 +884,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Dust & scratches",
+      "mask_edits_detection": false,
       "media": [
         "image"
       ],
@@ -897,6 +913,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Reflections",
+      "mask_edits_detection": false,
       "media": [
         "image"
       ],
@@ -925,6 +942,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Low light",
+      "mask_edits_detection": false,
       "media": [
         "image"
       ],
@@ -968,6 +986,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Remove background",
+      "mask_edits_detection": false,
       "media": [
         "image"
       ],
@@ -996,6 +1015,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Dehalo",
+      "mask_edits_detection": false,
       "media": [
         "image",
         "video"
@@ -1040,6 +1060,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Natural sharpen",
+      "mask_edits_detection": false,
       "media": [
         "image",
         "video"
@@ -1084,6 +1105,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Temporal denoise",
+      "mask_edits_detection": false,
       "media": [
         "video"
       ],
@@ -1122,11 +1144,84 @@
       "dev_only": false,
       "fix_chip_order": null,
       "fix_kind": null,
+      "id": "text",
+      "in_image_pipeline": true,
+      "in_recipe_stages": false,
+      "is_fix_stage": false,
+      "label": "Text",
+      "mask_edits_detection": true,
+      "media": [
+        "image"
+      ],
+      "model_task": null,
+      "native_bundle": false,
+      "needs_model": false,
+      "order": 2,
+      "output_alpha": false,
+      "parameters": [
+        {
+          "choices": [],
+          "default": 1.0,
+          "int_choices": [],
+          "kind": "number",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "name": "text_strength",
+          "nullable": false,
+          "required": false,
+          "ui_default": null,
+          "ui_maximum": null,
+          "ui_minimum": null
+        },
+        {
+          "choices": [],
+          "default": 0.5,
+          "int_choices": [],
+          "kind": "number",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "name": "text_sensitivity",
+          "nullable": false,
+          "required": false,
+          "ui_default": null,
+          "ui_maximum": null,
+          "ui_minimum": null
+        },
+        {
+          "choices": [],
+          "default": 2,
+          "int_choices": [],
+          "kind": "int",
+          "maximum": 32,
+          "minimum": 0,
+          "name": "text_grow",
+          "nullable": false,
+          "required": false,
+          "ui_default": null,
+          "ui_maximum": null,
+          "ui_minimum": null
+        }
+      ],
+      "phase": "grade",
+      "required_feature": "image_text",
+      "requires_mask": false,
+      "role": null,
+      "row_label": "",
+      "short_name": "",
+      "stage_kind": null,
+      "stage_label": "Restoring text",
+      "supports_mask": true
+    },
+    {
+      "dev_only": false,
+      "fix_chip_order": null,
+      "fix_kind": null,
       "id": "grain",
       "in_image_pipeline": true,
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "Film grain",
+      "mask_edits_detection": false,
       "media": [
         "image",
         "video"
@@ -1213,6 +1308,7 @@
       "in_recipe_stages": false,
       "is_fix_stage": false,
       "label": "SDR to HDR",
+      "mask_edits_detection": false,
       "media": [
         "video"
       ],

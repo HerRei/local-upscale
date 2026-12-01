@@ -118,8 +118,8 @@ describe('step registry', () => {
     expect(grain.required_feature).toBe('film_grain');
     expect(STEPS.filter((step) => step.dev_only)).toEqual([]);
     // grain, temporal denoise, deinterlace, stabilise, remove, repair, dereflect, lowlight,
-    // remove_background, dehalo, sharpen and sdr_to_hdr.
-    expect(STEP_LIMITS.max_step_stages).toBe(12);
+    // remove_background, dehalo, sharpen, sdr_to_hdr and text.
+    expect(STEP_LIMITS.max_step_stages).toBe(13);
     expect(stepStage('temporal_denoise')!.placement).toBe('before_fixes');
     expect(stepStage('temporal_denoise')!.step.media).toEqual(['video']);
     for (const id of ['upscale', 'noise', 'face_restore', 'deflicker', 'edit', 'missing']) {
