@@ -188,7 +188,13 @@ frames in part). Motion is measured with OpenCV's DIS optical flow on a grey cop
 against what two frames of the same surface differ by through noise alone), and a pixel that
 motion could not follow keeps its own value. The noise level comes from the frames
 themselves: the lower part of the spread of the differences between aligned frames,
-smoothed over the clip. The step runs on the decoded frames after Scan and Stabilise and
+smoothed over each shot (a cut starts a new level), taken from the nearest neighbour that is not
+the same picture as the frame: a repeated frame (24 to 30 fps conversion, a screen capture)
+shows no noise to measure and adds nothing to the average, so it is left out. A cut is a
+fall of the correlation of two 32 x 24 grey copies below 0.5 (a flat frame: a mean difference
+above 40). Where the frames have times, a neighbour's distance is its time apart in usual frame
+intervals, so a pause or dropped frames count as the time they take. Frames with a side under
+16 px are handed back unchanged. The step runs on the decoded frames after Scan and Stabilise and
 before added frames, Colour, the fixes and the main model, so the fixes see the cleaned
 frame; a cut or a new frame size starts a new shot. It works on 8-bit frames and is refused
 with HDR preservation. The preview patch leaves it out: it needs neighbouring frames.

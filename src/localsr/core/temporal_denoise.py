@@ -23,14 +23,13 @@ aligned frames), so there is no noise profile to build.
 
 from __future__ import annotations
 
+import statistics
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
 
 import cv2
 import numpy as np
-
-from .video_colour import _cut_luma
 
 if TYPE_CHECKING:
     from .video_chain import StreamFrame, VideoStepContext, VideoStreamStage
@@ -60,6 +59,18 @@ NOISE_CEILING = 40.0
 # Share of the previous frame's measured level kept: the level of a clip changes slowly, and
 # one frame's measurement is noisy.
 NOISE_MEMORY = 0.6
+# Frames with a side below this are handed back as they are: the motion search needs room.
+MIN_EDGE = 16
+# A cut: the frame is compared with the one before it on a 32 x 24 copy of the grey frames. Two
+# frames of one shot stay correlated through motion, noise and a change of brightness (measured:
+# 0.93 and up on real clips, 0.96 on the moving-object test, 1.0 on a flash and a fade); two
+# unrelated scenes are not (measured on synthetic scenes of the same tonal range: -0.16 to 0.22
+# at a mean difference of only 15 to 21 grey levels, which is why the mean difference of
+# video_colour's cut test, set for another scale, never saw them). Flat frames (a fade to black)
+# have no correlation to speak of and fall back on the mean difference.
+CUT_CORRELATION = 0.5
+CUT_FLAT_STD = 2.0
+CUT_FLAT_DIFFERENCE = 40.0
 # For n ~ N(0, 2 s^2) (the difference of two frames of the same surface), the 40th percentile of
 # |n| is 0.5244 * sqrt(2) * s. The lower part of the spread is used, so a moving edge the flow
 # missed does not raise the measured level.
@@ -73,6 +84,8 @@ class _Entry:
     rgb: np.ndarray
     grey: np.ndarray
     shot: int
+    # Presentation time in seconds, when the caller has it.
+    time: float | None = None
 
 
 def radius_for(strength: int) -> int:
@@ -100,6 +113,21 @@ def flow_grey(rgb: np.ndarray) -> np.ndarray:
             interpolation=cv2.INTER_AREA,
         )
     return cv2.GaussianBlur(grey, (0, 0), 1.2)
+
+
+def is_cut(previous: np.ndarray, current: np.ndarray) -> bool:
+    """Whether ``current`` starts a new shot, from the two grey frames (``flow_grey``)."""
+    small = [
+        cv2.resize(grey, (32, 24), interpolation=cv2.INTER_AREA).astype(np.float32)
+        for grey in (previous, current)
+    ]
+    difference = float(np.abs(small[0] - small[1]).mean())
+    centred = [grey - grey.mean() for grey in small]
+    spread = [float(np.sqrt((grey**2).mean())) for grey in centred]
+    if min(spread) < CUT_FLAT_STD:
+        return difference > CUT_FLAT_DIFFERENCE
+    correlation = float((centred[0] * centred[1]).mean() / (spread[0] * spread[1]))
+    return correlation < CUT_CORRELATION
 
 
 def _flow(source: np.ndarray, target: np.ndarray, size: tuple[int, int]) -> np.ndarray:
@@ -162,16 +190,29 @@ def _denoise_one(
     """The frame averaged with its aligned neighbours (each with its distance in frames), and the
     noise level to carry on."""
     height, width = entry.rgb.shape[:2]
+    if min(height, width) < MIN_EDGE:
+        return entry.rgb, noise
     grid = np.meshgrid(np.arange(width, dtype=np.float32), np.arange(height, dtype=np.float32))
+    # A neighbour that is the very same picture (footage with repeated frames: 24 to 30 fps
+    # conversion, 12 fps drawn at 24, a screen capture) carries the frame's own noise: it adds
+    # nothing to the average, shows no noise to measure, and counted in full it would hold the
+    # frame's own weight up against the real neighbours.
+    distinct: list[tuple[_Entry, int]] = []
+    for other, distance in neighbours:
+        same_as = [entry.rgb, *(kept.rgb for kept, _ in distinct)]
+        if not any(np.array_equal(other.rgb, picture) for picture in same_as):
+            distinct.append((other, distance))
     aligned: list[np.ndarray] = []
-    for other, _distance in neighbours:
+    for other, _distance in distinct:
         if check_cancelled is not None:
             check_cancelled()
         flow = _flow(entry.grey, other.grey, (width, height))
         aligned.append(_align(other.rgb, flow, grid))
     if not aligned:
         return entry.rgb, noise
-    # The nearest neighbour is the best aligned, so the noise is measured on it.
+    neighbours = distinct
+    # The nearest neighbour that is another picture is the best aligned, so the noise is
+    # measured on it.
     nearest = min(range(len(neighbours)), key=lambda index: neighbours[index][1])
     measured = measure_noise(entry.rgb, aligned[nearest])
     measured = min(max(measured, NOISE_FLOOR), NOISE_CEILING)
@@ -194,8 +235,13 @@ def temporal_denoise_frames(
     *,
     strength: int,
     check_cancelled: Callable[[], None] | None = None,
+    time_of: Callable[[K], float | None] | None = None,
 ) -> Iterator[tuple[K, np.ndarray]]:
     """Denoise ``(key, pixels)`` pairs (8-bit RGB) in order, yielding each key with its pixels.
+
+    With ``time_of`` (a key's presentation time in seconds) a neighbour's distance is its time
+    apart in units of the clip's usual frame interval, not its place in the list: a frame after a
+    pause or a dropped frame (variable frame rate, a screen capture) is as far as it is in time.
 
     A frame leaves once ``radius_for(strength)`` frames of its shot have arrived after it, or
     when its shot ends, so the stream lags by that many frames and holds at most twice that
@@ -207,21 +253,38 @@ def temporal_denoise_frames(
     # Index in `buffer` of the next frame to leave.
     ready = 0
     shot = 0
-    noise: float | None = None
+    # The noise level of each shot still in the buffer: the frames of a shot that ended leave
+    # after the first frames of the next one have arrived, and must not hand their level on.
+    levels: dict[int, float] = {}
+    # The gaps between consecutive frames seen so far (seconds), for the usual frame interval.
+    gaps: list[float] = []
+
+    def distance(index: int, other: int) -> int:
+        a, b = buffer[index].time, buffer[other].time
+        if a is None or b is None or not gaps:
+            return abs(index - other)
+        return max(1, round(abs(a - b) / statistics.median(gaps)))
 
     def leave(index: int) -> tuple[K, np.ndarray]:
-        nonlocal noise
         entry = buffer[index]
         if strength <= 0:
             return entry.key, entry.rgb  # type: ignore[return-value]
         neighbours = [
-            (buffer[j], abs(j - index))
+            (buffer[j], distance(index, j))
             for j in range(max(0, index - radius), min(len(buffer), index + radius + 1))
-            if j != index and buffer[j].shot == entry.shot
+            if j != index and buffer[j].shot == entry.shot and distance(index, j) <= radius
         ]
-        rgb, noise = _denoise_one(
-            entry, neighbours, strength=strength, noise=noise, check_cancelled=check_cancelled
+        rgb, level = _denoise_one(
+            entry,
+            neighbours,
+            strength=strength,
+            noise=levels.get(entry.shot),
+            check_cancelled=check_cancelled,
         )
+        if level is not None:
+            levels[entry.shot] = level
+        for old in [number for number in levels if number < buffer[0].shot]:
+            del levels[old]
         return entry.key, rgb  # type: ignore[return-value]
 
     def drain(final: bool) -> Iterator[tuple[K, np.ndarray]]:
@@ -247,11 +310,15 @@ def temporal_denoise_frames(
             raise ValueError("Temporal denoise works on 8-bit frames.")
         grey = flow_grey(rgb) if strength > 0 else np.zeros((1, 1), dtype=np.uint8)
         if previous is not None and (
-            rgb.shape != previous.rgb.shape or (strength > 0 and _cut_luma(previous.grey, grey))
+            rgb.shape != previous.rgb.shape or (strength > 0 and is_cut(previous.grey, grey))
         ):
             shot += 1
-            noise = None
-        previous = _Entry(key, rgb, grey, shot)
+        time = time_of(key) if time_of is not None else None
+        if previous is not None and time is not None and previous.time is not None:
+            if time > previous.time:
+                gaps.append(time - previous.time)
+                del gaps[:-64]
+        previous = _Entry(key, rgb, grey, shot, time)
         buffer.append(previous)
         yield from drain(False)
     yield from drain(True)
@@ -267,7 +334,10 @@ def build_temporal_denoise_stage(
     def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
         pairs = ((item, item.frame.rgb) for item in frames)
         for item, rgb in temporal_denoise_frames(
-            pairs, strength=strength, check_cancelled=ctx.check_cancelled
+            pairs,
+            strength=strength,
+            check_cancelled=ctx.check_cancelled,
+            time_of=lambda item: float(item.frame.timestamp),
         ):
             yield item.with_pixels(rgb) if rgb is not item.frame.rgb else item
 

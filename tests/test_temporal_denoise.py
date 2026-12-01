@@ -171,16 +171,139 @@ def test_a_moving_object_is_followed_not_smeared():
     )
 
 
-def test_a_cut_is_never_averaged_across():
+def spy_on_filter(monkeypatch):
+    """Record what the filter is given for each frame: (shot, noise level carried in, the shots
+    of its neighbours, their distances)."""
+    from localsr.core import temporal_denoise
+
+    seen = []
+    real = temporal_denoise._denoise_one
+
+    def spy(entry, neighbours, *, strength, noise, check_cancelled):
+        seen.append(
+            (entry.shot, noise, [n.shot for n, _ in neighbours], [d for _, d in neighbours])
+        )
+        return real(
+            entry, neighbours, strength=strength, noise=noise, check_cancelled=check_cancelled
+        )
+
+    monkeypatch.setattr(temporal_denoise, "_denoise_one", spy)
+    return seen
+
+
+def test_a_cut_is_never_averaged_across(monkeypatch):
+    seen = spy_on_filter(monkeypatch)
     first = scene(seed=11)
     second = 255 - scene(seed=12)
     frames = [with_noise(first, 8, i) for i in range(5)] + [
         with_noise(second, 8, 9 + i) for i in range(5)
     ]
     out = denoised(frames, 75)
-    # The frame right after the cut stays near its own shot: nothing of the first scene.
+    # The cut is found (this used to pass without the detection ever firing) ...
+    assert [shot for shot, *_ in seen] == [0] * 5 + [1] * 5
+    # ... no frame is given a neighbour of the other shot ...
+    assert all(set(shots) <= {shot} for shot, _noise, shots, _ in seen)
+    # ... and the frame right after the cut stays near its own shot: nothing of the first scene.
     assert error([out[5]], [second]) < error([out[5]], [first]) / 20
     assert error([out[4]], [first]) < error([out[4]], [second]) / 20
+
+
+def test_a_cut_between_scenes_of_one_tonal_range_is_found_and_a_shot_is_not_cut():
+    from localsr.core.temporal_denoise import flow_grey, is_cut
+
+    def grey(frame):
+        return flow_grey(frame)
+
+    base = scene()
+    # Unrelated scenes of the same tonal range differ by only 15 to 21 grey levels on average:
+    # the mean difference of video_colour's cut test (90, or 35 with a histogram) never saw them.
+    for seed in range(20, 30, 2):
+        a, b = with_noise(scene(seed=seed), 8, 1), with_noise(scene(seed=seed + 1), 8, 2)
+        assert is_cut(grey(a), grey(b)), seed
+    assert is_cut(
+        grey(with_noise(scene(seed=11), 8, 1)), grey(with_noise(255 - scene(seed=12), 8, 2))
+    )
+    # The same shot: noise, a moving object, a pan, a flash and a fade are not cuts.
+    assert not is_cut(grey(with_noise(base, 10, 1)), grey(with_noise(base, 10, 2)))
+    assert not is_cut(
+        grey(with_noise(moving_square(2), 8, 1)), grey(with_noise(moving_square(3), 8, 2))
+    )
+    assert not is_cut(grey(base), grey(np.roll(base, 6, axis=1)))
+    assert not is_cut(
+        grey(base), grey(np.clip(base.astype(np.float32) * 1.5, 0, 255).astype(np.uint8))
+    )
+    assert not is_cut(grey(base), grey((base * 0.5).astype(np.uint8)))
+    # A flat frame has no correlation to speak of: a black frame then a scene is a cut, two
+    # black frames are not.
+    black = np.zeros_like(base)
+    assert is_cut(grey(black), grey(base)) and not is_cut(grey(black), grey(black))
+
+
+def test_a_cut_does_not_hand_the_noise_level_to_the_next_shot(monkeypatch):
+    seen = spy_on_filter(monkeypatch)
+    loud = [with_noise(scene(seed=11), 25, i) for i in range(6)]
+    quiet = [with_noise(255 - scene(seed=12), 1, 20 + i) for i in range(6)]
+    denoised(loud + quiet, 75)
+    # Frames of the first shot leave after the second shot's first frames have arrived; their
+    # level (about 25) used to be written over the new shot's, and decayed over its first frames.
+    first_of_quiet = next(noise for shot, noise, *_ in seen if shot == 1)
+    assert first_of_quiet is None
+    assert all(noise < 5 for shot, noise, *_ in seen if shot == 1 and noise is not None)
+    assert all(noise > 15 for shot, noise, *_ in seen if shot == 0 and noise is not None)
+
+
+def test_repeated_frames_do_not_stop_the_noise_from_being_measured_or_removed():
+    clean = scene()
+    noisy = [with_noise(clean, 10, seed) for seed in range(10)]
+    twice = [frame for frame in noisy for _ in range(2)]
+    plain = denoised(noisy, 75)
+    out = denoised(twice, 75)
+    middle = slice(4, 16)
+    before = error(twice[middle], [clean] * 12)
+    after = error(out[middle], [clean] * 12)
+    # Measured: 99.8 -> 85.7 before the fix (the repeat had no noise to measure, the level fell
+    # to its floor and no real neighbour counted), 20.1 after; the same ten frames without
+    # repeats give 11.9. The margin: a fifth of the noise, and within twice the plain clip.
+    assert after < before * 0.3, (before, after)
+    assert after < 2.0 * error(plain[2:8], [clean] * 6), after
+    # A clip that is all one repeated picture is handed back untouched.
+    still = [noisy[0]] * 6
+    assert all(np.array_equal(a, b) for a, b in zip(denoised(still, 75), still, strict=True))
+
+
+@pytest.mark.parametrize("size", [(4, 4), (8, 8), (8, 40), (15, 15), (15, 64)])
+def test_tiny_frames_pass_through_instead_of_crashing(size):
+    rng = np.random.default_rng(1)
+    frames = [rng.integers(60, 200, (*size, 3)).astype(np.uint8) for _ in range(5)]
+    out = denoised(frames, 75)
+    assert all(a is b or np.array_equal(a, b) for a, b in zip(out, frames, strict=True))
+    # One side of 16 is enough for the motion search.
+    ok = [with_noise(scene(16, 16), 8, i) for i in range(4)]
+    assert [f.shape for f in denoised(ok, 75)] == [f.shape for f in ok]
+
+
+def test_neighbours_are_picked_by_time_when_the_frames_have_it(monkeypatch):
+    seen = spy_on_filter(monkeypatch)
+    frames = [with_noise(scene(), 8, i) for i in range(10)]
+    # 25 fps, then a two second pause after frame 4, and a dropped frame after frame 7.
+    times = [0.04 * i for i in range(5)] + [2.16 + 0.04 * i for i in range(3)] + [2.4, 2.44]
+    pairs = temporal_denoise_frames(
+        ((t, f) for t, f in zip(times, frames, strict=True)),
+        strength=75,
+        time_of=lambda t: t,
+    )
+    assert len(list(pairs)) == 10
+    # The frame after the pause (index 5) has nothing from before it: those are 50 frames away
+    # in time, not 1 to 3 in the list; nor has the frame before the pause anything from after
+    # it. Frame 8 follows a gap of four frame intervals (three dropped frames): it is as far
+    # from frame 7 as that.
+    by_frame = {i: sorted(distances) for i, (_s, _n, _shots, distances) in enumerate(seen)}
+    assert by_frame[5] == [1, 2] and by_frame[4] == [1, 2, 3]
+    assert by_frame[7] == [1, 2] and by_frame[8] == [1]
+    # Without times the same clip counts places in the list.
+    seen.clear()
+    list(temporal_denoise_frames(((i, f) for i, f in enumerate(frames)), strength=75))
+    assert sorted(seen[5][3]) == [1, 1, 2, 2, 3, 3]
 
 
 def test_a_new_frame_size_starts_a_new_shot():
