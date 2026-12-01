@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { answer, refuse } from './fake-host';
-import { withOutputs } from './fixtures';
+import { answer, hostCalls, refuse } from './fake-host';
+import { webpTooBig, withOutputs } from './fixtures';
 
 // The host refuses a command (an unsupported file, a queue that just became busy). The
 // window says so in a dialog instead of doing nothing.
@@ -60,5 +60,65 @@ test.describe('an engine the host gave up on', () => {
     await page.getByRole('button', { name: 'Try again' }).click();
     await expect(page.getByRole('dialog')).toContainText('Could not restart the engine');
     await expect(page.getByRole('dialog')).toContainText('not waiting to be tried again');
+  });
+});
+
+// A size the output format cannot store is refused where it is typed, before the host is asked.
+test.describe('a size the output format cannot store', () => {
+  const limit = 'A WebP image holds at most 16383 pixels on a side.';
+
+  test('is refused in the Custom popover and never reaches the host', async ({ page }) => {
+    await openApp(page, webpTooBig);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('radio', { name: 'Custom' }).click();
+    const field = page.getByRole('textbox', { name: 'Long edge' });
+    await field.fill('20000');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('status').filter({ hasText: limit })).toHaveText(
+      `${limit} Choose a smaller size or another format.`,
+    );
+    await expect(field).toHaveAttribute('aria-invalid', 'true');
+    await expect(field).toHaveValue('20000');
+    const saved = await hostCalls(page, 'save_settings');
+    expect(
+      saved.some(
+        (call) =>
+          (call.args as { settings: { target_size?: { pixels?: number } } }).settings.target_size
+            ?.pixels === 20_000,
+      ),
+    ).toBe(false);
+    // The first press wrote what the format can store, and a number it can store is taken.
+    await field.fill('16000');
+    await page.keyboard.press('Enter');
+    await expect(field).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  test('a factor that makes the photo too large says so in the foot and still starts', async ({
+    page,
+  }) => {
+    await openApp(page, webpTooBig);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await expect(page.locator('.panel-foot .inline-warning')).toHaveText(
+      '4× makes this photo 24000 px wide. A WebP image holds at most 16383 pixels on a side.',
+    );
+    await expect(page.locator('.status-actions button.primary.start')).toBeEnabled();
+    await page.getByRole('radio', { name: '2×' }).click();
+    await expect(page.locator('.panel-foot .inline-warning')).toHaveCount(0);
+  });
+
+  test('the Format list disables WebP and reads its limit', async ({ page }) => {
+    await openApp(page, {
+      ...webpTooBig,
+      settings: { ...webpTooBig.settings, output_format: 'png' },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    const webp = page.locator('#format option[value="webp"]');
+    await expect(webp).toHaveText('WebP · up to 16383 px');
+    await expect(webp).toBeDisabled();
+    await expect(page.locator('#format option[value="jpg"]')).toBeEnabled();
   });
 });

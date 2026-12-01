@@ -7,6 +7,7 @@
   import type { ViewerBackground } from './lib/viewerBackground';
   import VideoTransport from './VideoTransport.svelte';
   import { commonDuration, synchronizationDecision } from './lib/video-sync';
+  import { moveHandle, setIn, setOut, type SectionRange } from './lib/videoSection';
   import {
     clampPan,
     comparisonGeometry,
@@ -34,6 +35,23 @@
   export let keptSeconds = 0;
   export let viewerBackground: ViewerBackground = 'checker';
   export let setViewerBackground: (value: ViewerBackground) => void = () => {};
+
+  /**
+   * The section the preview runs (seconds), drawn on the timeline. Playback loops inside it. The
+   * frame rate of the source snaps its ends; the pane keeps the range and hears every change.
+   */
+  export let section: SectionRange | null = null;
+  export let sectionFps = 0;
+  export let onSectionChange: (range: SectionRange) => void = () => {};
+  /**
+   * The result is the clip of a section: the original is the whole video, and its time is the
+   * clip's plus this many seconds. The clip plays over and over, starting by itself.
+   */
+  export let originalOffset = 0;
+  export let loops = false;
+  /** Where the player starts once it knows its length (seconds), and how fast: a player that comes back. */
+  export let startTime = 0;
+  export let startRate = 1;
 
   const RATES = [0.5, 1, 1.5, 2];
 
@@ -261,13 +279,24 @@
     const source = original ?? enhanced;
     frameWidth = source.videoWidth || 0;
     frameHeight = source.videoHeight || 0;
+    // The original starts where the clip's part of it does.
+    if (original && originalOffset > 0) original.currentTime = originalOffset;
     updateDuration();
   }
 
+  let started = false;
   function updateDuration(): void {
-    const common = commonDuration(original?.duration ?? 0, enhanced?.duration ?? 0);
+    const common = commonDuration(
+      original ? Math.max(0, (original.duration || 0) - originalOffset) : 0,
+      enhanced?.duration ?? 0,
+    );
     duration =
       keptDuration > 0 && common > 0 ? Math.min(common, keptDuration) : common || keptDuration;
+    if (!started && duration > 0 && (startTime > 0 || startRate !== 1)) {
+      started = true;
+      setRate(startRate);
+      if (startTime > 0) seek(startTime);
+    }
   }
   $: if (keptDuration >= 0 && (originalLoaded || enhancedLoaded)) updateDuration();
 
@@ -281,6 +310,10 @@
         return;
       }
       if (duration > 0 && currentTime >= duration - 0.02) seek(0);
+      // Playing from outside the section, or from its end, starts at its start.
+      if (section && (currentTime < section.start || currentTime >= section.end - 0.02)) {
+        seek(section.start);
+      }
       if (original) original.playbackRate = playbackRate;
       enhanced.playbackRate = playbackRate;
       await Promise.all([original?.play(), enhanced.play()]);
@@ -296,7 +329,8 @@
   function seek(seconds: number): void {
     const target = Math.max(0, Math.min(duration || 0, seconds));
     currentTime = target;
-    if (original) original.currentTime = Math.min(target, finiteDuration(original));
+    if (original)
+      original.currentTime = Math.min(target + originalOffset, finiteDuration(original));
     if (enhanced) enhanced.currentTime = Math.min(target, finiteDuration(enhanced));
   }
 
@@ -329,13 +363,111 @@
     if (!original) return;
     const decision = synchronizationDecision(
       enhanced.currentTime,
-      original.currentTime,
+      original.currentTime - originalOffset,
       enhanced.paused,
       playbackRate,
     );
     if (decision.seekTo !== null)
-      original.currentTime = Math.min(decision.seekTo, finiteDuration(original));
+      original.currentTime = Math.min(decision.seekTo + originalOffset, finiteDuration(original));
     original.playbackRate = decision.playbackRate;
+  }
+
+  /** What the pane remembers when it opens the section: where the player is and how fast. */
+  export function playerState(): { time: number; rate: number; duration: number } {
+    return { time: liveTime(), rate: playbackRate, duration };
+  }
+
+  /** The time the video element has now; `currentTime` follows it a few times a second. */
+  function liveTime(): number {
+    const now = enhanced?.currentTime;
+    return typeof now === 'number' && Number.isFinite(now) ? now : currentTime;
+  }
+
+  /** The time of the frame the player shows, on the source's frame grid. */
+  export function frameTime(): number {
+    const time = liveTime();
+    return sectionFps > 0
+      ? Math.floor(time * sectionFps + 1e-6) / sectionFps
+      : Math.round(time * 100) / 100;
+  }
+
+  export function pausePlayer(): void {
+    enhanced?.pause();
+    original?.pause();
+    playing = false;
+  }
+
+  export function goTo(seconds: number): void {
+    seek(seconds);
+  }
+
+  export function setRate(rate: number): void {
+    playbackRate = rate;
+    if (original) original.playbackRate = rate;
+    if (enhanced) enhanced.playbackRate = rate;
+  }
+
+  function sectionHandle(handle: 'start' | 'end', range: SectionRange): void {
+    onSectionChange(range);
+    // The middle of the frame that starts (or follows) the end, so the picture is that frame.
+    seek(range[handle] + (sectionFps > 0 ? 0.5 / sectionFps : 0));
+  }
+
+  /** I and O: the end at the frame the player shows. */
+  export function markSection(handle: 'start' | 'end'): void {
+    if (!section || !(duration > 0)) return;
+    const time = frameTime();
+    onSectionChange(
+      handle === 'start'
+        ? setIn(section, time, duration, sectionFps)
+        : setOut(section, time, duration, sectionFps),
+    );
+  }
+
+  /** Shift+I and Shift+O: the player goes to an end. */
+  export function jumpToSection(handle: 'start' | 'end'): void {
+    if (section) seek(section[handle]);
+  }
+
+  /** A handle dragged: the range follows and the picture shows that frame. */
+  function dragSection(handle: 'start' | 'end', time: number): void {
+    if (!section || !(duration > 0)) return;
+    sectionHandle(
+      handle,
+      handle === 'start'
+        ? setIn(section, time, duration, sectionFps)
+        : setOut(section, time, duration, sectionFps),
+    );
+  }
+
+  function stepSection(handle: 'start' | 'end', direction: -1 | 1, by: 'frame' | 'second'): void {
+    if (!section || !(duration > 0)) return;
+    sectionHandle(handle, moveHandle(section, handle, direction, by, duration, sectionFps));
+  }
+
+  // Playback stays inside the section: at its end it goes back to its start and plays on.
+  let watching = 0;
+  $: if (section && playing && !watching) watching = requestAnimationFrame(watchSection);
+  function watchSection(): void {
+    watching = 0;
+    if (!section || !playing || !enhanced) return;
+    if (enhanced.currentTime >= section.end - 0.001 || enhanced.currentTime < section.start - 0.5) {
+      seek(section.start);
+    }
+    watching = requestAnimationFrame(watchSection);
+  }
+
+  /** A clip starts by itself; a browser that refuses leaves it paused, without an error. */
+  async function startLoop(): Promise<void> {
+    try {
+      if (original) original.playbackRate = playbackRate;
+      await Promise.all([original?.play(), enhanced.play()]);
+      playing = true;
+    } catch {
+      original?.pause();
+      enhanced.pause();
+      playing = false;
+    }
   }
 
   function nextRate(): void {
@@ -373,6 +505,7 @@
   });
 
   onDestroy(() => {
+    if (watching) cancelAnimationFrame(watching);
     for (const video of [original, enhanced]) {
       if (!video) continue;
       video.pause();
@@ -434,11 +567,19 @@
           playsinline
           preload="auto"
           on:loadedmetadata={single ? originalMetadata : updateDuration}
-          on:loadeddata={() => (enhancedLoaded = true)}
+          on:loadeddata={() => {
+            enhancedLoaded = true;
+            if (loops) void startLoop();
+          }}
           on:timeupdate={updateTime}
           on:ended={() => {
             playing = false;
             original?.pause();
+            // A section that reaches the end of the video, and a clip, loop from their start.
+            if (section || loops) {
+              seek(section?.start ?? 0);
+              void togglePlayback();
+            }
           }}
           on:pause={() => {
             // Also when paused from outside, such as the keyboard's media keys.
@@ -487,6 +628,10 @@
       frames={frameCount}
       frame={frameIndex}
       {seekFrame}
+      {section}
+      onSectionDrag={dragSection}
+      onSectionStep={stepSection}
+      onSectionSet={markSection}
     />
     <div class="zoom-hud" class:shown={pointerOver} role="group" aria-label="Video zoom">
       <button

@@ -8,6 +8,8 @@ import type {
   EngineCatalogEntry,
   EngineDownloadStatus,
   FixKind,
+  FoundMark,
+  FoundSummary,
   IntegrationStatus,
   LaunchIntent,
   ModelMoveProgress,
@@ -146,12 +148,34 @@ export const addMedia = (paths: string[], replace: boolean): Promise<void> =>
 export const selectMedia = (id: string): Promise<void> => invoke('select_media', { id });
 export const removeMedia = (id: string): Promise<void> => invoke('remove_media', { id });
 export const clearMedia = (): Promise<void> => invoke('clear_media');
-/** The strokes of Dust & scratches the host keeps for a photo. */
+/** Looks for the dust and scratches of a photo by itself; the marks are kept apart from the paint. */
+export const findMarks = (mediaId: string, sensitivity: number): Promise<FoundSummary> =>
+  invoke('find_marks', { mediaId, sensitivity });
+/** Stops the searches that run; each answers as failed with `Stopped.`. */
+export const cancelFindMarks = (): Promise<void> => invoke('cancel_find_marks');
+/** Takes the found marks off a photo and leaves the person's own paint. */
+export const clearFoundMarks = (mediaId: string): Promise<void> =>
+  invoke('clear_found_marks', { mediaId });
+/** The boxes of the marks found on a photo, top to bottom. */
+export const getFoundMarks = (mediaId: string): Promise<FoundMark[]> =>
+  invoke('get_found_marks', { mediaId });
+/** The found marks as a PNG data URL (white where a mark is), or null for a photo without. */
+export const getFoundMask = (mediaId: string): Promise<string | null> =>
+  invoke('get_found_mask', { mediaId });
+/** The strokes the host keeps for a photo under one painted step (`repair`, `remove`, an area). */
+export const getStepStrokes = (mediaId: string, step: string): Promise<RepairStroke[]> =>
+  invoke('get_step_strokes', { mediaId, step });
+/** Replaces a photo's whole list of strokes for one step; the host counts its marks and draws its mask. */
+export const setStepStrokes = (
+  mediaId: string,
+  step: string,
+  strokes: RepairStroke[],
+): Promise<void> => invoke('set_step_strokes', { mediaId, step, strokes });
+/** The strokes of Dust & scratches. */
 export const getRepairStrokes = (mediaId: string): Promise<RepairStroke[]> =>
-  invoke('get_repair_strokes', { mediaId });
-/** Replaces a photo's whole list of strokes; the host counts its marks and draws its mask. */
+  getStepStrokes(mediaId, 'repair');
 export const setRepairStrokes = (mediaId: string, strokes: RepairStroke[]): Promise<void> =>
-  invoke('set_repair_strokes', { mediaId, strokes });
+  setStepStrokes(mediaId, 'repair', strokes);
 export const clearResults = (): Promise<void> => invoke('clear_results');
 export const saveSettings = (settings: UiSettings): Promise<void> =>
   invoke('save_settings', { settings });
@@ -494,6 +518,15 @@ export const importCatalogModel = (
 ): Promise<void> => invoke('import_catalog_model', { modelId, sourcePath, acceptedTerms });
 export const saveRecipe = (recipe: Recipe): Promise<void> => invoke('save_recipe', { recipe });
 export const deleteRecipe = (id: string): Promise<void> => invoke('delete_recipe', { id });
+/**
+ * Opens a numbered PNG or TIFF sequence as one video, in the host's own dialog: a folder, or
+ * (with `firstFrame`) its first frame.
+ */
+export const importImageSequence = (firstFrame: boolean): Promise<void> =>
+  invoke('import_image_sequence', { firstFrame });
+/** Sets the rate of an image sequence; `null` takes the override off, back to the sequence's own. */
+export const setImageSequenceFps = (mediaId: string, fps: number | null): Promise<void> =>
+  invoke('set_image_sequence_fps', { mediaId, fps });
 export const openResult = (path: string): Promise<void> => invoke('open_result', { path });
 export const revealResult = (path: string): Promise<void> => invoke('reveal_result', { path });
 /** Adds a finished result as an input and selects it; the host checks the path like Reveal does. */

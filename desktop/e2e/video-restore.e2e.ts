@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { hostCalls } from './fake-host';
+import { noisyClip, ntsc, sequence, tape } from './fixtures';
 
 const fix = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
@@ -158,4 +159,131 @@ test('video Same size with nothing picked disables Start until a fix or video op
   await fix(page, 'Blur').click();
   await expect(page.getByText(/Nothing to run\. Pick what to fix/)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Start selected video' })).toBeEnabled();
+});
+
+test('Temporal denoise: ticking stores 75, fills the plan and the popover is inside the window', async ({
+  page,
+}) => {
+  await openApp(page, noisyClip);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const group = page.getByRole('group', { name: 'Fix' });
+  // Unticked it waits behind More fixes, ticked it stays.
+  await expect(group.getByRole('checkbox', { name: 'Temporal denoise' })).toHaveCount(0);
+  await group.getByRole('button', { name: /^More fixes/ }).click();
+  const row = group.getByRole('checkbox', { name: 'Temporal denoise' });
+  await row.check();
+  const value = row.locator('../..').locator('.fix-value');
+  await expect(value).toHaveText('75%');
+  await expect(page.locator('.foot-plan')).toContainText('Temporal denoise');
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(saved.settings.step_stages).toEqual([
+    { step: 'temporal_denoise', params: { strength: 75 } },
+  ]);
+  // It can be ticked together with Noise.
+  await fix(page, 'Noise').check();
+  await expect(row).toBeChecked();
+  await value.click();
+  const pop = (await page.locator('.pop').boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(pop.x).toBeGreaterThanOrEqual(0);
+  expect(pop.y).toBeGreaterThanOrEqual(0);
+  expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+  expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+  // The arrow keys move the amount by 5, and nothing is asked of a preview.
+  const slider = page.getByRole('slider', { name: 'Strength' });
+  await slider.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(value).toHaveText('70%');
+  await page.keyboard.press('Escape');
+  await expect(value).toBeFocused();
+  expect(await hostCalls(page, 'request_patch_preview')).toHaveLength(0);
+});
+
+const scan = (page: Page) => page.getByRole('combobox', { name: 'Scan' });
+
+test('Scan: Film is listed for 29.97 fps and not for 25, and it changes the head and the plan line', async ({
+  page,
+}) => {
+  await openApp(page, ntsc);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(scan(page).locator('option')).toHaveText([
+    'Automatic · interlaced',
+    'Double rate · 59.94 fps',
+    'Film · 23.976 fps',
+    'Find out when it starts',
+    'Top field first · 29.97 fps',
+    'Top field first · 59.94 fps',
+    'Bottom field first · 29.97 fps',
+    'Bottom field first · 59.94 fps',
+  ]);
+  await scan(page).selectOption({ label: 'Film · 23.976 fps' });
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(saved.settings.step_stages).toEqual([
+    { step: 'deinterlace', params: { mode: 'film', parity: 'auto' } },
+  ]);
+  await expect(page.locator('.panel-head-value.field-value')).toContainText('· 23.976 fps');
+  await expect(page.locator('.foot-plan')).toHaveText(/^Inverse telecine/);
+  await scan(page).selectOption({ label: 'Find out when it starts' });
+  const detect = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(detect.settings.step_stages).toEqual([
+    { step: 'deinterlace', params: { mode: 'detect', parity: 'auto' } },
+  ]);
+  const body = page.locator('.inspector-scroll');
+  expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await scan(page).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test('Scan: a PAL tape at 25 fps has no Film', async ({ page }) => {
+  await openApp(page, tape);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(scan(page).locator('option').filter({ hasText: /^Film/ })).toHaveCount(0);
+  await expect(
+    scan(page).locator('option').filter({ hasText: 'Find out when it starts' }),
+  ).toHaveCount(1);
+});
+
+test('Image sequence: Source rate sits in Your video and sets the rate', async ({ page }) => {
+  await openApp(page, sequence);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const section = page.getByRole('region', { name: 'Your video' });
+  const rate = section.getByRole('combobox', { name: 'Source rate' });
+  await expect(rate).toBeVisible();
+  await expect(rate.locator('option:checked')).toHaveText('From the sequence · 24 fps');
+  // It sits under the head, above Content.
+  const rateBox = (await rate.boundingBox())!;
+  const contentBox = (await section.getByRole('radiogroup', { name: 'Content' }).boundingBox())!;
+  expect(rateBox.y).toBeLessThan(contentBox.y);
+  await rate.selectOption({ label: '25 fps' });
+  await expect
+    .poll(async () => (await hostCalls(page, 'set_image_sequence_fps')).at(-1)?.args)
+    .toEqual({ mediaId: 'video-1', fps: 25 });
+  await expect(rate.locator('option:checked')).toHaveText('25 fps');
+  await rate.selectOption('');
+  await expect
+    .poll(async () => (await hostCalls(page, 'set_image_sequence_fps')).at(-1)?.args)
+    .toEqual({ mediaId: 'video-1', fps: null });
+  const column = (await page.locator('.inspector-scroll').boundingBox())!;
+  const box = (await rate.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+  // The label stays on one line, and the row is no taller than a select.
+  const label = section.locator('.source-rate-row .panel-label');
+  expect((await label.boundingBox())!.height).toBeLessThan(20);
+  expect((await section.locator('.source-rate-row').boundingBox())!.height).toBeLessThan(40);
+});
+
+test('a video file has no Source rate', async ({ page }) => {
+  await openApp(page, tape);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(page.getByRole('combobox', { name: 'Source rate' })).toHaveCount(0);
 });

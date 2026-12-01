@@ -17,6 +17,7 @@ import type {
   StartBatchInput,
   TaskKind,
   UiSettings,
+  VideoRange,
 } from './types';
 
 export interface StartInputFlags {
@@ -64,6 +65,8 @@ export interface BuildStartInputOptions {
   capabilities?: CapabilityInfo;
   /** The step registry; tests add steps that exist only in them. */
   steps?: readonly StepDefinition[];
+  /** Run only this part of the one video (the section preview); Start sends none. */
+  videoRange?: VideoRange | null;
 }
 
 /** Pure builder for the `StartBatchInput` payload sent to `start_jobs`. */
@@ -108,6 +111,8 @@ export function buildStartInput(
     Object.keys(settings.primary_params).length > 0
       ? { primary_params: { ...settings.primary_params } }
       : {}),
+    // Only the section preview sends it, for a single video.
+    ...(options.videoRange ? { video_range: { ...options.videoRange } } : {}),
     custom_model_path: settings.custom_model_path,
     output_directory: settings.output_directory,
     output_format: outputFormatKeepingAlpha(stepStages, settings.output_format, options.steps),

@@ -16,6 +16,9 @@ pub struct AppPaths {
     pub benchmark: PathBuf,
     pub work_root: PathBuf,
     pub preview_root: PathBuf,
+    /// The clips of video sections (`start_jobs` with a `video_range`). They are caches, so the
+    /// cache cleanup removes them (`cache_cleanup::entries`).
+    pub sections_root: PathBuf,
     pub legacy_settings: PathBuf,
     pub default_output: PathBuf,
     /// The folder whose `LocalSR` folder holds LocalSR's caches (the previews, the
@@ -89,6 +92,7 @@ impl AppPaths {
             benchmark: next_root.join("benchmark-latest.json"),
             work_root: next_root.join("work"),
             preview_root: cache_base.join("LocalSR").join("previews"),
+            sections_root: cache_base.join("LocalSR").join("sections"),
             legacy_settings: shared_root.join("settings.json"),
             model_root: shared_root.join("models"),
             next_root,
@@ -123,6 +127,7 @@ impl AppPaths {
             benchmark: next_root.join("benchmark-latest.json"),
             work_root: next_root.join("work"),
             preview_root: shared_root.join("previews"),
+            sections_root: root.join("LocalSR").join("sections"),
             legacy_settings: shared_root.join("settings.json"),
             model_root: shared_root.join("models"),
             default_output: root.join("output"),

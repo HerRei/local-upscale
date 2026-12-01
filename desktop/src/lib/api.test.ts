@@ -25,6 +25,17 @@ import {
   dismissLinuxMenuPrompt,
   exportBenchmark,
   importEngine,
+  cancelFindMarks,
+  clearFoundMarks,
+  findMarks,
+  getFoundMarks,
+  getFoundMask,
+  getRepairStrokes,
+  getStepStrokes,
+  importImageSequence,
+  setRepairStrokes,
+  setStepStrokes,
+  setImageSequenceFps,
   installEngine,
   installLinuxMenu,
   listenForEngineStatus,
@@ -315,4 +326,73 @@ it('forwards plan_job with settings and options', async () => {
   const options = { face_enabled: false, has_audio: true };
   expect(await planJob(settings, options)).toEqual(expected);
   expect(invoke).toHaveBeenCalledWith('plan_job', { settings, options });
+});
+
+it('opens an image sequence from a folder or from its first frame, in the host’s own dialog', async () => {
+  invoke.mockResolvedValue(undefined);
+  await importImageSequence(false);
+  expect(invoke).toHaveBeenLastCalledWith('import_image_sequence', { firstFrame: false });
+  await importImageSequence(true);
+  expect(invoke).toHaveBeenLastCalledWith('import_image_sequence', { firstFrame: true });
+});
+
+it('sets the rate of an image sequence, or takes the override off with null', async () => {
+  invoke.mockResolvedValue(undefined);
+  await setImageSequenceFps('media-1', 25);
+  expect(invoke).toHaveBeenLastCalledWith('set_image_sequence_fps', {
+    mediaId: 'media-1',
+    fps: 25,
+  });
+  await setImageSequenceFps('media-1', null);
+  expect(invoke).toHaveBeenLastCalledWith('set_image_sequence_fps', {
+    mediaId: 'media-1',
+    fps: null,
+  });
+});
+
+it('reads and writes the strokes of a painted step by its id', async () => {
+  const strokes = [{ mode: 'paint' as const, size: 12, points: [10, 10] }];
+  invoke.mockResolvedValueOnce(strokes);
+  expect(await getStepStrokes('m1', 'remove')).toEqual(strokes);
+  expect(invoke).toHaveBeenLastCalledWith('get_step_strokes', { mediaId: 'm1', step: 'remove' });
+  invoke.mockResolvedValueOnce(undefined);
+  await setStepStrokes('m1', 'noise', strokes);
+  expect(invoke).toHaveBeenLastCalledWith('set_step_strokes', {
+    mediaId: 'm1',
+    step: 'noise',
+    strokes,
+  });
+});
+
+it('the repair wrappers are the step calls for repair', async () => {
+  const strokes = [{ mode: 'erase' as const, size: 4, points: [1, 2, 3, 4] }];
+  invoke.mockResolvedValueOnce(strokes);
+  await getRepairStrokes('m1');
+  expect(invoke).toHaveBeenLastCalledWith('get_step_strokes', { mediaId: 'm1', step: 'repair' });
+  invoke.mockResolvedValueOnce(undefined);
+  await setRepairStrokes('m1', strokes);
+  expect(invoke).toHaveBeenLastCalledWith('set_step_strokes', {
+    mediaId: 'm1',
+    step: 'repair',
+    strokes,
+  });
+});
+
+it('looks for marks with a sensitivity, stops the search, clears and reads what was found', async () => {
+  const answer = { count: 2, marks: [], seconds: 1, rev: 2, marks_per_megapixel: 1, many: false };
+  invoke.mockResolvedValueOnce(answer);
+  expect(await findMarks('m1', 0.6)).toEqual(answer);
+  expect(invoke).toHaveBeenLastCalledWith('find_marks', { mediaId: 'm1', sensitivity: 0.6 });
+  invoke.mockResolvedValueOnce(undefined);
+  await cancelFindMarks();
+  expect(invoke).toHaveBeenLastCalledWith('cancel_find_marks');
+  invoke.mockResolvedValueOnce(undefined);
+  await clearFoundMarks('m1');
+  expect(invoke).toHaveBeenLastCalledWith('clear_found_marks', { mediaId: 'm1' });
+  invoke.mockResolvedValueOnce([[1, 2, 3, 4, 0, 9]]);
+  expect(await getFoundMarks('m1')).toEqual([[1, 2, 3, 4, 0, 9]]);
+  expect(invoke).toHaveBeenLastCalledWith('get_found_marks', { mediaId: 'm1' });
+  invoke.mockResolvedValueOnce(null);
+  expect(await getFoundMask('m1')).toBeNull();
+  expect(invoke).toHaveBeenLastCalledWith('get_found_mask', { mediaId: 'm1' });
 });

@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { openApp, openUpscalerLibrary, showPane } from './app';
 import { emit, failDownload, progressDownload } from './fake-host';
 import {
+  areas,
   cutout,
   dim,
   editBatch,
@@ -10,8 +11,14 @@ import {
   firstRun,
   glass,
   glassMid,
+  grainy,
   kandinsky,
+  dusty,
   kandinskyMid,
+  lettered,
+  noisyClip,
+  sectionClip,
+  objects,
   patchNine,
   photoTimes,
   qwenMac16,
@@ -19,12 +26,14 @@ import {
   ready,
   scratched,
   scratchedModel,
+  sequence,
   shaky,
   slow,
   strength,
   tape,
   upscale,
   video,
+  webpTooBig,
   windows,
   withOutputs,
 } from './fixtures';
@@ -89,6 +98,61 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-popover');
   });
 
+  test('the Finish list opened with Dehalo and Natural sharpen ticked', async ({ page }) => {
+    await openApp(page, lettered);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'More (3)' }).click();
+    await page.getByRole('checkbox', { name: 'Dehalo', exact: true }).check();
+    await page.getByRole('checkbox', { name: 'Natural sharpen', exact: true }).check();
+    await expect(page.locator('.foot-plan')).toContainText('Natural sharpen');
+    await shoot(page, 'panel-finish');
+  });
+
+  test('the Film grain popover open', async ({ page }) => {
+    await openApp(page, grainy);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More \(/ }).click();
+    await page.getByRole('checkbox', { name: 'Film grain', exact: true }).check();
+    await page.getByRole('button', { name: /^Film grain options/ }).click();
+    await expect(page.getByRole('slider', { name: 'Size' })).toBeVisible();
+    await shoot(page, 'panel-finish-grain');
+  });
+
+  test('the Custom size popover for a size in pixels, and for a print size', async ({ page }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('radio', { name: 'Custom' }).click();
+    const long = page.getByRole('textbox', { name: 'Long edge' });
+    await long.fill('5120');
+    await page.keyboard.press('Enter');
+    await expect(
+      page.getByRole('group', { name: 'Size', exact: true }).getByRole('status'),
+    ).toHaveText('5120 × 3414 px · ×3.2');
+    await shoot(page, 'panel-size-custom');
+    await page.getByRole('combobox', { name: 'Kind of size' }).selectOption('print');
+    await expect(page.getByRole('textbox', { name: 'Width' })).toHaveValue('20');
+    await shoot(page, 'panel-size-print');
+  });
+
+  test('a size WebP cannot store, refused in the popover and in the foot', async ({ page }) => {
+    await openApp(page, webpTooBig);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await expect(page.locator('.panel-foot .inline-warning')).toBeVisible();
+    await shoot(page, 'panel-size-limit-foot');
+    await page.getByRole('radio', { name: 'Custom' }).click();
+    await page.getByRole('textbox', { name: 'Long edge' }).fill('20000');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('textbox', { name: 'Long edge' })).toHaveAttribute(
+      'aria-invalid',
+      'true',
+    );
+    await shoot(page, 'panel-size-limit');
+  });
+
   test('plan with the background removed', async ({ page }) => {
     await openApp(page, cutout);
     await showPane(page, 'enhance');
@@ -111,6 +175,157 @@ test.describe('screens @visual', () => {
     await expect(page.locator('.foot-plan')).toContainText('Deinterlace to 50 fps');
     await shoot(page, 'panel-scan');
   });
+
+  test('a video with Temporal denoise ticked and its popover open', async ({ page }) => {
+    await openApp(page, noisyClip);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More fixes/ }).click();
+    const row = page.getByRole('checkbox', { name: 'Temporal denoise', exact: true });
+    await row.check();
+    await row.locator('../..').locator('.fix-value').click();
+    await expect(page.getByRole('slider', { name: 'Strength' })).toBeVisible();
+    await shoot(page, 'panel-temporal');
+  });
+
+  test('Your video with the Source rate of an image sequence', async ({ page }) => {
+    await openApp(page, sequence);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await expect(page.getByRole('combobox', { name: 'Source rate' })).toBeVisible();
+    await shoot(page, 'panel-sequence');
+  });
+
+  test('The area of Noise: the row with its ring and popover, and the paint bar with Invert', async ({
+    page,
+  }) => {
+    await openApp(page, areas);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
+    const value = page.locator('.fix-row[data-step="noise"] .fix-value');
+    await value.click();
+    await page.getByRole('button', { name: 'Paint…' }).click();
+    const bar = page.getByRole('toolbar', { name: 'Noise: area' });
+    await expect(bar).toBeVisible();
+    const box = (await page.locator('.canvas-well').boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.45, { steps: 6 });
+    await page.mouse.up();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'paint-area');
+    await bar.getByRole('button', { name: 'Done' }).click();
+    await showPane(page, 'enhance');
+    await value.click();
+    await expect(page.locator('.area-value')).toHaveText('Painted');
+    await page.mouse.move(0, 0);
+    await shoot(page, 'panel-area');
+  });
+
+  test('The section of a video: the bar and the range on the timeline', async ({ page }) => {
+    await openApp(page, noisyClip);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More fixes/ }).click();
+    await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
+    await showPane(page, 'preview');
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Preview section' }).click();
+    await page.getByRole('slider', { name: 'Section start' }).focus();
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.getByRole('slider', { name: 'Section end' }).focus();
+    await page.keyboard.press('Shift+ArrowLeft');
+    await expect(page.getByRole('group', { name: 'Preview section' })).toContainText(
+      'Section 0:01.0 – 0:03.0 · 2.0 s',
+    );
+    await page.getByRole('button', { name: 'Preview section', exact: true }).focus();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'section-range');
+  });
+
+  test('The section of a video: ready to run, and the result on Split', async ({ page }) => {
+    await openApp(page, sectionClip);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More fixes/ }).click();
+    await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
+    await showPane(page, 'preview');
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Preview section' }).click();
+    await page.getByRole('slider', { name: 'Section start' }).focus();
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.getByRole('slider', { name: 'Section end' }).focus();
+    await page.keyboard.press('Shift+ArrowLeft');
+    const bar = page.getByRole('group', { name: 'Preview section' });
+    await expect(bar.getByRole('button', { name: /^Preview · about \d+ s$/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Preview section', exact: true }).focus();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'section-ready');
+    await bar.getByRole('button', { name: /^Preview · about/ }).click();
+    await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    // A still frame: pause the loop and look at the same moment of both videos.
+    await page.getByRole('button', { name: 'Pause comparison' }).click();
+    await page.evaluate(async () => {
+      const videos = [...document.querySelectorAll<HTMLVideoElement>('.video-comparison video')];
+      await Promise.all(
+        videos.map(
+          (video) =>
+            new Promise<void>((resolve) => {
+              video.addEventListener('seeked', () => resolve(), { once: true });
+              video.currentTime = 1;
+            }),
+        ),
+      );
+    });
+    await page.mouse.move(0, 0);
+    await shoot(page, 'section-done');
+  });
+
+  test('Remove objects: the row ticked and the paint bar with its Fill list', async ({ page }) => {
+    await openApp(page, objects);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More fixes/ }).click();
+    await page.getByRole('checkbox', { name: 'Remove objects', exact: true }).check();
+    await expect(page.getByRole('toolbar', { name: 'Remove objects' })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'paint-remove');
+    // One object painted and Done: the row reads 1 area.
+    const box = (await page.locator('.canvas-well').boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.55, { steps: 6 });
+    await page.mouse.up();
+    await page
+      .getByRole('toolbar', { name: 'Remove objects' })
+      .getByRole('button', { name: 'Done' })
+      .click();
+    await showPane(page, 'enhance');
+    await expect(page.locator('.fix-value[data-paints="remove"]')).toHaveText('1 area');
+    await page.mouse.move(0, 0);
+    await shoot(page, 'panel-remove');
+  });
+
+  for (const many of [false, true]) {
+    test(`Find marks: the popover after a search${many ? ' with many marks' : ''}`, async ({
+      page,
+    }) => {
+      await openApp(page, many ? { ...dusty, dust: { count: 900, many: true } } : dusty);
+      await showPane(page, 'enhance');
+      await page.getByRole('button', { name: 'Not now' }).click();
+      await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
+      await page.locator('.fix-value[data-paints="repair"]').click();
+      await page.getByRole('button', { name: /^Find…/ }).click();
+      await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+      await expect(page.getByRole('button', { name: /^\d+ found/ })).toBeVisible();
+      // The pointer leaves the viewer, and its zoom bar fades out before the picture is taken.
+      await page.mouse.move(0, 0, { steps: 8 });
+      await expect(page.locator('.zoom-hud')).not.toHaveClass(/shown/);
+      await shoot(page, many ? 'paint-find-many' : 'paint-find');
+    });
+  }
 
   test('plan with Stabilise, the band in the viewer', async ({ page }) => {
     await openApp(page, shaky);
@@ -353,6 +568,16 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-video');
     await page.locator('.foot-output').click();
     await shoot(page, 'panel-output-sheet-video');
+  });
+
+  test('the Output sheet of a video with HDR10 chosen', async ({ page }) => {
+    await openApp(page, video);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    await page.locator('#hdr-output').selectOption('pq');
+    await expect(page.getByRole('slider', { name: 'HDR strength' })).toBeVisible();
+    await shoot(page, 'panel-output-hdr');
   });
 
   test('Frames at 2× slower', async ({ page }) => {
@@ -837,7 +1062,7 @@ test.describe('screens @visual', () => {
   // taken then differs by a few pixels from one taken a moment later.
   const patchSettled = async (page: Page) => {
     await expect(page.locator('.patch-frame')).not.toHaveClass(/dashed/);
-    await expect(page.locator('.patch-tab .patch-state[role="status"]')).toHaveText(/^\s*$/);
+    await expect(page.locator('.patch-bar .patch-bar-state[role="status"]')).toHaveText(/^\s*$/);
   };
 
   test('the preview patch with its bar, finished', async ({ page }) => {

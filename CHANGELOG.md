@@ -8,6 +8,16 @@
   starts with. Small shares the text encoder, vision file and VAE with it, so it adds a single
   6.9 GB download, and Quick works with it. If an edit with Compact cannot start because too
   little memory is free but Small would fit, the message says so and points to **Change…**.
+- **Paint the area of a step.** Noise, Blur, JPEG, Low light,
+  Dehalo and Natural sharpen (as Film grain already did) can take a painted area: the step works
+  there, with a soft edge, and the rest of the photo stays as it was before the step. Each photo
+  keeps its own paint per step, and a photo without paint for a step runs it on the whole photo.
+  The preview on the photo shows the step inside its area too. Measured on tiny test models and
+  edge photos: inside the area the result equals the step's unmasked result, outside it is the
+  input, and in the soft edge it is the linear mix, all within one 8-bit level. The paint of Dust &
+  scratches and Remove objects is copied into one table when the queue file is opened, unchanged.
+- **Preview a part of a video.** `start_jobs` takes a frame range for a single video; the
+  clip goes to LocalSR's cache, not the output folder, and is cleared with the cache.
 - **A smaller Mac download.** The Mac engine held PyTorch's and NumPy's largest libraries twice
   (once where the package keeps them and once at the top of the engine folder), so every
   installed copy took about 500 MB more disk and every download about 150 MB more. Each

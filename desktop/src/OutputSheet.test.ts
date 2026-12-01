@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import OutputSheet from './OutputSheet.svelte';
 import { demoSnapshot } from './lib/demo';
-import { outputSummary } from './lib/enhancePanel';
+import { outputSummary, outputTitle } from './lib/enhancePanel';
 import type { CapabilityInfo, UiSettings } from './lib/types';
 
 vi.mock('./lib/api', () => ({}));
@@ -35,6 +35,8 @@ function renderSheet(
     chooseOutput: () => Promise<void>;
     onOpenFfmpegSettings: () => void;
     selectedMedia: ReturnType<typeof demoSnapshot>['media'][number];
+    rawQueued: boolean;
+    features: string[];
     usingTemporalVideo: boolean;
     preservingHdr: boolean;
     hdrPreservationAvailable: boolean;
@@ -51,6 +53,8 @@ function renderSheet(
   render(OutputSheet, {
     settings: fullSettings,
     selectedMedia: extra.selectedMedia,
+    rawQueued: extra.rawQueued ?? false,
+    features: extra.features ?? [],
     capabilities,
     usingTemporalVideo: extra.usingTemporalVideo ?? false,
     preservingHdr: extra.preservingHdr ?? false,
@@ -150,6 +154,94 @@ describe('outputSummary', () => {
   });
 });
 
+describe('DNG output line', () => {
+  const dngSettings = {
+    ...demoSnapshot().settings,
+    task: 'upscale' as const,
+    output_format: 'dng' as const,
+    output_directory: '/Users/hermes/Desktop',
+  };
+
+  it('reads TIFF 16-bit for a JPEG and DNG for a .CR3', () => {
+    expect(outputSummary(dngSettings, { photoName: 'lake.jpg' })).toBe('TIFF 16-bit · Desktop');
+    expect(outputSummary(dngSettings, { photoName: 'IMG_0007.CR3' })).toBe('DNG · Desktop');
+    expect(outputSummary(dngSettings, { photoName: 'photo.dng' })).toBe('DNG · Desktop');
+  });
+
+  it('reads DNG when no photo is open, and leaves other formats alone', () => {
+    expect(outputSummary(dngSettings)).toBe('DNG · Desktop');
+    expect(outputSummary({ ...dngSettings, output_format: 'png' }, { photoName: 'a.jpg' })).toBe(
+      'PNG · Desktop',
+    );
+  });
+
+  it('the title says why the photo is saved as a TIFF', () => {
+    expect(outputTitle(dngSettings, { photoName: 'lake.jpg' })).toBe(
+      'TIFF 16-bit · Desktop · This photo is not a camera RAW, so it is saved as a 16-bit TIFF.',
+    );
+    expect(outputTitle(dngSettings, { photoName: 'IMG_0007.CR3' })).toBe('DNG · Desktop');
+    expect(outputTitle(dngSettings)).toBe('DNG · Desktop');
+  });
+
+  it('a cut-out still wins: it is saved as PNG', () => {
+    const cutOut = { ...dngSettings, step_stages: [{ step: 'remove_background' }] };
+    expect(outputSummary(cutOut, { photoName: 'a.jpg' })).toBe('PNG · transparent · Desktop');
+  });
+});
+
+describe('DNG in the Format list', () => {
+  const dngEngine: CapabilityInfo = {
+    ...base,
+    media: { ...base.media!, image_output: ['dng'] },
+  };
+  const dngOption = () =>
+    Array.from((screen.getByLabelText('Format') as HTMLSelectElement).options).find(
+      (option) => option.value === 'dng',
+    )!;
+
+  it('is enabled with a RAW in the queue', () => {
+    renderSheet({ task: 'upscale', output_format: 'png' }, dngEngine, { rawQueued: true });
+    expect(dngOption().textContent).toBe('DNG');
+    expect(dngOption().disabled).toBe(false);
+  });
+
+  it('reads RAW photos only and is disabled without one', () => {
+    renderSheet({ task: 'upscale', output_format: 'png' }, dngEngine, { rawQueued: false });
+    expect(dngOption().textContent).toBe('DNG · RAW photos only');
+    expect(dngOption().disabled).toBe(true);
+  });
+
+  it('a stored DNG stays chosen', () => {
+    renderSheet({ task: 'upscale', output_format: 'dng' }, dngEngine, { rawQueued: false });
+    expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('dng');
+    expect(dngOption().disabled).toBe(false);
+  });
+
+  it('a stored DNG of an engine that cannot save one keeps its option and says why', () => {
+    renderSheet({ task: 'upscale', output_format: 'dng' }, base, { rawQueued: true });
+    expect(dngOption().disabled).toBe(false);
+    expect(dngOption().getAttribute('title')).toBe(
+      'This engine cannot save DNG files. Update LocalSR or choose another format.',
+    );
+  });
+
+  it('has no quality slider', () => {
+    renderSheet({ task: 'upscale', output_format: 'dng' }, dngEngine, { rawQueued: true });
+    expect(screen.queryByLabelText(/quality/)).toBeNull();
+  });
+
+  it('the Format tip describes DNG only where it is listed', async () => {
+    renderSheet({ task: 'upscale', output_format: 'png' }, dngEngine, { rawQueued: true });
+    const tip = document.getElementById('help-format')?.textContent ?? '';
+    expect(tip).toContain(
+      'DNG is for camera RAW photos: the result is a Linear DNG that Lightroom, Capture One or darktable keep editing as a RAW file. It is always 16-bit. A photo that is not a RAW is saved as a 16-bit TIFF instead.',
+    );
+    cleanup();
+    renderSheet({ task: 'upscale', output_format: 'png' }, base);
+    expect(document.getElementById('help-format')?.textContent ?? '').not.toContain('DNG');
+  });
+});
+
 describe('HEIC image output', () => {
   it('is offered with a quality slider where the engine announces it', async () => {
     const update = renderSheet({ task: 'upscale', output_format: 'heic' }, mac);
@@ -166,11 +258,105 @@ describe('HEIC image output', () => {
   });
 });
 
+describe('Format limits', () => {
+  const photo = (width: number, height: number) => ({
+    ...demoSnapshot().media[0],
+    kind: 'image' as const,
+    width,
+    height,
+  });
+  const format = () => screen.getByLabelText('Format') as HTMLSelectElement;
+  const option = (value: string) =>
+    Array.from(format().options).find((entry) => entry.value === value)!;
+
+  it('WebP is disabled in the Format list and reads up to 16383 px', () => {
+    renderSheet(
+      { task: 'upscale', output_scale: 4, output_format: 'png', target_size: null },
+      base,
+      {
+        selectedMedia: photo(6000, 4000),
+      },
+    );
+    expect(option('webp').textContent).toBe('WebP · up to 16383 px');
+    expect(option('webp').disabled).toBe(true);
+    // 24000 px is inside what JPEG and the others store.
+    expect(option('jpg').disabled).toBe(false);
+    expect(option('jpg').textContent).toBe('JPEG');
+    expect(option('png').disabled).toBe(false);
+  });
+
+  it('a size that fits leaves every option alone', () => {
+    renderSheet(
+      { task: 'upscale', output_scale: 2, output_format: 'png', target_size: null },
+      base,
+      {
+        selectedMedia: photo(6000, 4000),
+      },
+    );
+    expect(option('webp').disabled).toBe(false);
+    expect(option('webp').textContent).toBe('WebP');
+  });
+
+  it('without a photo nothing is known, so nothing is disabled', () => {
+    renderSheet(
+      { task: 'upscale', output_scale: 4, output_format: 'png', target_size: null },
+      base,
+    );
+    expect(option('webp').disabled).toBe(false);
+  });
+
+  it('a size in pixels disables the formats that cannot store it, with no photo needed', () => {
+    renderSheet(
+      {
+        task: 'upscale',
+        output_scale: 4,
+        output_format: 'png',
+        target_size: { kind: 'long_edge', pixels: 20_000 },
+      },
+      base,
+    );
+    expect(option('webp').textContent).toBe('WebP · up to 16383 px');
+    expect(option('webp').disabled).toBe(true);
+    expect(option('jpg').disabled).toBe(false);
+  });
+
+  it('a print size is judged by the photo it is fitted to', () => {
+    renderSheet(
+      {
+        task: 'upscale',
+        output_scale: 4,
+        output_format: 'png',
+        target_size: { kind: 'print', width: 100, height: 150, unit: 'cm', ppi: 300 },
+      },
+      base,
+      { selectedMedia: photo(4000, 6000) },
+    );
+    expect(option('webp').disabled).toBe(true);
+  });
+
+  it('a chosen format stays chosen, with its limit shown', () => {
+    renderSheet(
+      { task: 'upscale', output_scale: 4, output_format: 'webp', target_size: null },
+      base,
+      {
+        selectedMedia: photo(6000, 4000),
+      },
+    );
+    expect(format().value).toBe('webp');
+    expect(option('webp').textContent).toBe('WebP · up to 16383 px');
+  });
+
+  it('a video has no image formats to limit', () => {
+    renderSheet({ task: 'video' }, base, { selectedMedia: photo(6000, 4000) });
+    expect(screen.queryByLabelText('Format')).toBeNull();
+  });
+});
+
 describe('MOV video output', () => {
-  it('lists only HEVC and ProRes for MOV and switches the pair together', async () => {
+  it('lists only HEVC and the ProRes codecs for MOV and switches the pair together', async () => {
     const update = renderSheet({ task: 'video', video_container: 'mov', video_codec: 'hevc' }, mac);
     expect(options('Container')).toEqual(['mp4', 'mkv', 'mov']);
-    expect(options('Video format')).toEqual(['hevc', 'prores']);
+    expect(options('Video format')).toEqual(['hevc', 'prores', 'prores_hq']);
     await fireEvent.change(screen.getByLabelText('Video format'), { target: { value: 'prores' } });
     expect(update).toHaveBeenLastCalledWith({ video_codec: 'prores', video_container: 'mov' });
     await fireEvent.change(screen.getByLabelText('Container'), { target: { value: 'mp4' } });
@@ -188,6 +374,448 @@ describe('MOV video output', () => {
     renderSheet({ task: 'video', video_container: 'mp4', video_codec: 'av1' }, base);
     expect(options('Container')).toEqual(['mp4', 'mkv']);
     expect(options('Video format')).not.toContain('prores');
+  });
+});
+
+describe('Image sequence and ProRes 422 HQ output', () => {
+  const FEATURES = ['video_sequence_output'];
+  const video = (patch: Partial<UiSettings> = {}) => ({
+    task: 'video' as const,
+    video_container: 'mp4' as const,
+    video_codec: 'av1' as const,
+    ...patch,
+  });
+  const labels = (label: string) =>
+    Array.from(screen.getByLabelText(label).querySelectorAll('option')).map(
+      (option) => option.textContent,
+    );
+
+  it('Image sequence is a Container option where the engine lists it', () => {
+    renderSheet(video(), base, { features: FEATURES });
+    expect(labels('Container')).toEqual(['MP4', 'MKV', 'Image sequence']);
+    cleanup();
+    renderSheet(video(), base, { features: [] });
+    expect(labels('Container')).toEqual(['MP4', 'MKV']);
+  });
+
+  it('choosing it writes PNG 16-bit in the same update, and leaving it writes Automatic', async () => {
+    const update = renderSheet(video(), base, { features: FEATURES });
+    await fireEvent.change(screen.getByLabelText('Container'), { target: { value: 'sequence' } });
+    expect(update).toHaveBeenLastCalledWith({ video_container: 'sequence', video_codec: 'png16' });
+    cleanup();
+    const back = renderSheet(video({ video_container: 'sequence', video_codec: 'tiff16' }), base, {
+      features: FEATURES,
+    });
+    await fireEvent.change(screen.getByLabelText('Container'), { target: { value: 'mp4' } });
+    expect(back).toHaveBeenLastCalledWith({ video_container: 'mp4', video_codec: 'auto' });
+  });
+
+  it('lists PNG 16-bit and TIFF 16-bit and nothing else for it, with no quality slider', () => {
+    renderSheet(video({ video_container: 'sequence', video_codec: 'png16' }), base, {
+      features: FEATURES,
+    });
+    expect(labels('Video format')).toEqual(['PNG 16-bit', 'TIFF 16-bit']);
+    expect(document.getElementById('crf')).toBeNull();
+  });
+
+  it('the Container tip describes the sequence only where it is listed', () => {
+    renderSheet(video(), base, { features: FEATURES });
+    expect(document.getElementById('help-container')?.textContent).toContain(
+      ' Image sequence writes one 16-bit picture per frame into a folder, with the sound beside it as WAV, for editing programs.',
+    );
+    cleanup();
+    renderSheet(video(), base, { features: [] });
+    expect(document.getElementById('help-container')?.textContent).not.toContain('Image sequence');
+  });
+
+  it('ProRes 422 HQ is listed in MOV with its suffix, and has no quality slider', () => {
+    renderSheet(video({ video_container: 'mov', video_codec: 'prores_hq' }), mac, {
+      features: [],
+    });
+    expect(labels('Video format')).toEqual([
+      'HEVC · via macOS',
+      'Apple ProRes 422 · via macOS',
+      'Apple ProRes 422 HQ · 10-bit · via macOS',
+    ]);
+    expect(document.getElementById('crf')).toBeNull();
+  });
+
+  it('Apple ProRes 422 has no quality slider either', () => {
+    renderSheet(video({ video_container: 'mov', video_codec: 'prores' }), mac);
+    expect(document.getElementById('crf')).toBeNull();
+  });
+
+  it('the quality slider stays for the codecs that use it', () => {
+    renderSheet(video(), base);
+    expect(document.getElementById('crf')).not.toBeNull();
+  });
+
+  it('choosing ProRes 422 HQ writes it with the MOV container', async () => {
+    const update = renderSheet(video({ video_container: 'mov', video_codec: 'hevc' }), mac);
+    await fireEvent.change(screen.getByLabelText('Video format'), {
+      target: { value: 'prores_hq' },
+    });
+    expect(update).toHaveBeenLastCalledWith({ video_codec: 'prores_hq', video_container: 'mov' });
+  });
+});
+
+describe('SDR to HDR in Colour output', () => {
+  const FEATURES = ['video_sdr_to_hdr', 'video_high_depth_sdr', 'video_sequence_output'];
+  const sdrClip = {
+    ...demoSnapshot().media[0],
+    kind: 'video' as const,
+    width: 1920,
+    height: 1080,
+    fps: 24,
+  };
+  const hdrClip = { ...sdrClip, hdr_format: 'HLG' as const };
+  const video = (patch: Partial<UiSettings> = {}) => ({
+    task: 'video' as const,
+    video_container: 'mp4' as const,
+    video_codec: 'av1' as const,
+    step_stages: [],
+    ...patch,
+  });
+  const colour = () => screen.queryByLabelText('Colour output') as HTMLSelectElement | null;
+  const optionTexts = (select: HTMLSelectElement) =>
+    Array.from(select.options).map((option) => option.textContent);
+
+  it('an SDR video with the feature lists SDR, HDR10 and HLG', () => {
+    renderSheet(video(), mac, { features: FEATURES, selectedMedia: sdrClip });
+    expect(optionTexts(colour()!)).toEqual([
+      'SDR',
+      'HDR10 (PQ) · 10-bit · Labs',
+      'HLG · 10-bit · Labs',
+    ]);
+    expect(colour()!.value).toBe('sdr');
+    expect(screen.queryByLabelText('HDR strength')).toBeNull();
+    expect(document.getElementById('help-colour-output')?.textContent).toBe(
+      'SDR writes the video as it is. HDR10 and HLG stretch the highlights for an HDR screen: shadows, mid-tones and skin keep their brightness. HDR strength sets how bright white becomes, from about 330 to 1000 nits. The video is written in 10-bit.',
+    );
+  });
+
+  it('is not there without the feature, for a temporal model or with no video open', () => {
+    renderSheet(video(), mac, { features: [], selectedMedia: sdrClip });
+    expect(colour()).toBeNull();
+    cleanup();
+    renderSheet(video(), mac, {
+      features: FEATURES,
+      selectedMedia: sdrClip,
+      usingTemporalVideo: true,
+    });
+    expect(colour()).toBeNull();
+    cleanup();
+    renderSheet(video(), mac, { features: FEATURES });
+    expect(colour()).toBeNull();
+  });
+
+  it('an HDR source keeps today’s two options', () => {
+    renderSheet(video(), mac, {
+      features: FEATURES,
+      selectedMedia: hdrClip,
+      hdrPreservationAvailable: true,
+    });
+    expect(optionTexts(colour()!)).toEqual([
+      'Preserve HLG · 10-bit HEVC · Labs',
+      'Convert to SDR · 8-bit H.264',
+    ]);
+  });
+
+  it('HDR10 stores the step with format pq and strength 0.5', async () => {
+    const update = renderSheet(video(), mac, { features: FEATURES, selectedMedia: sdrClip });
+    await fireEvent.change(colour()!, { target: { value: 'pq' } });
+    expect(update).toHaveBeenLastCalledWith({
+      step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }],
+    });
+  });
+
+  it('it moves H.264 to Automatic in the same update', async () => {
+    const update = renderSheet(video({ video_codec: 'h264' }), mac, {
+      features: FEATURES,
+      selectedMedia: sdrClip,
+    });
+    await fireEvent.change(colour()!, { target: { value: 'hlg' } });
+    expect(update).toHaveBeenLastCalledWith({
+      step_stages: [{ step: 'sdr_to_hdr', params: { format: 'hlg', strength: 0.5 } }],
+      video_codec: 'auto',
+      video_container: 'mp4',
+    });
+  });
+
+  it('SDR removes the step', async () => {
+    const update = renderSheet(
+      video({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }] }),
+      mac,
+      { features: FEATURES, selectedMedia: sdrClip },
+    );
+    expect(colour()!.value).toBe('pq');
+    await fireEvent.change(colour()!, { target: { value: 'sdr' } });
+    expect(update).toHaveBeenLastCalledWith({ step_stages: [] });
+  });
+
+  it('HDR strength shows only with an HDR choice, and 80 stores 0.8', async () => {
+    const update = renderSheet(
+      video({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }] }),
+      mac,
+      { features: FEATURES, selectedMedia: sdrClip },
+    );
+    const slider = screen.getByLabelText('HDR strength') as HTMLInputElement;
+    expect(slider.min).toBe('0');
+    expect(slider.max).toBe('100');
+    expect(slider.step).toBe('5');
+    expect(slider.value).toBe('50');
+    expect(document.getElementById('help-hdr-strength')?.textContent).toBe(
+      'How bright full white becomes on an HDR screen: 0 is about 330 nits, 100 is 1000.',
+    );
+    await fireEvent.input(slider, { target: { value: '80' } });
+    expect(update).not.toHaveBeenCalled();
+    await fireEvent.change(slider, { target: { value: '80' } });
+    expect(update).toHaveBeenLastCalledWith({
+      step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.8 } }],
+    });
+  });
+
+  it('while HDR is chosen the formats that cannot hold it are disabled and read SDR only', () => {
+    renderSheet(
+      video({
+        video_container: 'mov',
+        video_codec: 'hevc',
+        step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }],
+      }),
+      mac,
+      { features: FEATURES, selectedMedia: sdrClip },
+    );
+    const codec = screen.getByLabelText('Video format') as HTMLSelectElement;
+    const byValue = (value: string) => Array.from(codec.options).find((o) => o.value === value)!;
+    expect(byValue('prores').disabled).toBe(true);
+    expect(byValue('prores').textContent).toBe('Apple ProRes 422 · via macOS · SDR only');
+    expect(byValue('prores_hq').disabled).toBe(true);
+    expect(byValue('prores_hq').textContent).toBe(
+      'Apple ProRes 422 HQ · 10-bit · via macOS · SDR only',
+    );
+    expect(byValue('hevc').disabled).toBe(false);
+    const container = screen.getByLabelText('Container') as HTMLSelectElement;
+    const sequence = Array.from(container.options).find((o) => o.value === 'sequence')!;
+    expect(sequence.disabled).toBe(true);
+    expect(sequence.textContent).toBe('Image sequence · SDR only');
+    expect(Array.from(container.options).find((o) => o.value === 'mov')!.disabled).toBe(false);
+  });
+
+  it('H.264 reads SDR only too', () => {
+    renderSheet(
+      video({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'hlg', strength: 0.5 } }] }),
+      mac,
+      { features: FEATURES, selectedMedia: sdrClip },
+    );
+    const h264 = Array.from(
+      (screen.getByLabelText('Video format') as HTMLSelectElement).options,
+    ).find((o) => o.value === 'h264')!;
+    expect(h264.disabled).toBe(true);
+    expect(h264.textContent).toBe('H.264 · via macOS · SDR only');
+  });
+
+  it('Bit depth shows 10-bit, fixed', () => {
+    renderSheet(
+      video({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }] }),
+      mac,
+      { features: FEATURES, selectedMedia: sdrClip },
+    );
+    expect(screen.getByRole('radio', { name: '10-bit' }).getAttribute('aria-checked')).toBe('true');
+    const eight = screen.getByRole('radio', { name: '8-bit' }) as HTMLButtonElement;
+    expect(eight.disabled).toBe(true);
+    expect(eight.getAttribute('title')).toBe('HDR video is always 10-bit.');
+  });
+
+  it('formats stay enabled while the output is SDR', () => {
+    renderSheet(video({ video_codec: 'h264' }), mac, {
+      features: FEATURES,
+      selectedMedia: sdrClip,
+    });
+    const h264 = Array.from(
+      (screen.getByLabelText('Video format') as HTMLSelectElement).options,
+    ).find((o) => o.value === 'h264')!;
+    expect(h264.disabled).toBe(false);
+    expect(h264.textContent).toBe('H.264 · via macOS');
+  });
+});
+
+describe('the Output line with SDR to HDR', () => {
+  const settings = {
+    ...demoSnapshot().settings,
+    task: 'video' as const,
+    video_container: 'mp4' as const,
+    video_codec: 'av1' as const,
+    video_crf: 18,
+    output_directory: '/Users/hermes/Desktop',
+  };
+  it('adds HDR10 or HLG after the format', () => {
+    expect(outputSummary(settings, { sdrToHdr: 'pq' })).toBe(
+      'MP4 · AV1 · HDR10 · CRF 18 · Desktop',
+    );
+    expect(outputSummary(settings, { sdrToHdr: 'hlg', highDepth: true })).toBe(
+      'MP4 · AV1 · 10-bit · HLG · CRF 18 · Desktop',
+    );
+    expect(outputSummary(settings, { sdrToHdr: null })).toBe('MP4 · AV1 · CRF 18 · Desktop');
+  });
+});
+
+describe('Bit depth row', () => {
+  const FEATURES = ['video_high_depth_sdr'];
+  const video = (patch: Partial<UiSettings> = {}) => ({
+    task: 'video' as const,
+    video_container: 'mp4' as const,
+    video_codec: 'av1' as const,
+    video_bit_depth: 8 as const,
+    deflicker: false,
+    video_interpolation: 'off' as const,
+    fix_stages: [],
+    step_stages: [],
+    ...patch,
+  });
+  const row = () => screen.queryByRole('radiogroup', { name: 'Bit depth' });
+  const segment = (name: string) => screen.getByRole('radio', { name }) as HTMLButtonElement;
+
+  it('is hidden without the engine feature', () => {
+    renderSheet(video(), mac);
+    expect(row()).toBeNull();
+  });
+
+  it('sits after Video format and before the quality, with 8-bit pressed', () => {
+    renderSheet(video(), mac, { features: FEATURES });
+    expect(row()).toBeTruthy();
+    expect(segment('8-bit').getAttribute('aria-checked')).toBe('true');
+    expect(segment('10-bit').getAttribute('aria-checked')).toBe('false');
+    expect(segment('10-bit').disabled).toBe(false);
+    const codecField = screen.getByLabelText('Video format');
+    const crf = document.getElementById('crf')!;
+    expect(
+      codecField.compareDocumentPosition(row()!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(row()!.compareDocumentPosition(crf) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.getElementById('help-bit-depth')?.textContent).toBe(
+      '10-bit keeps smoother gradients in skies and shadows and is what an editing program expects from an intermediate. The video is worked on in full precision, which takes more memory and time. It needs AV1, VP9, FFV1 or HEVC. De-flicker, added frames and Colour work on 8-bit pictures and are off with it.',
+    );
+  });
+
+  it('10-bit writes video_bit_depth 10, and 8-bit writes 8', async () => {
+    const update = renderSheet(video(), mac, { features: FEATURES });
+    await fireEvent.click(segment('10-bit'));
+    expect(update).toHaveBeenLastCalledWith({ video_bit_depth: 10 });
+    cleanup();
+    const back = renderSheet(video({ video_bit_depth: 10 }), mac, { features: FEATURES });
+    expect(segment('10-bit').getAttribute('aria-checked')).toBe('true');
+    await fireEvent.click(segment('8-bit'));
+    expect(back).toHaveBeenLastCalledWith({ video_bit_depth: 8 });
+  });
+
+  it('H.264 disables 10-bit with its reason, and choosing it afterwards writes 8 in the same update', async () => {
+    renderSheet(video({ video_codec: 'h264' }), mac, { features: FEATURES });
+    expect(segment('10-bit').disabled).toBe(true);
+    expect(segment('10-bit').getAttribute('title')).toBe(
+      'H.264 is written in 8-bit here. Choose HEVC, AV1, VP9 or FFV1.',
+    );
+    cleanup();
+    const update = renderSheet(video({ video_bit_depth: 10, video_codec: 'hevc' }), mac, {
+      features: FEATURES,
+    });
+    await fireEvent.change(screen.getByLabelText('Video format'), { target: { value: 'h264' } });
+    expect(update).toHaveBeenLastCalledWith({ video_codec: 'h264', video_bit_depth: 8 });
+  });
+
+  it('Apple ProRes 422 disables 10-bit', () => {
+    renderSheet(video({ video_container: 'mov', video_codec: 'prores' }), mac, {
+      features: FEATURES,
+    });
+    expect(segment('10-bit').disabled).toBe(true);
+    expect(segment('10-bit').getAttribute('title')).toBe(
+      'Apple ProRes 422 is written in 8-bit here. Choose ProRes 422 HQ.',
+    );
+  });
+
+  it('ProRes 422 HQ presses 10-bit and disables 8-bit', () => {
+    renderSheet(video({ video_container: 'mov', video_codec: 'prores_hq' }), mac, {
+      features: FEATURES,
+    });
+    expect(segment('10-bit').getAttribute('aria-checked')).toBe('true');
+    expect(segment('8-bit').disabled).toBe(true);
+    expect(segment('8-bit').getAttribute('title')).toBe('ProRes 422 HQ is always 10-bit.');
+  });
+
+  it('SDR to HDR presses 10-bit and disables 8-bit', () => {
+    renderSheet(video({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq' } }] }), mac, {
+      features: FEATURES,
+    });
+    expect(segment('10-bit').getAttribute('aria-checked')).toBe('true');
+    expect(segment('8-bit').disabled).toBe(true);
+    expect(segment('8-bit').getAttribute('title')).toBe('HDR video is always 10-bit.');
+  });
+
+  it('De-flicker, added frames and Colour disable 10-bit, naming the ones that are on', () => {
+    renderSheet(video({ deflicker: true, video_interpolation: 'x2' }), mac, {
+      features: FEATURES,
+    });
+    expect(segment('10-bit').disabled).toBe(true);
+    expect(segment('10-bit').getAttribute('title')).toBe(
+      'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
+    );
+  });
+
+  it('is hidden for a temporal video model, with HDR preserved and for an image sequence', () => {
+    renderSheet(video(), mac, { features: FEATURES, usingTemporalVideo: true });
+    expect(row()).toBeNull();
+    cleanup();
+    renderSheet(video(), mac, { features: FEATURES, preservingHdr: true });
+    expect(row()).toBeNull();
+    cleanup();
+    renderSheet(video({ video_container: 'sequence', video_codec: 'png16' }), mac, {
+      features: FEATURES,
+    });
+    expect(row()).toBeNull();
+  });
+
+  it('a photo has no Bit depth row', () => {
+    renderSheet({ task: 'upscale' }, mac, { features: FEATURES });
+    expect(row()).toBeNull();
+  });
+});
+
+describe('the Output line of a sequence and ProRes 422 HQ', () => {
+  const settings = {
+    ...demoSnapshot().settings,
+    task: 'video' as const,
+    video_crf: 18,
+    output_directory: '/Users/hermes/Desktop',
+  };
+  it('reads Image sequence · PNG 16-bit · folder', () => {
+    expect(outputSummary({ ...settings, video_container: 'sequence', video_codec: 'png16' })).toBe(
+      'Image sequence · PNG 16-bit · Desktop',
+    );
+    expect(outputSummary({ ...settings, video_container: 'sequence', video_codec: 'tiff16' })).toBe(
+      'Image sequence · TIFF 16-bit · Desktop',
+    );
+  });
+  it('has no quality for ProRes 422 HQ', () => {
+    expect(outputSummary({ ...settings, video_container: 'mov', video_codec: 'prores_hq' })).toBe(
+      'MOV · ProRes 422 HQ · Desktop',
+    );
+  });
+});
+
+describe('the Output line with 10-bit', () => {
+  const settings = {
+    ...demoSnapshot().settings,
+    task: 'video' as const,
+    video_container: 'mp4' as const,
+    video_codec: 'av1' as const,
+    video_crf: 18,
+    video_bit_depth: 10 as const,
+    output_directory: '/Users/hermes/Desktop',
+  };
+  it('adds 10-bit after the format when the row is on', () => {
+    expect(outputSummary(settings, { highDepth: true })).toBe(
+      'MP4 · AV1 · 10-bit · CRF 18 · Desktop',
+    );
+    expect(outputSummary(settings)).toBe('MP4 · AV1 · CRF 18 · Desktop');
   });
 });
 

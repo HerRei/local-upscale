@@ -12,6 +12,10 @@ import {
   scanRate,
   scanRowShown,
   scanStage,
+  deinterlaceName,
+  sequenceRateOptions,
+  SEQUENCE_INPUT_FEATURE,
+  SCAN_FILM_FEATURE,
   withStepStage,
   type ScanChoice,
 } from './stepRows';
@@ -166,6 +170,155 @@ describe('stepRows, scan', () => {
     const stored = scanOptions('bff', 25, 'frame:auto');
     expect(stored).toHaveLength(7);
     expect(stored[6].label).toBe('Deinterlace · 25 fps');
+  });
+});
+
+describe('stepRows, scan: Film and Find out when it starts', () => {
+  const features = [SCAN_FILM_FEATURE];
+  const labels = (fps: number, choice: ScanChoice = 'auto', listed: readonly string[] = features) =>
+    scanOptions('bff', fps, choice, listed)
+      .filter((option) => option.group === '')
+      .map((option) => option.label);
+
+  it('the feature of the engine is one constant', () => {
+    expect(SCAN_FILM_FEATURE).toBe('video_inverse_telecine');
+  });
+
+  it('Film is listed at 29.97 fps with the feature and not at 25', () => {
+    expect(labels(29.97)).toEqual([
+      'Automatic · interlaced',
+      'Double rate · 59.94 fps',
+      'Film · 23.976 fps',
+      'Find out when it starts',
+    ]);
+    expect(labels(30)).toContain('Film · 24 fps');
+    expect(labels(25)).not.toContain('Film · 20 fps');
+    expect(labels(25).some((label) => label.startsWith('Film'))).toBe(false);
+    expect(labels(25)).toContain('Find out when it starts');
+    // No rate known: no Film either, so it never promises a rate.
+    expect(labels(0).some((label) => label.startsWith('Film'))).toBe(false);
+  });
+
+  it('is not listed without the feature, before Field order by hand', () => {
+    expect(labels(29.97, 'auto', [])).toEqual([
+      'Automatic · interlaced',
+      'Double rate · 59.94 fps',
+    ]);
+    const all = scanOptions('bff', 29.97, 'auto', features);
+    expect(all.map((option) => option.group)).toEqual([
+      '',
+      '',
+      '',
+      '',
+      'hand',
+      'hand',
+      'hand',
+      'hand',
+    ]);
+  });
+
+  it('it stores mode film, and Find out when it starts stores mode detect', () => {
+    expect(scanStage('film:auto')).toEqual({
+      step: 'deinterlace',
+      params: { mode: 'film', parity: 'auto' },
+    });
+    expect(scanStage('detect:auto')).toEqual({
+      step: 'deinterlace',
+      params: { mode: 'detect', parity: 'auto' },
+    });
+    for (const choice of ['film:auto', 'detect:auto'] as const) {
+      expect(scanChoice({ step_stages: [scanStage(choice)!] })).toBe(choice);
+    }
+    expect(
+      scanOptions('bff', 29.97, 'auto', features).find(
+        (option) => option.label === 'Film · 23.976 fps',
+      )?.value,
+    ).toBe('film:auto');
+    expect(
+      scanOptions('bff', 29.97, 'auto', features).find(
+        (option) => option.label === 'Find out when it starts',
+      )?.value,
+    ).toBe('detect:auto');
+  });
+
+  it('the rate after Film is 23.976', () => {
+    expect(scanRate('film:auto', 'bff', 29.97)).toBeCloseTo(23.976, 3);
+    expect(scanRate('film:auto', 'progressive', 30)).toBe(24);
+    // Film always runs, whatever the file says; Find out when it starts is not known before the job.
+    expect(scanRate('detect:auto', 'bff', 29.97)).toBe(29.97);
+    expect(scanApplies('film:auto', 'progressive')).toBe(true);
+    expect(scanApplies('detect:auto', 'progressive')).toBe(true);
+  });
+
+  it('a stored film choice stays listed without the feature, or at another rate', () => {
+    expect(labels(29.97, 'film:auto', [])).toContain('Film · 23.976 fps');
+    expect(labels(25, 'film:auto', [])).toContain('Film');
+    expect(labels(29.97, 'detect:auto', [])).toContain('Find out when it starts');
+  });
+
+  it('the plan line reads Inverse telecine', () => {
+    expect(deinterlaceName('film:auto', 29.97)).toBe('Inverse telecine');
+    expect(deinterlaceName('detect:auto', 29.97)).toBe('Deinterlace');
+    expect(deinterlaceName('frame:auto', 25)).toBe('Deinterlace');
+    expect(deinterlaceName('field:auto', 25)).toBe('Deinterlace to 50 fps');
+  });
+});
+
+describe('stepRows, the source rate of an image sequence', () => {
+  const labels = (fps: number, override: number | null = null) =>
+    sequenceRateOptions(fps, override).map((option) => option.label);
+
+  it('the feature of the engine is one constant', () => {
+    expect(SEQUENCE_INPUT_FEATURE).toBe('video_sequence_input');
+  });
+
+  it('lists From the sequence with its own rate, then the usual rates', () => {
+    expect(labels(24)).toEqual([
+      'From the sequence · 24 fps',
+      '23.976 fps',
+      '24 fps',
+      '25 fps',
+      '29.97 fps',
+      '30 fps',
+      '50 fps',
+      '59.94 fps',
+      '60 fps',
+    ]);
+    expect(labels(29.97)[0]).toBe('From the sequence · 29.97 fps');
+  });
+
+  it('From the sequence sends null and 25 sends 25', () => {
+    const options = sequenceRateOptions(24, null);
+    expect(options[0].value).toBeNull();
+    expect(options.find((option) => option.label === '25 fps')?.value).toBe(25);
+    expect(options.find((option) => option.label === '23.976 fps')?.value).toBe(23.976);
+  });
+
+  it('a stored 18 fps is listed as itself, in order', () => {
+    const options = sequenceRateOptions(18, 18);
+    expect(options.map((option) => option.label)).toEqual([
+      'From the sequence',
+      '18 fps',
+      '23.976 fps',
+      '24 fps',
+      '25 fps',
+      '29.97 fps',
+      '30 fps',
+      '50 fps',
+      '59.94 fps',
+      '60 fps',
+    ]);
+    expect(options[1].value).toBe(18);
+  });
+
+  it('a stored rate from the list is not listed twice, and its first option names no rate', () => {
+    const options = sequenceRateOptions(25, 25);
+    expect(options.filter((option) => option.label === '25 fps')).toHaveLength(1);
+    expect(options[0].label).toBe('From the sequence');
+  });
+
+  it('with no rate known the first option names none', () => {
+    expect(labels(0)[0]).toBe('From the sequence');
   });
 });
 

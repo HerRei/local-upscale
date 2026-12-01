@@ -115,7 +115,7 @@ test.describe('Size decides', () => {
 
     const sizeGroup = page.getByRole('radiogroup', { name: 'Size' });
     const radios = sizeGroup.getByRole('radio');
-    await expect(radios).toHaveCount(4);
+    await expect(radios).toHaveCount(5);
 
     const fourX = sizeGroup.getByRole('radio', { name: '4×' });
     await fourX.focus();
@@ -130,9 +130,107 @@ test.describe('Size decides', () => {
     await expect(fourX).toBeFocused();
     await expect(fourX).toHaveAttribute('aria-checked', 'true');
 
+    // Custom is the fifth segment: reaching it by key opens its popover on the number.
+    await page.keyboard.press('ArrowRight');
+    const customSegment = sizeGroup.getByRole('radio', { name: 'Custom' });
+    await expect(customSegment).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByRole('textbox', { name: 'Long edge' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(customSegment).toBeFocused();
+
     await page.keyboard.press('ArrowRight');
     const sameSize = sizeGroup.getByRole('radio', { name: 'Same size' });
     await expect(sameSize).toBeFocused();
     await expect(sameSize).toHaveAttribute('aria-checked', 'true');
   });
 });
+
+const custom = (page: Page) => page.getByRole('radio', { name: 'Custom' });
+const sizeBox = (page: Page) => page.getByRole('group', { name: 'Size', exact: true });
+
+test('Custom: the plan line reads Upscale ×3.2 to 5120 × 3414 px', async ({ page }) => {
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await custom(page).click();
+  await expect(page.getByRole('textbox', { name: 'Long edge' })).toBeFocused();
+  await expect(page.getByRole('textbox', { name: 'Long edge' })).toHaveValue('6400');
+  await page.getByRole('textbox', { name: 'Long edge' }).fill('5120');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.foot-plan')).toContainText('Upscale ×3.2 to 5120 × 3414 px');
+  await expect(sizeBox(page).getByRole('status')).toHaveText('5120 × 3414 px · ×3.2');
+  await expect(page.locator('.field-value')).toHaveText('5120 × 3414');
+  await page.keyboard.press('Escape');
+  await expect(custom(page)).toHaveAttribute('aria-checked', 'true');
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { target_size: unknown; output_scale: number };
+  };
+  expect(saved.settings.target_size).toEqual({ kind: 'long_edge', pixels: 5120 });
+  // A factor takes the size off again.
+  await page.getByRole('radio', { name: '3×' }).click();
+  await expect(page.locator('.field-value')).toHaveText('4800 × 3201');
+  await expect(custom(page)).toHaveAttribute('aria-checked', 'false');
+  await expect(page.locator('.foot-plan')).toContainText('Upscale 3×');
+});
+
+test('Custom: a print size writes the PPI and the Start input carries the box', async ({
+  page,
+}) => {
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await custom(page).click();
+  await page.getByRole('combobox', { name: 'Kind of size' }).selectOption('print');
+  await expect(page.getByRole('textbox', { name: 'Width' })).toHaveValue('20');
+  await expect(page.getByRole('textbox', { name: 'Height' })).toHaveValue('30');
+  await expect(sizeBox(page).getByRole('status')).toHaveText('3542 × 2362 px · ×2.21');
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { target_size: unknown };
+  };
+  expect(saved.settings.target_size).toEqual({
+    kind: 'print',
+    width: 20,
+    height: 30,
+    unit: 'cm',
+    ppi: 300,
+  });
+});
+
+for (const scale of [100, 125]) {
+  test(`Custom: the popover is inside the window and five segments fit at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: scale } });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const group = page.getByRole('radiogroup', { name: 'Size' });
+    const column = (await page.locator('.inspector-scroll').boundingBox())!;
+    const row = (await group.boundingBox())!;
+    expect(row.x + row.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+    const cut = await group
+      .getByRole('radio')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    expect(await group.getByRole('radio').count()).toBe(5);
+    await custom(page).click();
+    for (const kind of ['long_edge', 'print']) {
+      await page.getByRole('combobox', { name: 'Kind of size' }).selectOption(kind);
+      const pop = (await page.locator('.pop').boundingBox())!;
+      const view = page.viewportSize()!;
+      expect(pop.x).toBeGreaterThanOrEqual(0);
+      expect(pop.y).toBeGreaterThanOrEqual(0);
+      expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+      expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+      const inner = await page
+        .locator('.pop input, .pop select, .pop .size-status')
+        .evaluateAll(
+          (els) =>
+            els.filter((el) => el.scrollWidth > el.clientWidth + 1 && el.tagName !== 'P').length,
+        );
+      expect(inner).toBe(0);
+      const fields = page.locator('.pop .size-fields');
+      const fieldsBox = (await fields.boundingBox())!;
+      expect(fieldsBox.x + fieldsBox.width).toBeLessThanOrEqual(pop.x + pop.width + 0.5);
+    }
+  });
+}

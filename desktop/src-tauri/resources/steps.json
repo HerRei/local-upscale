@@ -112,7 +112,7 @@
       "short_name": "blur",
       "stage_kind": "restore",
       "stage_label": "",
-      "supports_mask": false
+      "supports_mask": true
     },
     {
       "dev_only": false,
@@ -157,7 +157,7 @@
       "short_name": "JPEG",
       "stage_kind": "deblock",
       "stage_label": "Removing JPEG artifacts",
-      "supports_mask": false
+      "supports_mask": true
     },
     {
       "dev_only": false,
@@ -202,7 +202,7 @@
       "short_name": "noise",
       "stage_kind": "restore",
       "stage_label": "",
-      "supports_mask": false
+      "supports_mask": true
     },
     {
       "dev_only": false,
@@ -232,7 +232,7 @@
       "short_name": "colour",
       "stage_kind": "restore",
       "stage_label": "",
-      "supports_mask": false
+      "supports_mask": true
     },
     {
       "dev_only": false,
@@ -975,7 +975,7 @@
       "short_name": "",
       "stage_kind": null,
       "stage_label": "Brightening",
-      "supports_mask": false
+      "supports_mask": true
     },
     {
       "dev_only": false,
@@ -1049,7 +1049,7 @@
       "short_name": "",
       "stage_kind": null,
       "stage_label": "Removing halos",
-      "supports_mask": false
+      "supports_mask": true
     },
     {
       "dev_only": false,
@@ -1094,7 +1094,7 @@
       "short_name": "",
       "stage_kind": null,
       "stage_label": "Sharpening",
-      "supports_mask": false
+      "supports_mask": true
     },
     {
       "dev_only": false,

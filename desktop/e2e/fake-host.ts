@@ -31,6 +31,12 @@ export interface Scenario {
   videoHasAudio?: boolean;
   /** What the fake video's probe says about interlacing; also makes it 768 × 576 at 25 fps. */
   videoFieldOrder?: 'progressive' | 'tff' | 'bff' | 'unknown';
+  /** The fake video's frame rate when it is not the usual one (29.97 for an NTSC tape). */
+  videoFps?: number;
+  /** With `dust_find`: what a search of the photo finds (312 marks by default). */
+  dust?: { count?: number; many?: boolean; delayMs?: number; fail?: string };
+  /** The fake video is a numbered image sequence (a folder of PNG frames) at 24 fps. */
+  imageSequence?: boolean;
   /** Completed 15/60 fps outputs with tiny real playback sources. */
   videoCompare?: boolean;
   /** The unprocessed clip plays alone from a tiny real 16:9 source. */
@@ -184,6 +190,12 @@ export interface Scenario {
   };
   /** Start answers by running a job on the first photo, which marks both patch slots busy. */
   startRuns?: boolean;
+  /**
+   * A `start_jobs` with a `video_range` runs a section job on the video: its frames count up, then
+   * it ends with a clip (a result row with `section: true`), fails with `fail`, or never ends
+   * (`hold`, for Stop). The clip plays from a tiny real source.
+   */
+  sectionRun?: { fail?: string; hold?: boolean };
   /** Override system_accent response on macOS. */
   systemAccent?: { light: string; dark: string };
   /** Pre-set edit.runtime_path so Edit plans can start without picking the runtime interactively. */
@@ -237,11 +249,12 @@ function hostScript(scenario: Scenario): void {
         `<circle cx="1220" cy="190" r="70" fill="hsl(45,90%,85%)"/></svg>`,
     );
 
+  const FOUND_MASK = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAABkAAAAQrCAAAAADxyz/LAAAHYUlEQVR42u3VQQEAAAgCMbV/Z01AArcIPLgqAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAfaBJCtCRwW0ZgAAAEBQEAAEBAABAQABAQAAQFAQAAQEAAEBAAEBAABAUBAABAQAAQEAAQEAAEBQEAAEBAABAQABAQAAQFAQAAQEAAEBAAEBAABAUBAABAQAAQEAAQEAAEBQEAAEBAABAQABAQAAQFAQAAQEAAQEAAEBAABAUBAABAQABAQAAQEAAEBQEAAEBAAEBAABAQAAQFAQAAQEAAQEAAEBAABAUBAABAQABAQAAQEAAEBQEAAEBAAEBAABAQAAQFAQAAQEAAQEAAEBAABAUBAABAQABAQAAQEAAEBQEAAQEAAEBAABAQAAQFAQABAQAAQEAAEBAABAUBAAEBAABAQAAQEAAEBQEAAQEAAEBAABAQAAQFAQABAQAAQEAAEBAABAUBAAEBAABAQAAQEAAEBQEAAQEAAEBAABAQAAQEAAQFAQAAQEAAEBAABAQABAUBAABAQAAQEAAEBAAEBQEAAEBAABAQAAQEAAQFAQAAQEAAEBAABAQABAUBAABAQAAQEAAEBAAEBQEAAEBAABAQAAQEAAQFAQAAQEAAEBAABAQABAUBAABAQAAQEAAQEAAEBQEAAEBAABAQABAQAAQFAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEgOFrUCQHHCJ7QAAAAASUVORK5CYII=`;
   type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-  // The strokes of Dust & scratches per media id; the snapshot carries only their count.
-  const repairStrokes: Record<string, Json[]> = Object.fromEntries(
-    Object.entries(scenario.marks ?? {}).map(([n, strokes]) => [`photo-${n}`, strokes]),
+  // The strokes of each painted step per `step|media id`; the snapshot carries only their count.
+  const stepStrokes: Record<string, Json[]> = Object.fromEntries(
+    Object.entries(scenario.marks ?? {}).map(([n, strokes]) => [`repair|photo-${n}`, strokes]),
   );
   const paintMarks = (strokes: Json[]): number =>
     strokes.filter((stroke) => stroke.mode === 'paint').length;
@@ -296,6 +309,7 @@ function hostScript(scenario: Scenario): void {
   // known (`bundleTileSeconds` per 1024 px tile, 9 s by default), as the host keeps it per mode.
   const timedBundles = new Set<string>();
   const bundleTiles = (scale: number) => (scale >= 4 ? 4 : 1);
+  const AFTER_PRIMARY = ['text', 'dehalo', 'sharpen', 'grain'];
   const patchSteps = (input: Json, replace: Json | null, slot: string, limit: number | null) => {
     const steps: Json[] = [];
     // Dust & scratches runs first, then Low light, then the cut-out, all before the fixes, as
@@ -338,6 +352,8 @@ function hostScript(scenario: Scenario): void {
     }
     for (const stage of input.step_stages ?? []) {
       if (['remove_background', 'repair', 'dereflect', 'lowlight'].includes(stage.step)) continue;
+      // The finishing steps run after the main model.
+      if (AFTER_PRIMARY.includes(stage.step)) continue;
       steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
     }
     // A photo bundle (Kandinsky ImageSR) also runs at the same size: its own x1 mode.
@@ -350,9 +366,16 @@ function hostScript(scenario: Scenario): void {
         model_id: swapped ? replace.model_id : input.model_id,
       });
     }
+    // Text, Dehalo, Natural sharpen and Film grain follow the main model, in the registry's order.
+    for (const step of AFTER_PRIMARY) {
+      for (const stage of input.step_stages ?? []) {
+        if (stage.step === step) steps.push({ kind: step, fix: '', model_id: '' });
+      }
+    }
     return limit === null || limit === undefined ? steps : steps.slice(0, limit);
   };
   const calls: { command: string; args: unknown }[] = [];
+  let sectionJobs = 0;
   // Tests make the host refuse a command (failures), answer one with a fixed value
   // (answers), or deliver an event the way Tauri does (emit).
   const failures: Record<string, string> = {};
@@ -723,8 +746,18 @@ function hostScript(scenario: Scenario): void {
         kind: 'video',
         width: scenario.videoSyncCompare ? 128 : scenario.videoFieldOrder ? 768 : 1920,
         height: scenario.videoSyncCompare ? 72 : scenario.videoFieldOrder ? 576 : 1080,
-        fps: scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24,
+        fps:
+          scenario.videoFps ??
+          (scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24),
         ...(scenario.videoFieldOrder ? { field_order: scenario.videoFieldOrder } : {}),
+        ...(scenario.imageSequence
+          ? {
+              path: '/fixture/Alpine frames',
+              name: 'Alpine frames',
+              image_sequence: true,
+              sequence_fps: null,
+            }
+          : {}),
         frame_count: scenario.videoSyncCompare ? 90 : 288,
         has_audio: scenario.videoHasAudio ?? true,
         duration_seconds: scenario.videoSyncCompare ? 3 : scenario.videoCompare ? 4 : 12,
@@ -939,6 +972,30 @@ function hostScript(scenario: Scenario): void {
       );
     }
     for (const job of snapshot?.jobs ?? []) {
+      if (job.section_clip && job.status === 'completed') {
+        const list = byMedia.get(job.media_id) ?? [];
+        list.unshift({
+          job_id: job.id,
+          completed_at: job.created_at,
+          status: 'completed',
+          kind: 'video',
+          section: true,
+          output_path: job.output_path,
+          output_name: job.output_path.split('/').pop(),
+          available: true,
+          model_id: 'span_photo_x4',
+          model_label: 'SPAN ×4',
+          scale: 4,
+          prompt: '',
+          max_dimension: 0,
+          stages: [],
+          notes: '',
+          elapsed_seconds: 3,
+          ui: { quality: 'Quick', content: 'video', recipe_name: '' },
+        });
+        byMedia.set(job.media_id, list);
+        continue;
+      }
       if (job.media_kind !== 'image' || job.status !== 'completed' || !job.output_path) continue;
       const list = byMedia.get(job.media_id) ?? [];
       if (list.some((item) => item.job_id === job.id)) continue;
@@ -1463,6 +1520,13 @@ function hostScript(scenario: Scenario): void {
         };
       }
       case 'prepare_video_comparison': {
+        if (scenario.sectionRun && String(args.resultId ?? '').startsWith('job-section')) {
+          return {
+            original_url: scenario.playbackFixtures![0],
+            enhanced_url: scenario.playbackFixtures![1],
+            playback_note: '',
+          };
+        }
         if (scenario.videoSyncCompare) {
           const map = scenario.playbackFixtureMap!;
           return {
@@ -1705,6 +1769,67 @@ function hostScript(scenario: Scenario): void {
         return null;
       }
       case 'start_jobs': {
+        const range = (args.input as Json | undefined)?.video_range as
+          { start_frame: number; end_frame: number } | undefined;
+        if (scenario.sectionRun && range) {
+          const total = range.end_frame - range.start_frame;
+          const id = `job-section-${++sectionJobs}`;
+          Object.assign(snapshot.runtime, {
+            active_job_id: id,
+            status_title: 'Enhancing video',
+            progress: 0,
+            frames_processed: 0,
+            total_frames: total,
+            estimated_remaining_seconds: 12,
+          });
+          snapshot.jobs = [
+            {
+              id,
+              media_id: 'video-1',
+              media_name: 'Alpine lake.mp4',
+              media_kind: 'video',
+              status: 'running',
+              progress: 0,
+              elapsed_seconds: 0,
+              output_path: '',
+              error: '',
+              created_at: 1794160000 + sectionJobs,
+              section_clip: true,
+            },
+            ...snapshot.jobs,
+          ];
+          let done = 0;
+          const timer = setInterval(() => {
+            const job = snapshot.jobs.find((entry: Json) => entry.id === id);
+            const end = (status: string) => {
+              clearInterval(timer);
+              job.status = status;
+              snapshot.runtime.active_job_id = '';
+              snapshot.runtime.status_title = status === 'completed' ? 'Complete' : 'Cancelled';
+              snapshot.runtime.progress = 0;
+              snapshot.runtime.frames_processed = 0;
+              snapshot.runtime.total_frames = 0;
+              snapshot.runtime.estimated_remaining_seconds = 0;
+              emit('state-changed', null);
+            };
+            if (!job) return clearInterval(timer);
+            if (job.status === 'cancelling') return end('cancelled');
+            if (scenario.sectionRun?.hold) return;
+            done = Math.min(total, done + Math.ceil(total / 4));
+            snapshot.runtime.frames_processed = done;
+            snapshot.runtime.progress = (done / total) * 100;
+            snapshot.runtime.estimated_remaining_seconds = Math.max(0, 12 - done / 10);
+            if (done < total) return emit('state-changed', null);
+            if (scenario.sectionRun?.fail) {
+              job.error = scenario.sectionRun.fail;
+              return end('failed');
+            }
+            job.output_path = `/fixture/sections/${id}.mp4`;
+            end('completed');
+          }, 200);
+          emit('state-changed', null);
+          return null;
+        }
         if (!scenario.startRuns) return null;
         // The host cancels running patches and marks both slots busy when it dispatches a job.
         for (const slot of ['a', 'b']) {
@@ -1768,14 +1893,23 @@ function hostScript(scenario: Scenario): void {
       case 'select_media':
         for (const media of snapshot.media) media.selected = media.id === args.id;
         return null;
-      case 'get_repair_strokes':
-        return structuredClone(repairStrokes[args.mediaId] ?? []);
-      case 'set_repair_strokes': {
+      case 'get_step_strokes':
+        return structuredClone(stepStrokes[`${args.step}|${args.mediaId}`] ?? []);
+      case 'set_step_strokes': {
         const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
         if (!media) throw new Error('that photo is no longer in the queue');
-        repairStrokes[args.mediaId] = structuredClone(args.strokes);
-        media.repair_marks = paintMarks(args.strokes);
-        media.repair_rev = (media.repair_rev ?? 0) + 1;
+        stepStrokes[`${args.step}|${args.mediaId}`] = structuredClone(args.strokes);
+        if (args.step === 'repair' || args.step === 'remove') {
+          media[`${args.step}_marks`] = paintMarks(args.strokes);
+          media[`${args.step}_rev`] = (media[`${args.step}_rev`] ?? 0) + 1;
+        } else {
+          // The area of any other step: its stroke count, listed only above zero.
+          const count = paintMarks(args.strokes);
+          const areas = { ...(media.step_areas ?? {}) };
+          if (count > 0) areas[String(args.step)] = count;
+          else delete areas[String(args.step)];
+          media.step_areas = areas;
+        }
         emit('state-changed', null);
         return null;
       }
@@ -1947,6 +2081,68 @@ function hostScript(scenario: Scenario): void {
         return Math.floor(Math.random() * 1e9);
       case 'plugin:path|join':
         return (args.paths as string[]).join('/');
+      case 'import_image_sequence':
+        return null;
+      case 'find_marks': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (!media) throw new Error('that photo is no longer in the queue');
+        if (scenario.dust?.fail) throw new Error(scenario.dust.fail);
+        const count = scenario.dust?.count ?? 312;
+        if (scenario.dust?.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, scenario.dust?.delayMs));
+        }
+        // A new search replaces the marks an earlier one found and keeps the person's paint.
+        const own = (media.repair_marks ?? 0) - (media.repair_found ?? 0);
+        media.repair_found = count;
+        media.repair_marks = own + count;
+        media.repair_rev = (media.repair_rev ?? 0) + 1;
+        emit('state-changed', null);
+        return {
+          count,
+          marks: [],
+          seconds: 1.2,
+          rev: media.repair_rev,
+          marks_per_megapixel: scenario.dust?.many ? 40 : 0.3,
+          many: Boolean(scenario.dust?.many),
+        };
+      }
+      case 'cancel_find_marks':
+        return null;
+      case 'clear_found_marks': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (media) {
+          media.repair_marks = (media.repair_marks ?? 0) - (media.repair_found ?? 0);
+          media.repair_found = 0;
+          media.repair_rev = (media.repair_rev ?? 0) + 1;
+          emit('state-changed', null);
+        }
+        return null;
+      }
+      case 'get_found_marks': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        // Three marks, top to bottom: [left, top, right, bottom, kind, area].
+        return (media?.repair_found ?? 0) > 0
+          ? [
+              [320, 100, 344, 124, 0, 576],
+              [900, 600, 924, 624, 0, 576],
+              [500, 900, 524, 924, 1, 576],
+            ]
+          : [];
+      }
+      case 'get_found_mask': {
+        // The photo's size in grey with one white block (the right half of the sky's top), as the host draws it.
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        return (media?.repair_found ?? 0) > 0 ? FOUND_MASK : null;
+      }
+      case 'set_image_sequence_fps': {
+        // The host stores the override and probes the sequence again: its rate follows it.
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (media) {
+          media.sequence_fps = args.fps ?? null;
+          media.fps = args.fps ?? 24;
+        }
+        return null;
+      }
       default:
         return null;
     }

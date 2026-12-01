@@ -1103,6 +1103,7 @@ pub fn build_start_input(
             && !slow_motion
             && settings.video_clean_audio,
         video_audio_model: settings.video_audio_model.clone(),
+        video_range: None,
         output_bit_depth: output_bit_depth_for(
             &settings.output_format,
             &output_format,

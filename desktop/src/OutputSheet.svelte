@@ -3,9 +3,17 @@
   import SaveToField from './SaveToField.svelte';
   import { savedPhotoFormat, setsAlpha } from './lib/enhancePanel';
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
+  import { formatOptionLimit, resultEdge } from './lib/targetSize';
   import {
+    bitDepthState,
     codecPatch,
     codecsForContainer,
+    colourOutputChoices,
+    colourOutputValue,
+    hdrPatch,
+    hdrStrength,
+    sdrOnlyFormat,
+    sdrToHdrOffered,
     containerChoices,
     containerPatch,
     imageFormatChoices,
@@ -21,6 +29,12 @@
 
   export let settings: UiSettings;
   export let selectedMedia: MediaItem | undefined = undefined;
+  /** A camera RAW photo is in the queue: DNG is a format for it. */
+  export let rawQueued = false;
+  /** `engine.features`: 10-bit SDR export is on offer when it lists it. */
+  export let features: readonly string[] = [];
+  /** Arrow keys between the segments of a row (the panel's own handler). */
+  export let radioGroupKeydown: (event: KeyboardEvent) => void = () => undefined;
   export let capabilities: CapabilityInfo;
   export let usingTemporalVideo = false;
   export let preservingHdr = false;
@@ -53,12 +67,40 @@
       ? 'via FFmpeg'
       : 'needs your FFmpeg';
 
-  $: imageFormats = imageFormatChoices(capabilities, settings.output_format);
+  $: imageFormats = imageFormatChoices(capabilities, settings.output_format, rawQueued);
+  // The long edge of the result of the open photo, or the size asked for in pixels: a format that
+  // cannot store it is not offered. Nothing is known without a photo, so nothing is limited.
+  $: limitEdge = ((): number => {
+    if (settings.task !== 'upscale') return 0;
+    const target = settings.target_size;
+    if (target && target.kind !== 'print') return target.pixels ?? 0;
+    return selectedMedia?.kind === 'image' && selectedMedia.width > 0 && selectedMedia.height > 0
+      ? resultEdge(settings, selectedMedia.width, selectedMedia.height)
+      : 0;
+  })();
   $: transparent = setsAlpha(settings);
   $: savedFormat = savedPhotoFormat(settings);
   $: qualityName = imageQualityName(savedFormat);
-  $: containers = containerChoices(capabilities, settings.video_container);
-  $: codecs = codecsForContainer(settings.video_container ?? 'mp4');
+  $: containers = containerChoices(capabilities, settings.video_container, features);
+  $: codecs = codecsForContainer(settings.video_container ?? 'mp4', capabilities);
+  // ProRes and the image sequences have no quality setting.
+  $: hasCrf =
+    settings.video_container !== 'sequence' && codec !== 'prores' && codec !== 'prores_hq';
+  $: sourceHdr = Boolean(selectedMedia?.hdr_format);
+  $: bitDepth = bitDepthState(settings, { features, usingTemporalVideo, preservingHdr, sourceHdr });
+  // SDR to HDR: the Colour output row of an SDR video. While HDR is chosen the formats that
+  // cannot hold it are disabled.
+  $: hdrOffered = sdrToHdrOffered(settings, {
+    features,
+    usingTemporalVideo,
+    sourceHdr,
+    hasVideo: selectedMedia?.kind === 'video',
+  });
+  $: hdrChoice = colourOutputValue(settings);
+  $: hdrOn = hdrOffered && hdrChoice !== 'sdr';
+  let hdrDraft: number | null = null;
+  $: hdrPercent = hdrDraft ?? hdrStrength(settings);
+  const sdrOnlyNote = ' · SDR only';
 
   $: colourOutputTip = selectedMedia?.hdr_format
     ? [
@@ -85,17 +127,23 @@
         return `HEVC · ${codecSuffix}`;
       case 'prores':
         return `Apple ProRes 422 · ${codecSuffix}`;
+      case 'prores_hq':
+        return `Apple ProRes 422 HQ · 10-bit · ${codecSuffix}`;
+      case 'png16':
+        return 'PNG 16-bit';
+      case 'tiff16':
+        return 'TIFF 16-bit';
       default:
         return value.toUpperCase();
     }
   }
 
   function chooseCodec(value: VideoCodec): void {
-    updateSettings(codecPatch(value));
+    updateSettings(codecPatch(value, settings.video_bit_depth === 10 ? 10 : 8));
   }
 
   function chooseContainer(value: UiSettings['video_container']): void {
-    updateSettings(containerPatch(value, codec));
+    updateSettings(containerPatch(value, codec, codecsForContainer(value ?? 'mp4', capabilities)));
   }
 </script>
 
@@ -106,7 +154,7 @@
       <span class="label-with-tip"
         ><label for="format">Format</label><HelpTip
           label="Format"
-          text={`PNG and TIFF are lossless. JPEG, WebP and HEIC make smaller files at some loss of detail, which the quality slider sets. HEIC is offered on Mac only.${transparent ? ' While the background is removed, JPEG and HEIC are not offered: they cannot store transparency, so the result is saved as PNG.' : ''}`}
+          text={`PNG and TIFF are lossless. JPEG, WebP and HEIC make smaller files at some loss of detail, which the quality slider sets. HEIC is offered on Mac only.${transparent ? ' While the background is removed, JPEG and HEIC are not offered: they cannot store transparency, so the result is saved as PNG.' : ''}${imageFormats.some((choice) => choice.value === 'dng') ? ' DNG is for camera RAW photos: the result is a Linear DNG that Lightroom, Capture One or darktable keep editing as a RAW file. It is always 16-bit. A photo that is not a RAW is saved as a 16-bit TIFF instead.' : ''}`}
         /></span
       ><select
         id="format"
@@ -117,9 +165,16 @@
             output_format: event.currentTarget.value as UiSettings['output_format'],
           })}
         >{#each imageFormats as choice}{@const noAlpha =
-            transparent && (choice.value === 'jpg' || choice.value === 'heic')}<option
+            transparent && (choice.value === 'jpg' || choice.value === 'heic')}{@const tooSmall =
+            formatOptionLimit(choice.value, limitEdge)}<option
             value={choice.value}
-            disabled={noAlpha}>{choice.label}{noAlpha ? ' · no transparency' : ''}</option
+            title={choice.title}
+            disabled={noAlpha || Boolean(tooSmall) || choice.disabled}
+            >{choice.label}{noAlpha
+              ? ' · no transparency'
+              : tooSmall
+                ? ` · ${tooSmall}`
+                : ''}</option
           >{/each}</select
       >
     </div>
@@ -160,7 +215,7 @@
       <span class="label-with-tip"
         ><label for="container">Container</label><HelpTip
           label="Container"
-          text="The file type of the result. MP4 is the default; MKV keeps any audio LocalSR can decode as it is; MOV, on a Mac only, holds HEVC or ProRes. The video format list follows this choice."
+          text={`The file type of the result. MP4 is the default; MKV keeps any audio LocalSR can decode as it is; MOV, on a Mac only, holds HEVC or ProRes. The video format list follows this choice.${containers.some((choice) => choice.value === 'sequence') ? ' Image sequence writes one 16-bit picture per frame into a folder, with the sound beside it as WAV, for editing programs.' : ''}`}
         /></span
       ><select
         id="container"
@@ -168,9 +223,10 @@
         value={settings.video_container}
         on:change={(event) =>
           chooseContainer(event.currentTarget.value as UiSettings['video_container'])}
-        >{#each containers as choice}<option
+        >{#each containers as choice}{@const sdrOnly = hdrOn && choice.value === 'sequence'}<option
             value={choice.value}
-            disabled={choice.value === 'mp4' && codec === 'ffv1'}>{choice.label}</option
+            disabled={(choice.value === 'mp4' && codec === 'ffv1') || sdrOnly}
+            >{choice.label}{sdrOnly ? sdrOnlyNote : ''}</option
           >{/each}</select
       >
     </div>
@@ -185,9 +241,37 @@
         {disabled}
         value={codec}
         on:change={(event) => chooseCodec(event.currentTarget.value as VideoCodec)}
-        >{#each codecs as value}<option {value}>{codecLabel(value)}</option>{/each}</select
+        >{#each codecs as value}{@const sdrOnly = hdrOn && sdrOnlyFormat(value, undefined)}<option
+            {value}
+            disabled={sdrOnly}>{codecLabel(value)}{sdrOnly ? sdrOnlyNote : ''}</option
+          >{/each}</select
       >
     </div>
+    {#if bitDepth.shown}
+      <div class="field-row">
+        <span class="label-with-tip"
+          ><span class="field-label" id="bit-depth-label">Bit depth</span><HelpTip
+            label="Bit depth"
+            text="10-bit keeps smoother gradients in skies and shadows and is what an editing program expects from an intermediate. The video is worked on in full precision, which takes more memory and time. It needs AV1, VP9, FFV1 or HEVC. De-flicker, added frames and Colour work on 8-bit pictures and are off with it."
+          /></span
+        >
+        <div class="seg-inline" role="radiogroup" aria-labelledby="bit-depth-label">
+          {#each [8, 10] as const as depth (depth)}
+            {@const blocked = bitDepth.disabled?.segment === depth}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={bitDepth.value === depth}
+              class:active={bitDepth.value === depth}
+              disabled={disabled || blocked}
+              title={blocked ? bitDepth.disabled?.reason : undefined}
+              on:keydown={radioGroupKeydown}
+              on:click={() => updateSettings({ video_bit_depth: depth })}>{depth}-bit</button
+            >
+          {/each}
+        </div>
+      </div>
+    {/if}
     {#if codec === 'prores'}
       <p class="model-description">
         Apple ProRes 422 is written by {system?.label}'s own encoder into MOV. It is made for
@@ -221,25 +305,25 @@
         >
       </div>
     </div>
-    <div class="range-row">
-      <div class="range-head">
-        <span class="label-with-tip"
-          ><label for="crf">Video quality · CRF</label><HelpTip
-            label="Video quality"
-            text="Lower numbers keep more detail and make larger files; higher numbers make smaller files. It has no effect on lossless FFV1 or on ProRes. The default is 18."
-          /></span
-        ><b>{settings.video_crf}</b>
-      </div>
-      <input
-        id="crf"
-        type="range"
-        min="12"
-        max="30"
-        {disabled}
-        value={settings.video_crf}
-        on:change={(event) => updateSettings({ video_crf: Number(event.currentTarget.value) })}
-      />
-    </div>
+    {#if hasCrf}<div class="range-row">
+        <div class="range-head">
+          <span class="label-with-tip"
+            ><label for="crf">Video quality · CRF</label><HelpTip
+              label="Video quality"
+              text="Lower numbers keep more detail and make larger files; higher numbers make smaller files. It has no effect on lossless FFV1 or on ProRes. The default is 18."
+            /></span
+          ><b>{settings.video_crf}</b>
+        </div>
+        <input
+          id="crf"
+          type="range"
+          min="12"
+          max="30"
+          {disabled}
+          value={settings.video_crf}
+          on:change={(event) => updateSettings({ video_crf: Number(event.currentTarget.value) })}
+        />
+      </div>{/if}
     {#if selectedMedia?.hdr_format}
       <div class="field-row">
         <span class="label-with-tip"
@@ -267,6 +351,52 @@
           <option value="tone_map">Convert to SDR · 8-bit H.264</option>
         </select>
       </div>
+    {/if}
+    {#if hdrOffered}
+      <div class="field-row">
+        <span class="label-with-tip"
+          ><label for="hdr-output">Colour output</label><HelpTip
+            label="Colour output"
+            text="SDR writes the video as it is. HDR10 and HLG stretch the highlights for an HDR screen: shadows, mid-tones and skin keep their brightness. HDR strength sets how bright white becomes, from about 330 to 1000 nits. The video is written in 10-bit."
+          /></span
+        ><select
+          id="hdr-output"
+          {disabled}
+          value={hdrChoice}
+          on:change={(event) =>
+            updateSettings(hdrPatch(settings, event.currentTarget.value as 'sdr' | 'pq' | 'hlg'))}
+        >
+          {#each colourOutputChoices() as choice (choice.value)}
+            <option value={choice.value}>{choice.label}</option>
+          {/each}
+        </select>
+      </div>
+      {#if hdrOn}
+        <div class="range-row">
+          <div class="range-head">
+            <span class="label-with-tip"
+              ><label for="hdr-strength">HDR strength</label><HelpTip
+                label="HDR strength"
+                text="How bright full white becomes on an HDR screen: 0 is about 330 nits, 100 is 1000."
+              /></span
+            ><b>{hdrPercent}</b>
+          </div>
+          <input
+            id="hdr-strength"
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            {disabled}
+            value={hdrPercent}
+            on:input={(event) => (hdrDraft = Number(event.currentTarget.value))}
+            on:change={(event) => {
+              updateSettings(hdrPatch(settings, hdrChoice, Number(event.currentTarget.value)));
+              hdrDraft = null;
+            }}
+          />
+        </div>
+      {/if}
     {/if}
     <div class="check-line">
       <label class="check-row"

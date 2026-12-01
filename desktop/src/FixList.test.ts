@@ -238,4 +238,308 @@ describe('FixList', () => {
       expect(screen.getByText(/Can add artifacts to sharp pictures/)).toBeTruthy();
     });
   });
+
+  describe('Temporal denoise', () => {
+    const stored = { step: 'temporal_denoise', params: { strength: 75 } };
+    const FEATURE = 'video_temporal_denoise';
+    const rowOf = () => screen.getByRole('checkbox', { name: 'Temporal denoise' });
+
+    it('ticking stores strength 75', async () => {
+      const user = userEvent.setup();
+      const start = props('video', { task: 'video' }, [FEATURE]);
+      render(FixList, start);
+      // Unticked, the row waits behind More fixes with Colour.
+      expect(screen.queryByRole('checkbox', { name: 'Temporal denoise' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'More fixes (2)' }));
+      await user.click(rowOf());
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'temporal_denoise', params: { strength: 75 } }],
+      });
+    });
+
+    it('is not a row for a photo', () => {
+      render(FixList, props('image', {}, [FEATURE]));
+      expect(screen.queryByRole('checkbox', { name: 'Temporal denoise' })).toBeNull();
+    });
+
+    it('reads its amount, follows the drag and saves on release without asking the preview', async () => {
+      const user = userEvent.setup();
+      const start = props('video', { task: 'video', step_stages: [stored] }, [FEATURE]);
+      render(FixList, start);
+      const value = screen.getByRole('button', { name: /^Temporal denoise options/ });
+      expect(value.textContent?.trim()).toBe('75%');
+      await user.click(value);
+      const slider = screen.getByRole('slider', { name: 'Strength' });
+      expect(slider.getAttribute('min')).toBe('5');
+      expect(slider.getAttribute('max')).toBe('100');
+      expect(slider.getAttribute('step')).toBe('5');
+      await fireEvent.input(slider, { target: { value: '25' } });
+      expect(value.textContent?.trim()).toBe('25%');
+      expect(start.updateSettings).not.toHaveBeenCalled();
+      await fireEvent.change(slider, { target: { value: '25' } });
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'temporal_denoise', params: { strength: 25 } }],
+      });
+      // The preview leaves the step out, so a drag never asks it for anything.
+      expect(start.previewStepParams).not.toHaveBeenCalled();
+    });
+
+    it('is disabled and reads unticked while HDR is preserved', async () => {
+      const user = userEvent.setup();
+      const start = props(
+        'video',
+        { task: 'video', step_stages: [stored], video_hdr_mode: 'preserve' },
+        [FEATURE],
+      );
+      render(FixList, start);
+      await user.click(screen.getByRole('button', { name: /^More fixes/ }));
+      const box = rowOf() as HTMLInputElement;
+      expect(box.disabled).toBe(true);
+      expect(box.checked).toBe(false);
+      expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
+        'Not available while HDR is preserved.',
+      );
+      expect(screen.queryByRole('button', { name: /^Temporal denoise options/ })).toBeNull();
+    });
+
+    it('a stored row of an engine without the feature says to update and can be unticked', async () => {
+      const user = userEvent.setup();
+      const start = props('video', { task: 'video', step_stages: [stored] }, []);
+      render(FixList, start);
+      const box = rowOf() as HTMLInputElement;
+      expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
+        'This engine cannot do this. Update LocalSR.',
+      );
+      await user.click(box);
+      expect(start.updateSettings).toHaveBeenLastCalledWith({ step_stages: [] });
+    });
+
+    it('the Fix tip names it for a video and a photo tip does not', async () => {
+      const user = userEvent.setup();
+      const view = render(FixList, props('video', { task: 'video' }, [FEATURE]));
+      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      expect(screen.getByRole('tooltip').textContent).toContain(
+        'Temporal denoise compares each frame with the frames around it and runs before the other fixes; cuts and motion are followed. It can be ticked together with Noise.',
+      );
+      view.unmount();
+      render(FixList, props('video', { task: 'video' }, []));
+      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      expect(screen.getByRole('tooltip').textContent).not.toContain('Temporal denoise');
+    });
+  });
+
+  describe('with 10-bit output', () => {
+    const lock = 'Not available with 10-bit output.';
+
+    it('De-flicker and Colour are disabled with their reason, and the others are not', () => {
+      render(FixList, { ...props('video', { task: 'video' }, []), highDepth: true });
+      for (const name of ['De-flicker', 'Colour']) {
+        const box = screen.getByRole('checkbox', { name }) as HTMLInputElement;
+        expect(box.disabled, name).toBe(true);
+        expect(box.closest('.fix-row')?.getAttribute('title'), name).toBe(lock);
+      }
+      for (const name of ['Blur', 'Noise']) {
+        expect((screen.getByRole('checkbox', { name }) as HTMLInputElement).disabled, name).toBe(
+          false,
+        );
+      }
+    });
+
+    it('a ticked one can still be unticked', async () => {
+      const user = userEvent.setup();
+      const start = {
+        ...props('video', { task: 'video', deflicker: true }, []),
+        highDepth: true,
+      };
+      render(FixList, start);
+      const box = screen.getByRole('checkbox', { name: 'De-flicker' }) as HTMLInputElement;
+      expect(box.checked).toBe(true);
+      expect(box.disabled).toBe(false);
+      await user.click(box);
+      expect(start.updateSettings).toHaveBeenLastCalledWith({ deflicker: false });
+    });
+
+    it('is no lock without 10-bit', () => {
+      render(FixList, props('video', { task: 'video' }, []));
+      expect(
+        (screen.getByRole('checkbox', { name: 'De-flicker' }) as HTMLInputElement).disabled,
+      ).toBe(false);
+    });
+  });
+
+  describe('Remove objects', () => {
+    const facts = (marks: number) => ({ marks, marked: marks > 0 ? 1 : 0, photos: 1, open: true });
+
+    it('ticking a photo without paint opens painting for objects, not for Dust & scratches', async () => {
+      const user = userEvent.setup();
+      const start = {
+        ...props('image', {}, ['image_remove_objects', 'image_repair']),
+        removeFacts: facts(0),
+        mediaFacts: facts(0),
+        paintRemove: vi.fn(),
+        paintRepair: vi.fn(),
+      };
+      render(FixList, start);
+      await user.click(screen.getByRole('button', { name: /^More fixes/ }));
+      await user.click(screen.getByRole('checkbox', { name: 'Remove objects' }));
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'remove', params: { remove_method: 'auto' } }],
+      });
+      expect(start.paintRemove).toHaveBeenCalledTimes(1);
+      expect(start.paintRepair).not.toHaveBeenCalled();
+    });
+
+    it('a photo with areas is not opened for painting by the tick, and its value presses to paint', async () => {
+      const user = userEvent.setup();
+      const start = {
+        ...props('image', { step_stages: [{ step: 'remove' }] }, ['image_remove_objects']),
+        removeFacts: facts(2),
+        paintRemove: vi.fn(),
+      };
+      render(FixList, start);
+      const value = document.querySelector<HTMLButtonElement>('.fix-value[data-paints="remove"]')!;
+      expect(value.textContent?.trim()).toBe('2 areas');
+      await user.click(value);
+      expect(start.paintRemove).toHaveBeenCalledTimes(1);
+    });
+
+    it('a stored row of an engine without the feature says to update', () => {
+      render(FixList, props('image', { step_stages: [{ step: 'remove' }] }, []));
+      expect(
+        screen
+          .getByRole('checkbox', { name: 'Remove objects' })
+          .closest('.fix-row')
+          ?.getAttribute('title'),
+      ).toBe('This engine cannot remove objects. Update LocalSR.');
+    });
+
+    it('the value is disabled while a job runs, and without a photo', () => {
+      const locked = props('image', { step_stages: [{ step: 'remove' }] }, [
+        'image_remove_objects',
+      ]);
+      render(FixList, { ...locked, settingsLocked: true, removeFacts: facts(1) });
+      const value = document.querySelector<HTMLButtonElement>('.fix-value[data-paints="remove"]')!;
+      expect(value.disabled).toBe(true);
+      expect(value.title).toBe('Available when the job finishes.');
+      cleanup();
+      render(FixList, {
+        ...locked,
+        removeFacts: { marks: 0, marked: 0, photos: 0, open: false },
+      });
+      const none = document.querySelector<HTMLButtonElement>('.fix-value[data-paints="remove"]')!;
+      expect(none.disabled).toBe(true);
+      expect(none.title).toBe('Open a photo first.');
+    });
+  });
+
+  describe('the area of a step', () => {
+    const noise = { fix: 'noise' as const, model_id: 'denoise_realplksr_1x' };
+    const areas = (painted: Record<string, number> = {}, open = true) => ({
+      offered: true,
+      open,
+      painted,
+    });
+    const noiseProps = (extra: Record<string, unknown> = {}) => ({
+      ...props('image', { fix_stages: [noise], fixes: ['noise'] }, ['fix_strength']),
+      areas: areas(),
+      paintArea: vi.fn(),
+      clearArea: vi.fn(),
+      ...extra,
+    });
+    const open = async (user: ReturnType<typeof userEvent.setup>) =>
+      user.click(screen.getByRole('button', { name: /^RealPLKSR Denoise/ }));
+
+    it('is absent without the host feature, for a video and for a step that takes no area', async () => {
+      const user = userEvent.setup();
+      render(FixList, noiseProps({ areas: { offered: false, open: true, painted: {} } }));
+      await open(user);
+      expect(screen.queryByText('Area')).toBeNull();
+      cleanup();
+      // A video stage refuses a mask.
+      render(FixList, {
+        ...props('video', { task: 'video', fix_stages: [noise], fixes: ['noise'] }, []),
+        areas: areas(),
+      });
+      await user.click(screen.getByRole('button', { name: /^RealPLKSR Denoise/ }));
+      expect(screen.queryByText('Area')).toBeNull();
+      cleanup();
+      // Colour takes a mask in the engine but has no area in 0.7.0.
+      const colour = { fix: 'colour' as const, model_id: 'ddcolor_paper_tiny' };
+      render(FixList, {
+        ...props('image', { fix_stages: [colour], fixes: ['colour'] }, ['fix_strength']),
+        areas: areas(),
+      });
+      await user.click(
+        document.querySelector<HTMLButtonElement>('.fix-row[data-step="colour"] .fix-value')!,
+      );
+      expect(screen.queryByText('Area')).toBeNull();
+    });
+
+    it('reads Whole photo with Paint… and paints with the row’s name, closing the popover', async () => {
+      const user = userEvent.setup();
+      const start = noiseProps();
+      render(FixList, start);
+      await open(user);
+      expect(screen.getByText('Area')).toBeTruthy();
+      expect(screen.getByText('Whole photo', { selector: '.area-value' })).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Paint…' }));
+      expect(start.paintArea).toHaveBeenCalledWith('noise', 'Noise');
+      expect(screen.queryByRole('group', { name: 'Noise options' })).toBeNull();
+    });
+
+    it('reads Painted for a photo with paint, and Whole photo takes it off', async () => {
+      const user = userEvent.setup();
+      const start = noiseProps({ areas: areas({ noise: 2 }) });
+      render(FixList, start);
+      await open(user);
+      expect(screen.getByText('Painted', { selector: '.area-value' })).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Change' }));
+      expect(start.paintArea).toHaveBeenCalledWith('noise', 'Noise');
+      await open(user);
+      await user.click(screen.getByRole('button', { name: 'Whole photo' }));
+      expect(start.clearArea).toHaveBeenCalledWith('noise');
+    });
+
+    it('Paint… is disabled without an open photo', async () => {
+      const user = userEvent.setup();
+      render(FixList, noiseProps({ areas: areas({}, false) }));
+      await open(user);
+      const paint = screen.getByRole('button', { name: 'Paint…' }) as HTMLButtonElement;
+      expect(paint.disabled).toBe(true);
+      expect(paint.title).toBe('Open a photo first.');
+    });
+
+    it('the row carries a ring and its hidden text only for a painted area', () => {
+      render(FixList, noiseProps({ areas: areas({ noise: 1 }) }));
+      const value = screen.getByRole('button', { name: /^RealPLKSR Denoise/ });
+      expect(value.querySelector('.area-mark')).not.toBeNull();
+      expect(value.querySelector('.visually-hidden')!.textContent).toBe(', on a painted area');
+      cleanup();
+      render(FixList, noiseProps());
+      expect(
+        screen.getByRole('button', { name: /^RealPLKSR Denoise/ }).querySelector('.area-mark'),
+      ).toBeNull();
+    });
+
+    it('Low light has the line too, with the ring in its label', async () => {
+      const user = userEvent.setup();
+      const stored = {
+        step: 'lowlight',
+        model_id: 'cidnet_lowlight',
+        params: { lowlight_strength: 0.5 },
+      };
+      const start = {
+        ...props('image', { step_stages: [stored] }, ['image_lowlight']),
+        areas: areas({ lowlight: 3 }),
+        paintArea: vi.fn(),
+        clearArea: vi.fn(),
+      };
+      render(FixList, start);
+      const trigger = screen.getByRole('button', { name: /^Low light options/ });
+      expect(trigger.getAttribute('aria-label')).toBe('Low light options, 50%, on a painted area');
+      await user.click(trigger);
+      await user.click(screen.getByRole('button', { name: 'Change' }));
+      expect(start.paintArea).toHaveBeenCalledWith('lowlight', 'Low light');
+    });
+  });
 });

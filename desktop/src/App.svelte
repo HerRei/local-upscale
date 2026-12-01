@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { detectPlatform } from './lib/platform';
+  import { detectPlatform, fileManagerName, systemPlatform } from './lib/platform';
+  import { isSequenceName, resultActionLabels } from './lib/outputFormats';
   import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
   import { DownloadRun } from './lib/downloadSummary';
   import { modelDisplayName, modelDownloadSize } from './lib/modelNames';
@@ -51,7 +52,7 @@
   import { mediaInRun, queueRunSince } from './lib/queueRun';
   import { isSaving } from './lib/rowRun';
   import EnhancePanel from './EnhancePanel.svelte';
-  import type { EnhancePanelActions, EnhancePanelView } from './lib/enhancePanel';
+  import type { EnhancePanelActions, EnhancePanelView, PatchStepId } from './lib/enhancePanel';
   import FileName from './FileName.svelte';
   import FFmpegNotice from './FFmpegNotice.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
@@ -107,16 +108,56 @@
     photoModelRunsAt1x,
     type PlanStage,
   } from './lib/plan';
+  import { targetResult } from './lib/targetSize';
   import {
     CREATIVITY_PARAM,
     creativityOf,
     enhancesAtSameSize,
     photoModelUnavailable,
   } from './lib/photoBundles';
-  import { repairModel, startRepairStage, withStepStage } from './lib/stepRows';
-  import { REPAIR_STEP, type MediaFacts } from './lib/fixRows';
-  import { brushLimits, emptyHistory, type PaintHistory } from './lib/maskPaint';
+  import {
+    removeFillModel,
+    repairModel,
+    SEQUENCE_INPUT_FEATURE,
+    startRepairStage,
+    withStepStage,
+  } from './lib/stepRows';
+  import {
+    answerSearch,
+    DEFAULT_SENSITIVITY,
+    failSearch,
+    idleSearches,
+    searchOf,
+    startSearch,
+  } from './lib/foundMarks';
+  import {
+    fillBlock,
+    paintedSteps,
+    REMOVE_STEP,
+    removeMethodOf,
+    REPAIR_STEP,
+    type MediaFacts,
+    type RemoveMethod,
+  } from './lib/fixRows';
+  import {
+    brushLimits,
+    commit,
+    emptyHistory,
+    paintKey,
+    targetStep,
+    type AreaFacts,
+    type PaintHistory,
+    type PaintTarget,
+  } from './lib/maskPaint';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
+  import {
+    frameRange,
+    sectionEstimate,
+    sectionPhase,
+    splitSections,
+    type FrameRange,
+    type SectionRange,
+  } from './lib/videoSection';
   import {
     NO_PICKS,
     changedPicks,
@@ -174,6 +215,7 @@
     EditModel,
     EngineDownloadStatus,
     FixKind,
+    FoundMark,
     FixStageSelection,
     IntegrationStatus,
     JobStep,
@@ -226,8 +268,11 @@
   let compareLayout: 'slider' | 'boxes' = 'slider';
   let comparePicks: ComparePick[] = [];
   let bulkHistories: MediaResults[] = [];
+  /** The clips of the section previews of each video, kept apart from its results. */
+  let sectionClips: Record<string, ResultSummary[]> = {};
   let bulkHistoryError = '';
   let bulkKey = '';
+  let bulkLoadedKey = '';
   let bulkRequest = 0;
   let compareRequestError = '';
   let comparePending = false;
@@ -305,7 +350,11 @@
     try {
       const histories = await api.listAllMediaResults();
       if (request === bulkRequest) {
-        bulkHistories = histories;
+        // The clips of section previews are cache files: no list of results shows them.
+        const split = splitSections(histories);
+        bulkHistories = split.normal;
+        sectionClips = split.clips;
+        bulkLoadedKey = key;
         bulkHistoryError = '';
       }
     } catch (error) {
@@ -918,8 +967,14 @@
           )
     : selectedModel;
   $: sizeMaxScale = sizeUpscaler?.native_scale ?? 4;
-  $: sizeResult =
-    selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
+  // The photos a size is worked out for: the batch the job takes, or the open photo.
+  $: sizePhotos = (settings.batch_mode ? queueSelection : selectedImage ? [selectedImage] : [])
+    .filter((media) => media.kind === 'image' && media.width > 0 && media.height > 0)
+    .map((media): [number, number] => [media.width, media.height]);
+  $: sizeTarget = settings.task === 'upscale' && !restoring ? settings.target_size : null;
+  $: sizeResult = sizeTarget
+    ? targetResult(sizeTarget, sizePhotos)
+    : selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
       ? restoring
         ? `${selectedMedia.width} × ${selectedMedia.height}`
         : `${selectedMedia.width * settings.output_scale} × ${selectedMedia.height * settings.output_scale}`
@@ -1057,7 +1112,7 @@
       (Boolean(settings.video_clean_audio) && !audioDisabled));
   // Steps a job adds by id are work of their own: Restore with nothing picked runs them alone.
   // A step that needs paint (Dust & scratches) is work only for a photo that has it.
-  $: openMaskedSteps = (selectedImage?.repair_marks ?? 0) > 0 ? [REPAIR_STEP] : [];
+  $: openMaskedSteps = selectedImage ? paintedSteps(selectedImage) : [];
   $: hasStepWork =
     activeStepStages(settings, usingTemporalVideo, undefined, openMaskedSteps).length > 0;
   // The ticked steps that need paint are all there is to run: a photo without paint is not started.
@@ -1067,7 +1122,7 @@
     activeStepStages(settings, usingTemporalVideo, undefined, []).length === 0 &&
     activeStepStages(settings, usingTemporalVideo).length > 0;
   const photoRuns = (media: MediaItem, paintOnly: boolean): boolean =>
-    !paintOnly || (media.repair_marks ?? 0) > 0;
+    !paintOnly || paintedSteps(media).length > 0;
   $: hasNothingToRun = noRestoreModel && !hasVideoOnlyWork && !hasStepWork;
   // A painted photo elsewhere in the queue can still run when the open one has nothing.
   $: queueHasNothingToRun = hasNothingToRun && !(paintOnlyWork && runnableMedia.length > 0);
@@ -1575,6 +1630,15 @@
   $: videoResult = videoHistory?.results.find(
     (row) => row.job_id === videoChoice.showing && row.available,
   );
+  // A video result written as an image sequence is shown by its first frame.
+  $: sequenceNote =
+    selectedMedia?.kind === 'video' &&
+    videoChoice.showing !== ORIGINAL &&
+    videoResult &&
+    isSequenceName(videoResult.output_name)
+      ? 'An image sequence is shown by its first frame.'
+      : '';
+  $: resultActions = resultActionLabels(selectedOutputPath, fileManagerName(systemPlatform()));
   $: selectedOutputPath =
     selectedMedia?.kind === 'video'
       ? selectedMedia.id === activeJobMediaId && !videoChoice.pinned
@@ -1696,6 +1760,8 @@
       face_enabled: false,
       has_audio: audioHasSource,
       masked_steps: openMaskedSteps,
+      // Only a target size is worked out from the photos: the plan is not asked again for another photo.
+      source_sizes: sizeTarget ? sizePhotos : [],
     });
   }
   $: plan = $planState.stages;
@@ -3376,6 +3442,8 @@
   }
 
   function setSize(scale: 1 | 2 | 3 | 4): void {
+    // A factor replaces a size asked for by its pixels; the scale itself stays as it was.
+    if (settings.target_size) updateSettings({ target_size: null });
     if (chosenPhotoModel && photoModelRunsAt1x(chosenPhotoModel)) {
       // Kandinsky ImageSR enhances at the same size itself: Same is another scale, not Restore.
       if (settings.output_scale !== scale) updateSettings({ output_scale: scale });
@@ -3691,6 +3759,36 @@
     page = 'preview';
     await refresh();
     ensureTaskMatchesSelection();
+  }
+
+  /** Opens a numbered PNG or TIFF sequence as one video: the host asks for the folder or frame. */
+  async function openImageSequence(firstFrame: boolean): Promise<void> {
+    if (!snapshot.engine?.features.includes(SEQUENCE_INPUT_FEATURE)) {
+      showModal(
+        'Could not open the image sequence',
+        'This engine cannot open image sequences. Update LocalSR.',
+      );
+      return;
+    }
+    try {
+      await api.importImageSequence(firstFrame);
+    } catch (error) {
+      showModal('Could not open the image sequence', String(error));
+      return;
+    }
+    page = 'preview';
+    await refresh();
+    ensureTaskMatchesSelection();
+  }
+
+  /** Sets the rate an image sequence is read at; the host probes it again. */
+  async function setSequenceRate(mediaId: string, fps: number | null): Promise<void> {
+    try {
+      await api.setImageSequenceFps(mediaId, fps);
+    } catch (error) {
+      showModal('Could not set the rate', String(error));
+    }
+    await refresh();
   }
 
   async function chooseOutput(): Promise<void> {
@@ -4268,11 +4366,18 @@
     await runDownload(target, downloadAcceptedTerms[modelId] ?? Boolean(termsAccepted[modelId]));
   }
 
-  function makeStartInput(ids: string[], task: TaskKind, batchMode: boolean): StartBatchInput {
-    return buildStartInput(settings, {
+  function makeStartInput(
+    ids: string[],
+    task: TaskKind,
+    batchMode: boolean,
+    videoRange: FrameRange | null = null,
+    current: UiSettings = settings,
+  ): StartBatchInput {
+    return buildStartInput(current, {
       mediaIds: ids,
       task,
       batchMode,
+      videoRange,
       hasAudio: audioHasSource,
       recipeName: snapshot.recipes.find((recipe) => activeRecipeIds.has(recipe.id))?.name ?? '',
     });
@@ -4347,6 +4452,185 @@
   // it. It does not come back when the job is done.
   $: if (patchOn && (patchJobBusy || !patchAvailable || paintingRepair || mainTab === 'compare')) {
     closePatch();
+  }
+  // The section preview of a video: window state like the preview on a photo, never saved. It
+  // is offered for a video of a known frame count and rate (the host runs a range of frames), in
+  // Upscale or Restore with a video model; a job that runs or waits, another file, another task
+  // and the Compare tab end it.
+  let sectionOn = false;
+  let sectionRanges: Record<string, SectionRange> = {};
+  $: sectionOffered =
+    settings.task === 'video' &&
+    selectedMedia?.kind === 'video' &&
+    selectedMedia.probe_status === 'ready' &&
+    (selectedMedia.frame_count ?? 0) > 0 &&
+    (selectedMedia.fps ?? 0) > 0;
+  // The run of the preview: one job of this video with a frame range. While it runs or waits the
+  // bar stays; any other job ends the preview.
+  type SectionRun = {
+    mediaId: string;
+    jobId: string;
+    frames: FrameRange;
+    key: string;
+    failure: string;
+    /** Stop was pressed: the job winds down and nothing of it shows. */
+    stopped?: boolean;
+  };
+  let sectionRun: SectionRun | null = null;
+  /** The clip on show: made by `jobId` from the settings and range of `key`, starting `offset` seconds into the video. */
+  let sectionClip: { mediaId: string; jobId: string; key: string; offset: number } | null = null;
+  $: sectionJob = sectionRun?.jobId
+    ? snapshot.jobs.find((job) => job.id === sectionRun?.jobId)
+    : undefined;
+  $: sectionClipRow =
+    sectionRun && sectionJob?.status === 'completed'
+      ? (sectionClips[sectionRun.mediaId] ?? []).find(
+          (row) => row.job_id === sectionRun?.jobId && row.available,
+        )
+      : undefined;
+  // The clips are listed once the job is done: until they are, the run is still finishing.
+  $: sectionAwaitsClip = Boolean(
+    sectionRun &&
+    sectionJob?.status === 'completed' &&
+    !sectionClipRow &&
+    bulkLoadedKey !== desiredBulkKey,
+  );
+  $: sectionRunning = Boolean(
+    sectionRun &&
+    !sectionRun.stopped &&
+    !sectionRun.failure &&
+    !sectionClipRow &&
+    (sectionAwaitsClip ||
+      !sectionJob ||
+      ['queued', 'starting', 'running', 'cancelling'].includes(sectionJob.status)),
+  );
+  // Another job than the preview's own: it runs, waits, or is being started.
+  $: otherJobBusy = (() => {
+    const own = (job: { id: string; media_id: string }): boolean =>
+      Boolean(
+        sectionRun &&
+        sectionRun.mediaId === job.media_id &&
+        (!sectionRun.jobId || sectionRun.jobId === job.id),
+      );
+    const active = snapshot.runtime.active_job_id;
+    const activeJob = active ? snapshot.jobs.find((job) => job.id === active) : undefined;
+    return Boolean(
+      (active && !(activeJob && own(activeJob))) ||
+      snapshot.jobs.some(
+        (job) => (job.status === 'queued' || job.status === 'starting') && !own(job),
+      ) ||
+      (startingJob && !sectionRun),
+    );
+  })();
+  $: if (sectionRun && sectionClipRow && sectionClip?.jobId !== sectionClipRow.job_id) {
+    sectionClip = {
+      mediaId: sectionRun.mediaId,
+      jobId: sectionClipRow.job_id,
+      key: sectionRun.key,
+      offset: sectionRun.frames.start_frame / Math.max(1, selectedMedia?.fps ?? 1),
+    };
+  }
+  $: sectionFailure = sectionRun?.stopped
+    ? ''
+    : sectionRun?.failure ||
+      (sectionJob && ['failed', 'cancelled', 'interrupted'].includes(sectionJob.status)
+        ? sectionJob.error || 'The preview did not finish.'
+        : '');
+  /** What the plan and the range say now: a clip made from anything else is out of date. */
+  function sectionKeyFor(media: MediaItem, range: SectionRange, current: UiSettings): string {
+    return JSON.stringify([
+      makeStartInput([media.id], current.task as TaskKind, false, null, current),
+      range,
+    ]);
+  }
+  $: sectionKeyNow =
+    sectionOn &&
+    sectionClip &&
+    selectedMedia?.id === sectionClip.mediaId &&
+    settings.task &&
+    sectionRanges[selectedMedia.id]
+      ? sectionKeyFor(selectedMedia, sectionRanges[selectedMedia.id], settings)
+      : '';
+  $: sectionOpenClip =
+    sectionClip && selectedMedia?.id === sectionClip.mediaId ? sectionClip : null;
+  $: sectionRangeNow = selectedMedia ? sectionRanges[selectedMedia.id] : undefined;
+  $: sectionState = sectionPhase({
+    emptyReason: hasNothingToRun ? nothingToRunReason : '',
+    running: sectionRunning,
+    frame:
+      snapshot.runtime.active_job_id === sectionRun?.jobId
+        ? (snapshot.runtime.frames_processed ?? 0)
+        : 0,
+    frames:
+      (snapshot.runtime.active_job_id === sectionRun?.jobId ? snapshot.runtime.total_frames : 0) ||
+      (sectionRun ? sectionRun.frames.end_frame - sectionRun.frames.start_frame : 0),
+    secondsLeft:
+      snapshot.runtime.active_job_id === sectionRun?.jobId
+        ? snapshot.runtime.estimated_remaining_seconds
+        : null,
+    failure: sectionFailure,
+    clip: Boolean(sectionOpenClip),
+    stale: Boolean(sectionOpenClip && sectionKeyNow && sectionKeyNow !== sectionOpenClip.key),
+    estimate:
+      sectionRangeNow && selectedMedia
+        ? sectionEstimate($startSeconds, sectionRangeNow, selectedMedia.duration_seconds)
+        : null,
+  });
+
+  async function startSection(): Promise<void> {
+    const media = selectedMedia;
+    if (!media || media.kind !== 'video' || !settings.task || startingJob || sectionRunning) return;
+    const range = sectionRanges[media.id];
+    const frames = range ? frameRange(range, media.fps, media.frame_count) : null;
+    if (!range || !frames) return;
+    const task = settings.task;
+    const before = new Set(snapshot.jobs.map((job) => job.id));
+    sectionRun = {
+      mediaId: media.id,
+      jobId: '',
+      frames,
+      key: sectionKeyFor(media, range, settings),
+      failure: '',
+    };
+    startingJob = true;
+    try {
+      await api.startJobs(makeStartInput([media.id], task, false, frames));
+      await refresh();
+      const job = snapshot.jobs.find(
+        (entry) => entry.media_id === media.id && !before.has(entry.id),
+      );
+      if (sectionRun && job) sectionRun = { ...sectionRun, jobId: job.id };
+    } catch (error) {
+      // The host's own sentence, as it is.
+      if (sectionRun)
+        sectionRun = { ...sectionRun, failure: String(error).replace(/^Error: /, '') };
+    } finally {
+      startingJob = false;
+    }
+  }
+
+  async function stopSection(): Promise<void> {
+    const media = sectionRun?.mediaId;
+    // The job winds down; until it has, it is still the preview's own.
+    if (sectionRun) sectionRun = { ...sectionRun, stopped: true };
+    if (!media) return;
+    try {
+      await api.cancelJobsForMedia(media);
+    } catch (error) {
+      showModal('Could not stop the preview', String(error));
+    }
+  }
+
+  // The preview ends: a run that still goes on stops with it, a clip is forgotten.
+  function endSection(): void {
+    if (!sectionRun && !sectionClip) return;
+    if (sectionRunning) void stopSection();
+    sectionRun = null;
+    sectionClip = null;
+  }
+  $: if (!sectionOn) endSection();
+  $: if (sectionOn && (!sectionOffered || otherJobBusy || mainTab === 'compare')) {
+    sectionOn = false;
   }
   $: patchPlan = patchPlanEntries(plan, settings);
   // A step's own bundle (Reflections' size) is the missing model of its chip too.
@@ -4526,6 +4810,11 @@
     lowlight: 'Low light',
     dereflect: 'Reflections',
     upscale: 'Upscaler',
+    dehalo: 'Dehalo',
+    sharpen: 'Natural sharpen',
+    grain: 'Film grain',
+    faces: 'Faces',
+    text: 'Text',
   };
   function patchRowLabel(key: string): string {
     return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
@@ -4806,12 +5095,14 @@
     if (!findDownloadModel(target.model_id)?.installed) patchForceNext = false;
   }
 
-  // Dust & scratches. Painting is a state of the window, not a setting. Each photo keeps its
-  // strokes and undo history here for the session; the host keeps the strokes, sent 300 ms
-  // after each change and on Done.
+  // What is painted: Dust & scratches, Remove objects, or the area of a step. Painting is a state
+  // of the window, not a setting. Each photo keeps its strokes and undo history for every target
+  // here for the session; the host keeps the strokes, sent 300 ms after each change and on Done.
   const PAINT_SAVE_DELAY = 300;
   const NO_PAINT = emptyHistory();
-  let paintingRepair = false;
+  /** The target being painted; null when nothing is. One target is painted at a time. */
+  let paintTarget: PaintTarget | null = null;
+  $: paintingRepair = paintTarget !== null;
   let paintingId = '';
   let paintHistories: Record<string, PaintHistory> = {};
   let paintBrush = 0;
@@ -4827,28 +5118,111 @@
     photos: photosInQueue.length,
     open: Boolean(selectedImage) && (settings.task === 'upscale' || settings.task === 'denoise'),
   };
-  $: openPaint = selectedImage ? (paintHistories[selectedImage.id] ?? NO_PAINT) : NO_PAINT;
-  $: if (paintingRepair && (!repairTicked || settingsLocked || !repairFacts.open)) {
+  $: openPaint =
+    selectedImage && paintTarget
+      ? (paintHistories[paintKey(paintTarget, selectedImage.id)] ?? NO_PAINT)
+      : NO_PAINT;
+  // The row of the target is ticked: unticking it, a job and a task that paints nothing end it.
+  $: paintTicked =
+    paintTarget !== null &&
+    ((settings.step_stages ?? []).some(
+      (selection) => selection.step === targetStep(paintTarget!),
+    ) ||
+      settings.fix_stages.some((selection) => selection.fix === targetStep(paintTarget!)));
+  // The area of a step: the host feature, an open photo and the strokes of each painted area.
+  let areaFacts: AreaFacts;
+  $: areaFacts = {
+    offered: Boolean(snapshot.engine?.features.includes('step_areas')),
+    open: repairFacts.open,
+    painted: selectedImage?.step_areas ?? {},
+  };
+  $: removeFacts = {
+    marks: selectedImage?.remove_marks ?? 0,
+    marked: photosInQueue.filter((media) => (media.remove_marks ?? 0) > 0).length,
+    photos: photosInQueue.length,
+    open: repairFacts.open,
+  } as MediaFacts;
+  $: removeEntry = (settings.step_stages ?? []).find((selection) => selection.step === REMOVE_STEP);
+  $: removeMethod = removeMethodOf(removeEntry);
+  $: removeGan = removeFillModel(snapshot.catalog.models, snapshot.engine?.features ?? []);
+  $: removeGenerativeInstalled = (snapshot.edit.step_models ?? []).some(
+    (model) => model.kind === 'step_model' && model.task === 'remove' && model.installed,
+  );
+  function removeFillBlocked(method: RemoveMethod): string {
+    return fillBlock(method, {
+      features: snapshot.engine?.features ?? [],
+      ganModel: removeGan,
+      generativeInstalled: removeGenerativeInstalled,
+    });
+  }
+  function chooseRemoveMethod(method: RemoveMethod): void {
+    updateSettings({
+      step_stages: withStepStage(settings.step_stages, REMOVE_STEP, {
+        step: REMOVE_STEP,
+        params: { ...removeEntry?.params, remove_method: method },
+      }),
+    });
+  }
+  $: if (paintTarget && (!paintTicked || settingsLocked || !repairFacts.open)) {
     void endPainting(false);
   }
-  $: if (paintingRepair) followPaintedPhoto(selectedImage?.id ?? '', snapshot.media);
+  $: if (paintTarget) followPaintedPhoto(selectedImage?.id ?? '', snapshot.media);
 
-  /** Opens painting on the open photo, with its strokes from the host. */
-  async function paintRepair(): Promise<void> {
+  /**
+   * Opens painting a target on the open photo, with its strokes from the host. Choosing another
+   * target while one is open keeps the first one's paint and ends it.
+   */
+  async function paint(target: PaintTarget): Promise<void> {
     const photo = selectedImage;
     if (!photo || settingsLocked || !repairFacts.open) return;
+    if (paintTarget && targetStep(paintTarget) !== targetStep(target)) await endPainting(false);
     if (!paintBrush) paintBrush = brushLimits(photo).first;
     paintingId = photo.id;
-    paintingRepair = true;
+    paintTarget = target;
     page = 'preview';
-    await loadPaint(photo.id);
+    await loadPaint(target, photo.id);
   }
 
-  async function loadPaint(id: string): Promise<void> {
-    if (paintHistories[id]) return;
+  async function paintRepair(): Promise<void> {
+    await paint({ kind: 'repair' });
+  }
+
+  async function paintRemove(): Promise<void> {
+    await paint({ kind: 'remove' });
+  }
+
+  async function paintArea(step: string, label: string): Promise<void> {
+    await paint({ kind: 'area', step, label });
+  }
+
+  /** The open photo's area of a step goes: its strokes are an empty list, which undo can bring back. */
+  async function clearArea(step: string): Promise<void> {
+    const photo = selectedImage;
+    if (!photo || settingsLocked) return;
+    const target: PaintTarget = { kind: 'area', step, label: '' };
+    const key = paintKey(target, photo.id);
+    const history = paintHistories[key];
+    if (history) {
+      paintHistories = { ...paintHistories, [key]: commit(history, []) };
+      paintTargets.set(key, { target, id: photo.id });
+      await savePaint(target, photo.id);
+      return;
+    }
     try {
-      const strokes = await api.getRepairStrokes(id);
-      if (!paintHistories[id]) paintHistories = { ...paintHistories, [id]: emptyHistory(strokes) };
+      await api.setStepStrokes(photo.id, step, []);
+      await refresh();
+    } catch (error) {
+      showModal('Could not keep the marks', String(error));
+    }
+  }
+
+  async function loadPaint(target: PaintTarget, id: string): Promise<void> {
+    const key = paintKey(target, id);
+    if (paintHistories[key]) return;
+    try {
+      const strokes = await api.getStepStrokes(id, targetStep(target));
+      if (!paintHistories[key])
+        paintHistories = { ...paintHistories, [key]: emptyHistory(strokes) };
     } catch (error) {
       void endPainting(false);
       showModal('Could not open the marks', String(error));
@@ -4863,49 +5237,162 @@
       void endPainting(false);
       return;
     }
-    if (paintSaves.has(previous)) void savePaint(previous);
+    if (paintTarget && paintSaves.has(paintKey(paintTarget, previous))) {
+      void savePaint(paintTarget, previous);
+    }
     paintingId = id;
-    void loadPaint(id);
+    if (paintTarget) void loadPaint(paintTarget, id);
   }
 
   function paintChanged(history: PaintHistory): void {
     const id = selectedImage?.id;
+    if (!id || !paintTarget) return;
+    const key = paintKey(paintTarget, id);
     // Until the host's strokes are in, a change would replace them.
-    if (!id || !paintHistories[id]) return;
-    paintHistories = { ...paintHistories, [id]: history };
-    clearTimeout(paintSaves.get(id));
+    if (!paintHistories[key]) return;
+    const target = paintTarget;
+    paintHistories = { ...paintHistories, [key]: history };
+    clearTimeout(paintSaves.get(key));
     paintSaves.set(
-      id,
-      setTimeout(() => void savePaint(id), PAINT_SAVE_DELAY),
+      key,
+      setTimeout(() => void savePaint(target, id), PAINT_SAVE_DELAY),
     );
+    paintTargets.set(key, { target, id });
   }
 
-  async function savePaint(id: string): Promise<void> {
-    clearTimeout(paintSaves.get(id));
-    paintSaves.delete(id);
-    const history = paintHistories[id];
+  // Find marks (`dust_find`). The search of a photo is the window's state per photo for the
+  // session; paint made while it runs is sent after its answer.
+  let searches = idleSearches();
+  let findSensitivity = DEFAULT_SENSITIVITY;
+  let answeredSearches = new Set<string>();
+  const heldSaves = new Set<string>();
+  $: findOffered = Boolean(snapshot.engine?.features.includes('dust_find'));
+  $: openSearch = selectedImage ? searchOf(searches, selectedImage.id) : searchOf(searches, '');
+
+  async function findMarksOpen(): Promise<void> {
+    const photo = selectedImage;
+    if (!photo || searchOf(searches, photo.id).status === 'searching') return;
+    const id = photo.id;
+    searches = startSearch(searches, id);
+    try {
+      const answer = await api.findMarks(id, findSensitivity);
+      searches = answerSearch(searches, id, answer);
+      answeredSearches = new Set(answeredSearches).add(id);
+      await refresh();
+    } catch (error) {
+      searches = failSearch(searches, id, String(error).replace(/^Error: /, ''));
+    }
+    // What was painted while it looked goes to the host now.
+    const waiting = [...heldSaves].filter((key) => key.endsWith(`|${id}`));
+    for (const key of waiting) {
+      heldSaves.delete(key);
+      const entry = paintTargets.get(key);
+      if (entry) void savePaint(entry.target, entry.id);
+    }
+  }
+
+  // The found marks as a picture, drawn over the photo while painting Dust & scratches. They are
+  // fetched when the photo's paint revision changes (a search, Remove found marks) and not again.
+  let foundMask = '';
+  let foundBoxes: FoundMark[] = [];
+  let foundMaskKey = '';
+  $: foundKey =
+    paintTarget?.kind === 'repair' && selectedImage && (selectedImage.repair_found ?? 0) > 0
+      ? `${selectedImage.id}:${selectedImage.repair_rev ?? 0}`
+      : '';
+  $: if (foundKey !== foundMaskKey) void loadFoundMask(foundKey);
+
+  async function loadFoundMask(key: string): Promise<void> {
+    foundMaskKey = key;
+    if (!key) {
+      foundMask = '';
+      foundBoxes = [];
+      return;
+    }
+    try {
+      const id = key.slice(0, key.lastIndexOf(':'));
+      const [picture, boxes] = await Promise.all([api.getFoundMask(id), api.getFoundMarks(id)]);
+      // A late answer for another photo or revision is dropped.
+      if (key === foundMaskKey) {
+        foundMask = picture ?? '';
+        foundBoxes = boxes;
+      }
+    } catch (error) {
+      if (key === foundMaskKey) {
+        foundMask = '';
+        foundBoxes = [];
+      }
+      showModal('Could not show the found marks', String(error));
+    }
+  }
+
+  async function stopFind(): Promise<void> {
+    try {
+      await api.cancelFindMarks();
+    } catch (error) {
+      showModal('Could not stop the search', String(error));
+    }
+  }
+
+  async function clearFound(): Promise<void> {
+    const photo = selectedImage;
+    if (!photo) return;
+    try {
+      await api.clearFoundMarks(photo.id);
+      await refresh();
+    } catch (error) {
+      showModal('Could not take the marks off', String(error));
+    }
+  }
+
+  async function savePaint(target: PaintTarget, id: string): Promise<void> {
+    const key = paintKey(target, id);
+    // The host takes no paint while it looks for marks on this photo: the strokes wait for it.
+    if (searchOf(searches, id).status === 'searching') {
+      clearTimeout(paintSaves.get(key));
+      paintSaves.delete(key);
+      heldSaves.add(key);
+      paintTargets.set(key, { target, id });
+      return;
+    }
+    clearTimeout(paintSaves.get(key));
+    paintSaves.delete(key);
+    paintTargets.delete(key);
+    const history = paintHistories[key];
     // A photo taken out of the queue took its paint with it.
     if (!history || !snapshot.media.some((media) => media.id === id)) return;
     try {
-      await api.setRepairStrokes(id, history.strokes);
+      await api.setStepStrokes(id, targetStep(target), history.strokes);
       await refresh();
     } catch (error) {
       showModal('Could not keep the marks', String(error));
     }
   }
 
+  /** Every paint waiting to be sent, whichever target it belongs to. */
+  const paintTargets = new Map<string, { target: PaintTarget; id: string }>();
+
   async function savePaints(): Promise<void> {
-    await Promise.all([...paintSaves.keys()].map((id) => savePaint(id)));
+    await Promise.all(
+      [...paintSaves.keys()].map((key) => {
+        const waiting = paintTargets.get(key);
+        return waiting ? savePaint(waiting.target, waiting.id) : undefined;
+      }),
+    );
   }
 
   async function endPainting(focusValue: boolean): Promise<void> {
-    if (!paintingRepair) return;
-    paintingRepair = false;
+    if (!paintTarget) return;
+    const ended = targetStep(paintTarget);
+    paintTarget = null;
     paintingId = '';
     const saved = savePaints();
     if (focusValue) {
       await tick();
-      document.querySelector<HTMLElement>('.fix-value[data-paints]')?.focus();
+      (
+        document.querySelector<HTMLElement>(`.fix-value[data-paints="${ended}"]`) ??
+        document.querySelector<HTMLElement>(`.fix-row[data-step="${ended}"] .fix-value`)
+      )?.focus();
     }
     await saved;
   }
@@ -4916,7 +5403,7 @@
     cropGuide = fraction;
   }
 
-  function seeFixOnPhoto(fix: FixKind | 'lowlight' | 'dereflect' | 'upscale'): void {
+  function seeFixOnPhoto(fix: PatchStepId): void {
     page = 'preview';
     previewPane?.showPatchStep(fix);
     // Only a preview that opened remembers the row (a refused one leaves nothing behind).
@@ -4945,6 +5432,8 @@
       mediaIds ? ids.length > 1 : settings.batch_mode,
     );
     rememberedFailureIds = [];
+    // Start runs the whole video: the section preview ends.
+    sectionOn = false;
     // The host takes no paint once a job waits: what was painted is sent first.
     await savePaints();
     startingJob = true;
@@ -5649,6 +6138,12 @@
         case 'file.add-folder':
           await addFolder();
           break;
+        case 'file.open-sequence-folder':
+          await openImageSequence(false);
+          break;
+        case 'file.open-sequence-frame':
+          await openImageSequence(true);
+          break;
         case 'file.open-output':
           await api.openOutputDirectory();
           break;
@@ -6068,7 +6563,11 @@
     seeFixOnPhoto,
     previewStepParams,
     showCropGuide,
+    setSequenceRate: (mediaId, fps) => void setSequenceRate(mediaId, fps),
     paintRepair: () => void paintRepair(),
+    paintRemove: () => void paintRemove(),
+    paintArea: (step, label) => void paintArea(step, label),
+    clearArea: (step) => void clearArea(step),
     setSize,
     openLibrary,
     moveFix,
@@ -6135,6 +6634,7 @@
     activeRecipeIds,
     updatableRecipe,
     sizeResult,
+    sizePhotos,
     sizeMaxScale,
     bestModel,
     imageFixes,
@@ -6168,6 +6668,8 @@
     startSeconds: settings.task === 'edit' ? $editSeconds : $startSeconds,
     costCount: settings.task === 'edit' ? queueSelection.length : 0,
     repairFacts,
+    removeFacts,
+    areaFacts,
   };
 </script>
 
@@ -6349,11 +6851,31 @@
           {videoEngineBusy}
           {cropGuide}
           painting={paintingRepair}
+          paintTarget={paintTarget ?? { kind: 'repair' }}
           paintHistory={openPaint}
           paintSize={paintBrush}
           onPaint={paintChanged}
           onPaintSize={(size) => (paintBrush = size)}
           onPaintDone={() => void endPainting(true)}
+          {findOffered}
+          found={foundMask}
+          foundMarks={foundBoxes}
+          findFound={selectedImage?.repair_found ?? 0}
+          findStatus={openSearch.status}
+          findMany={openSearch.many}
+          findMessage={openSearch.message}
+          findSearched={selectedImage ? answeredSearches.has(selectedImage.id) : false}
+          {findSensitivity}
+          onFindSensitivity={(value) => (findSensitivity = value)}
+          onFind={() => void findMarksOpen()}
+          onStopFind={() => void stopFind()}
+          onClearFound={() => void clearFound()}
+          {removeMethod}
+          removeBlocked={removeFillBlocked}
+          onRemoveMethod={chooseRemoveMethod}
+          removeModelMissing={removeGan && !removeGan.installed
+            ? formatBytes(removeGan.size_bytes)
+            : ''}
           repairModel={Boolean(repairModelEntry)}
           repairModelMissing={repairModelEntry && !repairModelEntry.installed
             ? formatBytes(repairModelEntry.size_bytes)
@@ -6399,7 +6921,7 @@
           referenceUnfinished={shownView.referenceUnfinished}
           videoFps={(completedVideoOutput && videoResult?.output_fps) || selectedMedia?.fps || 0}
           loadingLabel={pairLoadingLabel}
-          {comparisonNote}
+          comparisonNote={comparisonNote || sequenceNote}
           showLiveTiles={selectedMedia?.kind === 'video' ? !videoChoice.pinned : !choice.pinned}
           comparisonError={selectedComparisonError}
           {completedVideoOutput}
@@ -6410,6 +6932,16 @@
           addFiles={() => void addFiles()}
           {openWorkflows}
           dropping={filesDragging}
+          {sectionOffered}
+          sectionBlocked={otherJobBusy}
+          {sectionState}
+          sectionClip={sectionOpenClip}
+          onSectionRun={() => void startSection()}
+          onSectionStop={() => void stopSection()}
+          sectionEmpty={hasNothingToRun}
+          sectionShown={sectionOn}
+          setSectionShown={(shown) => (sectionOn = shown)}
+          sectionMoved={(id, range) => (sectionRanges = { ...sectionRanges, [id]: range })}
           {patchAvailable}
           {patchShown}
           setPatchShown={(shown) => (shown ? openPatch() : closePatch())}
@@ -6582,13 +7114,13 @@
           title={`Show ${selectedOutputName} in its folder`}
           on:click={() =>
             attempt('Could not show the result', () => api.revealResult(selectedOutputPath))}
-          >Reveal</button
+          >{resultActions.reveal}</button
         ><button
           class="button"
           title={`Open ${selectedOutputName}`}
           on:click={() =>
             attempt('Could not open the result', () => api.openResult(selectedOutputPath))}
-          >Open</button
+          >{resultActions.open}</button
         ><button
           class="button"
           title="Add this result to Inputs so it can be processed again"

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import AmountSlider from './AmountSlider.svelte';
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
+  import StepArea from './StepArea.svelte';
   import { mayBeUnstable } from './lib/fixStages';
   import {
     DEREFLECT_FAMILY,
@@ -42,8 +44,12 @@
     lowLightPercent,
     lowLightStage,
     lowLightStrength,
+    areasTitle,
+    areasValue,
     marksTitle,
     marksValue,
+    REMOVE_FEATURE,
+    REMOVE_STEP,
     REPAIR_STEP,
     SETTING_ROWS,
     smoothingOf,
@@ -52,11 +58,16 @@
     STABILISE_STEP,
     STRENGTH_FEATURE,
     strengthOf,
+    TEMPORAL_DEFAULT,
+    TEMPORAL_FEATURE,
+    TEMPORAL_STEP,
     withStrength,
     type FixRow,
     type MediaFacts,
   } from './lib/fixRows';
   import { formatBytes } from './lib/format';
+  import { NO_AREAS, takesArea, type AreaFacts } from './lib/maskPaint';
+  import { FINISH_ENGINE_REASON } from './lib/finishRows';
   import { repairModel, withStepStage } from './lib/stepRows';
   import type { PlanStage } from './lib/plan';
   import type { ChangedPick } from './lib/picks';
@@ -101,7 +112,16 @@
   /** The next start downloads the Dust & scratches model (a photo of it has marks): the row's title says so. */
   export let repairDownload = false;
   export let paintRepair: EnhancePanelActions['paintRepair'] = () => {};
+  /** Remove objects: the open photo's areas and the queue's, and the action that paints them. */
+  export let removeFacts: MediaFacts = { marks: 0, marked: 0, photos: 0, open: false };
+  export let paintRemove: EnhancePanelActions['paintRemove'] = () => {};
+  /** The area line of a ticked row's popover (needs the host feature `step_areas`; photos only). */
+  export let areas: AreaFacts = NO_AREAS;
+  export let paintArea: EnhancePanelActions['paintArea'] = () => {};
+  export let clearArea: EnhancePanelActions['clearArea'] = () => {};
   export let moreOpen = false;
+  /** The video is written in 10-bit: De-flicker and Colour work on 8-bit pictures and are off. */
+  export let highDepth = false;
   /** A model chosen in a row's list for this job (a pick, nothing saved). */
   export let pickFixModel: EnhancePanelActions['pickFixModel'] = () => {};
   /** The model Quick or Best uses for a fix here, with the saved pins. */
@@ -125,8 +145,10 @@
       (step) =>
         step === STABILISE_STEP ||
         step === REPAIR_STEP ||
+        step === REMOVE_STEP ||
         step === DEREFLECT_STEP ||
-        step === LOWLIGHT_STEP,
+        step === LOWLIGHT_STEP ||
+        step === TEMPORAL_STEP,
     );
   $: repairFill = repairModel(models, features);
   $: lowModel = lowLightModel(models);
@@ -211,6 +233,35 @@
     });
     endLowDraft();
   }
+  // Temporal denoise's slider: what the pointer shows while it moves. The preview leaves the step
+  // out, so nothing follows it: the value is saved on release.
+  let temporalOpen = false;
+  let temporalDraft: number | null = null;
+  $: temporalEntry = (settings.step_stages ?? []).find(
+    (selection) => selection.step === TEMPORAL_STEP,
+  );
+  $: temporalListed = features.includes(TEMPORAL_FEATURE);
+  $: if (settingsLocked || !temporalEntry || preservingHdr || mediaKind !== 'video') {
+    temporalOpen = false;
+  }
+  $: if (!temporalOpen) temporalDraft = null;
+  $: temporalSaved = temporalEntry?.params?.strength;
+  $: temporalPercent =
+    temporalDraft ??
+    (typeof temporalSaved === 'number' && Number.isFinite(temporalSaved)
+      ? Math.min(100, Math.max(5, Math.round(temporalSaved)))
+      : TEMPORAL_DEFAULT);
+
+  function setTemporal(value: number): void {
+    updateSettings({
+      step_stages: withStepStage(settings.step_stages, TEMPORAL_STEP, {
+        step: TEMPORAL_STEP,
+        params: { ...temporalEntry?.params, strength: value },
+      }),
+    });
+    temporalDraft = null;
+  }
+
   let stabiliseOpen = false;
   $: if (!stabiliseEntry || preservingHdr || mediaKind !== 'video') stabiliseOpen = false;
   $: showCropGuide(stabiliseOpen ? smoothingStop(smoothingOf(stabiliseEntry)).crop : null);
@@ -219,6 +270,8 @@
     endLowDraft();
   });
   $: preservingHdr = settings.video_hdr_mode === 'preserve';
+  $: areasShown = areas.offered && mediaKind === 'image';
+  $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
 
   function isRowTicked(row: FixRow, currentSettings: UiSettings, hdrPreserved: boolean): boolean {
     if (row.source === 'fix_stage') {
@@ -227,7 +280,7 @@
     if (row.source === 'step_stage') {
       // Kept HDR turns Stabilise off; it says nothing about a photo's Dust & scratches.
       return (
-        !(hdrPreserved && row.id === STABILISE_STEP) &&
+        !(hdrPreserved && (row.id === STABILISE_STEP || row.id === TEMPORAL_STEP)) &&
         (currentSettings.step_stages ?? []).some((s) => s.step === row.id)
       );
     }
@@ -236,14 +289,29 @@
     return field ? Boolean(currentSettings[field]) : false;
   }
 
+  /** De-flicker and Colour of a video, which 10-bit output turns off (a ticked one can still go). */
+  function lockedByDepth(row: FixRow, ticked: boolean): boolean {
+    return (
+      highDepth &&
+      !ticked &&
+      mediaKind === 'video' &&
+      (row.id === 'deflicker' || row.id === 'colour')
+    );
+  }
+
   function isRowDisabled(row: FixRow, hdrPreserved: boolean, ticked: boolean): boolean {
+    if (lockedByDepth(row, ticked)) return true;
     // A stored step stays tickable off, so it can still be removed.
     if (row.id === LOWLIGHT_STEP) return !ticked && !lowFits;
     if (row.id === DEREFLECT_STEP) return !ticked && !reflectionFits;
-    return (row.id === 'deflicker' || row.id === STABILISE_STEP) && hdrPreserved;
+    return (
+      (row.id === 'deflicker' || row.id === STABILISE_STEP || row.id === TEMPORAL_STEP) &&
+      hdrPreserved
+    );
   }
 
   function rowTitle(row: FixRow, hdrPreserved: boolean, ticked: boolean): string {
+    if (lockedByDepth(row, ticked)) return 'Not available with 10-bit output.';
     if (row.id === DEREFLECT_STEP) {
       if (!reflectionFits) {
         return `Not available on ${reflectionNeed.where}: Reflections needs ${reflectionNeed.need}.`;
@@ -265,11 +333,18 @@
       }
       return row.title;
     }
-    if ((row.id === 'deflicker' || row.id === STABILISE_STEP) && hdrPreserved) {
+    if (
+      (row.id === 'deflicker' || row.id === STABILISE_STEP || row.id === TEMPORAL_STEP) &&
+      hdrPreserved
+    ) {
       return 'Not available while HDR is preserved.';
     }
+    if (row.id === TEMPORAL_STEP && !temporalListed) return FINISH_ENGINE_REASON;
     if (row.id === STABILISE_STEP && !features.includes(STABILISE_FEATURE)) {
       return 'This engine cannot stabilise. Update LocalSR.';
+    }
+    if (row.id === REMOVE_STEP && !features.includes(REMOVE_FEATURE)) {
+      return 'This engine cannot remove objects. Update LocalSR.';
     }
     if (row.id === REPAIR_STEP && !features.includes(REPAIR_FEATURE)) {
       return 'This engine cannot repair marks. Update LocalSR.';
@@ -280,10 +355,10 @@
     return row.title;
   }
 
-  function paintTitle(facts: MediaFacts, locked: boolean): string {
+  function paintTitle(facts: MediaFacts, locked: boolean, objects = false): string {
     if (locked) return 'Available when the job finishes.';
     if (!facts.open) return 'Open a photo first.';
-    return marksTitle(facts);
+    return objects ? areasTitle(facts) : marksTitle(facts);
   }
 
   function toggleRow(row: FixRow, checked: boolean): void {
@@ -298,17 +373,26 @@
           row.id,
           !checked
             ? null
-            : row.choice
-              ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
-              : row.amount && lowModel
-                ? lowLightStage(lowModel, row.amount.fallback)
-                : row.sizes
-                  ? reflectionTick()
-                  : { step: row.id },
+            : row.id === TEMPORAL_STEP && row.amount
+              ? { step: row.id, params: { [row.amount.param]: row.amount.fallback } }
+              : row.id === REMOVE_STEP
+                ? { step: row.id, params: { remove_method: 'auto' } }
+                : row.choice
+                  ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
+                  : row.amount && lowModel
+                    ? lowLightStage(lowModel, row.amount.fallback)
+                    : row.sizes
+                      ? reflectionTick()
+                      : { step: row.id },
         ),
       });
       // Ticking opens painting on an open photo that has no paint yet.
-      if (row.paints && checked && mediaFacts.open && mediaFacts.marks === 0) paintRepair();
+      if (row.id === REPAIR_STEP && checked && mediaFacts.open && mediaFacts.marks === 0) {
+        paintRepair();
+      }
+      if (row.id === REMOVE_STEP && checked && removeFacts.open && removeFacts.marks === 0) {
+        paintRemove();
+      }
       return;
     }
     const field = SETTING_ROWS[row.id];
@@ -393,6 +477,7 @@
     reflectionFits,
     reflectionNeed,
     reflectionDevice?.id === 'mps',
+    rows.some((row) => row.id === TEMPORAL_STEP),
   );
 
   function fixTipFor(
@@ -407,6 +492,7 @@
     reflectionsFit: boolean,
     reflectionsNeed: { where: string; need: string },
     onMac: boolean,
+    temporal: boolean,
   ): string {
     const thing = media === 'video' ? 'video' : 'picture';
     const unit = media === 'video' ? 'frame' : 'picture';
@@ -414,7 +500,7 @@
     const middle = strengthOffered
       ? ` A ticked row names its model. Click the name for another model, or for how strongly the fix is applied: Light and Medium mix the fixed ${unit} with the ${unit} before the fix, so more of its grain and texture stays.`
       : ' A ticked row names its model; click the name to choose another one for this job. Pressing Quick or Best again goes back to their models.';
-    return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${reflections && media === 'image' ? ` Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes, and the brightness of the photo can change a little. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. The Small size may remove strong reflections only partly.${reflectionsFit ? (onMac ? ' Measured on a 16 GB Mac with Small: about 2 minutes 40 seconds for each part of the photo; most photos take two parts.' : ' Measured on a 16 GB graphics card: about 12 seconds for each part of the photo; most photos take two parts.') : ` It is not available on ${reflectionsNeed.where}: it needs ${reflectionsNeed.need}.`}` : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on ${lowlightNeed.where}: it needs ${lowlightNeed.need}.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
+    return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${temporal && media === 'video' ? ' Temporal denoise compares each frame with the frames around it and runs before the other fixes; cuts and motion are followed. It can be ticked together with Noise.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${reflections && media === 'image' ? ` Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes, and the brightness of the photo can change a little. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. The Small size may remove strong reflections only partly.${reflectionsFit ? (onMac ? ' Measured on a 16 GB Mac with Small: about 2 minutes 40 seconds for each part of the photo; most photos take two parts.' : ' Measured on a 16 GB graphics card: about 12 seconds for each part of the photo; most photos take two parts.') : ` It is not available on ${reflectionsNeed.where}: it needs ${reflectionsNeed.need}.`}` : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on ${lowlightNeed.where}: it needs ${lowlightNeed.need}.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
   }
 </script>
 
@@ -483,7 +569,12 @@
           blocked: (candidate) => (rightsAllowPreset(candidate) ? '' : 'Not offered for a preset'),
         })
       : []}
-    <div class="fix-row" class:disabled={rowDisabled && !settingsLocked} title={title || undefined}>
+    <div
+      class="fix-row"
+      class:disabled={rowDisabled && !settingsLocked}
+      data-step={row.id}
+      title={title || undefined}
+    >
       <label class="fix-check" class:disabled={rowDisabled && !settingsLocked}>
         <input
           type="checkbox"
@@ -497,15 +588,23 @@
         <span class="fix-tag">{row.tag}</span>
       {/if}
       {#if ticked && row.paints}
+        {@const objects = row.id === REMOVE_STEP}
+        {@const facts = objects ? removeFacts : mediaFacts}
         <button
           type="button"
           class="fix-value"
-          data-paints
-          disabled={settingsLocked || !features.includes(REPAIR_FEATURE) || !mediaFacts.open}
-          title={paintTitle(mediaFacts, settingsLocked)}
-          on:click={paintRepair}
+          data-paints={row.id}
+          disabled={settingsLocked ||
+            !features.includes(objects ? REMOVE_FEATURE : REPAIR_FEATURE) ||
+            !facts.open}
+          title={paintTitle(facts, settingsLocked, objects)}
+          on:click={objects ? paintRemove : paintRepair}
           ><span class="fix-value-text"
-            >{mediaFacts.open ? marksValue(mediaFacts.marks) : 'Paint…'}</span
+            >{facts.open
+              ? objects
+                ? areasValue(facts.marks)
+                : marksValue(facts.marks)
+              : 'Paint…'}</span
           ></button
         >
       {/if}
@@ -550,19 +649,21 @@
           </div>
         </Popover>
       {/if}
-      {#if ticked && row.source === 'step_stage' && row.amount}
+      {#if ticked && row.source === 'step_stage' && row.id === LOWLIGHT_STEP && row.amount}
         {@const lowSize = lowMissing && lowModel ? ` · ${formatBytes(lowModel.size_bytes)}` : ''}
         {@const lowValue = `${lowLightPercent(lowPercent / 100)}${lowSize}`}
         <Popover
           label={`${row.label} options`}
-          triggerLabel={`${row.label} options, ${lowValue}`}
+          triggerLabel={`${row.label} options, ${lowValue}${areaPainted(row.id) ? ', on a painted area' : ''}`}
           triggerClass="fix-value"
           triggerTitle={`${lowLightPercent(lowPercent / 100)}${lowModel ? ` · ${displayName(lowModel)}` : ''}${lowSize}`}
           disabled={settingsLocked || !lowListed || !lowFits || !lowModel}
           bind:open={lowOpen}
         >
           <svelte:fragment slot="trigger">
-            <span class="fix-value-text">{lowValue}</span><svg
+            {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"></span>{/if}<span
+              class="fix-value-text">{lowValue}</span
+            ><svg
               class="pop-chevron"
               aria-hidden="true"
               xmlns="http://www.w3.org/2000/svg"
@@ -602,6 +703,17 @@
             At 100 % a night scene looks lit by day. Grain in the dark parts gets a little stronger:
             tick Noise if it shows.
           </p>
+          {#if areasShown && takesArea(row.id)}
+            <StepArea
+              painted={areaPainted(row.id)}
+              photoOpen={areas.open}
+              paint={() => {
+                lowOpen = false;
+                paintArea(row.id, row.label);
+              }}
+              whole={() => clearArea(row.id)}
+            />
+          {/if}
           {#if patchLink === 'photo'}
             <div class="fix-pop-change">
               <button
@@ -611,6 +723,47 @@
               >
             </div>
           {/if}
+        </Popover>
+      {/if}
+      {#if ticked && row.id === TEMPORAL_STEP && row.amount}
+        {@const temporalValue = `${temporalPercent}%`}
+        <Popover
+          label={`${row.label} options`}
+          triggerLabel={`${row.label} options, ${temporalValue}`}
+          triggerClass="fix-value"
+          triggerTitle={temporalValue}
+          disabled={settingsLocked || !temporalListed}
+          bind:open={temporalOpen}
+        >
+          <svelte:fragment slot="trigger">
+            <span class="fix-value-text">{temporalValue}</span><svg
+              class="pop-chevron"
+              aria-hidden="true"
+              xmlns="http://www.w3.org/2000/svg"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.25"
+              stroke-linecap="round"
+              stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+            >
+          </svelte:fragment>
+          <div class="fix-pop-head">{row.label}</div>
+          <AmountSlider
+            id="temporal-strength"
+            label={row.amount.name}
+            value={temporalPercent}
+            min={row.amount.min}
+            max={row.amount.max}
+            step={row.amount.step}
+            text={temporalValue}
+            valueText={`${temporalPercent} %`}
+            drag={(value) => (temporalDraft = value)}
+            commit={setTemporal}
+            end={() => (temporalDraft = null)}
+          />
         </Popover>
       {/if}
       {#if ticked && row.source === 'step_stage' && row.sizes}
@@ -691,11 +844,15 @@
           let:close
         >
           <svelte:fragment slot="trigger">
-            {#if pick}<span class="pick-mark" aria-hidden="true"></span>{/if}<span
-              class="fix-value-text fix-value-split"
+            {#if pick}<span class="pick-mark" aria-hidden="true"
+              ></span>{/if}{#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
+              ></span>{/if}<span class="fix-value-text fix-value-split"
               ><span class="fix-value-name">{parts?.name}</span>{#if parts?.strength}<span
                   class="fix-value-strength">{` · ${parts.strength}`}</span
-                >{/if}{#if pick}<span class="visually-hidden">, chosen by you</span>{/if}</span
+                >{/if}{#if pick}<span class="visually-hidden">, chosen by you</span
+                >{/if}{#if areaPainted(row.id)}<span class="visually-hidden"
+                  >, on a painted area</span
+                >{/if}</span
             ><svg
               class="pop-chevron"
               aria-hidden="true"
@@ -764,6 +921,17 @@
                 ? "Adds colour to black-and-white videos. Colours are the model's guess and are carried between frames so they stay steady."
                 : "Adds colour to black-and-white photos. The colours are the model's guess. A photo that already has colour is recoloured too."}
             </p>{/if}
+          {#if areasShown && takesArea(row.id)}
+            <StepArea
+              painted={areaPainted(row.id)}
+              photoOpen={areas.open}
+              paint={() => {
+                close(true);
+                paintArea(row.id, row.label);
+              }}
+              whole={() => clearArea(row.id)}
+            />
+          {/if}
           <div class="fix-pop-foot">
             {#if patchLink}
               {#if model && stage?.installed && patchLink === 'photo'}

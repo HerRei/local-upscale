@@ -808,8 +808,9 @@ pub(crate) fn get_repair_strokes_checked(
     get_step_strokes_checked(state, media_id, "repair")
 }
 
-/// The strokes painted on a photo for one painted step: `repair` (Dust & scratches) or
-/// `remove` (Remove objects). Each step keeps its own paint.
+/// The strokes painted on a photo for one step that takes paint: `repair` (Dust & scratches),
+/// `remove` (Remove objects) or the area of any other step that takes a mask. Each step keeps
+/// its own paint.
 #[tauri::command]
 pub async fn get_step_strokes(
     state: State<'_, Arc<AppState>>,
@@ -828,6 +829,9 @@ pub(crate) fn get_step_strokes_checked(
     media_id: &str,
     step: &str,
 ) -> AppResult<Vec<crate::repair_mask::RepairStroke>> {
+    if !crate::repair_mask::keeps_paint(step) {
+        return Err(AppError::Validation(format!("{step} keeps no paint")));
+    }
     let stored = lock(&state.database)?
         .step_strokes(media_id, step)?
         .ok_or_else(|| AppError::Validation("that photo is no longer in the queue".into()))?;
@@ -863,7 +867,8 @@ pub(crate) fn set_repair_strokes_checked(
     set_step_strokes_checked(state, media_id, "repair", strokes)
 }
 
-/// Keeps a photo's whole list of strokes for one painted step (`repair` or `remove`).
+/// Keeps a photo's whole list of strokes for one step that takes paint (see
+/// `get_step_strokes`).
 #[tauri::command]
 pub async fn set_step_strokes(
     state: State<'_, Arc<AppState>>,
@@ -891,7 +896,7 @@ pub(crate) fn set_step_strokes_checked(
     strokes: &[crate::repair_mask::RepairStroke],
 ) -> AppResult<()> {
     crate::updates::ensure_not_installing(state)?;
-    if !crate::repair_mask::PAINTED_STEPS.contains(&step) {
+    if !crate::repair_mask::keeps_paint(step) {
         return Err(AppError::Validation(format!("{step} keeps no paint")));
     }
     crate::repair_mask::validate_strokes(strokes).map_err(AppError::Validation)?;
@@ -936,27 +941,31 @@ pub(crate) fn step_mask_path(
     step: &str,
     draw: bool,
 ) -> AppResult<Option<PathBuf>> {
-    let (media, stored) = {
+    let (media, paint) = {
         let database = lock(&state.database)?;
         let Some(media) = database.get_media(media_id)? else {
             return Ok(None);
         };
-        let stored = database.step_strokes(media_id, step)?.unwrap_or_default();
-        (media, stored)
+        let paint = database.step_paint(media_id, step)?.unwrap_or_default();
+        (media, paint)
     };
-    // The marks the engine found belong to Dust & scratches only (found_marks.rs); Remove
-    // objects has strokes alone.
-    let (marks, revision, found_marks) = if step == "remove" {
-        (media.remove_marks, media.remove_rev, 0)
+    let stored = paint.strokes;
+    // The marks the engine found belong to Dust & scratches only (found_marks.rs); the other
+    // steps have strokes alone.
+    let found_marks = if step == "repair" {
+        media.repair_found
     } else {
-        (media.repair_marks, media.repair_rev, media.repair_found)
+        0
     };
     // Strokes and found marks both make a mask; a photo with neither has none.
-    if marks == 0 || (stored.is_empty() && found_marks == 0) {
+    if paint.marks == 0 && found_marks == 0 {
         return Ok(None);
     }
+    let area = crate::steps::registry()
+        .step(step)
+        .is_some_and(crate::steps::StepDefinition::takes_area);
     let root = crate::repair_mask::masks_root(&state.paths.next_root);
-    let name = crate::repair_mask::step_mask_file_name(step, media_id, revision);
+    let name = crate::repair_mask::step_mask_file_name(step, media_id, paint.rev);
     let path = root.join(&name);
     if !draw {
         return Ok(Some(path));
@@ -967,22 +976,32 @@ pub(crate) fn step_mask_path(
         } else {
             serde_json::from_str(&stored)?
         };
-        // Marks the photo counts but whose file is gone (the folder was cleaned, the photo was
-        // replaced) must not become a step that fills nothing without a word.
-        let found = if found_marks > 0 {
-            Some(
-                crate::found_marks::found_base(state, media_id, media.width, media.height)
-                    .ok_or_else(|| AppError::Validation(crate::found_marks::FOUND_LOST.into()))?,
-            )
+        if area {
+            // The area a step works on, with a soft edge; paint that covers nothing is no area.
+            if !crate::repair_mask::write_area_mask(&path, &strokes, media.width, media.height)? {
+                return Ok(None);
+            }
         } else {
-            None
-        };
-        crate::repair_mask::write_mask_over(&path, found, &strokes, media.width, media.height)?;
+            // Marks the photo counts but whose file is gone (the folder was cleaned, the photo
+            // was replaced) must not become a step that fills nothing without a word.
+            let found = if found_marks > 0 {
+                Some(
+                    crate::found_marks::found_base(state, media_id, media.width, media.height)
+                        .ok_or_else(|| {
+                            AppError::Validation(crate::found_marks::FOUND_LOST.into())
+                        })?,
+                )
+            } else {
+                None
+            };
+            crate::repair_mask::write_mask_over(&path, found, &strokes, media.width, media.height)?;
+        }
     }
-    // A failed job can be retried on CPU from its stored request, which names the mask it
-    // was started with; that file stays until the job is gone.
+    // A failed job can be retried on CPU from its stored request, and a queued or running one
+    // (the preview patch draws without the scheduler lock) is about to read its mask: the request
+    // names the mask it was started with, and that file stays until the job is gone.
     let retained: Vec<String> = lock(&state.database)?
-        .failed_job_requests(media_id)?
+        .retained_job_requests(media_id)?
         .iter()
         .filter_map(|request| serde_json::from_str::<Value>(request).ok())
         .flat_map(|request| {
@@ -1916,7 +1935,12 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     // A deliberate catalog refresh belongs on a background maintenance path,
     // never in this latency-sensitive command.
 
-    let output_directory = prepare_output_directory(state, &input.output_directory)?;
+    // The clip of a video section is a cache file, never in the output folder.
+    let output_directory = if input.video_range.is_some() {
+        prepare_section_directory(state)?
+    } else {
+        prepare_output_directory(state, &input.output_directory)?
+    };
     check_output_room(&output_directory, &input, platform_path_limit())?;
     let selection = resolve_model_selection(state, &input)?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
@@ -1957,6 +1981,9 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         ));
     }
 
+    if let Some(range) = input.video_range {
+        validate_video_range(range, &input, &media)?;
+    }
     for item in &media {
         state.grants.check_media_input(Path::new(&item.path))?;
         if item.probe_status == "failed" {
@@ -2034,8 +2061,13 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             .map(
                 |(item, photo_input, photo_selection)| -> AppResult<NewJob> {
                     let job_id = Uuid::new_v4().to_string();
-                    let output =
-                        unique_output_path(&output_directory, &item.path, photo_input, reserved);
+                    let output = section_output_path(
+                        &output_directory,
+                        &item.path,
+                        photo_input,
+                        reserved,
+                        &job_id,
+                    );
                     let message = build_job_message_for_engine(
                         &job_id,
                         item,
@@ -2059,6 +2091,10 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     Ok(())
 }
 
+/// The engine feature that lets any step that takes a mask carry one (`supports_mask` in the
+/// engine's registry); the window sees it as the host feature `step_areas`.
+pub(crate) const STEP_AREAS_ENGINE_FEATURE: &str = "image_step_areas";
+
 /// The start input as one photo runs it: a step that needs paint (Dust & scratches) gets the mask
 /// drawn from that photo's strokes, or is left out when the photo has none. Without `draw` the
 /// mask is named but not drawn (the time estimate, whose work profile leaves masks out).
@@ -2079,18 +2115,45 @@ fn input_for_photo(
         photo_input.output_format = crate::job_plan::NOT_RAW_FORMAT.into();
         photo_input.output_bit_depth = 16;
     }
+    // The area a step works on: the photo's paint for it, drawn as a soft mask. A photo without
+    // paint for a step runs it on the whole photo.
+    let mut painted_area = false;
+    for selection in &mut photo_input.fix_stages {
+        if steps
+            .step(&selection.fix)
+            .is_some_and(crate::steps::StepDefinition::takes_area)
+        {
+            if let Some(mask) = step_mask_path(state, &media.id, &selection.fix, draw)? {
+                selection.mask_path = Some(mask.to_string_lossy().into_owned());
+                painted_area = true;
+            }
+        }
+    }
     let mut kept = Vec::with_capacity(photo_input.step_stages.len());
     for mut selection in std::mem::take(&mut photo_input.step_stages) {
-        if steps
-            .step(&selection.step)
-            .is_some_and(|step| step.requires_mask)
-        {
+        let step = steps.step(&selection.step);
+        if step.is_some_and(|step| step.requires_mask) {
             let Some(mask) = step_mask_path(state, &media.id, &selection.step, draw)? else {
                 continue;
             };
             selection.mask_path = Some(mask.to_string_lossy().into_owned());
+        } else if step.is_some_and(crate::steps::StepDefinition::takes_area) {
+            if let Some(mask) = step_mask_path(state, &media.id, &selection.step, draw)? {
+                selection.mask_path = Some(mask.to_string_lossy().into_owned());
+                painted_area = true;
+            }
         }
         kept.push(selection);
+    }
+    if painted_area
+        && !engine_features(state)?
+            .iter()
+            .any(|feature| feature == STEP_AREAS_ENGINE_FEATURE)
+    {
+        return Err(AppError::Validation(format!(
+            "{} has an area painted for a step, which this engine cannot run. Update LocalSR.",
+            media.name
+        )));
     }
     photo_input.step_stages = kept;
     Ok(photo_input)
@@ -2248,6 +2311,24 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
             });
             if weakened && !has(FIX_STRENGTH_FEATURE) {
                 return Some(FIX_STRENGTH_UNSUPPORTED);
+            }
+            // The area of a step is a mask the engine must know to read (an older engine
+            // refuses the request, or runs the step on the whole photo).
+            let painted_area = stages.iter().any(|stage| {
+                stage["mask_path"]
+                    .as_str()
+                    .is_some_and(|mask| !mask.is_empty())
+                    && stage["step"]
+                        .as_str()
+                        .or(stage["fix"].as_str())
+                        .is_some_and(|step| {
+                            crate::steps::registry()
+                                .step(step)
+                                .is_some_and(crate::steps::StepDefinition::takes_area)
+                        })
+            });
+            if painted_area && !has(STEP_AREAS_ENGINE_FEATURE) {
+                return Some(STEP_AREAS_UNSUPPORTED);
             }
             let bundle = lock(&state.catalog).ok().is_some_and(|catalog| {
                 stages.iter().any(|stage| {
@@ -2616,7 +2697,16 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(|| AppError::Validation("The failed job has no output folder.".into()))?;
-    state.grants.check_output_folder(output_parent)?;
+    // The clip of a section is in LocalSR's cache folder, which is no output folder the person
+    // granted: the folder the host made for sections is the one allowed.
+    let own_section_folder = crate::results::is_section_request(&request)
+        && matches!(
+            (fs::canonicalize(output_parent), fs::canonicalize(&state.paths.sections_root)),
+            (Ok(parent), Ok(sections)) if parent == sections
+        );
+    if !own_section_folder {
+        state.grants.check_output_folder(output_parent)?;
+    }
 
     let new_job_id = Uuid::new_v4().to_string();
     let media_id = source.media_id.clone();
@@ -5988,6 +6078,8 @@ fn validate_bit_depth_engine(
 const PRIMARY_PARAMS_STEP: &str = "upscale";
 /// The engine feature that runs photo bundles (Kandinsky ImageSR).
 pub(crate) const PHOTO_BUNDLE_FEATURE: &str = "image_kandinsky_sr";
+const STEP_AREAS_UNSUPPORTED: &str =
+    "This engine cannot run a step on a painted area. Update LocalSR, or run the job again without the area.";
 const PHOTO_BUNDLE_UNSUPPORTED: &str =
     "This engine cannot run Kandinsky ImageSR. Update LocalSR or choose another model.";
 /// Kandinsky ImageSR's creativity (`steps.json`): it changes the picture, never the work.
@@ -7365,8 +7457,8 @@ fn build_job_request(
                 safe_memory: input.safe_memory,
                 neural_engine: input.neural_engine,
                 keyframe_interval: None,
-                start_frame: None,
-                end_frame: None,
+                start_frame: section_frames(input.video_range).0,
+                end_frame: section_frames(input.video_range).1,
                 face_model_path: face_path.clone(),
                 face_fidelity: Some(f64::from(input.face_fidelity) / 100.0),
                 deflicker: if temporal_at_1x {
@@ -7461,8 +7553,8 @@ fn build_job_request(
                 safe_memory: input.safe_memory,
                 neural_engine: input.neural_engine,
                 keyframe_interval: None,
-                start_frame: None,
-                end_frame: None,
+                start_frame: section_frames(input.video_range).0,
+                end_frame: section_frames(input.video_range).1,
                 face_model_path: None,
                 face_fidelity: None,
                 deflicker: false,
@@ -7546,7 +7638,14 @@ fn image_pipeline_stages(
             model_id: Some(stage.model_id.clone()),
             model_path: Some(stage.path.clone()),
             params: stage.params.clone(),
-            mask_path: stage.mask_path.clone(),
+            // The photo's own paint for the fix (`input_for_photo`), not the one the models were
+            // resolved with for the whole batch.
+            mask_path: input
+                .fix_stages
+                .iter()
+                .find(|selection| selection.fix == stage.fix)
+                .and_then(|selection| selection.mask_path.clone())
+                .or_else(|| stage.mask_path.clone()),
             ..Default::default()
         });
     }
@@ -7733,6 +7832,79 @@ pub(crate) fn patch_plan(
     })
 }
 
+/// The folder the clips of video sections go to: LocalSR's cache, which its cleanup empties
+/// (`cache_cleanup::entries`).
+fn prepare_section_directory(state: &AppState) -> AppResult<PathBuf> {
+    let root = &state.paths.sections_root;
+    fs::create_dir_all(root)?;
+    // A link in the cache folder must not send a clip somewhere else; the cleanup refuses
+    // links too.
+    let metadata = fs::symlink_metadata(root)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(AppError::Validation(
+            "The folder for section previews is not usable.".into(),
+        ));
+    }
+    Ok(fs::canonicalize(root)?)
+}
+
+/// A frame range on Start: one video, a range inside it that ends after it starts.
+fn validate_video_range(
+    range: crate::types::VideoRange,
+    input: &StartBatchInput,
+    media: &[crate::types::MediaItem],
+) -> AppResult<()> {
+    let refuse = |text: String| Err(AppError::Validation(text));
+    if input.task != "video" {
+        return refuse("A section can be run on a video only.".into());
+    }
+    let [item] = media else {
+        return refuse("A section runs on one video at a time. Choose a single video.".into());
+    };
+    if item.kind != "video" {
+        return refuse("A section can be run on a video only.".into());
+    }
+    if range.end_frame <= range.start_frame {
+        return refuse("The section has to end after it starts.".into());
+    }
+    // The engine counts frames in 32 bits; a larger number must not turn into "no limit".
+    if range.end_frame > u64::from(u32::MAX) {
+        return refuse(format!("A section cannot reach past frame {}.", u32::MAX));
+    }
+    if item.frame_count == 0 {
+        return refuse(format!(
+            "LocalSR does not know how many frames {} has, so it cannot run a part of it.",
+            item.name
+        ));
+    }
+    if range.start_frame >= item.frame_count {
+        return refuse(format!(
+            "The section starts after the end of {}, which has {} frames.",
+            item.name, item.frame_count
+        ));
+    }
+    if range.end_frame > item.frame_count {
+        return refuse(format!(
+            "The section ends after the last frame of {}, which has {} frames.",
+            item.name, item.frame_count
+        ));
+    }
+    Ok(())
+}
+
+/// The engine's own frames of a section: it counts the last frame as part of the range (end
+/// inclusive), the range the window and this host's input send ends after it (end exclusive), so
+/// the host takes one off the end.
+fn section_frames(range: Option<crate::types::VideoRange>) -> (Option<u32>, Option<u32>) {
+    match range {
+        Some(range) => (
+            u32::try_from(range.start_frame).ok(),
+            u32::try_from(range.end_frame.saturating_sub(1)).ok(),
+        ),
+        None => (None, None),
+    }
+}
+
 fn prepare_output_directory(state: &AppState, requested: &str) -> AppResult<PathBuf> {
     let path = if requested.trim().is_empty() {
         state.paths.default_output.clone()
@@ -7865,6 +8037,9 @@ fn output_ending(input: &StartBatchInput) -> (String, &str) {
         suffix.push('_');
         suffix.push_str(&model_slug(&input.model_id));
     }
+    if input.video_range.is_some() {
+        suffix.push_str("_section");
+    }
     let extension = if input.task == "video" {
         if input.video_container == "sequence" {
             "frames"
@@ -7885,11 +8060,50 @@ fn unique_output_path_within(
     reserved: &mut ReservedOutputs,
     path_limit: Option<usize>,
 ) -> PathBuf {
+    unique_output_path_tagged(directory, input_path, input, reserved, path_limit, "")
+}
+
+/// A name for a video section's clip: the job's id (its first 8 characters) is in it, so a clip
+/// whose file was cleaned away never gives its name to the next section (a result row names its
+/// clip by path).
+fn section_output_path(
+    directory: &Path,
+    input_path: &str,
+    input: &StartBatchInput,
+    reserved: &mut ReservedOutputs,
+    job_id: &str,
+) -> PathBuf {
+    let tag = if input.video_range.is_some() {
+        format!("_{}", job_id.chars().take(8).collect::<String>())
+    } else {
+        String::new()
+    };
+    unique_output_path_tagged(
+        directory,
+        input_path,
+        input,
+        reserved,
+        platform_path_limit(),
+        &tag,
+    )
+}
+
+/// `unique_output_path_within` with `tag` after the name's ending (and before the number that
+/// keeps it unique).
+fn unique_output_path_tagged(
+    directory: &Path,
+    input_path: &str,
+    input: &StartBatchInput,
+    reserved: &mut ReservedOutputs,
+    path_limit: Option<usize>,
+    tag: &str,
+) -> PathBuf {
     let stem = Path::new(input_path)
         .file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or("output");
-    let (suffix, extension) = output_ending(input);
+    let (mut suffix, extension) = output_ending(input);
+    suffix.push_str(tag);
     let room = path_limit.map(|limit| path_room(directory, limit));
     let mut counter = 0_u32;
     loop {

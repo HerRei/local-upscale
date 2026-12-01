@@ -251,45 +251,225 @@ pub fn write_mask_over(
         return Err(AppError::Validation("the photo has no size".into()));
     }
     let png = encode_grey_png(&draw_mask_over(base, strokes, width, height), width, height)?;
+    write_png_atomically(path, &png)
+}
+
+/// Written whole beside its name and renamed, so a worker never reads half a mask.
+fn write_png_atomically(path: &Path, png: &[u8]) -> AppResult<()> {
     let directory = path
         .parent()
         .ok_or_else(|| AppError::Config("the mask has no folder".into()))?;
     fs::create_dir_all(directory)?;
-    // Written whole beside its name and renamed, so a worker never reads half a mask.
     let partial = path.with_extension("png.part");
     fs::write(&partial, png)?;
     fs::rename(&partial, path)?;
     Ok(())
 }
 
-/// The steps a photo keeps its own paint for: Dust & scratches and Remove objects.
-pub const PAINTED_STEPS: [&str; 2] = ["repair", "remove"];
-
-/// The file name a photo's mask has at one revision of its paint.
-pub fn mask_file_name(media_id: &str, revision: u32) -> String {
-    format!("{media_id}-{revision}.png")
+/// Whether a photo keeps its own paint for a step: Dust & scratches and Remove objects (marks
+/// they need), and the area of any other step that takes a mask.
+pub fn keeps_paint(step: &str) -> bool {
+    crate::steps::registry()
+        .step(step)
+        .is_some_and(crate::steps::StepDefinition::takes_paint)
 }
 
-/// The file name of a step's mask at one revision of its paint: Dust & scratches keeps the
-/// name it always had, another step puts its id between the photo and the revision.
-pub fn step_mask_file_name(step: &str, media_id: &str, revision: u32) -> String {
-    if step == "repair" {
-        mask_file_name(media_id, revision)
+/// The mask of the area a step works on: the same strokes, drawn with a soft edge. Painted is
+/// 255 and the edge falls to 0 over a distance that follows the brush (`feather_sigma`), so the
+/// step fades into the rest of the photo instead of stopping on a line. What the person erased
+/// is feathered on its own, by the erase brush (`erase_feather_sigma`), and taken out of the
+/// softened paint: a small erased hole in a wide paint stays clear instead of being filled back
+/// in by the paint's wide blur.
+pub fn draw_area_mask(strokes: &[RepairStroke], width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut pixels = draw_mask_over(None, strokes, width, height);
+    // The erased pixels that stayed erased (a later paint stroke over them cancels the erase).
+    let erasers: Vec<RepairStroke> = strokes
+        .iter()
+        .filter(|stroke| stroke.mode == StrokeMode::Erase)
+        .map(|stroke| RepairStroke {
+            mode: StrokeMode::Paint,
+            size: stroke.size,
+            points: stroke.points.clone(),
+        })
+        .collect();
+    let mut holes = if erasers.is_empty() {
+        Vec::new()
     } else {
-        format!("{media_id}-{step}-{revision}.png")
+        draw_mask_over(None, &erasers, width, height)
+    };
+    for (hole, painted) in holes.iter_mut().zip(&pixels) {
+        if *painted != 0 {
+            *hole = 0;
+        }
     }
+    soften(&mut pixels, w, h, feather_sigma(strokes));
+    if holes.iter().any(|hole| *hole != 0) {
+        soften(&mut holes, w, h, erase_feather_sigma(strokes));
+        for (pixel, hole) in pixels.iter_mut().zip(&holes) {
+            *pixel = ((u32::from(*pixel) * u32::from(255 - *hole) + 127) / 255) as u8;
+        }
+    }
+    pixels
+}
+
+/// The softness of an area's edge, as the standard deviation of the blur in photo pixels: an
+/// eighth of the usual (median) brush width, so a wide brush fades wide and a fine one stays
+/// crisp. Held between 1 and 48 pixels.
+pub fn feather_sigma(strokes: &[RepairStroke]) -> f64 {
+    sigma_of_brush(strokes, StrokeMode::Paint)
+}
+
+/// The same for the edge of what was erased, from the erase brush.
+pub fn erase_feather_sigma(strokes: &[RepairStroke]) -> f64 {
+    sigma_of_brush(strokes, StrokeMode::Erase)
+}
+
+fn sigma_of_brush(strokes: &[RepairStroke], mode: StrokeMode) -> f64 {
+    let mut sizes: Vec<f64> = strokes
+        .iter()
+        .filter(|stroke| stroke.mode == mode)
+        .map(|stroke| stroke.size)
+        .collect();
+    if sizes.is_empty() {
+        return 1.0;
+    }
+    sizes.sort_by(f64::total_cmp);
+    (sizes[sizes.len() / 2] / 8.0).clamp(1.0, 48.0)
+}
+
+/// A Gaussian blur of `pixels` (`width` x `height`, one byte each) of about `sigma`, as three
+/// box blurs along the rows and the columns; the picture's edge repeats, so paint that reaches
+/// the edge of the photo stays solid there.
+fn soften(pixels: &mut [u8], width: usize, height: usize, sigma: f64) {
+    if pixels.is_empty() || sigma <= 0.0 {
+        return;
+    }
+    let mut scratch = vec![0_u8; pixels.len()];
+    for radius in box_radii(sigma, 3) {
+        for (from, to) in pixels
+            .chunks_exact(width)
+            .zip(scratch.chunks_exact_mut(width))
+        {
+            blur_row(from, to, radius);
+        }
+        blur_columns(&scratch, pixels, width, height, radius);
+    }
+}
+
+/// The radii of `passes` box blurs that together approximate a Gaussian of `sigma` (Kovesi's
+/// widths: two odd sizes around the ideal one, chosen so the variances add up).
+fn box_radii(sigma: f64, passes: usize) -> Vec<usize> {
+    let count = passes as f64;
+    let ideal = (12.0 * sigma * sigma / count + 1.0).sqrt();
+    let mut lower = ideal.floor() as usize;
+    if lower % 2 == 0 {
+        lower -= 1;
+    }
+    let lower = lower.max(1);
+    let upper = lower + 2;
+    let low = lower as f64;
+    let wide = ((12.0 * sigma * sigma - count * low * low - 4.0 * count * low - 3.0 * count)
+        / (-4.0 * low - 4.0))
+        .round()
+        .clamp(0.0, count) as usize;
+    (0..passes)
+        .map(|index| if index < wide { lower } else { upper })
+        .map(|size| (size - 1) / 2)
+        .collect()
+}
+
+/// One row blurred by a box of `2 * radius + 1`, the ends repeating.
+fn blur_row(from: &[u8], to: &mut [u8], radius: usize) {
+    let (last, reach) = (from.len() as isize - 1, radius as isize);
+    let at = |index: isize| u32::from(from[index.clamp(0, last) as usize]);
+    let size = 2 * radius as u32 + 1;
+    let mut sum: u32 = (-reach..=reach).map(at).sum();
+    for (x, out) in to.iter_mut().enumerate() {
+        *out = ((sum + size / 2) / size) as u8;
+        sum = sum + at(x as isize + reach + 1) - at(x as isize - reach);
+    }
+}
+
+/// The columns of `from` (a picture of `width` x `height`) blurred by a box of `2 * radius + 1`
+/// into `to`, one row at a time.
+fn blur_columns(from: &[u8], to: &mut [u8], width: usize, height: usize, radius: usize) {
+    let (last, reach) = (height as isize - 1, radius as isize);
+    let row = |index: isize| index.clamp(0, last) as usize * width;
+    let size = 2 * radius as u32 + 1;
+    let mut sums = vec![0_u32; width];
+    for index in -reach..=reach {
+        let start = row(index);
+        for (sum, value) in sums.iter_mut().zip(&from[start..start + width]) {
+            *sum += u32::from(*value);
+        }
+    }
+    for y in 0..height as isize {
+        let out = &mut to[y as usize * width..(y as usize + 1) * width];
+        for (value, sum) in out.iter_mut().zip(&sums) {
+            *value = ((sum + size / 2) / size) as u8;
+        }
+        let (add, drop) = (row(y + reach + 1), row(y - reach));
+        for (x, sum) in sums.iter_mut().enumerate() {
+            *sum = *sum + u32::from(from[add + x]) - u32::from(from[drop + x]);
+        }
+    }
+}
+
+/// Writes the mask of an area's strokes (`draw_area_mask`) to `path` as an 8-bit grey PNG of the
+/// photo's size, and tells whether anything is painted. A mask that paints nothing (everything
+/// erased, or off the photo) is not written: the step then runs on the whole photo.
+pub fn write_area_mask(
+    path: &Path,
+    strokes: &[RepairStroke],
+    width: u32,
+    height: u32,
+) -> AppResult<bool> {
+    if width == 0 || height == 0 {
+        return Err(AppError::Validation("the photo has no size".into()));
+    }
+    let pixels = draw_area_mask(strokes, width, height);
+    if pixels.iter().all(|value| *value == 0) {
+        return Ok(false);
+    }
+    write_png_atomically(path, &encode_grey_png(&pixels, width, height)?)?;
+    Ok(true)
+}
+
+/// Every mask this build draws starts with this, so the files of a build that numbers its paint
+/// revisions on its own (the older test builds named `<photo>-<revision>.png`) can never be
+/// taken for ours, nor ours for theirs.
+const MASK_PREFIX: &str = "paint-";
+
+/// The file name of a step's mask at one revision of its paint.
+pub fn step_mask_file_name(step: &str, media_id: &str, revision: u32) -> String {
+    format!("{MASK_PREFIX}{media_id}-{step}-{revision}.png")
 }
 
 /// Deletes the drawn masks of a photo, of every step, except the one named `keep`.
 pub fn remove_masks_of(root: &Path, media_id: &str, keep: Option<&str>) {
-    for step in PAINTED_STEPS {
-        remove_step_masks_of(root, step, media_id, keep);
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let prefix = format!("{MASK_PREFIX}{media_id}-");
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let ours = name.strip_prefix(&prefix).is_some_and(|rest| {
+            // `<step>-<revision>`.
+            let rest = rest.trim_end_matches(".png").trim_end_matches(".png.part");
+            let (step, revision) = rest.rsplit_once('-').unwrap_or(("", rest));
+            !step.is_empty()
+                && !revision.is_empty()
+                && revision.bytes().all(|byte| byte.is_ascii_digit())
+                && step
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+        });
+        if ours && Some(name) != keep {
+            let _ = fs::remove_file(entry.path());
+        }
     }
-}
-
-/// Deletes the drawn masks of one step on a photo, except the one named `keep`.
-pub fn remove_step_masks_of(root: &Path, step: &str, media_id: &str, keep: Option<&str>) {
-    remove_step_masks_except(root, step, media_id, keep.as_slice());
 }
 
 /// Deletes the drawn masks of one step on a photo, except the ones named in `keep`.
@@ -297,11 +477,7 @@ pub fn remove_step_masks_except(root: &Path, step: &str, media_id: &str, keep: &
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let prefix = if step == "repair" {
-        format!("{media_id}-")
-    } else {
-        format!("{media_id}-{step}-")
-    };
+    let prefix = format!("{MASK_PREFIX}{media_id}-{step}-");
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
@@ -426,7 +602,7 @@ mod tests {
     #[test]
     fn the_mask_has_the_photos_size_and_one_channel() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("masks").join("m-1.png");
+        let path = directory.path().join("masks").join("paint-m-repair-1.png");
         write_mask(
             &path,
             &[stroke(StrokeMode::Paint, 6.0, &[10.0, 5.0])],
@@ -480,22 +656,248 @@ mod tests {
     #[test]
     fn old_masks_of_one_photo_are_removed_and_others_stay() {
         let directory = tempfile::tempdir().unwrap();
-        for name in [
+        let names = [
+            "paint-a-repair-1.png",
+            "paint-a-repair-2.png",
+            "paint-a-repair-3.png.part",
+            "paint-ab-repair-1.png",
+            "paint-b-repair-1.png",
+            "paint-a-repair-x.png",
+            // An older build's names are not ours, whatever their revision.
             "a-1.png",
-            "a-2.png",
-            "a-3.png.part",
-            "ab-1.png",
-            "b-1.png",
-            "a-x.png",
-        ] {
+            "a-remove-2.png",
+        ];
+        for name in names {
             fs::write(directory.path().join(name), b"x").unwrap();
         }
-        remove_masks_of(directory.path(), "a", Some("a-2.png"));
+        remove_masks_of(directory.path(), "a", Some("paint-a-repair-2.png"));
         let mut left: Vec<String> = fs::read_dir(directory.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["a-2.png", "a-x.png", "ab-1.png", "b-1.png"]);
+        assert_eq!(
+            left,
+            [
+                "a-1.png",
+                "a-remove-2.png",
+                "paint-a-repair-2.png",
+                "paint-a-repair-x.png",
+                "paint-ab-repair-1.png",
+                "paint-b-repair-1.png"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mask_of_this_build_never_has_the_name_of_an_older_builds_mask() {
+        // The older builds named a mask `<photo>-<revision>.png` (Dust & scratches) or
+        // `<photo>-<step>-<revision>.png`; their revisions run on their own.
+        for revision in 0..50 {
+            for step in ["repair", "remove", "noise"] {
+                let ours = step_mask_file_name(step, "a", revision);
+                assert_ne!(ours, format!("a-{revision}.png"));
+                assert_ne!(ours, format!("a-{step}-{revision}.png"));
+                assert!(ours.starts_with("paint-"), "{ours}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_area_mask_has_a_solid_middle_a_soft_edge_and_nothing_far_away() {
+        let (width, height) = (400_usize, 300_usize);
+        // A wide strip (its edges are straight, so the blur's profile is the Gaussian's step) ...
+        let strip = [stroke(
+            StrokeMode::Paint,
+            160.0,
+            &[-100.0, 150.0, 500.0, 150.0],
+        )];
+        let hard = draw_mask(&strip, 400, 300);
+        let soft = draw_area_mask(&strip, 400, 300);
+        let sigma = feather_sigma(&strip);
+        assert_eq!(sigma, 20.0);
+        let column: Vec<u8> = (0..height).map(|y| at(&soft, width, 200, y)).collect();
+        // Solid in the middle, clear at the photo's edge, half-way on the stroke's own edge.
+        assert_eq!(column[150], 255);
+        assert_eq!((column[0], column[height - 1]), (0, 0));
+        assert!((i32::from(column[70]) - 128).abs() <= 6, "{}", column[70]);
+        assert!((i32::from(column[229]) - 128).abs() <= 6, "{}", column[229]);
+        // The value falls steadily across the edge, over 2.56 sigma between a tenth and nine
+        // tenths, as a Gaussian edge does.
+        assert!(column[10..130].windows(2).all(|pair| pair[0] <= pair[1]));
+        let between = column[..150]
+            .iter()
+            .filter(|value| (26..230).contains(*value))
+            .count() as f64;
+        assert!(
+            (between / sigma - 2.56).abs() < 0.35,
+            "10-90 % edge is {between} px for sigma {sigma}"
+        );
+        // The same area as the hard stroke, to the rounding of the blur.
+        let sum = |mask: &[u8]| mask.iter().map(|value| f64::from(*value)).sum::<f64>();
+        assert!((sum(&soft) / sum(&hard) - 1.0).abs() < 0.01);
+        // A dot has a solid middle and nothing beyond its edge and a few sigma.
+        let dot = [stroke(StrokeMode::Paint, 160.0, &[200.0, 150.0])];
+        let round = draw_area_mask(&dot, 400, 300);
+        assert!(at(&round, width, 200, 150) >= 250);
+        for y in 0..height {
+            for x in 0..width {
+                if distance(x, y, (200.0, 150.0), (200.0, 150.0)) > 80.0 + 4.0 * sigma {
+                    assert_eq!(at(&round, width, x, y), 0, "{x},{y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_erased_hole_in_wide_paint_stays_clear() {
+        // Paint of a 384 px brush (blur sigma 48) with a 60 px hole erased in its middle: the
+        // paint's wide blur alone would fill the hole back to about 82 %.
+        let width = 1200_usize;
+        let strokes = [
+            stroke(StrokeMode::Paint, 384.0, &[600.0, 600.0]),
+            stroke(StrokeMode::Erase, 60.0, &[600.0, 600.0]),
+        ];
+        assert_eq!(feather_sigma(&strokes), 48.0);
+        let soft = draw_area_mask(&strokes, 1200, 1200);
+        // At most 5 of 255 (2 %) at the hole's centre; the paint away from it stays solid.
+        assert!(
+            at(&soft, width, 600, 600) <= 5,
+            "{}",
+            at(&soft, width, 600, 600)
+        );
+        // The paint away from the hole is what it is without one, to a few levels.
+        let plain = draw_area_mask(&strokes[..1], 1200, 1200);
+        for (x, y) in [(700, 600), (500, 600), (600, 700)] {
+            let (with, without) = (at(&soft, width, x, y), at(&plain, width, x, y));
+            assert!(
+                i32::from(without) - i32::from(with) <= 15 && with >= 200,
+                "{x},{y}: {with} vs {without}"
+            );
+        }
+        // A hole painted over again is paint again, and an erase beside the paint costs it
+        // nothing far away.
+        let repainted = [
+            stroke(StrokeMode::Paint, 384.0, &[600.0, 600.0]),
+            stroke(StrokeMode::Erase, 60.0, &[600.0, 600.0]),
+            stroke(StrokeMode::Paint, 120.0, &[600.0, 600.0]),
+        ];
+        let soft = draw_area_mask(&repainted, 1200, 1200);
+        assert!(at(&soft, width, 600, 600) >= 250);
+    }
+
+    #[test]
+    fn paint_that_reaches_the_edge_of_the_photo_stays_solid_there() {
+        // A disc over the left of a 300 x 100 photo, cut by the photo's left, top and bottom.
+        let disc = [stroke(StrokeMode::Paint, 200.0, &[0.0, 50.0, 100.0, 50.0])];
+        let soft = draw_area_mask(&disc, 300, 100);
+        for (x, y) in [(0, 0), (0, 50), (0, 99), (60, 0), (60, 99)] {
+            assert_eq!(at(&soft, 300, x, y), 255, "{x},{y}");
+        }
+        // Its right side is an edge like any other.
+        assert!(at(&soft, 300, 290, 50) == 0 && at(&soft, 300, 200, 50) > 80);
+    }
+
+    #[test]
+    fn the_blur_follows_the_brush_and_is_held_to_its_bounds() {
+        let sized = |size: f64| [stroke(StrokeMode::Paint, size, &[10.0, 10.0])];
+        assert_eq!(feather_sigma(&sized(4.0)), 1.0);
+        assert_eq!(feather_sigma(&sized(80.0)), 10.0);
+        assert_eq!(feather_sigma(&sized(1024.0)), 48.0);
+        assert_eq!(feather_sigma(&[]), 1.0);
+        // The usual brush is the median, not the one stroke that is wider.
+        let mixed = [
+            stroke(StrokeMode::Paint, 40.0, &[1.0, 1.0]),
+            stroke(StrokeMode::Paint, 40.0, &[2.0, 2.0]),
+            stroke(StrokeMode::Paint, 800.0, &[3.0, 3.0]),
+            stroke(StrokeMode::Erase, 8.0, &[4.0, 4.0]),
+        ];
+        assert_eq!(feather_sigma(&mixed), 5.0);
+    }
+
+    #[test]
+    fn the_box_blurs_make_the_variance_of_a_gaussian() {
+        for sigma in [1.0_f64, 2.5, 5.0, 12.0, 48.0] {
+            let variance: f64 = box_radii(sigma, 3)
+                .iter()
+                .map(|radius| {
+                    let size = (2 * radius + 1) as f64;
+                    (size * size - 1.0) / 12.0
+                })
+                .sum();
+            // Two odd widths cannot hit a very small sigma exactly.
+            let tolerance = if sigma < 2.0 { 0.2 } else { 0.12 };
+            assert!(
+                (variance.sqrt() / sigma - 1.0).abs() < tolerance,
+                "sigma {sigma}: {}",
+                variance.sqrt()
+            );
+        }
+    }
+
+    #[test]
+    fn an_area_that_paints_nothing_writes_no_mask() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("masks").join("paint-m-noise-1.png");
+        let off = [stroke(StrokeMode::Paint, 20.0, &[-500.0, -500.0])];
+        assert!(!write_area_mask(&path, &off, 50, 50).unwrap());
+        assert!(!path.exists());
+        let erased = [
+            stroke(StrokeMode::Paint, 20.0, &[25.0, 25.0]),
+            stroke(StrokeMode::Erase, 60.0, &[25.0, 25.0]),
+        ];
+        assert!(!write_area_mask(&path, &erased, 50, 50).unwrap());
+        let on = [stroke(StrokeMode::Paint, 20.0, &[25.0, 25.0])];
+        assert!(write_area_mask(&path, &on, 50, 50).unwrap());
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 50);
+        assert!(!path.with_extension("png.part").exists());
+    }
+
+    #[test]
+    fn the_masks_of_every_step_of_a_photo_are_removed_with_it() {
+        let directory = tempfile::tempdir().unwrap();
+        for name in [
+            "paint-a-repair-1.png",
+            "paint-a-remove-2.png",
+            "paint-a-noise-3.png",
+            "paint-a-sdr_to_hdr-3.png.part",
+            "paint-a-repair-2.png",
+            "paint-ab-repair-1.png",
+            "paint-ab-noise-1.png",
+            "paint-a-x.png",
+            "paint-a-Noise-1.png",
+        ] {
+            fs::write(directory.path().join(name), b"x").unwrap();
+        }
+        remove_masks_of(directory.path(), "a", Some("paint-a-repair-2.png"));
+        let mut left: Vec<String> = fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                "paint-a-Noise-1.png",
+                "paint-a-repair-2.png",
+                "paint-a-x.png",
+                "paint-ab-noise-1.png",
+                "paint-ab-repair-1.png"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_steps_that_keep_paint_are_the_ones_that_take_a_mask() {
+        for step in [
+            "repair", "remove", "noise", "blur", "jpeg", "colour", "dehalo", "sharpen", "grain",
+        ] {
+            assert!(keeps_paint(step), "{step}");
+        }
+        // Text's mask edits a detection; the others take none.
+        for step in ["text", "upscale", "dereflect", "deinterlace", "unknown"] {
+            assert!(!keeps_paint(step), "{step}");
+        }
     }
 }

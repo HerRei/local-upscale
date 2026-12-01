@@ -1,11 +1,13 @@
 import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
+import type { AreaFacts } from './maskPaint';
 import type { PlanState } from './jobPlanClient';
-import { imageQualityName } from './outputFormats';
+import { containerLabel, imageQualityName, isRawName } from './outputFormats';
 import type { ChangedPick } from './picks';
 import {
   ALPHA_FORMAT_NOTE,
   activeStepStages,
+  NOT_RAW_FORMAT,
   outputFormatKeepingAlpha,
   type Fit,
   type PendingDownloads,
@@ -106,15 +108,33 @@ export function outputSummary(
     includeFolder?: boolean;
     /** The step registry; tests add steps that exist only in them. */
     steps?: readonly StepDefinition[];
+    /** The open photo's name: DNG is saved as a 16-bit TIFF for a photo that is not a RAW. */
+    photoName?: string;
+    /** The video is written in 10-bit SDR (the Bit depth row is on and pressed). */
+    highDepth?: boolean;
+    /** SDR to HDR is chosen: the line names the HDR format after the codec. */
+    sdrToHdr?: 'pq' | 'hlg' | null;
   } = {},
 ): string {
   const folder = options.includeFolder === false ? '' : outputFolderName(settings.output_directory);
   if (settings.task === 'video') {
-    const container = (settings.video_container ?? 'mp4').toUpperCase();
+    const container = containerLabel(settings.video_container);
     const codec = settings.video_codec ?? 'auto';
     const codecName = VIDEO_CODEC_NAMES[codec] ?? codec.toUpperCase();
-    const crf = codec === 'ffv1' || codec === 'prores' ? '' : `CRF ${settings.video_crf}`;
-    const hdr = options.preservingHdr ? 'HDR' : '';
+    const crf =
+      codec === 'ffv1' ||
+      codec === 'prores' ||
+      codec === 'prores_hq' ||
+      settings.video_container === 'sequence'
+        ? ''
+        : `CRF ${settings.video_crf}`;
+    const hdr = options.preservingHdr
+      ? 'HDR'
+      : options.sdrToHdr === 'pq'
+        ? 'HDR10'
+        : options.sdrToHdr === 'hlg'
+          ? 'HLG'
+          : '';
     const audio = options.audioDisabled
       ? ''
       : options.slowMotion
@@ -122,11 +142,14 @@ export function outputSummary(
         : settings.video_clean_audio
           ? 'sound cleaned'
           : '';
-    return [container, codecName, hdr, crf, audio, folder].filter(Boolean).join(' · ');
+    const depth = options.highDepth && !options.preservingHdr ? '10-bit' : '';
+    return [container, codecName, depth, hdr, crf, audio, folder].filter(Boolean).join(' · ');
   }
   // A step that sets the alpha saves in a format that keeps it, as the start input does.
   const saved = savedPhotoFormat(settings, options.steps);
-  const format = PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase();
+  const format = savesAsTiff(saved, options.photoName)
+    ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} 16-bit`
+    : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
   const formatPart = imageQualityName(saved) ? `${format} ${settings.jpeg_quality}` : format;
   const transparent = setsAlpha(settings, options.steps) ? 'transparent' : '';
   return [formatPart, transparent, folder].filter(Boolean).join(' · ');
@@ -152,6 +175,13 @@ export function savedPhotoFormat(
   );
 }
 
+/** DNG is chosen for a photo that is not a camera RAW: it is saved as a 16-bit TIFF instead. */
+function savesAsTiff(saved: UiSettings['output_format'], photoName: string | undefined): boolean {
+  return saved === 'dng' && photoName !== undefined && !isRawName(photoName);
+}
+
+export const NOT_RAW_NOTE = 'This photo is not a camera RAW, so it is saved as a 16-bit TIFF.';
+
 /** The Output line, plus why the format differs when a transparent result replaced it. */
 export function outputTitle(
   settings: UiSettings,
@@ -159,10 +189,22 @@ export function outputTitle(
 ): string {
   const summary = outputSummary(settings, options);
   if (settings.task === 'video') return summary;
-  return savedPhotoFormat(settings, options.steps) === settings.output_format
-    ? summary
-    : `${summary} · ${ALPHA_FORMAT_NOTE}`;
+  const saved = savedPhotoFormat(settings, options.steps);
+  if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;
+  return saved === settings.output_format ? summary : `${summary} · ${ALPHA_FORMAT_NOTE}`;
 }
+
+/** What the preview on the photo can be asked to show: a fix, or a step by its id. */
+export type PatchStepId =
+  | FixKind
+  | 'lowlight'
+  | 'dereflect'
+  | 'upscale'
+  | 'dehalo'
+  | 'sharpen'
+  | 'grain'
+  | 'faces'
+  | 'text';
 
 export interface EnhancePanelView {
   page: 'media' | 'preview' | 'enhance';
@@ -200,6 +242,8 @@ export interface EnhancePanelView {
   activeRecipeIds: Set<string>;
   updatableRecipe: Recipe | undefined;
   sizeResult: string;
+  /** The pixels of the photos a size is worked out for: the batch of the job, or the open photo. */
+  sizePhotos: readonly (readonly [number, number])[];
   sizeMaxScale: number;
   bestModel: CatalogModel | undefined;
   imageFixes: FixStageSelection[];
@@ -239,6 +283,10 @@ export interface EnhancePanelView {
   costCount: number;
   /** The open photo's marks and the queue's, for the Dust & scratches row. */
   repairFacts: MediaFacts;
+  /** The open photo's Remove objects areas and the queue's. */
+  removeFacts: MediaFacts;
+  /** The area line of the rows' popovers: offered by the host, a photo open, its painted areas. */
+  areaFacts: AreaFacts;
 }
 
 export interface EnhancePanelActions {
@@ -265,7 +313,7 @@ export interface EnhancePanelActions {
   /** Forgets every pick and goes back to the pressed preset's models. */
   resetPicks: () => void;
   /** Turns the preview patch on with this fix's (or step's) chip pressed. */
-  seeFixOnPhoto: (fix: FixKind | 'lowlight' | 'dereflect' | 'upscale') => void;
+  seeFixOnPhoto: (fix: PatchStepId) => void;
   /**
    * A step's parameters while a slider moves, or null when it is let go. A state of the
    * window, not a setting: the patch follows it and nothing is saved.
@@ -274,7 +322,13 @@ export interface EnhancePanelActions {
   /** The viewer dims this fraction of each edge while Stabilise's popover is open; null clears it. */
   showCropGuide: (fraction: number | null) => void;
   /** Opens painting Dust & scratches on the open photo. */
+  setSequenceRate: (mediaId: string, fps: number | null) => void;
   paintRepair: () => void;
+  paintRemove: () => void;
+  /** Opens painting the area of a step (named as its row is) on the open photo. */
+  paintArea: (step: string, label: string) => void;
+  /** Takes the open photo's area of a step off: the step works on the whole photo again. */
+  clearArea: (step: string) => void;
   setSize: (scale: 1 | 2 | 3 | 4) => void;
   openLibrary: (
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try',

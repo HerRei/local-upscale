@@ -3,13 +3,24 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   describeTarget,
+  firstTarget,
+  formatLimitFact,
+  formatLimitSentence,
+  formatOptionLimit,
+  resultFormatWarning,
+  formatMaxEdge,
   MAX_EDGE,
+  parseTargetField,
   planTarget,
+  recalledPixels,
+  resultEdge,
+  targetResult,
   sizeNumber,
   targetBox,
   targetLabel,
   targetNameSuffix,
   targetOnlyResizes,
+  targetProblem,
   targetScaleUsed,
   type TargetBox,
 } from './targetSize';
@@ -183,5 +194,178 @@ describe('the words for a target', () => {
     expect(targetScaleUsed(plan(1000, 750, 3000), 2)).toEqual({ enlargedBy: 2, resize: 'up' });
     expect(targetScaleUsed(plan(1000, 750, 4000), 4)).toEqual({ enlargedBy: 4, resize: 'none' });
     expect(targetScaleUsed(plan(4000, 3000, 1000), 4)).toEqual({ enlargedBy: 1, resize: 'down' });
+  });
+});
+
+describe('the limit of an output format', () => {
+  it('WebP 16383, JPEG 65500, PNG 65535', () => {
+    expect(formatMaxEdge('webp')).toBe(16_383);
+    expect(formatMaxEdge('jpg')).toBe(65_500);
+    expect(formatMaxEdge('jpeg')).toBe(65_500);
+    expect(formatMaxEdge('JPG')).toBe(65_500);
+    for (const other of ['png', 'tif', 'heic', 'dng']) expect(formatMaxEdge(other)).toBe(MAX_EDGE);
+  });
+
+  it('says the limit with the format name', () => {
+    expect(formatLimitSentence('webp')).toBe(
+      'A WebP image holds at most 16383 pixels on a side. Choose a smaller size or another format.',
+    );
+    expect(formatLimitSentence('jpg')).toBe(
+      'A JPEG image holds at most 65500 pixels on a side. Choose a smaller size or another format.',
+    );
+  });
+
+  it('a long edge of 20000 is a problem for WebP and none for PNG', () => {
+    expect(targetProblem(longEdge(20_000), 'webp')).toBe(formatLimitSentence('webp'));
+    expect(targetProblem(longEdge(20_000), 'png')).toBeNull();
+    expect(targetProblem(longEdge(16_383), 'webp')).toBeNull();
+    expect(targetProblem({ kind: 'width', pixels: 65_500 }, 'jpg')).toBeNull();
+    expect(targetProblem({ kind: 'height', pixels: 65_535 }, 'jpg')).toBe(
+      formatLimitSentence('jpg'),
+    );
+  });
+
+  it('a print size is never a format problem without a photo', () => {
+    const sheet = print(100, 150, 'cm', 300);
+    expect(targetProblem(sheet, 'webp')).toBeNull();
+    // With a photo it is the sheet the photo is fitted into: 100 x 150 cm at 300 PPI is 11811 x 17717 px.
+    expect(targetProblem(sheet, 'webp', [4000, 6000])).toBe(formatLimitSentence('webp'));
+    expect(targetProblem(sheet, 'png', [4000, 6000])).toBeNull();
+    expect(targetProblem(print(20, 30, 'cm', 300), 'webp', [4000, 6000])).toBeNull();
+  });
+
+  it("gives the box's own reason first, as it is", () => {
+    expect(targetProblem(longEdge(0), 'webp')).toBe(targetBox(longEdge(0)));
+    expect(targetProblem(print(20, 30, 'cm', null), 'png')).toBe(
+      'A print size needs a PPI from 1 to 2400.',
+    );
+    expect(targetProblem(longEdge(70_000), 'png')).toBe(
+      `The size must be from 1 to ${MAX_EDGE} pixels.`,
+    );
+  });
+
+  it("with a photo, gives the photo's own reason when the size is too large for it", () => {
+    expect(targetProblem(longEdge(60_000), 'png', [2000, 1000])).toBe(
+      planTarget({ max_width: 60_000, max_height: 60_000 }, 2000, 1000),
+    );
+  });
+});
+
+describe('the result of a factor', () => {
+  it('4× of 6000 × 4000 is 24000', () => {
+    expect(resultEdge({ output_scale: 4 }, 6000, 4000)).toBe(24_000);
+    expect(resultEdge({ output_scale: 2 }, 4000, 6000)).toBe(12_000);
+    expect(resultEdge({ output_scale: 4 }, 6000, 4000, true)).toBe(6000);
+  });
+
+  it('follows a target size when one is set', () => {
+    expect(resultEdge({ output_scale: 4, target_size: longEdge(3000) }, 6000, 4000)).toBe(3000);
+    expect(resultEdge({ output_scale: 4, target_size: print(20, 30, 'cm', 300) }, 4000, 6000)).toBe(
+      3543,
+    );
+    // A target that makes no box leaves the factor's result.
+    expect(resultEdge({ output_scale: 3, target_size: longEdge(0) }, 1000, 500)).toBe(3000);
+  });
+});
+
+describe('a number typed in a size field', () => {
+  it('accepts 3000 and 20.5', () => {
+    expect(parseTargetField('3000')).toBe(3000);
+    expect(parseTargetField(' 20.5 ')).toBe(20.5);
+    expect(parseTargetField('20,5')).toBe(20.5);
+    expect(parseTargetField('0.25')).toBe(0.25);
+  });
+
+  it('refuses 0, 1e9 and text', () => {
+    for (const text of ['0', '1e9', '1000000000', 'abc', '', ' ', '12px', '-5', '1.234', '1..2']) {
+      expect(parseTargetField(text)).toBeNull();
+    }
+  });
+});
+
+describe('the first Custom size and the Result head', () => {
+  it('writes the long edge the head shows, within what the format stores, and remembers it', () => {
+    expect(firstTarget(6400, 'png')).toEqual({ kind: 'long_edge', pixels: 6400 });
+    expect(recalledPixels()).toBe(6400);
+    expect(firstTarget(24_000, 'webp')).toEqual({ kind: 'long_edge', pixels: 16_383 });
+    expect(firstTarget(80_000, 'png')).toEqual({ kind: 'long_edge', pixels: MAX_EDGE });
+    // No photo: 4000.
+    expect(firstTarget(0, 'png')).toEqual({ kind: 'long_edge', pixels: 4000 });
+  });
+
+  it('the head reads 3000 × 2000 for one photo and the setting for none or several', () => {
+    expect(targetResult(longEdge(3000), [[6000, 4000]])).toBe('3000 × 2000');
+    expect(targetResult(longEdge(3000), [])).toBe('3000 px');
+    expect(
+      targetResult(longEdge(3000), [
+        [6000, 4000],
+        [100, 100],
+      ]),
+    ).toBe('3000 px');
+    expect(targetResult({ kind: 'width', pixels: 3000 }, [])).toBe('3000 px wide');
+    expect(targetResult(print(20, 30, 'cm', 300), [])).toBe('20 × 30 cm at 300 PPI');
+    // A size this photo cannot have falls back to the setting.
+    expect(targetResult(longEdge(60_000), [[2000, 1000]])).toBe('60000 px');
+  });
+});
+
+describe('what a format limit says about the result of a photo', () => {
+  it('names the limit as a fact and as a sentence with the way out', () => {
+    expect(formatLimitFact('webp')).toBe('A WebP image holds at most 16383 pixels on a side.');
+    expect(formatLimitSentence('webp')).toBe(
+      `${formatLimitFact('webp')} Choose a smaller size or another format.`,
+    );
+  });
+
+  it('4× of a 6000 px photo with WebP is a foot line, and PNG is none', () => {
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'webp', [6000, 4000])).toBe(
+      '4× makes this photo 24000 px wide. A WebP image holds at most 16383 pixels on a side.',
+    );
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'png', [6000, 4000])).toBe('');
+    expect(resultFormatWarning({ output_scale: 2, task: 'upscale' }, 'webp', [6000, 4000])).toBe(
+      '',
+    );
+  });
+
+  it('says tall for a portrait photo', () => {
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'webp', [4000, 6000])).toBe(
+      '4× makes this photo 24000 px tall. A WebP image holds at most 16383 pixels on a side.',
+    );
+  });
+
+  it('names a print size, and leaves a size in pixels to the popover', () => {
+    const sheet = print(100, 150, 'cm', 300);
+    expect(
+      resultFormatWarning(
+        { output_scale: 4, task: 'upscale', target_size: sheet },
+        'webp',
+        [4000, 6000],
+      ),
+    ).toBe(
+      'The print size makes this photo 17717 px tall. A WebP image holds at most 16383 pixels on a side.',
+    );
+    expect(
+      resultFormatWarning(
+        { output_scale: 4, task: 'upscale', target_size: longEdge(20_000) },
+        'webp',
+        [4000, 6000],
+      ),
+    ).toBe('');
+  });
+
+  it('says nothing without a photo, at Same size or outside Upscale', () => {
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'webp', undefined)).toBe('');
+    expect(resultFormatWarning({ output_scale: 1, task: 'denoise' }, 'webp', [30_000, 100])).toBe(
+      '',
+    );
+    expect(resultFormatWarning({ output_scale: 4, task: 'edit' }, 'webp', [6000, 4000])).toBe('');
+  });
+
+  it('a Format option that cannot store the edge reads up to its limit', () => {
+    expect(formatOptionLimit('webp', 24_000)).toBe('up to 16383 px');
+    expect(formatOptionLimit('jpg', 70_000)).toBe('up to 65500 px');
+    expect(formatOptionLimit('webp', 16_383)).toBeNull();
+    expect(formatOptionLimit('png', 60_000)).toBeNull();
+    expect(formatOptionLimit('webp', 0)).toBeNull();
   });
 });

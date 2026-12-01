@@ -1,4 +1,4 @@
-import { REPAIR_STEP } from './fixRows';
+import { REMOVE_STEP, REPAIR_STEP } from './fixRows';
 import { optionalStepModel, type PlanStage, servesStep } from './plan';
 import { STEPS } from './steps';
 import type { CatalogModel, StepStageSelection, UiSettings } from './types';
@@ -46,7 +46,16 @@ export function backgroundRowShown(o: {
 export const SCAN_STEP = 'deinterlace';
 
 /** `mode:parity` of the stored step; `auto` is no step at all (the decoder's own behaviour). */
-export type ScanChoice = 'auto' | `${'frame' | 'field'}:${'auto' | 'tff' | 'bff'}`;
+export type ScanChoice =
+  'auto' | `${'frame' | 'field'}:${'auto' | 'tff' | 'bff'}` | 'film:auto' | 'detect:auto';
+
+/** The engine lists inverse telecine and the scan check (`video_inverse_telecine`). */
+export const SCAN_FILM_FEATURE = 'video_inverse_telecine';
+
+/** Whether a video runs at 29.97 or 30 fps, within 0.1 %: the only rates Film can bring back. */
+function isFilmRate(fps: number): boolean {
+  return [29.97, 30].some((rate) => fps > 0 && Math.abs(fps / rate - 1) <= 0.001);
+}
 
 const SCAN_CHOICES: ReadonlySet<string> = new Set([
   'field:auto',
@@ -55,12 +64,18 @@ const SCAN_CHOICES: ReadonlySet<string> = new Set([
   'field:tff',
   'frame:bff',
   'field:bff',
+  'film:auto',
+  'detect:auto',
 ]);
 
 export function scanChoice(settings: Pick<UiSettings, 'step_stages'>): ScanChoice {
   const stored = (settings.step_stages ?? []).find((selection) => selection.step === SCAN_STEP);
   if (!stored) return 'auto';
-  const mode = stored.params?.mode === 'field' ? 'field' : 'frame';
+  const stored_mode = stored.params?.mode;
+  const mode =
+    stored_mode === 'field' || stored_mode === 'film' || stored_mode === 'detect'
+      ? stored_mode
+      : 'frame';
   const parity = stored.params?.parity;
   const choice = `${mode}:${parity === 'tff' || parity === 'bff' ? parity : 'auto'}`;
   return SCAN_CHOICES.has(choice) ? (choice as ScanChoice) : 'auto';
@@ -76,11 +91,17 @@ export function scanStage(choice: ScanChoice): StepStageSelection | null {
 /** False only for parity auto on a file that says progressive (video_pipeline.py:360-362). */
 export function scanApplies(choice: ScanChoice, fieldOrder: string | undefined): boolean {
   if (choice === 'auto') return false;
+  // Film and the scan check run whatever the file says.
+  if (choice === 'film:auto' || choice === 'detect:auto') return true;
   return !(choice.endsWith(':auto') && fieldOrder === 'progressive');
 }
 
-/** The rate after Scan: twice `fps` for a `field` choice that applies, else `fps`. */
+/**
+ * The rate after Scan: twice `fps` for a `field` choice that applies, four fifths of it for
+ * Film (23.976 for 29.97), else `fps`. What Find out when it starts finds is known after the job.
+ */
 export function scanRate(choice: ScanChoice, fieldOrder: string | undefined, fps: number): number {
+  if (choice === 'film:auto') return (fps * 4) / 5;
   return choice.startsWith('field:') && scanApplies(choice, fieldOrder) ? fps * 2 : fps;
 }
 
@@ -107,6 +128,7 @@ export function formatRate(fps: number): string {
 
 /** The plan line's name of the step; without a known rate a doubled rate reads `2×`. */
 export function deinterlaceName(choice: ScanChoice, fps: number | undefined): string {
+  if (choice === 'film:auto') return 'Inverse telecine';
   if (!choice.startsWith('field:')) return 'Deinterlace';
   return fps && fps > 0 ? `Deinterlace to ${formatRate(fps * 2)} fps` : 'Deinterlace 2×';
 }
@@ -121,6 +143,7 @@ export function scanOptions(
   fieldOrder: string | undefined,
   fps: number,
   choice: ScanChoice,
+  features: readonly string[] = [],
 ): ScanOption[] {
   const known = fps > 0;
   const at = (rate: number) => (known ? ` · ${formatRate(rate)} fps` : '');
@@ -139,6 +162,19 @@ export function scanOptions(
       group: '',
     },
   ];
+  // Film puts the frames of cinema material back together; it needs 29.97 or 30 fps. A stored
+  // choice stays listed whatever the engine and the file say.
+  const listed = features.includes(SCAN_FILM_FEATURE);
+  if ((listed && isFilmRate(fps)) || choice === 'film:auto') {
+    options.push({
+      value: 'film:auto',
+      label: isFilmRate(fps) ? `Film · ${formatRate((fps * 4) / 5)} fps` : 'Film',
+      group: '',
+    });
+  }
+  if (listed || choice === 'detect:auto') {
+    options.push({ value: 'detect:auto', label: 'Find out when it starts', group: '' });
+  }
   for (const [parity, name] of [
     ['tff', 'Top field first'],
     ['bff', 'Bottom field first'],
@@ -171,6 +207,15 @@ export function repairModel(
   return step ? optionalStepModel(models, step, features) : undefined;
 }
 
+/** The model the GAN fill of Remove objects uses (MI-GAN), when the engine lists it. */
+export function removeFillModel(
+  models: readonly CatalogModel[],
+  features: readonly string[],
+): CatalogModel | undefined {
+  const step = STEPS.find((candidate) => candidate.id === REMOVE_STEP);
+  return step ? optionalStepModel(models, step, features) : undefined;
+}
+
 /**
  * The plan row that asks for the Dust & scratches model when the open photo has no marks but
  * another photo of the start has: the plan lists the step only for the open photo, and the
@@ -198,4 +243,42 @@ export function startRepairStage(o: {
     needsFile: !model.automated_download_allowed,
     sizeBytes: model.size_bytes,
   };
+}
+
+/** The engine lists image sequences as video input (`video_sequence_input`). */
+export const SEQUENCE_INPUT_FEATURE = 'video_sequence_input';
+
+const SEQUENCE_RATES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+
+export interface SequenceRateOption {
+  /** The rate to set, or null for the sequence's own. */
+  value: number | null;
+  label: string;
+}
+
+/**
+ * The Source rate list of an image sequence: its own rate (the probe's `fps`), the usual rates,
+ * and a stored rate that is not one of them, listed as itself in its place.
+ */
+export function sequenceRateOptions(
+  fps: number,
+  override: number | null | undefined,
+): SequenceRateOption[] {
+  const stored = override != null && override > 0 ? override : null;
+  const near = (rate: number, other: number) => Math.abs(rate - other) < 0.0005;
+  const rates = [...SEQUENCE_RATES];
+  if (stored !== null && !rates.some((rate) => near(rate, stored))) {
+    rates.push(stored);
+    rates.sort((left, right) => left - right);
+  }
+  return [
+    {
+      value: null,
+      label:
+        stored === null && fps > 0
+          ? `From the sequence · ${formatRate(fps)} fps`
+          : 'From the sequence',
+    },
+    ...rates.map((rate) => ({ value: rate, label: `${formatRate(rate)} fps` })),
+  ];
 }

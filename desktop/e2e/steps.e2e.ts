@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
-import { ready } from './fixtures';
+import { areas, dusty, objects, ready } from './fixtures';
 
 // A four-step photo job (JPEG, Colour, Noise, 4x) as the engine reports it, against the fake host.
 // Between the steps the viewer keeps the sharpest picture it has; after the job the chips show
@@ -306,4 +306,174 @@ test.describe('steps of a job', () => {
     expect((await baseReport(page)).min).toBeGreaterThanOrEqual(1000);
     expect(errors).toEqual([]);
   });
+});
+
+test('painting an object and pressing Done shows 1 area and Remove objects in the plan line', async ({
+  page,
+}) => {
+  await openApp(page, objects);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const fixes = page.getByRole('group', { name: 'Fix' });
+  await fixes.getByRole('button', { name: /^More fixes/ }).click();
+  const row = fixes.getByRole('checkbox', { name: 'Remove objects', exact: true });
+  await row.check();
+  const bar = page.getByRole('toolbar', { name: 'Remove objects' });
+  await expect(bar).toBeVisible();
+  await expect(bar.getByRole('combobox', { name: 'How the place is filled' })).toHaveValue('auto');
+  // Without paint the plan does not list the step.
+  await expect(page.locator('.foot-plan')).not.toContainText('Remove objects');
+  const well = page.locator('.canvas-well');
+  const box = (await well.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.55, { steps: 6 });
+  await page.mouse.up();
+  await bar.getByRole('button', { name: 'Done' }).click();
+  await expect(bar).toHaveCount(0);
+  // Below 1280 px the panes are pages: painting is in the viewer, the rows are on Enhance.
+  await showPane(page, 'enhance');
+  const value = row.locator('../..').locator('.fix-value');
+  await expect(value).toHaveText('1 area');
+  await expect(page.locator('.foot-plan')).toContainText('Remove objects');
+  // The strokes went to the host under the step's own id, and Dust & scratches kept none.
+  const saved = (await hostCalls(page, 'set_step_strokes')).map(
+    (call) => (call.args as { step: string }).step,
+  );
+  expect(saved).toContain('remove');
+  expect(saved).not.toContain('repair');
+});
+
+test('painting an area for Noise shows Painted in its popover', async ({ page }) => {
+  await openApp(page, areas);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
+  const value = page.locator('.fix-row[data-step="noise"] .fix-value');
+  await value.click();
+  await expect(page.getByText('Whole photo', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Paint…' }).click();
+  const bar = page.getByRole('toolbar', { name: 'Noise: area' });
+  await expect(bar).toBeVisible();
+  const box = (await page.locator('.canvas-well').boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.45, { steps: 6 });
+  await page.mouse.up();
+  await bar.getByRole('button', { name: 'Done' }).click();
+  await expect(bar).toHaveCount(0);
+  await showPane(page, 'enhance');
+  await expect(value.locator('.area-mark')).toHaveCount(1);
+  await value.click();
+  await expect(page.locator('.area-value')).toHaveText('Painted');
+  const saved = (await hostCalls(page, 'set_step_strokes')).map(
+    (call) => (call.args as { step: string }).step,
+  );
+  expect(saved).toEqual(['noise']);
+  await page.getByRole('button', { name: 'Whole photo', exact: true }).click();
+  // The popover stays open and its line reads the new state.
+  await expect(page.locator('.area-value')).toHaveText('Whole photo');
+  await expect(value.locator('.area-mark')).toHaveCount(0);
+});
+
+const trigger = (page: Page) => page.getByRole('button', { name: /^(Find…|\d+ found|Looking…)/ });
+
+async function dustBar(page: Page, scenario: Parameters<typeof openApp>[1] = dusty) {
+  await openApp(page, scenario);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
+  const value = page.locator('.fix-value[data-paints="repair"]');
+  await expect(value).toHaveText('3 marks');
+  await value.click();
+  const bar = page.getByRole('toolbar', { name: 'Dust & scratches' });
+  await expect(bar).toBeVisible();
+  return { bar, value };
+}
+
+test('Find marks: after a search the Dust & scratches row reads 315 marks', async ({ page }) => {
+  const { bar } = await dustBar(page);
+  await expect(trigger(page)).toHaveText('Find…');
+  await trigger(page).click();
+  await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+  await expect(trigger(page)).toHaveText('312 found');
+  await expect(page.getByText('312 found · 3 painted by you')).toBeVisible();
+  const calls = (await hostCalls(page, 'find_marks')).map((call) => call.args);
+  expect(calls).toEqual([{ mediaId: 'photo-1', sensitivity: 0.35 }]);
+  await page.keyboard.press('Escape');
+  await expect(bar).toBeVisible();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await showPane(page, 'enhance');
+  await expect(page.locator('.fix-value[data-paints="repair"]')).toHaveText('315 marks');
+});
+
+test('Find marks: Thorough then Find again sends 0.6, and many warns', async ({ page }) => {
+  await dustBar(page, { ...dusty, dust: { count: 900, many: true } });
+  await trigger(page).click();
+  await page.getByRole('radio', { name: 'Thorough' }).click();
+  await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+  await expect(page.getByText('Many marks. Check them first.')).toBeVisible();
+  await expect(trigger(page)).toHaveText('900 found, many');
+  await page.getByRole('button', { name: 'Find again' }).click();
+  await expect
+    .poll(async () =>
+      (await hostCalls(page, 'find_marks')).map(
+        (c) => (c.args as { sensitivity: number }).sensitivity,
+      ),
+    )
+    .toEqual([0.6, 0.6]);
+  await page.getByRole('button', { name: 'Remove found marks' }).click();
+  await expect(trigger(page)).toHaveText('Find…');
+});
+
+test('Find marks: the popover is inside the window and the bar keeps ? and Done on its first row', async ({
+  page,
+}) => {
+  await dustBar(page, { ...dusty, dust: { count: 312, delayMs: 800 } });
+  await trigger(page).click();
+  const pop = (await page.locator('.pop').boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(pop.x).toBeGreaterThanOrEqual(0);
+  expect(pop.y).toBeGreaterThanOrEqual(0);
+  expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+  expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+  await page.keyboard.press('Escape');
+  const bar = page.getByRole('toolbar', { name: 'Dust & scratches' });
+  const box = (await bar.boundingBox())!;
+  const done = (await bar.getByRole('button', { name: 'Done' }).boundingBox())!;
+  const help = (await bar.getByRole('button', { name: 'About Dust & scratches' }).boundingBox())!;
+  expect(done.y).toBeLessThan(box.y + 40);
+  expect(help.y).toBeLessThan(box.y + 40);
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+});
+
+test('Find marks: an erase stroke takes a found mark off at once, and the halo stays', async ({
+  page,
+}) => {
+  const { bar } = await dustBar(page);
+  await trigger(page).click();
+  await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+  await expect(page.locator('.found-tint')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('mask.found-mask path')).toHaveCount(0);
+  await expect(page.locator('.found-halo-dark')).toHaveCount(1);
+  await expect(page.locator('.found-halo-light')).toHaveCount(1);
+  const stage = (await page.locator('.image-stage').boundingBox())!;
+  await page.keyboard.press('e');
+  await page.mouse.move(stage.x + stage.width * 0.55, stage.y + stage.height * 0.1);
+  await page.mouse.down();
+  await page.mouse.move(stage.x + stage.width * 0.7, stage.y + stage.height * 0.1, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator('mask.found-mask path')).toHaveCount(1);
+  // M hides both layers while it is held.
+  await page.keyboard.down('m');
+  await expect(page.locator('svg.mask-paint')).toHaveClass(/hidden/);
+  await page.keyboard.up('m');
+  await expect(page.locator('svg.mask-paint')).not.toHaveClass(/hidden/);
+  const zoom = page.getByRole('group', { name: 'Preview zoom' });
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(page.locator('.found-halo-dark')).toHaveCount(1);
+  await expect(zoom).not.toContainText(/^\s*[−-]?\s*100%/);
+  await expect(bar).toBeVisible();
 });

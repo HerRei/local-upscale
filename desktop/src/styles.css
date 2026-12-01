@@ -78,6 +78,9 @@
 :root {
   /* Dust & scratches: a colour old photos do not have, the same in every palette. */
   --mask-tint: rgba(255, 43, 214, 0.55);
+  /* The halo of found marks: the darkest and the lightest neutral, the same in every theme. */
+  --found-halo-dark: #050506;
+  --found-halo-light: #fafafa;
   --danger-card-border: rgba(229, 72, 77, 0.32);
   --dialog-bg: #232325;
   --shadow-medium: rgba(0, 0, 0, 0.5);
@@ -1682,6 +1685,17 @@ input:focus-visible {
 .mask-paint .mask-tint {
   fill: var(--mask-tint);
 }
+/* Found marks: the warning colour at the paint's strength with a two-tone halo (paint is a flat
+   fill without one), so the two layers differ by shape and not only by colour. */
+.mask-paint .found-tint {
+  fill: color-mix(in srgb, var(--warning) 55%, transparent);
+}
+.mask-paint .found-halo-dark {
+  fill: var(--found-halo-dark);
+}
+.mask-paint .found-halo-light {
+  fill: var(--found-halo-light);
+}
 /* A white line inside a black one reads on any picture. */
 .brush-ring {
   position: absolute;
@@ -1747,6 +1761,12 @@ input:focus-visible {
   color: var(--secondary);
   font-variant-numeric: tabular-nums;
 }
+.paint-bar .paint-fill {
+  width: auto;
+  min-height: 28px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
 .paint-action {
   min-height: 26px;
   padding: 0 8px;
@@ -1758,6 +1778,59 @@ input:focus-visible {
 }
 .paint-action:hover:not(:disabled) {
   background: var(--control-active);
+}
+.find-trigger {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.find-trigger .find-trigger-text.warn {
+  color: var(--warning-text);
+}
+.find-trigger .pop-chevron {
+  margin-left: 4px;
+}
+.find-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.find-busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  color: var(--secondary);
+  font-size: calc(12px * var(--ui-scale));
+}
+.find-busy .link-button {
+  margin-left: auto;
+}
+.find-spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--hairline);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: find-spin 0.9s linear infinite;
+}
+@keyframes find-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .find-spinner {
+    animation: none;
+  }
+}
+.find-go {
+  width: 100%;
+  margin-top: 2px;
+}
+.find-count {
+  font-variant-numeric: tabular-nums;
 }
 .paint-action:disabled {
   cursor: default;
@@ -2096,6 +2169,92 @@ input:focus-visible {
 .seg-inline.size-switch {
   grid-template-columns: 1.5fr 1fr 1fr 1fr;
 }
+/* Custom is a fifth segment that opens a popover: its anchor fills the cell. */
+.seg-inline.size-switch:has(> .pop-anchor) {
+  grid-template-columns: 1.5fr 1fr 1fr 1fr 1.7fr;
+}
+.size-switch > .pop-anchor {
+  display: flex;
+}
+.size-switch > .pop-anchor > button {
+  flex: 1;
+  min-width: 0;
+}
+.size-fields {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.size-fields .size-kind {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.size-fields.print .size-kind {
+  flex: 0 0 auto;
+  width: auto;
+}
+.size-fields .size-number {
+  flex: 0 1 84px;
+  min-width: 0;
+  width: 84px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.size-fields.print .size-number {
+  flex: 1 1 0;
+  width: auto;
+}
+.size-fields .size-unit {
+  flex: 0 0 auto;
+  width: auto;
+}
+.size-fields select {
+  padding-left: 8px;
+  padding-right: 22px;
+  background-position:
+    calc(100% - 13px) 50%,
+    calc(100% - 8px) 50%;
+}
+.size-fields input.size-number {
+  padding: 0 6px;
+}
+.size-sep,
+.size-px {
+  color: var(--secondary);
+  font-size: calc(12px * var(--ui-scale));
+}
+.size-ppi {
+  display: grid;
+  grid-template-columns: 1fr 84px;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.size-ppi label {
+  color: var(--secondary);
+  font-size: calc(12px * var(--ui-scale));
+}
+.size-ppi .size-number {
+  min-width: 0;
+  width: 100%;
+  text-align: right;
+}
+.size-fields input[aria-invalid='true'],
+.size-ppi input[aria-invalid='true'] {
+  border-color: var(--warning);
+}
+.size-status {
+  min-height: 1.4em;
+  margin: 8px 0 0;
+  color: var(--secondary);
+  font-size: calc(12px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.size-status.inline-warning {
+  margin-top: 8px;
+}
 .seg-inline.strength-switch {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   margin-bottom: 8px;
@@ -2316,6 +2475,36 @@ input:focus-visible {
   white-space: nowrap;
 }
 /* A model chosen by hand for this job: a dot before its name. */
+.step-area {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: calc(12px * var(--ui-scale));
+}
+.step-area .area-key {
+  color: var(--secondary);
+}
+.step-area .area-value {
+  flex: 1;
+  min-width: 0;
+}
+.step-area .area-links {
+  white-space: nowrap;
+}
+.step-area .area-sep {
+  margin: 0 4px;
+  color: var(--secondary);
+}
+/* A ring, not a dot: the row's value says its step works on a painted area. */
+.area-mark {
+  flex: none;
+  box-sizing: border-box;
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--text);
+  border-radius: 50%;
+}
 .pick-mark {
   flex: none;
   width: 6px;
@@ -2340,6 +2529,14 @@ input:focus-visible {
   align-self: flex-start;
   min-height: 24px;
   margin-top: 2px;
+}
+.finish-head {
+  margin-top: 8px;
+}
+.finish-head .finish-more {
+  align-self: center;
+  justify-self: end;
+  margin-top: 0;
 }
 .field-label {
   display: block;
@@ -3766,11 +3963,19 @@ select {
   white-space: nowrap;
 }
 /* A 2 px track like the divider, filled to the playhead, with a square-cut thumb. */
-.transport-scrubber {
+/* The scrubber with the section drawn over it. */
+.transport-track {
+  position: relative;
   flex: 1;
   min-width: 60px;
-  height: 28px;
   margin: 0 4px;
+  display: flex;
+}
+.transport-scrubber {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
   background: transparent;
   cursor: pointer;
   appearance: none;
@@ -3815,6 +4020,40 @@ select {
   border: 0;
   border-radius: var(--radius);
   background: var(--compare-line-color);
+}
+/* The section of the preview on the timeline: the marked part in the accent, a handle at each end. */
+.section-band {
+  position: absolute;
+  top: 12px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.section-handle {
+  position: absolute;
+  top: 5px;
+  width: 8px;
+  height: 18px;
+  margin-left: -4px;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--hud-bg);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.section-handle:hover,
+.section-handle.dragging {
+  background: var(--accent);
+}
+.section-handle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.video-transport .transport-mark {
+  min-width: 26px;
+  font-weight: 600;
 }
 .video-error,
 .video-comparison-load-error {

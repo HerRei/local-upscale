@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatMediaTime } from './lib/video-sync';
+  import { sectionTime, type SectionRange } from './lib/videoSection';
   export let playing = false;
   export let currentTime = 0;
   export let duration = 0;
@@ -18,6 +19,17 @@
   export let frames = 0;
   export let frame = 0;
   export let seekFrame: ((index: number) => void) | undefined = undefined;
+  /**
+   * The section the preview runs, drawn on the timeline with a handle at each end, and the two
+   * buttons that set its ends at the playhead. Without it the transport is as it was.
+   */
+  export let section: SectionRange | null = null;
+  export let onSectionDrag: ((handle: 'start' | 'end', time: number) => void) | undefined =
+    undefined;
+  export let onSectionStep:
+    ((handle: 'start' | 'end', direction: -1 | 1, by: 'frame' | 'second') => void) | undefined =
+    undefined;
+  export let onSectionSet: ((handle: 'start' | 'end') => void) | undefined = undefined;
   $: counted = frames > 0 && duration > 0 && duration < 1 && Boolean(seekFrame);
 
   /**
@@ -38,6 +50,55 @@
     step(direction);
   }
   $: fractional = duration > 0 && duration < 1;
+  $: marked = section !== null && duration > 0 && !counted;
+
+  let track: HTMLDivElement | undefined;
+  // The thumb of the scrubber is 10 px wide: its centre runs from 5 px to 5 px short of the end.
+  const THUMB = 10;
+  const place = (time: number): string =>
+    `calc(${THUMB / 2}px + (100% - ${THUMB}px) * ${Math.min(1, Math.max(0, time / (duration || 1)))})`;
+
+  function timeAt(clientX: number): number {
+    const box = track?.getBoundingClientRect();
+    if (!box || box.width <= THUMB) return 0;
+    const fraction = (clientX - box.left - THUMB / 2) / (box.width - THUMB);
+    return Math.min(duration, Math.max(0, fraction * duration));
+  }
+
+  let dragging: 'start' | 'end' | null = null;
+
+  function handleDown(event: PointerEvent, handle: 'start' | 'end'): void {
+    if (event.button !== 0) return;
+    dragging = handle;
+    (event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId);
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function handleMove(event: PointerEvent): void {
+    if (dragging) onSectionDrag?.(dragging, timeAt(event.clientX));
+  }
+
+  function handleUp(event: PointerEvent): void {
+    dragging = null;
+    const target = event.currentTarget as HTMLElement;
+    if (target.hasPointerCapture?.(event.pointerId))
+      target.releasePointerCapture?.(event.pointerId);
+  }
+
+  /** Arrow keys on a handle: one frame, with Shift one second. */
+  function handleKey(event: KeyboardEvent, handle: 'start' | 'end'): void {
+    const direction =
+      event.key === 'ArrowRight' || event.key === 'ArrowUp'
+        ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowDown'
+          ? -1
+          : 0;
+    if (!direction) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onSectionStep?.(handle, direction, event.shiftKey ? 'second' : 'frame');
+  }
   $: played = counted
     ? frames > 1
       ? (frame / (frames - 1)) * 100
@@ -109,18 +170,49 @@
     <span class="transport-time">{frames} {frames === 1 ? 'frame' : 'frames'}</span>
   {:else}
     <span class="transport-time">{formatMediaTime(currentTime, fractional)}</span>
-    <input
-      class="transport-scrubber"
-      aria-label="Video position"
-      type="range"
-      min="0"
-      max={duration || 0}
-      step="0.01"
-      value={currentTime}
-      style={`--played:${played}%`}
-      on:keydown={scrubberKey}
-      on:input={(event) => seek(Number(event.currentTarget.value))}
-    />
+    <div class="transport-track" bind:this={track}>
+      <input
+        class="transport-scrubber"
+        aria-label="Video position"
+        type="range"
+        min="0"
+        max={duration || 0}
+        step="0.01"
+        value={currentTime}
+        style={`--played:${played}%`}
+        on:keydown={scrubberKey}
+        on:input={(event) => seek(Number(event.currentTarget.value))}
+      />
+      {#if marked && section}
+        <span
+          class="section-band"
+          aria-hidden="true"
+          style={`left:${place(section.start)};right:calc(100% - ${place(section.end)})`}
+        ></span>
+        {#each ['start', 'end'] as const as handle (handle)}
+          {@const time = section[handle]}
+          <span
+            class="section-handle"
+            class:dragging={dragging === handle}
+            role="slider"
+            tabindex="0"
+            aria-label={handle === 'start' ? 'Section start' : 'Section end'}
+            aria-orientation="horizontal"
+            aria-valuemin={0}
+            aria-valuemax={duration}
+            aria-valuenow={time}
+            aria-valuetext={sectionTime(time)}
+            title={handle === 'start' ? 'Section start · I' : 'Section end · O'}
+            style={`left:${place(time)}`}
+            on:pointerdown={(event) => handleDown(event, handle)}
+            on:pointermove={handleMove}
+            on:pointerup={handleUp}
+            on:pointercancel={handleUp}
+            on:keydown={(event) => handleKey(event, handle)}
+          ></span>
+        {/each}
+      {/if}
+    </div>
     <span class="transport-time">{formatMediaTime(duration, fractional)}</span>
   {/if}
   <button
@@ -130,5 +222,21 @@
     aria-label="Playback speed"
     on:click={nextRate}>{playbackRate}×</button
   >
+  {#if section && onSectionSet}
+    <button
+      type="button"
+      class="transport-mark"
+      title="Start the section here (I)"
+      aria-label="Set section start"
+      on:click={() => onSectionSet?.('start')}>[</button
+    >
+    <button
+      type="button"
+      class="transport-mark"
+      title="End the section here (O)"
+      aria-label="Set section end"
+      on:click={() => onSectionSet?.('end')}>]</button
+    >
+  {/if}
   <slot />
 </div>

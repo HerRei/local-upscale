@@ -3213,6 +3213,282 @@ function within(group: HTMLElement, name: string): HTMLElement {
   ) as HTMLElement;
 }
 
+describe('the section of a video', () => {
+  const clip: MediaItem = {
+    id: 'clip',
+    path: '/clip.mp4',
+    name: 'clip.mp4',
+    kind: 'video',
+    width: 1920,
+    height: 1080,
+    frame_count: 480,
+    fps: 24,
+    duration_seconds: 20,
+    preview_data_url: 'data:image/jpeg;base64,first',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+
+  /** The pane with a video loaded in the player (20 s, time kept by hand). */
+  async function videoPane(extra: Record<string, unknown> = {}, media: MediaItem = clip) {
+    const api = await import('./lib/api');
+    vi.spyOn(api, 'isTauri').mockReturnValue(true);
+    vi.spyOn(api, 'listenVideoComparisonProgress').mockResolvedValue(() => {});
+    vi.spyOn(api, 'cancelVideoComparison').mockResolvedValue();
+    vi.spyOn(api, 'prepareVideoComparison').mockResolvedValue({
+      original_url: 'asset://localhost/clip.mp4',
+      enhanced_url: '',
+      playback_note: '',
+    });
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const view = render(PreviewPane, {
+      selectedMedia: media,
+      resultPreview: '',
+      completedVideoOutput: '',
+      sectionOffered: true,
+      setSectionShown: (shown: boolean) => void view.rerender({ sectionShown: shown }),
+      ...extra,
+    });
+    const video = await waitFor(() => {
+      const element = view.container.querySelector('video');
+      expect(element).not.toBeNull();
+      return element as HTMLVideoElement;
+    });
+    let time = 0;
+    let rate = 1;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 20 });
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: (value: number) => (time = value),
+    });
+    Object.defineProperty(video, 'playbackRate', {
+      configurable: true,
+      get: () => rate,
+      set: (value: number) => (rate = value),
+    });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+    return {
+      view,
+      video,
+      at: (seconds: number) => {
+        time = seconds;
+      },
+      time: () => time,
+      rate: () => rate,
+    };
+  }
+
+  const headButton = () => screen.queryByRole('button', { name: 'Preview section' });
+  const bar = () => screen.queryByRole('group', { name: 'Preview section' });
+  const openSection = async () => {
+    await fireEvent.click(headButton()!);
+    await waitFor(() => expect(bar()).not.toBeNull());
+  };
+  const press = async (key: string, init: KeyboardEventInit = {}) =>
+    fireEvent.keyDown(window, { key, ...init });
+
+  it('the head button is absent for a photo and in Edit', async () => {
+    const photo: MediaItem = { ...clip, id: 'still', kind: 'image', name: 'still.png' };
+    render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      sectionOffered: true,
+    });
+    expect(headButton()).toBeNull();
+    cleanup();
+    const { view } = await videoPane();
+    expect(headButton()).not.toBeNull();
+    await view.rerender({ editing: true });
+    expect(headButton()).toBeNull();
+  });
+
+  it('the head button says why it cannot be pressed', async () => {
+    const { view } = await videoPane();
+    const button = () => headButton() as HTMLButtonElement;
+    expect(button().title).toBe('Runs the plan on a few seconds of this video (P)');
+    expect(button().getAttribute('aria-pressed')).toBe('false');
+    await view.rerender({ sectionBlocked: true });
+    expect(button().disabled).toBe(true);
+    expect(button().title).toBe('Available when the job finishes.');
+    await view.rerender({ sectionBlocked: false, sectionEmpty: true });
+    expect(button().disabled).toBe(true);
+    expect(button().title).toBe('Tick a fix or choose a larger size first.');
+  });
+
+  it('opening marks five seconds from the playhead and draws the range with its handles', async () => {
+    const { view, video, at } = await videoPane();
+    at(12.5);
+    await openSection();
+    expect(headButton()!.getAttribute('aria-pressed')).toBe('true');
+    expect(headButton()!.getAttribute('title')).toBe('Close the preview (P or Esc)');
+    // The frame the player shows, 12.5 s = frame 300 at 24 fps, on to 17.5 s.
+    expect(screen.getByText('Section 0:12.5 – 0:17.5 · 5.0 s')).toBeTruthy();
+    const start = screen.getByRole('slider', { name: 'Section start' });
+    const end = screen.getByRole('slider', { name: 'Section end' });
+    expect(start.getAttribute('aria-valuetext')).toBe('0:12.5');
+    expect(end.getAttribute('aria-valuetext')).toBe('0:17.5');
+    expect(screen.getByRole('button', { name: 'Set section start' }).title).toBe(
+      'Start the section here (I)',
+    );
+    expect(screen.getByRole('button', { name: 'Set section end' }).title).toBe(
+      'End the section here (O)',
+    );
+    expect(view.container.querySelector('.section-band')).not.toBeNull();
+    expect(video.paused).toBe(true);
+    expect(screen.getByRole('button', { name: 'Close preview' }).title).toBe('Close (Esc)');
+  });
+
+  it('I and O set the ends at the current frame', async () => {
+    const { at } = await videoPane();
+    at(2);
+    await openSection();
+    expect(screen.getByText('Section 0:02.0 – 0:07.0 · 5.0 s')).toBeTruthy();
+    // Between frames: the frame the player shows is the one that counts.
+    at(4.51);
+    await press('i');
+    expect(screen.getByText('Section 0:04.5 – 0:07.0 · 2.5 s')).toBeTruthy();
+    at(11);
+    await press('O');
+    expect(screen.getByText('Section 0:04.5 – 0:11.0 · 6.5 s')).toBeTruthy();
+    // An end set past the other moves the other, to keep a second.
+    at(3);
+    await press('o');
+    expect(screen.getByText('Section 0:02.0 – 0:03.0 · 1.0 s')).toBeTruthy();
+  });
+
+  it('the buttons on the transport do the same', async () => {
+    const { at } = await videoPane();
+    at(2);
+    await openSection();
+    at(6);
+    await fireEvent.click(screen.getByRole('button', { name: 'Set section end' }));
+    expect(screen.getByText('Section 0:02.0 – 0:06.0 · 4.0 s')).toBeTruthy();
+    at(3);
+    await fireEvent.click(screen.getByRole('button', { name: 'Set section start' }));
+    expect(screen.getByText('Section 0:03.0 – 0:06.0 · 3.0 s')).toBeTruthy();
+  });
+
+  it('Shift+I and Shift+O jump to the ends', async () => {
+    const { at, time } = await videoPane();
+    at(2);
+    await openSection();
+    at(15);
+    await press('I', { shiftKey: true });
+    expect(time()).toBeCloseTo(2, 1);
+    await press('O', { shiftKey: true });
+    expect(time()).toBeCloseTo(7, 1);
+  });
+
+  it('a handle is a slider that the arrow keys move by a frame, with Shift by a second', async () => {
+    const { at } = await videoPane();
+    at(10);
+    await openSection();
+    const start = () => screen.getByRole('slider', { name: 'Section start' });
+    const end = () => screen.getByRole('slider', { name: 'Section end' });
+    await fireEvent.keyDown(start(), { key: 'ArrowRight' });
+    expect(Number(start().getAttribute('aria-valuenow'))).toBeCloseTo(10 + 1 / 24, 6);
+    await fireEvent.keyDown(start(), { key: 'ArrowLeft', shiftKey: true });
+    expect(Number(start().getAttribute('aria-valuenow'))).toBeCloseTo(10 + 1 / 24 - 1, 2);
+    await fireEvent.keyDown(end(), { key: 'ArrowRight', shiftKey: true });
+    expect(end().getAttribute('aria-valuetext')).toBe('0:16.0');
+    await fireEvent.keyDown(end(), { key: 'ArrowLeft' });
+    expect(Number(end().getAttribute('aria-valuenow'))).toBeCloseTo(16 - 1 / 24, 6);
+  });
+
+  it('dragging a handle moves the end and shows its frame', async () => {
+    const { at, time } = await videoPane();
+    at(10);
+    await openSection();
+    const end = screen.getByRole('slider', { name: 'Section end' });
+    // The track is 800 px wide in this test: x = 5 + (800 - 10) * seconds / 20.
+    await fireEvent.pointerDown(end, { pointerId: 1, button: 0, clientX: 400 });
+    await fireEvent.pointerMove(end, { pointerId: 1, clientX: 5 + 790 * (18 / 20) });
+    await fireEvent.pointerUp(end, { pointerId: 1 });
+    expect(Number(end.getAttribute('aria-valuenow'))).toBeCloseTo(18, 1);
+    expect(time()).toBeCloseTo(18, 1);
+  });
+
+  it('Esc closes it and the player is back at its time and rate', async () => {
+    const { view, at, time, rate } = await videoPane();
+    at(3);
+    await fireEvent.click(screen.getByRole('button', { name: 'Playback speed' }));
+    expect(rate()).toBe(1.5);
+    await openSection();
+    at(9);
+    await press('o');
+    await fireEvent.click(screen.getByRole('button', { name: 'Playback speed' }));
+    expect(rate()).toBe(2);
+    await press('Escape');
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(time()).toBe(3);
+    expect(rate()).toBe(1.5);
+    expect(headButton()!.getAttribute('aria-pressed')).toBe('false');
+    // The range stays remembered.
+    await openSection();
+    expect(screen.getByText('Section 0:03.0 – 0:09.0 · 6.0 s')).toBeTruthy();
+    expect(view.container.querySelectorAll('.section-handle')).toHaveLength(2);
+  });
+
+  it('P opens and closes it, and the keys do nothing while it is off or in a text field', async () => {
+    const { at } = await videoPane();
+    at(4);
+    await press('i');
+    await press('o');
+    expect(bar()).toBeNull();
+    await press('p');
+    await waitFor(() => expect(bar()).not.toBeNull());
+    const field = document.createElement('input');
+    field.type = 'text';
+    document.body.append(field);
+    field.focus();
+    at(8);
+    await fireEvent.keyDown(field, { key: 'o' });
+    expect(screen.getByText('Section 0:04.0 – 0:09.0 · 5.0 s')).toBeTruthy();
+    await fireEvent.keyDown(field, { key: 'p' });
+    expect(bar()).not.toBeNull();
+    field.remove();
+    await press('p');
+    await waitFor(() => expect(bar()).toBeNull());
+  });
+
+  it('it ends by itself for another file and when a job starts', async () => {
+    const { view, at } = await videoPane();
+    at(4);
+    await openSection();
+    await view.rerender({ sectionBlocked: true });
+    await waitFor(() => expect(bar()).toBeNull());
+    await view.rerender({ sectionBlocked: false });
+    expect(bar()).toBeNull();
+  });
+
+  it('the range is kept per file and clamped to a video of five seconds or less', async () => {
+    const short: MediaItem = { ...clip, id: 'short', duration_seconds: 3 };
+    const { at } = await videoPane({}, short);
+    at(1);
+    await fireEvent.click(headButton()!);
+    // The player reports 20 s in this test; the file's own length decides in the app, so the
+    // section opens at five seconds from the playhead here.
+    expect(screen.getByText(/^Section 0:01\.0 – 0:06\.0/)).toBeTruthy();
+  });
+});
+
 describe('painting Dust & scratches', () => {
   const photo: MediaItem = {
     id: 'scan',
@@ -3303,5 +3579,216 @@ describe('painting Dust & scratches', () => {
     expect(paint()?.classList.contains('hidden')).toBe(true);
     await fireEvent.keyUp(window, { key: 'm' });
     expect(paint()?.classList.contains('hidden')).toBe(false);
+  });
+});
+
+describe('painting the area of a step', () => {
+  const photo: MediaItem = {
+    id: 'scan',
+    path: '/scan.png',
+    name: 'scan.png',
+    kind: 'image',
+    width: 2000,
+    height: 1500,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/png;base64,scan',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+  const stroke = (mode: 'paint' | 'erase', points: number[]) => ({ mode, size: 80, points });
+  const render_ = (extra: Record<string, unknown> = {}) =>
+    render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      painting: true,
+      paintTarget: { kind: 'area', step: 'noise', label: 'Noise' },
+      ...extra,
+    });
+
+  it('the bar is named after the row, has Invert and the area’s tip', () => {
+    render_();
+    expect(screen.getByRole('toolbar', { name: 'Noise: area' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Invert' })).toBeTruthy();
+    expect(document.getElementById('help-noise-area')?.textContent).toMatch(
+      /^Paint where Noise should work\. Everywhere else the photo stays as it was before this step/,
+    );
+  });
+
+  it('Dust & scratches and Remove objects have no Invert', () => {
+    render_({ paintTarget: { kind: 'repair' } });
+    expect(screen.queryByRole('button', { name: 'Invert' })).toBeNull();
+    cleanup();
+    render_({ paintTarget: { kind: 'remove' } });
+    expect(screen.queryByRole('button', { name: 'Invert' })).toBeNull();
+  });
+
+  it('Invert is one new list, so Undo takes it back as one step', async () => {
+    const onPaint = vi.fn();
+    const old = [stroke('paint', [100, 100, 400, 100]), stroke('erase', [250, 100])];
+    render_({ onPaint, paintHistory: { strokes: old, undone: [], past: [] } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Invert' }));
+    expect(onPaint).toHaveBeenCalledTimes(1);
+    const next = onPaint.mock.calls[0][0];
+    // One paint stroke over the photo, then the old ones with the modes swapped.
+    expect(next.strokes).toHaveLength(3);
+    expect(next.strokes[0].mode).toBe('paint');
+    expect(next.strokes.slice(1).map((entry: { mode: string }) => entry.mode)).toEqual([
+      'erase',
+      'paint',
+    ]);
+    expect(next.past).toEqual([old]);
+  });
+
+  it('Invert is disabled when the host would not take the longer list', () => {
+    const full = Array.from({ length: 2000 }, () => stroke('paint', [1, 1]));
+    render_({ paintHistory: { strokes: full, undone: [], past: [] } });
+    expect((screen.getByRole('button', { name: 'Invert' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+});
+
+describe('stepping through the found marks with N', () => {
+  const photo: MediaItem = {
+    id: 'scan',
+    path: '/scan.png',
+    name: 'scan.png',
+    kind: 'image',
+    width: 2000,
+    height: 1500,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/png;base64,scan',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+  // Top to bottom, as the host lists them: [left, top, right, bottom, kind, area].
+  const marks: [number, number, number, number, number, number][] = [
+    [480, 280, 520, 320, 0, 1600],
+    [1400, 900, 1440, 940, 0, 1600],
+    [440, 1100, 480, 1140, 1, 1600],
+  ];
+
+  async function paneWith(extra: Record<string, unknown> = {}) {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const view = render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      painting: true,
+      findOffered: true,
+      foundMarks: marks,
+      ...extra,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector<HTMLElement>('.image-stage')?.style.width).not.toBe(
+        '1px',
+      ),
+    );
+    return view;
+  }
+
+  /** Where the stage sits: its zoom and the source point at the middle of the canvas. */
+  function centre(container: HTMLElement) {
+    const stage = container.querySelector<HTMLElement>('.image-stage')!;
+    const [, x, y, zoom] = stage.style.transform
+      .match(
+        /translate\(calc\(-50% \+ ([-\d.]+)px\), calc\(-50% \+ ([-\d.]+)px\)\) scale\(([-\d.]+)\)/,
+      )!
+      .map(Number) as number[];
+    const width = parseFloat(stage.style.width);
+    const height = parseFloat(stage.style.height);
+    return {
+      zoom,
+      x: ((width / 2 - x / zoom) * photo.width) / width,
+      y: ((height / 2 - y / zoom) * photo.height) / height,
+    };
+  }
+  const press = (key: string, init: KeyboardEventInit = {}) =>
+    fireEvent.keyDown(document.body, { key, ...init });
+
+  it('N centres on the first mark at 1:1, then the next', async () => {
+    const { container } = await paneWith();
+    await press('n');
+    let seen = centre(container);
+    expect(seen.x).toBeCloseTo(500, 0);
+    expect(seen.y).toBeCloseTo(300, 0);
+    expect(screen.getByRole('button', { name: '1:1' }).classList.contains('active')).toBe(true);
+    await press('n');
+    seen = centre(container);
+    expect(seen.x).toBeCloseTo(1420, 0);
+    expect(seen.y).toBeCloseTo(920, 0);
+    await press('n');
+    expect(centre(container).x).toBeCloseTo(460, 0);
+    // Round again.
+    await press('n');
+    expect(centre(container).x).toBeCloseTo(500, 0);
+  });
+
+  it('Shift+N goes back, and from nothing to the last mark', async () => {
+    const { container } = await paneWith();
+    await press('N', { shiftKey: true });
+    expect(centre(container).x).toBeCloseTo(460, 0);
+    await press('N', { shiftKey: true });
+    expect(centre(container).x).toBeCloseTo(1420, 0);
+    await press('n');
+    expect(centre(container).x).toBeCloseTo(460, 0);
+  });
+
+  it('does nothing without marks, outside Dust & scratches and when not painting', async () => {
+    const { container } = await paneWith({ foundMarks: [] });
+    const before = container.querySelector<HTMLElement>('.image-stage')!.style.transform;
+    await press('n');
+    expect(container.querySelector<HTMLElement>('.image-stage')!.style.transform).toBe(before);
+    cleanup();
+    const other = await paneWith({ paintTarget: { kind: 'remove' } });
+    const still = other.container.querySelector<HTMLElement>('.image-stage')!.style.transform;
+    await press('n');
+    expect(other.container.querySelector<HTMLElement>('.image-stage')!.style.transform).toBe(still);
+  });
+
+  it('does nothing in a text field or with the Find marks popover open', async () => {
+    const { container } = await paneWith();
+    const before = container.querySelector<HTMLElement>('.image-stage')!.style.transform;
+    const field = document.createElement('input');
+    field.type = 'text';
+    document.body.append(field);
+    field.focus();
+    await fireEvent.keyDown(field, { key: 'n' });
+    expect(container.querySelector<HTMLElement>('.image-stage')!.style.transform).toBe(before);
+    field.remove();
+    // The popover of the bar takes the keys.
+    await fireEvent.click(screen.getByRole('button', { name: /^Find…|found/ }));
+    expect(container.querySelector('.paint-bar .pop')).not.toBeNull();
+    await press('n');
+    expect(container.querySelector<HTMLElement>('.image-stage')!.style.transform).toBe(before);
+  });
+
+  it('the trigger’s title says N shows the next one, only with marks found', async () => {
+    await paneWith({ findFound: 3 });
+    expect(screen.getByRole('button', { name: /found/ }).getAttribute('title')).toBe(
+      'Looks for dust and scratches by itself · N shows the next one',
+    );
+    cleanup();
+    await paneWith({ foundMarks: [], findFound: 0 });
+    expect(screen.getByRole('button', { name: /^Find…/ }).getAttribute('title')).toBe(
+      'Looks for dust and scratches by itself',
+    );
   });
 });

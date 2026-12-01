@@ -29,6 +29,18 @@ const baseSettings: Pick<
 const photo: Pick<MediaItem, 'kind'> = { kind: 'image' };
 const video: Pick<MediaItem, 'kind'> = { kind: 'video' };
 
+describe('planLine with SDR to HDR', () => {
+  it('the plan line ends with SDR to HDR', () => {
+    const settings = { ...baseSettings, task: 'video' as const, output_scale: 2 };
+    const stages: PlanStage[] = [
+      stage({ kind: 'restore', role: 'fix', fix: 'noise', label: 'Fix noise' }),
+      stage({ kind: 'upscale', role: 'primary', label: 'Upscale ×2' }),
+      stage({ kind: 'sdr_to_hdr', role: 'step', label: 'SDR to HDR' }),
+    ];
+    expect(planLine(stages, settings, video)).toEqual(['Noise', 'Upscale 2×', 'SDR to HDR']);
+  });
+});
+
 describe('planLine', () => {
   it('returns an empty list for an empty plan', () => {
     expect(planLine([], baseSettings, photo)).toEqual([]);

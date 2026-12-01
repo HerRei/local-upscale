@@ -9,6 +9,8 @@ import {
   glass,
   glassMid,
   glassSmall,
+  grainy,
+  lettered,
   ready,
   scratched,
   scratchedModel,
@@ -1257,4 +1259,132 @@ test('Reflections: a video has no row', async ({ page }) => {
   await openApp(page, { ...video, features: [...(video.features ?? []), 'image_dereflect'] });
   await showPane(page, 'enhance');
   await expect(reflections(page)).toHaveCount(0);
+});
+
+const finishGroup = (page: Page) => page.getByRole('group', { name: 'Finish' });
+const finishRow = (page: Page, name: string) =>
+  finishGroup(page).getByRole('checkbox', { name, exact: true }).locator('../..');
+
+test('Finish is the last row of the Result block for a photo and a video', async ({ page }) => {
+  for (const scenario of [ready, video]) {
+    await openApp(page, scenario);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const result = page.getByRole('region', { name: 'Result' });
+    const head = result.locator('#finish-label');
+    await expect(head).toHaveText('Finish');
+    await expect(result.getByRole('button', { name: 'More (2)' })).toBeVisible();
+    // The head is the last thing in the block: nothing of the Result block sits below it.
+    const lastPanelRow = result.locator('.panel-row').last();
+    await expect(lastPanelRow.locator('#finish-label')).toHaveCount(1);
+    // With nothing ticked the list is one line.
+    await expect(finishGroup(page)).toHaveCount(0);
+    const sizeBox = (await page.getByRole('radiogroup', { name: 'Size' }).boundingBox())!;
+    expect((await head.boundingBox())!.y).toBeGreaterThan(sizeBox.y);
+  }
+});
+
+test('the plan line names Natural sharpen after the upscale', async ({ page }) => {
+  await openApp(page, ready);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('button', { name: 'More (2)' }).click();
+  await finishRow(page, 'Natural sharpen').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Natural sharpen').locator('.fix-value')).toHaveText('Medium');
+  await expect(page.locator('.foot-plan')).toHaveText(/^Upscale 4× → Natural sharpen\s*$/);
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(saved.settings.step_stages).toEqual([{ step: 'sharpen', params: { strength: 0.5 } }]);
+});
+
+for (const scale of [100, 125]) {
+  test(`Finish: the popover is inside the window and nothing is cut at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: scale } });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const head = page.locator('.finish-head');
+    const column = (await page.locator('.inspector-scroll').boundingBox())!;
+    const link = (await head.getByRole('button', { name: 'More (2)' }).boundingBox())!;
+    expect(link.x + link.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+    // The head fits on one line.
+    expect((await head.boundingBox())!.height).toBeLessThan(40 * (scale / 100));
+    await head.getByRole('button', { name: 'More (2)' }).click();
+    await finishRow(page, 'Dehalo').getByRole('checkbox').check();
+    await finishRow(page, 'Dehalo').locator('.fix-value').click();
+    const pop = (await page.locator('.pop').boundingBox())!;
+    const view = page.viewportSize()!;
+    expect(pop.x).toBeGreaterThanOrEqual(0);
+    expect(pop.y).toBeGreaterThanOrEqual(0);
+    expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+    expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+    const cut = await page
+      .locator('.pop .seg-inline button')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    await page.keyboard.press('Escape');
+    await expect(finishRow(page, 'Dehalo').locator('.fix-value')).toBeFocused();
+  });
+}
+
+test('Film grain shows its chip in the preview on the photo', async ({ page }) => {
+  await openApp(page, grainy);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('button', { name: 'More (3)' }).click();
+  await finishRow(page, 'Film grain').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('25%');
+  await expect(page.locator('.foot-plan')).toHaveText(/^Upscale 4× → Film grain\s*$/);
+  // The preview lists it after the upscale; a drag shows in the row and saves nothing until release.
+  await showPane(page, 'preview');
+  await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
+  const chips = page
+    .getByRole('group', { name: 'Preview on photo' })
+    .getByRole('group', { name: 'Step the preview shows' });
+  await expect(chips.getByRole('button')).toHaveText(['Original', '4×', 'Film grain']);
+  await showPane(page, 'enhance');
+  await finishRow(page, 'Film grain').locator('.fix-value').click();
+  const before = (await hostCalls(page, 'save_settings')).length;
+  await page.getByRole('slider', { name: 'Amount' }).evaluate((input: HTMLInputElement) => {
+    input.value = '70';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect(page.locator('.pop .range-head b').first()).toHaveText('70%');
+  await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('70%');
+  // Nothing is saved while it moves.
+  expect((await hostCalls(page, 'save_settings')).length).toBe(before);
+  await page.getByRole('slider', { name: 'Amount' }).evaluate((input: HTMLInputElement) => {
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect
+    .poll(async () => {
+      const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+        settings: { step_stages: { params: { strength: number } }[] };
+      };
+      return saved.settings.step_stages[0].params.strength;
+    })
+    .toBe(70);
+});
+
+test('the plan line names Text right after the upscale', async ({ page }) => {
+  await openApp(page, lettered);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('button', { name: 'More (3)' }).click();
+  await finishRow(page, 'Natural sharpen').getByRole('checkbox').check();
+  await finishRow(page, 'Text').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Text').locator('.fix-tag')).toHaveText('Labs');
+  // Text is a tick and nothing else.
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveCount(0);
+  await expect(page.locator('.foot-plan')).toHaveText(/^Upscale 4× → Text → Natural sharpen\s*$/);
+  // Same size has no enlargement: the row says so and stays ticked.
+  await page.getByRole('radio', { name: 'Same size' }).click();
+  await expect(finishRow(page, 'Text')).toHaveAttribute(
+    'title',
+    'Needs an enlargement: at Same size the text is not redrawn.',
+  );
+  await expect(finishRow(page, 'Text').getByRole('checkbox')).toBeChecked();
+  await expect(finishRow(page, 'Text').getByRole('checkbox')).toBeEnabled();
 });

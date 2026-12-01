@@ -1,0 +1,354 @@
+import { STRENGTH_STOPS, strengthLabel, type RowChoice } from './fixRows';
+import { PHASES, STEPS, type StepDefinition } from './steps';
+import type { CatalogModel, StepStageSelection } from './types';
+
+/** The steps that run after the main model, in the Finish list. */
+export const FINISH_STEPS = ['faces', 'text', 'dehalo', 'sharpen', 'grain'] as const;
+export type FinishStep = (typeof FINISH_STEPS)[number];
+
+export const FACES_STEP = 'faces';
+export const DEHALO_STEP = 'dehalo';
+export const SHARPEN_STEP = 'sharpen';
+export const GRAIN_STEP = 'grain';
+
+export const FINISH_DEFAULT_FACES = 0.7;
+export const SHARPEN_DEFAULT = 0.5;
+export const GRAIN_DEFAULT = { strength: 25, size: 1, colour: false } as const;
+
+/** Natural sharpen's stops: a quarter, a half and the whole effect. Medium is the engine's default. */
+export const SHARPEN_STOPS = [
+  { value: 0.25, label: 'Light', title: '25 % of the effect' },
+  { value: 0.5, label: 'Medium', title: '50 % of the effect' },
+  { value: 1, label: 'Full', title: 'The whole effect' },
+] as const;
+
+/** An amount in percent with its limits: the popover shows a slider. */
+export interface FinishAmount {
+  param: 'strength' | 'size';
+  name: 'Amount' | 'Strength' | 'Size';
+  min: number;
+  max: number;
+  step: number;
+}
+
+export interface FinishRow {
+  id: FinishStep;
+  label: string;
+  title: string;
+  tag: '' | 'Labs';
+  /** The value is one of these stops (Dehalo, Natural sharpen). */
+  choice?: RowChoice;
+  /** The value is an amount (Film grain, Faces): `strength` as a percent. */
+  amount?: FinishAmount;
+  /** Film grain: a size in pixels and a Colour check beside the amount. */
+  size?: FinishAmount;
+  colour?: true;
+}
+
+interface FinishCopy {
+  label: string;
+  title: string;
+  tag: '' | 'Labs';
+}
+
+function finishCopy(step: FinishStep, media: 'image' | 'video'): FinishCopy {
+  switch (step) {
+    case 'faces':
+      return {
+        label: 'Faces',
+        title: 'Restores small or soft faces.',
+        tag: 'Labs',
+      };
+    case 'text':
+      return {
+        label: 'Text',
+        title: 'Keeps lettering readable when the photo is enlarged.',
+        tag: 'Labs',
+      };
+    case 'dehalo':
+      return {
+        label: 'Dehalo',
+        title: 'Removes the bright and dark rims beside edges.',
+        tag: '',
+      };
+    case 'sharpen':
+      return { label: 'Natural sharpen', title: 'Crisper edges without rims.', tag: '' };
+    case 'grain':
+      return {
+        label: 'Film grain',
+        title: `Adds grain to the finished ${media === 'video' ? 'video' : 'picture'}.`,
+        tag: '',
+      };
+  }
+}
+
+function isFinishStep(id: string): id is FinishStep {
+  return (FINISH_STEPS as readonly string[]).includes(id);
+}
+
+/** Registry order: phase, then order, then id (the order of `fixRowOrder`). */
+function finishOrder(steps: readonly StepDefinition[], phases: readonly string[]): string[] {
+  const phaseIndex = (phase: string) => {
+    const index = phases.indexOf(phase);
+    return index === -1 ? Number.MAX_SAFE_INTEGER : index;
+  };
+  return [...steps]
+    .filter((step) => isFinishStep(step.id))
+    .sort(
+      (left, right) =>
+        phaseIndex(left.phase) - phaseIndex(right.phase) ||
+        left.order - right.order ||
+        left.id.localeCompare(right.id),
+    )
+    .map((step) => step.id);
+}
+
+/**
+ * The Finish rows for this media kind and engine, in registry order. A step is offered when the
+ * engine lists its feature (Faces also needs a catalog model: `modelled` names the steps that
+ * have one); a step stored in `stored` keeps its row whatever the engine lists, so it can still
+ * be unticked.
+ */
+export function finishRows(
+  media: 'image' | 'video',
+  features: readonly string[],
+  stored: readonly string[] = [],
+  modelled: readonly string[] = [],
+  steps: readonly StepDefinition[] = STEPS,
+  phases: readonly string[] = PHASES,
+): FinishRow[] {
+  const order = finishOrder(steps, phases);
+  const rank = new Map(order.map((id, index) => [id, index]));
+  return steps
+    .filter(
+      (step) =>
+        isFinishStep(step.id) &&
+        step.media.includes(media) &&
+        ((Boolean(step.required_feature) &&
+          features.includes(step.required_feature as string) &&
+          (step.id !== FACES_STEP || modelled.includes(step.id))) ||
+          stored.includes(step.id)),
+    )
+    .sort((left, right) => (rank.get(left.id) ?? 0) - (rank.get(right.id) ?? 0))
+    .map((step) => {
+      const id = step.id as FinishStep;
+      const copy = finishCopy(id, media);
+      return {
+        id,
+        label: copy.label,
+        title: copy.title,
+        tag: copy.tag,
+        ...(id === DEHALO_STEP
+          ? {
+              choice: {
+                param: 'strength' as const,
+                name: 'Strength' as const,
+                options: STRENGTH_STOPS,
+                fallback: 1,
+              },
+            }
+          : {}),
+        ...(id === SHARPEN_STEP
+          ? {
+              choice: {
+                param: 'strength' as const,
+                name: 'Strength' as const,
+                options: SHARPEN_STOPS,
+                fallback: SHARPEN_DEFAULT,
+              },
+            }
+          : {}),
+        ...(id === GRAIN_STEP
+          ? {
+              amount: {
+                param: 'strength' as const,
+                name: 'Amount' as const,
+                min: 5,
+                max: 100,
+                step: 5,
+              },
+              size: {
+                param: 'size' as const,
+                name: 'Size' as const,
+                min: 1,
+                max: 8,
+                step: 0.5,
+              },
+              colour: true as const,
+            }
+          : {}),
+        ...(id === FACES_STEP
+          ? {
+              amount: {
+                param: 'strength' as const,
+                name: 'Strength' as const,
+                min: 10,
+                max: 100,
+                step: 5,
+              },
+            }
+          : {}),
+      };
+    });
+}
+
+/** The entry a tick stores. The seed is never written (the engine's 0). */
+export function finishDefault(step: FinishStep, model?: CatalogModel): StepStageSelection {
+  switch (step) {
+    case 'dehalo':
+      return { step, params: { strength: 1 } };
+    case 'sharpen':
+      return { step, params: { strength: SHARPEN_DEFAULT } };
+    case 'grain':
+      return { step, params: { ...GRAIN_DEFAULT } };
+    case 'faces':
+      return {
+        step,
+        ...(model ? { model_id: model.model_id } : {}),
+        params: { strength: FINISH_DEFAULT_FACES },
+      };
+    case 'text':
+      return { step };
+  }
+}
+
+type Entry = Partial<StepStageSelection> | undefined;
+
+function numberParam(entry: Entry, name: string): number | undefined {
+  const value = entry?.params?.[name];
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** The stored strength of a 0..1 step (Dehalo, Natural sharpen, Faces), or the step's default. */
+export function finishStrength(step: FinishStep, entry: Entry): number {
+  const value = numberParam(entry, 'strength');
+  const fallback =
+    step === SHARPEN_STEP ? SHARPEN_DEFAULT : step === FACES_STEP ? FINISH_DEFAULT_FACES : 1;
+  return value !== undefined && value >= 0 && value <= 1 ? value : fallback;
+}
+
+/** Film grain's amount in percent, 5 to 100; the default when none is stored. */
+export function grainAmount(entry: Entry): number {
+  const value = numberParam(entry, 'strength');
+  return value !== undefined
+    ? Math.min(100, Math.max(5, Math.round(value)))
+    : GRAIN_DEFAULT.strength;
+}
+
+/** Film grain's size in pixels, 1 to 8. */
+export function grainSize(entry: Entry): number {
+  const value = numberParam(entry, 'size');
+  return value !== undefined ? Math.min(8, Math.max(1, value)) : GRAIN_DEFAULT.size;
+}
+
+export function grainColour(entry: Entry): boolean {
+  return entry?.params?.colour === true;
+}
+
+/** `1 px`, `2.5 px`. */
+export function grainSizeLabel(size: number): string {
+  return `${Number(size.toFixed(1))} px`;
+}
+
+/** Natural sharpen's stop for a value, or `55%` for an amount more than 0.005 from every stop. */
+export function sharpenLabel(value: number): string {
+  const stop = SHARPEN_STOPS.find((entry) => Math.abs(entry.value - value) <= 0.005);
+  return stop ? stop.label : `${Math.round(value * 100)}%`;
+}
+
+/** What a ticked row's value button reads: the stop, `55%`, `25%`, `70%`; empty for Text. */
+export function finishValue(row: Pick<FinishRow, 'id'>, entry: Entry): string {
+  switch (row.id) {
+    case 'dehalo':
+      return strengthLabel(finishStrength('dehalo', entry));
+    case 'sharpen':
+      return sharpenLabel(finishStrength('sharpen', entry));
+    case 'grain':
+      return `${grainAmount(entry)}%`;
+    case 'faces':
+      return `${Math.round(finishStrength('faces', entry) * 100)}%`;
+    case 'text':
+      return '';
+  }
+}
+
+export const HDR_PRESERVED_REASON = 'Not available while HDR is preserved.';
+export const FINISH_ENGINE_REASON = 'This engine cannot do this. Update LocalSR.';
+export const TEXT_NEEDS_ENLARGEMENT = 'Needs an enlargement: at Same size the text is not redrawn.';
+export const FACES_HDR_REASON = 'Not for HDR video.';
+
+export interface FinishContext {
+  media: 'image' | 'video';
+  /** HDR is preserved (`video_hdr_mode`): it says nothing about a photo. */
+  preservingHdr: boolean;
+  /** The result is larger than the photo: a scale above 1 or a target that enlarges. */
+  enlarges: boolean;
+  /** The open video has an HDR source. */
+  hdrSource: boolean;
+  /** The engine lists this row's feature. */
+  listed?: boolean;
+}
+
+/** Why a row cannot be ticked, or `''`. A stored row stays tickable off whatever the reason. */
+export function finishBlock(row: Pick<FinishRow, 'id'>, context: FinishContext): string {
+  if (context.listed === false) return FINISH_ENGINE_REASON;
+  switch (row.id) {
+    case 'dehalo':
+    case 'sharpen':
+    case 'grain':
+      return context.media === 'video' && context.preservingHdr ? HDR_PRESERVED_REASON : '';
+    case 'text':
+      return context.enlarges ? '' : TEXT_NEEDS_ENLARGEMENT;
+    case 'faces':
+      return context.media === 'video' && context.hdrSource ? FACES_HDR_REASON : '';
+  }
+}
+
+/**
+ * Rows to show: with two or more unticked rows the list is one line until it is opened, and a
+ * ticked row is never hidden. `hiddenCount` is what the link counts.
+ */
+export function splitFinishRows<T extends Pick<FinishRow, 'id'>>(
+  rows: readonly T[],
+  isTicked: (row: T) => boolean,
+  expanded: boolean,
+): { shown: T[]; hiddenCount: number } {
+  const hiddenCount = rows.filter((row) => !isTicked(row)).length;
+  if (hiddenCount < 2) return { shown: [...rows], hiddenCount: 0 };
+  return { shown: expanded ? [...rows] : rows.filter(isTicked), hiddenCount };
+}
+
+const TIP_SENTENCES: Record<FinishStep, (thing: string) => string> = {
+  faces: () =>
+    'Faces restores small or soft faces; a restored face can look different from the person, so check it.',
+  text: () =>
+    'Text keeps lettering readable: it finds the lines of text and makes them again from the photo instead of letting the upscaler redraw them. It does nothing at Same size, and the first use downloads 4.7 MB.',
+  dehalo: () =>
+    'Dehalo removes the bright and dark rims beside edges that over-sharpened photos and some upscalers leave.',
+  sharpen: () =>
+    'Natural sharpen makes edges crisper without rims and leaves noise alone; an upscaler already sharpens, so use less after one.',
+  grain: () => 'Film grain adds grain, which hides the smooth look of a strong noise fix.',
+};
+
+/** The Finish `?`: one sentence for each row that is offered, so it never names a missing step. */
+export function finishTip(media: 'image' | 'video', offered: readonly FinishStep[]): string {
+  const thing = media === 'video' ? 'video' : 'picture';
+  const lines = FINISH_STEPS.filter((step) => offered.includes(step)).map((step) =>
+    TIP_SENTENCES[step](thing),
+  );
+  const extra =
+    media === 'video'
+      ? [
+          ...(offered.includes('grain')
+            ? ['Grain makes the file larger: at strength 30 about four times.']
+            : []),
+          'They are not available while HDR is preserved.',
+        ]
+      : [];
+  return [
+    `What is done to the finished ${thing}, after the fixes and the enlargement, at its final size.`,
+    ...lines,
+    ...extra,
+    'None of them is saved in a recipe.',
+  ].join(' ');
+}

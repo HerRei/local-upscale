@@ -408,4 +408,152 @@ describe('video comparison slider', () => {
     await fireEvent.click(button as HTMLElement);
     expect(setViewerBackground).toHaveBeenCalledWith('grey');
   });
+
+  describe('with a section', () => {
+    async function sectioned(extra: Record<string, unknown> = {}) {
+      const rendered = render(VideoComparison, {
+        originalSrc: 'asset://localhost/clip.mp4',
+        enhancedSrc: '',
+        sourceWidth: 1920,
+        sourceHeight: 1080,
+        section: { start: 2, end: 4 },
+        sectionFps: 25,
+        ...extra,
+      });
+      const video = rendered.container.querySelector('video') as HTMLVideoElement;
+      let time = 0;
+      let paused = true;
+      Object.defineProperty(video, 'duration', { configurable: true, value: 10 });
+      Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+      Object.defineProperty(video, 'currentTime', {
+        configurable: true,
+        get: () => time,
+        set: (value: number) => (time = value),
+      });
+      await fireEvent.loadedMetadata(video);
+      await fireEvent.loadedData(video);
+      return {
+        rendered,
+        video,
+        at: (seconds: number) => (time = seconds),
+        time: () => time,
+        play: () => (paused = false),
+      };
+    }
+
+    it('draws the range on the timeline with a slider at each end and the two buttons', async () => {
+      const { rendered } = await sectioned();
+      expect(rendered.container.querySelector('.section-band')).not.toBeNull();
+      expect(
+        screen.getByRole('slider', { name: 'Section start' }).getAttribute('aria-valuetext'),
+      ).toBe('0:02.0');
+      expect(
+        screen.getByRole('slider', { name: 'Section end' }).getAttribute('aria-valuetext'),
+      ).toBe('0:04.0');
+      expect(screen.getByRole('button', { name: 'Set section start' })).toBeTruthy();
+      rendered.unmount();
+      render(VideoComparison, { originalSrc: 'asset://localhost/clip.mp4', enhancedSrc: '' });
+      expect(screen.queryByRole('slider', { name: 'Section start' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Set section start' })).toBeNull();
+    });
+
+    it('playing from outside the section starts at its start', async () => {
+      const { time, at } = await sectioned();
+      at(7);
+      await fireEvent.click(screen.getByRole('button', { name: 'Play video' }));
+      expect(time()).toBe(2);
+    });
+
+    it('loops: at its end the player goes back to its start and plays on', async () => {
+      const { time, at, play } = await sectioned();
+      at(2.5);
+      await fireEvent.click(screen.getByRole('button', { name: 'Play video' }));
+      play();
+      at(4.02);
+      await vi.waitFor(() => expect(time()).toBe(2));
+      expect(HTMLMediaElement.prototype.pause).not.toHaveBeenCalled();
+    });
+
+    it('marking the ends uses the frame the player shows and tells the pane', async () => {
+      const onSectionChange = vi.fn();
+      const { at, rendered } = await sectioned({ onSectionChange });
+      const player = rendered.component as unknown as {
+        markSection: (handle: 'start' | 'end') => void;
+      };
+      at(3.01);
+      player.markSection('start');
+      expect(onSectionChange).toHaveBeenLastCalledWith({ start: 3, end: 4 });
+      at(8.2);
+      player.markSection('end');
+      expect(onSectionChange).toHaveBeenLastCalledWith({ start: 2, end: 8.2 });
+    });
+  });
+
+  describe('with the clip of a section', () => {
+    async function clip(extra: Record<string, unknown> = {}) {
+      const rendered = render(VideoComparison, {
+        originalSrc: 'asset://localhost/clip.mp4',
+        enhancedSrc: 'asset://localhost/section.mp4',
+        ...extra,
+      });
+      const [original, enhanced] = Array.from(
+        rendered.container.querySelectorAll('video'),
+      ) as HTMLVideoElement[];
+      const times = new Map<HTMLVideoElement, number>([
+        [original, 0],
+        [enhanced, 0],
+      ]);
+      let paused = true;
+      for (const [video, length] of [
+        [original, 20],
+        [enhanced, 5],
+      ] as const) {
+        Object.defineProperty(video, 'duration', { configurable: true, value: length });
+        Object.defineProperty(video, 'currentTime', {
+          configurable: true,
+          get: () => times.get(video) ?? 0,
+          set: (value: number) => times.set(video, value),
+        });
+        Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+      }
+      await fireEvent.loadedMetadata(original);
+      await fireEvent.loadedMetadata(enhanced);
+      await fireEvent.loadedData(original);
+      await fireEvent.loadedData(enhanced);
+      return { rendered, original, enhanced, times, play: () => (paused = false) };
+    }
+
+    it('the original is the whole video: it starts at the offset and follows the clip', async () => {
+      const { original, enhanced, times } = await clip({ originalOffset: 12.4 });
+      expect(times.get(original)).toBe(12.4);
+      // The length is the clip's, not what is left of the video.
+      expect(screen.getByRole('slider', { name: 'Video position' }).getAttribute('max')).toBe('5');
+      const scrubber = screen.getByRole('slider', { name: 'Video position' });
+      await fireEvent.input(scrubber, { target: { value: '2' } });
+      expect(times.get(enhanced)).toBe(2);
+      expect(times.get(original)).toBeCloseTo(14.4, 6);
+    });
+
+    it('a clip that ends plays again from its start', async () => {
+      const { enhanced, times } = await clip({ loops: true });
+      times.set(enhanced, 5);
+      await fireEvent.ended(enhanced);
+      await vi.waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalled());
+      expect(times.get(enhanced)).toBe(0);
+    });
+
+    it('starts by itself, and a browser that refuses leaves it paused without an error', async () => {
+      vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValue(new Error('blocked'));
+      await clip({ loops: true });
+      await vi.waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalled());
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Play comparison' })).toBeTruthy();
+    });
+
+    it('a player that comes back starts at its time and rate once it knows its length', async () => {
+      const { enhanced, times } = await clip({ startTime: 3.5, startRate: 1.5 });
+      expect(times.get(enhanced)).toBe(3.5);
+      expect(screen.getByRole('button', { name: 'Playback speed' }).textContent).toBe('1.5×');
+    });
+  });
 });

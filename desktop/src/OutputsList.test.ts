@@ -401,3 +401,38 @@ it('renders output group thumbnails from file-backed asset URLs', () => {
   expect(imgs.length).toBeGreaterThan(0);
   expect(imgs[0]?.getAttribute('src')).toBe(url);
 });
+
+describe('a sequence result', () => {
+  it('names its folder in the row', () => {
+    const histories = [
+      {
+        media_id: 'a',
+        results: [
+          result('clip', {
+            kind: 'video',
+            output_path: '/out/Lake_x4.frames',
+            output_name: 'Lake_x4.frames',
+            output_fps: 24,
+            scale: 4,
+          }),
+        ],
+      },
+    ] as MediaResults[];
+    render(OutputsList, {
+      groups: outputGroups([media], histories),
+      picks: [],
+      togglePick: vi.fn(),
+      clearPicks: vi.fn(),
+      clearOutputs: vi.fn(),
+      openCompare: vi.fn(),
+      showResult: vi.fn(),
+      compareActive: false,
+    });
+    expect(screen.getByText(/Lake_x4\.frames/).textContent).toContain('24 fps · Lake_x4.frames');
+  });
+
+  it('a file result does not repeat its name', () => {
+    mount([result('plain')]);
+    expect(screen.queryByText(/plain\.png/)).toBeNull();
+  });
+});

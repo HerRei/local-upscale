@@ -70,6 +70,11 @@ class VideoEncodeSpec:
     options: dict[str, str] = field(default_factory=dict)
 
 
+# Engine feature (worker `engine_info`): `video_bit_depth` 10 on an SDR video job. Whether the
+# chosen codec can be written on this computer is checked per job (`validate_export`).
+HIGH_DEPTH_SDR_FEATURE = "video_high_depth_sdr"
+
+
 def normalize_container(container: str) -> str:
     """Accept FFmpeg's ``matroska`` muxer name for LocalSR's ``mkv`` container."""
     return "mkv" if container == "matroska" else container

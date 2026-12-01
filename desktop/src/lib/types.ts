@@ -273,6 +273,8 @@ export interface MediaItem {
   /** The same two for the paint of Remove objects, kept apart from Dust & scratches'. */
   remove_marks?: number;
   remove_rev?: number;
+  /** How many strokes paint the area of each other step that takes one on this photo (Noise, Natural sharpen, ...); a step without paint is not listed and runs on the whole photo. Dust & scratches and Remove objects have their own counts above. Present with the host feature `step_areas`. */
+  step_areas?: Record<string, number>;
   probe_stage?: string;
   probe_started_at?: number;
   error: string;
@@ -365,6 +367,23 @@ export interface TargetSizeSetting {
   unit?: 'cm' | 'in';
   /** Written into the file; needed for a print size, optional otherwise. */
   ppi?: number | null;
+}
+
+/** The box of one found mark: left, top, right, bottom, kind and area (`found_marks.rs`). */
+export type FoundMark = [number, number, number, number, number, number];
+
+/** What a search for dust and scratches found (`find_marks`). */
+export interface FoundSummary {
+  /** How many marks the engine found. */
+  count: number;
+  /** The boxes of the marks, top to bottom, at most 5000. */
+  marks: FoundMark[];
+  seconds: number;
+  /** The photo's paint revision after the search. */
+  rev: number;
+  marks_per_megapixel: number;
+  /** So many for the photo's size that stars, glints, sand or small text are probably marked. */
+  many: boolean;
 }
 
 export interface Recipe {
@@ -1024,6 +1043,14 @@ export interface StartBatchInput {
   video_slow_motion?: boolean;
   video_clean_audio?: boolean;
   video_audio_model?: string;
+  /** Run only this part of the single video chosen (frames of the source, `end_frame` after the last one). Its result is a short clip in LocalSR's cache; `ResultSummary.section` is true for it. */
+  video_range?: VideoRange | null;
+}
+
+/** A part of a video in frames of the source; the end is exclusive. */
+export interface VideoRange {
+  start_frame: number;
+  end_frame: number;
 }
 
 /** The plan card's labels when a job was queued; host-only, never sent to the worker. */
@@ -1050,6 +1077,8 @@ export interface ResultSummary {
   size_bytes?: number;
   output_duration_seconds?: number;
   output_fps?: number;
+  /** The clip of a run of a part of a video (`StartBatchInput.video_range`): a preview in LocalSR's cache, not a result of the video. The host leaves it out of a media's `completed_count`, `available_count` and `default_result_id`. */
+  section?: boolean;
   /** Stopped before the end and kept: a video's first frames, or a photo's finished tiles. */
   partial?: boolean;
   /** Video: seconds kept (0.074 for two frames). */

@@ -103,7 +103,7 @@ def test_dehalo_and_natural_sharpen_are_modelless_steps_after_the_main_model():
         assert step.media == ("image", "video")
         assert step.phase == "grade" and PHASES.index(step.phase) > PHASES.index("face")
         assert step.in_image_pipeline and not step.is_fix_stage and not step.needs_model
-        assert not step.dev_only and not step.supports_mask and not step.requires_mask
+        assert not step.dev_only and step.supports_mask and not step.requires_mask
         assert step.model_task is None and step.label == label
         assert step.required_feature == feature and feature in REQUIRED_STEP_FEATURES
         assert step_id in STEP_STAGE_IDS
@@ -332,14 +332,14 @@ def test_a_photo_job_at_the_same_size_runs_the_steps_alone_in_registry_order(tmp
     assert _pixels(result, tmp_path).shape == (12, 16, 3)
 
 
-def test_a_step_may_run_only_once_and_refuses_a_mask(tmp_path):
+def test_a_step_may_run_only_once_and_takes_a_mask_as_its_area(tmp_path):
     from localsr.core.pipeline import parse_pipeline_stages
 
     with pytest.raises(ValueError, match="only once"):
         parse_pipeline_stages([_upscale(tmp_path), _stage("sharpen"), _stage("sharpen")])
     masked = {**_stage("dehalo"), "mask_path": str(tmp_path / "mask.png")}
-    with pytest.raises(ValueError, match="does not support a mask"):
-        parse_pipeline_stages([_upscale(tmp_path), masked])
+    stages = parse_pipeline_stages([_upscale(tmp_path), masked])
+    assert stages[-1].mask_path == str(tmp_path / "mask.png")
 
 
 def test_the_steps_run_after_the_main_model_and_the_face_stage_and_never_before_it(tmp_path):

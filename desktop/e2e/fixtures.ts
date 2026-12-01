@@ -1,6 +1,15 @@
 import type { Scenario } from './fake-host';
 
-const FEATURES = ['image_multi_fix', 'video_interpolation'];
+const FEATURES = [
+  'image_multi_fix',
+  'video_interpolation',
+  'image_dehalo',
+  'image_sharpen',
+  'video_high_depth_sdr',
+  'video_sequence_output',
+  'video_sdr_to_hdr',
+  'video_inverse_telecine',
+];
 const QUICK = 'localsr_quick_x4_v1';
 
 /** One photo, Quick upscale selected, no worker (the app's browser preview). */
@@ -70,6 +79,32 @@ export const glassMid: Scenario = { ...glass, memoryGb: 12 };
 
 /** `glass` on a 6 GB card: no size fits. */
 export const glassSmall: Scenario = { ...glass, memoryGb: 6 };
+
+/** A 6000 × 4000 photo at 4× with WebP chosen: the result is 24000 px, which WebP cannot store. */
+export const webpTooBig: Scenario = {
+  ...ready,
+  photoSize: { width: 6000, height: 4000 },
+  settings: {
+    ...ready.settings,
+    output_scale: 4,
+    output_format: 'webp',
+    output_directory: '/Users/test/Desktop',
+  },
+};
+
+/** A ready engine that can keep lettering readable: Text joins the Finish list. */
+export const lettered: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_text', 'stage_params_and_masks'],
+  settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+};
+
+/** A ready engine that can add film grain and preview a part of a photo, at 4×. */
+export const grainy: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'film_grain', 'stage_params_and_masks', 'patch_preview'],
+  settings: { ...ready.settings, output_scale: 4, output_directory: '/Users/test/Desktop' },
+};
 
 /** `dim` on a graphics card with 4 GB, too little for Low light. */
 export const dimSmall: Scenario = { ...dim, devices: 'cuda', memoryGb: 4 };
@@ -155,6 +190,32 @@ export const tape: Scenario = {
   },
 };
 
+/** A ready engine that can remove objects; one photo, no paint. */
+export const objects: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_remove_objects', 'image_repair', 'stage_params_and_masks'],
+  settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+};
+
+/** A ready engine on which a step can be limited to a painted area (the host feature `step_areas`). */
+export const areas: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_repair', 'film_grain', 'stage_params_and_masks', 'step_areas'],
+  settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+};
+
+/** An interlaced NTSC tape (720 × 480 at 29.97 fps) on an engine that can bring film back. */
+export const ntsc: Scenario = { ...tape, videoFps: 29.97 };
+
+/** A numbered PNG sequence opened as one video (24 fps), on an engine that lists sequences. */
+export const sequence: Scenario = {
+  ...video,
+  worker: 'ready',
+  imageSequence: true,
+  features: [...FEATURES, 'video_sequence_input'],
+  settings: { ...video.settings, video_interpolation: 'off' },
+};
+
 /** A shaky 1080p clip on a ready engine that can stabilise. */
 export const shaky: Scenario = {
   ...video,
@@ -166,6 +227,26 @@ export const shaky: Scenario = {
     video_interpolation: 'off',
     output_directory: '/Users/test/Desktop',
   },
+};
+
+/** A noisy 1080p clip on a ready engine that can take out noise over time. */
+export const noisyClip: Scenario = {
+  ...video,
+  worker: 'ready',
+  videoSource: true,
+  features: [...FEATURES, 'video_temporal_denoise', 'stage_params_and_masks'],
+  settings: {
+    ...video.settings,
+    video_interpolation: 'off',
+    output_directory: '/Users/test/Desktop',
+  },
+};
+
+/** A noisy clip whose section preview runs in the fake host and ends with a clip. */
+export const sectionClip: Scenario = {
+  ...noisyClip,
+  estimateSeconds: 40,
+  sectionRun: {},
 };
 
 /** Two photos on an engine that repairs marks; the first has three marks painted on its sky. */
@@ -181,6 +262,12 @@ export const scratched: Scenario = {
       { mode: 'paint', size: 22, points: [940, 120] },
     ],
   },
+};
+
+/** `scratched` on an engine that finds marks by itself: a search finds 312. */
+export const dusty: Scenario = {
+  ...scratched,
+  features: [...(scratched.features ?? []), 'dust_find'],
 };
 
 /**

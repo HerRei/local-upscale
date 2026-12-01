@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import AdvancedSettings from './AdvancedSettings.svelte';
   import CreativityRow from './CreativityRow.svelte';
+  import FinishList from './FinishList.svelte';
   import FixList from './FixList.svelte';
   import HelpTip from './HelpTip.svelte';
   import ModelCredit from './ModelCredit.svelte';
@@ -9,6 +10,7 @@
   import PlanSheet from './PlanSheet.svelte';
   import Popover from './Popover.svelte';
   import PromptExamples from './PromptExamples.svelte';
+  import TargetSize from './TargetSize.svelte';
   import RecipesMenu from './RecipesMenu.svelte';
   import VideoMemory from './VideoMemory.svelte';
   import { customModels } from './lib/customModels';
@@ -29,10 +31,18 @@
     mediaFacts,
     outputSummary,
     outputTitle,
+    savedPhotoFormat,
     type EnhancePanelActions,
     type EnhancePanelView,
   } from './lib/enhancePanel';
   import { formatEta } from './lib/eta-display';
+  import {
+    bitDepthState,
+    colourOutputValue,
+    highDepthLock,
+    isRawName,
+    sdrToHdrOffered,
+  } from './lib/outputFormats';
   import { formatBytes, formatDuration } from './lib/format';
   import {
     choosePresetModel,
@@ -60,10 +70,12 @@
     scanRate,
     scanRowShown,
     scanStage,
+    sequenceRateOptions,
     withStepStage,
     type ScanChoice,
   } from './lib/stepRows';
   import { examplesFor } from './lib/promptExamples';
+  import { firstTarget, resultFormatWarning, targetOnlyResizes } from './lib/targetSize';
   import type { InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
   import { videoModelShortName } from './lib/videoEngines';
   import { WORKFLOWS as workflows, workflowMatches, workflowPlan } from './lib/workflows';
@@ -83,8 +95,11 @@
   const lockedTitle = 'Finish or cancel the run to change settings.';
   let recipesOpen = false;
   let planOpen = false;
+  const customTip =
+    " Custom asks for an exact size: a long edge, a width or a height in pixels, or a print size at a PPI. The model works at its own scale and the result is resized to the exact pixels. A size less than 5 % above the photo's only resizes it, and no model runs. The photo is never cropped: a print size is a sheet the photo is fitted into. The PPI is written into the file.";
   let outputOpen = false;
   let moreFixesOpen = false;
+  let moreFinishOpen = false;
 
   const {
     setTask,
@@ -103,6 +118,10 @@
     previewStepParams,
     showCropGuide,
     paintRepair,
+    paintRemove,
+    paintArea,
+    clearArea,
+    setSequenceRate,
     setSize,
     resetPicks,
     pickFixModel,
@@ -160,6 +179,7 @@
     activeRecipeIds,
     updatableRecipe,
     sizeResult,
+    sizePhotos,
     sizeMaxScale,
     imageFixes,
     noRestoreModel,
@@ -191,6 +211,8 @@
     startSeconds,
     costCount,
     repairFacts,
+    removeFacts,
+    areaFacts,
   } = view);
 
   $: if (!recipesOpen) {
@@ -203,8 +225,42 @@
     outputOpen = false;
   }
   $: slowMotion = slowMotionApplies(settings, usingTemporalVideo);
-  $: outputLineText = outputSummary(settings, { preservingHdr, audioDisabled, slowMotion });
-  $: outputLineTitle = outputTitle(settings, { preservingHdr, audioDisabled, slowMotion });
+  // DNG is for camera RAW photos: the open photo's name says what the line reads.
+  $: photoName = selectedMedia?.kind === 'image' ? selectedMedia.name : undefined;
+  $: rawQueued = snapshot.media.some((media) => media.kind === 'image' && isRawName(media.name));
+  // 10-bit SDR: De-flicker, Colour and added frames are off, and the Output line says so.
+  $: sourceHdr = Boolean(selectedMedia?.hdr_format);
+  $: bitContext = { features: engineFeatures, usingTemporalVideo, preservingHdr, sourceHdr };
+  // SDR to HDR chosen for an SDR video: the Output line names the HDR format.
+  $: hdrOutput = sdrToHdrOffered(settings, {
+    features: engineFeatures,
+    usingTemporalVideo,
+    sourceHdr,
+    hasVideo: selectedMedia?.kind === 'video',
+  })
+    ? colourOutputValue(settings)
+    : 'sdr';
+  $: highDepth = highDepthLock(settings, bitContext);
+  $: tenBit = (() => {
+    const state = bitDepthState(settings, bitContext);
+    return state.shown && state.value === 10;
+  })();
+  $: outputLineText = outputSummary(settings, {
+    preservingHdr,
+    audioDisabled,
+    slowMotion,
+    photoName,
+    highDepth: tenBit,
+    sdrToHdr: hdrOutput === 'sdr' ? null : hdrOutput,
+  });
+  $: outputLineTitle = outputTitle(settings, {
+    preservingHdr,
+    audioDisabled,
+    slowMotion,
+    photoName,
+    highDepth: tenBit,
+    sdrToHdr: hdrOutput === 'sdr' ? null : hdrOutput,
+  });
   $: engineFeatures = snapshot.engine?.features ?? [];
   $: cutoutModel = backgroundModel(snapshot.catalog.models);
   $: cutoutRemoved = backgroundRemoved(settings);
@@ -226,6 +282,41 @@
       ),
     });
   }
+  // Text redraws lettering only when the photo is enlarged: a target that only resizes is not.
+  $: enlarges =
+    !restoring &&
+    (settings.target_size
+      ? !targetOnlyResizes(
+          settings.target_size,
+          selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
+            ? [[selectedMedia.width, selectedMedia.height]]
+            : [],
+        )
+      : settings.output_scale > 1);
+  // A factor or a print size that makes the open photo larger than the output format stores.
+  $: formatWarning = resultFormatWarning(
+    settings,
+    savedPhotoFormat(settings),
+    selectedMedia?.kind === 'image' && selectedMedia.width > 0 && selectedMedia.height > 0
+      ? [selectedMedia.width, selectedMedia.height]
+      : undefined,
+  );
+  // Custom: an exact size for a photo, in Upscale only (not Same size, a video or Edit).
+  let customOpen = false;
+  $: customOffered = settings.task === 'upscale' && !restoring;
+  $: customOn = customOffered && Boolean(settings.target_size);
+  $: if (!customOffered || settingsLocked) customOpen = false;
+  // The first press writes the long edge the Result head shows now, within the output format.
+  $: if (customOpen && !settings.target_size) {
+    updateSettings({
+      target_size: firstTarget(
+        selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
+          ? Math.max(selectedMedia.width, selectedMedia.height) * settings.output_scale
+          : 0,
+        settings.output_format,
+      ),
+    });
+  }
   $: fieldOrder = selectedMedia?.field_order;
   $: scanSelected = scanChoice(settings);
   $: scanShown = scanRowShown({
@@ -235,7 +326,10 @@
     fieldOrder,
     choice: scanSelected,
   });
-  $: scanChoices = scanOptions(fieldOrder, selectedMedia?.fps ?? 0, scanSelected);
+  $: scanChoices = scanOptions(fieldOrder, selectedMedia?.fps ?? 0, scanSelected, engineFeatures);
+  $: scanFilmListed = scanChoices.some(
+    (option) => option.value === 'film:auto' || option.value === 'detect:auto',
+  );
   $: scanSupported = engineFeatures.includes('video_deinterlace');
   $: scanTitle = !scanSupported
     ? 'This engine cannot deinterlace. Update LocalSR.'
@@ -797,6 +891,31 @@
               >
               {#if facts}<span class="panel-head-value">{facts}</span>{/if}
             </div>
+            {#if settings.task === 'video' && selectedMedia?.image_sequence}<div
+                class="panel-row source-rate-row"
+              >
+                <div class="panel-key">
+                  <label class="panel-label" for="source-rate">Source rate</label><HelpTip
+                    label="Source rate"
+                    text="How fast the numbered pictures follow each other. LocalSR takes the rate from the sequence’s own sequence.json, or 24 fps without one. Choose another when you know the rate the pictures were made at."
+                  />
+                </div>
+                <select
+                  id="source-rate"
+                  value={selectedMedia.sequence_fps == null
+                    ? ''
+                    : String(selectedMedia.sequence_fps)}
+                  on:change={(event) =>
+                    setSequenceRate(
+                      selectedMedia.id,
+                      event.currentTarget.value === '' ? null : Number(event.currentTarget.value),
+                    )}
+                  >{#each sequenceRateOptions(selectedMedia.fps, selectedMedia.sequence_fps) as option (option.value)}<option
+                      value={option.value === null ? '' : String(option.value)}
+                      >{option.label}</option
+                    >{/each}</select
+                >
+              </div>{/if}
             {#if !usingTemporalVideo}<div
                 class="panel-row"
                 title={restoring
@@ -851,7 +970,7 @@
                 <div class="panel-key">
                   <label class="panel-label" for="scan">Scan</label><HelpTip
                     label="Scan"
-                    text="Old camcorder, TV and DVD recordings are interlaced: each frame holds two half-pictures taken a moment apart, which shows as fine stripes on anything that moves. Automatic removes the stripes when the file says it is interlaced, and keeps the frame rate. Double rate makes a frame from every half-picture, so motion is as smooth as it was on a TV: 25 fps becomes 50. That is twice the frames to process, so it takes about twice as long. A file that says it is not interlaced is left as it is. Set the field order by hand when stripes remain, or when motion jumps back and forth at the doubled rate: then pick the other order. A hand-set order is applied to every file you start, interlaced or not."
+                    text={`Old camcorder, TV and DVD recordings are interlaced: each frame holds two half-pictures taken a moment apart, which shows as fine stripes on anything that moves. Automatic removes the stripes when the file says it is interlaced, and keeps the frame rate. Double rate makes a frame from every half-picture, so motion is as smooth as it was on a TV: 25 fps becomes 50. That is twice the frames to process, so it takes about twice as long. A file that says it is not interlaced is left as it is. Set the field order by hand when stripes remain, or when motion jumps back and forth at the doubled rate: then pick the other order. A hand-set order is applied to every file you start, interlaced or not.${scanFilmListed ? ' Film is for cinema material that was put on video: it carries each film frame in three and two halves, which shows as stripes on two frames out of five. Film puts the frames back together, and the video runs at 23.976 fps again. Find out when it starts looks at the first frames and chooses.' : ''}`}
                   />
                 </div>
                 <select
@@ -877,6 +996,7 @@
                 {settings}
                 mediaKind={settings.task === 'video' ? 'video' : 'image'}
                 features={snapshot.engine?.features ?? []}
+                {highDepth}
                 {plan}
                 models={snapshot.catalog.models}
                 {downloadMap}
@@ -893,6 +1013,11 @@
                 mediaFacts={repairFacts}
                 repairDownload={downloads.stages.some((stage) => stage.kind === 'repair')}
                 {paintRepair}
+                {removeFacts}
+                {paintRemove}
+                areas={areaFacts}
+                {paintArea}
+                {clearArea}
                 {radioGroupKeydown}
                 {patchLink}
                 {updateSettings}
@@ -924,9 +1049,11 @@
                     ? `Smaller output takes less time and memory. For a first test, try 256 or 512 px.${flashVideo ? ' FlashVSR works best up to 4× the source: above that, it runs at 4× and resizes the rest.' : ''}`
                     : settings.task === 'video'
                       ? `Same size keeps the resolution and runs only the fixes you picked. With nothing picked, only De-flicker, Frame rate and Clean up audio run. 2× to 4× enlarges the result after the fixes. A 2× or 3× choice on a ${sizeMaxScale}× model resizes down afterwards.`
-                      : chosenPhotoModel
-                        ? 'Same size redraws the photo with more detail and keeps its pixel size. 2× and 4× enlarge it; 3× is made at 4× and resized down, so it takes as long as 4×. The fixes you picked run first. For the fixes alone, press Quick or Best.'
-                        : `Same size keeps the pixel size and runs only the fixes you picked. 2× to 4× enlarges the result after the fixes. The model always works at its own ${sizeMaxScale}× scale; a smaller choice resizes that result down afterwards, so it saves no time.`}
+                      : `${
+                          chosenPhotoModel
+                            ? 'Same size redraws the photo with more detail and keeps its pixel size. 2× and 4× enlarge it; 3× is made at 4× and resized down, so it takes as long as 4×. The fixes you picked run first. For the fixes alone, press Quick or Best.'
+                            : `Same size keeps the pixel size and runs only the fixes you picked. 2× to 4× enlarges the result after the fixes. The model always works at its own ${sizeMaxScale}× scale; a smaller choice resizes that result down afterwards, so it saves no time.`
+                        }${customOffered ? customTip : ''}`}
                 />
               </div>
               {#if usingTemporalVideo}
@@ -958,7 +1085,7 @@
               {:else}
                 <div class="seg-inline size-switch" role="radiogroup" aria-labelledby="size-label">
                   {#each [1, 2, 3, 4] as const as scale (scale)}{@const active =
-                      (restoring ? 1 : settings.output_scale) === scale}<button
+                      !customOn && (restoring ? 1 : settings.output_scale) === scale}<button
                       role="radio"
                       aria-label={scale === 1 ? 'Same size' : undefined}
                       aria-checked={active}
@@ -971,7 +1098,26 @@
                           : undefined}
                       on:keydown={radioGroupKeydown}
                       on:click={() => setSize(scale)}>{scale === 1 ? 'Same' : `${scale}×`}</button
-                    >{/each}
+                    >{/each}{#if customOffered}<Popover
+                      label="Size"
+                      width={308}
+                      triggerClass={customOn ? 'active' : ''}
+                      triggerTitle="An exact size in pixels, or a print size"
+                      triggerRole="radio"
+                      triggerChecked={customOn}
+                      triggerKeydown={radioGroupKeydown}
+                      bind:open={customOpen}
+                    >
+                      <svelte:fragment slot="trigger">Custom</svelte:fragment>
+                      {#if settings.target_size}
+                        <TargetSize
+                          setting={settings.target_size}
+                          format={settings.output_format}
+                          photos={sizePhotos}
+                          commit={(next) => updateSettings({ target_size: next })}
+                        />
+                      {/if}
+                    </Popover>{/if}
                 </div>
               {/if}
             </div>
@@ -1112,7 +1258,9 @@
                     ? 'Not available while HDR is preserved.'
                     : !interpolationSupported
                       ? 'This engine cannot add frames.'
-                      : undefined}
+                      : highDepth
+                        ? 'Not available with 10-bit output.'
+                        : undefined}
                   value={(settings.video_interpolation ?? 'off') === 'off'
                     ? 'off'
                     : slowMotion
@@ -1143,6 +1291,7 @@
                         : 'Add frames before upscaling (slower)'}
                       >{#each ['x2', 'x4', 'fps60', 'fps120'] as target}<option
                           value={`${target}:${order}`}
+                          disabled={highDepth}
                           >{frameLabel(
                             target as Exclude<InterpolationTarget, 'off'>,
                             baseFps,
@@ -1152,7 +1301,8 @@
                       label="Slow motion (no sound)"
                       >{#each [2, 4].filter((factor) => slowSupported || settings.video_interpolation === `x${factor}`) as factor}<option
                           value={`slow:x${factor}`}
-                          disabled={!slowSupported}>{slowLabel(factor as 2 | 4)}</option
+                          disabled={!slowSupported || highDepth}
+                          >{slowLabel(factor as 2 | 4)}</option
                         >{/each}</optgroup
                     >{/if}</select
                 >
@@ -1191,6 +1341,24 @@
                   >
                 </div>
               </div>{/if}
+            {#if !usingTemporalVideo}<FinishList
+                {settings}
+                mediaKind={settings.task === 'video' ? 'video' : 'image'}
+                features={engineFeatures}
+                {settingsLocked}
+                {preservingHdr}
+                {enlarges}
+                hdrSource={Boolean(selectedMedia?.kind === 'video' && selectedMedia.hdr_format)}
+                {seeFixOnPhoto}
+                {previewStepParams}
+                {patchLink}
+                {updateSettings}
+                {radioGroupKeydown}
+                areas={areaFacts}
+                {paintArea}
+                {clearArea}
+                bind:moreOpen={moreFinishOpen}
+              />{/if}
             {#if usingTemporalVideo}
               {#if !(flashVideo && temporalUnavailableReason)}<VideoMemory
                   model={selectedVideoModel}
@@ -1408,6 +1576,8 @@
         </div>
       {/each}{#if hasNothingToRun}
         <p class="inline-warning" role="status">{nothingToRunReason}</p>
+      {/if}{#if formatWarning}
+        <p class="inline-warning" role="status">{formatWarning}</p>
       {/if}{#if usingTemporalVideo && temporalUnavailableReason}
         <p class="inline-warning" role="status">{temporalUnavailableReason}</p>
       {/if}{#if photoModelReason}
@@ -1527,6 +1697,9 @@
           <OutputSheet
             {settings}
             {selectedMedia}
+            {rawQueued}
+            features={engineFeatures}
+            {radioGroupKeydown}
             capabilities={snapshot.capabilities}
             {usingTemporalVideo}
             {preservingHdr}
@@ -1564,8 +1737,12 @@
 
 <style>
   /* The label and its tip may be wider than the shared key column at a larger interface. */
-  .upscaler-row {
+  .upscaler-row,
+  .source-rate-row {
     grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
+  }
+  .source-rate-row .panel-label {
+    white-space: nowrap;
   }
   .changed-line {
     display: flex;

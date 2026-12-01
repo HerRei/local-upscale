@@ -5,7 +5,9 @@
   import EmptyStage from './EmptyStage.svelte';
   import CropGuide from './CropGuide.svelte';
   import MaskPaint from './MaskPaint.svelte';
+  import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
+  import RemoveFill from './RemoveFill.svelte';
   import FileName from './FileName.svelte';
   import MediaIllustration from './MediaIllustration.svelte';
   import PreviewActivity from './PreviewActivity.svelte';
@@ -22,16 +24,28 @@
     type PatchPlanEntry,
   } from './lib/previewPatch';
   import {
+    areaTip,
     brushLimits,
     commit,
     emptyHistory,
+    inverted,
+    paintMarks,
     redo,
+    removeTip,
+    repairTip,
     stepBrush,
+    targetName,
     undo,
     type PaintHistory,
+    type PaintTarget,
     type RepairStroke,
   } from './lib/maskPaint';
   import { detectPlatform } from './lib/platform';
+  import SectionBar from './SectionBar.svelte';
+  import { openingRange, type SectionPhase, type SectionRange } from './lib/videoSection';
+  import type { RemoveMethod } from './lib/fixRows';
+  import { markCentre, nextMark } from './lib/foundMarks';
+  import type { FoundMark } from './lib/types';
   import type { StepChip } from './lib/jobSteps';
   import type { ViewerBackground } from './lib/viewerBackground';
   import type { PaneUnfinished } from './lib/unfinished';
@@ -178,6 +192,8 @@
    * brush size for the session; the pane draws the paint, the bar and the keys.
    */
   export let painting = false;
+  /** What is painted: the bar's name and tip follow it. */
+  export let paintTarget: PaintTarget = { kind: 'repair' };
   export let paintHistory: PaintHistory = emptyHistory();
   /** Brush width in source pixels; held to the open photo's limits here. */
   export let paintSize = 0;
@@ -187,7 +203,44 @@
   /** A model fills the wider marks (MI-GAN); its formatted size while it is not downloaded yet, for the bar's tip. */
   export let repairModel = false;
   export let repairModelMissing = '';
+  /** Remove objects: the Fill list in the bar, and the MI-GAN download the first start fetches. */
+  export let removeMethod: RemoveMethod = 'auto';
+  export let removeBlocked: (method: RemoveMethod) => string = () => '';
+  export let onRemoveMethod: (method: RemoveMethod) => void = () => {};
+  export let removeModelMissing = '';
+  /** Find marks (`dust_find`): the popover of Dust & scratches' bar. */
+  export let findOffered = false;
+  /** The found marks as a PNG data URL, drawn over the photo while painting; empty for none. */
+  export let found = '';
+  /** The boxes of the found marks, top to bottom: `N` steps through them. */
+  export let foundMarks: FoundMark[] = [];
+  export let findFound = 0;
+  export let findStatus: 'idle' | 'searching' | 'failed' = 'idle';
+  export let findMany = false;
+  export let findSearched = false;
+  export let findMessage = '';
+  export let findSensitivity = 0.35;
+  export let onFindSensitivity: (value: number) => void = () => {};
+  export let onFind: () => void = () => {};
+  export let onStopFind: () => void = () => {};
+  export let onClearFound: () => void = () => {};
   export let videoEngineBusy = false;
+  /** The section preview of a video: the host can run a range of this one (a frame count and rate are known). */
+  export let sectionOffered = false;
+  /** A job runs or waits. */
+  export let sectionBlocked = false;
+  /** The panel has nothing to run. */
+  export let sectionEmpty = false;
+  export let sectionShown = false;
+  export let setSectionShown: (shown: boolean) => void = () => {};
+  /** The range of a file changed (seconds), for the app that starts the run. */
+  export let sectionMoved: (mediaId: string, range: SectionRange) => void = () => {};
+  /** What the bar says: ready, running, a clip, a failure or nothing to run. */
+  export let sectionState: SectionPhase = { kind: 'ready', seconds: null };
+  /** The clip of the last section run of a video, and where in the video it starts (seconds). */
+  export let sectionClip: { mediaId: string; jobId: string; offset: number } | null = null;
+  export let onSectionRun: () => void = () => {};
+  export let onSectionStop: () => void = () => {};
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
   export let openWorkflows: () => void = () => {};
@@ -707,6 +760,170 @@
     else showPatch();
   }
 
+  // The section preview of a video. The range is kept per file for the session; the player
+  // keeps the time and rate it had when the bar opened, and gets them back when the user closes it.
+  let sectionRanges: Record<string, SectionRange> = {};
+  let sectionReturn: { mediaId: string; time: number; rate: number; focus: Element | null } | null =
+    null;
+  let sectionFor = '';
+  $: sectionAvailable = sectionOffered && !editing && selectedMedia?.kind === 'video';
+  $: sectionRange = selectedMedia ? (sectionRanges[selectedMedia.id] ?? null) : null;
+  // Pressed exactly while the bar is on screen.
+  $: sectionPressed = Boolean(
+    sectionAvailable &&
+    sectionShown &&
+    !sectionBlocked &&
+    sectionRange &&
+    sectionFor === selectedMedia?.id,
+  );
+  $: sectionButtonTitle = sectionBlocked
+    ? 'Available when the job finishes.'
+    : sectionPressed
+      ? 'Close the preview (P or Esc)'
+      : sectionEmpty
+        ? 'Tick a fix or choose a larger size first.'
+        : 'Runs the plan on a few seconds of this video (P)';
+  // With a clip the viewer plays it against the same part of the original, starting on Split;
+  // Original shows the whole video again, with the marked part, to change it.
+  let sectionView: 'original' | 'split' | 'enhanced' = 'split';
+  let sectionClipId = '';
+  $: if ((sectionClip?.jobId ?? '') !== sectionClipId) {
+    sectionClipId = sectionClip?.jobId ?? '';
+    sectionView = 'split';
+  }
+  $: sectionClipShown = Boolean(
+    sectionPressed &&
+    sectionClip &&
+    sectionClip.mediaId === selectedMedia?.id &&
+    sectionView !== 'original',
+  );
+  // The preview ends by itself where the file it is for is not the one shown, or the job starts.
+  $: if (
+    sectionShown &&
+    (!sectionAvailable || sectionBlocked || (selectedMedia && sectionFor !== selectedMedia.id))
+  ) {
+    sectionReturn = null;
+    setSectionShown(false);
+  }
+  $: if (!sectionShown) sectionReturn = null;
+
+  // Where the player of the video starts after the clip's player closes.
+  let returnTo: { time: number; rate: number } | null = null;
+  $: if (returnTo && selectedMedia?.id !== sectionFor) returnTo = null;
+
+  function setRange(range: SectionRange): void {
+    if (!selectedMedia) return;
+    sectionRanges = { ...sectionRanges, [selectedMedia.id]: range };
+    sectionMoved(selectedMedia.id, range);
+  }
+
+  /** Turning it on pauses the player at its frame and marks five seconds from there. */
+  export function showSection(): void {
+    if (!sectionAvailable || sectionBlocked || !selectedMedia || !videoPlayer) return;
+    if (sectionPressed) return;
+    if (sectionEmpty) return;
+    const id = selectedMedia.id;
+    const state = videoPlayer.playerState();
+    const duration = state.duration > 0 ? state.duration : selectedMedia.duration_seconds;
+    const kept = sectionRanges[id];
+    let range: SectionRange | null = kept && kept.end <= duration + 1e-6 ? kept : null;
+    if (!range) {
+      range = openingRange(videoPlayer.frameTime(), duration, selectedMedia.fps);
+      if (!range) return;
+    }
+    sectionReturn = {
+      mediaId: id,
+      time: state.time,
+      rate: state.rate,
+      focus: document.activeElement,
+    };
+    returnTo = null;
+    videoPlayer.pausePlayer();
+    sectionFor = id;
+    if (range !== kept) setRange(range);
+    setSectionShown(true);
+  }
+
+  /** The user closes it (✕, Esc, P or the head button): the player goes back to its time and rate. */
+  function closeSectionByUser(): void {
+    const back = sectionReturn;
+    const remounts = sectionClipShown;
+    sectionReturn = null;
+    setSectionShown(false);
+    if (back && selectedMedia?.id === back.mediaId) {
+      if (remounts) {
+        // The clip's player gives way to the video's: the new one starts where this one was.
+        returnTo = { time: back.time, rate: back.rate };
+      } else if (videoPlayer) {
+        videoPlayer.goTo(back.time);
+        videoPlayer.setRate(back.rate);
+      }
+    }
+    void restoreSectionFocus(back?.focus ?? null);
+  }
+
+  async function restoreSectionFocus(opener: Element | null): Promise<void> {
+    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (disposed) return;
+    if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
+      opener.focus();
+    } else if (!document.activeElement || document.activeElement === document.body) {
+      paneRoot?.querySelector<HTMLElement>('.patch-toggle')?.focus();
+    }
+  }
+
+  function toggleSection(): void {
+    if (sectionPressed) closeSectionByUser();
+    else showSection();
+  }
+
+  /**
+   * P opens and closes the section preview, Esc closes it, I and O mark its ends (with Shift
+   * they go to them). P and Esc work while focus is in the viewer or on nothing, also on the
+   * timeline; I and O while the bar is on. None of them in a text field.
+   */
+  function sectionKey(event: KeyboardEvent): boolean {
+    if (selectedMedia?.kind !== 'video' || !sectionAvailable) return false;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return false;
+    if (event.defaultPrevented) return false;
+    const key = event.key.toLowerCase();
+    if (event.key !== 'Escape' && key !== 'p' && key !== 'i' && key !== 'o') return false;
+    if (paneRoot && getComputedStyle(paneRoot).display === 'none') return false;
+    const target = event.target instanceof Element ? event.target : null;
+    const marking = key === 'i' || key === 'o';
+    if (
+      target &&
+      target !== document.body &&
+      target !== document.documentElement &&
+      (target.closest('textarea, select, [contenteditable], [aria-modal="true"]') ||
+        target.closest('input:not([type="range"])') ||
+        // P and Esc work where the viewer has the focus; I and O wherever the bar is on.
+        (!marking && target.closest('.preview-pane, nav[aria-label="Workspace"]') === null))
+    ) {
+      return false;
+    }
+    if (event.key === 'Escape') {
+      if (!sectionPressed) return false;
+      // A tip, a popover or a dialog takes its own Escape first: judge it once all have run.
+      setTimeout(() => {
+        if (!event.defaultPrevented && sectionPressed) closeSectionByUser();
+      }, 0);
+      return false;
+    }
+    if (key === 'p') {
+      toggleSection();
+      event.preventDefault();
+      return true;
+    }
+    if (!sectionPressed || !videoPlayer) return false;
+    const handle = key === 'i' ? 'start' : 'end';
+    if (event.shiftKey) videoPlayer.jumpToSection(handle);
+    else videoPlayer.markSection(handle);
+    event.preventDefault();
+    return true;
+  }
+
   $: handleStagePreviewChange(stagePreview);
   $: displayedSourcePreview =
     (processing &&
@@ -731,11 +948,13 @@
   $: desiredVideoComparisonKey =
     selectedMedia?.kind !== 'video'
       ? ''
-      : completedVideoOutput
-        ? `${selectedMedia.id}:${completedVideoOutput}`
-        : processing || selectedMedia.probe_status !== 'ready'
-          ? ''
-          : `${selectedMedia.id}:source`;
+      : sectionClipShown && sectionClip && !processing
+        ? `${selectedMedia.id}:section:${sectionClip.jobId}`
+        : completedVideoOutput
+          ? `${selectedMedia.id}:${completedVideoOutput}`
+          : processing || selectedMedia.probe_status !== 'ready'
+            ? ''
+            : `${selectedMedia.id}:source`;
   $: if (desiredVideoComparisonKey !== videoComparisonKey) {
     void loadVideoComparison(desiredVideoComparisonKey);
   }
@@ -1316,8 +1535,51 @@
     return { x: event.clientX - box.left, y: event.clientY - box.top };
   }
 
+  /** The area's strokes swapped, as one step; null when the host would not take the list. */
+  $: invertedArea = paintTarget.kind === 'area' ? inverted(paintHistory.strokes, paintImage) : null;
+
+  function invertArea(): void {
+    if (invertedArea) onPaint(commit(paintHistory, invertedArea));
+  }
+
   function addStroke(stroke: RepairStroke): void {
     onPaint(commit(paintHistory, [...paintHistory.strokes, stroke]));
+  }
+
+  // `N` and `Shift+N` go to the next and the previous found mark: the view centres on it at 1:1.
+  let markShown: number | null = null;
+  $: if (!painting || foundMarks.length === 0) markShown = null;
+  $: (foundMarks, (markShown = null));
+
+  /** Centres the view on a mark at one pixel of the photo to one of the screen. */
+  function showMark(mark: FoundMark): void {
+    const target = Math.max(minZoom, Math.min(maxZoom, actualPixelZoom));
+    const point = markCentre(mark);
+    const sx = stageWidth / Math.max(1, paintImage.width);
+    const sy = stageHeight / Math.max(1, paintImage.height);
+    const bounds = panBounds(
+      { width: canvasWidth, height: canvasHeight },
+      { width: stageWidth, height: stageHeight },
+      target,
+    );
+    const pan = clampPan(
+      {
+        x: -target * (point.x * sx - stageWidth / 2),
+        y: -target * (point.y * sy - stageHeight / 2),
+      },
+      bounds,
+    );
+    zoom = target;
+    panX = pan.x;
+    panY = pan.y;
+  }
+
+  function stepMark(direction: 1 | -1): boolean {
+    const next = nextMark(foundMarks, markShown, direction);
+    if (next === null) return false;
+    markShown = next;
+    showMark(foundMarks[next]);
+    return true;
   }
 
   /** The painting keys; false when the key is not one of them or focus is where it types. */
@@ -1341,6 +1603,10 @@
       onPaint(redo(paintHistory));
     } else if (command || event.altKey) {
       return false;
+    } else if (key === 'n') {
+      // Only for Dust & scratches with marks found, and not while the bar's popover is open.
+      if (paintTarget.kind !== 'repair' || document.querySelector('.paint-bar .pop')) return false;
+      if (!stepMark(event.shiftKey ? -1 : 1)) return false;
     } else if (key === 'b') {
       paintMode = 'paint';
     } else if (key === 'e') {
@@ -1349,6 +1615,8 @@
       onPaintSize(stepBrush(brush, event.key, paintImage));
     } else if (event.key === 'Escape') {
       if (event.defaultPrevented) return false;
+      // An open popover of the bar (Find marks) takes this Escape and closes.
+      if (document.querySelector('.paint-bar .pop')) return false;
       onPaintDone();
     } else {
       return false;
@@ -1589,6 +1857,7 @@
   function windowKeyDown(event: KeyboardEvent): void {
     if (paintsHere && paintKey(event)) return;
     if (patchKey(event)) return;
+    if (sectionKey(event)) return;
     if (!canPeek || slowResult || !holdsOriginalKey(event)) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) return;
@@ -1611,7 +1880,9 @@
     videoRequestId = '';
     if (oldRequest && api.isTauri()) void api.cancelVideoComparison(oldRequest).catch(() => {});
     videoComparisonKey = key;
-    if (key) comparisonView = completedVideoOutput ? 'enhanced' : 'original';
+    if (key && !key.includes(':section:')) {
+      comparisonView = completedVideoOutput ? 'enhanced' : 'original';
+    }
     videoComparison = null;
     videoComparisonError = '';
     videoPreparationProgress = null;
@@ -1644,7 +1915,7 @@
         mediaId,
         requestId,
         forceCompatible,
-        videoResultId,
+        key.includes(':section:') && sectionClip ? sectionClip.jobId : videoResultId,
         ...(videoEngineBusy ? ([true] as const) : []),
       );
       if (disposed || requestId !== videoRequestId || mediaId !== selectedMedia?.id) return;
@@ -1873,9 +2144,22 @@
     {/if}
   {/snippet}
 
+  {#snippet sectionButton()}
+    {#if sectionAvailable}
+      <button
+        type="button"
+        class="patch-toggle"
+        aria-pressed={sectionPressed}
+        disabled={sectionBlocked || !videoPlayer || (sectionEmpty && !sectionPressed)}
+        title={sectionButtonTitle}
+        on:click={toggleSection}>Preview section</button
+      >
+    {/if}
+  {/snippet}
+
   <div
     class="preview-header"
-    class:has-steps={stepChips.length > 0 && !patchPressed}
+    class:has-steps={stepChips.length > 0 && !patchPressed && !sectionPressed}
     data-tauri-drag-region
   >
     <div class="header-file" data-tauri-drag-region>
@@ -1888,9 +2172,10 @@
     </div>
     {#if painting}
       <!-- While painting the head names the photo only. -->
-    {:else if patchPressed}
+    {:else if patchPressed || sectionPressed}
       <!-- While the preview is on, the bar has the steps; the head keeps the file and the button. -->
       {@render patchButton()}
+      {@render sectionButton()}
     {:else if stepChips.length > 0}
       <div class="header-steps" data-tauri-drag-region>
         <StepChips
@@ -1901,10 +2186,12 @@
         />
         {@render viewSwitch()}
         {@render patchButton()}
+        {@render sectionButton()}
       </div>
     {:else}
       {@render viewSwitch()}
       {@render patchButton()}
+      {@render sectionButton()}
     {/if}
   </div>
 
@@ -1952,7 +2239,14 @@
             keptFrames={videoComparison.enhanced_url ? (showingUnfinished?.frames ?? 0) : 0}
             keptSeconds={videoComparison.enhanced_url ? (showingUnfinished?.seconds ?? 0) : 0}
             bind:compare
-            view={shownView}
+            section={sectionPressed && !sectionClipShown ? sectionRange : null}
+            sectionFps={selectedMedia.fps}
+            onSectionChange={setRange}
+            startTime={returnTo?.time ?? 0}
+            startRate={returnTo?.rate ?? 1}
+            originalOffset={sectionClipShown ? (sectionClip?.offset ?? 0) : 0}
+            loops={sectionClipShown}
+            view={sectionClipShown ? sectionView : shownView}
             {viewerBackground}
             {setViewerBackground}
             on:compatibilityneeded={compatiblePlayback}
@@ -2031,6 +2325,7 @@
             pan={{ x: panX, y: panY }}
             well={canvasWell}
             strokes={paintHistory.strokes}
+            {found}
             size={brush}
             mode={paintMode}
             hidden={holdingOriginal}
@@ -2049,9 +2344,35 @@
             onUndo={() => onPaint(undo(paintHistory))}
             onClear={() => onPaint(commit(paintHistory, []))}
             onDone={onPaintDone}
-            model={repairModel}
-            missingSize={repairModelMissing}
-          />
+            onInvert={paintTarget.kind === 'area' ? invertArea : undefined}
+            canInvert={invertedArea !== null}
+            name={targetName(paintTarget)}
+            tip={paintTarget.kind === 'repair'
+              ? repairTip(repairModel, repairModelMissing)
+              : paintTarget.kind === 'remove'
+                ? removeTip(removeModelMissing)
+                : areaTip(paintTarget.label)}
+          >
+            {#if paintTarget.kind === 'repair' && findOffered}
+              <FindMarks
+                found={findFound}
+                painted={paintMarks(paintHistory.strokes)}
+                status={findStatus}
+                many={findMany}
+                searched={findSearched}
+                steppable={foundMarks.length > 0}
+                message={findMessage}
+                sensitivity={findSensitivity}
+                setSensitivity={onFindSensitivity}
+                find={onFind}
+                stop={onStopFind}
+                clearFound={onClearFound}
+              />
+            {/if}
+            {#if paintTarget.kind === 'remove'}
+              <RemoveFill method={removeMethod} blocked={removeBlocked} choose={onRemoveMethod} />
+            {/if}
+          </PaintBar>
         {/if}
         {@render patchView()}
         {#if loading}<div class="pair-loading">
@@ -2134,6 +2455,17 @@
           </div>
         {/if}
         {@render patchView()}
+      {/if}
+      {#if sectionPressed && sectionRange}
+        <SectionBar
+          range={sectionRange}
+          phase={sectionState}
+          view={sectionView}
+          onView={(view) => (sectionView = view)}
+          onRun={onSectionRun}
+          onStop={onSectionStop}
+          onClose={closeSectionByUser}
+        />
       {/if}
       {#each marks as { side, mark } (side)}
         {#if mark.tiles && !videoComparison}

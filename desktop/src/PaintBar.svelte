@@ -1,7 +1,8 @@
 <script lang="ts">
   /*
-   * The bar of Dust & scratches over the viewer: brush mode and size, Undo, Clear, the tip and
-   * Done. It holds no paint of its own; the pane and the app keep the strokes.
+   * The bar of what is painted (Dust & scratches, objects, the area of a step) over the viewer:
+   * brush mode and size, Undo, Clear, what the target adds in its slot, the tip and Done. It
+   * holds no paint of its own; the pane and the app keep the strokes.
    */
   import { onMount } from 'svelte';
   import HelpTip from './HelpTip.svelte';
@@ -19,18 +20,14 @@
   export let onUndo: () => void;
   export let onClear: () => void;
   export let onDone: () => void;
+  /** The area of a step: swaps painted and unpainted. Without it the bar has no Invert. */
+  export let onInvert: (() => void) | undefined = undefined;
+  export let canInvert = true;
 
-  /** A model fills the wider marks (MI-GAN): the tip says so. */
-  export let model = false;
-  /** The size of that model, formatted, while it is not downloaded yet; the first start fetches it. */
-  export let missingSize = '';
-
-  const TIP_START = 'Paint over each mark: a speck of dust, a scratch, a spot';
-  const TIP_END =
-    'Zoom in with the wheel to see small marks; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own marks, and a photo without marks is left as it is.';
-  $: tip = model
-    ? `${TIP_START}, a stain. When you start, LocalSR fills the painted places before the other fixes and the upscale. Thin marks are filled from the picture right beside them. Wider ones are filled by a small model, MI-GAN, which continues the surroundings into the gap. Use a brush that just covers the mark: a hairline painted with a wide brush is treated as a wide mark. A mark across a face, lettering or other fine detail can still come out wrong. ${TIP_END}${missingSize ? ` The first start downloads ${missingSize}.` : ''}`
-    : `${TIP_START}. When you start, LocalSR fills the painted places from the picture around them, before the other fixes and the upscale. This works for small marks on even areas such as sky, walls and skin. A large area, or one that crosses fine detail, comes out smeared. ${TIP_END}`;
+  /** The target's name: the toolbar's accessible name and the tip's. */
+  export let name: string;
+  /** The tip behind the `?`. */
+  export let tip: string;
 
   let paintButton: HTMLButtonElement | undefined;
 
@@ -49,7 +46,7 @@
 <div
   class="paint-bar"
   role="toolbar"
-  aria-label="Dust & scratches"
+  aria-label={name}
   tabindex="-1"
   on:pointerdown|stopPropagation
   on:wheel|stopPropagation
@@ -100,11 +97,21 @@
   <button
     type="button"
     class="paint-action"
-    title="Take every mark off this photo"
+    title="Take your paint off this photo"
     disabled={!canClear}
     on:click={onClear}>Clear</button
   >
-  <HelpTip label="Dust & scratches" text={tip} />
+  {#if onInvert}
+    <button
+      type="button"
+      class="paint-action"
+      title="Swap painted and unpainted"
+      disabled={!canInvert}
+      on:click={onInvert}>Invert</button
+    >
+  {/if}
+  <slot />
+  <HelpTip label={name} text={tip} />
   <button
     type="button"
     class="button primary compact paint-done"

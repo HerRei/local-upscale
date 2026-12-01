@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import {
+  areasTitle,
+  areasValue,
+  fillBlock,
   fixRowOrder,
   fixRows,
   isLowLightModel,
@@ -16,6 +19,9 @@ import {
   lowLightStrength,
   marksTitle,
   marksValue,
+  paintedSteps,
+  REMOVE_METHODS,
+  removeMethodOf,
   shownFit,
   smoothingOf,
   smoothingStop,
@@ -64,6 +70,93 @@ function extraStep(
   };
 }
 
+describe('Remove objects rows', () => {
+  const rows = (features: string[], stored: string[] = []) =>
+    fixRows('image', features, undefined, undefined, stored);
+
+  it('the row is offered for a photo with the feature, before Dust & scratches, never for a video', () => {
+    const found = rows(['image_remove_objects', 'image_repair']);
+    expect(found.map((row) => row.id)).toEqual([
+      'remove',
+      'repair',
+      'blur',
+      'jpeg',
+      'noise',
+      'colour',
+    ]);
+    const remove = found[0];
+    expect(remove.label).toBe('Remove objects');
+    expect(remove.title).toBe(
+      'Takes out what you paint over, such as a person, a sign or a cable, and fills the place from its surroundings.',
+    );
+    expect(remove.source).toBe('step_stage');
+    expect(remove.paints).toBe(true);
+    expect(remove.tag).toBe('');
+    expect(remove.common).toBe(false);
+    expect(rows([]).some((row) => row.id === 'remove')).toBe(false);
+    expect(fixRows('video', ['image_remove_objects']).some((row) => row.id === 'remove')).toBe(
+      false,
+    );
+  });
+
+  it('a stored step keeps its row without the feature', () => {
+    expect(rows([], ['remove']).some((row) => row.id === 'remove')).toBe(true);
+  });
+
+  it('the value reads Paint…, 1 area, 3 areas', () => {
+    expect(areasValue(0)).toBe('Paint…');
+    expect(areasValue(1)).toBe('1 area');
+    expect(areasValue(3)).toBe('3 areas');
+  });
+
+  it('the value title says what a click does, and counts the queue', () => {
+    const facts = { marks: 0, marked: 0, photos: 1, open: true };
+    expect(areasTitle(facts)).toBe('Paint over what should go');
+    expect(areasTitle({ ...facts, marks: 3 })).toBe('3 areas on this photo. Click to change them.');
+    expect(areasTitle({ ...facts, marks: 3, marked: 2, photos: 4 })).toBe(
+      '3 areas on this photo. Click to change them. 2 of 4 photos have areas.',
+    );
+    expect(areasTitle({ ...facts, marked: 1, photos: 4 })).toBe(
+      'Paint over what should go. 1 of 4 photos has areas.',
+    );
+  });
+
+  it('lists the photo steps that have paint', () => {
+    expect(paintedSteps({})).toEqual([]);
+    expect(paintedSteps({ repair_marks: 2 })).toEqual(['repair']);
+    expect(paintedSteps({ remove_marks: 1 })).toEqual(['remove']);
+    expect(paintedSteps({ repair_marks: 2, remove_marks: 1 })).toEqual(['repair', 'remove']);
+  });
+
+  it('the Fill list has four methods, Automatic by default', () => {
+    expect(REMOVE_METHODS.map((method) => method.label)).toEqual([
+      'Automatic',
+      'Classic',
+      'MI-GAN',
+      'Generative',
+    ]);
+    expect(removeMethodOf(undefined)).toBe('auto');
+    expect(removeMethodOf({ params: { remove_method: 'gan' } })).toBe('gan');
+    expect(removeMethodOf({ params: { remove_method: 'nope' } })).toBe('auto');
+  });
+
+  it('Generative is disabled without a fill model, with its reason; MI-GAN without its model', () => {
+    const model = { model_id: 'migan' } as never;
+    const all = ['image_remove_objects_model', 'image_remove_objects_generative'];
+    const ctx = { features: all, ganModel: model, generativeInstalled: true };
+    expect(fillBlock('auto', { ...ctx, features: [] })).toBe('');
+    expect(fillBlock('classic', { ...ctx, features: [] })).toBe('');
+    expect(fillBlock('gan', ctx)).toBe('');
+    expect(fillBlock('gan', { ...ctx, ganModel: undefined })).toBe('Not available in this engine.');
+    expect(fillBlock('gan', { ...ctx, features: [] })).toBe('Not available in this engine.');
+    expect(fillBlock('generative', ctx)).toBe('');
+    expect(fillBlock('generative', { ...ctx, generativeInstalled: false })).toBe(
+      'Needs a fill model from the library.',
+    );
+    expect(fillBlock('generative', { ...ctx, features: [] })).toBe('Not available in this engine.');
+  });
+});
+
 describe('fixRows', () => {
   it('returns photo rows in engine order with expected labels and no hidden link', () => {
     const rows = fixRows('image', []);
@@ -72,9 +165,11 @@ describe('fixRows', () => {
     expect(rows.every((row) => row.tag === '')).toBe(true);
     expect(fixRowOrder()).toEqual([
       'stabilise',
+      'remove',
       'repair',
       'dereflect',
       'lowlight',
+      'temporal_denoise',
       'blur',
       'jpeg',
       'noise',
@@ -84,6 +179,56 @@ describe('fixRows', () => {
     expect(
       rows.some((row) => ['face_restore', 'interpolate', 'audio_denoise'].includes(row.id)),
     ).toBe(false);
+  });
+
+  describe('Temporal denoise', () => {
+    const row = (media: 'image' | 'video', features: string[], stored: string[] = []) =>
+      fixRows(media, features, undefined, undefined, stored).find(
+        (entry) => entry.id === 'temporal_denoise',
+      );
+
+    it('the row is offered for a video with the feature and never for a photo', () => {
+      expect(row('video', ['video_temporal_denoise'])).toBeDefined();
+      expect(row('video', [])).toBeUndefined();
+      expect(row('image', ['video_temporal_denoise'])).toBeUndefined();
+      expect(row('image', ['video_temporal_denoise'], ['temporal_denoise'])).toBeUndefined();
+    });
+
+    it('a stored step keeps its row without the feature, so it can be unticked', () => {
+      expect(row('video', [], ['temporal_denoise'])).toBeDefined();
+    });
+
+    it('is a step row with its own amount, no Labs tag and a place behind More fixes', () => {
+      const found = row('video', ['video_temporal_denoise'])!;
+      expect(found.source).toBe('step_stage');
+      expect(found.label).toBe('Temporal denoise');
+      expect(found.title).toBe(
+        'Takes out noise that changes from frame to frame by comparing each frame with its neighbours.',
+      );
+      expect(found.tag).toBe('');
+      expect(found.common).toBe(false);
+      expect(found.amount).toEqual({
+        param: 'strength',
+        name: 'Strength',
+        min: 5,
+        max: 100,
+        step: 5,
+        fallback: 75,
+        perUnit: 1,
+      });
+    });
+
+    it('Low light keeps its fraction amount', () => {
+      const found = fixRows(
+        'image',
+        ['image_lowlight'],
+        undefined,
+        undefined,
+        [],
+        ['lowlight'],
+      ).find((entry) => entry.id === 'lowlight')!;
+      expect(found.amount).toMatchObject({ param: 'lowlight_strength', min: 10, perUnit: 100 });
+    });
   });
 
   it('returns video rows with Compression and De-flicker (Labs) last', () => {
