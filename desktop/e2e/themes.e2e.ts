@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { contrastOnPage, openApp, showPane } from './app';
+import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
 import { emit } from './fake-host';
 import { ready, withOutputs } from './fixtures';
 
@@ -61,7 +61,7 @@ for (const [name, appearance, colourBlind, contrast] of [
       },
     });
     await showPane(page, 'enhance');
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library
       .getByRole('button', { name: /^HAT-L/ })
@@ -197,7 +197,7 @@ for (const appearance of ['dark', 'light'] as const) {
       7,
     );
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library).toBeVisible();
     expect(await contrastOnPage(library.locator('.pill.quick').first())).toBeGreaterThanOrEqual(7);

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { hostCalls } from './fake-host';
 import { kandinsky, kandinskyMid, kandinskySmall, ready, upscale, video } from './fixtures';
 
@@ -31,7 +31,7 @@ const size = (page: Page, name: string) =>
   page.getByRole('radiogroup', { name: 'Size' }).getByRole('radio', { name });
 
 async function openLibrary(page: Page) {
-  await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  await openUpscalerLibrary(page);
   return page.getByRole('dialog', { name: 'Model library' });
 }
 

@@ -114,9 +114,6 @@
   /** The pressed preset's name (`Quick`, `Best`) for the marked rows' titles. */
   export let qualityName = '';
 
-  const PICKER_TIP =
-    'Quick and Best mark the models those two choices use. A model you choose here is used for this job; press Quick or Best to go back. All models opens the library, with an example picture, the time on this computer and the licence of each, and the buttons that keep a model for good.';
-
   const STABILISE_FEATURE = 'video_stabilise';
   const REPAIR_FEATURE = 'image_repair';
   $: stabiliseEntry = (settings.step_stages ?? []).find(
@@ -691,6 +688,7 @@
           triggerTitle={valueTitle}
           disabled={settingsLocked}
           width={listed ? 280 : 230}
+          let:close
         >
           <svelte:fragment slot="trigger">
             {#if pick}<span class="pick-mark" aria-hidden="true"></span>{/if}<span
@@ -743,7 +741,6 @@
             <ModelPicker
               {options}
               menuName={`Model for ${row.label}`}
-              tip={PICKER_TIP}
               choose={(modelId) => {
                 const chosen = models.find((candidate) => candidate.model_id === modelId);
                 if (chosen) pickFixModel(chosen, row.id as Exclude<FixKind, 'faces'>);
@@ -770,35 +767,40 @@
                 <button
                   class="link-button"
                   type="button"
-                  on:click={() => seeFixOnPhoto(row.id as FixKind)}
-                  >See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                  on:click={() => {
+                    close(true);
+                    seeFixOnPhoto(row.id as FixKind);
+                  }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
                 >
               {:else}
                 <button
                   class="link-button"
                   type="button"
-                  on:click={() =>
-                    row.id === 'colour'
-                      ? openLibrary('browse', undefined, model?.model_id)
-                      : openLibrary(
-                          stage?.role === 'primary' ? 'primary' : 'fix',
-                          row.id as FixStageKind,
-                          model?.model_id,
-                        )}>See an example</button
+                  on:click={() => {
+                    close(true);
+                    if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);
+                    else
+                      openLibrary(
+                        stage?.role === 'primary' ? 'primary' : 'fix',
+                        row.id as FixStageKind,
+                        model?.model_id,
+                      );
+                  }}>See an example</button
                 >
               {/if}
             {:else}<span></span>{/if}
             <button
               class="link-button"
               type="button"
-              on:click={() =>
-                row.id === 'colour'
-                  ? openLibrary('browse', undefined, model?.model_id)
-                  : openLibrary(
-                      stage?.role === 'primary' ? 'primary' : 'fix',
-                      row.id as FixStageKind,
-                    )}
-              >{listed ? `All ${libraryList.length} models…` : 'Open in the library…'}</button
+              on:click={() => {
+                close(true);
+                if (row.id === 'colour') openLibrary('browse', undefined, model?.model_id);
+                else
+                  openLibrary(
+                    stage?.role === 'primary' ? 'primary' : 'fix',
+                    row.id as FixStageKind,
+                  );
+              }}>{listed ? `All ${libraryList.length} models…` : 'Open in the library…'}</button
             >
           </div>
         </Popover>

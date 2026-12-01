@@ -48,3 +48,14 @@ export const contrastOnPage = (locator: Locator) =>
     const [hi, lo] = [lum(fore), lum(back)].sort((x, y) => y - x);
     return (hi + 0.05) / (lo + 0.05);
   });
+
+/**
+ * Opens the Model library from the Upscaler row: a photo's row opens a list with `All N
+ * models…` at its foot; a video model's row opens the library directly.
+ */
+export async function openUpscalerLibrary(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  const all = page.getByRole('button', { name: /^All \d+ models…$/ });
+  await expect(all.or(page.getByRole('dialog', { name: 'Model library' }))).toBeVisible();
+  if (await all.isVisible()) await all.click();
+}

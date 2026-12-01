@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import { contrastOnPage, openApp, showPane } from './app';
+import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
 import { hostCalls } from './fake-host';
 import {
   cutout,
@@ -47,12 +47,44 @@ for (const scale of [100, 125]) {
     const column = (await page.locator('.inspector-scroll').boundingBox())!;
     const value = (await button.boundingBox())!;
     expect(value.x + value.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+    // The row opens its list; the library is one click further.
     await button.click();
+    await expect(page.getByRole('menu', { name: 'Upscaler model' })).toBeVisible();
+    await page.getByRole('button', { name: /^All \d+ models…$/ }).click();
     await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
     // At Same size the row is gone.
     await page.keyboard.press('Escape');
     await page.getByRole('radio', { name: 'Same size' }).click();
     await expect(page.getByRole('button', { name: 'Change the upscaler' })).toHaveCount(0);
+  });
+}
+
+for (const scale of [100, 125]) {
+  test(`the Upscaler list is inside the window at interface_scale ${scale}`, async ({ page }) => {
+    await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: scale } });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    const pop = page.locator('.pop');
+    const menu = pop.getByRole('menu', { name: 'Upscaler model' });
+    await expect(menu).toBeVisible();
+    await expect(menu.getByRole('menuitemradio')).toHaveCount(4);
+    const view = page.viewportSize()!;
+    const box = (await pop.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(view.height);
+    const cut = await pop
+      .locator('.picker-name, .picker-sub, .picker-option')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    // The foot can be reached: its library link is whole, inside the popover and the window.
+    const foot = pop.getByRole('button', { name: /^All \d+ models…$/ });
+    await foot.scrollIntoViewIfNeeded();
+    const footBox = (await foot.boundingBox())!;
+    expect(footBox.x + footBox.width).toBeLessThanOrEqual(box.x + box.width + 0.5);
+    expect(footBox.y + footBox.height).toBeLessThanOrEqual(view.height);
   });
 }
 
@@ -258,7 +290,7 @@ test('a hand-picked temporal video model has its own controls', async ({ page })
     },
   });
   await showPane(page, 'enhance');
-  await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  await openUpscalerLibrary(page);
   const library = page.getByRole('dialog', { name: 'Model library' });
   const flash = library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
   await flash.click();

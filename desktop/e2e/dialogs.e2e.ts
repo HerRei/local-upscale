@@ -100,8 +100,12 @@ test.describe('dialog keyboard behaviour', () => {
     await expect(library).toHaveCount(0);
     await showPane(page, 'enhance');
     await page.locator('.foot-plan').click();
-    const change = page.getByRole('button', { name: /^Change/ }).first();
+    // The upscaler row opens its list; its `All N models…` opens the library.
+    const change = page.getByRole('button', { name: 'Change the upscaler' });
     await change.focus();
+    await page.keyboard.press('Enter');
+    const all = page.getByRole('button', { name: /^All \d+ models…$/ });
+    await all.focus();
     await page.keyboard.press('Enter');
     await expect(library).toBeVisible();
     expect(await insideDialog(page)).toBe(true);

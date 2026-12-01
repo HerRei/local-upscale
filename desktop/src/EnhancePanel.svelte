@@ -15,6 +15,8 @@
   import { DEREFLECT_FAMILY } from './lib/dereflect';
   import { FIX_ROW_LABELS } from './lib/steps';
   import { chooseFixModel } from './lib/fixStages';
+  import { pickerOptions } from './lib/modelPicker';
+  import ModelPicker from './ModelPicker.svelte';
   import {
     EDIT_FIT_LABELS,
     EDIT_LIGHTNING_FEATURE,
@@ -33,9 +35,11 @@
   import { formatEta } from './lib/eta-display';
   import { formatBytes, formatDuration } from './lib/format';
   import {
+    choosePresetModel,
     displayName,
     fitFor,
     FIT_LABELS,
+    libraryModelsForTask,
     photoModel,
     photoModelRunsAt1x,
     resultFps,
@@ -443,6 +447,50 @@
   // Models chosen by hand for this job (a pick), or the setup the segments do not describe.
   $: qualityName = activeQuality === 'quick' ? 'Quick' : activeQuality === 'best' ? 'Best' : '';
   $: upscalerPick = changedPicks.find((entry) => entry.key === 'upscaler');
+  // The list under the Upscaler row: Photo and Illustration upscalers. A video model and Same
+  // size's own file keep the library behind their button.
+  $: upscalerListed =
+    !restoring && !usingTemporalVideo && Boolean(settings.task) && settings.task !== 'edit';
+  $: upscalerModels = upscalerListed
+    ? libraryModelsForTask([...snapshot.catalog.models], settings.task, settings.content)
+    : [];
+  $: presetUpscalers = (['quick', 'best'] as const).map((quality) =>
+    upscalerListed && settings.task
+      ? choosePresetModel(
+          snapshot,
+          settings.task,
+          quality,
+          settings.content,
+          settings.preset_pins,
+          'upscale',
+        )?.model_id
+      : undefined,
+  );
+  $: upscalerOptions = upscalerListed
+    ? pickerOptions({
+        models: upscalerModels,
+        quickId: presetUpscalers[0],
+        bestId: presetUpscalers[1],
+        chosenId:
+          primaryStage?.model?.model_id ??
+          (settings.selected_model_id === '__custom__'
+            ? '__custom__'
+            : (chosenPhotoModel?.model_id ?? '')),
+        own:
+          settings.selected_model_id === '__custom__'
+            ? { id: '__custom__', name: primaryName, line: 'Your own file' }
+            : chosenPhotoModel
+              ? { id: chosenPhotoModel.model_id, name: primaryName, line: 'Labs' }
+              : undefined,
+        device: activeDevice,
+        scale: settings.output_scale,
+      })
+    : [];
+  $: upscalerTitle = upscalerPick
+    ? `Chosen by you.${upscalerPick.preset ? ` ${qualityName} uses ${displayName(upscalerPick.preset)}.` : ''}`
+    : activeQuality === 'custom'
+      ? chosenTitle
+      : undefined;
   $: changedTitle = changedPicks
     .map(
       (entry) =>
@@ -937,32 +985,104 @@
                   />
                 </div>
                 <div class="result-model">
-                  <button
-                    type="button"
-                    aria-label={restoring ? 'Change the restore model' : 'Change the upscaler'}
-                    title={upscalerPick
-                      ? `Chosen by you.${upscalerPick.preset ? ` ${qualityName} uses ${displayName(upscalerPick.preset)}.` : ''}`
-                      : activeQuality === 'custom'
-                        ? chosenTitle
-                        : undefined}
-                    on:click={() => openLibrary('primary')}
-                    >{#if upscalerPick}<span class="pick-mark" aria-hidden="true"></span>{/if}<span
-                      class="result-model-name"
-                      >{primaryName}{primaryMeta ? ` · ${primaryMeta}` : ''}</span
-                    >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}<svg
-                      class="pop-chevron"
-                      aria-hidden="true"
-                      xmlns="http://www.w3.org/2000/svg"
-                      width="12"
-                      height="12"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="2.25"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
-                    ></button
-                  >
+                  {#if upscalerListed}
+                    <Popover
+                      label="Upscaler options"
+                      triggerClass="result-value"
+                      triggerLabel="Change the upscaler"
+                      triggerTitle={upscalerTitle}
+                      width={280}
+                      disabled={settingsLocked}
+                      let:close
+                    >
+                      <svelte:fragment slot="trigger">
+                        {#if upscalerPick}<span class="pick-mark" aria-hidden="true"
+                          ></span>{/if}<span class="result-model-name"
+                          >{primaryName}{primaryMeta ? ` · ${primaryMeta}` : ''}</span
+                        >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}
+                        <svg
+                          class="pop-chevron"
+                          aria-hidden="true"
+                          xmlns="http://www.w3.org/2000/svg"
+                          width="12"
+                          height="12"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          stroke-width="2.25"
+                          stroke-linecap="round"
+                          stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                        >
+                      </svelte:fragment>
+                      <div class="fix-pop-head">Upscaler</div>
+                      <ModelPicker
+                        options={upscalerOptions}
+                        menuName="Upscaler model"
+                        choose={(modelId) => {
+                          const chosen = snapshot.catalog.models.find(
+                            (candidate) => candidate.model_id === modelId,
+                          );
+                          if (chosen) pickUpscaler(chosen);
+                        }}
+                      />
+                      <div class="fix-pop-foot">
+                        {#if patchLink}
+                          {#if patchLink === 'photo' && primaryStage?.installed}
+                            <button
+                              class="link-button"
+                              type="button"
+                              on:click={() => {
+                                close(true);
+                                seeFixOnPhoto('upscale');
+                              }}>See it on this photo</button
+                            >
+                          {:else}
+                            <button
+                              class="link-button"
+                              type="button"
+                              on:click={() => {
+                                close(true);
+                                openLibrary('primary', undefined, primaryStage?.model?.model_id);
+                              }}>See an example</button
+                            >
+                          {/if}
+                        {:else}<span></span>{/if}
+                        <button
+                          class="link-button"
+                          type="button"
+                          on:click={() => {
+                            close(true);
+                            openLibrary('primary');
+                          }}>All {upscalerModels.length} models…</button
+                        >
+                      </div>
+                    </Popover>
+                  {:else}
+                    <button
+                      type="button"
+                      class="result-value"
+                      aria-label={restoring ? 'Change the restore model' : 'Change the upscaler'}
+                      title={upscalerTitle}
+                      on:click={() => openLibrary('primary')}
+                      >{#if upscalerPick}<span class="pick-mark" aria-hidden="true"
+                        ></span>{/if}<span class="result-model-name"
+                        >{primaryName}{primaryMeta ? ` · ${primaryMeta}` : ''}</span
+                      >{#if upscalerPick}<span class="visually-hidden">, chosen by you</span>{/if}
+                      <svg
+                        class="pop-chevron"
+                        aria-hidden="true"
+                        xmlns="http://www.w3.org/2000/svg"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2.25"
+                        stroke-linecap="round"
+                        stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                      >
+                    </button>
+                  {/if}
                 </div>
               </div>{/if}
             {#if creativityShown && primaryStage?.photoModel}<CreativityRow
@@ -1462,27 +1582,6 @@
     min-width: 0;
     min-height: calc(30px * var(--ui-scale));
     font-size: calc(12px * var(--ui-scale));
-  }
-  .result-model button {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: calc(24px * var(--ui-scale));
-    padding: 2px 4px 2px 0;
-    border: 0;
-    border-radius: var(--radius);
-    background: transparent;
-    color: var(--text);
-    font-size: inherit;
-    text-align: left;
-  }
-  .result-model button:hover:not(:disabled) {
-    background: var(--hover);
-  }
-  .result-model button :global(.pop-chevron) {
-    margin-left: auto;
   }
   .result-model-name {
     min-width: 0;

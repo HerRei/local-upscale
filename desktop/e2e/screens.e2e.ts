@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { emit, failDownload, progressDownload } from './fake-host';
 import {
   cutout,
@@ -172,6 +172,16 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-picker-noise');
   });
 
+  test('the Upscaler list under its row, with Quick and Best marked', async ({ page }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    await expect(page.getByRole('menu', { name: 'Upscaler model' })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'panel-picker-upscaler');
+  });
+
   test('plan with Noise at Light', async ({ page }) => {
     await openApp(page, strength);
     await showPane(page, 'enhance');
@@ -193,7 +203,7 @@ test.describe('screens @visual', () => {
     await openApp(page, ready);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await library
       .getByRole('button', { name: /^HAT-L/ })
@@ -640,7 +650,7 @@ test.describe('screens @visual', () => {
     await openApp(page, kandinskyMid);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library.getByText('Generative · Labs')).toBeVisible();
     const q8 = library.getByRole('button', { name: /^Kandinsky ImageSR 2\.0 Q8/ });

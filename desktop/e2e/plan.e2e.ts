@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { openApp, showPane } from './app';
+import { openApp, openUpscalerLibrary, showPane } from './app';
 import { hostCalls, progressDownload } from './fake-host';
 import { ready, upscale } from './fixtures';
 
@@ -124,8 +124,10 @@ test.describe('plan card', () => {
     await expect(fix(page, 'Faces')).toHaveCount(0);
   });
 
-  test('Change… opens the model library on the upscaler and closes again', async ({ page }) => {
-    await page.getByRole('button', { name: 'Change the upscaler' }).click();
+  test('the upscaler row opens its list, and All models… opens the library and closes again', async ({
+    page,
+  }) => {
+    await openUpscalerLibrary(page);
     const library = page.getByRole('dialog', { name: 'Model library' });
     await expect(library).toBeVisible();
     await expect(library.getByRole('region', { name: 'Models' })).toBeVisible();

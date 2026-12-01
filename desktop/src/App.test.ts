@@ -370,6 +370,16 @@ vi.mock('./lib/jobPlanClient', async (importOriginal) => {
 /** The link at the foot of a fix popover that opens the Model library. */
 const LIBRARY_LINK = /^(All \d+ models|Open in the library)…$/;
 
+/**
+ * Opens the Model library from the Upscaler row: the row's list has `All N models…` at its
+ * foot, while a video model or Same size's own file open it directly.
+ */
+async function openFromUpscalerRow(user: ReturnType<typeof userEvent.setup>): Promise<void> {
+  await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+  const all = screen.queryByRole('button', { name: LIBRARY_LINK });
+  if (all) await user.click(all);
+}
+
 function readySnapshot(media: MediaItem[] = []): AppSnapshot {
   const snapshot = demoSnapshot();
   snapshot.media = media;
@@ -2396,7 +2406,7 @@ describe('LocalSR desktop interface', () => {
     user: ReturnType<typeof userEvent.setup>,
     rowName: RegExp,
   ): Promise<void> {
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: rowName }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -2453,7 +2463,7 @@ describe('LocalSR desktop interface', () => {
       'preserve',
     );
     api.chooseCustomModel.mockResolvedValueOnce('/models/mine.safetensors' as never);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     await user.click(screen.getByRole('button', { name: /Your own file/ }));
     await user.click(screen.getByRole('button', { name: 'Choose checkpoint…' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
@@ -3053,7 +3063,7 @@ describe('LocalSR desktop interface', () => {
     expect(document.querySelectorAll('.model-output-note')).toHaveLength(0);
 
     await openPlanSheet(user);
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ }));
     expect(
@@ -3143,7 +3153,7 @@ describe('LocalSR desktop interface', () => {
       ).toBe(true);
       expect(screen.queryByLabelText('FlashVSR memory')).toBeNull();
 
-      await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+      await openFromUpscalerRow(user);
       const library = screen.getByRole('dialog', { name: 'Model library' });
       const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
       expect(within(flashRow).getByText(tag)).toBeTruthy();
@@ -3203,7 +3213,7 @@ describe('LocalSR desktop interface', () => {
     });
     const user = await mountWith(flashJob);
     await openPlanSheet(user);
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     const flashRow = within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ });
     expect(flashRow.getAttribute('aria-pressed')).toBe('true');
@@ -3233,7 +3243,7 @@ describe('LocalSR desktop interface', () => {
     photoSnap.settings.task = 'upscale';
     const photoUser = await mountWith(photoSnap);
     await openPlanSheet(photoUser);
-    await photoUser.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(photoUser);
     const photoLib = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(photoLib).queryByText('Several frames at once · Labs')).toBeNull();
     await photoUser.click(within(photoLib).getByRole('button', { name: /Video \(Labs\)/ }));
@@ -3247,7 +3257,7 @@ describe('LocalSR desktop interface', () => {
     snapshot.capabilities.system_ram_total = 16 * 1024 ** 3;
     snapshot.engine!.video_engines.push('flashvsr');
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByRole('button', { name: /^SeedVR2-3B — Labs/ })).toBeTruthy();
     expect(within(library).getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ })).toBeTruthy();
@@ -5519,7 +5529,15 @@ describe('LocalSR desktop interface', () => {
     expect(within(library).queryByRole('button', { name: 'Use for this job' })).toBeNull();
     await user.click(within(library).getByRole('button', { name: 'Use for Noise · Best' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: LIBRARY_LINK }));
+    // The popover closed with the link and handed the focus to the row's value, which the
+    // library gives back to.
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        within(screen.getByRole('group', { name: 'Fix' })).getByRole('button', {
+          name: /^SCUNet Color/,
+        }),
+      ),
+    );
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -5585,7 +5603,7 @@ describe('LocalSR desktop interface', () => {
   it('keeps a fix chosen in the library for an upscaler chosen for this job through a chip round trip', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     let library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /HAT-L ×4 ImageNet/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -5755,12 +5773,12 @@ describe('LocalSR desktop interface', () => {
     const snapshot = readySnapshot([image('portrait', true)]);
     snapshot.engine!.features.push('face_aware');
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     let library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /HAT-L ×4 ImageNet/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
     expect(screen.queryByRole('button', { name: 'Faces' })).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /HAT-S ×4/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -5869,7 +5887,7 @@ describe('LocalSR desktop interface', () => {
   it('picks a model for this job from the library and keeps Quick pressed until Best is pressed', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByRole('button', { name: /For this job/ })).toBeTruthy();
     await user.click(within(library).getByRole('button', { name: /HAT-L ×4 ImageNet/ }));
@@ -5901,7 +5919,7 @@ describe('LocalSR desktop interface', () => {
 
   it('shows compatible models left and opens the library filtered to the current job', async () => {
     const user = await mountWith(readySnapshot([image('photo', true)]));
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
 
     const library = screen.getByRole('dialog', { name: 'Model library' });
     expect(within(library).getByText('Choosing for Upscale · Quick · Photo')).toBeTruthy();
@@ -5913,7 +5931,7 @@ describe('LocalSR desktop interface', () => {
   it('uses the tile overlap a library model needs', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /DAT2 ×4 BHI Real/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -5935,7 +5953,7 @@ describe('LocalSR desktop interface', () => {
     api.removeModel.mockResolvedValue(undefined);
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('button', { name: /^Best/ }));
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /HAT-L ×4 ImageNet/ }));
     await user.click(within(library).getByRole('button', { name: 'Make my Best · Photo' }));
@@ -5948,7 +5966,7 @@ describe('LocalSR desktop interface', () => {
         }),
       ),
     );
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const reopened = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(reopened).getByRole('button', { name: /^Installed/ }));
     await user.click(within(reopened).getByRole('button', { name: 'Remove SPAN ×4 NomosUni' }));
@@ -9853,12 +9871,12 @@ describe('custom checkpoint library', () => {
   it('names a checkpoint, renames it and selects it from the custom group', async () => {
     const user = await mountWith(readySnapshot([image('photo', true)]));
     api.chooseCustomModel.mockResolvedValueOnce('/models/my_model.safetensors' as never);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     await user.click(screen.getByRole('button', { name: /Your own file/ }));
     await user.click(screen.getByRole('button', { name: 'Choose checkpoint…' }));
     await openPlanSheet(user);
     expect(within(screen.getByRole('list', { name: 'Stages' })).getByText('my model')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     await user.click(screen.getByRole('button', { name: /Your own file/ }));
     await user.click(screen.getByRole('button', { name: 'Rename my model' }));
     const name = screen.getByRole('textbox', { name: 'Model name' });
@@ -9888,7 +9906,7 @@ describe('remembered custom checkpoint consent', () => {
     api.checkpointConsent.mockResolvedValue(true);
     const user = await mountWith(snapshot);
     await waitFor(() => expect(api.checkpointConsent).toHaveBeenCalledWith('/models/mine.pth'));
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     await user.click(screen.getByRole('button', { name: /Your own file/ }));
     await user.click(screen.getByRole('button', { name: 'Use Mine' }));
     await waitFor(() =>
@@ -10552,7 +10570,7 @@ describe('Size decides', () => {
   it('clamps scale to a 2× upscaler and disables 3× and 4× with a tooltip', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /Real-ESRGAN ×2/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -10570,7 +10588,7 @@ describe('Size decides', () => {
   });
 
   async function useInLibrary(user: ReturnType<typeof userEvent.setup>, rowName: RegExp) {
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: rowName }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -10983,7 +11001,7 @@ describe('Size decides', () => {
     const snapshot = readySnapshot([video('clip', true)]);
     snapshot.settings.task = 'video';
     const user = await mountWith(snapshot);
-    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^SeedVR2-3B — Labs/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
@@ -11667,6 +11685,8 @@ describe('Enhance panel foot', () => {
 });
 
 describe('Result', () => {
+  const lastSaved = (): UiSettings => api.saveSettings.mock.calls.at(-1)![0] as UiSettings;
+
   it('shows task and quality first, and size and the model in the Result block', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     snapshot.settings.task = 'upscale';
@@ -11682,7 +11702,7 @@ describe('Result', () => {
     expect(within(result).queryByRole('group', { name: 'Quality' })).toBeNull();
     expect(within(result).getByRole('radiogroup', { name: 'Size' })).toBeTruthy();
     expect(within(result).getByRole('radio', { name: 'Same size' })).toBeTruthy();
-    await user.click(within(result).getByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
   });
 
@@ -11735,7 +11755,76 @@ describe('Result', () => {
       'The model that enlarges the picture. Quality chooses it; the list under its name has others, with what each is good at.',
     );
     await user.click(value);
+    // The row opens its list; `All N models…` at its foot opens the library.
+    expect(screen.getByRole('menu', { name: 'Upscaler model' })).toBeTruthy();
+    expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: LIBRARY_LINK }));
     expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+  });
+
+  it('the Upscaler list has four models and choosing one calls pickUpscaler', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
+    const menu = screen.getByRole('menu', { name: 'Upscaler model' });
+    const items = within(menu).getAllByRole('menuitemradio');
+    expect(items).toHaveLength(4);
+    const names = items.map((item) => item.querySelector('.picker-name')?.textContent);
+    // Quick's, then Best's, then the library's order; the chosen one is Quick's.
+    expect(names[0]).toBe('LocalSR Photo S');
+    expect(names[1]).toBe('RealPLKSR ×4 NomosWebPhoto');
+    expect(items[0].getAttribute('aria-checked')).toBe('true');
+    expect(items[0].querySelector('.pill.quick')).not.toBeNull();
+    expect(items[1].querySelector('.pill.best')).not.toBeNull();
+    // Each option says what it is good at.
+    for (const item of items) expect(item.querySelector('.picker-sub')!.textContent).not.toBe('');
+    expect(screen.getByRole('button', { name: /^All \d+ models…$/ })).toBeTruthy();
+    // Choosing one is a pick: Quick stays pressed, the popover stays open, the line counts it.
+    await user.click(items[3]);
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        quality: 'quick',
+        selected_model_id: expect.not.stringMatching(/^localsr_quick_x4_v1$/),
+      }),
+    );
+    expect(screen.getByRole('menu', { name: 'Upscaler model' })).toBeTruthy();
+    expect(
+      within(screen.getByRole('menu', { name: 'Upscaler model' }))
+        .getAllByRole('menuitemradio')
+        .map((item) => item.getAttribute('aria-checked')),
+    ).toEqual(['false', 'false', 'false', 'true']);
+    expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    expect(document.querySelector('.changed-line')!.textContent).toContain('1 changed by you');
+    // The saved defaults are untouched.
+    for (const call of api.saveSettings.mock.calls) {
+      expect((call[0] as UiSettings).preset_pins).toEqual({});
+    }
+  });
+
+  it('with an own file it is listed first', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    snapshot.settings.quality = 'custom';
+    snapshot.settings.selected_model_id = '__custom__';
+    snapshot.settings.custom_model_path = '/models/mine.safetensors';
+    const user = await mountWith(snapshot);
+    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    const items = within(screen.getByRole('menu', { name: 'Upscaler model' })).getAllByRole(
+      'menuitemradio',
+    );
+    expect(items.length).toBeLessThanOrEqual(4);
+    expect(items[0].getAttribute('aria-checked')).toBe('true');
+    expect(items[0].textContent).toContain('Your own file');
+    expect((items[0] as HTMLButtonElement).disabled).toBe(true);
+    // Choosing a catalog model swaps it in, as today: no preset is pressed, so it is no pick.
+    await user.click(items[1]);
+    await waitFor(() => expect(lastSaved().selected_model_id).not.toBe('__custom__'));
+    expect(lastSaved().quality).toBe('custom');
   });
 
   it('has no Upscaler row at Same size, and calls a SeedVR2 or FlashVSR model a video model', async () => {
@@ -13880,7 +13969,7 @@ describe('Patch, two models', () => {
 
   async function tryCandidate(user: ReturnType<typeof userEvent.setup>): Promise<HTMLElement> {
     await openPlanSheet(user);
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     await user.click(within(library).getByRole('button', { name: 'Try on this photo' }));
@@ -13913,7 +14002,7 @@ describe('Patch, two models', () => {
     );
     const off = await mountWith(without);
     await openPlanSheet(off);
-    await off.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(off);
     let library = screen.getByRole('dialog', { name: 'Model library' });
     await off.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     expect(within(library).queryByRole('button', { name: 'Try on this photo' })).toBeNull();
@@ -13923,7 +14012,7 @@ describe('Patch, two models', () => {
     snapshot.catalog.models.find((model) => model.model_id === 'hat_s_x4')!.installed = false;
     const user = await mountWith(snapshot);
     await openPlanSheet(user);
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
     const button = within(library).getByRole('button', {
@@ -16218,7 +16307,7 @@ describe('Kandinsky ImageSR', () => {
   async function openUpscalerLibrary(
     user: ReturnType<typeof userEvent.setup>,
   ): Promise<HTMLElement> {
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openFromUpscalerRow(user);
     return screen.getByRole('dialog', { name: 'Model library' });
   }
 
@@ -16503,7 +16592,7 @@ describe('Kandinsky ImageSR', () => {
     snapshot.settings.primary_params = { creativity: 8 };
     const user = await mountWith(snapshot);
     expect(planLineText()).toBe('Upscale 4× (Creative)');
-    await user.click(await screen.findByRole('button', { name: 'Change the upscaler' }));
+    await openUpscalerLibrary(user);
     const library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /^SPAN/ }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));

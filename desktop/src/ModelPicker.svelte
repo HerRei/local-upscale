@@ -11,7 +11,8 @@
   export let options: readonly PickerOption[];
   /** The menu's accessible name: `Model for Noise`, `Upscaler model`. */
   export let menuName: string;
-  export let tip: string;
+  export let tip =
+    'Quick and Best mark the models those two choices use. A model you choose here is used for this job; press Quick or Best to go back. All models opens the library, with an example picture, the time on this computer and the licence of each, and the buttons that keep a model for good.';
   export let choose: (modelId: string) => void;
 
   let menu: HTMLDivElement | undefined;

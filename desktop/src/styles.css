@@ -2249,6 +2249,32 @@ input:focus-visible {
 .fix-pop-change {
   text-align: right;
 }
+.result-model > .pop-anchor {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.result-value {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: calc(24px * var(--ui-scale));
+  padding: 2px 4px 2px 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font-size: inherit;
+  text-align: left;
+}
+.result-value:hover:not(:disabled) {
+  background: var(--hover);
+}
+.result-value .pop-chevron {
+  margin-left: auto;
+}
 .fix-pop-foot {
   display: flex;
   align-items: baseline;
