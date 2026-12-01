@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { ready, withOutputs } from './fixtures';
+import { dusty, ready, withOutputs } from './fixtures';
 
 // Safari, and so WebKit on macOS, skips buttons and checkboxes with a plain Tab
 // unless the "Press Tab to highlight each item" preference is on; Option+Tab does it.
@@ -154,5 +154,55 @@ test.describe('keyboard navigation, the preview on the photo', () => {
       await expect(stop).toBeFocused();
       expect(await hasFocusRing(stop)).toBe(true);
     }
+  });
+});
+
+test.describe('Find marks: stepping with N', () => {
+  const stage = (page: Page) => page.locator('.image-stage');
+  const transform = async (page: Page) => (await stage(page).getAttribute('style')) ?? '';
+
+  async function found(page: Page) {
+    await openApp(page, dusty);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
+    await page.locator('.fix-value[data-paints="repair"]').click();
+    await page.getByRole('button', { name: /^Find…/ }).click();
+    await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+    await expect(page.getByRole('button', { name: /^312 found/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.paint-bar .pop')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^312 found/ })).toHaveAttribute(
+      'title',
+      'Looks for dust and scratches by itself · N shows the next one',
+    );
+  }
+
+  test('N goes to the first mark at 1:1, then on; Shift+N goes back', async ({ page }) => {
+    await found(page);
+    const fitted = await transform(page);
+    await page.keyboard.press('n');
+    const first = await transform(page);
+    expect(first).not.toBe(fitted);
+    await expect(page.getByRole('button', { name: '1:1' })).toHaveClass(/active/);
+    await page.keyboard.press('n');
+    const second = await transform(page);
+    expect(second).not.toBe(first);
+    await page.keyboard.press('Shift+N');
+    expect(await transform(page)).toBe(first);
+    await page.keyboard.press('Shift+N');
+    // Before the first one comes the last: round again.
+    expect(await transform(page)).not.toBe(first);
+  });
+
+  test('N does nothing with the popover open, and does not end painting', async ({ page }) => {
+    await found(page);
+    await page.getByRole('button', { name: /^312 found/ }).click();
+    const before = await transform(page);
+    await page.keyboard.press('n');
+    expect(await transform(page)).toBe(before);
+    await page.keyboard.press('Escape');
+    // The popover closed on that Escape and painting goes on.
+    await expect(page.getByRole('toolbar', { name: 'Dust & scratches' })).toBeVisible();
   });
 });

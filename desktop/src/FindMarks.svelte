@@ -24,6 +24,8 @@
   export let find: () => void;
   export let stop: () => void;
   export let clearFound: () => void;
+  /** The view can step through the found marks with N. */
+  export let steppable = false;
   export let open = false;
 
   $: searching = status === 'searching';
@@ -51,7 +53,7 @@
   label="Find marks"
   width={300}
   triggerClass="paint-action find-trigger"
-  triggerTitle="Looks for dust and scratches by itself"
+  triggerTitle={`Looks for dust and scratches by itself${steppable ? ' · N shows the next one' : ''}`}
   bind:open
 >
   <svelte:fragment slot="trigger">

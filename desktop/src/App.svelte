@@ -205,6 +205,7 @@
     EditModel,
     EngineDownloadStatus,
     FixKind,
+    FoundMark,
     FixStageSelection,
     IntegrationStatus,
     JobStep,
@@ -5055,6 +5056,7 @@
   // The found marks as a picture, drawn over the photo while painting Dust & scratches. They are
   // fetched when the photo's paint revision changes (a search, Remove found marks) and not again.
   let foundMask = '';
+  let foundBoxes: FoundMark[] = [];
   let foundMaskKey = '';
   $: foundKey =
     paintTarget?.kind === 'repair' && selectedImage && (selectedImage.repair_found ?? 0) > 0
@@ -5066,14 +5068,22 @@
     foundMaskKey = key;
     if (!key) {
       foundMask = '';
+      foundBoxes = [];
       return;
     }
     try {
-      const picture = await api.getFoundMask(key.slice(0, key.lastIndexOf(':')));
+      const id = key.slice(0, key.lastIndexOf(':'));
+      const [picture, boxes] = await Promise.all([api.getFoundMask(id), api.getFoundMarks(id)]);
       // A late answer for another photo or revision is dropped.
-      if (key === foundMaskKey) foundMask = picture ?? '';
+      if (key === foundMaskKey) {
+        foundMask = picture ?? '';
+        foundBoxes = boxes;
+      }
     } catch (error) {
-      if (key === foundMaskKey) foundMask = '';
+      if (key === foundMaskKey) {
+        foundMask = '';
+        foundBoxes = [];
+      }
       showModal('Could not show the found marks', String(error));
     }
   }
@@ -6603,6 +6613,7 @@
           onPaintDone={() => void endPainting(true)}
           {findOffered}
           found={foundMask}
+          foundMarks={foundBoxes}
           findFound={selectedImage?.repair_found ?? 0}
           findStatus={openSearch.status}
           findMany={openSearch.many}

@@ -3305,3 +3305,144 @@ describe('painting Dust & scratches', () => {
     expect(paint()?.classList.contains('hidden')).toBe(false);
   });
 });
+
+describe('stepping through the found marks with N', () => {
+  const photo: MediaItem = {
+    id: 'scan',
+    path: '/scan.png',
+    name: 'scan.png',
+    kind: 'image',
+    width: 2000,
+    height: 1500,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/png;base64,scan',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+  // Top to bottom, as the host lists them: [left, top, right, bottom, kind, area].
+  const marks: [number, number, number, number, number, number][] = [
+    [480, 280, 520, 320, 0, 1600],
+    [1400, 900, 1440, 940, 0, 1600],
+    [440, 1100, 480, 1140, 1, 1600],
+  ];
+
+  async function paneWith(extra: Record<string, unknown> = {}) {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const view = render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      painting: true,
+      findOffered: true,
+      foundMarks: marks,
+      ...extra,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector<HTMLElement>('.image-stage')?.style.width).not.toBe(
+        '1px',
+      ),
+    );
+    return view;
+  }
+
+  /** Where the stage sits: its zoom and the source point at the middle of the canvas. */
+  function centre(container: HTMLElement) {
+    const stage = container.querySelector<HTMLElement>('.image-stage')!;
+    const [, x, y, zoom] = stage.style.transform
+      .match(
+        /translate\(calc\(-50% \+ ([-\d.]+)px\), calc\(-50% \+ ([-\d.]+)px\)\) scale\(([-\d.]+)\)/,
+      )!
+      .map(Number) as number[];
+    const width = parseFloat(stage.style.width);
+    const height = parseFloat(stage.style.height);
+    return {
+      zoom,
+      x: ((width / 2 - x / zoom) * photo.width) / width,
+      y: ((height / 2 - y / zoom) * photo.height) / height,
+    };
+  }
+  const press = (key: string, init: KeyboardEventInit = {}) =>
+    fireEvent.keyDown(document.body, { key, ...init });
+
+  it('N centres on the first mark at 1:1, then the next', async () => {
+    const { container } = await paneWith();
+    await press('n');
+    let seen = centre(container);
+    expect(seen.x).toBeCloseTo(500, 0);
+    expect(seen.y).toBeCloseTo(300, 0);
+    expect(screen.getByRole('button', { name: '1:1' }).classList.contains('active')).toBe(true);
+    await press('n');
+    seen = centre(container);
+    expect(seen.x).toBeCloseTo(1420, 0);
+    expect(seen.y).toBeCloseTo(920, 0);
+    await press('n');
+    expect(centre(container).x).toBeCloseTo(460, 0);
+    // Round again.
+    await press('n');
+    expect(centre(container).x).toBeCloseTo(500, 0);
+  });
+
+  it('Shift+N goes back, and from nothing to the last mark', async () => {
+    const { container } = await paneWith();
+    await press('N', { shiftKey: true });
+    expect(centre(container).x).toBeCloseTo(460, 0);
+    await press('N', { shiftKey: true });
+    expect(centre(container).x).toBeCloseTo(1420, 0);
+    await press('n');
+    expect(centre(container).x).toBeCloseTo(460, 0);
+  });
+
+  it('does nothing without marks, outside Dust & scratches and when not painting', async () => {
+    const { container } = await paneWith({ foundMarks: [] });
+    const before = container.querySelector<HTMLElement>('.image-stage')!.style.transform;
+    await press('n');
+    expect(container.querySelector<HTMLElement>('.image-stage')!.style.transform).toBe(before);
+    cleanup();
+    const other = await paneWith({ paintTarget: { kind: 'remove' } });
+    const still = other.container.querySelector<HTMLElement>('.image-stage')!.style.transform;
+    await press('n');
+    expect(other.container.querySelector<HTMLElement>('.image-stage')!.style.transform).toBe(still);
+  });
+
+  it('does nothing in a text field or with the Find marks popover open', async () => {
+    const { container } = await paneWith();
+    const before = container.querySelector<HTMLElement>('.image-stage')!.style.transform;
+    const field = document.createElement('input');
+    field.type = 'text';
+    document.body.append(field);
+    field.focus();
+    await fireEvent.keyDown(field, { key: 'n' });
+    expect(container.querySelector<HTMLElement>('.image-stage')!.style.transform).toBe(before);
+    field.remove();
+    // The popover of the bar takes the keys.
+    await fireEvent.click(screen.getByRole('button', { name: /^Find…|found/ }));
+    expect(container.querySelector('.paint-bar .pop')).not.toBeNull();
+    await press('n');
+    expect(container.querySelector<HTMLElement>('.image-stage')!.style.transform).toBe(before);
+  });
+
+  it('the trigger’s title says N shows the next one, only with marks found', async () => {
+    await paneWith({ findFound: 3 });
+    expect(screen.getByRole('button', { name: /found/ }).getAttribute('title')).toBe(
+      'Looks for dust and scratches by itself · N shows the next one',
+    );
+    cleanup();
+    await paneWith({ foundMarks: [], findFound: 0 });
+    expect(screen.getByRole('button', { name: /^Find…/ }).getAttribute('title')).toBe(
+      'Looks for dust and scratches by itself',
+    );
+  });
+});

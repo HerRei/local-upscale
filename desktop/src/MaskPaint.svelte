@@ -34,7 +34,8 @@
   let current: RepairStroke | null = null;
   const maskId = `mask-paint-${Math.random().toString(36).slice(2)}`;
   const foundId = `${maskId}-found`;
-  const edgeId = `${maskId}-edge`;
+  const darkId = `${maskId}-dark`;
+  const lightId = `${maskId}-light`;
 
   $: image = { width: Math.max(1, media.width), height: Math.max(1, media.height) };
   $: screenScale = (stage.width / image.width) * zoom;
@@ -42,8 +43,8 @@
   $: shown = current ? [...strokes, current] : strokes;
   // An erase stroke takes found marks off at once; paint strokes draw their own tint.
   $: erased = shown.filter((stroke) => stroke.mode === 'erase');
-  // The outline is one screen pixel wide, and drawn at the viewer's zoom of 100 % and above.
-  $: outlined = found !== '' && zoom >= 1;
+  // The halo is drawn whenever the found layer is.
+  $: outlined = found !== '';
 
   /** A pointer position in source pixels: the stage's transform undone. */
   function toSource(event: PointerEvent): Point {
@@ -132,8 +133,10 @@
       </mask>
     {/if}
     {#if outlined}
+      <!-- The halo: a dark line directly outside the found shape and a light one outside that,
+           each one screen pixel wide, so it reads on any picture. -->
       <filter
-        id={edgeId}
+        id={darkId}
         filterUnits="userSpaceOnUse"
         x="0"
         y="0"
@@ -144,14 +147,35 @@
         <feMorphology in="SourceAlpha" operator="dilate" radius={1 / screenScale} result="wide" />
         <feComposite in="wide" in2="SourceAlpha" operator="out" />
       </filter>
+      <filter
+        id={lightId}
+        filterUnits="userSpaceOnUse"
+        x="0"
+        y="0"
+        width={image.width}
+        height={image.height}
+        color-interpolation-filters="sRGB"
+      >
+        <feMorphology in="SourceAlpha" operator="dilate" radius={1 / screenScale} result="one" />
+        <feMorphology in="SourceAlpha" operator="dilate" radius={2 / screenScale} result="two" />
+        <feComposite in="two" in2="one" operator="out" />
+      </filter>
     {/if}
   </defs>
   {#if found}
     <rect class="found-tint" width={image.width} height={image.height} mask={`url(#${foundId})`} />
     {#if outlined}
-      <g filter={`url(#${edgeId})`}>
+      <g filter={`url(#${lightId})`}>
         <rect
-          class="found-edge"
+          class="found-halo-light"
+          width={image.width}
+          height={image.height}
+          mask={`url(#${foundId})`}
+        />
+      </g>
+      <g filter={`url(#${darkId})`}>
+        <rect
+          class="found-halo-dark"
           width={image.width}
           height={image.height}
           mask={`url(#${foundId})`}

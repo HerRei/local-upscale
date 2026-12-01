@@ -243,8 +243,20 @@ test('settings appearance high contrast light @visual', async ({ page }) => {
   await expect(page).toHaveScreenshot('settings-appearance-high-contrast-light.png');
 });
 
-// The found marks (amber) and the paint (magenta) over the same sky, in every theme: three
-// sampled pixels, the photo, the paint and the found layer, must each differ clearly in colour.
+// The found marks carry a two-tone halo and the paint is a flat fill: in every theme one of the
+// two halo lines reads against the photo beside it, over white and black as well, and the paint
+// never carries a halo.
+const luminance = ([r, g, b]: number[]): number => {
+  const [lr, lg, lb] = [r, g, b]
+    .map((value) => value / 255)
+    .map((value) => (value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * lr + 0.7152 * lg + 0.0722 * lb;
+};
+const contrastOf = (a: number[], b: number[]): number => {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
 for (const [name, appearance, colourBlind, contrast] of [
   ['light', 'light', false, undefined],
   ['dark', 'dark', false, undefined],
@@ -253,7 +265,7 @@ for (const [name, appearance, colourBlind, contrast] of [
   ['high-contrast-dark', 'dark', false, 'high'],
   ['high-contrast-light', 'light', false, 'high'],
 ] as const) {
-  test(`found marks and paint differ from each other and from the photo in ${name}`, async ({
+  test(`found marks have a halo that reads on any picture, and paint has none, in ${name}`, async ({
     page,
   }) => {
     await openApp(page, {
@@ -272,38 +284,54 @@ for (const [name, appearance, colourBlind, contrast] of [
     await page.locator('.fix-value[data-paints="repair"]').click();
     await page.getByRole('button', { name: /^Find…/ }).click();
     await page.getByRole('button', { name: 'Find marks', exact: true }).click();
-    await expect(page.locator('.found-tint')).toHaveCount(1);
+    await expect(page.locator('.found-halo-dark')).toHaveCount(1);
     await page.keyboard.press('Escape');
     await page.mouse.move(0, 0, { steps: 4 });
     const box = (await page.locator('.image-stage').boundingBox())!;
-    const pixel = async (fx: number, fy: number) => {
+    /** The pixels of one row, from `from` screen pixels left of x to `to` right of it. */
+    const strip = async (x: number, y: number, from: number, to: number) => {
       const shot = await page.screenshot({
-        clip: {
-          x: Math.round(box.x + fx * box.width),
-          y: Math.round(box.y + fy * box.height),
-          width: 1,
-          height: 1,
-        },
+        clip: { x: Math.round(x) + from, y: Math.round(y), width: to - from, height: 1 },
       });
-      return page.evaluate(async (base64) => {
-        const image = new Image();
-        image.src = `data:image/png;base64,${base64}`;
-        await image.decode();
-        const canvas = document.createElement('canvas');
-        canvas.width = 1;
-        canvas.height = 1;
-        const context = canvas.getContext('2d')!;
-        context.drawImage(image, 0, 0);
-        return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
-      }, shot.toString('base64'));
+      return page.evaluate(
+        async ([base64, count]) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${base64}`;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = Number(count);
+          canvas.height = 1;
+          const context = canvas.getContext('2d')!;
+          context.drawImage(image, 0, 0);
+          const data = context.getImageData(0, 0, Number(count), 1).data;
+          return Array.from({ length: Number(count) }, (_, i) => [...data.slice(i * 4, i * 4 + 3)]);
+        },
+        [shot.toString('base64'), String(to - from)] as const,
+      );
     };
-    const photo = await pixel(0.9, 0.05);
-    const paint = await pixel(250 / 1600, 160 / 1067);
-    const found = await pixel(0.62, 0.1);
-    const distance = (a: number[], b: number[]) =>
-      Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
-    expect(distance(paint, photo)).toBeGreaterThan(60);
-    expect(distance(found, photo)).toBeGreaterThan(60);
-    expect(distance(found, paint)).toBeGreaterThan(60);
+    // The left edge of the found block, over the sky: the halo lines are the pixels beside it.
+    const edge = box.x + 0.5 * box.width;
+    const row = await strip(edge, box.y + 0.1 * box.height, -10, 2);
+    const photo = row[0];
+    const halo = row.slice(6, 10);
+    expect(Math.max(...halo.map((pixel) => contrastOf(pixel, photo)))).toBeGreaterThanOrEqual(3);
+    // The paint is a flat fill: just outside its edge the sky goes on unchanged.
+    const radius = (30 * box.width) / 1600;
+    const centre = box.x + (250 / 1600) * box.width;
+    const outside = await strip(centre + radius, box.y + (160 / 1067) * box.height, 3, 12);
+    const far = outside.at(-1)!;
+    for (const pixel of outside) expect(contrastOf(pixel, far)).toBeLessThan(1.3);
+    // And the halo's two colours read against white and against black, by their tokens.
+    const tokens = await page.evaluate(() => {
+      const style = getComputedStyle(document.documentElement);
+      return ['--found-halo-dark', '--found-halo-light'].map((name) =>
+        style.getPropertyValue(name).trim(),
+      );
+    });
+    const rgb = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+    const [dark, light] = tokens.map(rgb);
+    expect(contrastOf(dark, [255, 255, 255])).toBeGreaterThanOrEqual(3);
+    expect(contrastOf(light, [0, 0, 0])).toBeGreaterThanOrEqual(3);
+    expect(contrastOf(dark, photo)).toBeGreaterThanOrEqual(3);
   });
 }

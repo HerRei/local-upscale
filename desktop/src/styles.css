@@ -78,6 +78,9 @@
 :root {
   /* Dust & scratches: a colour old photos do not have, the same in every palette. */
   --mask-tint: rgba(255, 43, 214, 0.55);
+  /* The halo of found marks: the darkest and the lightest neutral, the same in every theme. */
+  --found-halo-dark: #050506;
+  --found-halo-light: #fafafa;
   --danger-card-border: rgba(229, 72, 77, 0.32);
   --dialog-bg: #232325;
   --shadow-medium: rgba(0, 0, 0, 0.5);
@@ -1682,13 +1685,16 @@ input:focus-visible {
 .mask-paint .mask-tint {
   fill: var(--mask-tint);
 }
-/* Found marks: the warning colour at the paint's strength, with a one pixel outline, so the two
-   layers differ by more than hue. */
+/* Found marks: the warning colour at the paint's strength with a two-tone halo (paint is a flat
+   fill without one), so the two layers differ by shape and not only by colour. */
 .mask-paint .found-tint {
   fill: color-mix(in srgb, var(--warning) 55%, transparent);
 }
-.mask-paint .found-edge {
-  fill: var(--warning-text);
+.mask-paint .found-halo-dark {
+  fill: var(--found-halo-dark);
+}
+.mask-paint .found-halo-light {
+  fill: var(--found-halo-light);
 }
 /* A white line inside a black one reads on any picture. */
 .brush-ring {

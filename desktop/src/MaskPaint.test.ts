@@ -68,20 +68,34 @@ describe('the found layer of MaskPaint', () => {
     expect(svg.querySelector('.mask-tint')).not.toBeNull();
   });
 
-  it('draws the outline only at the viewer’s zoom of 100 % and above', () => {
+  it('draws a two-tone halo of one screen pixel each whenever the found layer shows', () => {
     render(MaskPaint, props({ found: FOUND }));
-    expect(document.querySelector('.found-edge')).not.toBeNull();
-    const radius = document.querySelector('feMorphology')?.getAttribute('radius');
-    expect(Number(radius)).toBeCloseTo(1, 5);
+    expect(document.querySelector('.found-halo-dark')).not.toBeNull();
+    expect(document.querySelector('.found-halo-light')).not.toBeNull();
+    const radii = Array.from(document.querySelectorAll('feMorphology')).map((node) =>
+      Number(node.getAttribute('radius')),
+    );
+    // The dark line is one pixel outside the shape, the light one two pixels out.
+    expect(radii).toEqual([1, 1, 2]);
+    cleanup();
+    // At any zoom: a screen pixel is a quarter of a source pixel at 400 %, two at half the size.
+    render(MaskPaint, props({ found: FOUND, zoom: 4 }));
+    expect(
+      Array.from(document.querySelectorAll('feMorphology')).map((node) =>
+        Number(node.getAttribute('radius')),
+      ),
+    ).toEqual([0.25, 0.25, 0.5]);
     cleanup();
     render(MaskPaint, props({ found: FOUND, zoom: 0.5 }));
-    expect(document.querySelector('.found-edge')).toBeNull();
-    cleanup();
-    // At 400 % one screen pixel is a quarter of a source pixel.
-    render(MaskPaint, props({ found: FOUND, zoom: 4 }));
-    expect(Number(document.querySelector('feMorphology')?.getAttribute('radius'))).toBeCloseTo(
-      0.25,
-      5,
-    );
+    expect(document.querySelector('.found-halo-dark')).not.toBeNull();
+  });
+
+  it('the paint is a flat fill without a halo, and there is no halo without found marks', () => {
+    render(MaskPaint, props({ strokes: [paint([10, 10, 30, 30])] }));
+    expect(document.querySelector('.found-halo-dark')).toBeNull();
+    expect(document.querySelector('.found-halo-light')).toBeNull();
+    expect(document.querySelector('feMorphology')).toBeNull();
+    expect(document.querySelector('.mask-tint')?.getAttribute('filter')).toBeNull();
+    expect(document.querySelector('.mask-tint')?.closest('g[filter]')).toBeNull();
   });
 });

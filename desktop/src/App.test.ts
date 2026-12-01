@@ -271,6 +271,7 @@ const api = vi.hoisted(() => ({
   ),
   cancelFindMarks: vi.fn(async () => undefined),
   getFoundMask: vi.fn(async (_id: string): Promise<string | null> => null),
+  getFoundMarks: vi.fn(async (_id: string): Promise<import('./lib/types').FoundMark[]> => []),
   clearFoundMarks: vi.fn(async (_id: string) => undefined),
   setImageSequenceFps: vi.fn(async (_mediaId: string, _fps: number | null) => undefined),
   openUserGuide: vi.fn(async () => undefined),
@@ -1437,6 +1438,7 @@ beforeEach(() => {
   api.importImageSequence.mockReset().mockResolvedValue(undefined);
   api.cancelFindMarks.mockReset().mockResolvedValue(undefined);
   api.getFoundMask.mockReset().mockResolvedValue(null);
+  api.getFoundMarks.mockReset().mockResolvedValue([]);
   api.clearFoundMarks.mockReset().mockResolvedValue(undefined);
   api.setImageSequenceFps.mockReset().mockResolvedValue(undefined);
   api.requestImageComparison.mockReset().mockResolvedValue(undefined);
@@ -18092,6 +18094,8 @@ describe('Find marks', () => {
     await waitFor(() => expect(api.getFoundMask).toHaveBeenCalledWith('photo'));
     await waitFor(() => expect(document.querySelector('.found-tint')).not.toBeNull());
     expect(api.getFoundMask).toHaveBeenCalledTimes(1);
+    // The boxes of the marks come with the picture, for N.
+    expect(api.getFoundMarks).toHaveBeenCalledWith('photo');
     // Another snapshot of the same revision asks for nothing.
     api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
     (api.listenForStateChange.mock.calls[0][0] as () => void)();

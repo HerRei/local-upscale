@@ -40,6 +40,8 @@
   } from './lib/maskPaint';
   import { detectPlatform } from './lib/platform';
   import type { RemoveMethod } from './lib/fixRows';
+  import { markCentre, nextMark } from './lib/foundMarks';
+  import type { FoundMark } from './lib/types';
   import type { StepChip } from './lib/jobSteps';
   import type { ViewerBackground } from './lib/viewerBackground';
   import type { PaneUnfinished } from './lib/unfinished';
@@ -206,6 +208,8 @@
   export let findOffered = false;
   /** The found marks as a PNG data URL, drawn over the photo while painting; empty for none. */
   export let found = '';
+  /** The boxes of the found marks, top to bottom: `N` steps through them. */
+  export let foundMarks: FoundMark[] = [];
   export let findFound = 0;
   export let findStatus: 'idle' | 'searching' | 'failed' = 'idle';
   export let findMany = false;
@@ -1349,6 +1353,42 @@
     onPaint(commit(paintHistory, [...paintHistory.strokes, stroke]));
   }
 
+  // `N` and `Shift+N` go to the next and the previous found mark: the view centres on it at 1:1.
+  let markShown: number | null = null;
+  $: if (!painting || foundMarks.length === 0) markShown = null;
+  $: (foundMarks, (markShown = null));
+
+  /** Centres the view on a mark at one pixel of the photo to one of the screen. */
+  function showMark(mark: FoundMark): void {
+    const target = Math.max(minZoom, Math.min(maxZoom, actualPixelZoom));
+    const point = markCentre(mark);
+    const sx = stageWidth / Math.max(1, paintImage.width);
+    const sy = stageHeight / Math.max(1, paintImage.height);
+    const bounds = panBounds(
+      { width: canvasWidth, height: canvasHeight },
+      { width: stageWidth, height: stageHeight },
+      target,
+    );
+    const pan = clampPan(
+      {
+        x: -target * (point.x * sx - stageWidth / 2),
+        y: -target * (point.y * sy - stageHeight / 2),
+      },
+      bounds,
+    );
+    zoom = target;
+    panX = pan.x;
+    panY = pan.y;
+  }
+
+  function stepMark(direction: 1 | -1): boolean {
+    const next = nextMark(foundMarks, markShown, direction);
+    if (next === null) return false;
+    markShown = next;
+    showMark(foundMarks[next]);
+    return true;
+  }
+
   /** The painting keys; false when the key is not one of them or focus is where it types. */
   function paintKey(event: KeyboardEvent): boolean {
     const target = event.target instanceof Element ? event.target : null;
@@ -1370,6 +1410,10 @@
       onPaint(redo(paintHistory));
     } else if (command || event.altKey) {
       return false;
+    } else if (key === 'n') {
+      // Only for Dust & scratches with marks found, and not while the bar's popover is open.
+      if (paintTarget.kind !== 'repair' || document.querySelector('.paint-bar .pop')) return false;
+      if (!stepMark(event.shiftKey ? -1 : 1)) return false;
     } else if (key === 'b') {
       paintMode = 'paint';
     } else if (key === 'e') {
@@ -2095,6 +2139,7 @@
                 status={findStatus}
                 many={findMany}
                 searched={findSearched}
+                steppable={foundMarks.length > 0}
                 message={findMessage}
                 sensitivity={findSensitivity}
                 setSensitivity={onFindSensitivity}
