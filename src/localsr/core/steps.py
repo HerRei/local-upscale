@@ -107,6 +107,10 @@ class StepLimits:
     stage_params_feature: str = "stage_params_and_masks"
 
 
+# Engine feature: any step that takes a mask (`supports_mask`) may carry the photo's own area for
+# it; the host passes it on as the host feature `step_areas`.
+STEP_AREAS_FEATURE = "image_step_areas"
+
 STEPS: tuple[StepDefinition, ...] = (
     StepDefinition(
         id="audio_denoise",
@@ -131,6 +135,7 @@ STEPS: tuple[StepDefinition, ...] = (
         fix_kind="blur",
         is_fix_stage=True,
         fix_chip_order=2,
+        supports_mask=True,
         in_image_pipeline=True,
         in_recipe_stages=True,
         label="Blur",
@@ -151,6 +156,7 @@ STEPS: tuple[StepDefinition, ...] = (
         fix_kind="jpeg",
         is_fix_stage=True,
         fix_chip_order=3,
+        supports_mask=True,
         in_image_pipeline=True,
         in_recipe_stages=True,
         label="JPEG artifacts",
@@ -172,6 +178,7 @@ STEPS: tuple[StepDefinition, ...] = (
         fix_kind="noise",
         is_fix_stage=True,
         fix_chip_order=1,
+        supports_mask=True,
         in_image_pipeline=True,
         in_recipe_stages=True,
         label="Noise",
@@ -192,6 +199,7 @@ STEPS: tuple[StepDefinition, ...] = (
         fix_kind="colour",
         is_fix_stage=True,
         fix_chip_order=4,
+        supports_mask=True,
         in_image_pipeline=True,
         in_recipe_stages=True,
         label="Colour",
@@ -486,6 +494,7 @@ STEPS: tuple[StepDefinition, ...] = (
         phase="cleanup",
         order=5,
         needs_model=True,
+        supports_mask=True,
         in_image_pipeline=True,
         label="Low light",
         stage_label="Brightening",
@@ -520,6 +529,7 @@ STEPS: tuple[StepDefinition, ...] = (
         phase="grade",
         order=3,
         needs_model=False,
+        supports_mask=True,
         in_image_pipeline=True,
         label="Dehalo",
         stage_label="Removing halos",
@@ -536,6 +546,7 @@ STEPS: tuple[StepDefinition, ...] = (
         phase="grade",
         order=5,
         needs_model=False,
+        supports_mask=True,
         in_image_pipeline=True,
         label="Natural sharpen",
         stage_label="Sharpening",

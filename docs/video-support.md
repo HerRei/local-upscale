@@ -35,6 +35,9 @@ On macOS the container menu offers **MOV** for every export; Windows and Linux o
 ## 10-bit SDR and editing intermediates
 
 The API's `video_bit_depth=10` and CLI's `--video-bit-depth 10` select 10-bit SDR.
+The worker announces it as the engine feature `video_high_depth_sdr`; the sequences below
+are `video_sequence_output` and `video_sequence_input`. Whether a codec can be written on
+this computer is still decided per job.
 AV1 (SVT), VP9 and HEVC Main 10 use 4:2:0. FFV1 uses lossless 4:4:4 in MKV.
 These SDR exports are tagged BT.709 with limited range. The frame-by-frame
 pipeline keeps floating-point RGB through restoration and resizing, using FP32
@@ -66,6 +69,20 @@ that every decoded frame matches the first frame's dimensions. The image
 decoder accepts 8- and 16-bit integer PNG/TIFF. OpenEXR sequence import is
 unavailable in the bundled media runtime. WAV files from a sequence export are
 available as separate tracks for an editor.
+
+## A part of a video (section)
+
+The desktop host can run one video over a range of frames: `start_jobs` with `video_range`
+`{start_frame, end_frame}`, the end exclusive, for a single video. The host checks that the range
+lies inside the video (and below frame 4294967295) and ends after it starts, and sends the engine `start_frame` and
+`end_frame - 1` (the engine counts the last frame as part of the range). The clip is written to
+`<cache>/LocalSR/sections/`, never to the output folder, and its result row has `section: true`.
+A section is a preview of the settings, not a result of the video: it is left out of the media's
+`completed_count`, `available_count` and `default_result_id`. It lives with the cache: Clear
+cache removes it, and the start-up cleanup (when on) removes clips older than 30 days, and the oldest clips
+beyond a cap of 2 GB of their own. They do not count against the cache's 5 GB, so a large clip
+never removes a compiled model. The clip's name carries the job's id. A failed section can be
+retried on CPU like any other job.
 
 ## Legacy recordings
 

@@ -153,7 +153,9 @@ describe('step registry', () => {
       expect(step.label).toBe(label);
       expect(step.required_feature).toBe(feature);
       expect(step.media).toEqual(['image', 'video']);
-      expect(step.needs_model || step.dev_only || step.supports_mask).toBe(false);
+      expect(step.needs_model || step.dev_only).toBe(false);
+      // The area of the step can be painted.
+      expect(step.supports_mask && !step.requires_mask && !step.mask_edits_detection).toBe(true);
       expect(validateStageParams(id, { strength: 0.5 })).toBeNull();
       for (const bad of [{ strength: 1.5 }, { strength: -0.1 }, { radius: 2 }]) {
         expect(validateStageParams(id, bad)).not.toBeNull();

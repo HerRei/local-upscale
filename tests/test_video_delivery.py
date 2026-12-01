@@ -496,3 +496,13 @@ def test_worker_probes_sequence_and_exports_trim_with_its_source_rate(
     exported = list(decode_timed_frames(str(destination)))
     assert len(exported) == 1 and exported[0].duration == Fraction(1, 30)
     assert exported[0].rgb[0, 0].tolist() == [2, 31, 53]
+
+
+def test_the_engine_names_its_video_delivery_features():
+    """The window gates 10-bit SDR, sequence export and sequence import on these names."""
+    from localsr.worker.server import _engine_features
+
+    features = _engine_features([])
+    for name in ("video_high_depth_sdr", "video_sequence_output", "video_sequence_input"):
+        assert name in features
+    assert len(features) == len(set(features))

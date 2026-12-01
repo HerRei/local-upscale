@@ -118,6 +118,11 @@ pub struct ResultSummary {
     pub device: String,
     pub neural_engine: bool,
     pub ui: Option<ResultUi>,
+    /// The result of a run of a part of a video (`start_jobs` with a `video_range`): a clip in
+    /// the cache that previews the settings, not a result of the video itself. It is left out of
+    /// the counts and the default result below.
+    #[serde(default)]
+    pub section: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -135,6 +140,12 @@ pub struct MediaResults {
     pub default_result_id: Option<String>,
     /// Pass as `before` for the next page; None on the last page.
     pub next_before: Option<String>,
+}
+
+/// Whether a recorded request ran a part of a video: only a section sends a frame range.
+pub fn is_section_request(request: &Value) -> bool {
+    let data = &request["data"];
+    data["start_frame"].is_number() || data["end_frame"].is_number()
 }
 
 /// The primary model of a recorded request: its id and a fallback label.
@@ -586,6 +597,7 @@ pub fn summary_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ResultSumma
         } else {
             serde_json::from_str(&ui_json).ok()
         },
+        section: is_section_request(&request),
     })
 }
 

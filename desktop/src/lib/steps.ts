@@ -31,6 +31,8 @@ export interface StepDefinition {
   supports_mask: boolean;
   /** A stage of this step needs a mask; the host draws it from the photo's paint. */
   requires_mask: boolean;
+  /** The step's mask edits what the step finds itself (Text), so it is not painted as an area. */
+  mask_edits_detection?: boolean;
   stage_kind: string | null;
   role: string | null;
   fix_kind: string | null;

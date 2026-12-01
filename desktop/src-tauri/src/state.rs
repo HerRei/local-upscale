@@ -22,6 +22,11 @@ use crate::{
     },
 };
 
+/// The host feature the window reads from `engine.features`: a photo's paint for the area of any
+/// step that takes a mask. Listed only when the engine can run it
+/// (`commands::STEP_AREAS_ENGINE_FEATURE`).
+pub(crate) const HOST_STEP_AREAS_FEATURE: &str = "step_areas";
+
 pub struct WorkerControl {
     /// Serializes worker launch and publication or rollback of an engine.
     pub engine_files: Mutex<()>,
@@ -328,6 +333,18 @@ impl AppState {
             self.gpu_download_notice(&settings, &capabilities)
         };
 
+        // What the host itself does on top of the engine: a photo's paint for the area of a step
+        // needs an engine that lets any step take a mask.
+        let engine = engine.map(|mut engine| {
+            if engine
+                .features
+                .iter()
+                .any(|feature| feature == crate::commands::STEP_AREAS_ENGINE_FEATURE)
+            {
+                engine.features.push(HOST_STEP_AREAS_FEATURE.into());
+            }
+            engine
+        });
         Ok(AppSnapshot {
             app_version: APP_VERSION.into(),
             protocol_version: PROTOCOL_VERSION,

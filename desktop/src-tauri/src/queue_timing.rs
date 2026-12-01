@@ -98,10 +98,11 @@ pub fn work_profile(
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .min(frames);
+    // The engine's end frame is the last frame of the range, so it counts itself.
     let end = data
         .get("end_frame")
         .and_then(Value::as_u64)
-        .unwrap_or(frames)
+        .map_or(frames, |last| last.saturating_add(1))
         .min(frames);
     let count = if video {
         end.saturating_sub(start) as f64
@@ -672,9 +673,21 @@ mod tests {
     fn video_work_obeys_trim_and_temporal_resolution() {
         let request = json!({"type":"video_job_request","data":{"model_kind":"seedvr2","start_frame":5,"end_frame":20}}).to_string();
         let small = work_profile(&request, 640, 480, 30, "HLG");
-        assert_eq!(small.1, 15.0);
+        // Frames 5 to 20, both counted.
+        assert_eq!(small.1, 16.0);
         assert_ne!(small.0, work_profile(&request, 3840, 2160, 30, "HLG").0);
         assert_eq!(work_profile(&request, 640, 480, 0, "").1, 0.0);
+    }
+
+    #[test]
+    fn a_one_frame_section_has_one_frame_of_work() {
+        let one = json!({"type":"video_job_request","data":{"model_kind":"seedvr2","start_frame":7,"end_frame":7}}).to_string();
+        assert_eq!(work_profile(&one, 640, 480, 30, "").1, 1.0);
+        // The last frame of the video is a section too, and an end past the video is cut.
+        let last = json!({"type":"video_job_request","data":{"model_kind":"seedvr2","start_frame":29,"end_frame":29}}).to_string();
+        assert_eq!(work_profile(&last, 640, 480, 30, "").1, 1.0);
+        let past = json!({"type":"video_job_request","data":{"model_kind":"seedvr2","start_frame":20,"end_frame":99}}).to_string();
+        assert_eq!(work_profile(&past, 640, 480, 30, "").1, 10.0);
     }
 
     #[test]

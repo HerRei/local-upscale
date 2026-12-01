@@ -1176,6 +1176,7 @@ fn sample_media() -> crate::types::MediaItem {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        step_areas: Default::default(),
         repair_found: 0,
         error: String::new(),
         selected: false,
@@ -1318,7 +1319,8 @@ mod repair {
         let mask = std::path::PathBuf::from(stages[0]["mask_path"].as_str().unwrap());
         assert_eq!(
             mask,
-            crate::repair_mask::masks_root(&harness.state.paths.next_root).join("media-1.png")
+            crate::repair_mask::masks_root(&harness.state.paths.next_root)
+                .join("paint-media-repair-1.png")
         );
         assert!(mask.is_file());
         assert_eq!(stages[1]["fix"], "noise");
@@ -1351,7 +1353,7 @@ mod repair {
         assert!(stages[0]["mask_path"]
             .as_str()
             .unwrap()
-            .ends_with("media-2.png"));
+            .ends_with("paint-media-repair-2.png"));
         let steps = harness.patch("a").steps;
         assert!(steps.iter().all(|step| step.state == "waiting"));
         assert_eq!(harness.patch("a").state, "running");
