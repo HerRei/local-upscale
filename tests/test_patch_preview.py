@@ -1385,3 +1385,209 @@ def test_sharpen_noise_is_cached_from_the_full_prefix(harness, monkeypatch):
         region = {"x": x, "y": 60, "width": 64, "height": 64}
         assert len(_done(harness.run(stages, region=region))) == 2
     assert len(measured) == 1
+
+
+# --- the decoded photo, kept for the next square of the same file ---
+
+
+@pytest.fixture
+def decodes(monkeypatch):
+    """The paths the patch decoded a photo for."""
+    from localsr.worker import patch_preview
+
+    calls: list[str] = []
+    original = patch_preview.load_source
+
+    def counted(path, *args, **kwargs):
+        calls.append(path)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(patch_preview, "load_source", counted)
+    return calls
+
+
+def _source_runner(bit_depth: int = 8):
+    from localsr.worker import patch_preview
+
+    runner = object.__new__(patch_preview.PatchRunner)
+    runner.cache = patch_preview.PatchCache()
+    runner.cancel_event = threading.Event()
+    runner.bit_depth = bit_depth
+    runner.source = None
+    return runner
+
+
+def _loaded(runner, path: Path):
+    """What the next patch of this file starts from."""
+    runner.source = None
+    return runner._load(str(path), -1)
+
+
+def test_a_moved_square_of_the_same_photo_decodes_it_once_and_cuts_the_same_pixels(
+    harness, decodes
+):
+    first = harness.run([_fix(harness.noise)], region={"x": 40, "y": 30, "width": 64, "height": 64})
+    moved = {"x": 120, "y": 90, "width": 96, "height": 80}
+    second = harness.run([_fix(harness.noise)], region=moved)
+    assert len(decodes) == 1
+    harness.server.patch_cache.clear()
+    fresh = harness.run([_fix(harness.noise)], region=moved)
+    assert len(decodes) == 2
+    assert _types(first)[-1] == _types(second)[-1] == "patch_completed"
+    assert np.array_equal(_png(_done(second)[0]), _png(_done(fresh)[0]))
+
+
+def test_the_kept_photo_gives_the_decoders_tensor_and_crop_exactly(tmp_path):
+    from localsr.worker.patch_preview import _to_uint8
+
+    # Every value of every channel, in a picture that is not square.
+    values = np.arange(256, dtype=np.uint8)
+    pixels = np.stack(
+        [
+            np.tile(values, (3, 1)),
+            np.tile(values[::-1], (3, 1)),
+            np.tile(np.roll(values, 7), (3, 1)),
+        ],
+        axis=2,
+    )
+    path = tmp_path / "ramp.png"
+    Image.fromarray(pixels).save(path)
+    runner = _source_runner()
+    decoded = _loaded(runner, path)
+    expected = decoded.tensor.clone()
+    expected_crop = _to_uint8(decoded.tensor[:, 1:3, 10:200])
+    kept = _loaded(runner, path)
+    assert kept is not decoded and kept._tensor is None
+    assert (kept.width, kept.height) == (256, 3)
+    assert np.array_equal(kept.crop_uint8(10, 1, 200, 3), expected_crop)
+    assert kept.tensor.dtype == expected.dtype and kept.tensor.shape == expected.shape
+    assert torch.equal(kept.tensor, expected)
+
+
+def test_the_kept_photo_keeps_its_transparency_and_profile(tmp_path):
+    path = tmp_path / "alpha.png"
+    rgba = np.zeros((20, 30, 4), dtype=np.uint8)
+    rgba[..., :3] = 90
+    rgba[5:15, 5:25, 3] = 255
+    Image.fromarray(rgba).save(path)
+    runner = _source_runner()
+    decoded = _loaded(runner, path)
+    kept = _loaded(runner, path)
+    assert decoded.alpha is not None and kept.alpha is not None
+    assert np.array_equal(np.asarray(kept.alpha), np.asarray(decoded.alpha))
+    assert kept.profile == decoded.profile
+
+
+def test_a_photo_rewritten_in_place_is_decoded_again_even_with_its_old_times(tmp_path, decodes):
+    import os
+
+    path = tmp_path / "photo.png"
+    Image.fromarray(np.full((10, 12, 3), 20, dtype=np.uint8)).save(path)
+    before = os.stat(path)
+    runner = _source_runner()
+    first = _loaded(runner, path).tensor.clone()
+    assert len(decodes) == 1
+    # Same size, same modification time: only the change time and the bytes differ.
+    Image.fromarray(np.full((10, 12, 3), 200, dtype=np.uint8)).save(path)
+    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert os.stat(path).st_size == before.st_size
+    changed = _loaded(runner, path).tensor
+    assert len(decodes) == 2
+    assert not torch.equal(changed, first)
+    assert float(changed[0, 0, 0]) == pytest.approx(200 / 255)
+
+
+def test_a_photo_replaced_by_another_file_of_the_same_size_is_decoded_again(tmp_path, decodes):
+    import os
+
+    path = tmp_path / "photo.png"
+    Image.fromarray(np.full((10, 12, 3), 20, dtype=np.uint8)).save(path)
+    before = os.stat(path)
+    runner = _source_runner()
+    first = _loaded(runner, path).tensor.clone()
+    other = tmp_path / "other.png"
+    Image.fromarray(np.full((10, 12, 3), 200, dtype=np.uint8)).save(other)
+    os.utime(other, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.replace(other, path)
+    changed = _loaded(runner, path).tensor
+    assert len(decodes) == 2
+    assert not torch.equal(changed, first)
+
+
+def test_another_photo_or_bit_depth_or_frame_does_not_reuse_the_kept_pixels(tmp_path, decodes):
+    one, two = tmp_path / "one.png", tmp_path / "two.png"
+    Image.fromarray(np.full((10, 12, 3), 20, dtype=np.uint8)).save(one)
+    Image.fromarray(np.full((10, 12, 3), 90, dtype=np.uint8)).save(two)
+    runner = _source_runner()
+    _loaded(runner, one)
+    _loaded(runner, one)
+    assert len(decodes) == 1
+    other = _loaded(runner, two)
+    assert len(decodes) == 2 and float(other.tensor[0, 0, 0]) == pytest.approx(90 / 255)
+    _loaded(runner, one)
+    assert len(decodes) == 3
+    runner.bit_depth = 16
+    _loaded(runner, one)
+    assert len(decodes) == 4
+    runner.source = None
+    runner._load(str(one), 3)
+    assert len(decodes) == 5
+
+
+def test_a_sixteen_bit_photo_is_not_kept(tmp_path, decodes):
+    path = tmp_path / "deep.png"
+    Image.fromarray(np.full((8, 8), 40000, dtype=np.uint16)).save(path)
+    runner = _source_runner(bit_depth=16)
+    _loaded(runner, path)
+    _loaded(runner, path)
+    assert len(decodes) == 2
+    assert runner.cache.source is None
+
+
+def test_a_photo_above_the_budget_is_decoded_every_time(tmp_path, decodes, monkeypatch):
+    from localsr.worker import patch_preview
+
+    path = tmp_path / "photo.png"
+    Image.fromarray(np.full((10, 12, 3), 20, dtype=np.uint8)).save(path)
+    monkeypatch.setattr(patch_preview, "PATCH_SOURCE_BYTES", 10 * 12 * 3 - 1)
+    runner = _source_runner()
+    _loaded(runner, path)
+    _loaded(runner, path)
+    assert len(decodes) == 2 and runner.cache.source is None
+    monkeypatch.setattr(patch_preview, "PATCH_SOURCE_BYTES", 10 * 12 * 3)
+    _loaded(runner, path)
+    _loaded(runner, path)
+    assert len(decodes) == 3 and runner.cache.source is not None
+
+
+def test_a_video_frame_is_never_kept(tmp_path, monkeypatch):
+    from localsr.worker import patch_preview
+
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"x")
+    frames = []
+
+    def fake_load(path, frame, cancel, **kwargs):
+        frames.append(frame)
+        return patch_preview._Source(torch.zeros(3, 4, 4))
+
+    monkeypatch.setattr(patch_preview, "load_source", fake_load)
+    runner = _source_runner()
+    _loaded(runner, path)
+    _loaded(runner, path)
+    assert frames == [-1, -1] and runner.cache.source is None
+
+
+def test_clearing_the_patch_cache_and_a_job_release_drop_the_kept_photo(tmp_path):
+    path = tmp_path / "photo.png"
+    Image.fromarray(np.full((10, 12, 3), 20, dtype=np.uint8)).save(path)
+    runner = _source_runner()
+    _loaded(runner, path)
+    assert runner.cache.source is not None
+    runner.cache.clear()
+    assert runner.cache.source is None
+    _loaded(runner, path)
+    server = WorkerServer()
+    server.patch_cache = runner.cache
+    server._release_lowlight_analyses()
+    assert runner.cache.source is None

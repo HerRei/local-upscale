@@ -355,8 +355,47 @@ pub(crate) fn list_installed_engines_for(
     os: &str,
     arch: &str,
 ) -> Vec<InstalledEngine> {
+    list_installed_engines_with(
+        paths,
+        config,
+        bundled_path,
+        os,
+        arch,
+        updates::quick_verify_engine_files,
+    )
+}
+
+/// `list_installed_engines_for` for the window's snapshot, with the checks of an unchanged
+/// install reused (`updates::quick_verify_engine_files_for_display`). Switching the engine and
+/// importing decide on `list_installed_engines_for`.
+pub(crate) fn list_installed_engines_for_display(
+    paths: &AppPaths,
+    config: &UpdateConfig,
+    bundled_path: Option<&Path>,
+    os: &str,
+    arch: &str,
+) -> Vec<InstalledEngine> {
+    list_installed_engines_with(
+        paths,
+        config,
+        bundled_path,
+        os,
+        arch,
+        updates::quick_verify_engine_files_for_display,
+    )
+}
+
+fn list_installed_engines_with(
+    paths: &AppPaths,
+    config: &UpdateConfig,
+    bundled_path: Option<&Path>,
+    os: &str,
+    arch: &str,
+    verify: fn(&Path, &str, &EngineMeta) -> bool,
+) -> Vec<InstalledEngine> {
     let managed_by_store = crate::distribution::managed_by_store();
-    let active_id = active_engine_id(paths, managed_by_store, &config.engine_id);
+    let active_id =
+        updates::active_engine_id_with(paths, managed_by_store, &config.engine_id, verify);
     let selected_id = fs::read_to_string(paths.next_root.join("active-engine.txt"))
         .ok()
         .map(|raw| raw.trim().to_owned());
@@ -383,7 +422,7 @@ pub(crate) fn list_installed_engines_for(
                     engine_meta_valid_for_host(meta, os, arch)
                         && meta.id == id
                         && updates::engine_update_matches_host(&entry.path())
-                        && updates::quick_verify_engine_files(&paths.next_root, &id, meta)
+                        && verify(&paths.next_root, &id, meta)
                 });
             let backend = meta
                 .filter(|meta| meta.id == id)
@@ -458,7 +497,7 @@ pub(crate) fn snapshot_for(
         .lock()
         .ok()
         .and_then(|guard| guard.clone());
-    let mut installed = list_installed_engines_for(
+    let mut installed = list_installed_engines_for_display(
         &state.paths,
         config,
         bundled_path.as_deref(),
@@ -475,7 +514,12 @@ pub(crate) fn snapshot_for(
     };
     let cuda_blocked = host.cuda_fallback.is_some();
     let worker_choice = state.worker.failed_engines.lock().ok().and_then(|failed| {
-        updates::worker_engine_choice_for(&state.paths, bundled_path.clone(), &failed, &host)
+        updates::worker_engine_choice_for_display(
+            &state.paths,
+            bundled_path.clone(),
+            &failed,
+            &host,
+        )
     });
     if cuda_blocked {
         // Keep installed CUDA visible for removal, with no active badge or repair offer.

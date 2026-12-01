@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tabFromKey } from './lib/keyboard';
-  import { beingWorkedOn, CANNOT_REMOVE, followAllowed, rowRun } from './lib/rowRun';
+  import { CANNOT_REMOVE, EMPTY_QUEUE_ROW, followAllowed, queueRowStates } from './lib/rowRun';
   import { tick } from 'svelte';
   import FileName from './FileName.svelte';
   import OutputsList from './OutputsList.svelte';
@@ -64,10 +64,11 @@
   const listUsed = () => (listUsedAt = Date.now());
   let listEl: HTMLElement | undefined;
   let runningIds = new Set<string>();
+  $: rowStates = queueRowStates(jobs, activeJobId, engineJobIds);
   $: followWork(
     new Set(
       items
-        .filter((media) => rowRun(jobs, media.id, activeJobId).kind === 'running')
+        .filter((media) => rowStates.get(media.id)?.run.kind === 'running')
         .map((media) => media.id),
     ),
   );
@@ -89,17 +90,6 @@
     const index = items.findIndex((media) => media.id === started[0]);
     rows[index]?.scrollIntoView?.({ block: 'nearest' });
   }
-
-  /** The item's newest job when it failed, so the row says it has no result and why (tooltip).
-   *  A later run that finished clears it. */
-  const failedJob = (mediaId: string) => {
-    // The host lists the newest job first; created_at decides whatever the order.
-    let latest: JobRecord | undefined;
-    for (const job of jobs) {
-      if (job.media_id === mediaId && (!latest || job.created_at > latest.created_at)) latest = job;
-    }
-    return latest?.status === 'failed' ? latest : undefined;
-  };
 </script>
 
 <aside class="media-pane pane" class:compact-hidden={compactHidden}>
@@ -199,7 +189,8 @@
       on:keydown={listUsed}
     >
       {#each items as media (media.id)}
-        {@const run = rowRun(jobs, media.id, activeJobId)}
+        {@const state = rowStates.get(media.id) ?? EMPTY_QUEUE_ROW}
+        {@const run = state.run}
         <div
           class="media-row"
           class:selected={media.selected}
@@ -233,9 +224,9 @@
                       : 'Preparing preview…'}</span
               >
               {#if media.hdr_format}<small class="queue-state">{media.hdr_format} HDR</small>{/if}
-              {#if !inflightMediaIds.has(media.id) && failedJob(media.id)}<small
+              {#if !inflightMediaIds.has(media.id) && state.failed}<small
                   class="queue-state failed"
-                  title={failedJob(media.id)?.error}>Could not finish</small
+                  title={state.failed.error}>Could not finish</small
                 >{/if}
               {#if run.text}<small class="queue-state" title={run.title || undefined}
                   >{run.text}</small
@@ -245,12 +236,10 @@
           <button
             type="button"
             class="remove"
-            disabled={beingWorkedOn(jobs, media.id, engineJobIds)}
-            title={beingWorkedOn(jobs, media.id, engineJobIds) ? CANNOT_REMOVE : undefined}
+            disabled={state.worked}
+            title={state.worked ? CANNOT_REMOVE : undefined}
             aria-label={`Remove ${media.name}`}
-            {...beingWorkedOn(jobs, media.id, engineJobIds)
-              ? { 'aria-description': CANNOT_REMOVE }
-              : {}}
+            {...state.worked ? { 'aria-description': CANNOT_REMOVE } : {}}
             on:click|stopPropagation={() => removeRow(media.id)}
             ><svg
               xmlns="http://www.w3.org/2000/svg"

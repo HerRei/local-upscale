@@ -931,12 +931,13 @@ class WorkerServer:
         os._exit(DEVICE_LOST_EXIT_CODE)
 
     def _release_lowlight_analyses(self) -> None:
-        """Drop Low light's analyses of whole photos (about 110 MB each at 12 MP) and
-        Reflections' tiles that the preview patches kept: a job or the idle release wants the
-        memory."""
+        """Drop Low light's analyses of whole photos (about 110 MB each at 12 MP), Reflections'
+        tiles and the decoded photo (72 MB at 24 MP) that the preview patches kept: a job or the
+        idle release wants the memory."""
         if self.patch_cache is not None:
             self.patch_cache.lowlight.clear()
             self.patch_cache.dereflect.clear()
+            self.patch_cache.source = None
 
     def _release_patch_colour(self) -> None:
         """Drop the Colour model the preview patches kept loaded and Low light's analyses of

@@ -1414,6 +1414,57 @@ mod tests {
 
     use super::*;
 
+    /// A file of the right size whose bytes changed and whose modification time was put back
+    /// is not the file that was verified: a restarted download hashes it, so it downloads
+    /// again. Any "already verified" shortcut must keep this true.
+    #[test]
+    fn a_present_file_with_other_bytes_and_a_restored_mtime_is_not_verified() {
+        use std::io::Write;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.bin");
+        std::fs::write(&path, vec![7_u8; 4096]).unwrap();
+        let hash = sha256_file(&path).unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert!(verified_file(&path, 4096, &hash));
+        let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.write_all(b"different").unwrap();
+        file.set_modified(modified).unwrap();
+        drop(file);
+        let meta = std::fs::metadata(&path).unwrap();
+        assert_eq!((meta.len(), meta.modified().unwrap()), (4096, modified));
+        assert!(!verified_file(&path, 4096, &hash));
+    }
+
+    /// The check a restarted bundle download makes of each file already in place.
+    #[test]
+    #[ignore = "manual timing benchmark; run with --ignored --nocapture"]
+    fn benchmark_present_file_verification() {
+        use std::io::Write;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.bin");
+        let mut file = std::fs::File::create(&path).unwrap();
+        let mut block = vec![0_u8; 1024 * 1024];
+        for (i, byte) in block.iter_mut().enumerate() {
+            *byte = (i * 31 % 251) as u8;
+        }
+        for _ in 0..256 {
+            file.write_all(&block).unwrap();
+        }
+        drop(file);
+        let (size, hash) = {
+            let hash = sha256_file(&path).unwrap();
+            (std::fs::metadata(&path).unwrap().len(), hash)
+        };
+        for _ in 0..9 {
+            let start = std::time::Instant::now();
+            assert!(verified_file(&path, size, &hash));
+            println!(
+                "verified_file_256mb_ms={:.3}",
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+    }
+
     #[test]
     fn the_lightning_add_on_downloads_like_an_edit_bundle_into_its_family_folder() {
         let directory = tempfile::tempdir().unwrap();

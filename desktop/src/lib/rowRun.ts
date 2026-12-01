@@ -35,13 +35,26 @@ export function formatTook(seconds: number | undefined): string {
 /** The state of one picture's row in the Inputs list, from the snapshot's jobs. */
 export function rowRun(jobs: JobRecord[], mediaId: string, activeJobId: string): RowRun {
   const own = jobs.filter((job) => job.media_id === mediaId);
+  return rowRunFor(own, mediaId, activeJobId, (createdAt) =>
+    jobs.some(
+      (job) => INFLIGHT.includes(job.status) && Math.abs(job.created_at - createdAt) <= SAME_RUN_MS,
+    ),
+  );
+}
+
+function rowRunFor(
+  own: JobRecord[],
+  mediaId: string,
+  activeJobId: string,
+  hasRecentWork: (createdAt: number) => boolean,
+): RowRun {
   const inflight = own.filter((job) => INFLIGHT.includes(job.status));
   if (inflight.length) {
     const first = own[0];
     const detail =
       first?.media_kind === 'video'
         ? (inflight.find((job) => job.id === activeJobId) ?? inflight[0]).status
-        : queueModelState(jobs, mediaId, activeJobId);
+        : queueModelState(own, mediaId, activeJobId);
     const title = detail.charAt(0).toUpperCase() + detail.slice(1);
     const running =
       inflight.find((job) => job.id === activeJobId) ??
@@ -63,14 +76,66 @@ export function rowRun(jobs: JobRecord[], mediaId: string, activeJobId: string):
   let latest: JobRecord | undefined;
   for (const job of own) if (!latest || job.created_at > latest.created_at) latest = job;
   if (latest?.status !== 'completed') return idle;
-  const batchActive = jobs.some(
-    (job) =>
-      INFLIGHT.includes(job.status) &&
-      Math.abs(job.created_at - (latest as JobRecord).created_at) <= SAME_RUN_MS,
-  );
+  const batchActive = hasRecentWork(latest.created_at);
   if (!batchActive) return idle;
   const took = formatTook(latest.elapsed_seconds);
   return { kind: 'done', progress: null, text: took ? `Done · ${took}` : 'Done', title: '' };
+}
+
+export interface QueueRowState {
+  run: RowRun;
+  worked: boolean;
+  failed: JobRecord | undefined;
+}
+
+export const EMPTY_QUEUE_ROW: QueueRowState = { run: idle, worked: false, failed: undefined };
+
+/** Calculate each row once, sharing the index of jobs and the current batch's times. */
+export function queueRowStates(
+  jobs: JobRecord[],
+  activeJobId: string,
+  engineJobIds: string[],
+): Map<string, QueueRowState> {
+  const groups = new Map<string, JobRecord[]>();
+  const times: number[] = [];
+  const engineIds = new Set(engineJobIds);
+  for (const job of jobs) {
+    const own = groups.get(job.media_id);
+    if (own) own.push(job);
+    else groups.set(job.media_id, [job]);
+    if (INFLIGHT.includes(job.status) && Number.isFinite(job.created_at))
+      times.push(job.created_at);
+  }
+  times.sort((a, b) => a - b);
+  const hasRecentWork = (createdAt: number): boolean => {
+    if (!Number.isFinite(createdAt)) return false;
+    let left = 0;
+    let right = times.length;
+    while (left < right) {
+      const middle = Math.floor((left + right) / 2);
+      if (times[middle] < createdAt) left = middle + 1;
+      else right = middle;
+    }
+    return (
+      (left < times.length && Math.abs(times[left] - createdAt) <= SAME_RUN_MS) ||
+      (left > 0 && Math.abs(times[left - 1] - createdAt) <= SAME_RUN_MS)
+    );
+  };
+  const rows = new Map<string, QueueRowState>();
+  for (const [id, own] of groups) {
+    let latest: JobRecord | undefined;
+    for (const job of own) if (!latest || job.created_at > latest.created_at) latest = job;
+    rows.set(id, {
+      run: rowRunFor(own, id, activeJobId, hasRecentWork),
+      worked: own.some(
+        (job) =>
+          ['starting', 'running', 'cancelling'].includes(job.status) ||
+          (engineIds.has(job.id) && INFLIGHT.includes(job.status)),
+      ),
+      failed: latest?.status === 'failed' ? latest : undefined,
+    });
+  }
+  return rows;
 }
 
 /** The list follows the work only while the user has left it alone. */

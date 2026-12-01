@@ -42,6 +42,9 @@ from localsr.protocol.messages import (
 )
 
 PATCH_CACHE_BYTES = 128 * 1024 * 1024
+# The decoded 8-bit pixels of the last photo a patch cut from (72 MB at 24 MP), so the next
+# square of that photo does not decode it again. A photo of more pixels is decoded each time.
+PATCH_SOURCE_BYTES = 96 * 1024 * 1024
 # DDColor looks at a 512 x 512 picture whatever it is given, so a bigger picture only costs
 # time to reduce.
 COLOUR_REDUCED_SIDE = 512
@@ -169,8 +172,11 @@ class PatchCache:
         # it again. The engine owns the weights; jobs, the idle release and memory pressure
         # release them there, and this only says which model the patches keep.
         self.colour_model: str | None = None
+        # The last photo's decoded pixels: ((file identity, frame, bit depth), source).
+        self.source: tuple[tuple, _Source] | None = None
 
     def clear(self) -> None:
+        self.source = None
         self.steps.clear()
         self.geometries.clear()
         self.sharpen_noise.clear()
@@ -241,23 +247,60 @@ class _NullProgress:
         pass
 
 
-@dataclass(slots=True)
 class _Source:
-    tensor: Any  # float32 (3, H, W), 0..1
-    alpha: Image.Image | None = None
-    profile: bytes | None = None
+    """The picture the patch cuts from. ``tensor`` is float32 (3, H, W), 0..1; a source that
+    comes from the pixel cache holds only ``pixels`` (H, W, 3) uint8 and makes the tensor when
+    a step asks for it, the same way the decoder does."""
+
+    __slots__ = ("_tensor", "alpha", "pixels", "profile")
+
+    def __init__(
+        self,
+        tensor: Any = None,
+        alpha: Image.Image | None = None,
+        profile: bytes | None = None,
+        pixels: np.ndarray | None = None,
+    ) -> None:
+        self._tensor = tensor
+        self.alpha = alpha
+        self.profile = profile
+        self.pixels = pixels
+
+    @property
+    def tensor(self) -> Any:
+        if self._tensor is None:
+            import torch
+
+            assert self.pixels is not None
+            self._tensor = torch.from_numpy(self.pixels.astype(np.float32) / 255.0).permute(2, 0, 1)
+        return self._tensor
+
+    def crop_uint8(self, left: int, top: int, right: int, bottom: int) -> np.ndarray:
+        """The box as channels-first uint8, as ``_to_uint8`` of the tensor's slice gives it."""
+        if self.pixels is not None:
+            return np.ascontiguousarray(self.pixels[top:bottom, left:right].transpose(2, 0, 1))
+        return _to_uint8(self.tensor[:, top:bottom, left:right])
 
     @property
     def width(self) -> int:
+        if self.pixels is not None:
+            return int(self.pixels.shape[1])
         return int(self.tensor.shape[-1])
 
     @property
     def height(self) -> int:
+        if self.pixels is not None:
+            return int(self.pixels.shape[0])
         return int(self.tensor.shape[-2])
 
 
 def load_source(
-    path: str, frame_index: int, cancel_event: threading.Event, *, bit_depth: int = 8
+    path: str,
+    frame_index: int,
+    cancel_event: threading.Event,
+    *,
+    bit_depth: int = 8,
+    keep_pixels: bool = False,
 ) -> _Source:
     """The picture the patch cuts from: the photo as a job decodes it, or a video's frame."""
     import torch
@@ -277,8 +320,10 @@ def load_source(
             raise ValueError("This video has no frame to preview.")
         rgb = np.ascontiguousarray(np.asarray(frame.rgb, dtype=np.uint8).transpose(2, 0, 1))
         return _Source(torch.from_numpy(rgb).float().div_(255.0))
-    image = ImageManager().load(path, bit_depth=bit_depth)
-    return _Source(image["tensor"], image.get("alpha_image"), image.get("icc_profile"))
+    image = ImageManager().load(path, bit_depth=bit_depth, keep_pixels=keep_pixels)
+    return _Source(
+        image["tensor"], image.get("alpha_image"), image.get("icc_profile"), image.get("pixels")
+    )
 
 
 def _geometry(source: _Source, region: Mapping[str, int], padding: int) -> _Geometry:
@@ -474,8 +519,10 @@ class PatchRunner:
                 else:
                     assert geometry is not None and self.source is not None
                     left, top, right, bottom = geometry.box
-                    tensor = self.source.tensor[:, top:bottom, left:right]
-                    working = tensor.numpy() if self.bit_depth == 16 else _to_uint8(tensor)
+                    if self.bit_depth == 16:
+                        working = self.source.tensor[:, top:bottom, left:right].numpy()
+                    else:
+                        working = self.source.crop_uint8(left, top, right, bottom)
                     scale = 1
                 assert geometry is not None
                 strength = _strength_of(chip)
@@ -560,8 +607,27 @@ class PatchRunner:
 
     def _load(self, path: str, frame: int) -> _Source:
         if self.source is None:
-            self.source = load_source(path, frame, self.cancel_event, bit_depth=self.bit_depth)
+            self.source = self._decode(path, frame)
         return self.source
+
+    def _decode(self, path: str, frame: int) -> _Source:
+        """The photo's pixels: kept from the last patch while the file is the one that was
+        decoded (same place, size, change times and file number), decoded again otherwise.
+        A video's frame is never kept."""
+        if is_video_input(path):
+            return load_source(path, frame, self.cancel_event, bit_depth=self.bit_depth)
+        key = (_file_identity(path), frame, self.bit_depth)
+        kept = self.cache.source
+        if kept is not None:
+            if kept[0] == key:
+                return _Source(None, kept[1].alpha, kept[1].profile, kept[1].pixels)
+            self.cache.source = None
+        source = load_source(
+            path, frame, self.cancel_event, bit_depth=self.bit_depth, keep_pixels=True
+        )
+        if source.pixels is not None and source.pixels.nbytes <= PATCH_SOURCE_BYTES:
+            self.cache.source = (key, _Source(None, source.alpha, source.profile, source.pixels))
+        return source
 
     @staticmethod
     def _job_data(data: Mapping[str, Any]) -> dict[str, Any]:

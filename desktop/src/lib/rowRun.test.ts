@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { followAllowed, formatTook, rowRun } from './rowRun';
+import { beingWorkedOn, followAllowed, formatTook, queueRowStates, rowRun } from './rowRun';
 import type { JobRecord } from './types';
 
 const job = (id: string, media: string, extra: Partial<JobRecord> = {}): JobRecord => ({
@@ -110,6 +110,32 @@ describe('rowRun', () => {
     expect(formatTook(0.2)).toBe('1 s');
     expect(formatTook(65)).toBe('1 min 5 s');
     expect(formatTook(undefined)).toBe('');
+  });
+});
+
+describe('queueRowStates', () => {
+  it('matches the per-row state for mixed jobs, including earlier and later batches', () => {
+    const jobs = [
+      job('run', 'one', { status: 'running', progress: 42, created_at: 1_000_000 }),
+      job('queue', 'one', { created_at: 1_000_001 }),
+      job('done', 'two', { status: 'completed', elapsed_seconds: 12, created_at: 400_000 }),
+      job('old', 'three', { status: 'completed', created_at: 399_999 }),
+      job('failed', 'four', { status: 'failed', error: 'failure', created_at: 1_000_000 }),
+      job('older', 'four', { status: 'completed', created_at: 999_999 }),
+      job('batch', 'five', { created_at: 1_000_002 }),
+      job('video', 'six', { media_kind: 'video', status: 'cancelling', created_at: 1_000_000 }),
+    ];
+    const engineIds = ['run', 'batch'];
+    const states = queueRowStates(jobs, 'run', engineIds);
+    for (const id of ['one', 'two', 'three', 'four', 'five', 'six']) {
+      expect(states.get(id)?.run).toEqual(rowRun(jobs, id, 'run'));
+      expect(states.get(id)?.worked).toBe(beingWorkedOn(jobs, id, engineIds));
+    }
+    expect(states.get('two')?.run.kind).toBe('done');
+    expect(states.get('three')?.run.kind).toBe('idle');
+    expect(states.get('four')?.failed?.error).toBe('failure');
+    expect(states.get('five')?.worked).toBe(true);
+    expect(states.get('missing')).toBeUndefined();
   });
 });
 

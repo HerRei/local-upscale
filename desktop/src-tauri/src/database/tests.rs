@@ -499,6 +499,70 @@ fn trials_estimate_only_measured_matching_requests() {
         .estimate_request_seconds(&request.replace("cpu", "mps"), &media)
         .unwrap()
         .is_none());
+    // Several candidates at once answer as each would alone, in order, whatever their
+    // profiles: measured, never measured, and a request with no work profile at all.
+    let candidates = vec![
+        request.to_string(),
+        request.replace("cpu", "mps"),
+        "{}".to_string(),
+        request.to_string(),
+    ];
+    let each = db.estimate_each_seconds(&candidates, &media).unwrap();
+    let alone: Vec<_> = candidates
+        .iter()
+        .map(|candidate| db.estimate_request_seconds(candidate, &media).unwrap())
+        .collect();
+    assert_eq!(each, alone);
+    assert_eq!(each, vec![Some(4.0), None, None, Some(4.0)]);
+    assert!(db.estimate_each_seconds(&[], &media).unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "manual timing benchmark; run with --ignored --nocapture"]
+fn benchmark_trial_estimates() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("m", "/bench/a.png", "a.png", "image")
+        .unwrap();
+    db.update_media_probe(
+        "/bench/a.png",
+        "image",
+        4032,
+        3024,
+        1,
+        0.0,
+        0.0,
+        "",
+        "",
+        "",
+        true,
+        "",
+    )
+    .unwrap();
+    let request = r#"{"type":"job_request","data":{"model_path":"model.pth","device":"cpu","tile_size":256}}"#;
+    let media = db.get_media("m").unwrap().unwrap();
+    for i in 0..2000 {
+        let id = format!("bench-{i}");
+        db.insert_job(&id, "m", request).unwrap();
+        db.finish_job(&id, "completed", "out.png", "").unwrap();
+        db.record_job_duration(&id, (i % 50 + 1) as f64).unwrap();
+    }
+    let requests = [request; 12];
+    let requests_owned: Vec<String> = requests.iter().map(|request| request.to_string()).collect();
+    for _ in 0..9 {
+        let started = std::time::Instant::now();
+        let each: Vec<_> = requests
+            .iter()
+            .map(|request| db.estimate_request_seconds(request, &media).unwrap())
+            .collect();
+        let each_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let started = std::time::Instant::now();
+        let once = db.estimate_each_seconds(&requests_owned, &media).unwrap();
+        let once_ms = started.elapsed().as_secs_f64() * 1000.0;
+        assert!(each.iter().all(Option::is_some));
+        assert_eq!(each, once);
+        println!("per_candidate_ms={each_ms:.3} read_once_ms={once_ms:.3}");
+    }
 }
 
 #[test]

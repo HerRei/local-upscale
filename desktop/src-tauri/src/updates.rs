@@ -1599,6 +1599,99 @@ pub(crate) fn quick_verify_engine_files(next_root: &Path, id: &str, meta: &Engin
     check_engine_files(next_root, id, meta, false)
 }
 
+/// How long the window's engine list trusts the last size check of an installed engine whose
+/// install did not change.
+const DISPLAY_CHECK_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What tells a changed or replaced install without walking it: the engine's folder, the
+/// folder of its files, its signed file list and its metadata. Each stamp has the file
+/// number and change time, which a rewrite with a restored modification time still moves.
+#[derive(PartialEq, Eq)]
+struct InstallStamp([Option<EngineFileStamp>; 4]);
+
+impl InstallStamp {
+    fn of(root: &Path) -> Self {
+        let stamp = |path: PathBuf| {
+            fs::symlink_metadata(path)
+                .ok()
+                .and_then(|meta| EngineFileStamp::from_metadata(&meta).ok())
+        };
+        Self([
+            stamp(root.to_path_buf()),
+            stamp(root.join("engine")),
+            stamp(root.join(crate::engine_files::SIGNED_LIST_FILE)),
+            stamp(root.join("meta.json")),
+        ])
+    }
+}
+
+struct DisplayCheck {
+    stamp: InstallStamp,
+    checked_at: std::time::Instant,
+    ok: bool,
+}
+
+// Per-process: the size check each window refresh made of every installed engine, which walks
+// all of its files (thousands) on the thread that answers the window.
+type DisplayCheckKey = (PathBuf, String, String);
+static DISPLAY_CHECKS: std::sync::LazyLock<
+    std::sync::Mutex<HashMap<DisplayCheckKey, DisplayCheck>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// `quick_verify_engine_files` for what the window shows (the engine list, the engine the
+/// next start would pick). The answer of an earlier check is reused for up to
+/// `DISPLAY_CHECK_TTL` while the install is unchanged (`InstallStamp`); a file of the engine
+/// that changed in place inside that time shows at the next check. Starting a worker, switching
+/// the engine and importing never use this: they check the files themselves.
+pub(crate) fn quick_verify_engine_files_for_display(
+    next_root: &Path,
+    id: &str,
+    meta: &EngineMeta,
+) -> bool {
+    display_check_at(
+        next_root,
+        id,
+        meta,
+        std::time::Instant::now(),
+        DISPLAY_CHECK_TTL,
+        || quick_verify_engine_files(next_root, id, meta),
+    )
+}
+
+fn display_check_at(
+    next_root: &Path,
+    id: &str,
+    meta: &EngineMeta,
+    now: std::time::Instant,
+    ttl: std::time::Duration,
+    check: impl FnOnce() -> bool,
+) -> bool {
+    let Ok(root) = engine_install_root(next_root, id) else {
+        return false;
+    };
+    let key = (root.clone(), meta.os.clone(), meta.arch.clone());
+    let stamp = InstallStamp::of(&root);
+    if let Ok(checks) = DISPLAY_CHECKS.lock() {
+        if let Some(last) = checks.get(&key) {
+            if last.stamp == stamp && now.saturating_duration_since(last.checked_at) < ttl {
+                return last.ok;
+            }
+        }
+    }
+    let ok = check();
+    if let Ok(mut checks) = DISPLAY_CHECKS.lock() {
+        checks.insert(
+            key,
+            DisplayCheck {
+                stamp,
+                checked_at: now,
+                ok,
+            },
+        );
+    }
+    ok
+}
+
 fn engine_code_file(relative: &str) -> bool {
     let path = Path::new(relative);
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
@@ -2232,12 +2325,29 @@ pub(crate) fn active_engine_id(
     managed_by_store: bool,
     bundled_engine_id: &str,
 ) -> Option<String> {
-    active_engine_entry(
+    active_engine_id_with(
+        paths,
+        managed_by_store,
+        bundled_engine_id,
+        quick_verify_engine_files,
+    )
+}
+
+/// `active_engine_id` with the check of the engine's files chosen by the caller
+/// (`quick_verify_engine_files_for_display` for the window's list).
+pub(crate) fn active_engine_id_with(
+    paths: &crate::paths::AppPaths,
+    managed_by_store: bool,
+    bundled_engine_id: &str,
+    verify: fn(&Path, &str, &EngineMeta) -> bool,
+) -> Option<String> {
+    active_engine_entry_with(
         paths,
         managed_by_store,
         bundled_engine_id,
         std::env::consts::OS,
         std::env::consts::ARCH,
+        verify,
     )
     .map(|(id, _)| id)
 }
@@ -2406,6 +2516,15 @@ fn installed_engine_candidates(
     host: &HostEngine,
     ids: Vec<String>,
 ) -> Vec<(String, PathBuf)> {
+    installed_engine_candidates_with(paths, host, ids, quick_verify_engine_files)
+}
+
+fn installed_engine_candidates_with(
+    paths: &crate::paths::AppPaths,
+    host: &HostEngine,
+    ids: Vec<String>,
+    verify: fn(&Path, &str, &EngineMeta) -> bool,
+) -> Vec<(String, PathBuf)> {
     ids.into_iter()
         .filter_map(|id| {
             let executable = engine_executable_path(&paths.next_root, &id)?;
@@ -2414,7 +2533,7 @@ fn installed_engine_candidates(
                     && engine_meta_valid_for_host(&meta, host.os, host.arch)
                     && meta.id == id
                     && engine_update_matches_host(&paths.next_root.join("engines").join(&id))
-                    && quick_verify_engine_files(&paths.next_root, &id, &meta)
+                    && verify(&paths.next_root, &id, &meta)
             });
             valid.then_some((id, executable))
         })
@@ -2463,6 +2582,24 @@ fn active_engine_entry(
     os: &str,
     arch: &str,
 ) -> Option<(String, PathBuf)> {
+    active_engine_entry_with(
+        paths,
+        managed_by_store,
+        bundled_engine_id,
+        os,
+        arch,
+        quick_verify_engine_files,
+    )
+}
+
+fn active_engine_entry_with(
+    paths: &crate::paths::AppPaths,
+    managed_by_store: bool,
+    bundled_engine_id: &str,
+    os: &str,
+    arch: &str,
+    verify: fn(&Path, &str, &EngineMeta) -> bool,
+) -> Option<(String, PathBuf)> {
     let host = HostEngine {
         compiled_id: bundled_engine_id,
         backend: "",
@@ -2472,7 +2609,7 @@ fn active_engine_entry(
         cuda_fallback: None,
     };
     let (ids, active) = configured_engine_ids(paths, &host);
-    let installed = installed_engine_candidates(paths, &host, ids);
+    let installed = installed_engine_candidates_with(paths, &host, ids, verify);
     choose_installed_engine(
         &installed,
         active.as_deref(),
@@ -2591,15 +2728,43 @@ pub(crate) fn compatible_bundled_engine(bundled: Option<PathBuf>) -> Option<Path
     compiled_host().compatible_bundle(bundled)
 }
 
+#[cfg(test)]
 pub(crate) fn worker_engine_choice_for(
     paths: &crate::paths::AppPaths,
     bundled: Option<PathBuf>,
     failed: &HashSet<String>,
     host: &HostEngine,
 ) -> Option<(PathBuf, Option<String>)> {
+    worker_engine_choice_with(paths, bundled, failed, host, quick_verify_engine_files)
+}
+
+/// `worker_engine_choice_for` for the window's snapshot, with the checks of an unchanged install
+/// reused (`quick_verify_engine_files_for_display`).
+pub(crate) fn worker_engine_choice_for_display(
+    paths: &crate::paths::AppPaths,
+    bundled: Option<PathBuf>,
+    failed: &HashSet<String>,
+    host: &HostEngine,
+) -> Option<(PathBuf, Option<String>)> {
+    worker_engine_choice_with(
+        paths,
+        bundled,
+        failed,
+        host,
+        quick_verify_engine_files_for_display,
+    )
+}
+
+fn worker_engine_choice_with(
+    paths: &crate::paths::AppPaths,
+    bundled: Option<PathBuf>,
+    failed: &HashSet<String>,
+    host: &HostEngine,
+    verify: fn(&Path, &str, &EngineMeta) -> bool,
+) -> Option<(PathBuf, Option<String>)> {
     let bundled = host.compatible_bundle(bundled);
     let (ids, active) = worker_candidate_ids(paths, host, bundled.is_some());
-    let installed = installed_engine_candidates(paths, host, ids);
+    let installed = installed_engine_candidates_with(paths, host, ids, verify);
     choose_worker_for_host(&installed, active.as_deref(), host, failed, bundled)
 }
 
