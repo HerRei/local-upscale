@@ -636,6 +636,7 @@ def test_a_benchmark_request_outside_the_schema_is_refused_with_its_field_named(
 
 def test_acceptance_worker_image_job_request_passes_validation(tmp_path):
     import importlib.util
+
     import numpy as np
     from PIL import Image
 
