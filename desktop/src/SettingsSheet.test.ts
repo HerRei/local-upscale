@@ -806,6 +806,30 @@ describe('SettingsSheet', () => {
       expect(props.setPreference).toHaveBeenCalledWith('suggestions', true);
     });
 
+    it('keeps the switch reachable when it is on and the engine cannot check photos', async () => {
+      const user = userEvent.setup();
+      const { props } = renderSheet({
+        section: 'labs',
+        suggestionsAvailable: false,
+        settings: { ...demoSnapshot().settings, suggestions: true },
+      });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', { name: 'Suggestions' }) as HTMLInputElement;
+      expect(row.checked).toBe(true);
+      expect(row.disabled).toBe(false);
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('suggestions', false);
+    });
+
+    it('says what Suggestions do in the copy words', () => {
+      renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(
+        screen.getByText(
+          'Checks a photo for noise and JPEG compression when you ask, and suggests one fix. Nothing changes until you press Use.',
+        ),
+      ).toBeTruthy();
+    });
+
     it('shows the switch on when the host says so', () => {
       renderSheet({
         section: 'labs',

@@ -4,6 +4,7 @@ import {
   evidenceSentences,
   findingWords,
   suggestionView,
+  type CheckDownload,
   type SuggestionContext,
 } from './autopilot';
 import type { AutopilotFinding, AutopilotPlan } from './types';
@@ -57,9 +58,11 @@ const context = (fields: Partial<SuggestionContext> = {}): SuggestionContext => 
 describe('the words of a finding', () => {
   it('names levels, and never gives JPEG damage a quality number', () => {
     expect(findingWords(noise('strong'))).toBe('Strong noise');
-    expect(findingWords(noise('clear'))).toBe('Clear noise');
+    expect(findingWords(noise('clear'))).toBe('Visible noise');
+    expect(findingWords(noise('slight'))).toBe('slight noise');
     expect(findingWords(jpeg('strong'))).toBe('Heavy JPEG compression');
-    expect(findingWords(jpeg('clear'))).toBe('Clear JPEG compression');
+    expect(findingWords(jpeg('clear'))).toBe('Visible JPEG compression');
+    expect(findingWords(jpeg('slight'))).toBe('slight JPEG compression');
     expect(findingWords(jpeg('clear'))).not.toMatch(/\d/);
     expect(findingWords(noise('none'))).toBe('');
   });
@@ -76,11 +79,18 @@ describe('the words of a finding', () => {
 
   it('the ? gives each piece of evidence one sentence', () => {
     expect(evidenceSentences([noise('strong'), jpeg('strong')], 9)).toEqual([
-      'ISO 6400 in the file',
-      'Noise in 8 of 9 places checked',
-      'Blocks along the 8-pixel grid in 7 of 9 places checked',
+      'ISO 6400 in the file.',
+      'Noise in 8 of 9 places checked.',
+      'Blocks along the 8-pixel grid in 7 of 9 places checked.',
     ]);
     expect(evidenceSentences([noise('slight')], 9)).toEqual([]);
+  });
+
+  it('without a count of places, the sentence says only how many', () => {
+    expect(evidenceSentences([noise('strong')], 0)).toEqual([
+      'ISO 6400 in the file.',
+      'Noise in 8 places.',
+    ]);
   });
 });
 
@@ -135,16 +145,62 @@ describe('Found and Suggested (4.1)', () => {
     expect(view.suggested).toBeUndefined();
   });
 
-  it('settings the check does not cover read Not offered, and 3× names its scale', () => {
+  it('an engine without the check says so in the words of the fix rows, with no prefix', () => {
+    const view = suggestionView(
+      plan({ check: 'unavailable', state: 'none', reason: { code: 'engine', args: {} } }),
+      context(),
+    )!;
+    expect(view.found).toEqual({
+      text: 'This engine cannot check photos. Update LocalSR.',
+      tip: '',
+    });
+  });
+
+  it('settings the check does not cover read Not offered, each in the copy words', () => {
     const offered = (code: string, args = {}) =>
       suggestionView(
         plan({ check: 'not_offered', state: 'none', reason: { code, args } }),
         context(),
       )!;
-    expect(offered('size', { scale: 3 }).found.text).toBe('Not offered: Not measured at 3×');
-    expect(offered('several_photos', { count: 2 }).found.text).toMatch(/^Not offered: /);
-    expect(offered('video').found.text).toMatch(/^Not offered: /);
-    expect(offered('not_photo', { content: 'illustration' }).suggested).toBeUndefined();
+    const text = (code: string, args = {}) => offered(code, args).found.text;
+    expect(text('several_photos', { count: 3 })).toBe('Not offered: 3 photos selected');
+    expect(text('video')).toBe('Not offered: photos only');
+    expect(text('hdr')).toBe('Not offered: HDR photo');
+    expect(text('too_small', { minimum: 96 })).toBe('Not offered: under 96 px');
+    expect(text('task', { task: 'restore' })).toBe('Not offered: only in Upscale & restore');
+    expect(text('not_photo', { content: 'illustration' })).toBe(
+      'Not offered: Content is Illustration',
+    );
+    expect(text('quality', { quality: 'custom' })).toBe('Not offered: only at Quick or Best');
+    expect(text('size', { scale: 3 })).toBe('Not offered: not measured at 3×');
+    expect(text('main_model', { model_id: 'custom' })).toBe(
+      'Not offered: not measured with your own file',
+    );
+    expect(text('main_model', { model_id: 'nafnet_sidd_width64' })).toBe(
+      'Not offered: not measured with NAFNet SIDD Width64',
+    );
+    expect(offered('size', { scale: 3 }).suggested).toBeUndefined();
+  });
+
+  it('every Not offered line has the same ? and nothing else has it', () => {
+    const tip = suggestionView(
+      plan({ check: 'not_offered', state: 'none', reason: { code: 'video', args: {} } }),
+      context(),
+    )!.found.tip;
+    expect(tip).toBe(
+      'Suggestions were measured for one photo at a time, with Content on Photo, Quality on Quick or Best, at Same size, 2× and 4×, and with the upscaler the Quality picks.',
+    );
+  });
+
+  it('no photo, a photo still being read and Edit draw no rows at all', () => {
+    for (const code of ['no_photo', 'not_ready', 'edit']) {
+      expect(
+        suggestionView(
+          plan({ check: 'not_offered', state: 'none', reason: { code, args: {} } }),
+          context(),
+        ),
+      ).toBeNull();
+    }
   });
 
   it('checked, nothing clear: No confident finding, and no Suggested', () => {
@@ -158,6 +214,9 @@ describe('Found and Suggested (4.1)', () => {
       context(),
     )!;
     expect(view.found.text).toBe('No confident finding');
+    expect(view.found.tip).toBe(
+      'Checked 9 places for noise and JPEG compression. Blur, low light and other damage are not checked yet.',
+    );
     expect(view.suggested).toBeUndefined();
   });
 
@@ -165,8 +224,8 @@ describe('Found and Suggested (4.1)', () => {
     const view = suggestionView(plan({ download_bytes: 464_000_000 }), context())!;
     expect(view.found.text).toBe('Strong noise');
     // The ? says what the plan does, after the evidence.
-    expect(view.found.tip).toMatch(
-      /ISO 6400 in the file.*Ticking Noise runs NAFNet SIDD Width64 at Full strength$/,
+    expect(view.found.tip).toBe(
+      'ISO 6400 in the file. Noise in 8 of 9 places checked. Use ticks Noise with NAFNet SIDD Width64 at Full strength. Nothing else changes.',
     );
     expect(view.suggested).toMatchObject({
       change: 'Tick Noise · NAFNet SIDD Width64 · Full',
@@ -176,9 +235,23 @@ describe('Found and Suggested (4.1)', () => {
     });
   });
 
-  it('leaves out a time it cannot know and a download it does not need', () => {
+  it('leaves out a time it cannot know, and the ? says why', () => {
     const view = suggestionView(plan(), context({ addedSeconds: undefined }))!;
     expect((view.suggested as { cost: string }).cost).toBe('');
+    expect(view.found.tip).toContain(
+      'No time is shown because this model has not been timed on this computer.',
+    );
+    const download = suggestionView(
+      plan({ download_bytes: 464_000_000 }),
+      context({ addedSeconds: undefined }),
+    )!;
+    expect((download.suggested as { cost: string }).cost).toBe('464 MB download');
+  });
+
+  it('a change that adds no time says so', () => {
+    const view = suggestionView(plan(), context({ addedSeconds: 0 }))!;
+    expect((view.suggested as { cost: string }).cost).toBe('no extra time');
+    expect(view.found.tip).not.toContain('No time is shown');
   });
 
   it('a row that is ticked is changed, not ticked again; a strength shows its name', () => {
@@ -187,7 +260,10 @@ describe('Found and Suggested (4.1)', () => {
       context({ ticked: new Map([['noise', { model_id: 'other', strength: 1 }]]) }),
     )!;
     expect((view.suggested as { change: string }).change).toBe(
-      'Change Noise · NAFNet SIDD Width64 · Medium',
+      'Change Noise to NAFNet SIDD Width64 · Medium',
+    );
+    expect(view.found.tip).toContain(
+      'Use changes Noise to NAFNet SIDD Width64 at Medium strength. Nothing else changes.',
     );
   });
 
@@ -208,6 +284,23 @@ describe('Found and Suggested (4.1)', () => {
     expect(suggestionView(without, context({ qualityName: 'Quick' }))!.suggested).toMatchObject({
       text: 'No extra fix at Quick',
     });
+  });
+
+  it('a finding and no plan worth it: the ? gives the reason', () => {
+    const why = (code: string, quality = 'Best') =>
+      suggestionView(
+        plan({
+          state: 'nothing_at_quality',
+          change: undefined,
+          reason: { code: 'no_extra_fix', args: { why: code } },
+        }),
+        context({ qualityName: quality }),
+      )!.found.tip;
+    expect(why('chance')).toContain('A fix was not likely enough to help.');
+    expect(why('time', 'Quick')).toContain(
+      'A fix would add more time than Quick is meant to take.',
+    );
+    expect(why('not_measured')).toContain('No fix was measured for this finding.');
   });
 
   it('the settings already do it: Already matches, which is not In use', () => {
@@ -237,7 +330,7 @@ describe('Found and Suggested (4.1)', () => {
     expect(suggestionView(plan({ applied }), context())!.other).toBeUndefined();
   });
 
-  it('a second finding is named in the ?, not in the suggestion', () => {
+  it('a second finding is named in the ?, not in the suggestion; findings join with a dot', () => {
     const view = suggestionView(
       plan({
         findings: [noise('strong'), jpeg('clear')],
@@ -245,10 +338,113 @@ describe('Found and Suggested (4.1)', () => {
       }),
       context(),
     )!;
-    expect(view.found.text).toBe('Strong noise, Clear JPEG compression');
-    expect(view.found.tip).toContain('Clear JPEG compression was found too');
+    expect(view.found.text).toBe('Strong noise · Visible JPEG compression');
+    expect(view.found.tip).toContain(
+      'Visible JPEG compression was found too. One fix is suggested at a time, and Noise measured better.',
+    );
     expect((view.suggested as { change: string }).change).toBe(
       'Tick Noise · NAFNet SIDD Width64 · Full',
     );
+  });
+
+  it('a checked photo with no suggestion says what was not measured', () => {
+    const none = (code: string, args = {}) =>
+      suggestionView(
+        plan({ state: 'none', change: undefined, reason: { code, args } }),
+        context(),
+      )!;
+    expect(none('other_steps', { step: 'blur' }).suggested).toEqual({
+      text: 'Not suggested: not measured with Blur',
+      undo: false,
+    });
+    expect(none('other_steps', { step: 'faces' }).suggested).toMatchObject({
+      text: 'Not suggested: not measured with Faces',
+    });
+    expect(none('other_steps', {}).suggested).toMatchObject({
+      text: 'Not suggested: not measured with another step',
+    });
+    expect(none('two_fixes', { fixes: ['noise', 'jpeg'] }).suggested).toMatchObject({
+      text: 'Not suggested: not measured with two fixes',
+    });
+    expect(
+      none('upscaler_not_measured', { model_id: 'nafnet_sidd_width64' }).suggested,
+    ).toMatchObject({ text: 'Not suggested: not measured with NAFNet SIDD Width64' });
+    expect(none('size', { scale: 3 }).suggested).toMatchObject({
+      text: 'Not suggested: not measured at 3×',
+    });
+    expect(none('busy').suggested).toEqual({
+      text: 'Available when the job finishes.',
+      undo: false,
+    });
+    // The ? names the rule, except while the job runs.
+    const rule =
+      'A suggestion is made with at most one fix ticked, no other step, and the upscaler Best picks.';
+    expect(none('two_fixes').found.tip).toContain(rule);
+    expect(none('size', { scale: 3 }).found.tip).toContain(rule);
+    expect(none('busy').found.tip).not.toContain(rule);
+  });
+});
+
+describe("the check's model is missing (section 6)", () => {
+  const missing = (download?: CheckDownload, check: AutopilotPlan['check'] = 'model_missing') =>
+    suggestionView(
+      plan({
+        check,
+        state: 'none',
+        download_bytes: 9_000_000,
+        reason: { code: 'model_missing', args: { model_id: 'localsr_diagnosis_v1' } },
+      }),
+      context({ download }),
+    )!.found;
+
+  it('offers the download in the check button', () => {
+    expect(missing().action).toEqual({
+      kind: 'download',
+      label: 'Check this photo · 9 MB download',
+    });
+  });
+
+  it('waiting, downloading and verifying', () => {
+    expect(missing({ phase: 'waiting' })).toMatchObject({
+      text: 'Waiting to download…',
+      action: { kind: 'cancel', label: 'Cancel' },
+    });
+    expect(missing({ phase: 'downloading', percent: 42 })).toMatchObject({
+      text: 'Downloading the check… 42 %',
+      action: { kind: 'cancel', label: 'Cancel' },
+    });
+    const verifying = missing({ phase: 'verifying' });
+    expect(verifying.text).toBe('Verifying…');
+    expect(verifying.action).toBeUndefined();
+  });
+
+  it('done: the photo is being checked, with no button, also before the plan says so', () => {
+    for (const check of ['model_missing', 'not_checked'] as const) {
+      const found = missing({ phase: 'done' }, check);
+      expect(found.text).toBe('Checking this photo…');
+      expect(found.action).toBeUndefined();
+    }
+  });
+
+  it("failed: says so with Try again, and keeps the download's own message as its title", () => {
+    expect(
+      missing({ phase: 'failed', message: 'The model server did not deliver this model.' }),
+    ).toMatchObject({
+      text: 'Could not download the check.',
+      action: { kind: 'retry_download', label: 'Try again' },
+      title: 'The model server did not deliver this model.',
+    });
+  });
+
+  it('a failed check keeps its technical message as the title', () => {
+    const view = suggestionView(
+      plan({
+        check: 'failed',
+        state: 'none',
+        reason: { code: 'failed', args: { message: 'The check stopped.' } },
+      }),
+      context(),
+    )!;
+    expect(view.found.title).toBe('The check stopped.');
   });
 });

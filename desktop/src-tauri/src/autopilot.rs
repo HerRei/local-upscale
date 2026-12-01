@@ -65,7 +65,7 @@ const SAME_STRENGTH: f64 = 0.005;
 const MIN_SIDE: u32 = 96;
 
 /// The refusal of 4.3, when what `Use` would apply is no longer what was shown.
-pub(crate) const CHANGED: &str = "The photo or the settings changed. Check again.";
+pub(crate) const CHANGED: &str = "The photo or the settings changed.";
 const SWITCHED_OFF: &str = "Suggestions are off. Turn them on in Settings, Labs.";
 const NO_FEATURE: &str = "This engine cannot check photos. Update LocalSR.";
 const CPU_JOB: &str = "A job is running on the CPU. Check this photo when it has finished.";

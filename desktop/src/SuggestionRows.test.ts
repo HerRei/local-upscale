@@ -4,7 +4,13 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import SuggestionRows from './SuggestionRows.svelte';
 import { demoSnapshot } from './lib/demo';
-import type { AppSnapshot, AutopilotPlan, MediaItem, UiSettings } from './lib/types';
+import type {
+  AppSnapshot,
+  AutopilotPlan,
+  MediaItem,
+  ModelDownloadStatus,
+  UiSettings,
+} from './lib/types';
 
 afterEach(cleanup);
 
@@ -69,7 +75,8 @@ function props(autopilot: AutopilotPlan | undefined, settings: Partial<UiSetting
     selectedMedia: snapshot.media[0],
     qualityName: 'Best',
     check: vi.fn().mockResolvedValue(undefined),
-    download: vi.fn(),
+    download: vi.fn().mockResolvedValue(undefined),
+    cancelDownload: vi.fn().mockResolvedValue(undefined),
     use: vi.fn().mockResolvedValue(undefined),
     undo: vi.fn().mockResolvedValue(undefined),
   };
@@ -100,7 +107,9 @@ describe('Suggestions in YOUR PHOTO', () => {
     );
     const view = render(SuggestionRows, start);
     await user.click(screen.getByRole('button', { name: 'Check this photo' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('A job is running on the CPU');
+    expect((await screen.findByRole('status')).textContent).toContain(
+      'A job is running on the CPU',
+    );
     await view.rerender({
       snapshot: {
         ...start.snapshot,
@@ -110,7 +119,7 @@ describe('Suggestions in YOUR PHOTO', () => {
         },
       },
     });
-    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.queryByText(/A job is running/)).toBeNull();
     expect(screen.getByText('Checking this photo…')).toBeTruthy();
   });
 
@@ -130,17 +139,55 @@ describe('Suggestions in YOUR PHOTO', () => {
   it('the ? behind Found lists the evidence', () => {
     render(SuggestionRows, props(plan({ ...found, regions: Array(9).fill({}) as never })));
     const tip = document.querySelector('.help-tip-text') as HTMLElement;
-    expect(tip.textContent).toContain('ISO 6400 in the file');
+    expect(tip.textContent).toContain('ISO 6400 in the file.');
   });
 
-  it('a refused Use says why and leaves the plan on screen', async () => {
+  it('a refused Use says it was not used, under Suggested, and leaves the plan on screen', async () => {
     const user = userEvent.setup();
     const start = props(plan(found));
-    start.use.mockRejectedValue(new Error('The photo or the settings changed. Check again.'));
+    start.use.mockRejectedValue(new Error('The photo or the settings changed.'));
     render(SuggestionRows, start);
     await user.click(screen.getByRole('button', { name: 'Use' }));
-    expect((await screen.findByRole('alert')).textContent).toContain('Check again');
+    const line = await screen.findByText('Not used: the photo or the settings changed.');
+    expect(line.closest('[role="status"]')).toBeTruthy();
+    expect(screen.queryByText(/Check again/)).toBeNull();
+    // No link: the row recomputes by itself.
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    // Under the Suggested block, next to the button that was pressed.
+    const suggested = screen.getByText('Suggested').closest('.panel-row') as HTMLElement;
+    expect(suggested.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Use' })).toBeTruthy();
+  });
+
+  it('a Use that failed otherwise says so with Try again, and the technical message in the title', async () => {
+    const user = userEvent.setup();
+    const start = props(plan(found));
+    start.use.mockRejectedValueOnce(new Error('The settings file is locked.'));
+    render(SuggestionRows, start);
+    await user.click(screen.getByRole('button', { name: 'Use' }));
+    const line = await screen.findByText('Could not use the suggestion.');
+    expect(line.getAttribute('title')).toBe('The settings file is locked.');
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(start.use).toHaveBeenCalledTimes(2);
+    expect(start.use).toHaveBeenLastCalledWith('p1');
+    expect(screen.queryByText('Could not use the suggestion.')).toBeNull();
+  });
+
+  it('an Undo that failed says so with Try again', async () => {
+    const user = userEvent.setup();
+    const start = props(
+      plan({
+        ...found,
+        state: 'matches',
+        applied: { media_id: 'a', plan_id: 'p0', fields: { fix: 'noise', model_id: 'm' } },
+      }),
+    );
+    start.undo.mockRejectedValueOnce(new Error('Nothing to put back.'));
+    render(SuggestionRows, start);
+    await user.click(screen.getByRole('button', { name: 'Undo' }));
+    expect(await screen.findByText('Could not undo.')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(start.undo).toHaveBeenCalledTimes(2);
   });
 
   it('Use and Undo are off while the queue runs', () => {
@@ -205,18 +252,135 @@ describe('Suggestions in YOUR PHOTO', () => {
     expect(loadSpeeds).toHaveBeenCalledWith(start.settings.device_id);
   });
 
-  it('the missing helper model offers its download, never a check', async () => {
-    const user = userEvent.setup();
-    const start = props(
+  describe("the check's model", () => {
+    const missingPlan = (fields: Partial<AutopilotPlan> = {}) =>
       plan({
         check: 'model_missing',
         reason: { code: 'model_missing', args: { model_id: 'localsr_diagnosis_v1' } },
         download_bytes: 9_000_000,
-      }),
-    );
-    render(SuggestionRows, start);
-    await user.click(screen.getByRole('button', { name: /Check this photo · .* download/ }));
-    expect(start.download).toHaveBeenCalledExactlyOnceWith('localsr_diagnosis_v1');
-    expect(start.check).not.toHaveBeenCalled();
+        ...fields,
+      });
+    const status = (fields: Partial<ModelDownloadStatus>): Map<string, ModelDownloadStatus> =>
+      new Map([
+        [
+          'localsr_diagnosis_v1',
+          {
+            model_id: 'localsr_diagnosis_v1',
+            status: 'downloading',
+            progress: 0,
+            ...fields,
+          } as ModelDownloadStatus,
+        ],
+      ]);
+
+    it('is offered as a download, never a check', async () => {
+      const user = userEvent.setup();
+      const start = props(missingPlan());
+      render(SuggestionRows, start);
+      await user.click(screen.getByRole('button', { name: /Check this photo · .* download/ }));
+      expect(start.download).toHaveBeenCalledExactlyOnceWith('localsr_diagnosis_v1');
+      expect(start.check).not.toHaveBeenCalled();
+    });
+
+    it('shows the queue, the percent with Cancel, and verifying', async () => {
+      const user = userEvent.setup();
+      const start = props(missingPlan());
+      const view = render(SuggestionRows, { ...start, downloads: status({ status: 'queued' }) });
+      expect(screen.getByText('Waiting to download…')).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Cancel' }));
+      expect(start.cancelDownload).toHaveBeenCalledExactlyOnceWith('localsr_diagnosis_v1');
+      await view.rerender({ downloads: status({ progress: 41.6 }) });
+      expect(screen.getByText('Downloading the check… 42 %')).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+      await view.rerender({ downloads: status({ progress: 100, phase: 'verifying' }) });
+      expect(screen.getByText('Verifying…')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
+    });
+
+    it('a failed download says so, keeps its message in the title, and Try again asks once more', async () => {
+      const user = userEvent.setup();
+      const start = props(missingPlan());
+      render(SuggestionRows, {
+        ...start,
+        downloadFailures: {
+          localsr_diagnosis_v1: {
+            modelId: 'localsr_diagnosis_v1',
+            name: 'Photo check',
+            reason: 'server',
+            done: 0,
+            total: 9_000_000,
+            message: 'HTTP 503',
+          },
+        },
+      });
+      const line = screen.getByText('Could not download the check.');
+      expect(line.getAttribute('title')).toBe(
+        'The model server did not deliver this model. Try again later.',
+      );
+      await user.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(start.download).toHaveBeenCalledExactlyOnceWith('localsr_diagnosis_v1');
+    });
+
+    it('once it has arrived, the photo is checked without a second click', async () => {
+      const user = userEvent.setup();
+      const start = props(missingPlan());
+      let arrived: () => void = () => {};
+      start.download.mockImplementation(() => new Promise<void>((resolve) => (arrived = resolve)));
+      const view = render(SuggestionRows, start);
+      await user.click(screen.getByRole('button', { name: /Check this photo · .* download/ }));
+      expect(screen.getByText('Waiting to download…')).toBeTruthy();
+      await view.rerender({ downloads: status({ progress: 40 }) });
+      expect(screen.getByText('Downloading the check… 40 %')).toBeTruthy();
+      // The model landed: the host's plan now says not checked.
+      await view.rerender({
+        downloads: new Map(),
+        snapshot: {
+          ...start.snapshot,
+          runtime: {
+            ...start.snapshot.runtime,
+            autopilot: plan({ plan_id: 'p2', check: 'not_checked' }),
+          },
+        },
+      });
+      expect(screen.getByText('Checking this photo…')).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Check this photo' })).toBeNull();
+      arrived();
+      await waitFor(() => expect(start.check).toHaveBeenCalledExactlyOnceWith('a'));
+      expect(screen.queryByRole('button', { name: 'Check this photo' })).toBeNull();
+    });
+
+    it('waits for a click when a job has started meanwhile, or the download was cancelled', async () => {
+      const user = userEvent.setup();
+      const start = props(missingPlan());
+      let arrived: () => void = () => {};
+      start.download.mockImplementation(() => new Promise<void>((resolve) => (arrived = resolve)));
+      const view = render(SuggestionRows, start);
+      await user.click(screen.getByRole('button', { name: /Check this photo · .* download/ }));
+      await view.rerender({
+        locked: true,
+        snapshot: {
+          ...start.snapshot,
+          runtime: {
+            ...start.snapshot.runtime,
+            autopilot: plan({ plan_id: 'p2', check: 'not_checked' }),
+          },
+        },
+      });
+      arrived();
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Check this photo' })).toBeTruthy(),
+      );
+      expect(start.check).not.toHaveBeenCalled();
+    });
+
+    it('does not repeat the host sentence when a check is asked while the model is missing', async () => {
+      const user = userEvent.setup();
+      const start = props(plan());
+      start.check.mockRejectedValue(new Error("Download the photo check's model first."));
+      render(SuggestionRows, start);
+      await user.click(screen.getByRole('button', { name: 'Check this photo' }));
+      await waitFor(() => expect(start.check).toHaveBeenCalled());
+      expect(screen.queryByText(/Download the photo check/)).toBeNull();
+    });
   });
 });

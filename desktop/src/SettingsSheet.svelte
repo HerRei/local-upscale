@@ -87,13 +87,18 @@
 
   $: activeUpdateStatus = updateStatus ?? $updateState;
   $: storeBuild = Boolean(activeUpdateStatus.managed_by_store);
+  // A switch left on by another engine stays reachable, so it can be turned off. Once the page is
+  // open the section stays, also after the switch went off.
+  let labsKept = false;
+  $: if (section === 'labs' && (suggestionsAvailable || settings.suggestions)) labsKept = true;
+  $: labsShown = suggestionsAvailable || Boolean(settings.suggestions) || labsKept;
   $: sections = [
     { id: 'general' as const, label: 'General' },
     { id: 'appearance' as const, label: 'Appearance' },
     { id: 'performance' as const, label: 'Performance' },
     { id: 'storage' as const, label: 'Storage' },
     { id: 'privacy' as const, label: storeBuild ? 'Privacy' : 'Privacy & updates' },
-    ...(suggestionsAvailable ? [{ id: 'labs' as const, label: 'Labs' }] : []),
+    ...(labsShown ? [{ id: 'labs' as const, label: 'Labs' }] : []),
   ];
 
   $: hardwareGroups = groupedHardware(hardwareChoices(capabilities));
@@ -1006,14 +1011,14 @@
               on:change={(event) => setPreference('crash_reports', event.currentTarget.checked)}
             />
           </div>
-        {:else if section === 'labs' && suggestionsAvailable}
+        {:else if section === 'labs' && labsShown}
           <h3 class="settings-section-heading">Labs</h3>
           <div class="setting-row">
             <div class="setting-copy">
               <label class="setting-label" for="settings-suggestions">Suggestions</label>
               <p class="setting-desc" id="settings-suggestions-desc">
-                Checks a photo for clear noise and JPEG damage and suggests a fix. Nothing is
-                changed until you press Use. The check runs on this computer.
+                Checks a photo for noise and JPEG compression when you ask, and suggests one fix.
+                Nothing changes until you press Use.
               </p>
             </div>
             <input

@@ -1,50 +1,33 @@
 /**
- * What the window says about Suggestions (docs/design/autopilot.md, 4.1, 7.6 and 8.3): the host
- * sends a state, reason codes and numbers; this turns them into the two lines `Found` and
- * `Suggested` and their buttons. Wording that section 4.1 spells out is quoted from it; wording it
- * does not give is in `PROVISIONAL` and waits for the designer.
+ * What the window says about Suggestions (docs/design/autopilot.md, 4.1, 7.6 and 8.3, and the
+ * strings of docs/design/autopilot-window-copy.md): the host sends a state, reason codes and
+ * numbers; this turns them into the lines `Found` and `Suggested` and their buttons.
  */
 import { strengthLabel } from './fixRows';
-import { FIX_LABELS } from './steps';
+import { FIX_LABELS, STEPS } from './steps';
 import type { AutopilotFinding, AutopilotPlan, AutopilotReason } from './types';
 import type { FixKind } from './types';
 
-/** Wording 4.1 does not give. Each entry is a plain statement of the fact until it is designed. */
-export const PROVISIONAL = {
-  /** `Not offered: <reason>` for each reason the host names (7.6). */
-  notOffered: {
-    no_photo: 'no photo is open',
-    several_photos: 'several photos are selected',
-    video: 'it is a video',
-    not_ready: 'the photo is still loading',
-    hdr: 'HDR photos are not checked',
-    too_small: 'the photo is too small',
-    edit: 'Edit is chosen',
-    task: 'this task is not checked',
-    not_photo: 'Content is not Photo',
-    quality: 'Quality is not Quick or Best',
-    main_model: 'this upscaler was not measured',
-    engine: 'this engine cannot check photos',
-  } as Record<string, string>,
-  /** `Not offered: Not measured at 3×`, named in 4.1's table for 3×. */
-  size: (scale: number) => `Not measured at ${scale}×`,
-  /** Why a checked photo gets no suggestion with the settings as they are. */
-  notSuggested: {
-    other_steps: 'another step is ticked',
-    two_fixes: 'two fixes are ticked',
-    upscaler_not_measured: 'this upscaler was not measured',
-    size: 'this size was not measured',
-    busy: 'the queue is running',
-  } as Record<string, string>,
-  /** `Found` when the finding is not one of the two named levels. */
-  also: (words: string) => `${words} was found too`,
-  /** The verb of the exact change when its row is already ticked. */
-  change: 'Change',
-} as const;
+/** The sentence the host refuses `Use` with when the photo or the settings changed (`CHANGED`). */
+export const CHANGED_SENTENCE = 'The photo or the settings changed.';
+/** The sentence the host refuses a check with while the check's own model is missing. */
+export const MODEL_MISSING_SENTENCE = "Download the photo check's model first.";
 
-const LEVEL_WORDS: Record<string, string> = { slight: 'Slight', clear: 'Clear', strong: 'Strong' };
+/** The `?` of every `Not offered` line. */
+const NOT_OFFERED_TIP =
+  'Suggestions were measured for one photo at a time, with Content on Photo, Quality on Quick or Best, at Same size, 2× and 4×, and with the upscaler the Quality picks.';
 
-/** A finding in words (4.1, rule 2): levels are Slight, Clear and Strong; JPEG damage never shows a quality number. */
+const LEVEL_WORDS: Record<string, string> = {
+  slight: 'slight',
+  clear: 'Visible',
+  strong: 'Strong',
+};
+
+function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** A finding in words (4.1, rule 2): levels are slight, Visible and Strong; JPEG damage never shows a quality number. */
 export function findingWords(finding: Pick<AutopilotFinding, 'defect' | 'level'>): string {
   const level = LEVEL_WORDS[finding.level];
   if (!level) return '';
@@ -65,26 +48,42 @@ function fixLabel(fix: string): string {
   return FIX_LABELS[fix as FixKind] ?? fix;
 }
 
+/** The label of the row or step a reason names (a step id, a fix kind or `faces`). */
+function stepLabel(name: unknown): string {
+  const step = STEPS.find((entry) => entry.id === name || entry.fix_kind === name);
+  return step?.label ?? 'another step';
+}
+
 /** One sentence of evidence per finding, for the `?` (4.1, rule 2). */
 export function evidenceSentences(
   findings: readonly AutopilotFinding[],
   placesChecked: number,
 ): string[] {
   const out: string[] = [];
-  const places = placesChecked > 0 ? ` of ${placesChecked} places checked` : '';
+  const places = (count: number) =>
+    placesChecked > 0 ? `${count} of ${placesChecked} places checked` : `${count} places`;
   for (const finding of confident(findings)) {
     const evidence = finding.evidence;
     if (finding.defect === 'noise') {
-      if (typeof evidence.iso === 'number') out.push(`ISO ${evidence.iso} in the file`);
+      if (typeof evidence.iso === 'number') out.push(`ISO ${evidence.iso} in the file.`);
       if (typeof evidence.crops_over === 'number' && evidence.crops_over > 0)
-        out.push(`Noise in ${evidence.crops_over}${places}`);
+        out.push(`Noise in ${places(evidence.crops_over)}.`);
     } else if (finding.defect === 'jpeg') {
       if (typeof evidence.grid_crops === 'number' && evidence.grid_crops > 0)
-        out.push(`Blocks along the 8-pixel grid in ${evidence.grid_crops}${places}`);
+        out.push(`Blocks along the 8-pixel grid in ${places(evidence.grid_crops)}.`);
     }
   }
   return out;
 }
+
+/** Where the check's own model is in its download (the copy's section 6). */
+export type CheckDownload =
+  | { phase: 'waiting' }
+  | { phase: 'downloading'; percent: number }
+  | { phase: 'verifying' }
+  /** The model arrived; the photo is checked without a second click. */
+  | { phase: 'done' }
+  | { phase: 'failed'; message: string };
 
 export interface SuggestionContext {
   /** The fix rows now ticked, with their model and strength. */
@@ -99,9 +98,11 @@ export interface SuggestionContext {
   qualityName: string;
   formatBytes: (bytes: number) => string;
   formatTime: (seconds: number) => string;
+  /** The download of the check's model, when one was asked for or is running. */
+  download?: CheckDownload;
 }
 
-export type FoundAction = 'check' | 'retry' | 'download';
+export type FoundAction = 'check' | 'retry' | 'download' | 'cancel' | 'retry_download';
 
 export interface FoundRow {
   text: string;
@@ -109,6 +110,8 @@ export interface FoundRow {
   action?: { kind: FoundAction; label: string };
   /** The explanation behind `?`, empty when there is none. */
   tip: string;
+  /** The technical message behind the text, for its `title`. */
+  title?: string;
 }
 
 export interface SuggestedRow {
@@ -139,40 +142,172 @@ export interface SuggestionView {
   suggested?: SuggestedRow | SuggestedNote;
 }
 
-function reasonText(reason: AutopilotReason, table: Record<string, string>): string {
-  if (reason.code === 'size') return PROVISIONAL.size(Number(reason.args.scale));
-  return table[reason.code] ?? reason.code.replaceAll('_', ' ');
+/** The value after `Not offered: `, for the settings the check does not cover. */
+function notOffered(reason: AutopilotReason, context: SuggestionContext): string {
+  const args = reason.args;
+  switch (reason.code) {
+    case 'several_photos':
+      return `${Number(args.count)} photos selected`;
+    case 'video':
+      return 'photos only';
+    case 'hdr':
+      return 'HDR photo';
+    case 'too_small':
+      return `under ${Number(args.minimum)} px`;
+    case 'task':
+      return 'only in Upscale & restore';
+    case 'not_photo':
+      return `Content is ${capital(String(args.content ?? ''))}`.trim();
+    case 'quality':
+      return 'only at Quick or Best';
+    case 'size':
+      return `not measured at ${Number(args.scale)}×`;
+    case 'main_model':
+      return args.model_id === 'custom'
+        ? 'not measured with your own file'
+        : `not measured with ${context.modelName(String(args.model_id ?? ''))}`;
+    default:
+      return reason.code.replaceAll('_', ' ');
+  }
 }
+
+/** The reason a checked photo gets no suggestion, as `Suggested` shows it. */
+function notSuggested(reason: AutopilotReason, context: SuggestionContext): string | undefined {
+  const args = reason.args;
+  switch (reason.code) {
+    case 'other_steps':
+      return `Not suggested: not measured with ${stepLabel(args.step)}`;
+    case 'two_fixes':
+      return 'Not suggested: not measured with two fixes';
+    case 'upscaler_not_measured':
+      return `Not suggested: not measured with ${context.modelName(String(args.model_id ?? ''))}`;
+    case 'size':
+      return `Not suggested: not measured at ${Number(args.scale)}×`;
+    case 'busy':
+      return 'Available when the job finishes.';
+    default:
+      return undefined;
+  }
+}
+
+const NOT_SUGGESTED_CODES = new Set(['other_steps', 'two_fixes', 'upscaler_not_measured', 'size']);
 
 /** The change a plan would make, as 4.1 writes it: `Tick Noise · NAFNet SIDD Width64 · Full`. */
 function changeLine(plan: AutopilotPlan, context: SuggestionContext): string {
   const change = plan.change;
   if (!change) return '';
-  const verb = context.ticked.has(change.fix) ? PROVISIONAL.change : 'Tick';
-  return [
-    `${verb} ${fixLabel(change.fix)}`,
-    context.modelName(change.model_id),
-    strengthLabel(change.strength),
-  ].join(' · ');
+  const row = fixLabel(change.fix);
+  const model = context.modelName(change.model_id);
+  const strength = strengthLabel(change.strength);
+  return context.ticked.has(change.fix)
+    ? `Change ${row} to ${model} · ${strength}`
+    : `Tick ${row} · ${model} · ${strength}`;
 }
 
 function costLine(plan: AutopilotPlan, context: SuggestionContext): string {
   const parts: string[] = [];
-  if (context.addedSeconds !== undefined && context.addedSeconds > 0) {
-    parts.push(`adds ${context.formatTime(context.addedSeconds).replace('≈ ', 'about ')}`);
+  if (context.addedSeconds !== undefined) {
+    parts.push(
+      context.addedSeconds > 0
+        ? `adds ${context.formatTime(context.addedSeconds).replace('≈ ', 'about ')}`
+        : 'no extra time',
+    );
   }
   if (plan.download_bytes > 0) parts.push(`${context.formatBytes(plan.download_bytes)} download`);
   return parts.join(' · ');
 }
 
+/** The findings that lead to a suggestion, noise first, joined with ` · `. */
 function foundWords(plan: AutopilotPlan): string {
-  const words = confident(plan.findings).map(findingWords);
-  return words.join(', ');
+  const found = confident(plan.findings);
+  found.sort((left, right) => Number(right.defect === 'noise') - Number(left.defect === 'noise'));
+  return found.map(findingWords).join(' · ');
+}
+
+/** The sentences behind the `?` beside `Found` of a checked photo, in the copy's order. */
+function checkedTip(plan: AutopilotPlan, context: SuggestionContext): string {
+  const sentences = evidenceSentences(plan.findings, plan.regions.length);
+  const change = plan.change;
+  const row = change ? fixLabel(change.fix) : '';
+  if (change) {
+    const other = plan.notes.find((note) => note.code === 'also_found');
+    if (other) {
+      const words = findingWords({
+        defect: String(other.args.defect),
+        level: String(other.args.level) as AutopilotFinding['level'],
+      });
+      if (words)
+        sentences.push(
+          `${capital(words)} was found too. One fix is suggested at a time, and ${row} measured better.`,
+        );
+    }
+  }
+  if (change && plan.state === 'suggest') {
+    const verb = context.ticked.has(change.fix) ? 'changes' : 'ticks';
+    const joiner = verb === 'changes' ? 'to' : 'with';
+    sentences.push(
+      `Use ${verb} ${row} ${joiner} ${context.modelName(change.model_id)} at ${strengthLabel(change.strength)} strength. Nothing else changes.`,
+    );
+    if (context.addedSeconds === undefined)
+      sentences.push('No time is shown because this model has not been timed on this computer.');
+  }
+  if (plan.state === 'nothing_at_quality') {
+    const why = String(plan.reason.args.why ?? '');
+    if (why === 'chance') sentences.push('A fix was not likely enough to help.');
+    else if (why === 'time')
+      sentences.push(`A fix would add more time than ${context.qualityName} is meant to take.`);
+    else if (why === 'not_measured') sentences.push('No fix was measured for this finding.');
+  }
+  if (plan.state === 'none' && NOT_SUGGESTED_CODES.has(plan.reason.code)) {
+    sentences.push(
+      `A suggestion is made with at most one fix ticked, no other step, and the upscaler ${context.qualityName} picks.`,
+    );
+  }
+  return sentences.join(' ');
+}
+
+/** `Found` while the check's model is missing, being fetched, or just arrived (section 6). */
+function downloadRow(plan: AutopilotPlan, context: SuggestionContext): FoundRow {
+  const download = context.download;
+  switch (download?.phase) {
+    case 'waiting':
+      return {
+        text: 'Waiting to download…',
+        action: { kind: 'cancel', label: 'Cancel' },
+        tip: '',
+      };
+    case 'downloading':
+      return {
+        text: `Downloading the check… ${download.percent} %`,
+        action: { kind: 'cancel', label: 'Cancel' },
+        tip: '',
+      };
+    case 'verifying':
+      return { text: 'Verifying…', tip: '' };
+    case 'done':
+      return { text: 'Checking this photo…', tip: '' };
+    case 'failed':
+      return {
+        text: 'Could not download the check.',
+        action: { kind: 'retry_download', label: 'Try again' },
+        title: download.message,
+        tip: '',
+      };
+    default:
+      return {
+        text: '',
+        action: {
+          kind: 'download',
+          label: `Check this photo · ${context.formatBytes(plan.download_bytes)} download`,
+        },
+        tip: '',
+      };
+  }
 }
 
 /**
- * The rows for the photo the plan is about. `null` when Suggestions are off (no plan) or the plan
- * has nothing to say (no photo is open).
+ * The rows for the photo the plan is about. `null` when Suggestions are off (no plan) or there is
+ * nothing to say: no photo open, the photo still being read, or Edit.
  */
 export function suggestionView(
   plan: AutopilotPlan | undefined,
@@ -180,7 +315,7 @@ export function suggestionView(
 ): SuggestionView | null {
   if (!plan) return null;
   const code = plan.reason.code;
-  if (plan.check === 'not_offered' && code === 'no_photo') return null;
+  if (plan.check === 'not_offered' && ['no_photo', 'not_ready', 'edit'].includes(code)) return null;
 
   const applied = plan.applied;
   const appliedElsewhere =
@@ -199,21 +334,16 @@ export function suggestionView(
   switch (plan.check) {
     case 'not_offered':
       return view({
-        text: `Not offered: ${reasonText(plan.reason, PROVISIONAL.notOffered)}`,
-        tip: '',
+        text: `Not offered: ${notOffered(plan.reason, context)}`,
+        tip: NOT_OFFERED_TIP,
       });
     case 'unavailable':
-      return view({ text: `Not offered: ${PROVISIONAL.notOffered.engine}`, tip: '' });
+      return view({ text: 'This engine cannot check photos. Update LocalSR.', tip: '' });
     case 'model_missing':
-      return view({
-        text: '',
-        action: {
-          kind: 'download',
-          label: `Check this photo · ${context.formatBytes(plan.download_bytes)} download`,
-        },
-        tip: '',
-      });
+      return view(downloadRow(plan, context));
     case 'not_checked':
+      // The check's model has just arrived: this photo is checked without a second click.
+      if (context.download?.phase === 'done') return view(downloadRow(plan, context));
       return view({ text: '', action: { kind: 'check', label: 'Check this photo' }, tip: '' });
     case 'checking':
       return view({ text: 'Checking this photo…', tip: '' });
@@ -226,6 +356,7 @@ export function suggestionView(
       return view({
         text: 'Could not check this photo.',
         action: { kind: 'retry', label: 'Try again' },
+        title: String(plan.reason.args.message ?? '') || undefined,
         tip: '',
       });
     default:
@@ -234,23 +365,14 @@ export function suggestionView(
 
   // Checked.
   const words = foundWords(plan);
-  if (!words) return view({ text: 'No confident finding', tip: '' });
-  const evidence = evidenceSentences(plan.findings, plan.regions.length);
-  const noted = plan.notes
-    .filter((note) => note.code === 'also_found')
-    .map((note) =>
-      PROVISIONAL.also(
-        findingWords({ defect: String(note.args.defect), level: String(note.args.level) as never }),
-      ),
-    );
-  const change = plan.change;
-  const doing = change
-    ? `Ticking ${fixLabel(change.fix)} runs ${context.modelName(change.model_id)} at ${strengthLabel(change.strength)} strength`
-    : '';
-  const found: FoundRow = {
-    text: words,
-    tip: [...evidence, ...noted, doing].filter(Boolean).join('. '),
-  };
+  if (!words) {
+    const places = plan.regions.length;
+    return view({
+      text: 'No confident finding',
+      tip: `${places > 0 ? `Checked ${places} places` : 'Checked the photo'} for noise and JPEG compression. Blur, low light and other damage are not checked yet.`,
+    });
+  }
+  const found: FoundRow = { text: words, tip: checkedTip(plan, context) };
 
   switch (plan.state) {
     case 'suggest':
@@ -273,8 +395,8 @@ export function suggestionView(
       return view(found, { text, undo: false });
     }
     default: {
-      const why = PROVISIONAL.notSuggested[code];
-      return view(found, why ? { text: `Not suggested: ${why}`, undo: false } : undefined);
+      const text = notSuggested(plan.reason, context);
+      return view(found, text ? { text, undo: false } : undefined);
     }
   }
 }

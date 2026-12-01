@@ -225,6 +225,8 @@ export interface Scenario {
     reject?: string;
     fail?: boolean;
     modelMissing?: number;
+    /** `use_suggestion` is refused as if the photo or the settings had changed. */
+    refuseUse?: boolean;
     delayMs?: number;
     /** The seconds the plan's change adds. */
     seconds?: number;
@@ -1345,16 +1347,35 @@ function hostScript(scenario: Scenario): void {
       return selected.length
         ? refuse('several_photos', { count: selected.length })
         : refuse('no_photo');
+    if (settings.task === 'edit') return refuse('edit');
     if (settings.content === 'illustration')
       return refuse('not_photo', { content: 'illustration' });
     if (settings.output_scale === 3 && settings.task !== 'denoise')
       return refuse('size', { scale: 3 });
     if (config.modelMissing) {
-      plan.check = 'model_missing';
-      plan.download_bytes = config.modelMissing;
-      plan.reason = { code: 'model_missing', args: { model_id: 'localsr_diagnosis_v1' } };
-      plan.plan_id = 'ap-model-missing';
-      return plan;
+      // The check's own model is a catalog entry that downloads like any other.
+      let model: Json = snapshot.catalog.models.find(
+        (entry: Json) => entry.model_id === 'localsr_diagnosis_v1',
+      );
+      if (!model) {
+        model = {
+          ...structuredClone(snapshot.catalog.models[0]),
+          model_id: 'localsr_diagnosis_v1',
+          name: 'Photo check',
+          installed: false,
+          size_bytes: config.modelMissing,
+          automated_download_allowed: true,
+          terms_acceptance_required: false,
+        };
+        snapshot.catalog.models.push(model);
+      }
+      if (!model.installed) {
+        plan.check = 'model_missing';
+        plan.download_bytes = config.modelMissing;
+        plan.reason = { code: 'model_missing', args: { model_id: 'localsr_diagnosis_v1' } };
+        plan.plan_id = 'ap-model-missing';
+        return plan;
+      }
     }
     const phase = suggestion.phase.get(plan.media_id);
     plan.applied = suggestion.applied
@@ -1422,8 +1443,14 @@ function hostScript(scenario: Scenario): void {
   }
   function useSuggestion(planId: string): void {
     const plan = autopilotPlan();
-    if (!plan || plan.plan_id !== planId || plan.state !== 'suggest' || !plan.change)
-      throw new Error('The photo or the settings changed. Check again.');
+    if (
+      scenario.suggestions?.refuseUse ||
+      !plan ||
+      plan.plan_id !== planId ||
+      plan.state !== 'suggest' ||
+      !plan.change
+    )
+      throw new Error('The photo or the settings changed.');
     const settings = snapshot!.settings;
     const stages: Json[] = (settings.fix_stages ??= []);
     const found = stages.find((stage: Json) => stage.fix === plan.change.fix);

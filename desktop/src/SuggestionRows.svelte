@@ -4,13 +4,20 @@
    * check saw, and `Suggested`, the one change it would make, with `Use`. A finding or a suggestion
    * changes nothing by itself; only `Use` does.
    */
+  import { tick } from 'svelte';
   import HelpTip from './HelpTip.svelte';
-  import { suggestionView } from './lib/autopilot';
+  import {
+    CHANGED_SENTENCE,
+    MODEL_MISSING_SENTENCE,
+    suggestionView,
+    type CheckDownload,
+  } from './lib/autopilot';
+  import { downloadFailureText, type DownloadFailure } from './lib/downloadProgress';
   import { formatBytes, formatRoughDuration } from './lib/format';
   import { modelTime, NO_SPEEDS, type ModelSpeedsAnswer, type SpeedEntry } from './lib/modelTime';
   import { displayName } from './lib/plan';
   import { strengthOf } from './lib/fixRows';
-  import type { AppSnapshot, MediaItem, UiSettings } from './lib/types';
+  import type { AppSnapshot, MediaItem, ModelDownloadStatus, UiSettings } from './lib/types';
 
   export let snapshot: AppSnapshot;
   export let settings: UiSettings;
@@ -20,13 +27,23 @@
   export let locked = false;
   export let lockedTitle = '';
   export let check: (mediaId: string) => Promise<void>;
-  export let download: (modelId: string) => void;
+  /** Downloads the check's model; settles when the download has ended, however it ended. */
+  export let download: (modelId: string) => Promise<void>;
+  export let cancelDownload: (modelId: string) => Promise<void> = async () => {};
+  /** The downloads running now, and what the failed ones said, by model id. */
+  export let downloads: Map<string, ModelDownloadStatus> = new Map();
+  export let downloadFailures: Record<string, DownloadFailure> = {};
   export let use: (planId: string) => Promise<void>;
   export let undo: () => Promise<void>;
   /** This computer's measured speeds, for the time a change adds. */
   export let loadSpeeds: (device: string) => Promise<ModelSpeedsAnswer> = async () => NO_SPEEDS;
 
-  let error = '';
+  /** What a refused or failed request said; `where` is the row it belongs under. */
+  let problem: {
+    where: 'check' | 'use' | 'undo';
+    message: string;
+    retry: () => Promise<void>;
+  } | null = null;
   let speeds: ModelSpeedsAnswer = NO_SPEEDS;
   let speedKey = '';
 
@@ -40,7 +57,73 @@
   let seenPlan = '';
   $: if ((plan?.plan_id ?? '') !== seenPlan) {
     seenPlan = plan?.plan_id ?? '';
-    error = '';
+    problem = null;
+  }
+
+  // The first click on `Check this photo · … download` asks for the model and, once it has
+  // arrived, for the check of that photo: the click already said so.
+  let asked: { token: number; modelId: string; mediaId: string } | null = null;
+  /** The download was seen running, and the check has been asked for. */
+  let sawDownload = false;
+  let checkAsked = false;
+  let askToken = 0;
+  $: checkModelId =
+    plan?.check === 'model_missing'
+      ? String(plan.reason.args.model_id ?? '')
+      : (asked?.modelId ?? '');
+  $: entry = downloads.get(checkModelId);
+  $: failure = downloadFailures[checkModelId];
+  $: if (asked && entry) sawDownload = true;
+  // Another photo: the click no longer applies. Once the check is under way it has done its part.
+  $: if (asked && plan && plan.media_id !== asked.mediaId) asked = null;
+  $: if (asked && checkAsked && plan && plan.check !== 'not_checked') asked = null;
+  $: checkDownload = ((): CheckDownload | undefined => {
+    if (failure) return { phase: 'failed', message: downloadFailureText(failure, false).detail };
+    if (entry) {
+      if (entry.status === 'queued') return { phase: 'waiting' };
+      if (entry.phase === 'verifying') return { phase: 'verifying' };
+      return { phase: 'downloading', percent: Math.round(entry.progress) };
+    }
+    if (asked) return sawDownload || checkAsked ? { phase: 'done' } : { phase: 'waiting' };
+    return undefined;
+  })();
+
+  async function startDownload(modelId: string): Promise<void> {
+    const mediaId = plan?.media_id ?? '';
+    askToken += 1;
+    const mine = askToken;
+    sawDownload = false;
+    checkAsked = false;
+    asked = { token: mine, modelId, mediaId };
+    try {
+      await download(modelId);
+    } catch {
+      /* the failure is shown by its own row */
+    }
+    await tick();
+    if (!asked || asked.token !== mine) return;
+    const ready =
+      plan?.check === 'not_checked' &&
+      plan.media_id === mediaId &&
+      selectedMedia?.id === mediaId &&
+      !locked;
+    if (!ready) {
+      asked = null;
+      return;
+    }
+    checkAsked = true;
+    await run('check', () => check(mediaId));
+    if (problem && asked?.token === mine) asked = null;
+  }
+
+  async function stopDownload(modelId: string): Promise<void> {
+    askToken += 1;
+    asked = null;
+    try {
+      await cancelDownload(modelId);
+    } catch {
+      /* it was gone already */
+    }
   }
 
   async function askSpeeds(key: string): Promise<void> {
@@ -94,17 +177,29 @@
     qualityName,
     formatBytes,
     formatTime: formatRoughDuration,
+    download: checkDownload,
   });
 
   $: suggested = view?.suggested;
+  $: refused = problem?.where === 'use' && problem.message === CHANGED_SENTENCE;
 
-  async function run(task: () => Promise<void>): Promise<void> {
-    error = '';
+  async function run(where: 'check' | 'use' | 'undo', task: () => Promise<void>): Promise<void> {
+    problem = null;
     try {
       await task();
     } catch (failure) {
-      error = failure instanceof Error ? failure.message : String(failure);
+      const message = failure instanceof Error ? failure.message : String(failure);
+      // The row already offers the download: the host's sentence would say it twice.
+      if (where === 'check' && message === MODEL_MISSING_SENTENCE) return;
+      problem = { where, message, retry: () => run(where, task) };
     }
+  }
+
+  function foundAction(kind: string): void {
+    if (kind === 'download') void startDownload(checkModelId);
+    else if (kind === 'retry_download') void startDownload(checkModelId);
+    else if (kind === 'cancel') void stopDownload(checkModelId);
+    else void run('check', () => check(plan?.media_id ?? ''));
   }
 </script>
 
@@ -119,7 +214,7 @@
             class="link-button"
             disabled={locked}
             title={locked ? lockedTitle : undefined}
-            on:click={() => void run(undo)}>Undo</button
+            on:click={() => void run('undo', undo)}>Undo</button
           >
         </div>
       </div>
@@ -131,24 +226,24 @@
             text={view.found.tip}
           />{/if}
       </div>
-      <div class="suggestion-line">
-        {#if view.found.text}<span class="suggestion-text">{view.found.text}</span>{/if}
+      <div class="suggestion-line" role={view.found.title ? 'status' : undefined}>
+        {#if view.found.text}<span class="suggestion-text" title={view.found.title}
+            >{view.found.text}</span
+          >{/if}
         {#if view.found.action}
           <button
             type="button"
             class="link-button suggestion-action"
-            on:click={() =>
-              view?.found.action?.kind === 'download'
-                ? download(String(plan?.reason.args.model_id ?? ''))
-                : void run(() => check(plan?.media_id ?? ''))}>{view.found.action.label}</button
+            on:click={() => foundAction(view?.found.action?.kind ?? 'check')}
+            >{view.found.action.label}</button
           >
         {/if}
       </div>
     </div>
-    {#if error}
-      <div class="panel-row suggestion-error" role="alert">
+    {#if problem?.where === 'check'}
+      <div class="panel-row suggestion-error" role="status">
         <div class="panel-key"></div>
-        <div class="suggestion-line"><span class="suggestion-text">{error}</span></div>
+        <div class="suggestion-line"><span class="suggestion-text">{problem.message}</span></div>
       </div>
     {/if}
     {#if suggested}
@@ -164,7 +259,7 @@
                 class="button compact primary"
                 disabled={locked}
                 title={locked ? lockedTitle : undefined}
-                on:click={() => void run(() => use(plan?.plan_id ?? ''))}>Use</button
+                on:click={() => void run('use', () => use(plan?.plan_id ?? ''))}>Use</button
               >
             </div>
           {:else}
@@ -175,9 +270,28 @@
                   class="link-button"
                   disabled={locked}
                   title={locked ? lockedTitle : undefined}
-                  on:click={() => void run(undo)}>Undo</button
+                  on:click={() => void run('undo', undo)}>Undo</button
                 >{/if}
             </div>
+          {/if}
+        </div>
+      </div>
+    {/if}
+    {#if problem && problem.where !== 'check'}
+      <div class="panel-row suggestion-error" role="status">
+        <div class="panel-key"></div>
+        <div class="suggestion-line">
+          {#if refused}
+            <span class="suggestion-text suggestion-refused"
+              >Not used: the photo or the settings changed.</span
+            >
+          {:else}
+            <span class="suggestion-text" title={problem.message}
+              >{problem.where === 'use' ? 'Could not use the suggestion.' : 'Could not undo.'}</span
+            >
+            <button type="button" class="link-button" on:click={() => void problem?.retry()}
+              >Try again</button
+            >
           {/if}
         </div>
       </div>
@@ -223,7 +337,8 @@
   .suggestion-suggested {
     align-items: start;
   }
-  .suggestion-other .suggestion-text {
+  .suggestion-other .suggestion-text,
+  .suggestion-refused {
     color: var(--secondary);
   }
 </style>

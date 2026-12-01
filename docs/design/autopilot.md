@@ -217,7 +217,10 @@ if it still is what the user saw:
 
 - the plan belongs to the selected photo, and that file is unchanged (file identity);
 - the settings it was computed from are the current ones (a settings revision counter);
-- otherwise it refuses: `The photo or the settings changed. Check again.`
+- otherwise it refuses: `The photo or the settings changed.` The window shows it under `Suggested` as
+  `Not used: the photo or the settings changed.`, with no instruction: the row recomputes by itself
+  when the settings change and shows `Check this photo` by itself when the file changed
+  (`autopilot-window-copy.md`, section 7).
 
 What is written, per field, and what wins over what:
 

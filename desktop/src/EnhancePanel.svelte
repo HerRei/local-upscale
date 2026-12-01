@@ -146,6 +146,7 @@
     openSettings,
     refreshCapabilities,
     checkPhoto,
+    cancelCheckDownload,
     useSuggestion,
     undoSuggestion,
     loadSpeeds,
@@ -193,6 +194,7 @@
     changedPicks,
     activeDevice,
     downloadMap,
+    downloadFailures,
     canOpenTrials,
     canTryOthers,
     customModelNeedsOptIn,
@@ -1002,10 +1004,13 @@
                 locked={settingsLocked}
                 {lockedTitle}
                 check={checkPhoto}
-                download={(modelId) => {
+                download={async (modelId) => {
                   const target = snapshot.catalog.models.find((m) => m.model_id === modelId);
-                  if (target) void runDownload(target);
+                  if (target) await runDownload(target);
                 }}
+                cancelDownload={cancelCheckDownload}
+                downloads={downloadMap}
+                {downloadFailures}
                 use={useSuggestion}
                 undo={undoSuggestion}
                 {loadSpeeds}
