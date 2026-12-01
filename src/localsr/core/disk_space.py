@@ -136,6 +136,19 @@ def require_room(
             raise _refusal(folder, need, volume)
 
 
+def low_step_room(
+    folder: str | os.PathLike,
+    *,
+    lookup: Callable[[str | os.PathLike], Volume] | None = None,
+) -> bool:
+    """Whether ``folder``'s volume has less than ``OTHER_RESERVE`` (1 GB) above its reserve."""
+    try:
+        volume = (lookup or volume_of)(folder)
+    except OSError:
+        return False
+    return volume.free - reserve_for(volume) < OTHER_RESERVE
+
+
 def encoded_bound(
     fmt: str, width: int, height: int, alpha: bool = False, bit_depth: int = 8
 ) -> int:

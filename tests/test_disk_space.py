@@ -460,3 +460,49 @@ def test_a_route_the_engine_gave_up_is_a_note_on_the_finished_result(tmp_path):
     # An engine without notes (a fake, an older backend) adds none.
     del runner.engine.take_notes
     assert runner._take_engine_notes() == []
+
+
+def test_low_step_room_judges_headroom_above_the_volume_reserve(tmp_path, monkeypatch):
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(1, 8_999_999_999, 500 * GB, system=True)
+        )
+        is True
+    )
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(1, 9_000_000_000, 500 * GB, system=True)
+        )
+        is False
+    )
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(2, 1_999_999_999, 500 * GB, system=False)
+        )
+        is True
+    )
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(2, 2_000_000_000, 500 * GB, system=False)
+        )
+        is False
+    )
+
+    monkeypatch.setenv("LOCALSR_DISK_RESERVE_BYTES", "0")
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(1, 999_999_999, 500 * GB, system=True)
+        )
+        is True
+    )
+    assert (
+        disk_space.low_step_room(
+            tmp_path, lookup=lambda _p: Volume(1, 1_000_000_000, 500 * GB, system=True)
+        )
+        is False
+    )
+
+    def fail_lookup(_p):
+        raise OSError("unreadable")
+
+    assert disk_space.low_step_room(tmp_path, lookup=fail_lookup) is False

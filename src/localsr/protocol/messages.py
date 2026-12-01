@@ -84,7 +84,7 @@ class JobRequest:
     output_bit_depth: int = 8
     # Each step before the main model sends its picture at this size (stage_results).
     stage_picture_max_dimension: int | None = None
-    # A folder for each step's full-size picture, as <stage_index>.png (stage_results).
+    # A folder for each step's full-size picture, as <stage_index>.png (or .jpg when disk is low) (stage_results).
     stage_results_directory: str | None = None
 
     def to_json(self) -> str:
@@ -339,7 +339,7 @@ class StageResult:
     preview_height: int = 0
     image_path: str = ""
     # Other pictures the step made to choose from (Remove objects' generative variations):
-    # {"seed": n} and, when the job keeps step pictures, "image_path" (<stage_index>-v<n>.png).
+    # {"seed": n} and, when the job keeps step pictures, "image_path" (<stage_index>-v<n>.png or .jpg).
     # The step's own picture is the first variation; running the job again with a seed
     # reproduces that variation.
     variations: list[dict] = field(default_factory=list)
