@@ -415,3 +415,33 @@ test('Find marks: the popover is inside the window and the bar keeps ? and Done 
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(view.width);
 });
+
+test('Find marks: an erase stroke takes a found mark off at once, and the outline is drawn at 100 % and above', async ({
+  page,
+}) => {
+  const { bar } = await dustBar(page);
+  await trigger(page).click();
+  await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+  await expect(page.locator('.found-tint')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('mask.found-mask path')).toHaveCount(0);
+  // At the fitted view (the zoom bar's 100 %) the outline is there; zoomed out it goes.
+  await expect(page.locator('.found-edge')).toHaveCount(1);
+  const stage = (await page.locator('.image-stage').boundingBox())!;
+  await page.keyboard.press('e');
+  await page.mouse.move(stage.x + stage.width * 0.55, stage.y + stage.height * 0.1);
+  await page.mouse.down();
+  await page.mouse.move(stage.x + stage.width * 0.7, stage.y + stage.height * 0.1, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator('mask.found-mask path')).toHaveCount(1);
+  // M hides both layers while it is held.
+  await page.keyboard.down('m');
+  await expect(page.locator('svg.mask-paint')).toHaveClass(/hidden/);
+  await page.keyboard.up('m');
+  await expect(page.locator('svg.mask-paint')).not.toHaveClass(/hidden/);
+  const zoom = page.getByRole('group', { name: 'Preview zoom' });
+  await page.getByRole('button', { name: 'Zoom in' }).click();
+  await expect(page.locator('.found-edge')).toHaveCount(1);
+  await expect(zoom).not.toContainText(/^\s*[−-]?\s*100%/);
+  await expect(bar).toBeVisible();
+});

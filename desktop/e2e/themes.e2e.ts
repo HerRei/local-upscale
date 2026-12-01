@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
 import { emit } from './fake-host';
-import { ready, withOutputs } from './fixtures';
+import { dusty, ready, withOutputs } from './fixtures';
 
 for (const [name, appearance, colourBlind, contrast, allShots] of [
   ['light', 'light', false, undefined, true],
@@ -242,3 +242,68 @@ test('settings appearance high contrast light @visual', async ({ page }) => {
   await page.evaluate(() => document.fonts.ready);
   await expect(page).toHaveScreenshot('settings-appearance-high-contrast-light.png');
 });
+
+// The found marks (amber) and the paint (magenta) over the same sky, in every theme: three
+// sampled pixels, the photo, the paint and the found layer, must each differ clearly in colour.
+for (const [name, appearance, colourBlind, contrast] of [
+  ['light', 'light', false, undefined],
+  ['dark', 'dark', false, undefined],
+  ['dark-colour-blind', 'dark', true, undefined],
+  ['light-colour-blind', 'light', true, undefined],
+  ['high-contrast-dark', 'dark', false, 'high'],
+  ['high-contrast-light', 'light', false, 'high'],
+] as const) {
+  test(`found marks and paint differ from each other and from the photo in ${name}`, async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...dusty,
+      marks: { 1: [{ mode: 'paint', size: 60, points: [250, 160] }] },
+      settings: {
+        ...dusty.settings,
+        appearance,
+        colour_blind_palette: colourBlind,
+        ...(contrast ? { contrast } : {}),
+      },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('checkbox', { name: 'Dust & scratches', exact: true }).check();
+    await page.locator('.fix-value[data-paints="repair"]').click();
+    await page.getByRole('button', { name: /^Find…/ }).click();
+    await page.getByRole('button', { name: 'Find marks', exact: true }).click();
+    await expect(page.locator('.found-tint')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await page.mouse.move(0, 0, { steps: 4 });
+    const box = (await page.locator('.image-stage').boundingBox())!;
+    const pixel = async (fx: number, fy: number) => {
+      const shot = await page.screenshot({
+        clip: {
+          x: Math.round(box.x + fx * box.width),
+          y: Math.round(box.y + fy * box.height),
+          width: 1,
+          height: 1,
+        },
+      });
+      return page.evaluate(async (base64) => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${base64}`;
+        await image.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = 1;
+        canvas.height = 1;
+        const context = canvas.getContext('2d')!;
+        context.drawImage(image, 0, 0);
+        return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
+      }, shot.toString('base64'));
+    };
+    const photo = await pixel(0.9, 0.05);
+    const paint = await pixel(250 / 1600, 160 / 1067);
+    const found = await pixel(0.62, 0.1);
+    const distance = (a: number[], b: number[]) =>
+      Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    expect(distance(paint, photo)).toBeGreaterThan(60);
+    expect(distance(found, photo)).toBeGreaterThan(60);
+    expect(distance(found, paint)).toBeGreaterThan(60);
+  });
+}

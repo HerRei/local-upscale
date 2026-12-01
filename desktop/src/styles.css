@@ -1682,6 +1682,14 @@ input:focus-visible {
 .mask-paint .mask-tint {
   fill: var(--mask-tint);
 }
+/* Found marks: the warning colour at the paint's strength, with a one pixel outline, so the two
+   layers differ by more than hue. */
+.mask-paint .found-tint {
+  fill: color-mix(in srgb, var(--warning) 55%, transparent);
+}
+.mask-paint .found-edge {
+  fill: var(--warning-text);
+}
 /* A white line inside a black one reads on any picture. */
 .brush-ring {
   position: absolute;

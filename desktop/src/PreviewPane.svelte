@@ -204,6 +204,8 @@
   export let removeModelMissing = '';
   /** Find marks (`dust_find`): the popover of Dust & scratches' bar. */
   export let findOffered = false;
+  /** The found marks as a PNG data URL, drawn over the photo while painting; empty for none. */
+  export let found = '';
   export let findFound = 0;
   export let findStatus: 'idle' | 'searching' | 'failed' = 'idle';
   export let findMany = false;
@@ -2060,6 +2062,7 @@
             pan={{ x: panX, y: panY }}
             well={canvasWell}
             strokes={paintHistory.strokes}
+            {found}
             size={brush}
             mode={paintMode}
             hidden={holdingOriginal}

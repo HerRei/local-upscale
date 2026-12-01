@@ -26,16 +26,24 @@
   /** Where the ring is, in canvas pixels; null hides it (the pointer is elsewhere, or Space is held). */
   export let ring: Point | null = null;
   export let onStroke: (stroke: RepairStroke) => void;
+  /** The marks the engine found, as a PNG data URL the photo's size (white where a mark is). */
+  export let found = '';
 
   // Under this width on screen the ring becomes a crosshair.
   const RING_MIN = 6;
   let current: RepairStroke | null = null;
   const maskId = `mask-paint-${Math.random().toString(36).slice(2)}`;
+  const foundId = `${maskId}-found`;
+  const edgeId = `${maskId}-edge`;
 
   $: image = { width: Math.max(1, media.width), height: Math.max(1, media.height) };
   $: screenScale = (stage.width / image.width) * zoom;
   $: ringWidth = size * screenScale;
   $: shown = current ? [...strokes, current] : strokes;
+  // An erase stroke takes found marks off at once; paint strokes draw their own tint.
+  $: erased = shown.filter((stroke) => stroke.mode === 'erase');
+  // The outline is one screen pixel wide, and drawn at the viewer's zoom of 100 % and above.
+  $: outlined = found !== '' && zoom >= 1;
 
   /** A pointer position in source pixels: the stage's transform undone. */
   function toSource(event: PointerEvent): Point {
@@ -101,7 +109,56 @@
         />
       {/each}
     </mask>
+    {#if found}
+      <mask id={foundId} class="found-mask">
+        <image
+          href={found}
+          x="0"
+          y="0"
+          width={image.width}
+          height={image.height}
+          preserveAspectRatio="none"
+        />
+        {#each erased as stroke, index (index)}
+          <path
+            d={strokePath(stroke)}
+            fill="none"
+            stroke="black"
+            stroke-width={stroke.size}
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        {/each}
+      </mask>
+    {/if}
+    {#if outlined}
+      <filter
+        id={edgeId}
+        filterUnits="userSpaceOnUse"
+        x="0"
+        y="0"
+        width={image.width}
+        height={image.height}
+        color-interpolation-filters="sRGB"
+      >
+        <feMorphology in="SourceAlpha" operator="dilate" radius={1 / screenScale} result="wide" />
+        <feComposite in="wide" in2="SourceAlpha" operator="out" />
+      </filter>
+    {/if}
   </defs>
+  {#if found}
+    <rect class="found-tint" width={image.width} height={image.height} mask={`url(#${foundId})`} />
+    {#if outlined}
+      <g filter={`url(#${edgeId})`}>
+        <rect
+          class="found-edge"
+          width={image.width}
+          height={image.height}
+          mask={`url(#${foundId})`}
+        />
+      </g>
+    {/if}
+  {/if}
   <rect class="mask-tint" width={image.width} height={image.height} mask={`url(#${maskId})`} />
 </svg>
 {#if ring}

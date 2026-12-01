@@ -243,6 +243,7 @@ function hostScript(scenario: Scenario): void {
         `<circle cx="1220" cy="190" r="70" fill="hsl(45,90%,85%)"/></svg>`,
     );
 
+  const FOUND_MASK = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAUCAAAAACo4kLRAAAAG0lEQVR4nGNgwAIYEcz/cD4TNpVM2ARHAXUBAIz7AQbD5zadAAAAAElFTkSuQmCC`;
   type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
   // The strokes of each painted step per `step|media id`; the snapshot carries only their count.
@@ -2011,8 +2012,11 @@ function hostScript(scenario: Scenario): void {
       }
       case 'get_found_marks':
         return [];
-      case 'get_found_mask':
-        return null;
+      case 'get_found_mask': {
+        // A 20 × 20 grey picture with one white block, stretched over the photo by the window.
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        return (media?.repair_found ?? 0) > 0 ? FOUND_MASK : null;
+      }
       case 'set_image_sequence_fps': {
         // The host stores the override and probes the sequence again: its rate follows it.
         const media = snapshot.media.find((item: Json) => item.id === args.mediaId);

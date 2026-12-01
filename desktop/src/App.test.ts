@@ -270,6 +270,7 @@ const api = vi.hoisted(() => ({
     }),
   ),
   cancelFindMarks: vi.fn(async () => undefined),
+  getFoundMask: vi.fn(async (_id: string): Promise<string | null> => null),
   clearFoundMarks: vi.fn(async (_id: string) => undefined),
   setImageSequenceFps: vi.fn(async (_mediaId: string, _fps: number | null) => undefined),
   openUserGuide: vi.fn(async () => undefined),
@@ -1435,6 +1436,7 @@ beforeEach(() => {
   api.chooseMediaFolder.mockReset().mockResolvedValue(null);
   api.importImageSequence.mockReset().mockResolvedValue(undefined);
   api.cancelFindMarks.mockReset().mockResolvedValue(undefined);
+  api.getFoundMask.mockReset().mockResolvedValue(null);
   api.clearFoundMarks.mockReset().mockResolvedValue(undefined);
   api.setImageSequenceFps.mockReset().mockResolvedValue(undefined);
   api.requestImageComparison.mockReset().mockResolvedValue(undefined);
@@ -18081,6 +18083,36 @@ describe('Find marks', () => {
     expect(within(toolbar()!).getByRole('button', { name: 'Clear' }).getAttribute('title')).toBe(
       'Take your paint off this photo',
     );
+  });
+
+  it('a new repair_rev fetches the found picture again and an unchanged one does not', async () => {
+    api.getFoundMask.mockResolvedValue('data:image/png;base64,AAAA');
+    const snapshot = dustSnapshot(12);
+    const user = await painting(snapshot);
+    await waitFor(() => expect(api.getFoundMask).toHaveBeenCalledWith('photo'));
+    await waitFor(() => expect(document.querySelector('.found-tint')).not.toBeNull());
+    expect(api.getFoundMask).toHaveBeenCalledTimes(1);
+    // Another snapshot of the same revision asks for nothing.
+    api.refreshSnapshot.mockResolvedValue(structuredClone(snapshot));
+    (api.listenForStateChange.mock.calls[0][0] as () => void)();
+    await new Promise((done) => setTimeout(done, 50));
+    expect(api.getFoundMask).toHaveBeenCalledTimes(1);
+    // A search that changes the revision does.
+    const searched = dustSnapshot(40);
+    searched.media[0].repair_rev = 2;
+    api.findMarks.mockImplementationOnce(async () => {
+      api.refreshSnapshot.mockResolvedValue(structuredClone(searched));
+      return answer(40);
+    });
+    await user.click(trigger()!);
+    await user.click(within(popover()).getByRole('button', { name: 'Find again' }));
+    await waitFor(() => expect(api.getFoundMask).toHaveBeenCalledTimes(2));
+  });
+
+  it('a photo without found marks draws no found layer and asks for no picture', async () => {
+    await painting(dustSnapshot(0));
+    expect(api.getFoundMask).not.toHaveBeenCalled();
+    expect(document.querySelector('.found-tint')).toBeNull();
   });
 
   it('strokes made during a search are saved after the answer', async () => {

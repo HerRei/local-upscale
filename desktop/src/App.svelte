@@ -5052,6 +5052,32 @@
     }
   }
 
+  // The found marks as a picture, drawn over the photo while painting Dust & scratches. They are
+  // fetched when the photo's paint revision changes (a search, Remove found marks) and not again.
+  let foundMask = '';
+  let foundMaskKey = '';
+  $: foundKey =
+    paintTarget?.kind === 'repair' && selectedImage && (selectedImage.repair_found ?? 0) > 0
+      ? `${selectedImage.id}:${selectedImage.repair_rev ?? 0}`
+      : '';
+  $: if (foundKey !== foundMaskKey) void loadFoundMask(foundKey);
+
+  async function loadFoundMask(key: string): Promise<void> {
+    foundMaskKey = key;
+    if (!key) {
+      foundMask = '';
+      return;
+    }
+    try {
+      const picture = await api.getFoundMask(key.slice(0, key.lastIndexOf(':')));
+      // A late answer for another photo or revision is dropped.
+      if (key === foundMaskKey) foundMask = picture ?? '';
+    } catch (error) {
+      if (key === foundMaskKey) foundMask = '';
+      showModal('Could not show the found marks', String(error));
+    }
+  }
+
   async function stopFind(): Promise<void> {
     try {
       await api.cancelFindMarks();
@@ -6576,6 +6602,7 @@
           onPaintSize={(size) => (paintBrush = size)}
           onPaintDone={() => void endPainting(true)}
           {findOffered}
+          found={foundMask}
           findFound={selectedImage?.repair_found ?? 0}
           findStatus={openSearch.status}
           findMany={openSearch.many}
