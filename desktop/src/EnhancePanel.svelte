@@ -319,7 +319,10 @@
     fieldOrder,
     choice: scanSelected,
   });
-  $: scanChoices = scanOptions(fieldOrder, selectedMedia?.fps ?? 0, scanSelected);
+  $: scanChoices = scanOptions(fieldOrder, selectedMedia?.fps ?? 0, scanSelected, engineFeatures);
+  $: scanFilmListed = scanChoices.some(
+    (option) => option.value === 'film:auto' || option.value === 'detect:auto',
+  );
   $: scanSupported = engineFeatures.includes('video_deinterlace');
   $: scanTitle = !scanSupported
     ? 'This engine cannot deinterlace. Update LocalSR.'
@@ -935,7 +938,7 @@
                 <div class="panel-key">
                   <label class="panel-label" for="scan">Scan</label><HelpTip
                     label="Scan"
-                    text="Old camcorder, TV and DVD recordings are interlaced: each frame holds two half-pictures taken a moment apart, which shows as fine stripes on anything that moves. Automatic removes the stripes when the file says it is interlaced, and keeps the frame rate. Double rate makes a frame from every half-picture, so motion is as smooth as it was on a TV: 25 fps becomes 50. That is twice the frames to process, so it takes about twice as long. A file that says it is not interlaced is left as it is. Set the field order by hand when stripes remain, or when motion jumps back and forth at the doubled rate: then pick the other order. A hand-set order is applied to every file you start, interlaced or not."
+                    text={`Old camcorder, TV and DVD recordings are interlaced: each frame holds two half-pictures taken a moment apart, which shows as fine stripes on anything that moves. Automatic removes the stripes when the file says it is interlaced, and keeps the frame rate. Double rate makes a frame from every half-picture, so motion is as smooth as it was on a TV: 25 fps becomes 50. That is twice the frames to process, so it takes about twice as long. A file that says it is not interlaced is left as it is. Set the field order by hand when stripes remain, or when motion jumps back and forth at the doubled rate: then pick the other order. A hand-set order is applied to every file you start, interlaced or not.${scanFilmListed ? ' Film is for cinema material that was put on video: it carries each film frame in three and two halves, which shows as stripes on two frames out of five. Film puts the frames back together, and the video runs at 23.976 fps again. Find out when it starts looks at the first frames and chooses.' : ''}`}
                   />
                 </div>
                 <select

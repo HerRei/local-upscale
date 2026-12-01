@@ -31,6 +31,8 @@ export interface Scenario {
   videoHasAudio?: boolean;
   /** What the fake video's probe says about interlacing; also makes it 768 × 576 at 25 fps. */
   videoFieldOrder?: 'progressive' | 'tff' | 'bff' | 'unknown';
+  /** The fake video's frame rate when it is not the usual one (29.97 for an NTSC tape). */
+  videoFps?: number;
   /** Completed 15/60 fps outputs with tiny real playback sources. */
   videoCompare?: boolean;
   /** The unprocessed clip plays alone from a tiny real 16:9 source. */
@@ -732,7 +734,9 @@ function hostScript(scenario: Scenario): void {
         kind: 'video',
         width: scenario.videoSyncCompare ? 128 : scenario.videoFieldOrder ? 768 : 1920,
         height: scenario.videoSyncCompare ? 72 : scenario.videoFieldOrder ? 576 : 1080,
-        fps: scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24,
+        fps:
+          scenario.videoFps ??
+          (scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24),
         ...(scenario.videoFieldOrder ? { field_order: scenario.videoFieldOrder } : {}),
         frame_count: scenario.videoSyncCompare ? 90 : 288,
         has_audio: scenario.videoHasAudio ?? true,

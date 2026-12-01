@@ -8,6 +8,7 @@ const FEATURES = [
   'video_high_depth_sdr',
   'video_sequence_output',
   'video_sdr_to_hdr',
+  'video_inverse_telecine',
 ];
 const QUICK = 'localsr_quick_x4_v1';
 
@@ -188,6 +189,9 @@ export const tape: Scenario = {
     output_directory: '/Users/test/Desktop',
   },
 };
+
+/** An interlaced NTSC tape (720 × 480 at 29.97 fps) on an engine that can bring film back. */
+export const ntsc: Scenario = { ...tape, videoFps: 29.97 };
 
 /** A shaky 1080p clip on a ready engine that can stabilise. */
 export const shaky: Scenario = {

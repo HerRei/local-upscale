@@ -14779,6 +14779,104 @@ describe('Scan', () => {
     expect(within(row).getByText('Double rate · 50 fps')).toBeTruthy();
   });
 
+  function ntscSnapshot(): AppSnapshot {
+    const snapshot = tapeSnapshot('tff');
+    snapshot.media = [{ ...snapshot.media[0], fps: 29.97, width: 720, height: 480 }];
+    snapshot.engine!.features.push('video_inverse_telecine');
+    return snapshot;
+  }
+
+  it('Film is listed at 29.97 fps, stores mode film, and the head and plan line follow', async () => {
+    const user = await mountWith(ntscSnapshot());
+    const labels = Array.from(select()!.options).map((option) => option.textContent);
+    expect(labels).toEqual([
+      'Automatic · interlaced',
+      'Double rate · 59.94 fps',
+      'Film · 23.976 fps',
+      'Find out when it starts',
+      'Top field first · 29.97 fps',
+      'Top field first · 59.94 fps',
+      'Bottom field first · 29.97 fps',
+      'Bottom field first · 59.94 fps',
+    ]);
+    await user.selectOptions(select()!, 'Film · 23.976 fps');
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          step_stages: [{ step: 'deinterlace', params: { mode: 'film', parity: 'auto' } }],
+        }),
+      ),
+    );
+    expect(head()!.textContent).toMatch(/ · 23\.976 fps$/);
+    expect(await within(foot()).findByText(/^Inverse telecine/)).toBeTruthy();
+    // Frames counts from the rate Film gives back.
+    const frames = screen.getByLabelText('Frames') as HTMLSelectElement;
+    expect(Array.from(frames.options).map((option) => option.textContent)).toContain(
+      '2× · 47.952 fps',
+    );
+  });
+
+  it('Find out when it starts stores mode detect and leaves the rate alone', async () => {
+    const user = await mountWith(ntscSnapshot());
+    await user.selectOptions(select()!, 'Find out when it starts');
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          step_stages: [{ step: 'deinterlace', params: { mode: 'detect', parity: 'auto' } }],
+        }),
+      ),
+    );
+    expect(head()!.textContent).not.toMatch(/fps/);
+    expect(await within(foot()).findByText(/^Deinterlace/)).toBeTruthy();
+  });
+
+  it('Film is not listed at 25 fps or without the feature', async () => {
+    await mountWith(tapeSnapshot());
+    expect(Array.from(select()!.options).map((option) => option.textContent)).toEqual([
+      'Automatic · interlaced',
+      'Double rate · 50 fps',
+      'Top field first · 25 fps',
+      'Top field first · 50 fps',
+      'Bottom field first · 25 fps',
+      'Bottom field first · 50 fps',
+    ]);
+    cleanup();
+    const noFeature = ntscSnapshot();
+    noFeature.engine!.features = noFeature.engine!.features.filter(
+      (feature) => feature !== 'video_inverse_telecine',
+    );
+    await mountWith(noFeature);
+    expect(Array.from(select()!.options).some((o) => o.textContent?.startsWith('Film'))).toBe(
+      false,
+    );
+  });
+
+  it('a stored film choice stays listed without the feature', async () => {
+    const snapshot = ntscSnapshot();
+    snapshot.engine!.features = snapshot.engine!.features.filter(
+      (feature) => feature !== 'video_inverse_telecine',
+    );
+    snapshot.settings.step_stages = [
+      { step: 'deinterlace', params: { mode: 'film', parity: 'auto' } },
+    ];
+    await mountWith(snapshot);
+    expect(select()!.value).toBe('film:auto');
+    expect(select()!.selectedOptions[0].textContent).toBe('Film · 23.976 fps');
+  });
+
+  it('the Scan tip describes Film only where it is offered', async () => {
+    const user = await mountWith(ntscSnapshot());
+    await user.click(screen.getByRole('button', { name: 'About Scan' }));
+    const tip = screen.getByRole('tooltip').textContent ?? '';
+    expect(tip).toContain(
+      'Film is for cinema material that was put on video: it carries each film frame in three and two halves, which shows as stripes on two frames out of five. Film puts the frames back together, and the video runs at 23.976 fps again. Find out when it starts looks at the first frames and chooses.',
+    );
+    cleanup();
+    await mountWith(tapeSnapshot());
+    await user.click(screen.getByRole('button', { name: 'About Scan' }));
+    expect(screen.getByRole('tooltip').textContent).not.toContain('Film is for');
+  });
+
   it('runs alone at Same size', async () => {
     const snapshot = tapeSnapshot();
     snapshot.settings.step_stages = [

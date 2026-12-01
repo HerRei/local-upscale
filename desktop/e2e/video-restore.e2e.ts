@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { hostCalls } from './fake-host';
-import { noisyClip } from './fixtures';
+import { noisyClip, ntsc, tape } from './fixtures';
 
 const fix = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
@@ -200,4 +200,53 @@ test('Temporal denoise: ticking stores 75, fills the plan and the popover is ins
   await page.keyboard.press('Escape');
   await expect(value).toBeFocused();
   expect(await hostCalls(page, 'request_patch_preview')).toHaveLength(0);
+});
+
+const scan = (page: Page) => page.getByRole('combobox', { name: 'Scan' });
+
+test('Scan: Film is listed for 29.97 fps and not for 25, and it changes the head and the plan line', async ({
+  page,
+}) => {
+  await openApp(page, ntsc);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(scan(page).locator('option')).toHaveText([
+    'Automatic · interlaced',
+    'Double rate · 59.94 fps',
+    'Film · 23.976 fps',
+    'Find out when it starts',
+    'Top field first · 29.97 fps',
+    'Top field first · 59.94 fps',
+    'Bottom field first · 29.97 fps',
+    'Bottom field first · 59.94 fps',
+  ]);
+  await scan(page).selectOption({ label: 'Film · 23.976 fps' });
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(saved.settings.step_stages).toEqual([
+    { step: 'deinterlace', params: { mode: 'film', parity: 'auto' } },
+  ]);
+  await expect(page.locator('.panel-head-value.field-value')).toContainText('· 23.976 fps');
+  await expect(page.locator('.foot-plan')).toHaveText(/^Inverse telecine/);
+  await scan(page).selectOption({ label: 'Find out when it starts' });
+  const detect = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(detect.settings.step_stages).toEqual([
+    { step: 'deinterlace', params: { mode: 'detect', parity: 'auto' } },
+  ]);
+  const body = page.locator('.inspector-scroll');
+  expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await scan(page).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test('Scan: a PAL tape at 25 fps has no Film', async ({ page }) => {
+  await openApp(page, tape);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(scan(page).locator('option').filter({ hasText: /^Film/ })).toHaveCount(0);
+  await expect(
+    scan(page).locator('option').filter({ hasText: 'Find out when it starts' }),
+  ).toHaveCount(1);
 });
