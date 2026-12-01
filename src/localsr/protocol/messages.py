@@ -201,6 +201,9 @@ class VideoJobRequest:
     hdr_mode: str = "reject"
     neural_engine: bool = True
     stages: list[dict[str, object]] | None = None
+    video_bit_depth: int = 8
+    image_sequence: bool = False
+    sequence_fps: float | None = None
 
     def to_json(self) -> str:
         return json.dumps({"type": "video_job_request", "data": asdict(self)})
@@ -227,6 +230,8 @@ class BenchmarkRequest:
 class MediaProbeRequest:
     media_path: str
     max_dimension: int = 1600
+    image_sequence: bool = False
+    sequence_fps: float | None = None
 
     def to_json(self) -> str:
         return json.dumps({"type": "media_probe_request", "data": asdict(self)})

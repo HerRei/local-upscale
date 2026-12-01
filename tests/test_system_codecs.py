@@ -175,6 +175,33 @@ def test_helper_identifies_itself(helper):
     assert helper.name == "macOS system codecs"
 
 
+@pytest.mark.parametrize(
+    ("codec", "container", "profile", "pixel_format"),
+    [
+        ("hevc", "mp4", "Main 10", "yuv420p10le"),
+        ("prores_hq", "mov", "HQ", "yuv422p10le"),
+    ],
+)
+def test_system_sdr_10bit_profiles_and_tags(
+    tmp_path, bridge, codec, container, profile, pixel_format
+):
+    from test_video_delivery import assert_main10_or_prores, gradient
+
+    path = tmp_path / f"system.{container}"
+    encode_video(
+        [gradient()] * 2,
+        str(path),
+        fps=24,
+        width=64,
+        height=64,
+        video_codec=codec,
+        video_bit_depth=10,
+        container_format=container,
+        external_ffmpeg=bridge,
+    )
+    assert_main10_or_prores(path, profile, pixel_format)
+
+
 def test_h264_round_trip_keeps_timing_pixels_and_audio(tmp_path, bridge):
     source = make_vfr(tmp_path / "source.mp4")
     frames = source_frames(source)

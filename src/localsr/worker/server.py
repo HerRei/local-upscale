@@ -1022,7 +1022,11 @@ class WorkerServer:
                         send_message(MediaProbeProgress(media_path=path, stage=stage))
 
                     try:
-                        if is_video_input(media_path):
+                        if (
+                            data.get("image_sequence")
+                            or Path(media_path).is_dir()
+                            or is_video_input(media_path)
+                        ):
                             from localsr.core.media_bridge import load_media_bridge
                             from localsr.core.video_io import probe_video_preview
 
@@ -1031,6 +1035,8 @@ class WorkerServer:
                                 maximum,
                                 report_probe,
                                 load_media_bridge(data.get("external_ffmpeg")),
+                                image_sequence=bool(data.get("image_sequence")),
+                                sequence_fps=data.get("sequence_fps"),
                             )
                             preview_base64 = base64.b64encode(preview).decode("ascii")
                             send_message(
@@ -1777,6 +1783,7 @@ class WorkerServer:
             send_message,
         ) as memory:
             try:
+                from localsr.core.image_sequence import open_sequence
                 from localsr.core.media_bridge import (
                     decodable_source,
                     load_media_bridge,
@@ -1788,8 +1795,11 @@ class WorkerServer:
                 container = str(data.get("container", "mp4"))
                 validate_output(str(data.get("video_codec", "av1")), container)
                 validate_export(external, str(data.get("video_codec", "av1")), container)
+                source = str(data["video_path"])
+                if data.get("image_sequence") or Path(source).is_dir():
+                    source = open_sequence(source, data.get("sequence_fps"))
                 with decodable_source(
-                    str(data["video_path"]),
+                    source,
                     ffmpeg=external,
                     temporary_directory=data.get("temporary_directory"),
                     cancel_event=self.cancel_event,
@@ -1808,6 +1818,7 @@ class WorkerServer:
                             "video_path": frame_source,
                             "audio_path": audio_source,
                             "_external_ffmpeg": external,
+                            "image_sequence": not isinstance(source, str),
                         },
                         engine_factory,
                         memory,
@@ -1893,7 +1904,11 @@ class WorkerServer:
 
         from localsr.core.audio_denoise import cleaned_audio_source
 
-        raw_audio_source = data.get("audio_path") or video_path
+        raw_audio_source = (
+            data.get("audio_path")
+            if data.get("image_sequence")
+            else (data.get("audio_path") or video_path)
+        )
         clean_audio = (
             bool(data.get("audio_denoise")) and data.get("fps") is None and probe.has_audio
         )
@@ -2421,6 +2436,7 @@ class WorkerServer:
                     str(data.get("hdr_mode", "reject")),
                     converts_to_hdr,
                 ),
+                int(data.get("video_bit_depth", 8)),
             )
             data = {**data, "video_codec": codec, "_automatic_codec": True}
             send_message(LogMessage(level="info", message=f"Automatic video format: {codec}"))
@@ -2464,6 +2480,12 @@ class WorkerServer:
             raise ValueError(issue)
         engine_factory = resolve_video_engine(model_kind)
         if engine_factory is not None:
+            if (
+                data.get("video_bit_depth") == 10
+                or data.get("video_codec") == "prores_hq"
+                or data.get("container") == "sequence"
+            ):
+                raise ValueError("High-bit-depth export requires the frame-by-frame video engine.")
             if converts_to_hdr:
                 raise ValueError("SDR to HDR works with the frame-by-frame engine in this version.")
             if data.get("hdr_mode") == "preserve":
@@ -2616,6 +2638,9 @@ class WorkerServer:
             container=str(data.get("container", "mp4")),
             video_codec=str(data.get("video_codec", "av1")),
             automatic_codec=bool(data.get("_automatic_codec", False)),
+            video_bit_depth=int(data.get("video_bit_depth", 8)),
+            image_sequence=bool(data.get("image_sequence")),
+            sequence_fps=data.get("sequence_fps"),
             crf=int(data.get("crf", 18)),
             start_frame=data.get("start_frame"),
             end_frame=data.get("end_frame"),
@@ -2659,11 +2684,15 @@ class WorkerServer:
         )
 
         from localsr.core.hdr import tone_map_to_sdr
-        from localsr.core.video_io import probe_video
+        from localsr.core.video_io import probe_video, rgb8
 
         hdr_format = (
             probe_video(
-                config.video_path, config.external_ffmpeg, config.temporary_directory
+                config.video_path,
+                config.external_ffmpeg,
+                config.temporary_directory,
+                image_sequence=config.image_sequence,
+                sequence_fps=config.sequence_fps,
             ).hdr_format
             if config.hdr_mode == "preserve"
             else ""
@@ -2676,7 +2705,7 @@ class WorkerServer:
             # output. The export continues to use the original float array.
             stride = max(1, math.ceil(max(pixels.shape[:2]) / 640))
             proxy = pixels[::stride, ::stride]
-            return tone_map_to_sdr(proxy, hdr_transfer, 9) if hdr_format else proxy
+            return tone_map_to_sdr(proxy, hdr_transfer, 9) if hdr_format else rgb8(proxy)
 
         def tile_preview(phase, tile, pixels, done, count, width, height, size):
             geometry = dict(
@@ -2848,6 +2877,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.hdr",
     "localsr.core.image_edit",
     "localsr.core.image_io",
+    "localsr.core.image_sequence",
     "localsr.core.inference",
     "localsr.core.kandinsky_sr",
     "localsr.core.live_preview",

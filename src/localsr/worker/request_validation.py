@@ -245,6 +245,8 @@ EDIT_JOB_FIELDS = _EDIT_JOB_SPEC.fields
 PROBE_FIELDS = (
     Field("media_path", "str", required=True),
     Field("max_dimension", "int", minimum=64, maximum=2048),
+    Field("image_sequence", "bool"),
+    Field("sequence_fps", "number", above=0, maximum=1000, nullable=True),
 )
 
 

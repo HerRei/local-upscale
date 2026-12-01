@@ -190,8 +190,10 @@ def _unique_output_path(
     output_format: str,
     scale: int,
     video_container: str,
+    image_sequence: bool = False,
 ) -> Path:
-    suffix = f".{video_container}" if is_video_input(source) else f".{output_format}"
+    extension = "frames" if video_container == "sequence" else video_container
+    suffix = f".{extension}" if image_sequence or is_video_input(source) else f".{output_format}"
     base = f"{source.stem}_localsr_{scale}x"
     candidate = output_directory / f"{base}{suffix}"
     index = 1
@@ -233,9 +235,14 @@ class AutomationRunner:
         crf: int,
         video_codec: str = "av1",
         external_ffmpeg: str = "",
+        video_bit_depth: int = 8,
+        image_sequence: bool = False,
+        sequence_fps: float | None = None,
     ) -> dict[str, object]:
         source = source.resolve(strict=True)
-        if not source.is_file() or source.suffix.lower() not in SUPPORTED_INPUT_EXTENSIONS:
+        if not image_sequence and (
+            not source.is_file() or source.suffix.lower() not in SUPPORTED_INPUT_EXTENSIONS
+        ):
             raise AutomationError(f"Unsupported input: {source}")
         output_directory.mkdir(parents=True, exist_ok=True)
         output_directory = output_directory.resolve(strict=True)
@@ -252,6 +259,7 @@ class AutomationRunner:
             output_format=output_format,
             scale=output_scale,
             video_container=video_container,
+            image_sequence=image_sequence,
         )
         self.reporter.emit(
             "job_started",
@@ -262,7 +270,7 @@ class AutomationRunner:
         )
 
         started = time.monotonic()
-        if is_video_input(source):
+        if image_sequence or is_video_input(source):
             from localsr.core.external_ffmpeg import ExternalFFmpegError
             from localsr.core.media_bridge import load_media_bridge
             from localsr.core.video_pipeline import VideoFixStage, VideoJobConfig, run_video_job
@@ -302,6 +310,9 @@ class AutomationRunner:
                     safe_memory=True,
                     container=video_container,
                     video_codec=video_codec,
+                    video_bit_depth=video_bit_depth,
+                    image_sequence=image_sequence,
+                    sequence_fps=sequence_fps,
                     crf=crf,
                     output_scale=output_scale,
                     external_ffmpeg=user_ffmpeg,
@@ -434,14 +445,16 @@ def _add_processing_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--device", default="auto", help="auto, cpu, mps, cuda:0, or xpu:0.")
     parser.add_argument("--scale", type=int, default=4)
     parser.add_argument("--format", choices=["png", "jpg", "tif", "webp", "heic"], default="png")
-    parser.add_argument("--video-container", choices=["mp4", "mkv", "mov"], default="mp4")
+    parser.add_argument(
+        "--video-container", choices=["mp4", "mkv", "mov", "sequence"], default="mp4"
+    )
     parser.add_argument(
         "--video-codec",
-        choices=["av1", "vp9", "ffv1", "h264", "hevc", "prores"],
+        choices=["av1", "vp9", "ffv1", "h264", "hevc", "prores", "prores_hq", "png16", "tiff16"],
         default="av1",
-        help="H.264/HEVC are written by the system codecs (macOS) or an installed FFmpeg; "
-        "ProRes, and MOV, by the system codecs only.",
+        help="HEVC Main 10 and ProRes 422 HQ use macOS codecs or an installed FFmpeg.",
     )
+    parser.add_argument("--video-bit-depth", choices=[8, 10], type=int, default=8)
     parser.add_argument(
         "--external-ffmpeg",
         default="",
@@ -462,6 +475,16 @@ def build_automation_parser() -> argparse.ArgumentParser:
     process_parser = subparsers.add_parser("process", help="Process one or more media files.")
     process_parser.add_argument("files", nargs="+", type=Path)
     _add_processing_options(process_parser)
+    process_parser.add_argument(
+        "--image-sequence",
+        action="store_true",
+        help="Treat each input as a sequence folder or first numbered frame.",
+    )
+    process_parser.add_argument(
+        "--sequence-fps",
+        type=float,
+        help="Override the sequence sidecar or default frame rate of 24.",
+    )
 
     benchmark_parser = subparsers.add_parser("benchmark", help="Run localsr-benchmark-v1.")
     benchmark_parser.add_argument("--device", default="auto")
@@ -485,6 +508,9 @@ def _processing_kwargs(args: argparse.Namespace, device: str) -> dict[str, objec
         "output_format": args.format,
         "video_container": args.video_container,
         "video_codec": args.video_codec,
+        "video_bit_depth": args.video_bit_depth,
+        "image_sequence": getattr(args, "image_sequence", False),
+        "sequence_fps": getattr(args, "sequence_fps", None),
         "external_ffmpeg": args.external_ffmpeg,
         "tile_size": args.tile_size,
         "halo": args.halo,
@@ -642,12 +668,18 @@ def _validate_automation_args(args: argparse.Namespace) -> None:
     from localsr.core.media_codecs import validate_output
 
     try:
-        validate_output(args.video_codec, args.video_container)
+        validate_output(
+            args.video_codec, args.video_container, video_bit_depth=args.video_bit_depth
+        )
     except ValueError as error:
         raise AutomationError(str(error)) from error
     if args.format == "heic" and sys.platform != "darwin":
         raise AutomationError("HEIC output needs macOS, which provides the HEIC encoder.")
-    if args.video_container == "mov" or args.video_codec == "prores":
+    if (
+        args.video_container == "mov"
+        and args.video_codec != "prores_hq"
+        and args.video_bit_depth == 8
+    ):
         from localsr.core.media_bridge import MACOS_ONLY_MESSAGE, system_codecs_available
 
         if not system_codecs_available():
@@ -660,6 +692,13 @@ def _validate_automation_args(args: argparse.Namespace) -> None:
                 "No FFmpeg was found on this computer for H.264/HEVC export. Install FFmpeg, "
                 "or pass --external-ffmpeg with the path of one."
             )
+    sequence_fps = getattr(args, "sequence_fps", None)
+    if sequence_fps is not None and (
+        not args.image_sequence or not math.isfinite(sequence_fps) or not 0 < sequence_fps <= 1000
+    ):
+        raise AutomationError(
+            "--sequence-fps requires --image-sequence and a rate above 0 and at most 1000."
+        )
     if args.command == "watch":
         if (
             not math.isfinite(args.stable_seconds)

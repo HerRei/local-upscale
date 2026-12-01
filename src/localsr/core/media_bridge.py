@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING
 from . import external_ffmpeg as user_ffmpeg
 from .external_ffmpeg import ExternalFFmpeg, ExternalFFmpegError, ensure_free_space, plan_source
 from .image_formats import system_image_output_formats
+from .image_sequence import ImageSequence
 from .media_codecs import (
     EXTERNAL_FFMPEG_HINT,
     EXTERNAL_OUTPUT_CODECS,
@@ -60,21 +61,54 @@ class MediaBridge:
         return self.user
 
     def export_provider(
-        self, video_codec: str, *, hdr: bool = False, container: str = "mp4"
+        self,
+        video_codec: str,
+        *,
+        hdr: bool = False,
+        container: str = "mp4",
+        video_bit_depth: int = 8,
+        size: tuple[int, int] | None = None,
+        fps: float = 0.0,
+        color: str = "",
     ) -> Provider:
         """The program that writes this export, or raise with the reason none can."""
         reasons: list[str] = []
         if self.system is not None:
             try:
-                self.system.encoder_for(video_codec, hdr=hdr, container=container)
+                self.system.encoder_for(
+                    video_codec,
+                    hdr=hdr,
+                    container=container,
+                    **({"video_bit_depth": 10} if video_bit_depth == 10 else {}),
+                )
+                if (
+                    size is not None
+                    and video_codec in SYSTEM_OUTPUT_CODECS
+                    and not self.system.can_encode(video_codec, *size, fps=fps, color=color)
+                ):
+                    raise SystemCodecsError(
+                        f"This Mac cannot encode Apple ProRes at {size[0]}x{size[1]}. "
+                        "Choose HEVC or H.264."
+                    )
                 return self.system
             except SystemCodecsError as error:
                 reasons.append(str(error))
-        # MOV and ProRes are written by the system codecs only.
-        if self.user is not None and container != "mov" and video_codec not in SYSTEM_OUTPUT_CODECS:
-            self.user.encoder_for(video_codec, hdr=hdr)
+        # The user's FFmpeg also writes the high-bit-depth MOV delivery formats.
+        if self.user is not None and (
+            video_codec == "prores_hq"
+            or (container == "mov" and video_codec == "hevc" and video_bit_depth == 10)
+            or (container != "mov" and video_codec not in SYSTEM_OUTPUT_CODECS)
+        ):
+            self.user.encoder_for(
+                video_codec, hdr=hdr, **({"video_bit_depth": 10} if video_bit_depth == 10 else {})
+            )
             return self.user
-        if self.system is None and (container == "mov" or video_codec in SYSTEM_OUTPUT_CODECS):
+        if (
+            self.system is None
+            and (container == "mov" or video_codec in SYSTEM_OUTPUT_CODECS)
+            and video_codec != "prores_hq"
+            and video_bit_depth != 10
+        ):
             raise ExternalFFmpegError(MACOS_ONLY_MESSAGE)
         raise ExternalFFmpegError(reasons[0] if reasons else EXTERNAL_FFMPEG_HINT)
 
@@ -123,7 +157,9 @@ def implicit_user_ffmpeg(*, refresh: bool = False) -> ExternalFFmpeg | None:
         return found
 
 
-def automatic_video_codec(bridge: MediaBridge | None, container: str, hdr_mode: str) -> str:
+def automatic_video_codec(
+    bridge: MediaBridge | None, container: str, hdr_mode: str, video_bit_depth: int = 8
+) -> str:
     """The fastest export this computer offers for the "Automatic" video format.
 
     The system's hardware HEVC encoder (macOS, MP4/MOV, SDR) receives frames as
@@ -132,7 +168,11 @@ def automatic_video_codec(bridge: MediaBridge | None, container: str, hdr_mode: 
     system = bridge.system if bridge is not None else None
     if system is not None and hdr_mode != "preserve":
         try:
-            system.encoder_for("hevc", container=container)
+            system.encoder_for(
+                "hevc",
+                container=container,
+                **({"video_bit_depth": 10} if video_bit_depth == 10 else {}),
+            )
         except SystemCodecsError:
             pass
         else:
@@ -160,7 +200,9 @@ def media_capabilities() -> dict:
                 "label": system.label,
                 "decode": ["h264", "hevc", "aac"],
                 "encode": [
-                    codec for codec in ("h264", "hevc", "prores", "aac") if system.can_encode(codec)
+                    codec
+                    for codec in ("h264", "hevc", "prores", "prores_hq", "aac")
+                    if system.can_encode(codec)
                 ],
                 "containers": ["mp4", "mov"],
             }
@@ -198,6 +240,7 @@ def validate_export(
     size: tuple[int, int] | None = None,
     fps: float = 0.0,
     color: str = "",
+    video_bit_depth: int = 8,
 ) -> None:
     """Fail before inference when nothing can write an H.264/HEVC, MOV or ProRes export."""
     container = normalize_container(container)
@@ -205,7 +248,12 @@ def validate_export(
     if not system_only and video_codec not in EXTERNAL_OUTPUT_CODECS:
         return
     bridge = as_bridge(ffmpeg)
-    if system_only and (bridge is None or bridge.system is None):
+    if (
+        system_only
+        and (bridge is None or bridge.system is None)
+        and video_codec != "prores_hq"
+        and video_bit_depth != 10
+    ):
         raise ValueError(MACOS_ONLY_MESSAGE)
     if bridge is None:
         raise ValueError(
@@ -213,14 +261,17 @@ def validate_export(
             "which is not selected. " + EXTERNAL_FFMPEG_HINT
         )
     try:
-        bridge.export_provider(video_codec, hdr=hdr, container=container)
+        bridge.export_provider(
+            video_codec,
+            hdr=hdr,
+            container=container,
+            video_bit_depth=video_bit_depth,
+            size=size,
+            fps=fps,
+            color=color,
+        )
     except ExternalFFmpegError as error:
         raise ValueError(str(error)) from error
-    if size is not None and bridge.system is not None and video_codec == "prores":
-        if not bridge.system.can_encode(video_codec, *size, fps=fps, color=color):
-            raise ValueError(
-                f"This Mac cannot encode Apple ProRes at {size[0]}x{size[1]}. Choose HEVC or H.264."
-            )
 
 
 def platform_label() -> str:
@@ -229,7 +280,7 @@ def platform_label() -> str:
 
 @contextmanager
 def decodable_source(
-    path: str,
+    path: str | ImageSequence,
     *,
     ffmpeg: MediaBridge | Provider | None,
     temporary_directory: str | None = None,
@@ -239,7 +290,7 @@ def decodable_source(
     on_convert: Callable[[], None] | None = None,
     decode_audio: bool = False,
     stream_video: bool = False,
-) -> Iterator[tuple[str | StreamedVideo, str]]:
+) -> Iterator[tuple[str | StreamedVideo | ImageSequence, str | None]]:
     """Yield ``(frame_source, audio_source)`` paths the bundled runtime can read.
 
     The original file is used whenever possible. Otherwise the system codecs or
@@ -249,6 +300,9 @@ def decodable_source(
     ``decode_timed_frames`` read as the helper decodes it, and the audio source a
     lossless file of the soundtrack and the first frame.
     """
+    if isinstance(path, ImageSequence):
+        yield path, None
+        return
     bridge = as_bridge(ffmpeg)
     plan = plan_source(path, output_container, decode_audio=decode_audio)
     if plan.video_decodable and not plan.audio_needs_conversion:
@@ -421,12 +475,20 @@ def transcode_output(
     cancel_event: threading.Event | None = None,
     progress: Callable[[int], None] | None = None,
     hdr_metadata=None,
+    video_bit_depth: int = 8,
 ) -> None:
     """Encode a LocalSR FFV1 master into H.264/HEVC with whichever program can."""
     bridge = as_bridge(ffmpeg)
     if bridge is None:
         raise ExternalFFmpegError(EXTERNAL_FFMPEG_HINT)
-    provider = bridge.export_provider(video_codec, hdr=bool(hdr_format), container=container)
+    provider = bridge.export_provider(
+        video_codec,
+        hdr=bool(hdr_format),
+        container=container,
+        video_bit_depth=video_bit_depth,
+        size=(width, height),
+        fps=fps,
+    )
     if isinstance(provider, ExternalFFmpeg):
         user_ffmpeg.transcode_output(
             provider,
@@ -442,6 +504,7 @@ def transcode_output(
             cancel_event=cancel_event,
             progress=progress,
             hdr_metadata=hdr_metadata,
+            **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
         )
         return
     provider.transcode_output(
@@ -457,6 +520,7 @@ def transcode_output(
         cancel_event=cancel_event,
         progress=progress,
         hdr_metadata=hdr_metadata,
+        **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
     )
 
 

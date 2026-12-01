@@ -238,7 +238,13 @@ def video_bytes(width: int, height: int, frames: int, master: bool = False) -> i
 def require_video_room(
     data: Mapping[str, Any], width: int, height: int, frames: int, master: bool = False
 ) -> None:
-    folder = data.get("temporary_directory") or Path(data["output_video_path"]).parent
+    destination = Path(data["output_video_path"]).parent
+    if data.get("container") == "sequence":
+        # Each picture may approach the uncompressed size. Allow row overhead,
+        # per-image headers and the sidecar; scratch sits beside the result.
+        require_room([(destination, (6 * width * height + 2 * height + 4096) * max(frames, 1))])
+        return
+    folder = data.get("temporary_directory") or destination
     require_room([(folder, video_bytes(width, height, frames, master))])
 
 

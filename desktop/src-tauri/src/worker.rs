@@ -1249,7 +1249,8 @@ fn job_can_keep_partial(state: &AppState, message: &Value) -> bool {
     if matches!(codec, "av1" | "vp9" | "ffv1" | "auto") {
         return true;
     }
-    if !matches!(codec, "h264" | "hevc" | "prores") {
+    if data["video_bit_depth"].as_u64() == Some(10) || !matches!(codec, "h264" | "hevc" | "prores")
+    {
         return false;
     }
     if !data["start_frame"].is_null() || !data["end_frame"].is_null() {
@@ -2132,7 +2133,8 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             // engine was starting, before its pid and pipe existed.
             apply_low_priority(state, effective_low_priority(state));
             send(state, &json!({"type": "capabilities_request", "data": {}}))?;
-            for path in lock(&state.database)?.pending_probe_paths()? {
+            let pending = lock(&state.database)?.pending_probe_paths()?;
+            for path in pending {
                 send(state, &media_probe_request(state, &path))?;
             }
         }
@@ -3106,10 +3108,16 @@ pub(crate) fn media_probe_request(state: &AppState, path: &str) -> serde_json::V
         .lock()
         .map(|settings| settings.external_ffmpeg_path.clone())
         .unwrap_or_default();
-    json!({
-        "type": "media_probe_request",
-        "data": {"media_path": path, "max_dimension": 2048, "external_ffmpeg": external}
-    })
+    let mut data = json!({"media_path": path, "max_dimension": 2048, "external_ffmpeg": external});
+    if let Some(media) = lock(&state.database)
+        .ok()
+        .and_then(|database| database.get_media_by_path(path).ok().flatten())
+        .filter(|media| media.image_sequence)
+    {
+        data["image_sequence"] = json!(true);
+        data["sequence_fps"] = json!(media.sequence_fps);
+    }
+    json!({"type": "media_probe_request", "data": data})
 }
 
 /// The command of the current worker run, which its start verified. Read-only:

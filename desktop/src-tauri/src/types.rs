@@ -190,6 +190,10 @@ pub struct MediaItem {
     pub height: u32,
     pub frame_count: u64,
     pub fps: f64,
+    #[serde(default)]
+    pub image_sequence: bool,
+    #[serde(default)]
+    pub sequence_fps: Option<f64>,
     pub duration_seconds: f64,
     pub preview_data_url: String,
     pub probe_status: String,
@@ -537,6 +541,8 @@ pub struct UiSettings {
     // Royalty-free AV1/VP9/FFV1 are bundled; H.264/HEVC use the user's FFmpeg.
     #[serde(default = "default_video_codec")]
     pub video_codec: String,
+    #[serde(default = "default_video_bit_depth")]
+    pub video_bit_depth: u8,
     // Set once the old AV1 default has moved to "auto"; false in older files.
     #[serde(default)]
     pub automatic_video_format: bool,
@@ -705,6 +711,10 @@ pub(crate) fn default_video_task() -> String {
     "upscale".into()
 }
 
+pub(crate) fn default_video_bit_depth() -> u8 {
+    8
+}
+
 pub(crate) fn default_video_codec() -> String {
     // The worker picks the fastest format the computer can write.
     "auto".into()
@@ -846,6 +856,7 @@ impl Default for UiSettings {
             deflicker_window: steps.param_default_u32("deflicker", "deflicker_window"),
             video_container: "mp4".into(),
             video_codec: default_video_codec(),
+            video_bit_depth: default_video_bit_depth(),
             automatic_video_format: true,
             external_ffmpeg_path: String::new(),
             video_hdr_mode: default_hdr_mode(),
@@ -1638,6 +1649,8 @@ pub struct StartBatchInput {
     pub video_container: String,
     #[serde(default = "default_video_codec")]
     pub video_codec: String,
+    #[serde(default = "default_video_bit_depth")]
+    pub video_bit_depth: u8,
     #[serde(default)]
     pub external_ffmpeg_path: String,
     #[serde(default = "default_hdr_mode")]

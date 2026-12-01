@@ -7,7 +7,7 @@ the verified formats are listed in [Testing](testing.md).
 
 ## Media contract
 
-- LocalSR includes only royalty-free or patent-expired media formats; see [media formats and licensing](licensing-media.md). Decode SDR and BT.2020 non-constant-luminance HLG/PQ through PyAV. The desktop defaults to Automatic (hardware HEVC for SDR MP4 on macOS, AV1 otherwise); the Python API defaults to AV1 in MP4. Export AV1 (MP4 or MKV), VP9 (MP4 or MKV) or lossless FFV1 (MKV) as 8-bit YUV420P, or 10-bit YUV420P10LE for preserved HDR. On macOS, H.264, HEVC and AAC go through the system codecs (`localsr-media`, AVFoundation). Other formats LocalSR does not include (WMV, DivX, FLV, H.263), and every such format on Windows and Linux, use an FFmpeg the user installed, found automatically or selected under **Settings → Storage** (with a shortcut in Advanced settings); otherwise they fail with an actionable message. A queued video uses the FFmpeg selected there when it starts. High-bit-depth SDR preservation is not implemented.
+- LocalSR includes only royalty-free or patent-expired media formats; see [media formats and licensing](licensing-media.md). Decode SDR and BT.2020 non-constant-luminance HLG/PQ through PyAV. The desktop defaults to Automatic (hardware HEVC for SDR MP4 on macOS, AV1 otherwise); the Python API defaults to AV1 in MP4. Export AV1 (MP4 or MKV), VP9 (MP4 or MKV) or lossless FFV1 (MKV) as 8-bit YUV420P (the default), or 10-bit YUV420P10LE for preserved HDR and for the 10-bit SDR setting. On macOS, H.264, HEVC and AAC go through the system codecs (`localsr-media`, AVFoundation). Other formats LocalSR does not include (WMV, DivX, FLV, H.263), and every such format on Windows and Linux, use an FFmpeg the user installed, found automatically or selected under **Settings → Storage** (with a shortcut in Advanced settings); otherwise they fail with an actionable message. A queued video uses the FFmpeg selected there when it starts. 10-bit SDR export is described under [10-bit SDR and editing intermediates](#10-bit-sdr-and-editing-intermediates).
 - Preserve each frame's presentation timestamp and interval by default, including variable frame rate. Trims are inclusive frame indices; audio starts at the actual selected timestamp. Unknown/non-increasing timestamps fail explicitly.
 - Normalize 90°, 180°, 270° rotation and orthogonal mirrors before inference, previews, and export. Camera MOV track translations are rebased to the rotated image bounds. Perspective, scaling and non-right-angle transforms still fail explicitly.
 - Decodable audio the output container accepts is copied unchanged (MP4: MP3, Opus, FLAC, ALAC, AC-3; MKV: any decodable track). Other decodable audio is converted to 48 kHz Opus, preserving timing and channel layout. Copied audio has packet-level trim precision; converted audio has sample-level trimming plus Opus encoder padding. Unsupported subtitles and audio that can neither be copied nor decoded produce a warning and are omitted, unless a user-installed FFmpeg converts them.
@@ -28,9 +28,44 @@ a full disk stop the job. Explicit H.264/HEVC choices still fail with guidance
 to choose Automatic or AV1. MOV has no AV1 fallback because that container accepts
 only HEVC or ProRes.
 
-## MOV, HEVC and Apple ProRes (macOS)
+## MOV, HEVC and Apple ProRes
 
-On macOS the container menu also offers **MOV**. The video format menu then lists only the codecs the chosen container holds: MOV takes HEVC or Apple ProRes 422, while MP4 and MKV keep their usual choices (ProRes needs MOV, FFV1 needs MKV). Choosing MOV switches an incompatible format to HEVC, and choosing ProRes switches the container to MOV. Both are written by the Mac's own AVFoundation encoders through `localsr-media`; Windows and Linux do not offer them, the worker announces them in its media capabilities (`system_codecs.encode` lists `prores`) and rejects a request for them elsewhere. ProRes 422 is an editing format: files are several times larger than HEVC, the quality setting does not apply, and HDR preservation is not available for it (choose HEVC). In a whole clip, audio that MOV holds unchanged (such as AAC, ALAC, MP3 or AC-3) is copied; other audio becomes 16-bit PCM at 48 kHz: PCM itself, Opus, and FLAC, the soundtrack LocalSR keeps of a source only macOS decodes. Trimmed, HDR and odd-size exports go through the lossless master, and the Mac encodes their soundtrack to AAC. A user-installed FFmpeg never writes MOV or ProRes. The command line takes `--video-container mov` with `--video-codec hevc|prores`.
+On macOS the container menu offers **MOV** for every export; Windows and Linux offer it for the 10-bit HEVC and ProRes 422 HQ routes below. The video format menu then lists only the codecs the chosen container holds: MOV takes HEVC or Apple ProRes 422, while MP4 and MKV keep their usual choices (ProRes needs MOV, FFV1 needs MKV). Choosing MOV switches an incompatible format to HEVC, and choosing ProRes switches the container to MOV. Both are written by the Mac's own AVFoundation encoders through `localsr-media`; Elsewhere the worker announces them in its media capabilities (`system_codecs.encode` lists `prores`) and rejects a request for the 8-bit forms when the system codecs are absent. ProRes 422 is an editing format: files are several times larger than HEVC, the quality setting does not apply, and HDR preservation is not available for it (choose HEVC). In a whole clip, audio that MOV holds unchanged (such as AAC, ALAC, MP3 or AC-3) is copied; other audio becomes 16-bit PCM at 48 kHz: PCM itself, Opus, and FLAC, the soundtrack LocalSR keeps of a source only macOS decodes. Trimmed, HDR and odd-size exports go through the lossless master, and the Mac encodes their soundtrack to AAC. A user-installed FFmpeg writes only the 10-bit HEVC and ProRes 422 HQ MOV files described below. The command line takes `--video-container mov` with `--video-codec hevc|prores`.
+
+## 10-bit SDR and editing intermediates
+
+The API's `video_bit_depth=10` and CLI's `--video-bit-depth 10` select 10-bit SDR.
+AV1 (SVT), VP9 and HEVC Main 10 use 4:2:0. FFV1 uses lossless 4:4:4 in MKV.
+These SDR exports are tagged BT.709 with limited range. The frame-by-frame
+pipeline keeps floating-point RGB through restoration and resizing, using FP32
+for inference. High-depth export requires de-flicker, interpolation and Colour
+to be off.
+
+HEVC Main 10 uses VideoToolbox on macOS for MP4 and MOV, or `libx265` in an
+installed FFmpeg. For editing, `--video-container mov --video-codec prores_hq`
+writes 10-bit ProRes 422 HQ through AVFoundation or `prores_ks` in an installed
+FFmpeg. ProRes 422 HQ needs no quality setting. Both formats use a lossless
+intermediate on the Main 10 and HQ routes. The macOS codec writes AAC audio and
+the FFmpeg ProRes route prefers PCM. The original ProRes 422 choice (`prores`)
+continues to use macOS AVFoundation.
+
+## Numbered image sequences
+
+Choose `--video-container sequence --video-codec png16` or `tiff16` to write an
+SDR sequence of full-range 16-bit RGB frames. A `.frames` folder contains
+`frame_000001` onward, `sequence.json` with the rational frame rate and colour
+tags, and separate PCM WAV soundtracks when audio is present. For variable-rate
+video the sidecar contains individual frame intervals. The folder becomes
+visible at its final name after the export completes.
+
+Use `process --image-sequence` with a folder or its first numbered frame to open
+one video from consecutive PNG or TIFF images. The input rate defaults to 24
+fps or comes from `sequence.json`. `--sequence-fps` overrides that rate with
+uniform timing. The importer reports missing or duplicate numbers and verifies
+that every decoded frame matches the first frame's dimensions. The image
+decoder accepts 8- and 16-bit integer PNG/TIFF. OpenEXR sequence import is
+unavailable in the bundled media runtime. WAV files from a sequence export are
+available as separate tracks for an editor.
 
 ## Legacy recordings
 

@@ -595,8 +595,14 @@ pub(crate) fn add_media_checked(
 /// Returns the input's id and, when it is new, the path the engine has to probe.
 fn add_result_as_input(state: &AppState, requested: &str) -> AppResult<(String, Option<String>)> {
     let authorized = authorized_result(state, requested)?;
-    let kind = media_kind(&authorized)
-        .ok_or_else(|| AppError::Validation("this file type cannot be used as an input".into()))?;
+    let sequence = crate::results::is_sequence_result(&authorized);
+    let kind = if sequence {
+        "video"
+    } else {
+        media_kind(&authorized).ok_or_else(|| {
+            AppError::Validation("this file type cannot be used as an input".into())
+        })?
+    };
     let encoded = authorized.to_string_lossy().into_owned();
     let database = lock(&state.database)?;
     let (id, to_probe) = match database.get_media_by_path(&encoded)? {
@@ -608,7 +614,11 @@ fn add_result_as_input(state: &AppState, requested: &str) -> AppResult<(String, 
                 .and_then(|value| value.to_str())
                 .unwrap_or("Media")
                 .to_owned();
-            database.insert_media(&id, &encoded, &name, kind)?;
+            if sequence {
+                database.insert_image_sequence(&id, &encoded, &name, None)?;
+            } else {
+                database.insert_media(&id, &encoded, &name, kind)?;
+            }
             (id, Some(encoded))
         }
     };
@@ -4331,8 +4341,7 @@ pub fn probe_path(state: State<'_, Arc<AppState>>, app: AppHandle, path: String)
 
 pub(crate) fn probe_path_checked(state: &AppState, path: &str) -> AppResult<(String, bool, bool)> {
     let last_output = lock(&state.runtime)?.last_output_path.clone();
-    // Only the recorded output itself, as the real path of one file: no other spelling,
-    // no link anywhere along it and no second name for another file.
+    // The recorded spelling must identify the result itself, including sequence folders.
     let is_last_output = !last_output.is_empty()
         && last_output == path
         && crate::results::ensure_not_linked(Path::new(path)).is_ok();
@@ -4350,7 +4359,11 @@ pub(crate) fn probe_path_checked(state: &AppState, path: &str) -> AppResult<(Str
     Ok((
         encoded,
         queued_media.is_some(),
-        media_kind(&canonical) == Some("video"),
+        queued_media
+            .as_ref()
+            .is_some_and(|item| item.kind == "video")
+            || media_kind(&canonical) == Some("video")
+            || (is_last_output && crate::results::is_sequence_result(&canonical)),
     ))
 }
 
@@ -4536,7 +4549,7 @@ fn import_verified_catalog_file(
 #[tauri::command]
 pub fn open_result(state: State<'_, Arc<AppState>>, path: String) -> AppResult<()> {
     let authorized = authorized_result(&state, &path)?;
-    if !is_openable_output(&authorized) {
+    if !is_openable_output(&authorized) && !crate::results::is_sequence_result(&authorized) {
         return Err(AppError::Validation(
             "this file type is not opened from LocalSR; use Reveal instead".into(),
         ));
@@ -4677,6 +4690,116 @@ pub async fn choose_media_folder(
             .grant_results_folder(folder, &folder.join("LocalSR Results"));
     }
     Ok(picked.map(|path| path.to_string_lossy().into_owned()))
+}
+
+/// Open a sequence as a single video without changing normal photo or folder import.
+#[tauri::command]
+pub async fn import_image_sequence(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    first_frame: bool,
+) -> AppResult<()> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let picked = if first_frame {
+        let dialog = app
+            .dialog()
+            .file()
+            .set_title("Choose the first frame of a sequence")
+            .add_filter("PNG or TIFF", &["png", "tif", "tiff"]);
+        tauri::async_runtime::spawn_blocking(move || dialog.blocking_pick_file())
+            .await
+            .map_err(|error| AppError::Config(format!("the file dialog failed: {error}")))?
+            .map(|entry| {
+                entry
+                    .into_path()
+                    .map_err(|error| AppError::Validation(error.to_string()))
+            })
+            .transpose()?
+    } else {
+        pick_folder(app.clone(), "Choose an image sequence folder", "").await?
+    };
+    if let Some(path) = picked {
+        let _scheduler = lock(&state.scheduler)?;
+        let encoded = insert_image_sequence(&state, &path)?;
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
+        emit_state_changed(&app);
+    }
+    Ok(())
+}
+
+fn insert_image_sequence(state: &AppState, path: &Path) -> AppResult<String> {
+    crate::updates::ensure_not_installing(state)?;
+    let source = path.canonicalize()?;
+    if !source.is_dir()
+        && (!source.is_file()
+            || !source
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    matches!(ext.to_ascii_lowercase().as_str(), "png" | "tif" | "tiff")
+                }))
+    {
+        return Err(AppError::Validation(
+            "Choose a sequence folder or its first PNG or TIFF frame.".into(),
+        ));
+    }
+    let encoded = source
+        .to_str()
+        .ok_or_else(|| AppError::Validation("This path cannot be represented as text.".into()))?;
+    let name = source
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("Image sequence");
+    let database = lock(&state.database)?;
+    if database.has_inflight_jobs()? {
+        return Err(AppError::Validation(
+            "Wait for the current queue to finish or cancel it before changing media.".into(),
+        ));
+    }
+    database.insert_image_sequence(&Uuid::new_v4().to_string(), encoded, name, None)?;
+    // The dedicated import authorizes reading this sequence. It does not grant
+    // the window access to arbitrary siblings of a selected first frame.
+    state.grants.grant_media_file(&source);
+    Ok(encoded.to_owned())
+}
+
+#[tauri::command]
+pub fn set_image_sequence_fps(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    media_id: String,
+    fps: Option<f64>,
+) -> AppResult<()> {
+    let _scheduler = lock(&state.scheduler)?;
+    let path = set_image_sequence_fps_checked(&state, &media_id, fps)?;
+    let _ = worker::send(&state, &worker::media_probe_request(&state, &path));
+    emit_state_changed(&app);
+    Ok(())
+}
+
+fn set_image_sequence_fps_checked(
+    state: &AppState,
+    media_id: &str,
+    fps: Option<f64>,
+) -> AppResult<String> {
+    crate::updates::ensure_not_installing(state)?;
+    if fps.is_some_and(|fps| !fps.is_finite() || fps <= 0.0 || fps > 1000.0) {
+        return Err(AppError::Validation(
+            "Image sequence frame rate must be greater than 0 and at most 1000.".into(),
+        ));
+    }
+    let database = lock(&state.database)?;
+    if database.has_inflight_jobs()? {
+        return Err(AppError::Validation(
+            "Wait for the current queue to finish or cancel it before changing media.".into(),
+        ));
+    }
+    let media = database
+        .get_media(media_id)?
+        .ok_or_else(|| AppError::Validation("That media item is unavailable.".into()))?;
+    state.grants.check_media_input(Path::new(&media.path))?;
+    Ok(database.set_image_sequence_fps(media_id, fps)?.path)
 }
 
 #[tauri::command]
@@ -5351,12 +5474,14 @@ fn output_format_is_valid(format: &str) -> bool {
 }
 
 fn video_container_is_valid(container: &str) -> bool {
-    matches!(container, "mp4" | "mkv") || (container == "mov" && cfg!(target_os = "macos"))
+    matches!(container, "mp4" | "mkv" | "mov" | "sequence")
 }
 
 fn video_codec_is_valid(codec: &str) -> bool {
-    matches!(codec, "auto" | "av1" | "vp9" | "ffv1" | "h264" | "hevc")
-        || (codec == "prores" && cfg!(target_os = "macos"))
+    matches!(
+        codec,
+        "auto" | "av1" | "vp9" | "ffv1" | "h264" | "hevc" | "prores_hq" | "png16" | "tiff16"
+    ) || (codec == "prores" && cfg!(target_os = "macos"))
 }
 
 /// Whether the engine announced `name` in the list `media[key]` (or in `media[key][sub]`).
@@ -5369,7 +5494,9 @@ fn announced(list: &Value, name: &str) -> bool {
 /// engine says so in the capabilities; a host that has not heard from it offers neither.
 fn validate_system_outputs(input: &StartBatchInput, media: &Value) -> AppResult<()> {
     if input.task == "video" {
-        if (input.video_container == "mov" || input.video_codec == "prores")
+        if input.video_container == "mov"
+            && input.video_codec != "prores_hq"
+            && input.video_bit_depth == 8
             && !announced(&media["system_codecs"]["encode"], "prores")
         {
             return Err(AppError::Validation(
@@ -5639,6 +5766,7 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
         || !matches!(settings.output_bit_depth, 8 | 16)
         || !video_container_is_valid(&settings.video_container)
         || !video_codec_is_valid(&settings.video_codec)
+        || !matches!(settings.video_bit_depth, 8 | 10)
         || !matches!(settings.video_hdr_mode.as_str(), "tone_map" | "preserve")
         || !matches!(
             settings.precision.as_str(),
@@ -5667,15 +5795,42 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
         ));
     }
     if settings.video_container == "mov"
-        && !matches!(settings.video_codec.as_str(), "hevc" | "prores")
+        && settings.video_bit_depth == 8
+        && settings.video_codec != "prores_hq"
+        && !cfg!(target_os = "macos")
+    {
+        return Err(AppError::Validation(
+            "This MOV export needs the macOS system codecs.".into(),
+        ));
+    }
+    if settings.video_container == "mov"
+        && !matches!(
+            settings.video_codec.as_str(),
+            "hevc" | "prores" | "prores_hq"
+        )
     {
         return Err(AppError::Validation(
             "MOV holds only HEVC or Apple ProRes video.".into(),
         ));
     }
-    if settings.video_codec == "prores" && settings.video_container != "mov" {
+    if matches!(settings.video_codec.as_str(), "prores" | "prores_hq")
+        && settings.video_container != "mov"
+    {
         return Err(AppError::Validation(
             "Apple ProRes video requires the MOV container.".into(),
+        ));
+    }
+    if (settings.video_container == "sequence")
+        != matches!(settings.video_codec.as_str(), "png16" | "tiff16")
+    {
+        return Err(AppError::Validation(
+            "PNG16 and TIFF16 require the image sequence output format.".into(),
+        ));
+    }
+    if settings.video_bit_depth == 10 && matches!(settings.video_codec.as_str(), "h264" | "prores")
+    {
+        return Err(AppError::Validation(
+            "Choose a codec that supports 10-bit SDR.".into(),
         ));
     }
     if settings.external_ffmpeg_path.len() > 4096 || settings.external_ffmpeg_path.contains('\0') {
@@ -6066,6 +6221,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         deflicker_window: input.deflicker_window,
         video_container: input.video_container.clone(),
         video_codec: input.video_codec.clone(),
+        video_bit_depth: input.video_bit_depth,
         external_ffmpeg_path: input.external_ffmpeg_path.clone(),
         video_hdr_mode: input.video_hdr_mode.clone(),
         video_target_resolution: input.video_target_resolution,
@@ -7034,6 +7190,9 @@ fn build_job_request(
                 output_video_path: output,
                 container: input.video_container.parse::<VideoContainer>()?,
                 video_codec: input.video_codec.parse::<VideoCodec>()?,
+                video_bit_depth: input.video_bit_depth,
+                image_sequence: media.image_sequence,
+                sequence_fps: media.sequence_fps,
                 external_ffmpeg: Some(input.external_ffmpeg_path.clone()),
                 crf: input.video_crf,
                 fps: None,
@@ -7127,6 +7286,9 @@ fn build_job_request(
                 output_video_path: output,
                 container: input.video_container.parse::<VideoContainer>()?,
                 video_codec: input.video_codec.parse::<VideoCodec>()?,
+                video_bit_depth: input.video_bit_depth,
+                image_sequence: media.image_sequence,
+                sequence_fps: media.sequence_fps,
                 external_ffmpeg: Some(input.external_ffmpeg_path.clone()),
                 crf: input.video_crf,
                 fps: None,
@@ -7527,7 +7689,11 @@ fn output_ending(input: &StartBatchInput) -> (String, &str) {
         suffix.push_str(&model_slug(&input.model_id));
     }
     let extension = if input.task == "video" {
-        input.video_container.as_str()
+        if input.video_container == "sequence" {
+            "frames"
+        } else {
+            input.video_container.as_str()
+        }
     } else {
         input.output_format.as_str()
     };
@@ -7826,7 +7992,7 @@ fn authorized_result(state: &AppState, requested: &str) -> AppResult<PathBuf> {
     fs::symlink_metadata(requested)?;
     crate::results::ensure_not_linked(Path::new(requested))?;
     let requested = fs::canonicalize(requested)?;
-    if !requested.is_file() {
+    if !requested.is_file() && !crate::results::is_sequence_result(&requested) {
         return Err(AppError::Validation(
             "output path was not authorized".into(),
         ));

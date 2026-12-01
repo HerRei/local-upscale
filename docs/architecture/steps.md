@@ -189,3 +189,8 @@ key leaves `creativity`, the tile size and the halo out and counts the model's o
   says what is written: kept as HDR under `hdr_mode` `preserve`, saved as SDR otherwise; the
   Automatic format picks for that (`export_hdr_mode`). The worker finds the step by `step`
   or by `kind` (`_converts_to_hdr`).
+  With the 10-bit SDR option (`video_bit_depth` 10) the decoder hands the chain float SDR frames
+  (`VideoChainContext.high_depth_sdr`); Dehalo, Natural sharpen and SDR to HDR all take them, and
+  an SDR-only delivery (ProRes 422 HQ, PNG16 or TIFF16 sequences) is refused with SDR to HDR before
+  the first frame. Only frames of a preserved HDR source refuse Dehalo and Natural sharpen
+  (`_require_sdr_for_finish`).

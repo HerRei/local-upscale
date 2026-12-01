@@ -28,6 +28,7 @@ import numpy as np
 from PIL import Image
 
 from .hdr import tone_map_to_sdr
+from .image_sequence import ImageSequence, export_sequence, open_sequence, read_frame, rgb8, rgb16
 from .media_codecs import (
     EXTERNAL_FFMPEG_HINT,
     EXTERNAL_OUTPUT_CODECS,
@@ -306,11 +307,19 @@ def _source_decodable(path: str) -> bool:
 
 
 def probe_video(
-    path: str | StreamedVideo, external_ffmpeg=None, temporary_directory: str | None = None
+    path: str | StreamedVideo | ImageSequence,
+    external_ffmpeg=None,
+    temporary_directory: str | None = None,
+    *,
+    image_sequence: bool = False,
+    sequence_fps: float | None = None,
 ) -> VideoProbe:
     """Probe metadata and one frame to resolve its display orientation."""
     if isinstance(path, StreamedVideo):
         return path.probe
+    if isinstance(path, ImageSequence) or image_sequence or Path(path).is_dir():
+        sequence = path if isinstance(path, ImageSequence) else open_sequence(path, sequence_fps)
+        return _sequence_probe(sequence, read_frame(sequence.files[0]))
     if external_ffmpeg is not None and not _source_decodable(path):
         return probe_video_preview(path, 64, None, external_ffmpeg, temporary_directory)[0]
     with _video_decoder(path) as (container, stream):
@@ -318,7 +327,7 @@ def probe_video(
         return _video_probe(container, stream, first, flagged=flagged)
 
 
-def _frame_rgb(stream, frame: av.VideoFrame, hdr_mode: str) -> np.ndarray:
+def _frame_rgb(stream, frame: av.VideoFrame, hdr_mode: str, high_depth: bool = False) -> np.ndarray:
     turns, flipped = _display_transform(frame)
     width = square_pixel_width(stream, frame.width)
     require_pixel_budget(frame.width, frame.height)
@@ -342,10 +351,26 @@ def _frame_rgb(stream, frame: av.VideoFrame, hdr_mode: str) -> np.ndarray:
             dst_color_range=2,
         )
         if hdr_mode == "tone_map":
-            rgb = tone_map_to_sdr(rgb, transfer, primaries)
+            rgb = tone_map_to_sdr(rgb, transfer, primaries, float_output=high_depth)
     else:
         _check_sdr(stream, frame)
-        rgb = frame.to_ndarray(format="rgb24")
+        if high_depth:
+            matrix = {
+                1: "ITU709",
+                4: "FCC",
+                5: "ITU601",
+                6: "SMPTE170M",
+                7: "SMPTE240M",
+                9: "BT2020",
+            }.get(frame.colorspace)
+            rgb = frame.to_ndarray(
+                format="gbrpf32le",
+                src_colorspace=matrix,
+                src_color_range=frame.color_range,
+                dst_color_range=2,
+            )
+        else:
+            rgb = frame.to_ndarray(format="rgb24")
     rgb = np.rot90(rgb, turns)
     if flipped:
         rgb = np.fliplr(rgb)
@@ -387,12 +412,59 @@ def _source_timing(
         )
 
 
+def _sequence_probe(sequence: ImageSequence, rgb: np.ndarray) -> VideoProbe:
+    count = len(sequence.files)
+    duration = sum(sequence.intervals) if sequence.intervals else count / sequence.rate
+    return VideoProbe(
+        rgb.shape[1],
+        rgb.shape[0],
+        float(sequence.rate),
+        count,
+        "image_sequence",
+        float(duration),
+        has_audio=False,
+        field_order="progressive",
+    )
+
+
+def _sequence_frames(sequence, start, end, cancel_event, high_depth):
+    step = 1 / sequence.rate
+    timestamp = sum(sequence.intervals[:start], Fraction(0)) if sequence.intervals else start * step
+    first = read_frame(sequence.files[0])
+    stop = len(sequence.files) if end is None else min(end + 1, len(sequence.files))
+    for index in range(start, stop):
+        if cancel_event is not None and cancel_event.is_set():
+            raise InterruptedError("video job cancelled")
+        file = sequence.files[index]
+        rgb = read_frame(file) if index else first
+        if rgb.shape != first.shape:
+            raise ValueError(
+                f"Sequence frame {file.name} has different dimensions from the first frame."
+            )
+        duration = sequence.intervals[index] if sequence.intervals else step
+        if high_depth:
+            rgb = rgb.astype(np.float32) / np.iinfo(rgb.dtype).max
+        else:
+            rgb = rgb8(rgb)
+        yield TimedVideoFrame(
+            index,
+            rgb,
+            timestamp,
+            duration,
+            step if not sequence.intervals else Fraction(1, 1_000_000),
+        )
+        timestamp += duration
+
+
 def probe_video_preview(
     path: str,
     max_dimension: int = 1600,
     progress: Callable[[str], None] | None = None,
     external_ffmpeg=None,
     temporary_directory: str | None = None,
+    *,
+    image_sequence: bool = False,
+    sequence_fps: float | None = None,
 ) -> tuple[VideoProbe, bytes]:
     """Read one frame once; propagate failures instead of returning a blank preview.
 
@@ -401,6 +473,14 @@ def probe_video_preview(
     """
     report = progress or (lambda _stage: None)
     report("opening")
+    if image_sequence or Path(path).is_dir():
+        sequence = open_sequence(path, sequence_fps)
+        report("decoding_video")
+        rgb = read_frame(sequence.files[0])
+        report("preparing_preview")
+        return _sequence_probe(sequence, rgb), thumbnail_jpeg(
+            rgb8(rgb), max_dimension=max(64, min(2048, max_dimension)), quality=82
+        )
     if not _source_decodable(path):
         from .media_bridge import (
             external_has_audio,
@@ -460,7 +540,7 @@ def probe_video_preview(
 
 
 def decode_timed_frames(
-    path: str | StreamedVideo,
+    path: str | StreamedVideo | ImageSequence,
     start_frame: int | None = None,
     end_frame: int | None = None,
     cancel_event: threading.Event | None = None,
@@ -468,6 +548,9 @@ def decode_timed_frames(
     hdr_mode: str = "reject",
     decoder_threads: int = 0,
     deinterlace: Deinterlace | None = None,
+    high_depth: bool = False,
+    image_sequence: bool = False,
+    sequence_fps: float | None = None,
 ):
     """Decode oriented SDR frames with exact source times and one-frame lookahead.
 
@@ -503,7 +586,12 @@ def decode_timed_frames(
                     cancel_event,
                     hdr_mode,
                     deinterlace,
+                    high_depth,
                 )
+        return
+    if isinstance(path, ImageSequence) or image_sequence or Path(path).is_dir():
+        sequence = path if isinstance(path, ImageSequence) else open_sequence(path, sequence_fps)
+        yield from _sequence_frames(sequence, start, end_frame, cancel_event, high_depth)
         return
     with _video_decoder(path, frame_threads=True, thread_count=decoder_threads) as (
         container,
@@ -517,6 +605,7 @@ def decode_timed_frames(
             cancel_event,
             hdr_mode,
             deinterlace,
+            high_depth,
         )
 
 
@@ -573,6 +662,7 @@ def _timed_frames(
     cancel_event,
     hdr_mode: str,
     deinterlace: Deinterlace | None,
+    high_depth: bool = False,
 ):
     """Timed RGB frames of displayed ``frames`` from ``stream``; see decode_timed_frames."""
     pending: TimedVideoFrame | None = None
@@ -613,7 +703,7 @@ def _timed_frames(
                 interval = timestamp - pending.timestamp
                 yield replace(pending, duration=interval)
                 pending = None
-            rgb = _frame_rgb(stream, frame, hdr_mode)
+            rgb = _frame_rgb(stream, frame, hdr_mode, high_depth)
             duration = getattr(frame, "duration", 0) or 0
             interval = (
                 duration * frame.time_base
@@ -861,6 +951,7 @@ def _external_export(
     """
     stream_to_system = master_options.pop("stream_to_system", False)
     keep_partial = master_options.pop("keep_partial", False)
+    video_bit_depth = master_options.get("video_bit_depth", 8)
     if external_ffmpeg is None:
         raise VideoStageError(
             "encode",
@@ -871,6 +962,7 @@ def _external_export(
     streamed = (
         system is not None
         and not hdr_format
+        and video_bit_depth == 8
         and stream_to_system
         and width % 2 == 0
         and height % 2 == 0
@@ -886,7 +978,15 @@ def _external_export(
         copy_container = (
             "mkv"
             if not audio_source
-            or _master_audio_copied(external_ffmpeg, video_codec, container_format, hdr_format)
+            or _master_audio_copied(
+                external_ffmpeg,
+                video_codec,
+                container_format,
+                hdr_format,
+                video_bit_depth,
+                (width, height),
+                fps,
+            )
             else None
         )
     with _audio_for_route(
@@ -945,7 +1045,13 @@ def _system_encodes(system, video_codec: str, container_format: str) -> bool:
 
 
 def _master_audio_copied(
-    external_ffmpeg, video_codec: str, container: str, hdr_format: str
+    external_ffmpeg,
+    video_codec: str,
+    container: str,
+    hdr_format: str,
+    video_bit_depth: int,
+    size: tuple[int, int],
+    fps: float,
 ) -> bool:
     """Whether the program that encodes the master reads its audio without decoding it."""
     from .external_ffmpeg import ExternalFFmpegError
@@ -954,7 +1060,12 @@ def _master_audio_copied(
 
     try:
         provider = as_bridge(external_ffmpeg).export_provider(
-            video_codec, hdr=bool(hdr_format), container=container
+            video_codec,
+            hdr=bool(hdr_format),
+            container=container,
+            video_bit_depth=video_bit_depth,
+            size=size,
+            fps=fps,
         )
     except ExternalFFmpegError:
         return False
@@ -1021,6 +1132,11 @@ def _master_export(
     """The lossless FFV1 master, encoded by the system codecs or the user's FFmpeg."""
     # Measured while the master is written, so the encoder that reads it gets MaxCLL too.
     hdr_metadata = master_options.pop("hdr_metadata", None)
+    video_bit_depth = master_options.get("video_bit_depth", 8)
+    if video_bit_depth == 10:
+        master_options["ffv1_pixel_format"] = (
+            "yuv422p10le" if video_codec == "prores_hq" else "yuv420p10le"
+        )
     master = _owned_output_temporary(destination, "master", temporary_directory)
     final = _owned_output_temporary(destination, "external", temporary_directory)
     try:
@@ -1058,6 +1174,7 @@ def _master_export(
                 fps=fps,
                 cancel_event=cancel_event,
                 hdr_metadata=hdr_metadata,
+                **({"video_bit_depth": video_bit_depth} if video_bit_depth != 8 else {}),
             )
         except ExternalFFmpegError as error:
             raise VideoStageError("external encode", str(error)) from error
@@ -1091,6 +1208,7 @@ def encode_video(
             options.get("external_ffmpeg"),
             options.get("container_format", "mp4"),
             "preserve" if options.get("hdr_format") else "reject",
+            options.get("video_bit_depth", 8),
         )
     if (
         automatic_codec
@@ -1161,10 +1279,13 @@ def _encode_video(
     declare_frame_rate: bool = True,
     copy_audio: bool = True,
     hdr_metadata: HdrMetadata | None = None,
+    video_bit_depth: int = 8,
+    ffv1_pixel_format: str | None = None,
 ) -> str:
-    """Encode an iterable of (rgb_uint8_HxWx3) frames into a video file.
+    """Encode H×W×3 RGB frames into a video file or sequence.
 
-    The enhanced picture is encoded to an app-owned temporary container, then
+    RGB samples can be bytes, 16-bit integers or normalized floats. The
+    enhanced picture is encoded to an app-owned temporary container, then
     remuxed with source audio/subtitles. Compatible audio streams are copied;
     audio the container cannot carry is converted to Opus (PCM in MOV). H.264/HEVC exports
     are delegated to the user's own FFmpeg from a lossless FFV1 master; with
@@ -1182,7 +1303,32 @@ def _encode_video(
         if hdr_format not in {"HLG", "PQ"} or sdr_bt709:
             raise ValueError("HDR output must be HLG or PQ, without SDR conversion.")
         validate_hdr_encoder(video_codec, external_ffmpeg, container_format)
-    validate_output(video_codec, container_format, hdr=bool(hdr_format))
+    validate_output(
+        video_codec, container_format, hdr=bool(hdr_format), video_bit_depth=video_bit_depth
+    )
+    if container_format == "sequence":
+        with _audio_for_route(
+            audio_source,
+            None,
+            external_ffmpeg,
+            temporary_directory=temporary_directory,
+            cancel_event=cancel_event,
+        ) as sequence_audio:
+            return export_sequence(
+                frames,
+                Path(destination_path),
+                codec=video_codec,
+                fps=fps,
+                width=width,
+                height=height,
+                preserve_timing=preserve_timing,
+                audio_source=sequence_audio,
+                source_start_seconds=source_start_seconds,
+                cancel_event=cancel_event,
+                warning_callback=warning_callback,
+            )
+    high_depth = video_bit_depth == 10 or video_codec == "prores_hq"
+    sdr_bt709 = sdr_bt709 or (high_depth and not hdr_format)
     if video_codec in EXTERNAL_OUTPUT_CODECS + SYSTEM_OUTPUT_CODECS:
         return _external_export(
             frames,
@@ -1208,9 +1354,16 @@ def _encode_video(
             stream_to_system=stream_to_system and preserve_timing,
             keep_partial=keep_partial,
             hdr_metadata=hdr_metadata,
+            video_bit_depth=10 if high_depth else video_bit_depth,
         )
     spec = encode_spec(
-        video_codec, crf=crf, hdr=bool(hdr_format), threads=encoder_threads, fast=fast
+        video_codec,
+        crf=crf,
+        hdr=bool(hdr_format),
+        threads=encoder_threads,
+        fast=fast,
+        video_bit_depth=video_bit_depth,
+        ffv1_pixel_format=ffv1_pixel_format,
     )
     require_bundled_encoder(spec)
     pixel_format = spec.pixel_format
@@ -1306,8 +1459,8 @@ def _encode_video(
                     raise ValueError(
                         "HDR export requires finite float32 HDR RGB; 8-bit frames are refused."
                     )
-            elif rgb.dtype != np.uint8:
-                rgb = np.clip(rgb, 0, 255).astype(np.uint8)
+            elif not high_depth:
+                rgb = rgb8(rgb)
             if rgb.shape != (int(height), int(width), 3):
                 raise ValueError(
                     f"frame {frame_count} has shape {rgb.shape}; expected ({height}, {width}, 3)"
@@ -1327,11 +1480,17 @@ def _encode_video(
                     9,
                     1,
                 )
+            elif high_depth:
+                frame = av.VideoFrame.from_ndarray(rgb16(rgb), format="rgb48le")
             else:
                 frame = av.VideoFrame.from_ndarray(rgb, format="rgb24")
             if sdr_bt709:
                 frame = frame.reformat(
-                    format=pixel_format, src_colorspace="ITU709", dst_colorspace="ITU709"
+                    format=pixel_format,
+                    src_colorspace="ITU709",
+                    dst_colorspace="ITU709",
+                    src_color_range=2,
+                    dst_color_range=1,
                 )
                 frame.color_primaries = frame.color_trc = frame.colorspace = frame.color_range = 1
             frame.pts = round((item.timestamp - origin) / time_base) if timed else frame_count
@@ -1690,7 +1849,7 @@ def uint8_chw_to_rgb_hwc(array_chw: np.ndarray) -> np.ndarray:
 
 def thumbnail_jpeg(rgb: np.ndarray, max_dimension: int = 192, quality: int = 72) -> bytes:
     """Produce a small JPEG bytes blob for a frame thumbnail."""
-    image = Image.fromarray(rgb)
+    image = Image.fromarray(rgb8(rgb))
     image.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
     from io import BytesIO
 
