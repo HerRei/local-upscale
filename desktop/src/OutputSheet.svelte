@@ -3,6 +3,7 @@
   import SaveToField from './SaveToField.svelte';
   import { savedPhotoFormat, setsAlpha } from './lib/enhancePanel';
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
+  import { formatOptionLimit, resultEdge } from './lib/targetSize';
   import {
     codecPatch,
     codecsForContainer,
@@ -54,6 +55,16 @@
       : 'needs your FFmpeg';
 
   $: imageFormats = imageFormatChoices(capabilities, settings.output_format);
+  // The long edge of the result of the open photo, or the size asked for in pixels: a format that
+  // cannot store it is not offered. Nothing is known without a photo, so nothing is limited.
+  $: limitEdge = ((): number => {
+    if (settings.task !== 'upscale') return 0;
+    const target = settings.target_size;
+    if (target && target.kind !== 'print') return target.pixels ?? 0;
+    return selectedMedia?.kind === 'image' && selectedMedia.width > 0 && selectedMedia.height > 0
+      ? resultEdge(settings, selectedMedia.width, selectedMedia.height)
+      : 0;
+  })();
   $: transparent = setsAlpha(settings);
   $: savedFormat = savedPhotoFormat(settings);
   $: qualityName = imageQualityName(savedFormat);
@@ -117,9 +128,15 @@
             output_format: event.currentTarget.value as UiSettings['output_format'],
           })}
         >{#each imageFormats as choice}{@const noAlpha =
-            transparent && (choice.value === 'jpg' || choice.value === 'heic')}<option
+            transparent && (choice.value === 'jpg' || choice.value === 'heic')}{@const tooSmall =
+            formatOptionLimit(choice.value, limitEdge)}<option
             value={choice.value}
-            disabled={noAlpha}>{choice.label}{noAlpha ? ' · no transparency' : ''}</option
+            disabled={noAlpha || Boolean(tooSmall)}
+            >{choice.label}{noAlpha
+              ? ' · no transparency'
+              : tooSmall
+                ? ` · ${tooSmall}`
+                : ''}</option
           >{/each}</select
       >
     </div>

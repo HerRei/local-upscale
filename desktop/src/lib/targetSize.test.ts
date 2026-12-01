@@ -4,7 +4,10 @@ import { describe, expect, it } from 'vitest';
 import {
   describeTarget,
   firstTarget,
+  formatLimitFact,
   formatLimitSentence,
+  formatOptionLimit,
+  resultFormatWarning,
   formatMaxEdge,
   MAX_EDGE,
   parseTargetField,
@@ -303,5 +306,66 @@ describe('the first Custom size and the Result head', () => {
     expect(targetResult(print(20, 30, 'cm', 300), [])).toBe('20 × 30 cm at 300 PPI');
     // A size this photo cannot have falls back to the setting.
     expect(targetResult(longEdge(60_000), [[2000, 1000]])).toBe('60000 px');
+  });
+});
+
+describe('what a format limit says about the result of a photo', () => {
+  it('names the limit as a fact and as a sentence with the way out', () => {
+    expect(formatLimitFact('webp')).toBe('A WebP image holds at most 16383 pixels on a side.');
+    expect(formatLimitSentence('webp')).toBe(
+      `${formatLimitFact('webp')} Choose a smaller size or another format.`,
+    );
+  });
+
+  it('4× of a 6000 px photo with WebP is a foot line, and PNG is none', () => {
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'webp', [6000, 4000])).toBe(
+      '4× makes this photo 24000 px wide. A WebP image holds at most 16383 pixels on a side.',
+    );
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'png', [6000, 4000])).toBe('');
+    expect(resultFormatWarning({ output_scale: 2, task: 'upscale' }, 'webp', [6000, 4000])).toBe(
+      '',
+    );
+  });
+
+  it('says tall for a portrait photo', () => {
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'webp', [4000, 6000])).toBe(
+      '4× makes this photo 24000 px tall. A WebP image holds at most 16383 pixels on a side.',
+    );
+  });
+
+  it('names a print size, and leaves a size in pixels to the popover', () => {
+    const sheet = print(100, 150, 'cm', 300);
+    expect(
+      resultFormatWarning(
+        { output_scale: 4, task: 'upscale', target_size: sheet },
+        'webp',
+        [4000, 6000],
+      ),
+    ).toBe(
+      'The print size makes this photo 17717 px tall. A WebP image holds at most 16383 pixels on a side.',
+    );
+    expect(
+      resultFormatWarning(
+        { output_scale: 4, task: 'upscale', target_size: longEdge(20_000) },
+        'webp',
+        [4000, 6000],
+      ),
+    ).toBe('');
+  });
+
+  it('says nothing without a photo, at Same size or outside Upscale', () => {
+    expect(resultFormatWarning({ output_scale: 4, task: 'upscale' }, 'webp', undefined)).toBe('');
+    expect(resultFormatWarning({ output_scale: 1, task: 'denoise' }, 'webp', [30_000, 100])).toBe(
+      '',
+    );
+    expect(resultFormatWarning({ output_scale: 4, task: 'edit' }, 'webp', [6000, 4000])).toBe('');
+  });
+
+  it('a Format option that cannot store the edge reads up to its limit', () => {
+    expect(formatOptionLimit('webp', 24_000)).toBe('up to 16383 px');
+    expect(formatOptionLimit('jpg', 70_000)).toBe('up to 65500 px');
+    expect(formatOptionLimit('webp', 16_383)).toBeNull();
+    expect(formatOptionLimit('png', 60_000)).toBeNull();
+    expect(formatOptionLimit('webp', 0)).toBeNull();
   });
 });

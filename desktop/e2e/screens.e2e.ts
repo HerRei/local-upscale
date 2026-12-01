@@ -28,6 +28,7 @@ import {
   tape,
   upscale,
   video,
+  webpTooBig,
   windows,
   withOutputs,
 } from './fixtures';
@@ -129,6 +130,22 @@ test.describe('screens @visual', () => {
     await page.getByRole('combobox', { name: 'Kind of size' }).selectOption('print');
     await expect(page.getByRole('textbox', { name: 'Width' })).toHaveValue('20');
     await shoot(page, 'panel-size-print');
+  });
+
+  test('a size WebP cannot store, refused in the popover and in the foot', async ({ page }) => {
+    await openApp(page, webpTooBig);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await expect(page.locator('.panel-foot .inline-warning')).toBeVisible();
+    await shoot(page, 'panel-size-limit-foot');
+    await page.getByRole('radio', { name: 'Custom' }).click();
+    await page.getByRole('textbox', { name: 'Long edge' }).fill('20000');
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('textbox', { name: 'Long edge' })).toHaveAttribute(
+      'aria-invalid',
+      'true',
+    );
+    await shoot(page, 'panel-size-limit');
   });
 
   test('plan with the background removed', async ({ page }) => {

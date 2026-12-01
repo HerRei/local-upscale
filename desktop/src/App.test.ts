@@ -17345,3 +17345,52 @@ describe('Custom size', () => {
     );
   });
 });
+
+describe('Format limits', () => {
+  const warning = () =>
+    Array.from(document.querySelectorAll('.panel-foot .inline-warning')).map((el) =>
+      el.textContent?.trim(),
+    );
+  const limit =
+    '4× makes this photo 24000 px wide. A WebP image holds at most 16383 pixels on a side.';
+
+  function bigPhoto(format: UiSettings['output_format']) {
+    const snapshot = readySnapshot([{ ...image('photo', true), width: 6000, height: 4000 }]);
+    Object.assign(snapshot.settings, { task: 'upscale', output_scale: 4, output_format: format });
+    return snapshot;
+  }
+
+  it('4× of a 6000 px photo with WebP shows the foot line', async () => {
+    await mountWith(bigPhoto('webp'));
+    expect(warning()).toContain(limit);
+  });
+
+  it('shows none with PNG, or at 2×', async () => {
+    await mountWith(bigPhoto('png'));
+    expect(warning()).not.toContain(limit);
+    cleanup();
+    const user = await mountWith(bigPhoto('webp'));
+    expect(warning()).toContain(limit);
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    await waitFor(() => expect(warning().join(' ')).not.toContain('WebP image holds'));
+  });
+
+  it('Start stays enabled: other photos of a batch may fit', async () => {
+    await mountWith(bigPhoto('webp'));
+    expect(warning()).toContain(limit);
+    const start = document.querySelector(
+      '.status-actions button.primary.start',
+    ) as HTMLButtonElement;
+    expect(start.disabled).toBe(false);
+  });
+
+  it('WebP is disabled in the Format list of the Output sheet and reads up to 16383 px', async () => {
+    const user = await mountWith(bigPhoto('png'));
+    const sheet = await openOutputSheet(user);
+    const webp = Array.from(
+      (within(sheet).getByLabelText('Format') as HTMLSelectElement).options,
+    ).find((option) => option.value === 'webp')!;
+    expect(webp.disabled).toBe(true);
+    expect(webp.textContent).toBe('WebP · up to 16383 px');
+  });
+});

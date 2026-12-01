@@ -71,6 +71,18 @@ export const glassMid: Scenario = { ...glass, memoryGb: 12 };
 /** `glass` on a 6 GB card: no size fits. */
 export const glassSmall: Scenario = { ...glass, memoryGb: 6 };
 
+/** A 6000 × 4000 photo at 4× with WebP chosen: the result is 24000 px, which WebP cannot store. */
+export const webpTooBig: Scenario = {
+  ...ready,
+  photoSize: { width: 6000, height: 4000 },
+  settings: {
+    ...ready.settings,
+    output_scale: 4,
+    output_format: 'webp',
+    output_directory: '/Users/test/Desktop',
+  },
+};
+
 /** A ready engine that can keep lettering readable: Text joins the Finish list. */
 export const lettered: Scenario = {
   ...ready,

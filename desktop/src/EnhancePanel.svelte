@@ -31,6 +31,7 @@
     mediaFacts,
     outputSummary,
     outputTitle,
+    savedPhotoFormat,
     type EnhancePanelActions,
     type EnhancePanelView,
   } from './lib/enhancePanel';
@@ -66,7 +67,7 @@
     type ScanChoice,
   } from './lib/stepRows';
   import { examplesFor } from './lib/promptExamples';
-  import { firstTarget, targetOnlyResizes } from './lib/targetSize';
+  import { firstTarget, resultFormatWarning, targetOnlyResizes } from './lib/targetSize';
   import type { InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
   import { videoModelShortName } from './lib/videoEngines';
   import { WORKFLOWS as workflows, workflowMatches, workflowPlan } from './lib/workflows';
@@ -244,6 +245,14 @@
             : [],
         )
       : settings.output_scale > 1);
+  // A factor or a print size that makes the open photo larger than the output format stores.
+  $: formatWarning = resultFormatWarning(
+    settings,
+    savedPhotoFormat(settings),
+    selectedMedia?.kind === 'image' && selectedMedia.width > 0 && selectedMedia.height > 0
+      ? [selectedMedia.width, selectedMedia.height]
+      : undefined,
+  );
   // Custom: an exact size for a photo, in Upscale only (not Same size, a video or Edit).
   let customOpen = false;
   $: customOffered = settings.task === 'upscale' && !restoring;
@@ -1478,6 +1487,8 @@
         </div>
       {/each}{#if hasNothingToRun}
         <p class="inline-warning" role="status">{nothingToRunReason}</p>
+      {/if}{#if formatWarning}
+        <p class="inline-warning" role="status">{formatWarning}</p>
       {/if}{#if usingTemporalVideo && temporalUnavailableReason}
         <p class="inline-warning" role="status">{temporalUnavailableReason}</p>
       {/if}{#if photoModelReason}

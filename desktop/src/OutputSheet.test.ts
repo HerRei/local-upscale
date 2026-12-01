@@ -166,6 +166,100 @@ describe('HEIC image output', () => {
   });
 });
 
+describe('Format limits', () => {
+  const photo = (width: number, height: number) => ({
+    ...demoSnapshot().media[0],
+    kind: 'image' as const,
+    width,
+    height,
+  });
+  const format = () => screen.getByLabelText('Format') as HTMLSelectElement;
+  const option = (value: string) =>
+    Array.from(format().options).find((entry) => entry.value === value)!;
+
+  it('WebP is disabled in the Format list and reads up to 16383 px', () => {
+    renderSheet(
+      { task: 'upscale', output_scale: 4, output_format: 'png', target_size: null },
+      base,
+      {
+        selectedMedia: photo(6000, 4000),
+      },
+    );
+    expect(option('webp').textContent).toBe('WebP · up to 16383 px');
+    expect(option('webp').disabled).toBe(true);
+    // 24000 px is inside what JPEG and the others store.
+    expect(option('jpg').disabled).toBe(false);
+    expect(option('jpg').textContent).toBe('JPEG');
+    expect(option('png').disabled).toBe(false);
+  });
+
+  it('a size that fits leaves every option alone', () => {
+    renderSheet(
+      { task: 'upscale', output_scale: 2, output_format: 'png', target_size: null },
+      base,
+      {
+        selectedMedia: photo(6000, 4000),
+      },
+    );
+    expect(option('webp').disabled).toBe(false);
+    expect(option('webp').textContent).toBe('WebP');
+  });
+
+  it('without a photo nothing is known, so nothing is disabled', () => {
+    renderSheet(
+      { task: 'upscale', output_scale: 4, output_format: 'png', target_size: null },
+      base,
+    );
+    expect(option('webp').disabled).toBe(false);
+  });
+
+  it('a size in pixels disables the formats that cannot store it, with no photo needed', () => {
+    renderSheet(
+      {
+        task: 'upscale',
+        output_scale: 4,
+        output_format: 'png',
+        target_size: { kind: 'long_edge', pixels: 20_000 },
+      },
+      base,
+    );
+    expect(option('webp').textContent).toBe('WebP · up to 16383 px');
+    expect(option('webp').disabled).toBe(true);
+    expect(option('jpg').disabled).toBe(false);
+  });
+
+  it('a print size is judged by the photo it is fitted to', () => {
+    renderSheet(
+      {
+        task: 'upscale',
+        output_scale: 4,
+        output_format: 'png',
+        target_size: { kind: 'print', width: 100, height: 150, unit: 'cm', ppi: 300 },
+      },
+      base,
+      { selectedMedia: photo(4000, 6000) },
+    );
+    expect(option('webp').disabled).toBe(true);
+  });
+
+  it('a chosen format stays chosen, with its limit shown', () => {
+    renderSheet(
+      { task: 'upscale', output_scale: 4, output_format: 'webp', target_size: null },
+      base,
+      {
+        selectedMedia: photo(6000, 4000),
+      },
+    );
+    expect(format().value).toBe('webp');
+    expect(option('webp').textContent).toBe('WebP · up to 16383 px');
+  });
+
+  it('a video has no image formats to limit', () => {
+    renderSheet({ task: 'video' }, base, { selectedMedia: photo(6000, 4000) });
+    expect(screen.queryByLabelText('Format')).toBeNull();
+  });
+});
+
 describe('MOV video output', () => {
   it('lists only HEVC and ProRes for MOV and switches the pair together', async () => {
     const update = renderSheet({ task: 'video', video_container: 'mov', video_codec: 'hevc' }, mac);

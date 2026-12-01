@@ -213,10 +213,48 @@ export function formatMaxEdge(format: string): number {
   }
 }
 
+/** `A WebP image holds at most 16383 pixels on a side.` */
+export function formatLimitFact(format: string): string {
+  const name = format.toLowerCase() === 'webp' ? 'WebP' : 'JPEG';
+  return `A ${name} image holds at most ${formatMaxEdge(format)} pixels on a side.`;
+}
+
 /** `A WebP image holds at most 16383 pixels on a side. Choose a smaller size or another format.` */
 export function formatLimitSentence(format: string): string {
-  const name = format.toLowerCase() === 'webp' ? 'WebP' : 'JPEG';
-  return `A ${name} image holds at most ${formatMaxEdge(format)} pixels on a side. Choose a smaller size or another format.`;
+  return `${formatLimitFact(format)} Choose a smaller size or another format.`;
+}
+
+/**
+ * What a Format option adds to its name when the format cannot store a result with this long
+ * edge: `up to 16383 px`; null when it can, or when the edge is not known.
+ */
+export function formatOptionLimit(format: string, edge: number): string | null {
+  const limit = formatMaxEdge(format);
+  return edge > limit ? `up to ${limit} px` : null;
+}
+
+/**
+ * The foot line for an open photo whose result a factor or a print size makes too large for the
+ * output `format`: `4× makes this photo 24000 px wide. A WebP image holds at most 16383 pixels on
+ * a side.` A size in pixels is refused in its own popover, so it has none; nor has Same size, an
+ * edit or a run with no photo.
+ */
+export function resultFormatWarning(
+  settings: {
+    output_scale: number;
+    task?: string;
+    target_size?: TargetSizeSetting | null;
+  },
+  format: string,
+  photo: readonly [number, number] | undefined,
+): string {
+  if (!photo || settings.task !== 'upscale') return '';
+  const target = settings.target_size;
+  if (target && target.kind !== 'print') return '';
+  const edge = resultEdge(settings, photo[0], photo[1]);
+  if (edge <= formatMaxEdge(format)) return '';
+  const what = target ? 'The print size' : `${settings.output_scale}×`;
+  return `${what} makes this photo ${edge} px ${photo[0] >= photo[1] ? 'wide' : 'tall'}. ${formatLimitFact(format)}`;
 }
 
 /**
