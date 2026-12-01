@@ -163,7 +163,8 @@ export interface PlanStage {
     | 'dereflect'
     | 'lowlight'
     | 'deinterlace'
-    | 'stabilise';
+    | 'stabilise'
+    | 'sdr_to_hdr';
   /**
    * What the row's Change opens: the fix before the upscaler, the main model, or Faces.
    * Frame interpolation and audio cleanup are set directly and have no Change.

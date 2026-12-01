@@ -42,6 +42,7 @@ mod protocol;
 mod queue_timing;
 mod repair_mask;
 mod results;
+mod scan_check;
 mod settings;
 mod state;
 mod stay_awake;
@@ -349,6 +350,7 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
             commands::open_model_license,
             commands::open_example_source,
             model_speeds::model_speeds,
+            scan_check::scan_check,
             commands::take_launch_intents,
             commands::scan_media_folder,
             commands::add_media,

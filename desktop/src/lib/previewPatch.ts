@@ -141,6 +141,7 @@ const VIDEO_ONLY_KINDS: ReadonlySet<PlanStage['kind']> = new Set([
   'edit',
   'deinterlace',
   'stabilise',
+  'sdr_to_hdr',
 ]);
 
 /**

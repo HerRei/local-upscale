@@ -27,6 +27,7 @@ from .video_io import TimedVideoFrame, VideoStageError, uint8_chw_to_rgb_hwc
 if TYPE_CHECKING:
     from .eta import RemainingTime
     from .face_detection import FaceMask
+    from .sdr_to_hdr import SdrToHdr
     from .video_pipeline import VideoFixStage, VideoJobConfig
 
 
@@ -135,6 +136,8 @@ class VideoChainContext:
     cached_face_mask: FaceMask | None = None
     frames_since_detection: int = 0
     field_order: str = "unknown"
+    # The job's SDR to HDR step (core/sdr_to_hdr.py), run on the finished frames.
+    sdr_to_hdr: SdrToHdr | None = None
 
     def check_cancelled(self) -> None:
         if self.cancel_event.is_set():
@@ -338,6 +341,17 @@ def _build_deinterlace_stage(stage: VideoFixStage, step_ctx: VideoStepContext) -
     mode = stage.params.get("mode", "frame")
     parity = stage.params.get("parity", "auto")
     field_order = getattr(ctx, "field_order", "unknown")
+    if mode in {"film", "detect", "match", "keep"}:
+        # These need the decoder's frame rate and run where the video is decoded
+        # (video_normalization.display_frames); frames from anywhere else are refused.
+        def decoded_only(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+            for item in frames:
+                ctx.check_cancelled()
+                if not item.frame.deinterlaced_by_step:
+                    raise ValueError("Film and the scan check run where the video is decoded.")
+                yield item
+
+        return decoded_only
     if parity == "auto" and field_order == "progressive":
 
         def passthrough(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
@@ -751,6 +765,19 @@ def _slow_motion_stage(ctx: VideoChainContext) -> VideoStreamStage:
     return _stage
 
 
+def _sdr_to_hdr_stage(ctx: VideoChainContext) -> VideoStreamStage:
+    """Expand the finished SDR frames to HDR: the last step, after every SDR-only one."""
+    convert = ctx.sdr_to_hdr
+    assert convert is not None
+
+    def _stage(frames: Iterator[StreamFrame]) -> Iterator[StreamFrame]:
+        for item in frames:
+            ctx.check_cancelled()
+            yield replace(item, frame=item.frame.with_pixels(convert(item.frame.rgb)))
+
+    return _stage
+
+
 def _is_geometry(stage: VideoFixStage) -> bool:
     step = STEPS_BY_ID.get(stage.step_id)
     return step is not None and step.phase == "geometry"
@@ -860,6 +887,8 @@ def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
         stages.append(_interpolate_after_stage(ctx))
     if ctx.config.slow_motion:
         stages.append(_slow_motion_stage(ctx))
+    if ctx.sdr_to_hdr is not None:
+        stages.append(_sdr_to_hdr_stage(ctx))
     if ctx.colour_index is None:
         stages.append(lambda s: ctx.prefetch_fn(s, 2))
     return stages

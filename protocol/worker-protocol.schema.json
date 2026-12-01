@@ -18,6 +18,7 @@
     { "$ref": "#/$defs/cancelRequest" },
     { "$ref": "#/$defs/setLowPriorityRequest" },
     { "$ref": "#/$defs/modelSpeedsRequest" },
+    { "$ref": "#/$defs/scanCheckRequest" },
     { "$ref": "#/$defs/workerReady" },
     { "$ref": "#/$defs/engineInfo" },
     { "$ref": "#/$defs/workerResponse" }
@@ -160,6 +161,26 @@
                 "device": { "type": "string", "minLength": 1 },
                 "precision": { "enum": ["fp32", "fp16", "bf16", "auto"] },
                 "neural_engine": { "type": "boolean" }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "scanCheckRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "scan_check_request" },
+            "data": {
+              "type": "object",
+              "required": ["request_id", "media_path"],
+              "properties": {
+                "request_id": { "type": "integer", "minimum": 1 },
+                "media_path": { "type": "string", "minLength": 1 },
+                "external_ffmpeg": { "type": "string" }
               },
               "additionalProperties": false
             }
@@ -539,6 +560,7 @@
                 "preview_ready",
                 "preview_failed",
                 "model_speeds",
+                "scan_check",
                 "region_ready",
                 "region_failed",
                 "patch_started",

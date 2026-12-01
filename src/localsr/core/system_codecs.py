@@ -721,8 +721,13 @@ class SystemCodecs:
         fps: float = 30.0,
         cancel_event: threading.Event | None = None,
         progress: Callable[[int], None] | None = None,
+        hdr_metadata=None,
     ) -> None:
-        """Encode a LocalSR FFV1 master into H.264/HEVC (and AAC) with the system encoders."""
+        """Encode a LocalSR FFV1 master into H.264/HEVC (and AAC) with the system encoders.
+
+        ``hdr_metadata`` goes to VideoToolbox as the mastering display and content light
+        level SEI payloads.
+        """
         del width, height  # the master's own dimensions are used
         self.encoder_for(video_codec, hdr=bool(hdr_format), container=container)
         pixel_format = "p010le" if hdr_format else "nv12"
@@ -743,6 +748,11 @@ class SystemCodecs:
             ]
             if hdr_format:
                 arguments += ["--hdr", hdr_format]
+            if hdr_format and hdr_metadata is not None:
+                mastering, light = hdr_metadata.sei_payloads()
+                arguments += ["--mastering-display", mastering.hex()]
+                if light is not None:
+                    arguments += ["--content-light", light.hex()]
             if wav is not None:
                 arguments += ["--audio", str(wav)]
             with (

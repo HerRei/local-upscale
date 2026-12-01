@@ -204,7 +204,7 @@ def test_deinterlace_is_a_video_geometry_step() -> None:
     assert (
         parameter_for("deinterlace", "mode").default,
         parameter_for("deinterlace", "mode").choices,
-    ) == ("frame", ("frame", "field"))
+    ) == ("frame", ("frame", "field", "film", "detect"))
     assert (
         parameter_for("deinterlace", "parity").default,
         parameter_for("deinterlace", "parity").choices,

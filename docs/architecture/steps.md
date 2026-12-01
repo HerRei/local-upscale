@@ -47,7 +47,7 @@ The registry orders steps by phase, in the order of `PHASES`, and then by `order
 | `primary` | `restore` (10), `upscale` (20), `video` (30), `edit` (40) |
 | `face` | `face_restore` (10) |
 | `temporal` | `deflicker` (10), `interpolate` (20) |
-| `grade` | `dehalo` (3), `sharpen` (5), `grain` (10, `dev_only`) |
+| `grade` | `dehalo` (3), `sharpen` (5), `grain` (10, `dev_only`), `sdr_to_hdr` (20) |
 | `encode` | none |
 
 `repair` is Dust & scratches, `dereflect` is Reflections, `lowlight` is Low light and `remove_background` is Remove background (the `label` of each step). A step stage whose phase comes before `primary` runs before the fixes, and one whose phase comes after `face` runs after the primary and Faces (`image_pipeline_stages`).
@@ -92,7 +92,7 @@ Some of these rows appear only when the engine lists the step's `required_featur
 
 - The algorithms are `core/dehalo.py` and `core/natural_sharpen.py`, both numpy and OpenCV on the luma plane with the change added to the three channels (`core/luma_ops.py`), so the colour is untouched. `core/sharpen_steps.py` is what the runners call: `run_on_tensor` for a photo and `FrameFilter` for a video.
 - A photo's handler (`_run_sharpening_stage` in `image_job.py`) computes the whole effect; the runner then blends it with the stage's input by `strength`, as for any step that declares it, and the preview patch does the same without running the step again for a new strength. At strength 0 the handler does not compute anything.
-- A video's `FrameFilter` blends itself. The video chain runs the stages after the main model in `postprocess_stages` of `VideoJobConfig`, between `_resize_and_anchor_stage` and `_frame_complete_stage`, in registry order. The server sends these steps there whether or not the job has a main model (at Same size the pipeline lists them with its other stages, `after_main` in `_run_video_job`) and refuses any other step after the main model. The engine refuses them with HDR preservation, and temporal video engines get no step stages, as before.
+- A video's `FrameFilter` blends itself. The video chain runs the stages after the main model in `postprocess_stages` of `VideoJobConfig`, between `_resize_and_anchor_stage` and `_frame_complete_stage`, in registry order. The server sends these steps there whether or not the job has a main model (at Same size the pipeline lists them with its other stages, `after_main` in `_run_video_job`) and refuses any other step after the main model except SDR to HDR (below). The engine refuses them with HDR preservation, and temporal video engines get no step stages, as before.
 - Natural sharpen's noise figure is measured on the picture (`luma_ops.noise_sigma`, the median response of a Laplacian-difference mask) and, for a video, smoothed over frames (`NOISE_SMOOTHING`), so a still scene is sharpened the same in every frame. Because the figure belongs to the whole picture, a preview patch of a crop can differ slightly from the job's pixels at the crop; Dehalo has no global figure and a crop with `reach` pixels of margin equals the whole picture exactly (`tests/test_sharpen_steps.py`).
 - Both steps are placed after the main model on purpose (measured in the design doc): Dehalo gains 1.5 to 2 times as much after an upscaler as before it, and Natural sharpen gains nothing by running before one. The halo width Dehalo looks for follows the job's output scale (`output_scale` of the job; `core/dehalo.py` `default_radius`), so the handler reads it from the job data and a video chain from `ctx.output_scale`.
 
@@ -115,4 +115,42 @@ key leaves `creativity`, the tile size and the halo out and counts the model's o
 
 1. Add or update the `StepDefinition` in `src/localsr/core/steps.py` with `"video"` in `media` (and `phase`, `order`, `needs_model`, `required_feature`, and any `StepParameter` entries), then run `.venv/bin/python scripts/export_desktop_steps.py` to keep `desktop/src-tauri/resources/steps.json` in sync.
 2. Write a `VideoStreamStage` (`Iterator[StreamFrame] -> Iterator[StreamFrame]`) in `src/localsr/core/video_chain.py` plus a handler `(stage: VideoFixStage, step_ctx: VideoStepContext) -> VideoStreamStage` that reads `stage.params` and preserves per-frame side data on `StreamFrame`.
-3. Register the handler in `VIDEO_STEP_HANDLERS` (`src/localsr/core/video_chain.py`) keyed by `step.id`. `WorkerServer._run_video_job` (`src/localsr/worker/server.py`) forwards `step_id` and `params` onto `VideoFixStage` and rejects any video stage carrying `mask_path`, any step whose `media` lacks `"video"`, any step stage that brings its own model, and any model-less stage after the main model (the frame chain runs them only before it).
+3. Register the handler in `VIDEO_STEP_HANDLERS` (`src/localsr/core/video_chain.py`) keyed by `step.id`. `WorkerServer._run_video_job` (`src/localsr/worker/server.py`) forwards `step_id` and `params` onto `VideoFixStage` and rejects any video stage carrying `mask_path`, any step whose `media` lacks `"video"`, any step stage that brings its own model, and any model-less stage after the main model other than Dehalo, Natural sharpen and SDR to HDR (the frame chain runs the others only before it).
+
+## Video steps decided before decoding: Deinterlace's film and detect, SDR to HDR
+
+- `deinterlace` takes `mode` `frame`, `field`, `film` or `detect`. `film` is inverse telecine:
+  FFmpeg's `fieldmatch` pairs each film frame's fields again, `bwdif` deinterlaces what it
+  could not match, and `decimate` drops the repeated frame of every five (29.97 to 23.976 fps,
+  `Deinterlace.frames_per_source_frame` 4/5, so the job's rate, frame count and trim indices
+  follow). `detect` runs the scan check (`check_scan` in `core/video_normalization.py`: idet on
+  the first 120 decoded frames, and again after fieldmatch in either field order) and runs
+  `film`, `frame` in the order it found, or `keep`, with a note (`_scan_step` in
+  `video_pipeline.py`). `keep` leaves every frame as decoded, also frames flagged interlaced
+  that the decoder's default bwdif would otherwise rebuild. A repeated frame once in every
+  five (a pulldown that was field-matched but not decimated) also counts as film. `film` runs
+  only on frames at 29.97 or 30 fps, by the stream's rate and by the first packets'
+  timestamps (`frame_rate_from_timestamps`); an explicit `film` elsewhere is refused, and
+  `detect` then runs `match` (fieldmatch and bwdif, no decimate) instead. The job passes the
+  resolved step to the frame chain, which refuses a `film`, `detect`, `match` or `keep` frame
+  it did not decode itself. Both modes need FFmpeg's `fieldmatch`,
+  `decimate` and `idet` (`packaging/ffmpeg/codec-policy.json`); the engine lists
+  `video_inverse_telecine` only when its media runtime has them, and the same feature answers
+  `scan_check_request` (protocol README) for the Scan row before a start
+  (`desktop/src-tauri/src/scan_check.rs`, command `scan_check(media_id)`). The worker converts
+  only the first 120 frames, without sound, of a video its runtime cannot decode, and stops
+  the check after `SCAN_CHECK_SECONDS` (60 s, inside the host's 90 s wait).
+- `sdr_to_hdr` (SDR to HDR, phase `grade`, order 20, video only, engine feature
+  `video_sdr_to_hdr`) runs on the finished SDR frames, after the main model, Faces, De-flicker,
+  added frames and slow motion, so every SDR-only step still sees SDR. The host sends it after
+  the main stage (`StepPlacement::AfterPrimary`); the worker takes it out of the stage list into
+  `VideoJobConfig.sdr_to_hdr`; with Dehalo and Natural sharpen (`postprocess_stages`) it is one of the three steps a video job runs after the main model, and it comes last: the sharpening steps finish the SDR frames before the conversion, and SDR to HDR is not refused after them. Dehalo and Natural sharpen are refused with HDR preservation as above.
+  Parameters: `format` `pq` (HDR10) or `hlg`, and `strength` 0 to 1 (0.5): where 100% SDR lands,
+  332 cd/m2 (Report ITU-R BT.2446-1's own Method C curve) to 1 000 cd/m2, log-spaced; shadows,
+  mid-tones and skin keep their level (`core/sdr_to_hdr.py`). The export must be 10-bit
+  (Automatic picks one); a PQ export carries HDR10 static metadata (`HdrMetadata`): SVT-AV1 the
+  mastering display, x265 and the macOS helper also the MaxCLL/MaxFALL measured while the
+  lossless master was written. A source that is already HDR skips the step, with a note that
+  says what is written: kept as HDR under `hdr_mode` `preserve`, saved as SDR otherwise; the
+  Automatic format picks for that (`export_hdr_mode`). The worker finds the step by `step`
+  or by `kind` (`_converts_to_hdr`).

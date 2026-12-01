@@ -71,6 +71,7 @@ from localsr.protocol.messages import (
     PatchFailed,
     ProtocolError,
     RegionFailed,
+    ScanCheckInfo,
     TileUpdate,
     VideoFrameCompleted,
     VideoFrameStarted,
@@ -90,6 +91,7 @@ from localsr.worker.request_validation import (
     validate_patch_request,
     validate_probe,
     validate_region_request,
+    validate_scan_check_request,
     validate_video_job,
 )
 from localsr.worker.result_preview import ResultPreviewService
@@ -198,6 +200,10 @@ def _video_engines() -> list[str]:
     return engines
 
 
+# The longest a scan check may take, well inside the host's 90 s wait (scan_check.rs).
+SCAN_CHECK_SECONDS = 60.0
+# The video step that runs on the finished frames, after the main model (core/sdr_to_hdr.py).
+SDR_TO_HDR_STEP = "sdr_to_hdr"
 # The most photos one batch request carries; the desktop sends at most this many.
 MAX_BATCH_PHOTOS = 64
 # Reading a model bundle (several GB for SeedVR2) is local disk work that cannot be
@@ -255,6 +261,12 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("patch_preview")
     features.append("model_speeds")
     features.append("video_slow_motion")
+    # Film and detect on the Deinterlace step, and scan_check_request: FFmpeg's fieldmatch,
+    # decimate and idet, in media runtimes built since 0.7.0.
+    from localsr.core.video_normalization import inverse_telecine_available
+
+    if inverse_telecine_available():
+        features.append("video_inverse_telecine")
     from localsr.core.kandinsky_sr import FEATURE as KANDINSKY_FEATURE
     from localsr.core.kandinsky_sr import runtime_issue as kandinsky_issue
 
@@ -274,6 +286,29 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
             if hasattr(cv2, "FaceDetectorYN"):
                 features.extend(["face_detection", "face_aware"])
     return features
+
+
+def _converts_to_hdr(raw_stages) -> bool:
+    """Whether a video request's stages hold SDR to HDR, named by ``step`` or by ``kind``."""
+    from localsr.core.steps import STEPS, resolve_step
+
+    if not isinstance(raw_stages, list):
+        return False
+    for stage in raw_stages:
+        if not isinstance(stage, dict):
+            continue
+        try:
+            step = resolve_step(
+                str(stage.get("kind") or ""),
+                fix=stage.get("fix"),
+                step_id=stage.get("step"),
+                steps=STEPS,
+            )
+        except ValueError:
+            continue
+        if step.id == SDR_TO_HDR_STEP:
+            return True
+    return False
 
 
 DEVICE_LOST_EXIT_CODE = 75
@@ -742,6 +777,50 @@ class WorkerServer:
         if request_id:
             send_message(ModelSpeeds(request_id=request_id, speeds=speeds))
 
+    def _answer_scan_check(self, data: Any) -> None:
+        """The scan check of one video (core/video_normalization.check_scan). A video the
+        runtime cannot decode is converted for its first frames only, without sound, and
+        the whole check stops after SCAN_CHECK_SECONDS, inside the host's wait."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = request_id if isinstance(request_id, int) and request_id > 0 else 0
+        media_path = data.get("media_path") if isinstance(data, dict) else None
+        media_path = media_path if isinstance(media_path, str) else ""
+        try:
+            validate_scan_check_request(data)
+        except InvalidRequest as error:
+            send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            if request_id:
+                send_message(ScanCheckInfo(request_id, media_path, "unknown", reason=str(error)))
+            return
+        import localsr.core.media_bridge as media_bridge
+        import localsr.core.video_io as video_io
+        from localsr.core.external_ffmpeg import plan_source
+        from localsr.core.video_normalization import SCAN_CHECK_FRAMES
+
+        deadline = threading.Event()
+        timer = threading.Timer(SCAN_CHECK_SECONDS, deadline.set)
+        timer.daemon = True
+        timer.start()
+        try:
+            if plan_source(media_path, "mkv").video_decodable:
+                found = video_io.check_video_scan(media_path, deadline)
+            else:
+                bridge = media_bridge.load_media_bridge(data.get("external_ffmpeg"))
+                with media_bridge.first_frame_source(
+                    media_path,
+                    ffmpeg=bridge,
+                    frames=SCAN_CHECK_FRAMES,
+                    cancel_event=deadline,
+                ) as first_frames:
+                    found = video_io.check_video_scan(first_frames, deadline)
+        except Exception as error:  # noqa: BLE001 - every failure is answered
+            reason = "timed out" if deadline.is_set() else str(error)
+            send_message(ScanCheckInfo(request_id, media_path, "unknown", reason=reason))
+            return
+        finally:
+            timer.cancel()
+        send_message(ScanCheckInfo(request_id, media_path, **found.as_dict()))
+
     def _run_patch(self, data: dict) -> None:
         """One preview patch, run like a job: after the one before it, stopped by its own id."""
         patch_id = data.get("patch_id")
@@ -910,6 +989,9 @@ class WorkerServer:
 
                 elif req_type == "patch_request":
                     self._run_patch(data)
+
+                elif req_type == "scan_check_request":
+                    self._answer_scan_check(data)
 
                 elif req_type == "patch_release":
                     # The preview patch was switched off: its Colour model goes back.
@@ -2314,13 +2396,22 @@ class WorkerServer:
             seedvr2_runtime_issue,
         )
 
+        converts_to_hdr = _converts_to_hdr(data.get("stages"))
         if data.get("video_codec") == "auto":
             from localsr.core.media_bridge import automatic_video_codec, load_media_bridge
+            from localsr.core.video_pipeline import export_hdr_mode
 
+            bridge = load_media_bridge(data.get("external_ffmpeg"))
             codec = automatic_video_codec(
-                load_media_bridge(data.get("external_ffmpeg")),
+                bridge,
                 str(data.get("container", "mp4")),
-                str(data.get("hdr_mode", "reject")),
+                # SDR to HDR on an SDR source writes HDR, so Automatic picks an HDR export.
+                export_hdr_mode(
+                    str(data.get("video_path", "")),
+                    bridge,
+                    str(data.get("hdr_mode", "reject")),
+                    converts_to_hdr,
+                ),
             )
             data = {**data, "video_codec": codec, "_automatic_codec": True}
             send_message(LogMessage(level="info", message=f"Automatic video format: {codec}"))
@@ -2364,6 +2455,8 @@ class WorkerServer:
             raise ValueError(issue)
         engine_factory = resolve_video_engine(model_kind)
         if engine_factory is not None:
+            if converts_to_hdr:
+                raise ValueError("SDR to HDR works with the frame-by-frame engine in this version.")
             if data.get("hdr_mode") == "preserve":
                 raise ValueError("HDR preservation requires the frame-by-frame HAT engine (Labs).")
             send_message(VideoStageProgress(job_id=job_id, stage="verifying_model"))
@@ -2422,18 +2515,21 @@ class WorkerServer:
                     "run in this version."
                 )
         # The steps that run after the main model; a job without a main model lists them with
-        # its other stages.
+        # its other stages. Dehalo and Natural sharpen run on every frame at its final size
+        # (VideoJobConfig.postprocess_stages); SDR to HDR runs on the finished frames
+        # (VideoJobConfig.sdr_to_hdr). Every other step after the main model is a photo step.
         after_main = [
             stage
             for stage in pipeline.stages
             if PHASES.index(STEPS_BY_ID[stage.step_id].phase) > PHASES.index("face")
         ]
         for stage in after_main:
-            if stage.step_id not in SHARPENING_STEPS:
+            if stage.step_id not in SHARPENING_STEPS and stage.step_id != SDR_TO_HDR_STEP:
                 raise ValueError(
                     f"Video stage {stage.step_id!r} cannot run after the main model in this "
                     "version."
                 )
+        sdr_to_hdr = next((stage for stage in after_main if stage.step_id == SDR_TO_HDR_STEP), None)
         face_model_path = None if pipeline.primary is None else data.get("face_model_path")
         release_except = getattr(self.engine, "release_models_except", None)
         if callable(release_except):
@@ -2535,6 +2631,7 @@ class WorkerServer:
                     params=dict(stage.params),
                 )
                 for stage in after_main
+                if stage is not sdr_to_hdr
             ),
             primary_time_factor=primary_time_factor,
             primary_strength=(
@@ -2545,6 +2642,7 @@ class WorkerServer:
             audio_denoise=clean_audio,
             audio_denoise_bundle_dir=data.get("audio_denoise_bundle_dir"),
             audio_denoiser=audio_denoiser,
+            sdr_to_hdr=dict(sdr_to_hdr.params) if sdr_to_hdr is not None else None,
         )
 
         preview_encoder, source_encoder = WorkerServer._create_video_preview_encoders(
@@ -2736,6 +2834,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.benchmark_v3",
     "localsr.core.child_processes",
     "localsr.core.dereflect",
+    "localsr.core.external_ffmpeg",
     "localsr.core.hardware",
     "localsr.core.hdr",
     "localsr.core.image_edit",
@@ -2753,6 +2852,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_engines",
     "localsr.core.video_io",
     "localsr.core.video_memory",
+    "localsr.core.video_normalization",
     "localsr.core.video_pipeline",
     "localsr.video_models.rife.engine",
     "localsr.worker.compare_regions",

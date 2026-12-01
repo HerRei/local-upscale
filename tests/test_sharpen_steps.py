@@ -592,6 +592,69 @@ def test_the_worker_hands_the_steps_after_the_main_model_to_the_video_job(tmp_pa
     assert config.preprocess_stages == ()
 
 
+def test_the_worker_splits_the_finish_steps_from_sdr_to_hdr(tmp_path, monkeypatch):
+    captured = []
+
+    def run(config, **_kwargs):
+        captured.append(config)
+        return SimpleNamespace(
+            output_path=config.output_video_path,
+            frames_processed=1,
+            elapsed_seconds=1.0,
+            inference_seconds=1.0,
+            partial=False,
+            kept_seconds=0.0,
+            kept_frames=0,
+        )
+
+    monkeypatch.setattr("localsr.worker.server.run_video_job", run)
+    monkeypatch.setattr("localsr.worker.server.send_message", lambda message: None)
+    server = WorkerServer()
+    upscale_info = SimpleNamespace(architecture="Dummy", scale=2, in_channels=3, out_channels=3)
+    server.model_adapter.inspect = lambda path: upscale_info
+    data = {
+        "video_path": str(tmp_path / "in.mp4"),
+        "model_path": str(tmp_path / "up.pth"),
+        "output_video_path": str(tmp_path / "out.mkv"),
+        "container": "mkv",
+        "video_codec": "ffv1",
+        "device": "cpu",
+        "precision": "fp32",
+        "tile_size": 128,
+        "halo": 8,
+        "preview_enabled": False,
+        "output_scale": 2,
+    }
+    upscale = {
+        "kind": "upscale",
+        "role": "primary",
+        "model_id": "up",
+        "model_path": str(tmp_path / "up.pth"),
+    }
+    stages = [upscale, _stage("dehalo"), _stage("sharpen", strength=0.3), _stage("sdr_to_hdr")]
+    server._run_video_job("with-main-model", {**data, "stages": stages})
+    config = captured[-1]
+    # The finish steps stay SDR steps in the frame chain; SDR to HDR is the job's own field.
+    assert [stage.step_id for stage in config.postprocess_stages] == ["dehalo", "sharpen"]
+    assert config.sdr_to_hdr is not None
+    assert config.preprocess_stages == ()
+
+    # Same size: the same split, with the steps listed beside the other stages.
+    server._run_video_job(
+        "same-size",
+        {
+            **data,
+            "model_path": "",
+            "output_scale": 1,
+            "stages": [_stage("sharpen"), _stage("sdr_to_hdr")],
+        },
+    )
+    config = captured[-1]
+    assert [stage.step_id for stage in config.postprocess_stages] == ["sharpen"]
+    assert config.sdr_to_hdr is not None
+    assert config.preprocess_stages == ()
+
+
 def test_the_video_chain_runs_the_steps_between_the_resize_and_the_frame_report(monkeypatch):
     from localsr.core import video_chain
 
@@ -625,12 +688,50 @@ def test_the_video_chain_runs_the_steps_between_the_resize_and_the_frame_report(
         interpolation=None,
         skip_primary_sr=True,
         output_scale=1,
+        sdr_to_hdr=None,
         prefetch_fn=lambda frames, _depth: frames,
         release_after_last_fn=lambda frames, *_args: frames,
     )
     video_chain.build_video_stages(ctx)  # type: ignore[arg-type]
     # Registry order, whatever order the host listed them in.
     assert calls == ["resize", "post:dehalo", "post:sharpen", "complete"]
+
+
+def test_the_video_chain_converts_to_hdr_after_the_finish_steps(monkeypatch):
+    from localsr.core import video_chain
+
+    calls: list[str] = []
+    for name, label in {
+        "_postprocess_stage": "post",
+        "_frame_complete_stage": "complete",
+        "_sdr_to_hdr_stage": "hdr",
+    }.items():
+        original = getattr(video_chain, name)
+
+        def recorder(*args, _original=original, _label=label):
+            calls.append(_label)
+            return _original(*args)
+
+        monkeypatch.setattr(video_chain, name, recorder)
+    ctx = SimpleNamespace(
+        colour_index=None,
+        config=SimpleNamespace(
+            preprocess_stages=(),
+            postprocess_stages=(VideoFixStage("", None, step_id="dehalo"),),
+            deflicker=False,
+            slow_motion=False,
+        ),
+        before_upscale=False,
+        interpolation=None,
+        skip_primary_sr=True,
+        output_scale=1,
+        sdr_to_hdr=lambda rgb: rgb,
+        prefetch_fn=lambda frames, _depth: frames,
+        release_after_last_fn=lambda frames, *_args: frames,
+    )
+    video_chain.build_video_stages(ctx)  # type: ignore[arg-type]
+    # Dehalo finishes the SDR frames; the HDR conversion is after everything else.
+    assert calls == ["post", "complete", "hdr"]
 
 
 @pytest.mark.parametrize(

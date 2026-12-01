@@ -17,6 +17,7 @@ from contextlib import closing
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+import av
 import numpy as np
 import torch
 
@@ -29,6 +30,7 @@ from .face_detection import FaceMask, detect_faces, face_mask_for_tile_core
 from .frame_interpolation import ORDERS, InterpolationTarget
 from .inference import InferenceEngine
 from .media_codecs import EXTERNAL_OUTPUT_CODECS, validate_output
+from .sdr_to_hdr import SdrToHdr
 from .steps import STEPS_BY_ID
 from .tiling import generate_tiles
 from .video_chain import VideoChainContext, build_video_stages, run_video_chain
@@ -36,15 +38,22 @@ from .video_chain import rgb_to_tensor as rgb_to_tensor
 from .video_io import (
     TimedVideoFrame,
     _should_keep_partial,
+    check_video_scan,
     count_video_frames,
     decode_timed_frames,
     encode_video,
+    frame_rate_from_timestamps,
     probe_video,
     selected_frame_count,
     validate_hdr_encoder,
     written_seconds,
 )
-from .video_normalization import Deinterlace
+from .video_normalization import (
+    Deinterlace,
+    ScanCheck,
+    inverse_telecine_available,
+    is_film_rate,
+)
 
 
 def _prefetch(items, depth: int):
@@ -211,6 +220,8 @@ class VideoJobConfig:
     # Restore's own model as a fix: how much of its result is kept (1.0 is all of it).
     primary_strength: float = 1.0
     keep_partial: bool = True
+    # The SDR to HDR step's parameters (``format``, ``strength``), when the job has it.
+    sdr_to_hdr: dict[str, Any] | None = None
 
 
 @dataclass
@@ -284,11 +295,21 @@ def run_video_job(
             config,
             automatic_codec=True,
             video_codec=automatic_video_codec(
-                config.external_ffmpeg, config.container, config.hdr_mode
+                config.external_ffmpeg,
+                config.container,
+                export_hdr_mode(
+                    config.video_path,
+                    config.external_ffmpeg,
+                    config.hdr_mode,
+                    config.sdr_to_hdr is not None,
+                ),
             ),
         )
 
     validate_output(config.video_codec, config.container)
+    # The 10-bit refusal comes first, so it reads the same on every computer (whether
+    # H.264 and ProRes can be written at all differs by platform and is checked after).
+    _refuse_eight_bit_hdr_export(config)
     validate_export(config.external_ffmpeg, config.video_codec, config.container)
     with decodable_source(
         config.video_path,
@@ -379,26 +400,21 @@ def _run_video_job(
     fps = config.fps_override if config.fps_override else probe.fps
     if fps <= 0:
         fps = 25.0
-    deinterlace = next(
-        (stage for stage in config.preprocess_stages if stage.step_id == "deinterlace"), None
+    sdr_to_hdr = _sdr_to_hdr_converter(config, probe, engine)
+    scan = _scan_step(config, probe, engine, cancel_event)
+    # The frame chain sees the step as it will run, or not at all when it keeps the frames.
+    config = replace(
+        config,
+        preprocess_stages=tuple(
+            stage
+            if stage.step_id != "deinterlace"
+            else replace(stage, params={"mode": scan.mode, "parity": scan.parity})
+            for stage in config.preprocess_stages
+            if stage.step_id != "deinterlace" or scan is not None
+        ),
     )
-    deinterlace_active = deinterlace is not None and not (
-        deinterlace.params.get("parity", "auto") == "auto" and probe.field_order == "progressive"
-    )
-    if deinterlace is not None and not deinterlace_active:
-        add_note = getattr(engine, "add_note", None)
-        if callable(add_note):
-            add_note("Already progressive · kept as it is")
-    scan = (
-        Deinterlace(
-            deinterlace.params.get("mode", "frame"), deinterlace.params.get("parity", "auto")
-        )
-        if deinterlace is not None and deinterlace_active
-        else None
-    )
-    field_mode = scan is not None and scan.mode == "field"
-    if field_mode:
-        fps *= 2
+    if scan is not None:
+        fps *= float(scan.frames_per_source_frame)
     interpolation = _interpolation_target(config, fps, preserve_hdr, synthesizer)
     if interpolation is not None and not interpolation.applies_to(fps):
         if warning_callback:
@@ -410,8 +426,8 @@ def _run_video_job(
     before_upscale = interpolation is not None and config.interpolation_order == "before_upscale"
 
     total_frames = selected_frame_count(probe.frame_count, config.start_frame, config.end_frame)
-    if field_mode:
-        total_frames *= 2
+    if scan is not None:
+        total_frames = round(total_frames * scan.frames_per_source_frame)
     if before_upscale and interpolation is not None:
         total_frames = interpolation.expected_frames(total_frames, fps)
     # One estimate for the tile and the frame reports. Model loading and the first tile,
@@ -516,7 +532,153 @@ def _run_video_job(
             synthesizer=synthesizer,
             keep_partial=keep_partial,
             deinterlace=scan,
+            sdr_to_hdr=sdr_to_hdr,
         )
+
+
+# What the scan check found, as the job's note says it.
+_SCAN_NOTES = {
+    "film": "Film found · back to {rate} fps",
+    "interlaced": "Interlaced found · deinterlaced",
+    "progressive": "Not interlaced · kept as it is",
+    "unknown": "Scan unclear · kept as it is",
+    "match": "Fields pair like film at {fps} fps · matched, every frame kept",
+}
+
+
+def _film_rate_issue(config: VideoJobConfig, probe) -> str:
+    """Why Film cannot run on this video, or "" when it can: its frames must come at 29.97
+    or 30 fps by the stream's rate and by their own timestamps."""
+    rates = [probe.fps]
+    try:
+        measured = frame_rate_from_timestamps(config.video_path)
+    except (av.FFmpegError, OSError, ValueError):
+        measured = None
+    if measured is not None:
+        rates.append(measured)
+    wrong = next((rate for rate in rates if not is_film_rate(rate)), None)
+    if wrong is None:
+        return ""
+    return (
+        "Film undoes a 3:2 pulldown, which needs frames at 29.97 or 30 fps; this video's "
+        f"frames come at {wrong:.3f} fps. Choose Deinterlace instead."
+    )
+
+
+def _scan_step(config: VideoJobConfig, probe, engine, cancel_event) -> Deinterlace | None:
+    """The job's deinterlace step as it will run, or None when it leaves the frames alone.
+
+    Parity auto on a file that says progressive keeps it (``frame`` and ``field``). ``film``
+    always runs. ``detect`` runs the scan check on the first frames and picks ``film``,
+    ``frame`` in the field order it found, or nothing.
+    """
+    stage = next(
+        (stage for stage in config.preprocess_stages if stage.step_id == "deinterlace"), None
+    )
+    if stage is None:
+        return None
+    mode = stage.params.get("mode", "frame")
+    parity = stage.params.get("parity", "auto")
+    add_note = getattr(engine, "add_note", None)
+    note = add_note if callable(add_note) else (lambda _text: None)
+    if mode in {"film", "detect"} and not inverse_telecine_available():
+        raise ValueError(
+            "This LocalSR build cannot undo a pulldown: its media runtime lacks FFmpeg's "
+            "fieldmatch, decimate and idet filters."
+        )
+    if mode == "film" and (issue := _film_rate_issue(config, probe)):
+        raise ValueError(issue)
+    if mode == "detect":
+        try:
+            found = check_video_scan(config.video_path, cancel_event)
+        except (av.FFmpegError, ValueError):
+            # A picture format idet or fieldmatch cannot read: as unclear as a still title.
+            found = ScanCheck("unknown", "", 0, 0, 0, 1.0)
+        if found.kind == "unknown" and probe.field_order in {"tff", "bff"}:
+            # Too little movement to tell: the file's own flags decide, as without a check.
+            return Deinterlace("frame", parity)
+        chosen_parity = found.field_order if parity == "auto" else parity
+        kind = found.kind
+        if kind == "film" and _film_rate_issue(config, probe):
+            # Fields that pair at a rate no pulldown makes: pair them, drop nothing. A
+            # repeated frame alone at such a rate is left as it is.
+            kind = "progressive" if found.duplicates else "match"
+        fps = f"{probe.fps:.3f}".rstrip("0").rstrip(".")
+        rate = f"{probe.fps * 4 / 5:.3f}".rstrip("0").rstrip(".")
+        note(_SCAN_NOTES[kind].format(rate=rate, fps=fps))
+        if kind == "interlaced":
+            return Deinterlace("frame", chosen_parity)
+        if kind in {"film", "match"}:
+            return Deinterlace(kind, chosen_parity)
+        # Progressive (or unclear without flags): the frames stay exactly as decoded, also
+        # those a file flags interlaced, which the default bwdif would otherwise rebuild.
+        return Deinterlace("keep")
+    if mode != "film" and parity == "auto" and probe.field_order == "progressive":
+        note("Already progressive · kept as it is")
+        return None
+    return Deinterlace(mode, parity)
+
+
+def export_hdr_mode(path, external_ffmpeg, hdr_mode: str, converts_to_hdr: bool) -> str:
+    """The HDR handling the export will really have, for the Automatic format's pick.
+
+    SDR to HDR on an SDR source writes HDR (``preserve``); on a source that is already HDR
+    the step is skipped and the job's own ``hdr_mode`` decides.
+    """
+    if not converts_to_hdr:
+        return hdr_mode
+    try:
+        source_hdr = probe_video(path, external_ffmpeg).hdr_format
+    except Exception:  # noqa: BLE001 - the job's own probe reports an unreadable source
+        source_hdr = ""
+    return hdr_mode if source_hdr else "preserve"
+
+
+SDR_TO_HDR_EIGHT_BIT_MESSAGE = (
+    "SDR to HDR writes 10-bit HDR video: choose HEVC, AV1, VP9 or FFV1 as the format."
+)
+
+
+def _refuse_eight_bit_hdr_export(config: VideoJobConfig) -> None:
+    """Refuse SDR to HDR into an 8-bit format (H.264, ProRes) before anything else looks
+    at the export. A source that is already HDR skips the step, so it is not refused here."""
+    if config.sdr_to_hdr is None or config.video_codec not in {"h264", "prores"}:
+        return
+    try:
+        source_hdr = probe_video(config.video_path, config.external_ffmpeg).hdr_format
+    except Exception:  # noqa: BLE001 - the job's own probe reports an unreadable source
+        return
+    if not source_hdr:
+        raise ValueError(SDR_TO_HDR_EIGHT_BIT_MESSAGE)
+
+
+def _sdr_to_hdr_converter(config: VideoJobConfig, probe, engine) -> SdrToHdr | None:
+    """The job's SDR to HDR conversion, checked against the export before any model loads."""
+    if config.sdr_to_hdr is None:
+        return None
+    if probe.hdr_format:
+        add_note = getattr(engine, "add_note", None)
+        if callable(add_note):
+            # The source's HDR is kept only when the job preserves HDR; otherwise it is
+            # tone-mapped to SDR as the job says, and the step has nothing to do either way.
+            add_note(
+                "Already HDR · kept as it is"
+                if config.hdr_mode == "preserve"
+                else "Already HDR · SDR to HDR skipped, saved as SDR as set"
+            )
+        return None
+    if config.video_codec in {"h264", "prores"}:
+        raise ValueError(SDR_TO_HDR_EIGHT_BIT_MESSAGE)
+    validate_hdr_encoder(config.video_codec, config.external_ffmpeg, config.container)
+    kind = config.device_str.split(":", 1)[0]
+    usable = (kind == "cuda" and torch.cuda.is_available()) or (
+        kind == "mps" and torch.backends.mps.is_available()
+    )
+    return SdrToHdr(
+        transfer=str(config.sdr_to_hdr.get("format", "pq")),
+        strength=float(config.sdr_to_hdr.get("strength", 0.5)),
+        device=config.device_str if usable else "cpu",
+    )
 
 
 def _video_has_colour(config: "VideoJobConfig", sample_frames: int = 3) -> bool:
@@ -584,6 +746,7 @@ def _run_video_frames(
     synthesizer=None,
     keep_partial: bool | Callable[[], bool] | None = None,
     deinterlace: Deinterlace | None = None,
+    sdr_to_hdr: SdrToHdr | None = None,
 ) -> VideoJobResult:
     # A frame pair that does not fit next to the fix and upscaling models may park them
     # in system memory; the engine brings them back before its next frame.
@@ -682,6 +845,7 @@ def _run_video_frames(
         colour_keyframe_interval=COLOUR_KEYFRAME_INTERVAL,
         inference_started_at=inference_started_at,
         field_order=probe.field_order,
+        sdr_to_hdr=sdr_to_hdr,
     )
     # Build and validate the stage chain before loading any models.
     stages = build_video_stages(ctx)
@@ -763,7 +927,12 @@ def _run_video_frames(
             cancel_event=cancel_event,
             warning_callback=warning_callback,
             sdr_bt709=bool(probe.hdr_format and config.hdr_mode == "tone_map"),
-            hdr_format=probe.hdr_format if preserve_hdr else "",
+            hdr_format=sdr_to_hdr.hdr_format
+            if sdr_to_hdr is not None
+            else probe.hdr_format
+            if preserve_hdr
+            else "",
+            hdr_metadata=sdr_to_hdr.metadata() if sdr_to_hdr is not None else None,
             temporary_directory=config.temporary_directory,
             external_ffmpeg=config.external_ffmpeg,
             stage_callback=stage_cb,

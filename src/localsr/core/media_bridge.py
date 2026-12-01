@@ -347,23 +347,35 @@ def _streamed_source(
 
 @contextmanager
 def first_frame_source(
-    path: str, *, ffmpeg: MediaBridge | Provider, temporary_directory: str | None = None
+    path: str,
+    *,
+    ffmpeg: MediaBridge | Provider,
+    temporary_directory: str | None = None,
+    frames: int = 1,
+    cancel_event: threading.Event | None = None,
 ) -> Iterator[str]:
-    """A one-frame lossless intermediate for probing a video LocalSR cannot decode."""
+    """A lossless intermediate of the first ``frames`` frames, without sound, for probing
+    or checking a video LocalSR cannot decode."""
     bridge = as_bridge(ffmpeg)
     provider = bridge.source_provider(path) if bridge is not None else None
     if provider is None:
         raise UndecodableVideoError(undecodable_message(bridge))
     if isinstance(provider, ExternalFFmpeg):
         with user_ffmpeg.first_frame_source(
-            path, ffmpeg=provider, temporary_directory=temporary_directory
+            path,
+            ffmpeg=provider,
+            temporary_directory=temporary_directory,
+            frames=frames,
+            cancel_event=cancel_event,
         ) as frame_path:
             yield frame_path
         return
     directory = tempfile.mkdtemp(prefix="localsr-probe-", dir=temporary_directory)
     try:
         intermediate = Path(directory) / "frame.mkv"
-        provider.convert_source(path, intermediate, frames=1)
+        provider.convert_source(
+            path, intermediate, frames=frames, audio=False, cancel_event=cancel_event
+        )
         yield str(intermediate)
     finally:
         shutil.rmtree(directory, ignore_errors=True)
@@ -408,6 +420,7 @@ def transcode_output(
     fps: float = 30.0,
     cancel_event: threading.Event | None = None,
     progress: Callable[[int], None] | None = None,
+    hdr_metadata=None,
 ) -> None:
     """Encode a LocalSR FFV1 master into H.264/HEVC with whichever program can."""
     bridge = as_bridge(ffmpeg)
@@ -428,6 +441,7 @@ def transcode_output(
             fps=fps,
             cancel_event=cancel_event,
             progress=progress,
+            hdr_metadata=hdr_metadata,
         )
         return
     provider.transcode_output(
@@ -442,6 +456,7 @@ def transcode_output(
         fps=fps,
         cancel_event=cancel_event,
         progress=progress,
+        hdr_metadata=hdr_metadata,
     )
 
 

@@ -373,7 +373,16 @@ STEPS: tuple[StepDefinition, ...] = (
         stage_label="Deinterlacing",
         required_feature="video_deinterlace",
         parameters=(
-            StepParameter(name="mode", kind="choice", default="frame", choices=("frame", "field")),
+            # frame: one frame per frame; field: one per field (double rate); film: inverse
+            # telecine of a 3:2 pulldown (29.97 to 23.976 fps); detect: the scan check picks
+            # film, frame or nothing. film and detect need the engine feature
+            # `video_inverse_telecine` (FFmpeg's fieldmatch, decimate and idet).
+            StepParameter(
+                name="mode",
+                kind="choice",
+                default="frame",
+                choices=("frame", "field", "film", "detect"),
+            ),
             StepParameter(
                 name="parity", kind="choice", default="auto", choices=("auto", "tff", "bff")
             ),
@@ -511,6 +520,25 @@ STEPS: tuple[StepDefinition, ...] = (
         parameters=(
             StepParameter(name="strength", kind="int", default=25, minimum=0, maximum=100),
             StepParameter(name="seed", kind="int", default=0, minimum=0, maximum=2_147_483_647),
+        ),
+    ),
+    StepDefinition(
+        # SDR to HDR (core/sdr_to_hdr.py): the inverse tone mapping of Report ITU-R BT.2446-1
+        # Method C, written as 10-bit PQ (HDR10) or HLG. It runs on the finished SDR frames,
+        # after the upscale, De-flicker and frame interpolation.
+        id="sdr_to_hdr",
+        media=("video",),
+        phase="grade",
+        order=20,
+        needs_model=False,
+        in_image_pipeline=True,
+        label="SDR to HDR",
+        stage_label="Converting to HDR",
+        required_feature="video_sdr_to_hdr",
+        parameters=(
+            StepParameter(name="format", kind="choice", default="pq", choices=("pq", "hlg")),
+            # 0: the Report's own curve (100% SDR at 332 cd/m2); 1: 100% SDR at 1 000 cd/m2.
+            StepParameter(name="strength", kind="number", default=0.5, minimum=0.0, maximum=1.0),
         ),
     ),
 )

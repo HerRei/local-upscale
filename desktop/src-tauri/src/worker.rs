@@ -2204,6 +2204,7 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                 .fail_media_probe(&string(data, "media_path"), &string(data, "error_message"))?;
         }
         "model_speeds" => state.model_speeds.deliver(data)?,
+        "scan_check" => state.scan_checks.deliver(data)?,
         "patch_started" | "patch_stage" | "patch_completed" | "patch_failed"
         | "patch_cancelled" => {
             crate::patch_preview::apply_message(state, envelope)?;

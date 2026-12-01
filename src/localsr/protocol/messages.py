@@ -795,6 +795,27 @@ class ModelSpeeds:
 
 
 @dataclass
+class ScanCheckInfo:
+    """The scan check of one video (engine feature video_inverse_telecine): what FFmpeg's
+    idet saw in its first frames. ``scan`` is film, interlaced, progressive or unknown;
+    ``reason`` says why a check could not run."""
+
+    request_id: int
+    media_path: str
+    scan: str
+    field_order: str = ""
+    frames: int = 0
+    combed: int = 0
+    progressive: int = 0
+    residual: float = 0.0
+    duplicates: bool = False
+    reason: str = ""
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "scan_check", "data": asdict(self)})
+
+
+@dataclass
 class RegionRequest:
     image_path: str
     slot: str
