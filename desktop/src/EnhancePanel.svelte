@@ -886,7 +886,9 @@
               >
               {#if facts}<span class="panel-head-value">{facts}</span>{/if}
             </div>
-            {#if settings.task === 'video' && selectedMedia?.image_sequence}<div class="panel-row">
+            {#if settings.task === 'video' && selectedMedia?.image_sequence}<div
+                class="panel-row source-rate-row"
+              >
                 <div class="panel-key">
                   <label class="panel-label" for="source-rate">Source rate</label><HelpTip
                     label="Source rate"
@@ -1722,8 +1724,12 @@
 
 <style>
   /* The label and its tip may be wider than the shared key column at a larger interface. */
-  .upscaler-row {
+  .upscaler-row,
+  .source-rate-row {
     grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
+  }
+  .source-rate-row .panel-label {
+    white-space: nowrap;
   }
   .changed-line {
     display: flex;

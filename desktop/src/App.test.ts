@@ -107,9 +107,9 @@ const api = vi.hoisted(() => ({
   checkpointConsent: vi.fn(async (_path: string, _allow?: boolean) => false),
   addMedia: vi.fn(async (_paths: string[], _replace: boolean): Promise<void> => undefined),
   selectMedia: vi.fn(async (_id: string): Promise<void> => undefined),
-  getRepairStrokes: vi.fn(async (_id: string): Promise<RepairStroke[]> => []),
-  setRepairStrokes: vi.fn(
-    async (_id: string, _strokes: RepairStroke[]): Promise<void> => undefined,
+  getStepStrokes: vi.fn(async (_id: string, _step: string): Promise<RepairStroke[]> => []),
+  setStepStrokes: vi.fn(
+    async (_id: string, _step: string, _strokes: RepairStroke[]): Promise<void> => undefined,
   ),
   removeMedia: vi.fn(async () => undefined),
   clearMedia: vi.fn(async () => undefined),
@@ -16270,7 +16270,7 @@ describe('Dust & scratches', () => {
   const value = () => document.querySelector<HTMLButtonElement>('.fix-value[data-paints]');
   const toolbar = () => screen.queryByRole('toolbar', { name: 'Dust & scratches' });
   const sizeText = () => document.querySelector('.paint-size-text')?.textContent ?? '';
-  const saved = () => api.setRepairStrokes.mock.calls.at(-1)?.[1] ?? null;
+  const saved = () => api.setStepStrokes.mock.calls.at(-1)?.[2] ?? null;
   const press = (key: string, init: KeyboardEventInit = {}) =>
     fireEvent.keyDown(document.activeElement ?? document.body, { key, ...init });
 
@@ -16374,7 +16374,7 @@ describe('Dust & scratches', () => {
       ),
     );
     await waitFor(() => expect(toolbar()).toBeTruthy());
-    expect(api.getRepairStrokes).toHaveBeenCalledWith('photo');
+    expect(api.getStepStrokes).toHaveBeenCalledWith('photo', 'repair');
     const paint = within(toolbar()!).getByRole('radio', { name: 'Paint' });
     await waitFor(() => expect(document.activeElement).toBe(paint));
     expect(paint.getAttribute('aria-checked')).toBe('true');
@@ -16402,11 +16402,11 @@ describe('Dust & scratches', () => {
       [440, 300],
       [480, 320],
     ]);
-    expect(api.setRepairStrokes).not.toHaveBeenCalled();
-    await waitFor(() => expect(api.setRepairStrokes).toHaveBeenCalledTimes(1));
+    expect(api.setStepStrokes).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledTimes(1));
     const points = [...source(400, 300), ...source(440, 300), ...source(480, 320)];
     expect(points.slice(0, 2)).toEqual([320, 240]);
-    expect(api.setRepairStrokes).toHaveBeenLastCalledWith('photo', [
+    expect(api.setStepStrokes).toHaveBeenLastCalledWith('photo', 'repair', [
       { mode: 'paint', size: 4, points },
     ]);
     await waitFor(() => expect(value()!.textContent?.trim()).toBe('1 mark'));
@@ -16542,7 +16542,7 @@ describe('Dust & scratches', () => {
     other.media.forEach((media) => (media.selected = media.id === 'second'));
     api.refreshSnapshot.mockResolvedValue(other);
     (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
-    await waitFor(() => expect(api.getRepairStrokes).toHaveBeenCalledWith('second'));
+    await waitFor(() => expect(api.getStepStrokes).toHaveBeenCalledWith('second', 'repair'));
     expect(toolbar()).toBeTruthy();
     const clip = structuredClone(snapshot);
     clip.media.forEach((media) => (media.selected = media.id === 'clip'));
@@ -16562,7 +16562,7 @@ describe('Dust & scratches', () => {
     (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
     await waitFor(() => expect(toolbar()).toBeNull());
     await new Promise((resolve) => setTimeout(resolve, 400));
-    expect(api.setRepairStrokes).not.toHaveBeenCalled();
+    expect(api.setStepStrokes).not.toHaveBeenCalled();
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 

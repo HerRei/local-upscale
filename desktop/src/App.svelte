@@ -122,7 +122,14 @@
     withStepStage,
   } from './lib/stepRows';
   import { REPAIR_STEP, type MediaFacts } from './lib/fixRows';
-  import { brushLimits, emptyHistory, type PaintHistory } from './lib/maskPaint';
+  import {
+    brushLimits,
+    emptyHistory,
+    paintKey,
+    targetStep,
+    type PaintHistory,
+    type PaintTarget,
+  } from './lib/maskPaint';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
   import {
     NO_PICKS,
@@ -4867,12 +4874,14 @@
     if (!findDownloadModel(target.model_id)?.installed) patchForceNext = false;
   }
 
-  // Dust & scratches. Painting is a state of the window, not a setting. Each photo keeps its
-  // strokes and undo history here for the session; the host keeps the strokes, sent 300 ms
-  // after each change and on Done.
+  // What is painted: Dust & scratches, Remove objects, or the area of a step. Painting is a state
+  // of the window, not a setting. Each photo keeps its strokes and undo history for every target
+  // here for the session; the host keeps the strokes, sent 300 ms after each change and on Done.
   const PAINT_SAVE_DELAY = 300;
   const NO_PAINT = emptyHistory();
-  let paintingRepair = false;
+  /** The target being painted; null when nothing is. One target is painted at a time. */
+  let paintTarget: PaintTarget | null = null;
+  $: paintingRepair = paintTarget !== null;
   let paintingId = '';
   let paintHistories: Record<string, PaintHistory> = {};
   let paintBrush = 0;
@@ -4888,28 +4897,45 @@
     photos: photosInQueue.length,
     open: Boolean(selectedImage) && (settings.task === 'upscale' || settings.task === 'denoise'),
   };
-  $: openPaint = selectedImage ? (paintHistories[selectedImage.id] ?? NO_PAINT) : NO_PAINT;
-  $: if (paintingRepair && (!repairTicked || settingsLocked || !repairFacts.open)) {
+  $: openPaint =
+    selectedImage && paintTarget
+      ? (paintHistories[paintKey(paintTarget, selectedImage.id)] ?? NO_PAINT)
+      : NO_PAINT;
+  // The row of the target is ticked: unticking it, a job and a task that paints nothing end it.
+  $: paintTicked =
+    paintTarget !== null &&
+    (settings.step_stages ?? []).some((selection) => selection.step === targetStep(paintTarget!));
+  $: if (paintTarget && (!paintTicked || settingsLocked || !repairFacts.open)) {
     void endPainting(false);
   }
-  $: if (paintingRepair) followPaintedPhoto(selectedImage?.id ?? '', snapshot.media);
+  $: if (paintTarget) followPaintedPhoto(selectedImage?.id ?? '', snapshot.media);
 
-  /** Opens painting on the open photo, with its strokes from the host. */
-  async function paintRepair(): Promise<void> {
+  /**
+   * Opens painting a target on the open photo, with its strokes from the host. Choosing another
+   * target while one is open keeps the first one's paint and ends it.
+   */
+  async function paint(target: PaintTarget): Promise<void> {
     const photo = selectedImage;
     if (!photo || settingsLocked || !repairFacts.open) return;
+    if (paintTarget && targetStep(paintTarget) !== targetStep(target)) await endPainting(false);
     if (!paintBrush) paintBrush = brushLimits(photo).first;
     paintingId = photo.id;
-    paintingRepair = true;
+    paintTarget = target;
     page = 'preview';
-    await loadPaint(photo.id);
+    await loadPaint(target, photo.id);
   }
 
-  async function loadPaint(id: string): Promise<void> {
-    if (paintHistories[id]) return;
+  async function paintRepair(): Promise<void> {
+    await paint({ kind: 'repair' });
+  }
+
+  async function loadPaint(target: PaintTarget, id: string): Promise<void> {
+    const key = paintKey(target, id);
+    if (paintHistories[key]) return;
     try {
-      const strokes = await api.getRepairStrokes(id);
-      if (!paintHistories[id]) paintHistories = { ...paintHistories, [id]: emptyHistory(strokes) };
+      const strokes = await api.getStepStrokes(id, targetStep(target));
+      if (!paintHistories[key])
+        paintHistories = { ...paintHistories, [key]: emptyHistory(strokes) };
     } catch (error) {
       void endPainting(false);
       showModal('Could not open the marks', String(error));
@@ -4924,44 +4950,60 @@
       void endPainting(false);
       return;
     }
-    if (paintSaves.has(previous)) void savePaint(previous);
+    if (paintTarget && paintSaves.has(paintKey(paintTarget, previous))) {
+      void savePaint(paintTarget, previous);
+    }
     paintingId = id;
-    void loadPaint(id);
+    if (paintTarget) void loadPaint(paintTarget, id);
   }
 
   function paintChanged(history: PaintHistory): void {
     const id = selectedImage?.id;
+    if (!id || !paintTarget) return;
+    const key = paintKey(paintTarget, id);
     // Until the host's strokes are in, a change would replace them.
-    if (!id || !paintHistories[id]) return;
-    paintHistories = { ...paintHistories, [id]: history };
-    clearTimeout(paintSaves.get(id));
+    if (!paintHistories[key]) return;
+    const target = paintTarget;
+    paintHistories = { ...paintHistories, [key]: history };
+    clearTimeout(paintSaves.get(key));
     paintSaves.set(
-      id,
-      setTimeout(() => void savePaint(id), PAINT_SAVE_DELAY),
+      key,
+      setTimeout(() => void savePaint(target, id), PAINT_SAVE_DELAY),
     );
+    paintTargets.set(key, { target, id });
   }
 
-  async function savePaint(id: string): Promise<void> {
-    clearTimeout(paintSaves.get(id));
-    paintSaves.delete(id);
-    const history = paintHistories[id];
+  async function savePaint(target: PaintTarget, id: string): Promise<void> {
+    const key = paintKey(target, id);
+    clearTimeout(paintSaves.get(key));
+    paintSaves.delete(key);
+    paintTargets.delete(key);
+    const history = paintHistories[key];
     // A photo taken out of the queue took its paint with it.
     if (!history || !snapshot.media.some((media) => media.id === id)) return;
     try {
-      await api.setRepairStrokes(id, history.strokes);
+      await api.setStepStrokes(id, targetStep(target), history.strokes);
       await refresh();
     } catch (error) {
       showModal('Could not keep the marks', String(error));
     }
   }
 
+  /** Every paint waiting to be sent, whichever target it belongs to. */
+  const paintTargets = new Map<string, { target: PaintTarget; id: string }>();
+
   async function savePaints(): Promise<void> {
-    await Promise.all([...paintSaves.keys()].map((id) => savePaint(id)));
+    await Promise.all(
+      [...paintSaves.keys()].map((key) => {
+        const waiting = paintTargets.get(key);
+        return waiting ? savePaint(waiting.target, waiting.id) : undefined;
+      }),
+    );
   }
 
   async function endPainting(focusValue: boolean): Promise<void> {
-    if (!paintingRepair) return;
-    paintingRepair = false;
+    if (!paintTarget) return;
+    paintTarget = null;
     paintingId = '';
     const saved = savePaints();
     if (focusValue) {
@@ -6418,6 +6460,7 @@
           {videoEngineBusy}
           {cropGuide}
           painting={paintingRepair}
+          paintTarget={paintTarget ?? { kind: 'repair' }}
           paintHistory={openPaint}
           paintSize={paintBrush}
           onPaint={paintChanged}

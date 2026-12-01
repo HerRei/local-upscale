@@ -243,9 +243,9 @@ function hostScript(scenario: Scenario): void {
 
   type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-  // The strokes of Dust & scratches per media id; the snapshot carries only their count.
-  const repairStrokes: Record<string, Json[]> = Object.fromEntries(
-    Object.entries(scenario.marks ?? {}).map(([n, strokes]) => [`photo-${n}`, strokes]),
+  // The strokes of each painted step per `step|media id`; the snapshot carries only their count.
+  const stepStrokes: Record<string, Json[]> = Object.fromEntries(
+    Object.entries(scenario.marks ?? {}).map(([n, strokes]) => [`repair|photo-${n}`, strokes]),
   );
   const paintMarks = (strokes: Json[]): number =>
     strokes.filter((stroke) => stroke.mode === 'paint').length;
@@ -1791,14 +1791,14 @@ function hostScript(scenario: Scenario): void {
       case 'select_media':
         for (const media of snapshot.media) media.selected = media.id === args.id;
         return null;
-      case 'get_repair_strokes':
-        return structuredClone(repairStrokes[args.mediaId] ?? []);
-      case 'set_repair_strokes': {
+      case 'get_step_strokes':
+        return structuredClone(stepStrokes[`${args.step}|${args.mediaId}`] ?? []);
+      case 'set_step_strokes': {
         const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
         if (!media) throw new Error('that photo is no longer in the queue');
-        repairStrokes[args.mediaId] = structuredClone(args.strokes);
-        media.repair_marks = paintMarks(args.strokes);
-        media.repair_rev = (media.repair_rev ?? 0) + 1;
+        stepStrokes[`${args.step}|${args.mediaId}`] = structuredClone(args.strokes);
+        media[`${args.step}_marks`] = paintMarks(args.strokes);
+        media[`${args.step}_rev`] = (media[`${args.step}_rev`] ?? 0) + 1;
         emit('state-changed', null);
         return null;
       }

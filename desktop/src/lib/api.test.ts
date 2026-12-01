@@ -25,7 +25,11 @@ import {
   dismissLinuxMenuPrompt,
   exportBenchmark,
   importEngine,
+  getRepairStrokes,
+  getStepStrokes,
   importImageSequence,
+  setRepairStrokes,
+  setStepStrokes,
   setImageSequenceFps,
   installEngine,
   installLinuxMenu,
@@ -338,5 +342,33 @@ it('sets the rate of an image sequence, or takes the override off with null', as
   expect(invoke).toHaveBeenLastCalledWith('set_image_sequence_fps', {
     mediaId: 'media-1',
     fps: null,
+  });
+});
+
+it('reads and writes the strokes of a painted step by its id', async () => {
+  const strokes = [{ mode: 'paint' as const, size: 12, points: [10, 10] }];
+  invoke.mockResolvedValueOnce(strokes);
+  expect(await getStepStrokes('m1', 'remove')).toEqual(strokes);
+  expect(invoke).toHaveBeenLastCalledWith('get_step_strokes', { mediaId: 'm1', step: 'remove' });
+  invoke.mockResolvedValueOnce(undefined);
+  await setStepStrokes('m1', 'noise', strokes);
+  expect(invoke).toHaveBeenLastCalledWith('set_step_strokes', {
+    mediaId: 'm1',
+    step: 'noise',
+    strokes,
+  });
+});
+
+it('the repair wrappers are the step calls for repair', async () => {
+  const strokes = [{ mode: 'erase' as const, size: 4, points: [1, 2, 3, 4] }];
+  invoke.mockResolvedValueOnce(strokes);
+  await getRepairStrokes('m1');
+  expect(invoke).toHaveBeenLastCalledWith('get_step_strokes', { mediaId: 'm1', step: 'repair' });
+  invoke.mockResolvedValueOnce(undefined);
+  await setRepairStrokes('m1', strokes);
+  expect(invoke).toHaveBeenLastCalledWith('set_step_strokes', {
+    mediaId: 'm1',
+    step: 'repair',
+    strokes,
   });
 });

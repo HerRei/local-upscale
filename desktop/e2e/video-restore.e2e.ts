@@ -275,6 +275,10 @@ test('Image sequence: Source rate sits in Your video and sets the rate', async (
   const column = (await page.locator('.inspector-scroll').boundingBox())!;
   const box = (await rate.boundingBox())!;
   expect(box.x + box.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+  // The label stays on one line, and the row is no taller than a select.
+  const label = section.locator('.source-rate-row .panel-label');
+  expect((await label.boundingBox())!.height).toBeLessThan(20);
+  expect((await section.locator('.source-rate-row').boundingBox())!.height).toBeLessThan(40);
 });
 
 test('a video file has no Source rate', async ({ page }) => {

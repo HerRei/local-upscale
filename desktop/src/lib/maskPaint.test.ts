@@ -6,12 +6,17 @@ import {
   emptyHistory,
   MAX_NUMBERS,
   MAX_STROKES,
+  paintKey,
   paintMarks,
+  repairTip,
+  targetName,
+  targetStep,
   redo,
   roomFor,
   stepBrush,
   strokePath,
   undo,
+  type PaintTarget,
   type RepairStroke,
 } from './maskPaint';
 
@@ -103,5 +108,36 @@ describe('paint', () => {
     history = undo(history);
     expect(history.strokes).toEqual([]);
     expect(history.past).toEqual([]);
+  });
+});
+
+describe('paint targets', () => {
+  const area: PaintTarget = { kind: 'area', step: 'noise', label: 'Noise' };
+
+  it('the step is the id the host keeps the strokes under', () => {
+    expect(targetStep({ kind: 'repair' })).toBe('repair');
+    expect(targetStep({ kind: 'remove' })).toBe('remove');
+    expect(targetStep(area)).toBe('noise');
+  });
+
+  it("the bar's name is the target's", () => {
+    expect(targetName({ kind: 'repair' })).toBe('Dust & scratches');
+    expect(targetName({ kind: 'remove' })).toBe('Remove objects');
+    expect(targetName(area)).toBe('Noise: area');
+  });
+
+  it('each target keeps its own paint of a photo', () => {
+    expect(paintKey({ kind: 'repair' }, 'a')).not.toBe(paintKey({ kind: 'remove' }, 'a'));
+    expect(paintKey(area, 'a')).not.toBe(paintKey({ kind: 'repair' }, 'a'));
+    expect(paintKey(area, 'a')).not.toBe(paintKey(area, 'b'));
+    expect(paintKey({ kind: 'repair' }, 'a')).toBe(paintKey({ kind: 'repair' }, 'a'));
+  });
+
+  it('the Dust & scratches tip is what the bar said before', () => {
+    expect(repairTip(false, '')).toContain('This works for small marks on even areas');
+    expect(repairTip(false, '')).not.toContain('MI-GAN');
+    expect(repairTip(true, '28 MB')).toContain('a small model, MI-GAN');
+    expect(repairTip(true, '28 MB')).toContain(' The first start downloads 28 MB.');
+    expect(repairTip(true, '')).not.toContain('downloads');
   });
 });

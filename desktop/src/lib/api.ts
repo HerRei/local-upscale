@@ -146,12 +146,20 @@ export const addMedia = (paths: string[], replace: boolean): Promise<void> =>
 export const selectMedia = (id: string): Promise<void> => invoke('select_media', { id });
 export const removeMedia = (id: string): Promise<void> => invoke('remove_media', { id });
 export const clearMedia = (): Promise<void> => invoke('clear_media');
-/** The strokes of Dust & scratches the host keeps for a photo. */
+/** The strokes the host keeps for a photo under one painted step (`repair`, `remove`, an area). */
+export const getStepStrokes = (mediaId: string, step: string): Promise<RepairStroke[]> =>
+  invoke('get_step_strokes', { mediaId, step });
+/** Replaces a photo's whole list of strokes for one step; the host counts its marks and draws its mask. */
+export const setStepStrokes = (
+  mediaId: string,
+  step: string,
+  strokes: RepairStroke[],
+): Promise<void> => invoke('set_step_strokes', { mediaId, step, strokes });
+/** The strokes of Dust & scratches. */
 export const getRepairStrokes = (mediaId: string): Promise<RepairStroke[]> =>
-  invoke('get_repair_strokes', { mediaId });
-/** Replaces a photo's whole list of strokes; the host counts its marks and draws its mask. */
+  getStepStrokes(mediaId, 'repair');
 export const setRepairStrokes = (mediaId: string, strokes: RepairStroke[]): Promise<void> =>
-  invoke('set_repair_strokes', { mediaId, strokes });
+  setStepStrokes(mediaId, 'repair', strokes);
 export const clearResults = (): Promise<void> => invoke('clear_results');
 export const saveSettings = (settings: UiSettings): Promise<void> =>
   invoke('save_settings', { settings });

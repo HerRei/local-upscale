@@ -9,6 +9,46 @@ export interface RepairStroke {
   points: number[];
 }
 
+/** What is painted: Dust & scratches, Remove objects, or the area a step works on. */
+export type PaintTarget =
+  | { kind: 'repair' }
+  | { kind: 'remove' }
+  /** `step` is the step's id; `label` the row's name. */
+  | { kind: 'area'; step: string; label: string };
+
+/** The step id the host keeps this target's strokes under. */
+export function targetStep(target: PaintTarget): string {
+  return target.kind === 'area' ? target.step : target.kind;
+}
+
+/** The bar's accessible name: `Dust & scratches`, `Remove objects`, `Noise: area`. */
+export function targetName(target: PaintTarget): string {
+  switch (target.kind) {
+    case 'repair':
+      return 'Dust & scratches';
+    case 'remove':
+      return 'Remove objects';
+    case 'area':
+      return `${target.label}: area`;
+  }
+}
+
+/** The key one photo's paint for one target is kept under in the window. */
+export function paintKey(target: PaintTarget, mediaId: string): string {
+  return `${targetStep(target)}|${mediaId}`;
+}
+
+const REPAIR_TIP_START = 'Paint over each mark: a speck of dust, a scratch, a spot';
+const REPAIR_TIP_END =
+  'Zoom in with the wheel to see small marks; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own marks, and a photo without marks is left as it is.';
+
+/** The Dust & scratches `?` of the bar; with the fill model it names MI-GAN and its download. */
+export function repairTip(model: boolean, missingSize: string): string {
+  return model
+    ? `${REPAIR_TIP_START}, a stain. When you start, LocalSR fills the painted places before the other fixes and the upscale. Thin marks are filled from the picture right beside them. Wider ones are filled by a small model, MI-GAN, which continues the surroundings into the gap. Use a brush that just covers the mark: a hairline painted with a wide brush is treated as a wide mark. A mark across a face, lettering or other fine detail can still come out wrong. ${REPAIR_TIP_END}${missingSize ? ` The first start downloads ${missingSize}.` : ''}`
+    : `${REPAIR_TIP_START}. When you start, LocalSR fills the painted places from the picture around them, before the other fixes and the upscale. This works for small marks on even areas such as sky, walls and skin. A large area, or one that crosses fine detail, comes out smeared. ${REPAIR_TIP_END}`;
+}
+
 /** The host's limits for one photo (`MAX_STROKES`, `MAX_NUMBERS` in `repair_mask.rs`). */
 export const MAX_STROKES = 2000;
 export const MAX_NUMBERS = 100_000;

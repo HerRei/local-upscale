@@ -26,9 +26,12 @@
     commit,
     emptyHistory,
     redo,
+    repairTip,
     stepBrush,
+    targetName,
     undo,
     type PaintHistory,
+    type PaintTarget,
     type RepairStroke,
   } from './lib/maskPaint';
   import { detectPlatform } from './lib/platform';
@@ -178,6 +181,8 @@
    * brush size for the session; the pane draws the paint, the bar and the keys.
    */
   export let painting = false;
+  /** What is painted: the bar's name and tip follow it. */
+  export let paintTarget: PaintTarget = { kind: 'repair' };
   export let paintHistory: PaintHistory = emptyHistory();
   /** Brush width in source pixels; held to the open photo's limits here. */
   export let paintSize = 0;
@@ -2049,8 +2054,8 @@
             onUndo={() => onPaint(undo(paintHistory))}
             onClear={() => onPaint(commit(paintHistory, []))}
             onDone={onPaintDone}
-            model={repairModel}
-            missingSize={repairModelMissing}
+            name={targetName(paintTarget)}
+            tip={paintTarget.kind === 'repair' ? repairTip(repairModel, repairModelMissing) : ''}
           />
         {/if}
         {@render patchView()}
