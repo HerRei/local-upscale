@@ -3876,6 +3876,8 @@ select {
 }
 .video-hud {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 8px;
   padding: 0 14px max(14px, var(--notice-room, 0px));
@@ -3888,9 +3890,11 @@ select {
   opacity: 1;
 }
 .video-transport {
-  flex: 1;
+  flex: 1 1 360px;
   min-width: 0;
+  max-width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   min-height: 34px;
   padding: 3px;

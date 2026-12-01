@@ -120,6 +120,7 @@
    */
   let audioChoice = '';
   let preparationKey = '';
+  let lastMediaKey = '';
   let preparationRevision = 0;
   let requestId = '';
   let frameId: number | undefined;
@@ -426,9 +427,21 @@
     preparationKey = key;
     const revision = ++preparationRevision;
     if (requestId) void cancelVideo(requestId).catch(() => {});
+    const nextMediaKey =
+      entries.length >= 2
+        ? [...new Set(entries.map((item) => item.pick.media_id))].sort().join('|')
+        : '';
+    const sameMedia = Boolean(nextMediaKey && nextMediaKey === lastMediaKey);
+    if (sync && sync.duration > 0) desiredTime = sync.time;
     sync?.pause();
     stopClock();
-    desiredTime = 0;
+    if (nextMediaKey) {
+      if (!sameMedia) desiredTime = 0;
+      lastMediaKey = nextMediaKey;
+    } else if (!compactHidden) {
+      desiredTime = 0;
+      lastMediaKey = '';
+    }
     wantedPlayback = false;
     fallbackUsed = false;
     if (combinedVideo) release(combinedVideo);
@@ -839,6 +852,7 @@
   }
 
   function windowKey(event: KeyboardEvent): void {
+    if (compactHidden) return;
     if (videos && !event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.altKey) {
       const target = event.target instanceof Element ? event.target : null;
       // Also with the focus nowhere: WebKit leaves it there after a click on a button.

@@ -425,4 +425,29 @@ describe('SingleVideoCompareSync', () => {
     expect(sync.frame).toBe(29);
     expect(video.currentTime).toBeCloseTo(29.5 / 30);
   });
+
+  it('does not report limited when no slot is unfinished even if player duration is slightly shorter than slot metadata', () => {
+    const video = player(11.983);
+    const sync = new SingleVideoCompareSync(video, [
+      { fps: 30, duration: 12 },
+      { fps: 60, duration: 12 },
+    ]);
+    expect(sync.limited).toBe(false);
+    expect(sync.duration).toBe(11.983);
+  });
+
+  it('re-applies desired seek target on ready if seeked landed at a stale time while paused', async () => {
+    const video = player(4);
+    const sync = new SingleVideoCompareSync(video, [
+      { fps: 30, duration: 4 },
+      { fps: 60, duration: 4 },
+    ]);
+    sync.scrub(2);
+    expect(sync.time).toBeCloseTo(120.5 / 60);
+    // Simulate WebKit finishing an earlier seek at 1.19s instead of the newer 2.008s seek.
+    video.currentTime = 1.191667;
+    video.seeking = false;
+    await sync.ready(video);
+    expect(video.currentTime).toBeCloseTo(120.5 / 60);
+  });
 });

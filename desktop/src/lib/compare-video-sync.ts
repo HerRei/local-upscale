@@ -385,6 +385,7 @@ export class SingleVideoCompareSync {
   speed = 1;
   private wanted = false;
   private blocked = false;
+  private retriedTarget: number | null = null;
   private audioPlayer: ComparePlayer | null = null;
   private audioDuration = 0;
   private revision = 0;
@@ -422,7 +423,7 @@ export class SingleVideoCompareSync {
   }
 
   get limited(): boolean {
-    return this.duration > 0 && this.duration < this.longest;
+    return this.limit !== undefined && this.duration > 0 && this.duration < this.longest;
   }
 
   private get frameRate(): number {
@@ -511,6 +512,7 @@ export class SingleVideoCompareSync {
 
   async play(): Promise<void> {
     this.wanted = true;
+    this.retriedTarget = null;
     this.video.muted = true;
     if (this.blocked || this.video.seeking || this.video.readyState < 3) return;
     if (
@@ -538,6 +540,7 @@ export class SingleVideoCompareSync {
 
   seek(seconds: number): void {
     this.time = Math.max(0, Math.min(this.duration, seconds));
+    this.retriedTarget = null;
     const target = Math.min(this.time, length(this.video));
     if (Math.abs(this.video.currentTime - target) > 0.0001) {
       this.video.currentTime = target;
@@ -585,6 +588,14 @@ export class SingleVideoCompareSync {
   async ready(video: ComparePlayer): Promise<void> {
     if (video !== this.video) return;
     if (!video.seeking && video.readyState >= 3) this.blocked = false;
+    if (!this.playing && !this.wanted && !video.seeking && this.duration > 0) {
+      const target = Math.min(this.time, length(video));
+      if (Math.abs(video.currentTime - target) > 0.02 && this.retriedTarget !== target) {
+        this.retriedTarget = target;
+        video.currentTime = target;
+        return;
+      }
+    }
     if (this.wanted && !this.playing && !this.blocked) {
       await this.play();
     }

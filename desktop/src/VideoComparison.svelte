@@ -190,7 +190,7 @@
   }
 
   function nearComparison(event: PointerEvent): boolean {
-    if (view !== 'split') return false;
+    if (single || view !== 'split') return false;
     const bounds = viewport.getBoundingClientRect();
     const y = event.clientY - bounds.top;
     return (
@@ -265,22 +265,38 @@
   function retryPlayback(): void {
     playbackError = '';
     playing = false;
+    wantedPlay = false;
     currentTime = 0;
     duration = 0;
     originalLoaded = false;
     enhancedLoaded = false;
+    originalMeta = false;
+    enhancedMeta = false;
+    started = false;
+    clearPendingSeeks();
     for (const video of [original, enhanced]) {
       video?.pause();
       video?.load();
     }
   }
 
+  let originalMeta = false;
+  let enhancedMeta = false;
   function originalMetadata(): void {
     const source = original ?? enhanced;
     frameWidth = source.videoWidth || 0;
     frameHeight = source.videoHeight || 0;
+    if (single) enhancedMeta = true;
+    else originalMeta = true;
     // The original starts where the clip's part of it does.
-    if (original && originalOffset > 0) original.currentTime = originalOffset;
+    if (original && originalOffset > 0) {
+      original.currentTime = Math.min(currentTime + originalOffset, finiteDuration(original));
+    }
+    updateDuration();
+  }
+
+  function enhancedMetadata(): void {
+    enhancedMeta = true;
     updateDuration();
   }
 
@@ -292,7 +308,8 @@
     );
     duration =
       keptDuration > 0 && common > 0 ? Math.min(common, keptDuration) : common || keptDuration;
-    if (!started && duration > 0 && (startTime > 0 || startRate !== 1)) {
+    const bothMeta = single ? enhancedMeta : originalMeta && enhancedMeta;
+    if (!started && bothMeta && duration > 0 && (startTime > 0 || startRate !== 1)) {
       started = true;
       setRate(startRate);
       if (startTime > 0) seek(startTime);
@@ -300,20 +317,16 @@
   }
   $: if (keptDuration >= 0 && (originalLoaded || enhancedLoaded)) updateDuration();
 
-  async function togglePlayback(): Promise<void> {
-    playbackError = '';
+  let wantedPlay = false;
+  let wantedPlaySilent = false;
+
+  async function commitPlay(): Promise<void> {
+    if (!wantedPlay || enhanced.seeking || original?.seeking) return;
+    wantedPlay = false;
+    const silent = wantedPlaySilent;
+    wantedPlaySilent = false;
+    clearPendingSeeks();
     try {
-      if (!enhanced.paused) {
-        enhanced.pause();
-        original?.pause();
-        playing = false;
-        return;
-      }
-      if (duration > 0 && currentTime >= duration - 0.02) seek(0);
-      // Playing from outside the section, or from its end, starts at its start.
-      if (section && (currentTime < section.start || currentTime >= section.end - 0.02)) {
-        seek(section.start);
-      }
       if (original) original.playbackRate = playbackRate;
       enhanced.playbackRate = playbackRate;
       await Promise.all([original?.play(), enhanced.play()]);
@@ -322,16 +335,88 @@
       original?.pause();
       enhanced.pause();
       playing = false;
-      playbackError = `Playback could not start. Retry the comparison or open the saved file: ${String(error)}`;
+      if (!silent) {
+        playbackError = `Playback could not start. Retry the comparison or open the saved file: ${String(error)}`;
+      }
+    }
+  }
+
+  async function togglePlayback(): Promise<void> {
+    playbackError = '';
+    if (!enhanced.paused || wantedPlay) {
+      wantedPlay = false;
+      wantedPlaySilent = false;
+      enhanced.pause();
+      original?.pause();
+      playing = false;
+      return;
+    }
+    clearPendingSeeks();
+    if (duration > 0 && currentTime >= duration - 0.02) seek(0);
+    // Playing from outside the section, or from its end, starts at its start.
+    if (section && (currentTime < section.start || currentTime >= section.end - 0.02)) {
+      seek(section.start);
+    }
+    wantedPlay = true;
+    wantedPlaySilent = false;
+    if (enhanced.seeking || original?.seeking) return;
+    await commitPlay();
+  }
+
+  type PendingSeek = { target: number; retried: boolean } | null;
+  let pendingSeek: Record<'original' | 'enhanced', PendingSeek> = {
+    original: null,
+    enhanced: null,
+  };
+
+  function clearPendingSeeks(): void {
+    pendingSeek = { original: null, enhanced: null };
+  }
+
+  function applyVideoSeek(
+    which: 'original' | 'enhanced',
+    video: HTMLVideoElement | undefined,
+    seconds: number,
+  ): void {
+    if (!video) {
+      pendingSeek[which] = null;
+      return;
+    }
+    const target = Math.min(seconds, finiteDuration(video));
+    if (video.seeking || Math.abs(video.currentTime - target) > 0.005) {
+      pendingSeek[which] = { target, retried: false };
+      video.currentTime = target;
+    } else {
+      pendingSeek[which] = null;
     }
   }
 
   function seek(seconds: number): void {
     const target = Math.max(0, Math.min(duration || 0, seconds));
     currentTime = target;
-    if (original)
-      original.currentTime = Math.min(target + originalOffset, finiteDuration(original));
-    if (enhanced) enhanced.currentTime = Math.min(target, finiteDuration(enhanced));
+    applyVideoSeek('original', original, target + originalOffset);
+    applyVideoSeek('enhanced', enhanced, target);
+  }
+
+  function ensureSeekLanded(which: 'original' | 'enhanced'): void {
+    if (playing) {
+      pendingSeek[which] = null;
+      return;
+    }
+    const video = which === 'original' ? original : enhanced;
+    const pending = pendingSeek[which];
+    if (!video || video.seeking) return;
+    if (pending && duration > 0) {
+      if (Math.abs(video.currentTime - pending.target) > 0.02 && !pending.retried) {
+        pending.retried = true;
+        video.currentTime = pending.target;
+        return;
+      }
+      pendingSeek[which] = null;
+    }
+    if (wantedPlay && !enhanced.seeking && !original?.seeking) {
+      void commitPlay();
+    }
   }
 
   /** The middle of a frame, so both sides show the frame that holds this time. */
@@ -341,6 +426,7 @@
   }
 
   function step(direction: -1 | 1): void {
+    wantedPlay = false;
     enhanced.pause();
     original?.pause();
     playing = false;
@@ -352,15 +438,25 @@
   }
 
   function updateTime(): void {
+    if (enhanced.seeking) return;
     currentTime = Math.min(enhanced.currentTime || 0, duration || Number.POSITIVE_INFINITY);
-    if (keptDuration > 0 && !enhanced.paused && (enhanced.currentTime || 0) >= keptDuration) {
+    if (!enhanced.paused && duration > 0 && (enhanced.currentTime || 0) >= duration) {
+      if (section) {
+        if (!enhanced.seeking) seek(section.start);
+        return;
+      }
+      if (loops) {
+        if (!enhanced.seeking) seek(0);
+        return;
+      }
       enhanced.pause();
       original?.pause();
       playing = false;
-      seekFrame(frameCount - 1);
+      if (keptDuration > 0 && frameCount > 0) seekFrame(frameCount - 1);
+      else seek(duration);
       return;
     }
-    if (!original) return;
+    if (!original || original.seeking) return;
     const decision = synchronizationDecision(
       enhanced.currentTime,
       original.currentTime - originalOffset,
@@ -392,6 +488,7 @@
   }
 
   export function pausePlayer(): void {
+    wantedPlay = false;
     enhanced?.pause();
     original?.pause();
     playing = false;
@@ -451,7 +548,10 @@
   function watchSection(): void {
     watching = 0;
     if (!section || !playing || !enhanced) return;
-    if (enhanced.currentTime >= section.end - 0.001 || enhanced.currentTime < section.start - 0.5) {
+    if (
+      !enhanced.seeking &&
+      (enhanced.currentTime >= section.end - 0.001 || enhanced.currentTime < section.start - 0.5)
+    ) {
       seek(section.start);
     }
     watching = requestAnimationFrame(watchSection);
@@ -460,7 +560,9 @@
   /** A clip starts by itself; a browser that refuses leaves it paused, without an error. */
   async function startLoop(): Promise<void> {
     try {
+      clearPendingSeeks();
       if (original) original.playbackRate = playbackRate;
+      if (enhanced) enhanced.playbackRate = playbackRate;
       await Promise.all([original?.play(), enhanced.play()]);
       playing = true;
     } catch {
@@ -479,6 +581,9 @@
   // Space plays and pauses while the comparison (or nothing in particular) has focus.
   function windowKeyDown(event: KeyboardEvent): void {
     if (event.key !== ' ' || event.metaKey || event.ctrlKey || event.altKey) return;
+    const pane = viewport?.closest('.preview-pane');
+    if (viewport?.closest('.compact-hidden') || (pane && getComputedStyle(pane).display === 'none'))
+      return;
     const target = event.target instanceof Element ? event.target : null;
     if (target && target !== document.body && !viewport?.parentElement?.contains(target)) return;
     if (target?.closest('button, input, textarea, select, [contenteditable]')) return;
@@ -555,6 +660,7 @@
           preload="auto"
           on:loadedmetadata={originalMetadata}
           on:loadeddata={() => (originalLoaded = true)}
+          on:seeked={() => ensureSeekLanded('original')}
           on:error={(event) => mediaError('Original', event)}
         ></video>
       {/if}
@@ -566,23 +672,36 @@
           src={single ? originalSrc : enhancedSrc}
           playsinline
           preload="auto"
-          on:loadedmetadata={single ? originalMetadata : updateDuration}
+          on:loadedmetadata={single ? originalMetadata : enhancedMetadata}
           on:loadeddata={() => {
             enhancedLoaded = true;
             if (loops) void startLoop();
           }}
+          on:seeked={() => ensureSeekLanded('enhanced')}
           on:timeupdate={updateTime}
           on:ended={() => {
+            const shouldLoop = (playing || wantedPlay) && (Boolean(section) || loops);
             playing = false;
+            wantedPlay = false;
+            wantedPlaySilent = false;
             original?.pause();
             // A section that reaches the end of the video, and a clip, loop from their start.
-            if (section || loops) {
+            if (shouldLoop) {
               seek(section?.start ?? 0);
-              void togglePlayback();
+              if (enhanced.seeking || original?.seeking) {
+                wantedPlay = true;
+                wantedPlaySilent = true;
+              } else {
+                void startLoop();
+              }
             }
           }}
           on:pause={() => {
+            // Natural media-end fires `pause` right before `ended`; keep `playing` for `on:ended` to loop.
+            if (enhanced.ended && (playing || wantedPlay) && (Boolean(section) || loops)) return;
             // Also when paused from outside, such as the keyboard's media keys.
+            wantedPlay = false;
+            wantedPlaySilent = false;
             playing = false;
             original?.pause();
           }}
@@ -616,7 +735,7 @@
   </div>
   <div class="video-hud">
     <VideoTransport
-      {playing}
+      playing={playing || wantedPlay}
       {currentTime}
       {duration}
       {playbackRate}

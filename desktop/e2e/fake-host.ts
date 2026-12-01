@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
@@ -47,6 +47,23 @@ export interface Scenario {
   videoResultSeconds?: number;
   /** Real PyAV clips (30/24/60 fps, 1s unfinished, audio overhang) with frame counters. */
   videoSyncCompare?: boolean;
+  /** Custom video dimensions/duration/frames/selection/results for generated test-time clips. */
+  videoSize?: { width: number; height: number };
+  videoDuration?: number;
+  videoFrameCount?: number;
+  videoSelected?: boolean;
+  playbackNote?: string;
+  videoResults?: {
+    id: string;
+    label: string;
+    fps: number;
+    duration: number;
+    scale?: number;
+    keptFrames?: number;
+    keptSeconds?: number;
+  }[];
+  /** Extra `/__e2e_fixture__/<name>` -> disk file path mappings served with HTTP byte-range support. */
+  routeFiles?: Record<string, string>;
   /** With `running`: the host can keep the finished part of the photo that runs. */
   keepPartial?: boolean;
   /** With `running`: multi-step job entries for `runtime.job_steps`. */
@@ -764,8 +781,12 @@ function hostScript(scenario: Scenario): void {
         path: '/fixture/alpine-lake.mp4',
         name: 'Alpine lake.mp4',
         kind: 'video',
-        width: scenario.videoSyncCompare ? 128 : scenario.videoFieldOrder ? 768 : 1920,
-        height: scenario.videoSyncCompare ? 72 : scenario.videoFieldOrder ? 576 : 1080,
+        width:
+          scenario.videoSize?.width ??
+          (scenario.videoSyncCompare ? 128 : scenario.videoFieldOrder ? 768 : 1920),
+        height:
+          scenario.videoSize?.height ??
+          (scenario.videoSyncCompare ? 72 : scenario.videoFieldOrder ? 576 : 1080),
         fps:
           scenario.videoFps ??
           (scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24),
@@ -778,11 +799,53 @@ function hostScript(scenario: Scenario): void {
               sequence_fps: null,
             }
           : {}),
-        frame_count: scenario.videoSyncCompare ? 90 : 288,
+        frame_count: scenario.videoFrameCount ?? (scenario.videoSyncCompare ? 90 : 288),
         has_audio: scenario.videoHasAudio ?? true,
-        duration_seconds: scenario.videoSyncCompare ? 3 : scenario.videoCompare ? 4 : 12,
+        duration_seconds:
+          scenario.videoDuration ??
+          (scenario.videoSyncCompare ? 3 : scenario.videoCompare ? 4 : 12),
         ...(scenario.videoCompare ? { selected: false, width: 32, height: 18, fps: 15 } : {}),
-        ...(scenario.videoSyncCompare ? { selected: false } : {}),
+        ...(scenario.videoResults
+        ? [
+            {
+              media_id: 'video-1',
+              results: scenario.videoResults.map((entry, idx) => ({
+                job_id: entry.id,
+                completed_at: 10 + idx,
+                status: 'completed',
+                kind: 'video',
+                output_path: `/fixture/${entry.id}.mp4`,
+                output_name: `${entry.id}.mp4`,
+                available: true,
+                model_id: entry.id,
+                model_label: entry.label,
+                scale: entry.scale ?? 1,
+                prompt: '',
+                max_dimension: 0,
+                stages: [],
+                notes: '',
+                elapsed_seconds: 1,
+                output_fps: entry.fps,
+                output_duration_seconds: entry.duration,
+                ...(entry.keptFrames
+                  ? {
+                      partial: true,
+                      kept_frames: entry.keptFrames,
+                      kept_seconds: entry.keptSeconds ?? entry.duration,
+                    }
+                  : {}),
+                ui: null,
+              })),
+              total_count: scenario.videoResults.length,
+              completed_count: scenario.videoResults.length,
+              available_count: scenario.videoResults.length,
+              default_result_id: scenario.videoResults[0]?.id ?? null,
+              next_before: null,
+            },
+          ]
+        : []),
+      ...(scenario.videoSyncCompare ? { selected: false } : {}),
+        ...(scenario.videoSelected !== undefined ? { selected: scenario.videoSelected } : {}),
       });
     }
     Object.assign(s.settings, { task: scenario.task ?? '' }, scenario.settings ?? {});
@@ -1106,6 +1169,45 @@ function hostScript(scenario: Scenario): void {
               completed_count: scenario.videoPartial ? 3 : 2,
               available_count: scenario.videoPartial ? 3 : 2,
               default_result_id: scenario.videoPartial ? 'video-part' : 'video-60',
+              next_before: null,
+            },
+          ]
+        : []),
+      ...(scenario.videoResults
+        ? [
+            {
+              media_id: 'video-1',
+              results: scenario.videoResults.map((entry, idx) => ({
+                job_id: entry.id,
+                completed_at: 10 + idx,
+                status: 'completed',
+                kind: 'video',
+                output_path: `/fixture/${entry.id}.mp4`,
+                output_name: `${entry.id}.mp4`,
+                available: true,
+                model_id: entry.id,
+                model_label: entry.label,
+                scale: entry.scale ?? 1,
+                prompt: '',
+                max_dimension: 0,
+                stages: [],
+                notes: '',
+                elapsed_seconds: 1,
+                output_fps: entry.fps,
+                output_duration_seconds: entry.duration,
+                ...(entry.keptFrames
+                  ? {
+                      partial: true,
+                      kept_frames: entry.keptFrames,
+                      kept_seconds: entry.keptSeconds ?? entry.duration,
+                    }
+                  : {}),
+                ui: null,
+              })),
+              total_count: scenario.videoResults.length,
+              completed_count: scenario.videoResults.length,
+              available_count: scenario.videoResults.length,
+              default_result_id: scenario.videoResults[0]?.id ?? null,
               next_before: null,
             },
           ]
@@ -1719,18 +1821,20 @@ function hostScript(scenario: Scenario): void {
         );
         const prefix = scenario.videoSyncCompare ? 'sync_' : 'cmp_';
         const lookup = prefix + [...new Set(keys)].sort().join('__');
-        const entry = scenario.compareFixtures?.[lookup];
+        const entry =
+          scenario.compareFixtures?.[lookup] ??
+          scenario.compareFixtures?.[keys.join('__')] ??
+          scenario.compareFixtures?.['default'];
         if (!entry) throw new Error(`No combined Compare fixture for ${lookup}`);
-        const audioMap: Record<string, string> = scenario.videoSyncCompare
-          ? (scenario.playbackFixtureMap ?? {})
-          : {
-              original: scenario.playbackFixtures?.[0] ?? '',
-              'video-15': scenario.playbackFixtures?.[0] ?? '',
-              'video-60': scenario.playbackFixtures?.[1] ?? '',
-              'video-part': scenario.playbackFixtures?.[2] ?? '',
-            };
+        const audioMap: Record<string, string> =
+          scenario.playbackFixtureMap ?? {
+            original: scenario.playbackFixtures?.[0] ?? '',
+            'video-15': scenario.playbackFixtures?.[0] ?? '',
+            'video-60': scenario.playbackFixtures?.[1] ?? '',
+            'video-part': scenario.playbackFixtures?.[2] ?? '',
+          };
         return {
-          playback_note: '',
+          playback_note: scenario.playbackNote ?? '',
           video_path: '',
           video_url: entry.video_url,
           width: entry.width,
@@ -1756,19 +1860,20 @@ function hostScript(scenario: Scenario): void {
       case 'prepare_video_comparison': {
         if (scenario.sectionRun && String(args.resultId ?? '').startsWith('job-section')) {
           return {
-            original_url: scenario.playbackFixtures![0],
-            enhanced_url: scenario.playbackFixtures![1],
-            playback_note: '',
+            original_url: scenario.playbackFixtureMap?.original ?? scenario.playbackFixtures![0],
+            enhanced_url:
+              scenario.playbackFixtureMap?.section ?? scenario.playbackFixtures![1],
+            playback_note: scenario.playbackNote ?? '',
           };
         }
-        if (scenario.videoSyncCompare) {
-          const map = scenario.playbackFixtureMap!;
+        if (scenario.playbackFixtureMap) {
+          const map = scenario.playbackFixtureMap;
           return {
             original_path: '',
             enhanced_path: '',
             original_url: map.original,
             enhanced_url: args.resultId ? (map[args.resultId] ?? '') : '',
-            playback_note: '',
+            playback_note: scenario.playbackNote ?? '',
           };
         }
         const fixtureOf = (jobId: string) =>
@@ -2459,37 +2564,53 @@ function loadCompareFixtures(): {
 export async function installFakeHost(page: Page, scenario: Scenario): Promise<void> {
   const compare =
     scenario.videoCompare || scenario.videoSyncCompare ? loadCompareFixtures() : undefined;
-  if (compare) {
+  const extraFiles = scenario.routeFiles;
+  if (compare || extraFiles) {
     await page.route('**/__e2e_fixture__/*', async (route) => {
       const name = decodeURIComponent(route.request().url().split('/__e2e_fixture__/').pop() ?? '');
-      const body = compare.bytes[name];
-      if (!body) {
+      const memBody = compare?.bytes[name];
+      const filePath = !memBody ? extraFiles?.[name] : undefined;
+      if (!memBody && !filePath) {
         await route.fulfill({ status: 404 });
         return;
       }
+      const totalSize = memBody ? memBody.length : statSync(filePath!).size;
+      const sliceBytes = (start: number, end: number): Buffer => {
+        if (memBody) return memBody.subarray(start, end + 1);
+        const len = end - start + 1;
+        const buf = Buffer.allocUnsafe(len);
+        const fd = openSync(filePath!, 'r');
+        try {
+          readSync(fd, buf, 0, len, start);
+        } finally {
+          closeSync(fd);
+        }
+        return buf;
+      };
+      const contentType = name.endsWith('.mp4') ? 'video/mp4' : 'video/webm';
       const range = route.request().headers()['range'];
       if (range) {
         const match = /^bytes=(\d+)-(\d*)$/.exec(range);
         if (match) {
           const start = Number(match[1]);
-          const end = match[2] ? Math.min(body.length - 1, Number(match[2])) : body.length - 1;
+          const end = match[2] ? Math.min(totalSize - 1, Number(match[2])) : totalSize - 1;
           await route.fulfill({
             status: 206,
-            contentType: 'video/webm',
+            contentType,
             headers: {
               'Accept-Ranges': 'bytes',
-              'Content-Range': `bytes ${start}-${end}/${body.length}`,
+              'Content-Range': `bytes ${start}-${end}/${totalSize}`,
             },
-            body: body.subarray(start, end + 1),
+            body: sliceBytes(start, end),
           });
           return;
         }
       }
       await route.fulfill({
         status: 200,
-        contentType: 'video/webm',
+        contentType,
         headers: { 'Accept-Ranges': 'bytes' },
-        body,
+        body: memBody ?? readFileSync(filePath!),
       });
     });
   }
@@ -2497,7 +2618,9 @@ export async function installFakeHost(page: Page, scenario: Scenario): Promise<v
     ...scenario,
     ...(scenario.videoCompare || scenario.videoSource ? { playbackFixtures: videoFixtures } : {}),
     ...(scenario.videoSyncCompare ? { playbackFixtureMap: loadSyncFixtures() } : {}),
-    ...(compare ? { compareFixtures: compare.meta } : {}),
+    ...(compare || scenario.compareFixtures
+      ? { compareFixtures: { ...(compare?.meta ?? {}), ...(scenario.compareFixtures ?? {}) } }
+      : {}),
   };
   await page.addInitScript(hostScript, enriched);
 }
