@@ -13,7 +13,7 @@ import numpy as np
 from localsr.core.dng_writer import DngMetadata, write_linear_dng
 from localsr.core.image_formats import require_dng_source
 from localsr.core.raw_colour import RawColour, RawColourError, measure_raw_colour
-from localsr.core.raw_metadata import RawMetadata, clean_text, read_raw_metadata
+from localsr.core.raw_metadata import RawMetadata, clean_text, exif_date, read_raw_metadata
 
 _MEASURED: OrderedDict[tuple, RawColour] = OrderedDict()
 _MEASURED_LIMIT = 4
@@ -70,7 +70,7 @@ def dng_metadata(
         make=source.make,
         model=source.model,
         lens_model=source.lens_model,
-        date_time=clean_text(exif.get(306)) or source.date_time,
+        date_time=exif_date(exif.get(306)) or source.date_time,
         artist=clean_text(exif.get(315)) or source.artist,
         copyright=clean_text(exif.get(33432)) or source.copyright,
         iso=source.iso,

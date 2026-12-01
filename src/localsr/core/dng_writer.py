@@ -18,12 +18,15 @@ This product includes DNG technology under license by Adobe.
 from __future__ import annotations
 
 import math
+import re
 import struct
 import threading
+import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import numpy as np
 
@@ -78,7 +81,7 @@ class _Entry:
     def payload(self) -> bytes:
         kind, values = self.kind, self.values
         if kind == _ASCII:
-            return str(values).encode("ascii", "replace") + b"\x00"
+            return ascii_text(str(values)).encode("ascii") + b"\x00"
         if kind == _UNDEFINED:
             return bytes(values)  # type: ignore[arg-type]
         if kind in (_RATIONAL, _SRATIONAL):
@@ -97,6 +100,86 @@ class _Entry:
 def _ratio(value: float | Fraction) -> tuple[int, int]:
     fraction = Fraction(value).limit_denominator(1_000_000)
     return fraction.numerator, fraction.denominator
+
+
+# Letters and signs that Unicode does not decompose into an ASCII letter and an accent.
+_ASCII_FORMS = {
+    "©": "(c)",
+    "®": "(R)",
+    "™": "(TM)",
+    "ß": "ss",
+    "æ": "ae",
+    "Æ": "AE",
+    "œ": "oe",
+    "Œ": "OE",
+    "ø": "o",
+    "Ø": "O",
+    "đ": "d",
+    "Đ": "D",
+    "ð": "d",
+    "Ð": "D",
+    "ł": "l",
+    "Ł": "L",
+    "þ": "th",
+    "Þ": "Th",
+    "–": "-",
+    "—": "-",
+    "‘": "'",
+    "’": "'",
+    "“": '"',
+    "”": '"',
+    "…": "...",
+}
+
+
+def ascii_text(text: str) -> str:
+    """``text`` for a TIFF/Exif ASCII tag, which holds 7-bit characters only: © becomes (c),
+    accented letters lose the accent, and what has no ASCII form becomes "?". The whole text
+    goes into the XMP packet beside it (:func:`xmp_packet`)."""
+    out = []
+    for char in text:
+        if char.isascii():
+            out.append(char)
+        elif char in _ASCII_FORMS:
+            out.append(_ASCII_FORMS[char])
+        else:
+            plain = unicodedata.normalize("NFKD", char)
+            plain = "".join(c for c in plain if not unicodedata.combining(c))
+            out.append(plain if plain and plain.isascii() else "?")
+    return "".join(out)
+
+
+def xmp_packet(metadata: DngMetadata) -> bytes:
+    """An XMP packet with the author, the copyright and the lens as UTF-8 text, or empty bytes
+    when all of them are plain ASCII (the Exif tags then say everything)."""
+    texts = (metadata.artist, metadata.copyright, metadata.lens_model)
+    if all(text.isascii() for text in texts):
+        return b""
+    lines = []
+    if metadata.artist:
+        lines.append(
+            f"<dc:creator><rdf:Seq><rdf:li>{escape(metadata.artist)}</rdf:li></rdf:Seq></dc:creator>"
+        )
+    if metadata.copyright:
+        lines.append(
+            "<dc:rights><rdf:Alt>"
+            f'<rdf:li xml:lang="x-default">{escape(metadata.copyright)}</rdf:li>'
+            "</rdf:Alt></dc:rights>"
+        )
+    if metadata.lens_model:
+        lines.append(f"<aux:Lens>{escape(metadata.lens_model)}</aux:Lens>")
+    # Control characters are not valid in XML 1.0.
+    body = re.sub("[\x00-\x08\x0b\x0c\x0e-\x1f]", "", "".join(lines))
+    packet = (
+        '<?xpacket begin="\ufeff" id="W5M0MpCehiHzreSzNTczkc9d"?>'
+        '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+        '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+        '<rdf:Description rdf:about="" xmlns:dc="http://purl.org/dc/elements/1.1/" '
+        'xmlns:aux="http://ns.adobe.com/exif/1.0/aux/">'
+        f"{body}</rdf:Description></rdf:RDF></x:xmpmeta>"
+        '<?xpacket end="r"?>'
+    )
+    return packet.encode("utf-8")
 
 
 def _ascii(tag: int, text: str) -> _Entry:
@@ -276,6 +359,9 @@ def _ifd0_entries(
     ):
         if text:
             entries.append(_ascii(tag, text))
+    xmp = xmp_packet(metadata)
+    if xmp:
+        entries.append(_Entry(700, _BYTE, xmp))
     return entries
 
 
@@ -371,7 +457,9 @@ __all__ = [
     "DngMetadata",
     "DngWriteError",
     "camera_values",
+    "ascii_text",
     "default_crop",
     "unique_camera_model",
     "write_linear_dng",
+    "xmp_packet",
 ]

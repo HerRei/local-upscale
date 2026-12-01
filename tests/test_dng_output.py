@@ -34,7 +34,7 @@ from localsr.core.raw_colour import (  # noqa: E402
     RawColourError,
     measure_raw_colour,
 )
-from localsr.core.raw_metadata import RawMetadata, read_raw_metadata  # noqa: E402
+from localsr.core.raw_metadata import RawMetadata, exif_date, read_raw_metadata  # noqa: E402
 from localsr.worker.request_validation import InvalidRequest, validate_image_job  # noqa: E402
 
 # DNG tags, by number.
@@ -54,7 +54,9 @@ def _rational(values):
     return tuple(v for x in values for v in (int(round(x * 10000)), 10000))
 
 
-def make_bayer_dng(path: Path, *, width=512, height=384, with_tags=True) -> Path:
+def make_bayer_dng(
+    path: Path, *, width=512, height=384, with_tags=True, orientation: int | None = None
+) -> Path:
     """A small RGGB camera RAW in DNG form: a colourful scene with a gradient and some noise."""
     rng = np.random.default_rng(7)
     yy, xx = np.mgrid[0:height, 0:width].astype(np.float64)
@@ -95,6 +97,8 @@ def make_bayer_dng(path: Path, *, width=512, height=384, with_tags=True) -> Path
         (50728, 5, 3, _rational([0.5, 1.0, 0.6]), True),
         (50778, "H", 1, 21, True),
     ]
+    if orientation is not None:
+        extra.append((274, "H", 1, orientation, True))
     tifffile.imwrite(
         path, mosaic, photometric=32803, extratags=extra if with_tags else None, compression=None
     )
@@ -314,6 +318,179 @@ def test_metadata_reaches_the_file(raw_photo, developed, tmp_path):
             ).stdout
         )[0]
         assert data["ExifIFD:DateTimeOriginal"] == "2024:05:06 07:08:09"
+
+
+def _exiftool_json(path, *args):
+    return json.loads(
+        subprocess.run(
+            [shutil.which("exiftool"), "-json", "-charset", "utf8", *args, str(path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+    )[0]
+
+
+def test_text_that_is_not_ascii_stays_valid_in_the_tiff_tags_and_whole_in_xmp(
+    raw_photo, developed, tmp_path
+):
+    """Exif ASCII tags hold 7-bit characters: they get a plain form (a copyright sign as "(c)",
+    no accents), and the whole text is in the XMP packet, where readers look first."""
+    _loaded, pixels = developed
+    picture = np.ascontiguousarray(pixels.transpose(1, 2, 0))
+    out = tmp_path / "out.dng"
+    meta = DngMetadata(
+        make="Testcam",
+        model="Testcam One",
+        artist="Jürgen Müller & Zoë <Ørsted>",
+        copyright="© 2026 Jürgen Müller",
+        lens_model="Objektiv für 35 mm – Æ",
+    )
+    write_linear_dng(out, picture, measure_raw_colour(raw_photo), meta)
+    with tifffile.TiffFile(out) as tf:
+        ifd0 = tf.pages[0]
+        assert _tag(ifd0, 315) == "Jurgen Muller & Zoe <Orsted>"
+        assert _tag(ifd0, 33432) == "(c) 2026 Jurgen Muller"
+        xmp = bytes(ifd0.tags[700].value).decode("utf-8")
+        assert "Jürgen Müller &amp; Zoë &lt;Ørsted&gt;" in xmp and "©" in xmp
+    if shutil.which("exiftool"):
+        data = _exiftool_json(out, "-a", "-G1")
+        assert data["IFD0:Artist"] == "Jurgen Muller & Zoe <Orsted>"
+        assert data["IFD0:Copyright"] == "(c) 2026 Jurgen Muller"
+        assert data["XMP-dc:Creator"] == "Jürgen Müller & Zoë <Ørsted>"
+        assert data["XMP-dc:Rights"] == "© 2026 Jürgen Müller"
+        assert data["XMP-aux:Lens"] == "Objektiv für 35 mm – Æ"
+        assert data["ExifIFD:LensModel"] == "Objektiv fur 35 mm - AE"
+        check = _exiftool_json(out, "-validate", "-warning")
+        assert check["Validate"] == "OK" and "Warning" not in check
+
+
+def test_plain_ascii_text_needs_no_xmp(raw_photo, developed, tmp_path):
+    _loaded, pixels = developed
+    picture = np.ascontiguousarray(pixels.transpose(1, 2, 0))
+    out = tmp_path / "out.dng"
+    write_linear_dng(
+        out, picture, measure_raw_colour(raw_photo), DngMetadata(artist="A. B.", copyright="(c) A")
+    )
+    with tifffile.TiffFile(out) as tf:
+        assert 700 not in tf.pages[0].tags
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("2026:05:01 07:08:09", "2026:05:01 07:08:09"),
+        ("2026-05-01 07:08:09", "2026:05:01 07:08:09"),
+        ("2026-05-01T07:08:09", "2026:05:01 07:08:09"),
+        ("2026:05:01 07:08:09\x00", "2026:05:01 07:08:09"),
+        (b"2026:05:01 07:08:09\x00", "2026:05:01 07:08:09"),
+        ("2026-05-01", ""),
+        ("garbage", ""),
+        ("", ""),
+        (None, ""),
+        ("2026:13:45 07:08:09", ""),
+        ("2026:02:30 07:08:09", ""),
+        ("2026:05:01 25:00:00", ""),
+        ("0000:00:00 00:00:00", ""),
+        ("    :  :     :  :  ", ""),
+    ],
+)
+def test_a_date_is_an_exif_date_or_nothing(value, expected):
+    assert exif_date(value) == expected
+
+
+def test_a_malformed_date_is_dropped_from_the_dng_and_the_exif_is_still_valid(
+    raw_photo, developed, tmp_path
+):
+    source = RawMetadata(make="Testcam", model="One", date_time="")
+    for bad in ("2026-05-01", "garbage", "2026:13:45 07:08:09"):
+        assert dng_metadata(source, {306: bad}, preserve_metadata=True).date_time == ""
+    assert (
+        dng_metadata(source, {306: "2026-05-01T07:08:09"}, preserve_metadata=True).date_time
+        == "2026:05:01 07:08:09"
+    )
+    # A bad date in the photo's EXIF falls back to the date LibRaw read.
+    good = RawMetadata(date_time="2024:05:06 07:08:09")
+    assert (
+        dng_metadata(good, {306: "garbage"}, preserve_metadata=True).date_time
+        == "2024:05:06 07:08:09"
+    )
+    loaded, pixels = developed
+    manager = ImageManager()
+    writer = OutputWriter(pixels.shape, dtype=np.uint16, temporary_directory=tmp_path)
+    try:
+        writer.mmap[:] = pixels
+        out = tmp_path / "saved.dng"
+        manager.save(
+            writer,
+            str(out),
+            format="dng",
+            preserve_metadata=True,
+            icc_profile=loaded["icc_profile"],
+            safe_exif={306: "2026-05-01"},
+            scale=1,
+            output_bit_depth=16,
+            raw_source=str(raw_photo),
+        )
+    finally:
+        writer.cleanup()
+    if shutil.which("exiftool"):
+        check = _exiftool_json(out, "-validate", "-warning")
+        assert check["Validate"] == "OK" and "Warning" not in check
+        # The photo's own LibRaw date (the synthetic file's tag) is what the file carries.
+        assert _exiftool_json(out, "-a", "-G1")["ExifIFD:DateTimeOriginal"] == "2024:05:06 07:08:09"
+
+
+def test_a_raw_with_a_bad_date_tag_has_no_date(tmp_path, monkeypatch):
+    path = tmp_path / "x.ARW"
+    path.write_bytes(b"x")
+    fake = FakeRaw(stamp=datetime(1970, 1, 1), thumbnail=_preview_jpeg(**{"306": "garbage"}))
+    monkeypatch.setattr(rawpy, "imread", lambda _path: fake)
+    assert read_raw_metadata(path).date_time == ""
+
+
+def test_a_photo_the_camera_turned_to_portrait_is_saved_upright(tmp_path):
+    """A landscape sensor with EXIF Orientation "turn 90 degrees" is developed upright by
+    LibRaw; its DNG holds the upright picture (taller than wide), says "normal" orientation,
+    and develops back to the same picture."""
+    source = make_bayer_dng(tmp_path / "turned.dng", width=512, height=384, orientation=6)
+    manager = ImageManager()
+    loaded = manager.load(str(source), bit_depth=16)
+    tensor = loaded["tensor"].clamp(0, 1)
+    assert tensor.shape[1] > tensor.shape[2]  # (3, H, W): upright is portrait
+    pixels = np.rint(tensor.numpy() * 65535).astype(np.uint16)
+    writer = OutputWriter(pixels.shape, dtype=np.uint16, temporary_directory=tmp_path)
+    try:
+        writer.mmap[:] = pixels
+        out = tmp_path / "saved.dng"
+        manager.save(
+            writer,
+            str(out),
+            format="dng",
+            preserve_metadata=True,
+            icc_profile=loaded["icc_profile"],
+            safe_exif=loaded["safe_exif"],
+            scale=1,
+            output_bit_depth=16,
+            raw_source=str(source),
+        )
+    finally:
+        writer.cleanup()
+    height, width = pixels.shape[1:]
+    with tifffile.TiffFile(out) as tf:
+        ifd0 = tf.pages[0]
+        assert _tag(ifd0, 274) == 1
+        photo = ifd0.pages[0]
+        assert photo.shape == (height, width, 3) and height > width
+        assert tuple(photo.tags[50720].value) == (width, height)  # whole picture, no crop
+    with rawpy.imread(str(out)) as raw:
+        assert (raw.sizes.width, raw.sizes.height) == (width, height) and raw.sizes.flip == 0
+        again = raw.postprocess(use_camera_wb=True, output_bps=16)
+    wanted = pixels.transpose(1, 2, 0).astype(np.float64) / 65535.0
+    assert np.abs(again.astype(np.float64) / 65535.0 - wanted).mean() < 0.003
+    if shutil.which("exiftool"):
+        check = _exiftool_json(out, "-validate", "-warning")
+        assert check["Validate"] == "OK" and "Warning" not in check
 
 
 def test_without_preserved_metadata_the_file_has_no_author_or_date(raw_photo, developed, tmp_path):
@@ -646,6 +823,40 @@ def test_a_dng_keeps_its_own_tiff_metadata_for_the_picture_and_the_date(raw_phot
 
 
 # -- the result of a DNG shows in the window --------------------------------------------------
+
+
+def test_compare_refuses_a_dng_result_above_its_pixel_limit_with_a_clear_sentence(
+    raw_photo, developed, tmp_path, monkeypatch
+):
+    """A 24 MP photo at 4x (384 MP) is a valid DNG, but a full development of it would not fit:
+    Compare says so, before reading its pixels, instead of "more than LocalSR opens"."""
+    from localsr.core import image_io
+    from localsr.worker.compare_regions import RegionCache
+
+    _loaded, pixels = developed
+    picture = np.ascontiguousarray(pixels.transpose(1, 2, 0))
+    out = tmp_path / "big.dng"
+    write_linear_dng(out, picture, measure_raw_colour(raw_photo), DngMetadata())
+    request = {
+        "image_path": str(out),
+        "slot": "slot1",
+        "x": 0,
+        "y": 0,
+        "width": 16,
+        "height": 16,
+        "target_width": 16,
+        "target_height": 16,
+    }
+    assert RegionCache().render(request).png_base64  # within the limit it works
+    monkeypatch.setattr(image_io, "MAX_INPUT_PIXELS", picture.shape[0] * picture.shape[1] - 1)
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("the pixels were read")
+
+    monkeypatch.setattr(image_io, "_develop_raw", never)
+    failed = RegionCache().render(request)
+    assert "megapixels" in failed.error_message and "Compare" in failed.error_message
+    assert "more than LocalSR opens" not in failed.error_message
 
 
 def test_a_saved_dng_previews_at_its_real_size_not_as_its_256_pixel_thumbnail(

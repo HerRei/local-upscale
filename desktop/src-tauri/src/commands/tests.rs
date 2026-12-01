@@ -6348,7 +6348,7 @@ fn only_camera_raw_files_are_raw_photos() {
 }
 
 #[test]
-fn a_dng_job_with_a_step_that_sets_alpha_saves_in_png_at_8_bit() {
+fn a_dng_job_with_a_step_that_sets_alpha_saves_in_png_at_16_bit() {
     crate::steps::testing::with_steps(vec![crate::steps::testing::cutout()], || {
         let mut photo = input("upscale");
         photo.output_format = "dng".into();
@@ -6357,7 +6357,7 @@ fn a_dng_job_with_a_step_that_sets_alpha_saves_in_png_at_8_bit() {
         keep_alpha_output_format(&mut photo);
         assert_eq!(
             (photo.output_format.as_str(), photo.output_bit_depth),
-            ("png", 8)
+            ("png", 16)
         );
         // Without such a step the DNG stays a 16-bit DNG.
         let mut plain = input("upscale");

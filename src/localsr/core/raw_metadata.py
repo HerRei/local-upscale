@@ -9,6 +9,7 @@ preview inside the file carries the camera's make and model and its copyright te
 from __future__ import annotations
 
 import io
+import re
 import warnings
 from dataclasses import dataclass
 from datetime import datetime
@@ -37,8 +38,29 @@ def clean_text(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, bytes):
-        value = value.decode("ascii", "replace")
+        try:
+            value = value.decode("utf-8")
+        except UnicodeDecodeError:
+            value = value.decode("latin-1")
     return str(value).replace("\x00", "").strip()
+
+
+_DATE_FORM = re.compile(r"(\d{4})[:\-/](\d{2})[:\-/](\d{2})[ T](\d{2}):(\d{2}):(\d{2})(?:[.,]\d+)?")
+
+
+def exif_date(value: Any) -> str:
+    """``value`` as an EXIF date and time ("YYYY:MM:DD HH:MM:SS"), or "" when it is not a real
+    one. Dates written with dashes or a "T" are converted; a date without a time is dropped
+    rather than given a made-up time."""
+    match = _DATE_FORM.fullmatch(clean_text(value))
+    if match is None:
+        return ""
+    year, month, day, hour, minute, second = (int(part) for part in match.groups())
+    try:
+        stamp = datetime(year, month, day, hour, minute, second)
+    except ValueError:
+        return ""
+    return stamp.strftime(EXIF_DATE_FORMAT)
 
 
 def _positive(value: Any) -> float | None:
@@ -113,7 +135,7 @@ def read_raw_metadata(path: str | Path) -> RawMetadata:
                 make=clean_text(tags.get(271)),
                 model=clean_text(tags.get(272)),
                 lens_model=lens_model,
-                date_time=date_time or clean_text(tags.get(306)),
+                date_time=date_time or exif_date(tags.get(306)),
                 artist=clean_text(other.artist) or clean_text(tags.get(315)),
                 copyright=clean_text(tags.get(33432)),
                 iso=int(other.iso_speed) if _positive(other.iso_speed) else None,

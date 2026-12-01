@@ -52,7 +52,11 @@ as every other format plus what a RAW editor needs: the camera make and model (a
 the colour profile), and, when metadata preservation is on, DateTime, Artist, Copyright, the lens
 model, ISO, exposure time, aperture and focal length. GPS, serial numbers and maker notes are not
 copied, as everywhere else. With metadata preservation off, the file carries the camera make and
-model only. A photo that is not a camera RAW cannot be saved as a DNG: the app saves it as a 16-bit
+model only. The Exif tags hold 7-bit ASCII, so Artist, Copyright and the lens name get a plain form
+there (a copyright sign becomes "(c)", accents are dropped, characters with no ASCII form become
+"?"), and the whole text goes into the file's XMP packet (dc:creator, dc:rights, aux:Lens), where
+RAW editors read it first. A date that is not a real EXIF date and time ("2026-05-01") is left out.
+A photo that is not a camera RAW cannot be saved as a DNG: the app saves it as a 16-bit
 TIFF instead, and the engine refuses the combination.
 See `docs/architecture/image_bit_depth.md` for how the colours are recovered.
 

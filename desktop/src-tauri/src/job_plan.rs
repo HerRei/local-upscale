@@ -330,14 +330,13 @@ pub fn step_stage_model<'a>(
 /// holds the camera's colours, which only a RAW photo has. Mirrors `NOT_RAW_FORMAT` in plan.ts.
 pub const NOT_RAW_FORMAT: &str = "tif";
 
-/// The bit depth a job saves at: a DNG is always 16-bit, and a job whose DNG became another format
-/// (a step that sets alpha) is 8-bit again; any other format keeps the chosen depth. Mirrors
-/// `outputBitDepthFor` in plan.ts.
+/// The bit depth a job saves at: a DNG is always 16-bit, and so is the PNG a DNG job becomes when
+/// a step sets alpha (the photo is 16-bit data; dropping to 8 bits would throw away precision the
+/// user chose a DNG to keep); any other format keeps the chosen depth. Mirrors `outputBitDepthFor`
+/// in plan.ts.
 pub fn output_bit_depth_for(chosen: &str, saved: &str, setting: u8) -> u8 {
-    if saved == "dng" {
+    if saved == "dng" || chosen == "dng" {
         16
-    } else if chosen == "dng" {
-        8
     } else {
         setting
     }
@@ -1437,16 +1436,17 @@ mod tests {
                 saved
             );
         }
-        // A DNG is always 16-bit; one that became a PNG for its transparency is 8-bit again.
+        // A DNG is always 16-bit; one that became a PNG for its transparency stays 16-bit.
         assert_eq!(output_bit_depth_for("dng", "dng", 8), 16);
-        assert_eq!(output_bit_depth_for("dng", "png", 16), 8);
+        assert_eq!(output_bit_depth_for("dng", "png", 16), 16);
+        assert_eq!(output_bit_depth_for("dng", "png", 8), 16);
         assert_eq!(output_bit_depth_for("tif", "tif", 16), 16);
         assert_eq!(output_bit_depth_for("png", "png", 8), 8);
         assert_eq!(
             plan(&settings(Some("cutout_ready"), "dng"))
                 .start_input
                 .output_bit_depth,
-            8
+            16
         );
         assert_eq!(output_format_keeping_alpha(&steps, &[], "dng"), "dng");
         assert_eq!(output_format_keeping_alpha(&steps, &[], "jpg"), "jpg");

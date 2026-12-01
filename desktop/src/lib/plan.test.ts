@@ -298,10 +298,11 @@ describe('Kandinsky ImageSR in the plan', () => {
 });
 
 describe('DNG output in the plan', () => {
-  it('is 16-bit, whatever the setting says, and 8-bit when a step turns it into a PNG', () => {
+  it('is 16-bit, whatever the setting says, and stays 16-bit when a step turns it into a PNG', () => {
     expect(outputBitDepthFor('dng', 'dng', 8)).toBe(16);
     expect(outputBitDepthFor('dng', 'dng', 16)).toBe(16);
-    expect(outputBitDepthFor('dng', 'png', 16)).toBe(8);
+    expect(outputBitDepthFor('dng', 'png', 16)).toBe(16);
+    expect(outputBitDepthFor('dng', 'png', 8)).toBe(16);
     expect(outputBitDepthFor('tif', 'tif', 16)).toBe(16);
     expect(outputBitDepthFor('png', 'png', 8)).toBe(8);
     expect(NOT_RAW_FORMAT).toBe('tif');

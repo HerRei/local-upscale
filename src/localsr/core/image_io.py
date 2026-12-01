@@ -465,8 +465,30 @@ def open_dng_result(path: str | Path, *, max_dimension: int | None = None) -> An
     picture, as the source limit allows, for Compare.
     """
     if max_dimension is None:
+        # Read the size from the file's tags first: LibRaw would load every pixel of a very
+        # large result before the pixel limit could refuse it.
+        pixels = _dng_pixel_count(path)
+        if pixels is not None and pixels > MAX_INPUT_PIXELS:
+            raise ValueError(
+                f"This DNG has {round(pixels / 1_000_000)} megapixels, which is more than "
+                f"Compare shows at full size ({round(MAX_INPUT_PIXELS / 1_000_000)}). "
+                "The saved file is not affected: open it in a RAW editor."
+            )
         return Image.fromarray(_develop_raw(str(path)))
     return _develop_raw(str(path), preview_dimension=max_dimension, check_budget=False)
+
+
+def _dng_pixel_count(path: str | Path) -> int | None:
+    """The pixel count of the photo in a DNG that LocalSR wrote (its SubIFD), from the tags."""
+    import tifffile
+
+    try:
+        with tifffile.TiffFile(path) as tiff:
+            first = tiff.pages[0]
+            page = first.pages[0] if first.subifds else first
+            return int(page.shape[0]) * int(page.shape[1])
+    except Exception:
+        return None
 
 
 def _picture_of_planes(planes: np.ndarray) -> Image.Image:

@@ -53,7 +53,8 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   own: the colours are right, but the editor shows its white balance as 6500 K. A photo that is
   not a camera RAW is saved as a 16-bit TIFF when DNG is chosen. The camera maker's default crop is
   carried as the DNG's crop for the cameras LibRaw knows it for (Sony, Fujifilm and others), not
-  for photos that came as DNG or that LibRaw turns. The file is checked with
+  for photos that came as DNG or that LibRaw turns. Compare shows a DNG result up to 179
+  megapixels at full size and says so above that (the preview still works). The file is checked with
   exiftool, LibRaw and Apple's RAW engine; Lightroom, Capture One and darktable have not been
   tried.
 - The default video format, Automatic, writes HEVC with the Mac's hardware encoder
