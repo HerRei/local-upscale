@@ -197,6 +197,13 @@ export const objects: Scenario = {
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
 };
 
+/** A ready engine on which a step can be limited to a painted area (the host feature `step_areas`). */
+export const areas: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_repair', 'film_grain', 'stage_params_and_masks', 'step_areas'],
+  settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+};
+
 /** An interlaced NTSC tape (720 × 480 at 29.97 fps) on an engine that can bring film back. */
 export const ntsc: Scenario = { ...tape, videoFps: 29.97 };
 

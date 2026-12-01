@@ -3,6 +3,7 @@
   import AmountSlider from './AmountSlider.svelte';
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
+  import StepArea from './StepArea.svelte';
   import { mayBeUnstable } from './lib/fixStages';
   import {
     DEREFLECT_FAMILY,
@@ -65,6 +66,7 @@
     type MediaFacts,
   } from './lib/fixRows';
   import { formatBytes } from './lib/format';
+  import { NO_AREAS, takesArea, type AreaFacts } from './lib/maskPaint';
   import { FINISH_ENGINE_REASON } from './lib/finishRows';
   import { repairModel, withStepStage } from './lib/stepRows';
   import type { PlanStage } from './lib/plan';
@@ -113,6 +115,10 @@
   /** Remove objects: the open photo's areas and the queue's, and the action that paints them. */
   export let removeFacts: MediaFacts = { marks: 0, marked: 0, photos: 0, open: false };
   export let paintRemove: EnhancePanelActions['paintRemove'] = () => {};
+  /** The area line of a ticked row's popover (needs the host feature `step_areas`; photos only). */
+  export let areas: AreaFacts = NO_AREAS;
+  export let paintArea: EnhancePanelActions['paintArea'] = () => {};
+  export let clearArea: EnhancePanelActions['clearArea'] = () => {};
   export let moreOpen = false;
   /** The video is written in 10-bit: De-flicker and Colour work on 8-bit pictures and are off. */
   export let highDepth = false;
@@ -264,6 +270,8 @@
     endLowDraft();
   });
   $: preservingHdr = settings.video_hdr_mode === 'preserve';
+  $: areasShown = areas.offered && mediaKind === 'image';
+  $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
 
   function isRowTicked(row: FixRow, currentSettings: UiSettings, hdrPreserved: boolean): boolean {
     if (row.source === 'fix_stage') {
@@ -561,7 +569,12 @@
           blocked: (candidate) => (rightsAllowPreset(candidate) ? '' : 'Not offered for a preset'),
         })
       : []}
-    <div class="fix-row" class:disabled={rowDisabled && !settingsLocked} title={title || undefined}>
+    <div
+      class="fix-row"
+      class:disabled={rowDisabled && !settingsLocked}
+      data-step={row.id}
+      title={title || undefined}
+    >
       <label class="fix-check" class:disabled={rowDisabled && !settingsLocked}>
         <input
           type="checkbox"
@@ -641,14 +654,16 @@
         {@const lowValue = `${lowLightPercent(lowPercent / 100)}${lowSize}`}
         <Popover
           label={`${row.label} options`}
-          triggerLabel={`${row.label} options, ${lowValue}`}
+          triggerLabel={`${row.label} options, ${lowValue}${areaPainted(row.id) ? ', on a painted area' : ''}`}
           triggerClass="fix-value"
           triggerTitle={`${lowLightPercent(lowPercent / 100)}${lowModel ? ` · ${displayName(lowModel)}` : ''}${lowSize}`}
           disabled={settingsLocked || !lowListed || !lowFits || !lowModel}
           bind:open={lowOpen}
         >
           <svelte:fragment slot="trigger">
-            <span class="fix-value-text">{lowValue}</span><svg
+            {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"></span>{/if}<span
+              class="fix-value-text">{lowValue}</span
+            ><svg
               class="pop-chevron"
               aria-hidden="true"
               xmlns="http://www.w3.org/2000/svg"
@@ -688,6 +703,17 @@
             At 100 % a night scene looks lit by day. Grain in the dark parts gets a little stronger:
             tick Noise if it shows.
           </p>
+          {#if areasShown && takesArea(row.id)}
+            <StepArea
+              painted={areaPainted(row.id)}
+              photoOpen={areas.open}
+              paint={() => {
+                lowOpen = false;
+                paintArea(row.id, row.label);
+              }}
+              whole={() => clearArea(row.id)}
+            />
+          {/if}
           {#if patchLink === 'photo'}
             <div class="fix-pop-change">
               <button
@@ -818,11 +844,15 @@
           let:close
         >
           <svelte:fragment slot="trigger">
-            {#if pick}<span class="pick-mark" aria-hidden="true"></span>{/if}<span
-              class="fix-value-text fix-value-split"
+            {#if pick}<span class="pick-mark" aria-hidden="true"
+              ></span>{/if}{#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
+              ></span>{/if}<span class="fix-value-text fix-value-split"
               ><span class="fix-value-name">{parts?.name}</span>{#if parts?.strength}<span
                   class="fix-value-strength">{` · ${parts.strength}`}</span
-                >{/if}{#if pick}<span class="visually-hidden">, chosen by you</span>{/if}</span
+                >{/if}{#if pick}<span class="visually-hidden">, chosen by you</span
+                >{/if}{#if areaPainted(row.id)}<span class="visually-hidden"
+                  >, on a painted area</span
+                >{/if}</span
             ><svg
               class="pop-chevron"
               aria-hidden="true"
@@ -891,6 +921,17 @@
                 ? "Adds colour to black-and-white videos. Colours are the model's guess and are carried between frames so they stay steady."
                 : "Adds colour to black-and-white photos. The colours are the model's guess. A photo that already has colour is recoloured too."}
             </p>{/if}
+          {#if areasShown && takesArea(row.id)}
+            <StepArea
+              painted={areaPainted(row.id)}
+              photoOpen={areas.open}
+              paint={() => {
+                close(true);
+                paintArea(row.id, row.label);
+              }}
+              whole={() => clearArea(row.id)}
+            />
+          {/if}
           <div class="fix-pop-foot">
             {#if patchLink}
               {#if model && stage?.installed && patchLink === 'photo'}

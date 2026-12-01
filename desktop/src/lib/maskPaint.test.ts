@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   addPoint,
+  areaTip,
+  inverted,
   brushLimits,
   commit,
   emptyHistory,
@@ -16,6 +18,7 @@ import {
   roomFor,
   stepBrush,
   strokePath,
+  takesArea,
   undo,
   type PaintTarget,
   type RepairStroke,
@@ -147,5 +150,114 @@ describe('paint targets', () => {
       'Paint over everything that should go, a little beyond its edge and including its shadow. When you start, LocalSR fills each painted place from what is around it, before the other fixes and the upscale. Automatic fills thin things such as cables from the photo itself and thicker ones with a model. A large object in front of a detailed background can come out blurred or invented: look at the result. Zoom in with the wheel; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own paint, and a photo without paint is left as it is.',
     );
     expect(removeTip('28 MB')).toMatch(/ The first start downloads 28 MB\.$/);
+  });
+});
+
+describe('the area of a step', () => {
+  it('a step takes an area when it takes a mask without needing one or editing a detection', () => {
+    for (const step of ['noise', 'blur', 'jpeg', 'lowlight', 'dehalo', 'sharpen', 'grain']) {
+      expect(takesArea(step), step).toBe(true);
+    }
+    // Dust & scratches and Remove objects have their own paint, Text's mask edits its detection.
+    // Colour is left out of 0.7.0 (open question 3), though the engine lets it take a mask.
+    for (const step of [
+      'colour',
+      'repair',
+      'remove',
+      'text',
+      'upscale',
+      'stabilise',
+      'deflicker',
+      'nope',
+    ]) {
+      expect(takesArea(step), step).toBe(false);
+    }
+  });
+
+  // What the strokes paint at a point, applied in order: a point is painted while its last stroke
+  // that reaches it paints.
+  const paints = (strokes: readonly RepairStroke[], x: number, y: number): boolean => {
+    let on = false;
+    for (const stroke of strokes) {
+      const pairs: [number, number][] = [];
+      for (let i = 0; i + 1 < stroke.points.length; i += 2)
+        pairs.push([stroke.points[i], stroke.points[i + 1]]);
+      if (pairs.length === 1) pairs.push(pairs[0]);
+      const reaches = pairs.slice(1).some(([x1, y1], i) => {
+        const [x0, y0] = pairs[i];
+        const length2 = (x1 - x0) ** 2 + (y1 - y0) ** 2;
+        const t =
+          length2 === 0
+            ? 0
+            : Math.max(0, Math.min(1, ((x - x0) * (x1 - x0) + (y - y0) * (y1 - y0)) / length2));
+        return Math.hypot(x - (x0 + t * (x1 - x0)), y - (y0 + t * (y1 - y0))) <= stroke.size / 2;
+      });
+      if (reaches) on = stroke.mode === 'paint';
+    }
+    return on;
+  };
+  const photo = { width: 400, height: 300 };
+  const samples: [number, number][] = [];
+  for (let x = 0; x <= 400; x += 25) for (let y = 0; y <= 300; y += 25) samples.push([x, y]);
+
+  it('Invert paints everywhere the old strokes did not, as one list', () => {
+    const old = [stroke('paint', [100, 100, 200, 100]), stroke('erase', [150, 100])];
+    const flipped = inverted(old, photo)!;
+    // One paint stroke covering the photo comes first, then the old ones with the modes swapped.
+    expect(flipped[0].mode).toBe('paint');
+    expect(flipped.slice(1).map((entry) => entry.mode)).toEqual(['erase', 'paint']);
+    expect(flipped.slice(1).map((entry) => entry.points)).toEqual(old.map((entry) => entry.points));
+    for (const [x, y] of samples) {
+      expect(paints(flipped, x, y), `${x},${y}`).toBe(!paints(old, x, y));
+    }
+  });
+
+  it('the covering stroke reaches every corner, also on a photo taller than the brush can be', () => {
+    const tall = { width: 300, height: 3000 };
+    const flipped = inverted([], tall)!;
+    expect(flipped).toHaveLength(1);
+    expect(flipped[0].size).toBeLessThanOrEqual(1024);
+    for (const [x, y] of [
+      [0, 0],
+      [300, 0],
+      [0, 3000],
+      [300, 3000],
+      [150, 1500],
+      [299, 1024],
+      [1, 2047],
+    ]) {
+      expect(paints(flipped, x, y), `${x},${y}`).toBe(true);
+    }
+  });
+
+  it('inverting an empty list paints the whole photo, and inverting twice paints the same pixels', () => {
+    const old = [stroke('paint', [60, 60, 240, 200]), stroke('erase', [150, 130])];
+    const twice = inverted(inverted(old, photo)!, photo)!;
+    for (const [x, y] of samples) {
+      expect(paints(twice, x, y), `${x},${y}`).toBe(paints(old, x, y));
+    }
+    expect(samples.every(([x, y]) => paints(inverted([], photo)!, x, y))).toBe(true);
+  });
+
+  it('keeps every point inside the photo and to one decimal', () => {
+    const flipped = inverted([], { width: 333, height: 1777 })!;
+    for (const value of flipped[0].points) expect(Math.round(value * 10) / 10).toBe(value);
+    for (let i = 0; i < flipped[0].points.length; i += 2) {
+      expect(flipped[0].points[i]).toBeGreaterThanOrEqual(0);
+      expect(flipped[0].points[i]).toBeLessThanOrEqual(333);
+      expect(flipped[0].points[i + 1]).toBeLessThanOrEqual(1777);
+    }
+  });
+
+  it('is refused (null) when the host could not take the list', () => {
+    const full = Array.from({ length: MAX_STROKES }, () => stroke('paint'));
+    expect(inverted(full, photo)).toBeNull();
+    expect(inverted([stroke('paint', Array(MAX_NUMBERS).fill(1))], photo)).toBeNull();
+  });
+
+  it("the area bar's tip names the row", () => {
+    expect(areaTip('Noise')).toBe(
+      'Paint where Noise should work. Everywhere else the photo stays as it was before this step, and the edge of the paint is soft. Each photo keeps its own area; a photo without paint gets the step everywhere. B paints, E erases, [ and ] change the brush, and holding M hides the paint.',
+    );
   });
 });

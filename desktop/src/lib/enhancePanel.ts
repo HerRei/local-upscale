@@ -1,5 +1,6 @@
 import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
+import type { AreaFacts } from './maskPaint';
 import type { PlanState } from './jobPlanClient';
 import { containerLabel, imageQualityName, isRawName } from './outputFormats';
 import type { ChangedPick } from './picks';
@@ -284,6 +285,8 @@ export interface EnhancePanelView {
   repairFacts: MediaFacts;
   /** The open photo's Remove objects areas and the queue's. */
   removeFacts: MediaFacts;
+  /** The area line of the rows' popovers: offered by the host, a photo open, its painted areas. */
+  areaFacts: AreaFacts;
 }
 
 export interface EnhancePanelActions {
@@ -322,6 +325,10 @@ export interface EnhancePanelActions {
   setSequenceRate: (mediaId: string, fps: number | null) => void;
   paintRepair: () => void;
   paintRemove: () => void;
+  /** Opens painting the area of a step (named as its row is) on the open photo. */
+  paintArea: (step: string, label: string) => void;
+  /** Takes the open photo's area of a step off: the step works on the whole photo again. */
+  clearArea: (step: string) => void;
   setSize: (scale: 1 | 2 | 3 | 4) => void;
   openLibrary: (
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try',

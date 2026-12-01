@@ -17958,6 +17958,73 @@ describe('Remove objects', () => {
   });
 });
 
+describe('The area of a step', () => {
+  const FEATURES = ['stage_params_and_masks', 'image_dehalo'];
+  function areaSnapshot(extra: Partial<MediaItem> = {}, features = [...FEATURES, 'step_areas']) {
+    const snapshot = readySnapshot([{ ...image('photo', true), ...extra }]);
+    snapshot.engine!.features.push(...features);
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 2,
+      fixes: ['noise'],
+      fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+    });
+    return snapshot;
+  }
+  const noiseValue = () =>
+    document.querySelector<HTMLButtonElement>('.fix-row[data-step="noise"] .fix-value')!;
+  const toolbar = () => screen.queryByRole('toolbar', { name: 'Noise: area' });
+
+  it('the line is absent without the host feature', async () => {
+    const user = await mountWith(areaSnapshot({}, FEATURES));
+    await user.click(noiseValue());
+    expect(screen.queryByText('Area')).toBeNull();
+  });
+
+  it('Paint… opens painting named after the row, with the step’s own strokes', async () => {
+    const user = await mountWith(areaSnapshot());
+    await user.click(noiseValue());
+    expect(screen.getByText('Whole photo', { selector: '.area-value' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Paint…' }));
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    expect(api.getStepStrokes).toHaveBeenCalledWith('photo', 'noise');
+    expect(api.getStepStrokes).not.toHaveBeenCalledWith('photo', 'repair');
+    expect(document.getElementById('help-noise-area')?.textContent).toContain(
+      'Paint where Noise should work.',
+    );
+    // The popover closed with the start of painting; Invert is in the bar.
+    expect(screen.queryByRole('group', { name: 'Noise options' })).toBeNull();
+    expect(within(toolbar()!).getByRole('button', { name: 'Invert' })).toBeTruthy();
+  });
+
+  it('a photo with paint reads Painted, shows the ring, and Whole photo writes an empty list', async () => {
+    const user = await mountWith(areaSnapshot({ step_areas: { noise: 2 } }));
+    expect(noiseValue().querySelector('.area-mark')).not.toBeNull();
+    expect(noiseValue().querySelector('.visually-hidden')!.textContent).toBe(', on a painted area');
+    await user.click(noiseValue());
+    expect(screen.getByText('Painted', { selector: '.area-value' })).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Whole photo' }));
+    await waitFor(() => expect(api.setStepStrokes).toHaveBeenCalledWith('photo', 'noise', []));
+  });
+
+  it('unticking the row ends its painting, and Done puts focus back on the row’s value', async () => {
+    const user = await mountWith(areaSnapshot());
+    await user.click(noiseValue());
+    await user.click(screen.getByRole('button', { name: 'Paint…' }));
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    await user.click(within(toolbar()!).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(toolbar()).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(noiseValue()));
+    await user.click(noiseValue());
+    await user.click(screen.getByRole('button', { name: 'Paint…' }));
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await waitFor(() => expect(toolbar()).toBeNull());
+  });
+});
+
 describe('Find marks', () => {
   const answer = (count: number, many = false) => ({
     count,

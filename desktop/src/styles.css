@@ -2475,6 +2475,36 @@ input:focus-visible {
   white-space: nowrap;
 }
 /* A model chosen by hand for this job: a dot before its name. */
+.step-area {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: calc(12px * var(--ui-scale));
+}
+.step-area .area-key {
+  color: var(--secondary);
+}
+.step-area .area-value {
+  flex: 1;
+  min-width: 0;
+}
+.step-area .area-links {
+  white-space: nowrap;
+}
+.step-area .area-sep {
+  margin: 0 4px;
+  color: var(--secondary);
+}
+/* A ring, not a dot: the row's value says its step works on a painted area. */
+.area-mark {
+  flex: none;
+  box-sizing: border-box;
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--text);
+  border-radius: 50%;
+}
 .pick-mark {
   flex: none;
   width: 6px;

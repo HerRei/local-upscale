@@ -3,6 +3,7 @@
   import AmountSlider from './AmountSlider.svelte';
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
+  import StepArea from './StepArea.svelte';
   import {
     finishBlock,
     finishDefault,
@@ -19,6 +20,7 @@
     type FinishRow,
     type FinishStep,
   } from './lib/finishRows';
+  import { NO_AREAS, takesArea, type AreaFacts } from './lib/maskPaint';
   import { stepFeature } from './lib/steps';
   import { withStepStage } from './lib/stepRows';
   import type { EnhancePanelActions } from './lib/enhancePanel';
@@ -40,11 +42,17 @@
   export let patchLink: 'photo' | 'example' | '' = '';
   export let updateSettings: EnhancePanelActions['updateSettings'];
   export let radioGroupKeydown: EnhancePanelActions['radioGroupKeydown'];
+  /** The area line of a ticked row's popover (needs the host feature `step_areas`; photos only). */
+  export let areas: AreaFacts = NO_AREAS;
+  export let paintArea: EnhancePanelActions['paintArea'] = () => {};
+  export let clearArea: EnhancePanelActions['clearArea'] = () => {};
   export let moreOpen = false;
 
   // The rows whose control this build of the window has.
   const BUILT: readonly FinishStep[] = ['text', 'dehalo', 'sharpen', 'grain'];
 
+  $: areasShown = areas.offered && mediaKind === 'image';
+  $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
   $: stages = settings.step_stages ?? [];
   $: storedIds = stages.map((selection) => selection.step);
   $: rows = finishRows(mediaKind, features, storedIds).filter((row) => BUILT.includes(row.id));
@@ -184,6 +192,7 @@
         <div
           class="fix-row"
           class:disabled={rowDisabled && !settingsLocked}
+          data-step={row.id}
           title={why || row.title}
         >
           <label class="fix-check" class:disabled={rowDisabled && !settingsLocked}>
@@ -202,14 +211,15 @@
             {@const current = finishStrength(row.id, entry)}
             <Popover
               label={`${row.label} options`}
-              triggerLabel={`${row.label} options, ${value}`}
+              triggerLabel={`${row.label} options, ${value}${areaPainted(row.id) ? ', on a painted area' : ''}`}
               triggerClass="fix-value"
               triggerTitle={value}
               disabled={settingsLocked}
               let:close
             >
               <svelte:fragment slot="trigger">
-                <span class="fix-value-text">{value}</span><svg
+                {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
+                  ></span>{/if}<span class="fix-value-text">{value}</span><svg
                   class="pop-chevron"
                   aria-hidden="true"
                   xmlns="http://www.w3.org/2000/svg"
@@ -243,6 +253,17 @@
                   >
                 {/each}
               </div>
+              {#if areasShown && takesArea(row.id)}
+                <StepArea
+                  painted={areaPainted(row.id)}
+                  photoOpen={areas.open}
+                  paint={() => {
+                    close(true);
+                    paintArea(row.id, row.label);
+                  }}
+                  whole={() => clearArea(row.id)}
+                />
+              {/if}
               {#if patchLink === 'photo'}
                 <div class="fix-pop-change">
                   <button
@@ -261,7 +282,7 @@
             {@const grainValue = `${grainAmountShown}%`}
             <Popover
               label={`${row.label} options`}
-              triggerLabel={`${row.label} options, ${grainValue}`}
+              triggerLabel={`${row.label} options, ${grainValue}${areaPainted(row.id) ? ', on a painted area' : ''}`}
               triggerClass="fix-value"
               triggerTitle={grainValue}
               disabled={settingsLocked}
@@ -269,7 +290,8 @@
               let:close
             >
               <svelte:fragment slot="trigger">
-                <span class="fix-value-text">{grainValue}</span><svg
+                {#if areaPainted(row.id)}<span class="area-mark" aria-hidden="true"
+                  ></span>{/if}<span class="fix-value-text">{grainValue}</span><svg
                   class="pop-chevron"
                   aria-hidden="true"
                   xmlns="http://www.w3.org/2000/svg"
@@ -317,6 +339,17 @@
                 />
                 Colour
               </label>
+              {#if areasShown && takesArea(row.id)}
+                <StepArea
+                  painted={areaPainted(row.id)}
+                  photoOpen={areas.open}
+                  paint={() => {
+                    close(true);
+                    paintArea(row.id, row.label);
+                  }}
+                  whole={() => clearArea(row.id)}
+                />
+              {/if}
               {#if patchLink === 'photo'}
                 <div class="fix-pop-change">
                   <button

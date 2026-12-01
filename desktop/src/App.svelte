@@ -141,9 +141,11 @@
   } from './lib/fixRows';
   import {
     brushLimits,
+    commit,
     emptyHistory,
     paintKey,
     targetStep,
+    type AreaFacts,
     type PaintHistory,
     type PaintTarget,
   } from './lib/maskPaint';
@@ -4922,7 +4924,17 @@
   // The row of the target is ticked: unticking it, a job and a task that paints nothing end it.
   $: paintTicked =
     paintTarget !== null &&
-    (settings.step_stages ?? []).some((selection) => selection.step === targetStep(paintTarget!));
+    ((settings.step_stages ?? []).some(
+      (selection) => selection.step === targetStep(paintTarget!),
+    ) ||
+      settings.fix_stages.some((selection) => selection.fix === targetStep(paintTarget!)));
+  // The area of a step: the host feature, an open photo and the strokes of each painted area.
+  let areaFacts: AreaFacts;
+  $: areaFacts = {
+    offered: Boolean(snapshot.engine?.features.includes('step_areas')),
+    open: repairFacts.open,
+    painted: selectedImage?.step_areas ?? {},
+  };
   $: removeFacts = {
     marks: selectedImage?.remove_marks ?? 0,
     marked: photosInQueue.filter((media) => (media.remove_marks ?? 0) > 0).length,
@@ -4976,6 +4988,31 @@
 
   async function paintRemove(): Promise<void> {
     await paint({ kind: 'remove' });
+  }
+
+  async function paintArea(step: string, label: string): Promise<void> {
+    await paint({ kind: 'area', step, label });
+  }
+
+  /** The open photo's area of a step goes: its strokes are an empty list, which undo can bring back. */
+  async function clearArea(step: string): Promise<void> {
+    const photo = selectedImage;
+    if (!photo || settingsLocked) return;
+    const target: PaintTarget = { kind: 'area', step, label: '' };
+    const key = paintKey(target, photo.id);
+    const history = paintHistories[key];
+    if (history) {
+      paintHistories = { ...paintHistories, [key]: commit(history, []) };
+      paintTargets.set(key, { target, id: photo.id });
+      await savePaint(target, photo.id);
+      return;
+    }
+    try {
+      await api.setStepStrokes(photo.id, step, []);
+      await refresh();
+    } catch (error) {
+      showModal('Could not keep the marks', String(error));
+    }
   }
 
   async function loadPaint(target: PaintTarget, id: string): Promise<void> {
@@ -5151,7 +5188,10 @@
     const saved = savePaints();
     if (focusValue) {
       await tick();
-      document.querySelector<HTMLElement>(`.fix-value[data-paints="${ended}"]`)?.focus();
+      (
+        document.querySelector<HTMLElement>(`.fix-value[data-paints="${ended}"]`) ??
+        document.querySelector<HTMLElement>(`.fix-row[data-step="${ended}"] .fix-value`)
+      )?.focus();
     }
     await saved;
   }
@@ -6323,6 +6363,8 @@
     setSequenceRate: (mediaId, fps) => void setSequenceRate(mediaId, fps),
     paintRepair: () => void paintRepair(),
     paintRemove: () => void paintRemove(),
+    paintArea: (step, label) => void paintArea(step, label),
+    clearArea: (step) => void clearArea(step),
     setSize,
     openLibrary,
     moveFix,
@@ -6424,6 +6466,7 @@
     costCount: settings.task === 'edit' ? queueSelection.length : 0,
     repairFacts,
     removeFacts,
+    areaFacts,
   };
 </script>
 

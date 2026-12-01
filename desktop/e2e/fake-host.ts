@@ -1800,8 +1800,17 @@ function hostScript(scenario: Scenario): void {
         const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
         if (!media) throw new Error('that photo is no longer in the queue');
         stepStrokes[`${args.step}|${args.mediaId}`] = structuredClone(args.strokes);
-        media[`${args.step}_marks`] = paintMarks(args.strokes);
-        media[`${args.step}_rev`] = (media[`${args.step}_rev`] ?? 0) + 1;
+        if (args.step === 'repair' || args.step === 'remove') {
+          media[`${args.step}_marks`] = paintMarks(args.strokes);
+          media[`${args.step}_rev`] = (media[`${args.step}_rev`] ?? 0) + 1;
+        } else {
+          // The area of any other step: its stroke count, listed only above zero.
+          const count = paintMarks(args.strokes);
+          const areas = { ...(media.step_areas ?? {}) };
+          if (count > 0) areas[String(args.step)] = count;
+          else delete areas[String(args.step)];
+          media.step_areas = areas;
+        }
         emit('state-changed', null);
         return null;
       }

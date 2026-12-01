@@ -119,6 +119,8 @@
     showCropGuide,
     paintRepair,
     paintRemove,
+    paintArea,
+    clearArea,
     setSequenceRate,
     setSize,
     resetPicks,
@@ -210,6 +212,7 @@
     costCount,
     repairFacts,
     removeFacts,
+    areaFacts,
   } = view);
 
   $: if (!recipesOpen) {
@@ -1012,6 +1015,9 @@
                 {paintRepair}
                 {removeFacts}
                 {paintRemove}
+                areas={areaFacts}
+                {paintArea}
+                {clearArea}
                 {radioGroupKeydown}
                 {patchLink}
                 {updateSettings}
@@ -1348,6 +1354,9 @@
                 {patchLink}
                 {updateSettings}
                 {radioGroupKeydown}
+                areas={areaFacts}
+                {paintArea}
+                {clearArea}
                 bind:moreOpen={moreFinishOpen}
               />{/if}
             {#if usingTemporalVideo}

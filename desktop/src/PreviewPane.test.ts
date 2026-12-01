@@ -3306,6 +3306,76 @@ describe('painting Dust & scratches', () => {
   });
 });
 
+describe('painting the area of a step', () => {
+  const photo: MediaItem = {
+    id: 'scan',
+    path: '/scan.png',
+    name: 'scan.png',
+    kind: 'image',
+    width: 2000,
+    height: 1500,
+    frame_count: 1,
+    fps: 0,
+    duration_seconds: 0,
+    preview_data_url: 'data:image/png;base64,scan',
+    probe_status: 'ready',
+    error: '',
+    selected: true,
+  };
+  const stroke = (mode: 'paint' | 'erase', points: number[]) => ({ mode, size: 80, points });
+  const render_ = (extra: Record<string, unknown> = {}) =>
+    render(PreviewPane, {
+      selectedMedia: photo,
+      resultPreview: '',
+      completedVideoOutput: '',
+      painting: true,
+      paintTarget: { kind: 'area', step: 'noise', label: 'Noise' },
+      ...extra,
+    });
+
+  it('the bar is named after the row, has Invert and the area’s tip', () => {
+    render_();
+    expect(screen.getByRole('toolbar', { name: 'Noise: area' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Invert' })).toBeTruthy();
+    expect(document.getElementById('help-noise-area')?.textContent).toMatch(
+      /^Paint where Noise should work\. Everywhere else the photo stays as it was before this step/,
+    );
+  });
+
+  it('Dust & scratches and Remove objects have no Invert', () => {
+    render_({ paintTarget: { kind: 'repair' } });
+    expect(screen.queryByRole('button', { name: 'Invert' })).toBeNull();
+    cleanup();
+    render_({ paintTarget: { kind: 'remove' } });
+    expect(screen.queryByRole('button', { name: 'Invert' })).toBeNull();
+  });
+
+  it('Invert is one new list, so Undo takes it back as one step', async () => {
+    const onPaint = vi.fn();
+    const old = [stroke('paint', [100, 100, 400, 100]), stroke('erase', [250, 100])];
+    render_({ onPaint, paintHistory: { strokes: old, undone: [], past: [] } });
+    await fireEvent.click(screen.getByRole('button', { name: 'Invert' }));
+    expect(onPaint).toHaveBeenCalledTimes(1);
+    const next = onPaint.mock.calls[0][0];
+    // One paint stroke over the photo, then the old ones with the modes swapped.
+    expect(next.strokes).toHaveLength(3);
+    expect(next.strokes[0].mode).toBe('paint');
+    expect(next.strokes.slice(1).map((entry: { mode: string }) => entry.mode)).toEqual([
+      'erase',
+      'paint',
+    ]);
+    expect(next.past).toEqual([old]);
+  });
+
+  it('Invert is disabled when the host would not take the longer list', () => {
+    const full = Array.from({ length: 2000 }, () => stroke('paint', [1, 1]));
+    render_({ paintHistory: { strokes: full, undone: [], past: [] } });
+    expect((screen.getByRole('button', { name: 'Invert' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+});
+
 describe('stepping through the found marks with N', () => {
   const photo: MediaItem = {
     id: 'scan',

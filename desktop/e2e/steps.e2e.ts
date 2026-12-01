@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
-import { dusty, objects, ready } from './fixtures';
+import { areas, dusty, objects, ready } from './fixtures';
 
 // A four-step photo job (JPEG, Colour, Noise, 4x) as the engine reports it, against the fake host.
 // Between the steps the viewer keeps the sharpest picture it has; after the job the chips show
@@ -342,6 +342,38 @@ test('painting an object and pressing Done shows 1 area and Remove objects in th
   );
   expect(saved).toContain('remove');
   expect(saved).not.toContain('repair');
+});
+
+test('painting an area for Noise shows Painted in its popover', async ({ page }) => {
+  await openApp(page, areas);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
+  const value = page.locator('.fix-row[data-step="noise"] .fix-value');
+  await value.click();
+  await expect(page.getByText('Whole photo', { exact: true }).first()).toBeVisible();
+  await page.getByRole('button', { name: 'Paint…' }).click();
+  const bar = page.getByRole('toolbar', { name: 'Noise: area' });
+  await expect(bar).toBeVisible();
+  const box = (await page.locator('.canvas-well').boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.45, { steps: 6 });
+  await page.mouse.up();
+  await bar.getByRole('button', { name: 'Done' }).click();
+  await expect(bar).toHaveCount(0);
+  await showPane(page, 'enhance');
+  await expect(value.locator('.area-mark')).toHaveCount(1);
+  await value.click();
+  await expect(page.locator('.area-value')).toHaveText('Painted');
+  const saved = (await hostCalls(page, 'set_step_strokes')).map(
+    (call) => (call.args as { step: string }).step,
+  );
+  expect(saved).toEqual(['noise']);
+  await page.getByRole('button', { name: 'Whole photo', exact: true }).click();
+  // The popover stays open and its line reads the new state.
+  await expect(page.locator('.area-value')).toHaveText('Whole photo');
+  await expect(value.locator('.area-mark')).toHaveCount(0);
 });
 
 const trigger = (page: Page) => page.getByRole('button', { name: /^(Find…|\d+ found|Looking…)/ });

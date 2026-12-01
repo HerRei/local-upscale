@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from '@testing-library/svelte';
+import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PaintBar from './PaintBar.svelte';
 
@@ -36,5 +37,23 @@ describe('PaintBar', () => {
       ).toBeTruthy();
     }
     expect(screen.getByRole('slider', { name: 'Brush size' })).toBeTruthy();
+  });
+
+  it('has Invert only for the area of a step, and it swaps painted and unpainted', async () => {
+    const user = userEvent.setup();
+    render(PaintBar, props('Dust & scratches', 'x'));
+    expect(screen.queryByRole('button', { name: 'Invert' })).toBeNull();
+    cleanup();
+    const onInvert = vi.fn();
+    render(PaintBar, { ...props('Noise: area', 'x'), onInvert });
+    const invert = screen.getByRole('button', { name: 'Invert' }) as HTMLButtonElement;
+    expect(invert.title).toBe('Swap painted and unpainted');
+    await user.click(invert);
+    expect(onInvert).toHaveBeenCalledTimes(1);
+    cleanup();
+    render(PaintBar, { ...props('Noise: area', 'x'), onInvert, canInvert: false });
+    expect((screen.getByRole('button', { name: 'Invert' }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
   });
 });

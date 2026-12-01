@@ -389,4 +389,75 @@ describe('FinishList', () => {
       expect(names).toEqual(['Text', 'Dehalo', 'Natural sharpen']);
     });
   });
+
+  describe('the area of a step', () => {
+    const areaProps = (
+      media: 'image' | 'video',
+      stages: StepStageSelection[],
+      painted: Record<string, number> = {},
+      extra: Record<string, unknown> = {},
+    ) => ({
+      ...props(media, stages, { features: WITH_GRAIN }),
+      areas: { offered: true, open: true, painted },
+      paintArea: vi.fn(),
+      clearArea: vi.fn(),
+      ...extra,
+    });
+
+    it('Dehalo, Natural sharpen and Film grain have the line, Text has none', async () => {
+      const user = userEvent.setup();
+      const start = areaProps('image', [
+        { step: 'dehalo' },
+        { step: 'sharpen' },
+        { step: 'grain' },
+      ]);
+      render(FinishList, start);
+      for (const [name, step] of [
+        ['Dehalo options', 'dehalo'],
+        ['Natural sharpen options', 'sharpen'],
+        ['Film grain options', 'grain'],
+      ] as const) {
+        await user.click(screen.getByRole('button', { name: new RegExp(`^${name}`) }));
+        await user.click(screen.getByRole('button', { name: 'Paint…' }));
+        expect(start.paintArea).toHaveBeenLastCalledWith(step, name.replace(' options', ''));
+      }
+      cleanup();
+      const text = areaProps('image', [{ step: 'text' }]);
+      render(FinishList, { ...text, features: ['image_text'] });
+      expect(screen.queryByText('Area')).toBeNull();
+    });
+
+    it('is absent without the host feature and for a video', async () => {
+      const user = userEvent.setup();
+      render(
+        FinishList,
+        areaProps(
+          'image',
+          [{ step: 'dehalo' }],
+          {},
+          { areas: { offered: false, open: true, painted: {} } },
+        ),
+      );
+      await user.click(screen.getByRole('button', { name: /^Dehalo options/ }));
+      expect(screen.queryByText('Area')).toBeNull();
+      cleanup();
+      render(FinishList, areaProps('video', [{ step: 'dehalo' }]));
+      await user.click(screen.getByRole('button', { name: /^Dehalo options/ }));
+      expect(screen.queryByText('Area')).toBeNull();
+    });
+
+    it('a painted area shows its ring in the row and Whole photo takes it off', async () => {
+      const user = userEvent.setup();
+      const start = areaProps('image', [{ step: 'sharpen' }], { sharpen: 2 });
+      render(FinishList, start);
+      const trigger = screen.getByRole('button', { name: /^Natural sharpen options/ });
+      expect(trigger.getAttribute('aria-label')).toBe(
+        'Natural sharpen options, Medium, on a painted area',
+      );
+      expect(trigger.querySelector('.area-mark')).not.toBeNull();
+      await user.click(trigger);
+      await user.click(screen.getByRole('button', { name: 'Whole photo' }));
+      expect(start.clearArea).toHaveBeenCalledWith('sharpen');
+    });
+  });
 });

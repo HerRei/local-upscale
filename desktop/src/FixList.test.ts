@@ -431,4 +431,115 @@ describe('FixList', () => {
       expect(none.title).toBe('Open a photo first.');
     });
   });
+
+  describe('the area of a step', () => {
+    const noise = { fix: 'noise' as const, model_id: 'denoise_realplksr_1x' };
+    const areas = (painted: Record<string, number> = {}, open = true) => ({
+      offered: true,
+      open,
+      painted,
+    });
+    const noiseProps = (extra: Record<string, unknown> = {}) => ({
+      ...props('image', { fix_stages: [noise], fixes: ['noise'] }, ['fix_strength']),
+      areas: areas(),
+      paintArea: vi.fn(),
+      clearArea: vi.fn(),
+      ...extra,
+    });
+    const open = async (user: ReturnType<typeof userEvent.setup>) =>
+      user.click(screen.getByRole('button', { name: /^RealPLKSR Denoise/ }));
+
+    it('is absent without the host feature, for a video and for a step that takes no area', async () => {
+      const user = userEvent.setup();
+      render(FixList, noiseProps({ areas: { offered: false, open: true, painted: {} } }));
+      await open(user);
+      expect(screen.queryByText('Area')).toBeNull();
+      cleanup();
+      // A video stage refuses a mask.
+      render(FixList, {
+        ...props('video', { task: 'video', fix_stages: [noise], fixes: ['noise'] }, []),
+        areas: areas(),
+      });
+      await user.click(screen.getByRole('button', { name: /^RealPLKSR Denoise/ }));
+      expect(screen.queryByText('Area')).toBeNull();
+      cleanup();
+      // Colour takes a mask in the engine but has no area in 0.7.0.
+      const colour = { fix: 'colour' as const, model_id: 'ddcolor_paper_tiny' };
+      render(FixList, {
+        ...props('image', { fix_stages: [colour], fixes: ['colour'] }, ['fix_strength']),
+        areas: areas(),
+      });
+      await user.click(
+        document.querySelector<HTMLButtonElement>('.fix-row[data-step="colour"] .fix-value')!,
+      );
+      expect(screen.queryByText('Area')).toBeNull();
+    });
+
+    it('reads Whole photo with Paint… and paints with the row’s name, closing the popover', async () => {
+      const user = userEvent.setup();
+      const start = noiseProps();
+      render(FixList, start);
+      await open(user);
+      expect(screen.getByText('Area')).toBeTruthy();
+      expect(screen.getByText('Whole photo', { selector: '.area-value' })).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Paint…' }));
+      expect(start.paintArea).toHaveBeenCalledWith('noise', 'Noise');
+      expect(screen.queryByRole('group', { name: 'Noise options' })).toBeNull();
+    });
+
+    it('reads Painted for a photo with paint, and Whole photo takes it off', async () => {
+      const user = userEvent.setup();
+      const start = noiseProps({ areas: areas({ noise: 2 }) });
+      render(FixList, start);
+      await open(user);
+      expect(screen.getByText('Painted', { selector: '.area-value' })).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'Change' }));
+      expect(start.paintArea).toHaveBeenCalledWith('noise', 'Noise');
+      await open(user);
+      await user.click(screen.getByRole('button', { name: 'Whole photo' }));
+      expect(start.clearArea).toHaveBeenCalledWith('noise');
+    });
+
+    it('Paint… is disabled without an open photo', async () => {
+      const user = userEvent.setup();
+      render(FixList, noiseProps({ areas: areas({}, false) }));
+      await open(user);
+      const paint = screen.getByRole('button', { name: 'Paint…' }) as HTMLButtonElement;
+      expect(paint.disabled).toBe(true);
+      expect(paint.title).toBe('Open a photo first.');
+    });
+
+    it('the row carries a ring and its hidden text only for a painted area', () => {
+      render(FixList, noiseProps({ areas: areas({ noise: 1 }) }));
+      const value = screen.getByRole('button', { name: /^RealPLKSR Denoise/ });
+      expect(value.querySelector('.area-mark')).not.toBeNull();
+      expect(value.querySelector('.visually-hidden')!.textContent).toBe(', on a painted area');
+      cleanup();
+      render(FixList, noiseProps());
+      expect(
+        screen.getByRole('button', { name: /^RealPLKSR Denoise/ }).querySelector('.area-mark'),
+      ).toBeNull();
+    });
+
+    it('Low light has the line too, with the ring in its label', async () => {
+      const user = userEvent.setup();
+      const stored = {
+        step: 'lowlight',
+        model_id: 'cidnet_lowlight',
+        params: { lowlight_strength: 0.5 },
+      };
+      const start = {
+        ...props('image', { step_stages: [stored] }, ['image_lowlight']),
+        areas: areas({ lowlight: 3 }),
+        paintArea: vi.fn(),
+        clearArea: vi.fn(),
+      };
+      render(FixList, start);
+      const trigger = screen.getByRole('button', { name: /^Low light options/ });
+      expect(trigger.getAttribute('aria-label')).toBe('Low light options, 50%, on a painted area');
+      await user.click(trigger);
+      await user.click(screen.getByRole('button', { name: 'Change' }));
+      expect(start.paintArea).toHaveBeenCalledWith('lowlight', 'Low light');
+    });
+  });
 });

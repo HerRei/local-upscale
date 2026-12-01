@@ -2,6 +2,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { openApp, openUpscalerLibrary, showPane } from './app';
 import { emit, failDownload, progressDownload } from './fake-host';
 import {
+  areas,
   cutout,
   dim,
   editBatch,
@@ -192,6 +193,33 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await expect(page.getByRole('combobox', { name: 'Source rate' })).toBeVisible();
     await shoot(page, 'panel-sequence');
+  });
+
+  test('The area of Noise: the row with its ring and popover, and the paint bar with Invert', async ({
+    page,
+  }) => {
+    await openApp(page, areas);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
+    const value = page.locator('.fix-row[data-step="noise"] .fix-value');
+    await value.click();
+    await page.getByRole('button', { name: 'Paint…' }).click();
+    const bar = page.getByRole('toolbar', { name: 'Noise: area' });
+    await expect(bar).toBeVisible();
+    const box = (await page.locator('.canvas-well').boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.4);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.45, { steps: 6 });
+    await page.mouse.up();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'paint-area');
+    await bar.getByRole('button', { name: 'Done' }).click();
+    await showPane(page, 'enhance');
+    await value.click();
+    await expect(page.locator('.area-value')).toHaveText('Painted');
+    await page.mouse.move(0, 0);
+    await shoot(page, 'panel-area');
   });
 
   test('Remove objects: the row ticked and the paint bar with its Fill list', async ({ page }) => {

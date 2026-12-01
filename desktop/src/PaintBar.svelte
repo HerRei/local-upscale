@@ -20,6 +20,9 @@
   export let onUndo: () => void;
   export let onClear: () => void;
   export let onDone: () => void;
+  /** The area of a step: swaps painted and unpainted. Without it the bar has no Invert. */
+  export let onInvert: (() => void) | undefined = undefined;
+  export let canInvert = true;
 
   /** The target's name: the toolbar's accessible name and the tip's. */
   export let name: string;
@@ -98,6 +101,15 @@
     disabled={!canClear}
     on:click={onClear}>Clear</button
   >
+  {#if onInvert}
+    <button
+      type="button"
+      class="paint-action"
+      title="Swap painted and unpainted"
+      disabled={!canInvert}
+      on:click={onInvert}>Invert</button
+    >
+  {/if}
   <slot />
   <HelpTip label={name} text={tip} />
   <button

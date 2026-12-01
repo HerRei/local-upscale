@@ -24,9 +24,11 @@
     type PatchPlanEntry,
   } from './lib/previewPatch';
   import {
+    areaTip,
     brushLimits,
     commit,
     emptyHistory,
+    inverted,
     paintMarks,
     redo,
     removeTip,
@@ -1349,6 +1351,13 @@
     return { x: event.clientX - box.left, y: event.clientY - box.top };
   }
 
+  /** The area's strokes swapped, as one step; null when the host would not take the list. */
+  $: invertedArea = paintTarget.kind === 'area' ? inverted(paintHistory.strokes, paintImage) : null;
+
+  function invertArea(): void {
+    if (invertedArea) onPaint(commit(paintHistory, invertedArea));
+  }
+
   function addStroke(stroke: RepairStroke): void {
     onPaint(commit(paintHistory, [...paintHistory.strokes, stroke]));
   }
@@ -2125,12 +2134,14 @@
             onUndo={() => onPaint(undo(paintHistory))}
             onClear={() => onPaint(commit(paintHistory, []))}
             onDone={onPaintDone}
+            onInvert={paintTarget.kind === 'area' ? invertArea : undefined}
+            canInvert={invertedArea !== null}
             name={targetName(paintTarget)}
             tip={paintTarget.kind === 'repair'
               ? repairTip(repairModel, repairModelMissing)
               : paintTarget.kind === 'remove'
                 ? removeTip(removeModelMissing)
-                : ''}
+                : areaTip(paintTarget.label)}
           >
             {#if paintTarget.kind === 'repair' && findOffered}
               <FindMarks
