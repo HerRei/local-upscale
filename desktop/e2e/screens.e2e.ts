@@ -114,6 +114,23 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-finish-grain');
   });
 
+  test('the Custom size popover for a size in pixels, and for a print size', async ({ page }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('radio', { name: 'Custom' }).click();
+    const long = page.getByRole('textbox', { name: 'Long edge' });
+    await long.fill('5120');
+    await page.keyboard.press('Enter');
+    await expect(
+      page.getByRole('group', { name: 'Size', exact: true }).getByRole('status'),
+    ).toHaveText('5120 × 3414 px · ×3.2');
+    await shoot(page, 'panel-size-custom');
+    await page.getByRole('combobox', { name: 'Kind of size' }).selectOption('print');
+    await expect(page.getByRole('textbox', { name: 'Width' })).toHaveValue('20');
+    await shoot(page, 'panel-size-print');
+  });
+
   test('plan with the background removed', async ({ page }) => {
     await openApp(page, cutout);
     await showPane(page, 'enhance');

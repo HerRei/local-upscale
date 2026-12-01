@@ -9004,7 +9004,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     expect(upscaleFixes).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
     await user1.click(screen.getByRole('button', { name: 'About Size' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Same size keeps the pixel size and runs only the fixes you picked. 2× to 4× enlarges the result after the fixes. The model always works at its own 4× scale; a smaller choice resizes that result down afterwards, so it saves no time.',
+      "Same size keeps the pixel size and runs only the fixes you picked. 2× to 4× enlarges the result after the fixes. The model always works at its own 4× scale; a smaller choice resizes that result down afterwards, so it saves no time. Custom asks for an exact size: a long edge, a width or a height in pixels, or a print size at a PPI. The model works at its own scale and the result is resized to the exact pixels. A size less than 5 % above the photo's only resizes it, and no model runs. The photo is never cropped: a print size is a sheet the photo is fitted into. The PPI is written into the file.",
     );
     cleanup();
 
@@ -17225,5 +17225,123 @@ describe('Finish list: Text', () => {
     cleanup();
     await open({ target_size: { kind: 'long_edge', pixels: 6000 } });
     expect(textBox().disabled).toBe(false);
+  });
+});
+
+describe('Custom size', () => {
+  const custom = () => screen.queryByRole('radio', { name: 'Custom' });
+  const head = () =>
+    document.querySelector('[aria-label="Result"] .panel-head-value')?.textContent?.trim();
+  const photoSnapshot = () =>
+    readySnapshot([{ ...image('photo', true), width: 1600, height: 1067 }]);
+  const lastTarget = () =>
+    (api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings | undefined)?.target_size;
+
+  it('is offered for a photo in Upscale and not for a video, Restore or Edit', async () => {
+    await mountWith(photoSnapshot());
+    expect(custom()).toBeTruthy();
+    expect(custom()!.getAttribute('title')).toBe('An exact size in pixels, or a print size');
+    expect(custom()!.getAttribute('aria-checked')).toBe('false');
+    cleanup();
+
+    const restore = photoSnapshot();
+    restore.settings.task = 'denoise';
+    restore.settings.output_scale = 1;
+    await mountWith(restore);
+    expect(custom()).toBeNull();
+    cleanup();
+
+    await mountWith(readySnapshot([video('clip', true)]));
+    expect(custom()).toBeNull();
+    cleanup();
+
+    const edit = editSnapshot(36);
+    edit.settings.task = 'edit';
+    await mountWith(edit);
+    expect(custom()).toBeNull();
+  });
+
+  it('the first press stores the long edge the head shows and opens the popover on the number', async () => {
+    const user = await mountWith(photoSnapshot());
+    expect(head()).toBe('6400 × 4268');
+    await user.click(custom()!);
+    await waitFor(() => expect(lastTarget()).toEqual({ kind: 'long_edge', pixels: 6400 }));
+    const popover = await screen.findByRole('group', { name: 'Size' });
+    const number = within(popover).getByRole('textbox', { name: 'Long edge' }) as HTMLInputElement;
+    expect(number.value).toBe('6400');
+    await waitFor(() => expect(document.activeElement).toBe(number));
+    expect(custom()!.getAttribute('aria-checked')).toBe('true');
+    // The head now reads the photo's own result.
+    expect(head()).toBe('6400 × 4268');
+    // No segment of the factors is pressed any more.
+    for (const name of ['2×', '3×', '4×']) {
+      expect(screen.getByRole('radio', { name }).getAttribute('aria-checked')).toBe('false');
+    }
+    // Pressing it again opens and closes the popover; the size stays.
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('group', { name: 'Size' })).toBeNull();
+    await user.click(custom()!);
+    expect(await screen.findByRole('group', { name: 'Size' })).toBeTruthy();
+    expect(lastTarget()).toEqual({ kind: 'long_edge', pixels: 6400 });
+  });
+
+  it('2× afterwards clears the target and keeps the scale of the choice', async () => {
+    const user = await mountWith(photoSnapshot());
+    await user.click(custom()!);
+    await screen.findByRole('group', { name: 'Size' });
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    await waitFor(() => expect(lastTarget()).toBeNull());
+    expect((api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings).output_scale).toBe(2);
+    expect(screen.getByRole('radio', { name: '2×' }).getAttribute('aria-checked')).toBe('true');
+    expect(custom()!.getAttribute('aria-checked')).toBe('false');
+    expect(head()).toBe('3200 × 2134');
+  });
+
+  it('Same size after Custom clears the target and Custom goes with Restore', async () => {
+    const user = await mountWith(photoSnapshot());
+    await user.click(custom()!);
+    await screen.findByRole('group', { name: 'Size' });
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    await waitFor(() => expect(lastTarget()).toBeNull());
+    expect(custom()).toBeNull();
+  });
+
+  it('the head reads 3000 × 2000 for one photo and 3000 px for none', async () => {
+    const one = readySnapshot([{ ...image('photo', true), width: 6000, height: 4000 }]);
+    one.settings.target_size = { kind: 'long_edge', pixels: 3000 };
+    await mountWith(one);
+    expect(head()).toBe('3000 × 2000');
+    cleanup();
+    const none = readySnapshot([]);
+    none.settings.task = 'upscale';
+    none.settings.target_size = { kind: 'long_edge', pixels: 3000 };
+    await mountWith(none);
+    expect(head()).toBe('3000 px');
+  });
+
+  it('the head reads the setting for several photos', async () => {
+    const several = readySnapshot([
+      { ...image('a', true), width: 6000, height: 4000 },
+      { ...image('b'), width: 1000, height: 1000 },
+    ]);
+    several.settings.batch_mode = true;
+    several.settings.target_size = { kind: 'print', width: 20, height: 30, unit: 'cm', ppi: 300 };
+    await mountWith(several);
+    expect(head()).toBe('20 × 30 cm at 300 PPI');
+  });
+
+  it('the Size tip describes Custom for a photo and not for a video', async () => {
+    const user = await mountWith(photoSnapshot());
+    await user.click(screen.getByRole('button', { name: 'About Size' }));
+    expect(
+      screen
+        .getAllByRole('tooltip')
+        .map((tip) => tip.textContent)
+        .join(' '),
+    ).toContain(
+      'Custom asks for an exact size: a long edge, a width or a height in pixels, or a print size at a PPI.',
+    );
   });
 });

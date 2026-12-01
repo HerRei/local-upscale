@@ -15,6 +15,11 @@
   export let triggerLabel: string | undefined = undefined;
   export let triggerTitle: string | undefined = undefined;
   export let triggerBusy: boolean | undefined = undefined;
+  /** The trigger is a segment of a radio group (the Size row's Custom). */
+  export let triggerRole: string | undefined = undefined;
+  export let triggerChecked: boolean | undefined = undefined;
+  /** Called for every key pressed on the trigger, after the popover's own handling. */
+  export let triggerKeydown: ((event: KeyboardEvent) => void) | undefined = undefined;
 
   const panelId = `pop-${++nextId}`;
   const FOCUSABLE =
@@ -209,12 +214,15 @@
       aria-label={triggerLabel}
       title={triggerTitle}
       aria-busy={triggerBusy ? 'true' : undefined}
+      role={triggerRole}
+      aria-checked={triggerChecked}
       on:pointerdown={() => {
         usedPointer = true;
         pointerOnTrigger = true;
       }}
       on:keydown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') usedPointer = false;
+        triggerKeydown?.(event);
       }}
       on:click={handleTriggerClick}
     >

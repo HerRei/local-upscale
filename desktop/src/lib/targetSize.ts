@@ -273,3 +273,38 @@ export function parseTargetField(text: string): number | null {
   const number = Number(value);
   return number > 0 && number <= MAX_PRINT_SIDE ? number : null;
 }
+
+// The last size in pixels this session wrote, which leaving a print size brings back.
+let lastPixels = 0;
+
+export function rememberPixels(pixels: number): void {
+  lastPixels = pixels;
+}
+
+/** The last size in pixels of this session, or 4000 when none was written yet. */
+export function recalledPixels(): number {
+  return lastPixels || 4000;
+}
+
+/** What a first press of Custom writes: the long edge the Result head shows now, within the format. */
+export function firstTarget(longEdge: number, format: string): TargetSizeSetting {
+  const pixels = Math.max(1, Math.min(Math.round(longEdge) || 4000, formatMaxEdge(format)));
+  lastPixels = pixels;
+  return { kind: 'long_edge', pixels };
+}
+
+/**
+ * The Result head of a target size: `3000 × 2000` when exactly one photo is the job's, else what
+ * the setting says (`3000 px`, `3000 px wide`, `20 × 30 cm at 300 PPI`).
+ */
+export function targetResult(
+  setting: TargetSizeSetting,
+  photos: readonly (readonly [number, number])[],
+): string {
+  const box = targetBox(setting);
+  if (typeof box !== 'string' && photos.length === 1) {
+    const plan = planTarget(box, photos[0][0], photos[0][1]);
+    if (typeof plan !== 'string') return `${plan.width} × ${plan.height}`;
+  }
+  return describeTarget(setting);
+}

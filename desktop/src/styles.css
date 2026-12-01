@@ -2096,6 +2096,92 @@ input:focus-visible {
 .seg-inline.size-switch {
   grid-template-columns: 1.5fr 1fr 1fr 1fr;
 }
+/* Custom is a fifth segment that opens a popover: its anchor fills the cell. */
+.seg-inline.size-switch:has(> .pop-anchor) {
+  grid-template-columns: 1.5fr 1fr 1fr 1fr 1.7fr;
+}
+.size-switch > .pop-anchor {
+  display: flex;
+}
+.size-switch > .pop-anchor > button {
+  flex: 1;
+  min-width: 0;
+}
+.size-fields {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.size-fields .size-kind {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.size-fields.print .size-kind {
+  flex: 0 0 auto;
+  width: auto;
+}
+.size-fields .size-number {
+  flex: 0 1 84px;
+  min-width: 0;
+  width: 84px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.size-fields.print .size-number {
+  flex: 1 1 0;
+  width: auto;
+}
+.size-fields .size-unit {
+  flex: 0 0 auto;
+  width: auto;
+}
+.size-fields select {
+  padding-left: 8px;
+  padding-right: 22px;
+  background-position:
+    calc(100% - 13px) 50%,
+    calc(100% - 8px) 50%;
+}
+.size-fields input.size-number {
+  padding: 0 6px;
+}
+.size-sep,
+.size-px {
+  color: var(--secondary);
+  font-size: calc(12px * var(--ui-scale));
+}
+.size-ppi {
+  display: grid;
+  grid-template-columns: 1fr 84px;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+.size-ppi label {
+  color: var(--secondary);
+  font-size: calc(12px * var(--ui-scale));
+}
+.size-ppi .size-number {
+  min-width: 0;
+  width: 100%;
+  text-align: right;
+}
+.size-fields input[aria-invalid='true'],
+.size-ppi input[aria-invalid='true'] {
+  border-color: var(--warning);
+}
+.size-status {
+  min-height: 1.4em;
+  margin: 8px 0 0;
+  color: var(--secondary);
+  font-size: calc(12px * var(--ui-scale));
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.size-status.inline-warning {
+  margin-top: 8px;
+}
 .seg-inline.strength-switch {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   margin-bottom: 8px;

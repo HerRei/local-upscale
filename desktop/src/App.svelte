@@ -107,6 +107,7 @@
     photoModelRunsAt1x,
     type PlanStage,
   } from './lib/plan';
+  import { targetResult } from './lib/targetSize';
   import {
     CREATIVITY_PARAM,
     creativityOf,
@@ -918,8 +919,14 @@
           )
     : selectedModel;
   $: sizeMaxScale = sizeUpscaler?.native_scale ?? 4;
-  $: sizeResult =
-    selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
+  // The photos a size is worked out for: the batch the job takes, or the open photo.
+  $: sizePhotos = (settings.batch_mode ? queueSelection : selectedImage ? [selectedImage] : [])
+    .filter((media) => media.kind === 'image' && media.width > 0 && media.height > 0)
+    .map((media): [number, number] => [media.width, media.height]);
+  $: sizeTarget = settings.task === 'upscale' && !restoring ? settings.target_size : null;
+  $: sizeResult = sizeTarget
+    ? targetResult(sizeTarget, sizePhotos)
+    : selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
       ? restoring
         ? `${selectedMedia.width} × ${selectedMedia.height}`
         : `${selectedMedia.width * settings.output_scale} × ${selectedMedia.height * settings.output_scale}`
@@ -1696,6 +1703,8 @@
       face_enabled: false,
       has_audio: audioHasSource,
       masked_steps: openMaskedSteps,
+      // Only a target size is worked out from the photos: the plan is not asked again for another photo.
+      source_sizes: sizeTarget ? sizePhotos : [],
     });
   }
   $: plan = $planState.stages;
@@ -3376,6 +3385,8 @@
   }
 
   function setSize(scale: 1 | 2 | 3 | 4): void {
+    // A factor replaces a size asked for by its pixels; the scale itself stays as it was.
+    if (settings.target_size) updateSettings({ target_size: null });
     if (chosenPhotoModel && photoModelRunsAt1x(chosenPhotoModel)) {
       // Kandinsky ImageSR enhances at the same size itself: Same is another scale, not Restore.
       if (settings.output_scale !== scale) updateSettings({ output_scale: scale });
@@ -6140,6 +6151,7 @@
     activeRecipeIds,
     updatableRecipe,
     sizeResult,
+    sizePhotos,
     sizeMaxScale,
     bestModel,
     imageFixes,

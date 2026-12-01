@@ -212,6 +212,8 @@ export interface EnhancePanelView {
   activeRecipeIds: Set<string>;
   updatableRecipe: Recipe | undefined;
   sizeResult: string;
+  /** The pixels of the photos a size is worked out for: the batch of the job, or the open photo. */
+  sizePhotos: readonly (readonly [number, number])[];
   sizeMaxScale: number;
   bestModel: CatalogModel | undefined;
   imageFixes: FixStageSelection[];

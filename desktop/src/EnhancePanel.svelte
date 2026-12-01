@@ -10,6 +10,7 @@
   import PlanSheet from './PlanSheet.svelte';
   import Popover from './Popover.svelte';
   import PromptExamples from './PromptExamples.svelte';
+  import TargetSize from './TargetSize.svelte';
   import RecipesMenu from './RecipesMenu.svelte';
   import VideoMemory from './VideoMemory.svelte';
   import { customModels } from './lib/customModels';
@@ -65,7 +66,7 @@
     type ScanChoice,
   } from './lib/stepRows';
   import { examplesFor } from './lib/promptExamples';
-  import { targetOnlyResizes } from './lib/targetSize';
+  import { firstTarget, targetOnlyResizes } from './lib/targetSize';
   import type { InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
   import { videoModelShortName } from './lib/videoEngines';
   import { WORKFLOWS as workflows, workflowMatches, workflowPlan } from './lib/workflows';
@@ -85,6 +86,8 @@
   const lockedTitle = 'Finish or cancel the run to change settings.';
   let recipesOpen = false;
   let planOpen = false;
+  const customTip =
+    " Custom asks for an exact size: a long edge, a width or a height in pixels, or a print size at a PPI. The model works at its own scale and the result is resized to the exact pixels. A size less than 5 % above the photo's only resizes it, and no model runs. The photo is never cropped: a print size is a sheet the photo is fitted into. The PPI is written into the file.";
   let outputOpen = false;
   let moreFixesOpen = false;
   let moreFinishOpen = false;
@@ -163,6 +166,7 @@
     activeRecipeIds,
     updatableRecipe,
     sizeResult,
+    sizePhotos,
     sizeMaxScale,
     imageFixes,
     noRestoreModel,
@@ -240,6 +244,22 @@
             : [],
         )
       : settings.output_scale > 1);
+  // Custom: an exact size for a photo, in Upscale only (not Same size, a video or Edit).
+  let customOpen = false;
+  $: customOffered = settings.task === 'upscale' && !restoring;
+  $: customOn = customOffered && Boolean(settings.target_size);
+  $: if (!customOffered || settingsLocked) customOpen = false;
+  // The first press writes the long edge the Result head shows now, within the output format.
+  $: if (customOpen && !settings.target_size) {
+    updateSettings({
+      target_size: firstTarget(
+        selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
+          ? Math.max(selectedMedia.width, selectedMedia.height) * settings.output_scale
+          : 0,
+        settings.output_format,
+      ),
+    });
+  }
   $: fieldOrder = selectedMedia?.field_order;
   $: scanSelected = scanChoice(settings);
   $: scanShown = scanRowShown({
@@ -938,9 +958,11 @@
                     ? `Smaller output takes less time and memory. For a first test, try 256 or 512 px.${flashVideo ? ' FlashVSR works best up to 4× the source: above that, it runs at 4× and resizes the rest.' : ''}`
                     : settings.task === 'video'
                       ? `Same size keeps the resolution and runs only the fixes you picked. With nothing picked, only De-flicker, Frame rate and Clean up audio run. 2× to 4× enlarges the result after the fixes. A 2× or 3× choice on a ${sizeMaxScale}× model resizes down afterwards.`
-                      : chosenPhotoModel
-                        ? 'Same size redraws the photo with more detail and keeps its pixel size. 2× and 4× enlarge it; 3× is made at 4× and resized down, so it takes as long as 4×. The fixes you picked run first. For the fixes alone, press Quick or Best.'
-                        : `Same size keeps the pixel size and runs only the fixes you picked. 2× to 4× enlarges the result after the fixes. The model always works at its own ${sizeMaxScale}× scale; a smaller choice resizes that result down afterwards, so it saves no time.`}
+                      : `${
+                          chosenPhotoModel
+                            ? 'Same size redraws the photo with more detail and keeps its pixel size. 2× and 4× enlarge it; 3× is made at 4× and resized down, so it takes as long as 4×. The fixes you picked run first. For the fixes alone, press Quick or Best.'
+                            : `Same size keeps the pixel size and runs only the fixes you picked. 2× to 4× enlarges the result after the fixes. The model always works at its own ${sizeMaxScale}× scale; a smaller choice resizes that result down afterwards, so it saves no time.`
+                        }${customOffered ? customTip : ''}`}
                 />
               </div>
               {#if usingTemporalVideo}
@@ -972,7 +994,7 @@
               {:else}
                 <div class="seg-inline size-switch" role="radiogroup" aria-labelledby="size-label">
                   {#each [1, 2, 3, 4] as const as scale (scale)}{@const active =
-                      (restoring ? 1 : settings.output_scale) === scale}<button
+                      !customOn && (restoring ? 1 : settings.output_scale) === scale}<button
                       role="radio"
                       aria-label={scale === 1 ? 'Same size' : undefined}
                       aria-checked={active}
@@ -985,7 +1007,26 @@
                           : undefined}
                       on:keydown={radioGroupKeydown}
                       on:click={() => setSize(scale)}>{scale === 1 ? 'Same' : `${scale}×`}</button
-                    >{/each}
+                    >{/each}{#if customOffered}<Popover
+                      label="Size"
+                      width={308}
+                      triggerClass={customOn ? 'active' : ''}
+                      triggerTitle="An exact size in pixels, or a print size"
+                      triggerRole="radio"
+                      triggerChecked={customOn}
+                      triggerKeydown={radioGroupKeydown}
+                      bind:open={customOpen}
+                    >
+                      <svelte:fragment slot="trigger">Custom</svelte:fragment>
+                      {#if settings.target_size}
+                        <TargetSize
+                          setting={settings.target_size}
+                          format={settings.output_format}
+                          photos={sizePhotos}
+                          commit={(next) => updateSettings({ target_size: next })}
+                        />
+                      {/if}
+                    </Popover>{/if}
                 </div>
               {/if}
             </div>

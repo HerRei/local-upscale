@@ -3,12 +3,15 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   describeTarget,
+  firstTarget,
   formatLimitSentence,
   formatMaxEdge,
   MAX_EDGE,
   parseTargetField,
   planTarget,
+  recalledPixels,
   resultEdge,
+  targetResult,
   sizeNumber,
   targetBox,
   targetLabel,
@@ -274,5 +277,31 @@ describe('a number typed in a size field', () => {
     for (const text of ['0', '1e9', '1000000000', 'abc', '', ' ', '12px', '-5', '1.234', '1..2']) {
       expect(parseTargetField(text)).toBeNull();
     }
+  });
+});
+
+describe('the first Custom size and the Result head', () => {
+  it('writes the long edge the head shows, within what the format stores, and remembers it', () => {
+    expect(firstTarget(6400, 'png')).toEqual({ kind: 'long_edge', pixels: 6400 });
+    expect(recalledPixels()).toBe(6400);
+    expect(firstTarget(24_000, 'webp')).toEqual({ kind: 'long_edge', pixels: 16_383 });
+    expect(firstTarget(80_000, 'png')).toEqual({ kind: 'long_edge', pixels: MAX_EDGE });
+    // No photo: 4000.
+    expect(firstTarget(0, 'png')).toEqual({ kind: 'long_edge', pixels: 4000 });
+  });
+
+  it('the head reads 3000 × 2000 for one photo and the setting for none or several', () => {
+    expect(targetResult(longEdge(3000), [[6000, 4000]])).toBe('3000 × 2000');
+    expect(targetResult(longEdge(3000), [])).toBe('3000 px');
+    expect(
+      targetResult(longEdge(3000), [
+        [6000, 4000],
+        [100, 100],
+      ]),
+    ).toBe('3000 px');
+    expect(targetResult({ kind: 'width', pixels: 3000 }, [])).toBe('3000 px wide');
+    expect(targetResult(print(20, 30, 'cm', 300), [])).toBe('20 × 30 cm at 300 PPI');
+    // A size this photo cannot have falls back to the setting.
+    expect(targetResult(longEdge(60_000), [[2000, 1000]])).toBe('60000 px');
   });
 });
