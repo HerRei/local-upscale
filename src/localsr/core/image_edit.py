@@ -19,7 +19,7 @@ from pathlib import Path
 from PIL import Image, ImageOps
 
 from localsr.core.child_processes import native_environment, stop_process_tree, track
-from localsr.core.disk_space import edit_bytes, require_room
+from localsr.core.disk_space import edit_bytes, format_size, require_room
 from localsr.core.edit_memory import (
     GIB,
     PLACEMENT_CHOICES,
@@ -228,6 +228,66 @@ def speed_addon(family: str, speed: str) -> dict | None:
         ),
         None,
     )
+
+
+def lighter_alternative(model: dict) -> dict | None:
+    """The catalog's size that stands in for ``model`` where memory is short, or None: the
+    entry whose `alternative_to` names it (Qwen Image Edit 2511 Small for the Q2_K size)."""
+    return next(
+        (e for e in edit_catalog() if e.get("alternative_to") == model.get("model_id")), None
+    )
+
+
+def plan_or_suggest_alternative(
+    model: dict,
+    addon: dict | None,
+    memory: EditMemory,
+    data: dict,
+    *,
+    bundle_dir: str | None = None,
+) -> EditPlan:
+    """``plan_edit`` for the run, with the one hint the refusal can carry. When the free memory
+    is too low for the model but its lighter alternative (`alternative_to`) would be admitted
+    now, with the same speed add-on, placement and size, the refusal says so and whether that
+    size is already downloaded; the model library's other sizes are not suggested. Nothing
+    changes for a model without an alternative or when the alternative would fail as well."""
+    settings = {
+        "text_encoder": str(data.get("edit_text_encoder", "auto")),
+        "vae": str(data.get("edit_vae", "auto")),
+        "vram_limit_mb": int(data.get("edit_vram_limit_mb", 0)),
+        "allow_any_size": bool(data.get("edit_allow_any_size", False)),
+    }
+    dimension = data.get("max_dimension", 512)
+    try:
+        return plan_edit(
+            with_addon(model, addon) if addon else model, memory, dimension, **settings
+        )
+    except MemoryError as refusal:
+        alternative = lighter_alternative(model)
+        if alternative is None:
+            raise
+        try:
+            planned = plan_edit(
+                with_addon(alternative, addon) if addon else alternative,
+                memory,
+                dimension,
+                **settings,
+            )
+        except (MemoryError, ValueError):
+            raise refusal from None
+        label = alternative.get("variant_name") or alternative["name"]
+        file = next(entry for entry in alternative["files"] if entry["role"] == "diffusion")
+        have = (
+            bundle_dir is not None
+            and (Path(bundle_dir) / file["filename"]).is_file()
+            and (Path(bundle_dir) / file["filename"]).stat().st_size == file["size_bytes"]
+        )
+        state = "already downloaded" if have else f"a {format_size(file['size_bytes'])} download"
+        raise MemoryError(
+            f"{refusal} The {label} size of {model['name'].split(' · ')[0]} would fit: it needs "
+            f"about {planned.required_ram / GIB:.1f} GiB ({state}). Pick it under Change…, "
+            "then retry."
+        ) from refusal
 
 
 def strip_lora_tags(prompt: str) -> str:
@@ -787,10 +847,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     # The plan counts the add-on's file with the bundle it runs with.
     planned = with_addon(model, addon) if addon else model
     device = str(data.get("device", "mps"))
-    edit_text_encoder = str(data.get("edit_text_encoder", "auto"))
-    edit_vae = str(data.get("edit_vae", "auto"))
     edit_vram_limit_mb = int(data.get("edit_vram_limit_mb", 0))
-    edit_allow_any_size = bool(data.get("edit_allow_any_size", False))
     initial = sampler(device)
     if initial.unified and edit_vram_limit_mb:
         emit(
@@ -799,14 +856,8 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 message=f"Ignoring edit_vram_limit_mb={edit_vram_limit_mb} MiB on unified memory.",
             )
         )
-    plan = plan_edit(
-        planned,
-        initial,
-        data.get("max_dimension", 512),
-        text_encoder=edit_text_encoder,
-        vae=edit_vae,
-        vram_limit_mb=edit_vram_limit_mb,
-        allow_any_size=edit_allow_any_size,
+    plan = plan_or_suggest_alternative(
+        model, addon, initial, data, bundle_dir=data.get("bundle_dir")
     )
     if cancel.is_set():
         raise InterruptedError("Editing cancelled.")
@@ -865,14 +916,8 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     tracker.enter(1)
     # Re-admit after the potentially long checksum pass, without trusting stale free RAM.
     initial = sampler(device)
-    plan = plan_edit(
-        planned,
-        initial,
-        data.get("max_dimension", 512),
-        text_encoder=edit_text_encoder,
-        vae=edit_vae,
-        vram_limit_mb=edit_vram_limit_mb,
-        allow_any_size=edit_allow_any_size,
+    plan = plan_or_suggest_alternative(
+        model, addon, initial, data, bundle_dir=data.get("bundle_dir")
     )
     output = Path(data["output_path"])
     if output.exists():

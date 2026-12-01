@@ -7102,6 +7102,8 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         name: "Qwen Image Edit 2511".into(),
         family: "qwen-image-edit-2511".into(),
         quantization: "Q2_K".into(),
+        variant_name: None,
+        alternative_to: None,
         files: Vec::new(),
         min_unified_memory_gb: 24,
         min_vram_gb: 8,

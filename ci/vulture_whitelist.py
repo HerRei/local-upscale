@@ -27,6 +27,9 @@ interpolation_bundle_dir
 interpolation_model_id
 keyframe_interval
 lightning_lora_path  # EditJobRequest field, read by run_edit_job from the request dict
+edit_text_encoder  # EditJobRequest fields, read by plan_or_suggest_alternative from the request dict
+edit_vae
+edit_allow_any_size
 measured_frame_count
 media_kind
 median_inference_ms

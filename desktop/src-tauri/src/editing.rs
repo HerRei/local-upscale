@@ -137,6 +137,14 @@ pub struct EditModel {
     pub name: String,
     pub family: String,
     pub quantization: String,
+    /// The library's name for this size where the quantization does not give one (`Small`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant_name: Option<String>,
+    /// The model id of the size this one is an alternative to: it is never the default, and
+    /// the engine suggests it when the free memory fits it but not that size (Qwen Image Edit
+    /// 2511 Small beside Q2_K).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alternative_to: Option<String>,
     pub files: Vec<ModelFile>,
     #[serde(default)]
     pub min_unified_memory_gb: u64,
@@ -524,6 +532,8 @@ pub fn custom_edit_model(custom: &CustomEditModel) -> Option<EditModel> {
         name: "Your edit model".into(),
         family: spec.id.into(),
         quantization: "Custom".into(),
+        variant_name: None,
+        alternative_to: None,
         files,
         min_unified_memory_gb,
         min_vram_gb,
@@ -1206,14 +1216,14 @@ mod tests {
     #[test]
     fn all_edit_bundles_pin_each_component_under_an_open_license() {
         let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
-        assert_eq!(entries.len(), 13);
+        assert_eq!(entries.len(), 14);
         let (step_models, entries): (Vec<EditModel>, Vec<EditModel>) = entries
             .into_iter()
             .partition(|model| model.kind.as_deref() == Some(STEP_MODEL_KIND));
         assert_eq!(step_models.len(), 3);
         let (addons, models): (Vec<EditModel>, Vec<EditModel>) =
             entries.into_iter().partition(|model| model.kind.is_some());
-        assert_eq!(models.len(), 9);
+        assert_eq!(models.len(), 10);
         let [addon] = addons.as_slice() else {
             panic!("one speed add-on")
         };
@@ -1250,6 +1260,79 @@ mod tests {
             assert_eq!(model.attribution_required, model.license_name != "MIT");
             assert!(!model.terms_acceptance_required);
         }
+    }
+
+    #[test]
+    fn qwen_small_is_a_size_of_the_family_beside_q2_k_and_shares_its_other_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let find = |id: &str| {
+            catalog(&paths)
+                .unwrap()
+                .into_iter()
+                .find(|model| model.model_id == id)
+                .unwrap()
+        };
+        let (q2, small) = (find("qwen_edit_2511_q2_k"), find("qwen_edit_2511_small"));
+        assert_eq!(small.family, q2.family);
+        assert_eq!(small.alternative_to.as_deref(), Some("qwen_edit_2511_q2_k"));
+        assert_eq!(small.variant_name.as_deref(), Some("Small"));
+        assert_eq!(
+            (q2.alternative_to.as_deref(), q2.variant_name.as_deref()),
+            (None, None)
+        );
+        let diffusion = |model: &EditModel| {
+            model
+                .files
+                .iter()
+                .find(|file| file.role == "diffusion")
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(diffusion(&small).filename, "qwen16-M-imat.gguf");
+        assert_eq!(diffusion(&small).size_bytes, 6_861_712_576);
+        assert_eq!(
+            diffusion(&small).sha256,
+            "137c641553f851362b23871680a339540df287fe44f86321c275056058273fba"
+        );
+        // The three other components are the same entries: one file on disk, one download.
+        for role in ["text_encoder", "vision", "vae"] {
+            let of = |model: &EditModel| {
+                model
+                    .files
+                    .iter()
+                    .find(|file| file.role == role)
+                    .map(|file| (file.filename.clone(), file.size_bytes, file.sha256.clone()))
+            };
+            assert_eq!(of(&small), of(&q2), "{role}");
+        }
+        assert!(
+            small.min_unified_memory_gb > 0 && small.peak_unified_bytes < q2.peak_unified_bytes
+        );
+        // Installed Q2_K alone does not make Small installed; its own file does, with no copy
+        // of the shared files.
+        install(&paths, &q2);
+        assert!(find("qwen_edit_2511_q2_k").installed && !find("qwen_edit_2511_small").installed);
+        let own = paths
+            .model_root
+            .join(&small.family)
+            .join("qwen16-M-imat.gguf");
+        std::fs::File::create(&own)
+            .unwrap()
+            .set_len(6_861_712_576)
+            .unwrap();
+        assert!(find("qwen_edit_2511_small").installed);
+        // Removing Small keeps what Q2_K uses; removing Q2_K then keeps nothing of Small's.
+        assert!(remove_bundle(&paths, "qwen_edit_2511_small").unwrap());
+        assert!(!own.exists() && find("qwen_edit_2511_q2_k").installed);
+        // The window receives the two catalog fields.
+        let json = serde_json::to_value(&small).unwrap();
+        assert_eq!(json["alternative_to"], "qwen_edit_2511_q2_k");
+        assert_eq!(json["variant_name"], "Small");
+        assert!(serde_json::to_value(&q2)
+            .unwrap()
+            .get("alternative_to")
+            .is_none());
     }
 
     #[test]

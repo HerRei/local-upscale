@@ -74,7 +74,7 @@ def test_readiness_cli_passes_the_beta_policy_and_keeps_signing_open(require_rea
     if require_ready:
         command.append("--require-beta-ready")
     result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
-    # The one blocker outside the register is the hosted Reflections files' revision.
+    # The blockers outside the register are the hosted files' revisions (Reflections, Qwen Small).
     pinned = not beta_readiness.hosted_file_blockers(ROOT)
     assert result.returncode == (0 if pinned or not require_ready else 1), (
         result.stdout + result.stderr
@@ -148,16 +148,17 @@ def test_beta_readiness_register_is_valid_and_honest():
     ]
 
 
-def _readiness_root(tmp_path, revision: str) -> Path:
+def _readiness_root(tmp_path, revision: str, small_revision: str | None = None) -> Path:
     scripts = tmp_path / "scripts"
     scripts.mkdir(parents=True)
     source = (ROOT / "scripts" / "refresh_edit_catalog.py").read_text(encoding="utf-8")
-    lines = [
-        f'LOCALSR_MODELS_REVISION = "{revision}"'
-        if line.startswith("LOCALSR_MODELS_REVISION =")
-        else line
-        for line in source.splitlines()
-    ]
+    lines = []
+    for line in source.splitlines():
+        if line.startswith("LOCALSR_MODELS_REVISION ="):
+            line = f'LOCALSR_MODELS_REVISION = "{revision}"'
+        elif line.startswith("QWEN_SMALL_REVISION ="):
+            line = f'QWEN_SMALL_REVISION = "{small_revision or revision}"'
+        lines.append(line)
     (scripts / "refresh_edit_catalog.py").write_text("\n".join(lines), encoding="utf-8")
     return tmp_path
 
@@ -165,9 +166,18 @@ def _readiness_root(tmp_path, revision: str) -> Path:
 def test_release_readiness_blocks_while_the_hosted_files_have_no_revision(tmp_path):
     unset = _readiness_root(tmp_path / "unset", "revision-not-set")
     blockers = beta_readiness.hosted_file_blockers(unset)
-    assert len(blockers) == 1 and blockers[0].startswith("hosted-windowseat-files:")
+    assert [item.split(":")[0] for item in blockers] == [
+        "hosted-windowseat-files",
+        "hosted-qwen-small-file",
+    ]
     pinned = _readiness_root(tmp_path / "pinned", "0123456789abcdef0123456789abcdef01234567")
     assert beta_readiness.hosted_file_blockers(pinned) == []
+    # Each hosted file has its own revision: the Qwen Small file alone unset still blocks.
+    small = _readiness_root(
+        tmp_path / "small", "0123456789abcdef0123456789abcdef01234567", "revision-not-set"
+    )
+    blockers = beta_readiness.hosted_file_blockers(small)
+    assert len(blockers) == 1 and blockers[0].startswith("hosted-qwen-small-file:")
 
 
 def test_optional_labs_do_not_block_an_otherwise_ready_release(tmp_path):

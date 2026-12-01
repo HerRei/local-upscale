@@ -47,7 +47,8 @@ model files, loading, reading the photo, reading your instruction, the sampling
 steps, finishing the image in parts, saving) with an overall percentage. Phases
 without a counter of their own advance with time so the bar never stands still.
 
-The catalog contains three families: Qwen Image Edit 2511 in six GGUF sizes,
+The catalog contains three families: Qwen Image Edit 2511 in seven GGUF sizes (the six
+Unsloth quantizations and LocalSR's own Small, below),
 FLUX.2 klein 4B in two sizes, and Mage-Flow-Edit-Turbo in Q6_K. FLUX.2 klein
 is Black Forest Labs' distilled four-step editor (Apache-2.0, with a Qwen3-4B text
 encoder and the FLUX.2 autoencoder); it is the default bundle for 16 GB computers, where
@@ -65,6 +66,36 @@ SHA-256 digest.
 Downloads resume through LocalSR's existing downloader and are verified before
 installation and again before inference. Components are shared within each model
 family, so changing quantization does not redownload a matching encoder or VAE.
+
+## Qwen Image Edit 2511 Small
+
+Small is a second, smaller size of Qwen Image Edit 2511 beside Q2_K, which stays the size the
+app offers and starts with everywhere (`qwen_edit_2511_small`, quantization label `Q2_K mix`,
+shown as **Small** in the library). It is LocalSR's own file, `qwen16-M-imat.gguf` (6,861,712,576
+bytes, SHA-256 `137c641553f851362b23871680a339540df287fe44f86321c275056058273fba`): the Unsloth
+Q8_0 GGUF of Qwen-Image-Edit-2511 (Qwen, Apache-2.0; revision
+`52838251db242ddd8e8d0118de36c71006d7c397`) quantised by LocalSR with `sd-cli -M convert`
+into a Q2_K mix (lower-bit i-quant types in the middle blocks, K-quants at the edges, BF16 for
+the embeddings and output layers) with an importance matrix collected on calibration photos.
+Same picture quality as Q2_K in a blind comparison and in metrics, and about 0.5 GiB less
+memory at its peak. Its speed per step may differ from Q2_K's; no figure is claimed here.
+
+It shares the text encoder, vision projector and VAE with Q2_K, which are the same catalog
+entries and one set of files in the family's folder, so installing Small beside Q2_K downloads
+only its 6.9 GB file and Quick uses the same Lightning add-on. The catalog marks it
+`alternative_to: qwen_edit_2511_q2_k` (and `variant_name: Small`): the window never starts with
+it (`recommendAnyEditModel`), and when an edit starts with Q2_K while the free memory is too low
+for Q2_K but enough for Small (on a 16 GB Mac, between about 8.9 and 9.5 GiB free for Best),
+the refusal adds that Small would fit, how much it needs and whether it is already downloaded,
+and asks to pick it under **Change…**. Where Q2_K is admitted, or Small would not be either, the
+message is unchanged. Beside a dedicated GPU admission does not depend on the transformer's size
+once the card holds its tier, so there is no such gap there.
+
+The file is hosted in the `qwen-image-edit-2511/` folder of
+[HerRei/localsr-models](https://huggingface.co/HerRei/localsr-models) as one file (Hugging Face
+has no per-file size limit), at the revision named by `QWEN_SMALL_REVISION` in
+`scripts/refresh_edit_catalog.py`; until that is set the catalog's URL names
+`revision-not-set` and the release check reports a blocking item.
 
 ## Lightning (4 steps) for Qwen Image Edit 2511
 
@@ -135,6 +166,7 @@ fails until it has been run, and the Rust (`editing.rs`) and TypeScript
 | Family | Size | Bundle | Transformer | Mac unified memory | GPU memory |
 | --- | --- | ---: | ---: | ---: | ---: |
 | Qwen Image Edit 2511 | Q2_K | 10.8 GiB | 7.0 GiB | 16 GiB (measured) | 8 GiB |
+| Qwen Image Edit 2511 | Small (Q2_K mix) | 10.2 GiB | 6.4 GiB | 16 GiB (measured) | 8 GiB |
 | Qwen Image Edit 2511 | Q3_K_S | 14.0 GiB | 8.6 GiB | 24 GiB | 12 GiB |
 | Qwen Image Edit 2511 | Q4_K_M | 17.7 GiB | 12.3 GiB | 32 GiB | 16 GiB |
 | Qwen Image Edit 2511 | Q5_K_M | 19.4 GiB | 14.0 GiB | 32 GiB | 20 GiB |
@@ -209,6 +241,9 @@ you put them.
   40 steps and 9.00 GiB with Lightning (16 GB M1 Pro, 512 px, 28 November 2026), so a
   512 px edit needs about 7.5 GiB plus the reserve, or 9.2 GiB with Lightning: about 11.2 GiB
   free on a 16 GB Mac. A larger edit on a bigger Mac adds its larger working buffers.
+- Qwen Image Edit 2511 Small uses its own measured peak, 6.76 GiB at 2 steps without the
+  LoRA (Q2_K in the same sitting: 7.21-7.29 GiB), plus 2%; its Quick peak, 8.7 GiB, is derived
+  from Q2_K's with the LoRA less what Small saves, not run.
 - Dedicated VRAM reserve: the larger of 2 GiB or 15% of capacity; the native
   budget is capped at 80% of capacity and at current free VRAM minus the reserve.
   Metal uses at most 60% of physical unified memory as the native managed budget.

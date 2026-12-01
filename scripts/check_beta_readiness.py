@@ -30,8 +30,9 @@ def blocks_release(gate: dict) -> bool:
 
 def hosted_file_blockers(root: Path = ROOT) -> list[str]:
     """Release blockers that live in the code, not in the register: the Reflections files
-    (WindowSeat) are fetched at LOCALSR_MODELS_REVISION, which names the commit of their upload
-    to HerRei/localsr-models; while it is unset the catalog's URLs point nowhere."""
+    (WindowSeat) are fetched at LOCALSR_MODELS_REVISION and the Qwen Image Edit 2511 Small file at
+    QWEN_SMALL_REVISION, each the commit of the upload to HerRei/localsr-models; while one is
+    unset the catalog's URLs for those files point nowhere."""
     path = root / "scripts" / "refresh_edit_catalog.py"
     spec = importlib.util.spec_from_file_location("_readiness_refresh_edit_catalog", path)
     if spec is None or spec.loader is None:
@@ -45,13 +46,20 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
     finally:
         sys.path[:] = original
         sys.modules.pop(spec.name, None)
-    if re.fullmatch(r"[0-9a-f]{40}", str(module.LOCALSR_MODELS_REVISION)):
-        return []
-    return [
-        "hosted-windowseat-files: LOCALSR_MODELS_REVISION in scripts/refresh_edit_catalog.py is "
-        "unset. Set it to the commit of HerRei/localsr-models that holds windowseat/, then run "
-        "the script."
-    ]
+    blockers = []
+    if not re.fullmatch(r"[0-9a-f]{40}", str(module.LOCALSR_MODELS_REVISION)):
+        blockers.append(
+            "hosted-windowseat-files: LOCALSR_MODELS_REVISION in scripts/refresh_edit_catalog.py is "
+            "unset. Set it to the commit of HerRei/localsr-models that holds windowseat/, then run "
+            "the script."
+        )
+    if not re.fullmatch(r"[0-9a-f]{40}", str(module.QWEN_SMALL_REVISION)):
+        blockers.append(
+            "hosted-qwen-small-file: QWEN_SMALL_REVISION in scripts/refresh_edit_catalog.py is "
+            "unset. Set it to the commit of HerRei/localsr-models that holds "
+            "qwen-image-edit-2511/qwen16-M-imat.gguf, then run the script."
+        )
+    return blockers
 
 
 def validate(path: Path, root: Path = ROOT) -> dict[str, object]:

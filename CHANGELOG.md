@@ -2,6 +2,12 @@
 
 ## [0.7.0-beta] - Unreleased
 
+- **A smaller size of Qwen Image Edit 2511.** The model library lists **Small** beside Compact
+  (Q2_K): our own quantisation of the same model, with the same picture quality in our blind
+  comparison and about 0.5 GB less memory while it edits. Compact stays what Edit offers and
+  starts with. Small shares the text encoder, vision file and VAE with it, so it adds a single
+  6.9 GB download, and Quick works with it. If an edit with Compact cannot start because too
+  little memory is free but Small would fit, the message says so and points to **Change…**.
 - **A smaller Mac download.** The Mac engine held PyTorch's and NumPy's largest libraries twice
   (once where the package keeps them and once at the top of the engine folder), so every
   installed copy took about 500 MB more disk and every download about 150 MB more. Each

@@ -92,7 +92,8 @@ export const EDIT_FIT_LABELS: Record<Fit, string> = {
  * A plain name for a quantization. People choose between sizes, not GGUF
  * formats; the technical name stays in the library's details.
  */
-export function editVariantName(model: Pick<EditModel, 'quantization'>): string {
+export function editVariantName(model: Pick<EditModel, 'quantization' | 'variant_name'>): string {
+  if (model.variant_name) return model.variant_name;
   const bits = Number(/^Q(\d)/i.exec(model.quantization)?.[1] ?? 0);
   if (bits >= 8) return 'Full detail';
   if (bits >= 5) return 'High detail';
@@ -281,8 +282,9 @@ export function recommendAnyEditModel(
   quickFor: (model: EditModel) => boolean = () => false,
 ): EditModel | undefined {
   // A speed add-on shares the catalog file but is never a model to edit with: as "the
-  // smallest bundle of all" it would win the last fallback below.
-  const models = listed.filter((model) => !model.kind);
+  // smallest bundle of all" it would win the last fallback below. A size that is an alternative
+  // to another (Qwen Small beside Q2_K) is offered in its place, never started with.
+  const models = listed.filter((model) => !model.kind && !model.alternative_to);
   if (device?.id === 'mps') {
     const budget = capabilities.system_ram_total * MAC_DEFAULT_EDIT_SHARE;
     for (const family of EDIT_FAMILIES) {

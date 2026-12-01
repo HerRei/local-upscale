@@ -113,8 +113,14 @@ LORA_UNIFIED_SHARE = 2.14
 # on the CPU (16 GB M1 Pro, stable-diffusion.cpp 3f8527a, 28 November 2026), without and
 # with the speed LoRA. A measured bundle uses them, plus MEASURED_MARGIN, instead of the
 # phase model; a larger edit adds its larger working buffers.
+#
+# Qwen Image Edit 2511 Small (LocalSR's own Q2_K mix, 6.39 GiB of transformer instead of 6.96)
+# peaked at 6.76 GiB in the same kind of run, against 7.21-7.29 GiB for Q2_K in the same
+# sitting (1 December 2026, 2 steps without the LoRA). Its Quick peak is derived, not run:
+# the Q2_K peak with the LoRA less what Small saves, 8.7 GiB.
 MEASURED_UNIFIED_PEAKS = {
     "qwen_edit_2511_q2_k": (int(7.31 * GIB), int(9.00 * GIB)),
+    "qwen_edit_2511_small": (int(6.76 * GIB), int(8.70 * GIB)),
 }
 MEASURED_MARGIN = 1.02
 

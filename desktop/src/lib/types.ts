@@ -93,6 +93,14 @@ export interface EditModel {
   name: string;
   family: string;
   quantization: string;
+  /** The library's name for this size where the quantization gives none (`Small`). */
+  variant_name?: string;
+  /**
+   * The model id of the size this one is an alternative to. It is never the default; the engine
+   * suggests it when the free memory fits it but not that size (Qwen Image Edit 2511 Small
+   * beside Q2_K).
+   */
+  alternative_to?: string;
   files: ModelFile[];
   /** 0 on a step model that has not been measured on a Mac: it does not run there. */
   min_unified_memory_gb: number;

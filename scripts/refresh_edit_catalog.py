@@ -192,16 +192,79 @@ WINDOWSEAT_FILES = {
 WINDOWSEAT_SIZES = (("q4", "Q4_K_M mix", 16), ("q3", "Q3_K mix", 12), ("q2", "Q2_K mix", 8))
 
 
-def localsr_file(role: str, name: str, size: int, sha256: str) -> dict:
+# Qwen Image Edit 2511 "Small": LocalSR's own Q2_K mix of the transformer, made from the
+# Unsloth Q8_0 GGUF with an importance matrix (the same recipe family as WindowSeat's mixes), so
+# the picture matches the Q2_K file with about 0.5 GiB less memory. It is one more size of the
+# family: the text encoder, the vision projector and the VAE are the Q2_K bundle's files, never
+# a second copy. The file is hosted in the folder `qwen-image-edit-2511/` of the same Hugging
+# Face repository, as one file (Hugging Face has no per-file limit), at the revision of the
+# commit that added it. Until that is set the catalog's URL names UNSET_REVISION and
+# scripts/check_beta_readiness.py reports a BLOCKING item.
+QWEN_SMALL_REVISION = UNSET_REVISION
+QWEN_SMALL_FOLDER = "qwen-image-edit-2511"
+QWEN_SMALL_FILE = (
+    "qwen16-M-imat.gguf",
+    6_861_712_576,
+    "137c641553f851362b23871680a339540df287fe44f86321c275056058273fba",
+)
+
+
+def localsr_file(
+    role: str,
+    name: str,
+    size: int,
+    sha256: str,
+    *,
+    folder: str = WINDOWSEAT_FOLDER,
+    revision: str | None = None,
+) -> dict:
     return {
         "role": role,
         "filename": name,
         "size_bytes": size,
         "sha256": sha256,
         "download_url": (
-            f"https://huggingface.co/{LOCALSR_MODELS_REPO}/resolve/{LOCALSR_MODELS_REVISION}/"
-            f"{WINDOWSEAT_FOLDER}/{name}"
+            f"https://huggingface.co/{LOCALSR_MODELS_REPO}/resolve/"
+            f"{revision or LOCALSR_MODELS_REVISION}/{folder}/{name}"
         ),
+    }
+
+
+def qwen_small_entry(base: dict) -> dict:
+    """Qwen Image Edit 2511 Small, beside the Q2_K bundle it shares its text encoder, vision
+    projector and VAE with. A size of the family, never its default: the Q2_K file stays what
+    the app starts with, and `alternative_to` makes the engine suggest this one when the free
+    memory fits it but not the Q2_K file (core/image_edit.py)."""
+    name, size, sha256 = QWEN_SMALL_FILE
+    shared = [f for f in base["files"] if f["role"] != "diffusion"]
+    return {
+        "model_id": "qwen_edit_2511_small",
+        "name": "Qwen Image Edit 2511 · Small",
+        "family": base["family"],
+        "quantization": "Q2_K mix",
+        "variant_name": "Small",
+        "alternative_to": base["model_id"],
+        "files": [
+            localsr_file(
+                "diffusion",
+                name,
+                size,
+                sha256,
+                folder=QWEN_SMALL_FOLDER,
+                revision=QWEN_SMALL_REVISION,
+            ),
+            *shared,
+        ],
+        "default_steps": base["default_steps"],
+        "cfg_scale": base["cfg_scale"],
+        "author": "Qwen; quantised by LocalSR",
+        "license_name": "Apache-2.0",
+        "license_url": base["license_url"],
+        "source_url": base["source_url"],
+        "commercial_use_allowed": True,
+        "attribution_required": True,
+        "terms_acceptance_required": False,
+        "automated_download_allowed": True,
     }
 
 
@@ -463,6 +526,8 @@ def main():
                 "automated_download_allowed": True,
             }
         )
+    # The Small size sits right after the Q2_K bundle it is an alternative to.
+    models.insert(1, qwen_small_entry(models[0]))
     # Qwen Image 2.1 is not offered: its Qwen Research License allows research and
     # evaluation only, which ordinary photo editing in a public app is not.
     # FLUX.2 klein 4B: a distilled 4-step editor with a Qwen3-4B text encoder and
@@ -578,17 +643,23 @@ def main():
     apply_memory(models + addons)
     vae = next(f for f in models[0]["files"] if f["role"] == "vae")
     step_models = windowseat_entries(vae)
-    if LOCALSR_MODELS_REVISION != UNSET_REVISION:
+    hosted = (
+        (LOCALSR_MODELS_REVISION, WINDOWSEAT_FOLDER, WINDOWSEAT_FILES.values()),
+        (QWEN_SMALL_REVISION, QWEN_SMALL_FOLDER, [QWEN_SMALL_FILE]),
+    )
+    for revision, folder, files in hosted:
+        if revision == UNSET_REVISION:
+            continue
         # The uploaded files must be the ones the catalog pins.
         url = (
             f"https://huggingface.co/api/models/{LOCALSR_MODELS_REPO}/revision/"
-            f"{LOCALSR_MODELS_REVISION}?blobs=true"
+            f"{revision}?blobs=true"
         )
         with urllib.request.urlopen(url, timeout=45) as response:
             info = json.load(response)
         uploaded = {f["rfilename"]: f.get("lfs") or {} for f in info["siblings"]}
-        for name, size, sha256 in WINDOWSEAT_FILES.values():
-            lfs = uploaded.get(f"{WINDOWSEAT_FOLDER}/{name}")
+        for name, size, sha256 in files:
+            lfs = uploaded.get(f"{folder}/{name}")
             if not lfs or (lfs.get("size"), lfs.get("sha256")) != (size, sha256):
                 raise ValueError(f"{LOCALSR_MODELS_REPO}: {name} differs from the pinned file")
     write_catalog(models + addons + step_models)

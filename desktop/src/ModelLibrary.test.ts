@@ -255,7 +255,9 @@ describe('Lightning', () => {
     // The last row of the Qwen list, right before the next family's heading.
     expect(qwen).toBeGreaterThanOrEqual(0);
     expect(light).toBeGreaterThan(qwen);
-    expect(entries[light - 1].text).toContain('Compact');
+    // Small is the Qwen list's last row, after Compact (Q2_K): it is offered beside it.
+    expect(entries[light - 1].text).toContain('Small');
+    expect(entries[light - 2].text).toContain('Compact');
     expect(light).toBe(klein === -1 ? entries.length - 1 : klein - 1);
     expect(entries[light].text).toBe('Lightning 4-stepLoRA For Quick quality 850 MB');
     expect(entries[light].text).not.toContain('Chosen');
@@ -285,6 +287,19 @@ describe('Lightning', () => {
     expect(detail.textContent).toContain(
       'Needs most of the memory · this Mac has 16 GB of unified memory',
     );
+  });
+
+  it('lists Small beside Compact with its own badge and the same memory need', async () => {
+    const user = userEvent.setup();
+    renderLibrary((snapshot) => mac(snapshot));
+    await open(user);
+    const row = screen.getByRole('button', { name: /^Small\s*Q2_K mix\s*Needs 16 GB of memory/ });
+    expect(row.textContent).not.toContain('Chosen');
+    await user.click(row);
+    const detail = screen.getByLabelText('Model details');
+    expect(detail.textContent).toContain('Qwen Image Edit 2511 · Small');
+    expect(detail.textContent).toContain('Apache-2.0');
+    expect(within(detail).getByText('16 GB memory')).toBeTruthy();
   });
 
   it('describes the file, offers its download and no Use for this job', async () => {
@@ -923,6 +938,7 @@ describe('Examples', () => {
       'qwen_edit_2511_q5_k_m', // borrow the nearest Qwen size's
       'qwen_edit_2511_q6_k',
       'qwen_edit_2511_q8_0',
+      'qwen_edit_2511_small', // the same picture as Compact (Q2_K), its nearest size
       'seedvr2_7b_q4', // made on a large GPU; none yet, and none borrowed
       'seedvr2_7b_sharp_q4',
     ]);
@@ -940,9 +956,11 @@ describe('Examples', () => {
       'qwen_edit_2511_q5_k_m',
       'qwen_edit_2511_q6_k',
       'qwen_edit_2511_q8_0',
+      'qwen_edit_2511_small',
     ]) {
       expect(choices.get(id)).toMatchObject({ borrowed: true, via: 'family' });
     }
+    expect(choices.get('qwen_edit_2511_small')!.example.model_id).toBe('qwen_edit_2511_q2_k');
     expect(choices.get('kandinsky_imagesr_2_bf16')!.example.model_id).toBe(
       'kandinsky_imagesr_2_q8',
     );
@@ -1771,9 +1789,13 @@ describe('Sizes', () => {
     const sizes = within(detail()).getByRole('list', { name: 'Sizes of this model' });
     const lines = within(sizes).getAllByRole('button');
     expect(lines.length).toBeGreaterThanOrEqual(2);
-    expect(lines[0].textContent).toContain('Compact');
-    expect(lines[0].textContent).toContain('Q2_K');
+    // Sorted by download size: Small (Q2_K mix) is a little smaller than Compact (Q2_K).
+    expect(lines[0].textContent).toContain('Small');
+    expect(lines[0].textContent).toContain('Q2_K mix');
     expect(lines[0].textContent).toContain('needs 16 GB');
+    expect(lines[1].textContent).toContain('Compact');
+    expect(lines[1].textContent).toContain('Q2_K');
+    expect(lines[1].textContent).toContain('needs 16 GB');
     const full = lines.find((line) => line.textContent?.includes('Full detail'))!;
     expect(full.textContent).toContain('Too heavy');
     const models = () => within(screen.getByLabelText('Models'));

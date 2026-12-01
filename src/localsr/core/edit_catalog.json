@@ -50,6 +50,58 @@
     "peak_unified_quick_bytes": 9856949944
   },
   {
+    "model_id": "qwen_edit_2511_small",
+    "name": "Qwen Image Edit 2511 \u00b7 Small",
+    "family": "qwen-image-edit-2511",
+    "quantization": "Q2_K mix",
+    "variant_name": "Small",
+    "alternative_to": "qwen_edit_2511_q2_k",
+    "files": [
+      {
+        "role": "diffusion",
+        "filename": "qwen16-M-imat.gguf",
+        "size_bytes": 6861712576,
+        "sha256": "137c641553f851362b23871680a339540df287fe44f86321c275056058273fba",
+        "download_url": "https://huggingface.co/HerRei/localsr-models/resolve/revision-not-set/qwen-image-edit-2511/qwen16-M-imat.gguf"
+      },
+      {
+        "role": "text_encoder",
+        "filename": "Qwen2.5-VL-7B-Instruct.Q2_K.gguf",
+        "size_bytes": 3015939072,
+        "sha256": "4270c2e32ebe44595c4c140149ce858793409e6af0f81f2785d760d29ef9d393",
+        "download_url": "https://huggingface.co/mradermacher/Qwen2.5-VL-7B-Instruct-GGUF/resolve/cfa2baa09946b211c107e6e104948987a64dd2c1/Qwen2.5-VL-7B-Instruct.Q2_K.gguf"
+      },
+      {
+        "role": "vision",
+        "filename": "Qwen2.5-VL-7B-Instruct.mmproj-Q8_0.gguf",
+        "size_bytes": 853119712,
+        "sha256": "2185ca0adf339f96845318c7b666f5d242f86bbace5657a89cb834785d0cea57",
+        "download_url": "https://huggingface.co/mradermacher/Qwen2.5-VL-7B-Instruct-GGUF/resolve/cfa2baa09946b211c107e6e104948987a64dd2c1/Qwen2.5-VL-7B-Instruct.mmproj-Q8_0.gguf"
+      },
+      {
+        "role": "vae",
+        "filename": "qwen_image_vae.safetensors",
+        "size_bytes": 253806246,
+        "sha256": "a70580f0213e67967ee9c95f05bb400e8fb08307e017a924bf3441223e023d1f",
+        "download_url": "https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/1f12b17be14c89b026c51a91d67c32f84bb047bc/split_files/vae/qwen_image_vae.safetensors"
+      }
+    ],
+    "default_steps": 40,
+    "cfg_scale": 2.5,
+    "author": "Qwen; quantised by LocalSR",
+    "license_name": "Apache-2.0",
+    "license_url": "https://huggingface.co/Qwen/Qwen-Image-Edit-2511/blob/main/LICENSE",
+    "source_url": "https://huggingface.co/Qwen/Qwen-Image-Edit-2511",
+    "commercial_use_allowed": true,
+    "attribution_required": true,
+    "terms_acceptance_required": false,
+    "automated_download_allowed": true,
+    "min_unified_memory_gb": 16,
+    "min_vram_gb": 8,
+    "peak_unified_bytes": 7403664624,
+    "peak_unified_quick_bytes": 9528384945
+  },
+  {
     "model_id": "qwen_edit_2511_q3_k_s",
     "name": "Qwen Image Edit 2511 \u00b7 Q3_K_S",
     "family": "qwen-image-edit-2511",

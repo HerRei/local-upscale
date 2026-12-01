@@ -27,6 +27,7 @@ import {
   editSpeed,
   editSpeedAddon,
   editStepsFor,
+  editVariantName,
   editVramOptions,
   recommendAnyEditModel,
 } from './editing';
@@ -339,6 +340,52 @@ describe('Edit helpers', () => {
     expect(recommendAnyEditModel(models, capabilities, gpu('cuda:0', 24))?.model_id).toBe(
       'qwen_edit_2511_q8_0',
     );
+  });
+
+  it.each([
+    ['a 8 GB card', gpu('cuda:0', 8), 8],
+    ['a 12 GB card', gpu('cuda:0', 12), 12],
+    ['a 16 GB Mac', gpu('mps', 16), 16],
+    ['a 24 GB Mac', gpu('mps', 24), 24],
+    ['a 32 GB Mac', gpu('mps', 32), 32],
+  ])('never starts with Qwen Small, the alternative to Q2_K, on %s', (_name, device, gb) => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = gb * EDIT_GIB;
+    const small = models.find((model) => model.model_id === 'qwen_edit_2511_small')!;
+    const q2 = models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
+    expect(small.alternative_to).toBe(q2.model_id);
+    expect(editModelFits(small, capabilities, device)).toBe(true);
+    for (const quick of [false, true]) {
+      const chosen = recommendAnyEditModel(models, capabilities, device, () => quick);
+      expect(chosen?.model_id).not.toBe(small.model_id);
+      expect(chosen?.alternative_to).toBeUndefined();
+    }
+  });
+
+  it('keeps Q2_K the starting Qwen size when Small is also listed, on the smallest card', () => {
+    const capabilities = demoSnapshot().capabilities;
+    const qwenOnly = models.filter((model) => model.family === 'qwen-image-edit-2511');
+    expect(recommendAnyEditModel(qwenOnly, capabilities, gpu('cuda:0', 8))?.model_id).toBe(
+      'qwen_edit_2511_q2_k',
+    );
+  });
+
+  it('names Small by its catalog name and the other Qwen sizes by their bits', () => {
+    const name = (id: string) => editVariantName(models.find((model) => model.model_id === id)!);
+    expect(name('qwen_edit_2511_small')).toBe('Small');
+    expect(name('qwen_edit_2511_q2_k')).toBe('Compact');
+    expect(name('qwen_edit_2511_q8_0')).toBe('Full detail');
+  });
+
+  it('needs no more than Q2_K, with a lower peak, and fits where Q2_K fits', () => {
+    const small = models.find((model) => model.model_id === 'qwen_edit_2511_small')!;
+    const q2 = models.find((model) => model.model_id === 'qwen_edit_2511_q2_k')!;
+    expect(small.min_unified_memory_gb).toBeLessThanOrEqual(q2.min_unified_memory_gb);
+    expect(small.min_vram_gb).toBeLessThanOrEqual(q2.min_vram_gb);
+    expect(editPeakEstimate(small)).toBeLessThan(editPeakEstimate(q2));
+    expect(editPeakEstimate(small, true)).toBeLessThan(editPeakEstimate(q2, true));
+    expect(editNeededMemory(small, gpu('mps', 16))).toEqual({ gb: 16, where: 'unified' });
+    expect(editNeededMemory(small, gpu('cuda:0', 8))).toEqual({ gb: 8, where: 'gpu' });
   });
 
   it('estimates the measured FLUX.2 klein Q4_0 edit like the worker', () => {
