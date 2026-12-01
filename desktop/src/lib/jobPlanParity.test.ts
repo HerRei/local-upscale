@@ -1304,6 +1304,18 @@ function buildCorpus(): ParityCase[] {
     ['reduced-photo-needs-no-model', target(longEdge), [], [[4000, 3000]]],
     ['same-size-photo-needs-no-model', target(longEdge), [], [[3000, 2250]]],
     [
+      'under-five-percent-more-needs-no-model',
+      target({ kind: 'long_edge', pixels: 4199 }),
+      [],
+      [[4000, 3000]],
+    ],
+    [
+      'five-percent-more-needs-the-model',
+      target({ kind: 'long_edge', pixels: 4200 }),
+      ['span_photo_x4'],
+      [[4000, 3000]],
+    ],
+    [
       'batch-of-reduced-photos-needs-no-model',
       target(longEdge),
       [],

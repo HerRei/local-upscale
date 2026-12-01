@@ -343,15 +343,40 @@ def source_size(path: str) -> tuple[int, int]:
     """The oriented pixel size of a photo, from its header where the format allows."""
     if not (is_raw_input(path) or is_system_decoded(path)):
         try:
-            with Image.open(path, formats=PILLOW_INPUT_FORMATS) as image:
-                width, height = image.size
-                if image.getexif().get(274) in (5, 6, 7, 8):
-                    width, height = height, width
+            with warnings.catch_warnings():
+                # Up to LocalSR's own limit (twice Pillow's warning size) a big photo opens.
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(path, formats=PILLOW_INPUT_FORMATS) as image:
+                    width, height = image.size
+                    if image.getexif().get(274) in (5, 6, 7, 8):
+                        width, height = height, width
             return width, height
+        except Image.DecompressionBombError as error:
+            raise ValueError(TOO_LARGE_MESSAGE) from error
         except (OSError, SyntaxError, ValueError):
             pass  # The full decoder says what is wrong with the file.
+    if is_raw_input(path):
+        return _raw_size(path)
     _, width, height = load_preview(path, 64)
     return width, height
+
+
+def _raw_size(path: str) -> tuple[int, int]:
+    """The oriented size LibRaw develops a RAW photo to, from the file's sizes (no development)."""
+    import rawpy
+
+    try:
+        with rawpy.imread(path) as raw:
+            width, height = raw.sizes.width, raw.sizes.height
+            require_pixel_budget(width, height)
+            require_pixel_budget(raw.sizes.raw_width, raw.sizes.raw_height)
+            if raw.sizes.flip in (5, 6):
+                width, height = height, width
+            return width, height
+    except Exception as error:
+        if isinstance(error, getattr(rawpy, "LibRawError", ())):
+            raise _unreadable(path) from error
+        raise
 
 
 def require_output_bit_depth(format: str, output_bit_depth: int) -> None:

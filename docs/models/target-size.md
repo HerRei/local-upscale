@@ -18,13 +18,31 @@ rest on. The code is `src/localsr/core/target_size.py` (the size of each photo a
   portrait and a landscape photo 3000 px on their long side; a width of 3000 px is the width of a
   portrait photo too, which then ends taller than 3000 px. For a mixed batch the long edge is the
   setting that does what is expected.
-- A target not larger than the photo (the enlargement is 1 or less) only resizes it: no model
-  runs, not even a main model that has a mode at the same size, and a photo that only fixes
-  something first runs just those fixes. A larger one runs the main model at its own scale, and
+- A target under 5 % above the photo's size, or at or under it (both sides under 21/20 of the
+  photo's; a factor of exactly 1.05 runs the model) only resizes it: no model runs, not even a
+  main model that has a mode at the same size, and a photo that only fixes something first runs
+  just those fixes. A model run for a change of a few per cent would be 16 times the pixels on a
+  native x4 model, and the Lanczos resample is the same picture at that size. A larger target runs the main model at its own scale, and
   the save resizes the result to the exact pixels with Lanczos, down when the model enlarged more
   than the target needs and up when it enlarged less. A main model with an x2 and an x4 mode
   (Kandinsky ImageSR) runs the smallest of them that reaches the enlargement (x4 beyond 2×; the
   most it takes is 4× and the most a target asks for is 16×).
+- Print sizes never crop: a 4:3 photo at 20 × 30 cm ends 30 × 22.5 cm (the sheet is a box the
+  photo fits into), with the PPI of the sheet written. The row shows the real size for one photo.
+- The size is checked before any inference against what the output format stores: WebP 16383
+  pixels on a side and JPEG 65500 (Pillow refuses more, after the whole model run); PNG, TIFF
+  and HEIC hold the 65535 LocalSR allows (HEIC checked to 65535 pixels wide with the macOS
+  encoder). The check covers a target (`resolve_target`, and the host's size validation for a
+  long edge, width or height) and a plain ×2/×3/×4 output (`require_image_room`).
+- The 1 gigapixel cap (`MAX_OUTPUT_PIXELS`) is not a memory promise. Before inference the engine
+  estimates what the save holds (`save_memory_bytes` in `core/disk_space.py`: per pixel 5 bytes
+  for the model's picture plus 7 for a resize at 8 bits, 15 plus 40 at 16 bits, WebP +6, alpha
+  +1 or +8) and refuses a save above 70 % of the computer's memory, saying the size, the bit
+  depth and the memory. The numbers are peak resident memory measured on a 27 MP picture saved
+  at 61 MP (8-bit PNG/JPEG/TIFF 8.2 bytes per output pixel, WebP 13.8, 16-bit PNG 44.7, 16-bit
+  TIFF 37.3), rounded up. On a 16 GB Mac a 1 GP 8-bit save passes (about 8 GB) and a 16-bit one
+  is refused from about 250 MP.
+- A RAW photo's size is read from the file (`rawpy` sizes), not by developing a preview.
 - The finished job says what it did (`Made at ×4 and resized to 3000 × 2250 px (×3.00 of the
   photo).` or `Resized to 1500 × 1000 px; no model ran.`).
 - The PPI is written whether or not the source's metadata is kept: JPEG (JFIF density and the EXIF
@@ -237,8 +255,10 @@ f=3, x4: 180 s, 6 tiles (Mac GPU)
   would be a memory map of 9 GB for a 12 MP photo against 0.6 GB at ×4. A ×4 model is the answer to
   a size well above a ×2 model's: at 3× Real-ESRGAN x4plus (LPIPS 0.264) beats the ×2 model resized
   up (0.314) and run twice (0.302).
-- **A target not larger than the photo is a resize, with no model** (the photo is reduced with
-  Lanczos; the fixes the job has still run first). That was the brief, and there is nothing to
+- **A target not larger than the photo, or under 5 % above it, is a resize, with no model** (the
+  photo is resampled with Lanczos; the fixes the job has still run first). The 5 % came from the
+  cost, not from a quality curve: the smallest model mode is ×2, so even 1.03 would run 4 to 16
+  times the pixels and then resize them down, for a result the resample matches at that size. That was the brief, and there is nothing to
   measure against: the real picture is the photo itself. A model run for such a target would cost
   minutes to make what the reduction takes away again.
 

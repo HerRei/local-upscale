@@ -48,7 +48,13 @@ from localsr.core.pipeline import (
     resolve_image_pipeline,
 )
 from localsr.core.steps import FIX_SHORT_NAMES, is_model_step_stage, resolved_step_params
-from localsr.core.target_size import TargetSize, TargetSizeError, check_ppi, plan_for
+from localsr.core.target_size import (
+    TargetSize,
+    TargetSizeError,
+    check_ppi,
+    plan_for,
+    require_format_edges,
+)
 from localsr.protocol.messages import (
     EngineStatus,
     JobCancelled,
@@ -924,6 +930,7 @@ def resolve_target(data: Mapping[str, Any]) -> Mapping[str, Any]:
     plan = plan_for(
         TargetSize.from_request(data["target_size"]), *source_size(str(data["image_path"]))
     )
+    require_format_edges(data.get("output_format"), plan.width, plan.height)
     return {
         **data,
         "output_scale": 1 if plan.resample_only else None,

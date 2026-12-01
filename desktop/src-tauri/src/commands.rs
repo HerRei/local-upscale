@@ -5351,6 +5351,15 @@ fn prepare_start_input(
     }
     validate_bit_depth_engine(input, lock(&state.engine)?.as_ref())?;
     validate_target_size_engine(input, lock(&state.engine)?.as_ref())?;
+    if let Some(target) = input
+        .target_size
+        .as_ref()
+        .filter(|_| input.task == "upscale")
+    {
+        target
+            .validate_for_format(&input.output_format)
+            .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+    }
     validate_fix_engine(input, lock(&state.engine)?.as_ref())?;
     validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
     validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
@@ -5587,7 +5596,7 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     }
     if let Some(target) = &settings.target_size {
         target
-            .validate()
+            .validate_for_format(&settings.output_format)
             .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
     }
     if !steps.param_int_in_range("upscale", "output_scale", settings.output_scale)

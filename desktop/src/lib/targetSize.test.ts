@@ -144,6 +144,19 @@ describe('the words for a target', () => {
     expect(targetLabel(longEdge(3000), [[100, 100]])).toBe('Upscale to 3000 px');
   });
 
+  it('names a small enlargement a resize: no model runs under 5 % more', () => {
+    expect(targetLabel(longEdge(4001), [[4000, 3000]])).toBe('Resize to 4001 × 3001 px');
+    expect(targetLabel(longEdge(4199), [[4000, 3000]])).toBe('Resize to 4199 × 3149 px');
+    expect(targetLabel(longEdge(4200), [[4000, 3000]])).toBe('Upscale ×1.05 to 4200 × 3150 px');
+    expect(targetOnlyResizes(longEdge(4199), [[4000, 3000]])).toBe(true);
+    expect(targetOnlyResizes(longEdge(4200), [[4000, 3000]])).toBe(false);
+    const box = targetBox(longEdge(4100));
+    if (typeof box === 'string') throw new Error(box);
+    const plan = planTarget(box, 4000, 3000);
+    if (typeof plan === 'string') throw new Error(plan);
+    expect(targetScaleUsed(plan, 4)).toEqual({ enlargedBy: 1, resize: 'up' });
+  });
+
   it('needs no model only when no photo is enlarged', () => {
     expect(targetOnlyResizes(longEdge(3000), [[4000, 3000]])).toBe(true);
     expect(targetOnlyResizes(longEdge(4000), [[4000, 3000]])).toBe(true);

@@ -118,13 +118,18 @@
   size turns to follow the photo, so 30 × 20 cm is 3543 × 2362 px at 300 PPI for a landscape
   photo and 2362 × 3543 px for a portrait one. The PPI is written into the file whether or not
   its metadata is kept: JPEG, PNG, TIFF (8 and 16 bit), WebP and HEIC. A size that is not
-  larger than the photo only resizes it, with no model (and no model to download); a larger one
+  larger than the photo, or under 5 % above it, only resizes it, with no model (and no model to
+  download); a larger one
   runs the model at its own scale (a model with an x2 and an x4 mode, like Kandinsky ImageSR,
   takes the smallest that reaches the size) and resizes the result to the exact pixels with
   Lanczos, down from a larger result or up from a smaller one. The Upscale row names what a
   photo gets, for example `Upscale ×3.2 to 3200 × 2400 px`, or `Resize to 3000 × 2250 px`
   when no model is needed, and the finished job says the scale it used. The most a photo is
-  enlarged is 16 times. The file's name ends in the size (`_3000px`, `_w3000px`, `_h2000px`,
+  enlarged is 16 times. A size the output format cannot store (WebP above 16383 pixels on a
+  side, JPEG above 65500) or a save that would not fit in the computer's memory (about 70 % of
+  it; 16-bit saves need five times the memory of 8-bit ones) is refused before the model runs,
+  with a sentence, for a size in pixels and for ×2, ×3 and ×4 alike; a photo past the pixel
+  limit says so instead of showing Pillow's error. The file's name ends in the size (`_3000px`, `_w3000px`, `_h2000px`,
   `_30x20cm`). It is for photos only; a video is sized by its model's factor or its target
   resolution. A model that enlarges less than the size asks for (a ×2 model for 3×) gives a
   softer result than a ×4 model, which keeps more detail when the picture is reduced.

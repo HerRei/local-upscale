@@ -27,7 +27,7 @@ export interface TargetBox {
 export interface TargetPlan {
   width: number;
   height: number;
-  /** The enlargement asked for; at most 1 when no model runs. */
+  /** The enlargement asked for; under 1.05 when no model runs. */
   factor: number;
   resampleOnly: boolean;
   /** The x2 or x4 mode of a main model that has modes of its own (1 for a resize). */
@@ -107,7 +107,9 @@ export function planTarget(box: TargetBox, width: number, height: number): Targe
   if (factor > MAX_FACTOR) {
     return `${outW} × ${outH} px is ${factor.toFixed(0)} times the photo's size; the most LocalSR enlarges is ${MAX_FACTOR} times.`;
   }
-  const resampleOnly = factor <= 1;
+  // Under 5 % above the photo on both sides: resampling alone (whole numbers, so a factor of
+  // exactly 1.05 runs the model, as in the engine and the host).
+  const resampleOnly = outW * 20 < width * 21 && outH * 20 < height * 21;
   return {
     width: outW,
     height: outH,
@@ -188,7 +190,9 @@ export function targetScaleUsed(
   plan: TargetPlan,
   modelScale: number,
 ): { enlargedBy: number; resize: 'none' | 'down' | 'up' } {
-  if (plan.resampleOnly) return { enlargedBy: 1, resize: plan.factor < 1 ? 'down' : 'none' };
+  if (plan.resampleOnly) {
+    return { enlargedBy: 1, resize: plan.factor < 1 ? 'down' : plan.factor > 1 ? 'up' : 'none' };
+  }
   const resize = modelScale > plan.factor ? 'down' : modelScale < plan.factor ? 'up' : 'none';
   return { enlargedBy: modelScale, resize };
 }

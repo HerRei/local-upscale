@@ -500,3 +500,214 @@ def test_a_fix_runs_before_a_resize_that_runs_no_upscaler(tmp_path):
     assert [m for m in emitted if isinstance(m, JobCompleted)], emitted
     assert _output_size(tmp_path, "png") == (15, 10)
     assert loaded == [1], "the fix model loaded, no upscaler"
+
+
+# --- the output format's own size limit ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fmt", "wide", "edge_limit", "message"),
+    [("webp", 1100, 16_383, "WebP"), ("jpg", 4100, 65_500, "JPEG")],
+)
+def test_a_target_beyond_what_the_format_stores_is_refused_before_any_inference(
+    tmp_path, fmt, wide, edge_limit, message
+):
+    # A photo this wide enlarged by 16 is a legal target for LocalSR (it is under 65535 px and
+    # 16 times), but the format cannot store it: Pillow fails after the whole model run.
+    path = _photo(tmp_path / "in.png", wide, 2)
+    target = edge_limit + 10
+    loaded: list = []
+    emitted = _run(
+        tmp_path, path, fmt, loaded=loaded, target_size={"max_width": target, "max_height": None}
+    )
+    failed = [m for m in emitted if isinstance(m, JobFailed)]
+    assert failed, emitted
+    assert message in failed[0].error_message and str(edge_limit) in failed[0].error_message
+    assert not loaded, "no model may load for a size the format cannot hold"
+    assert not (tmp_path / f"out.{fmt}").exists()
+
+
+def test_the_same_size_is_fine_in_a_format_that_stores_it(tmp_path):
+    from localsr.worker.image_job import resolve_target
+
+    path = _photo(tmp_path / "in.png", 1100, 2)
+    target = {"max_width": 16_393, "max_height": None}
+    for fmt in ("png", "tif", "heic"):
+        settled = resolve_target(
+            {"image_path": str(path), "target_size": target, "output_format": fmt}
+        )
+        assert settled["target_pixels"][0] == 16_393
+    # The limit itself is allowed.
+    ok = resolve_target(
+        {"image_path": str(path), "target_size": {"max_width": 16_383}, "output_format": "webp"}
+    )
+    assert ok["target_pixels"][0] == 16_383
+
+
+def test_a_scale_beyond_what_the_format_stores_is_refused_before_inference(tmp_path):
+    from localsr.core.disk_space import require_image_room
+
+    data = {
+        "output_format": "webp",
+        "output_scale": 4,
+        "output_path": str(tmp_path / "a.webp"),
+        "scratch_directory": str(tmp_path),
+    }
+    require_image_room(data, 4000, 3000, 4)  # 16000 px wide: fits
+    with pytest.raises(ValueError, match="WebP.*16383"):
+        require_image_room(data, 4100, 3000, 4)  # 16400 px wide
+    require_image_room({**data, "output_format": "png"}, 4100, 3000, 4)
+
+
+# --- a photo too large to open ------------------------------------------------------------
+
+
+def test_a_photo_past_the_decompression_limit_gets_the_friendly_sentence(tmp_path, monkeypatch):
+    path = _photo(tmp_path / "in.png", 30, 20)  # 600 pixels
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)  # refused above 200
+    with pytest.raises(ValueError, match="megapixels"):
+        source_size(str(path))
+    from localsr.worker.image_job import resolve_target
+
+    with pytest.raises(ValueError, match="megapixels"):
+        resolve_target({"image_path": str(path), "target_size": {"max_width": 60}})
+
+
+def test_a_big_photo_inside_the_limit_opens_without_a_warning(tmp_path, monkeypatch):
+    import warnings
+
+    path = _photo(tmp_path / "in.png", 15, 10)  # 150 pixels: Pillow warns above 100
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert source_size(str(path)) == (15, 10)
+
+
+def test_a_raw_photos_size_comes_from_the_file_without_developing_it(tmp_path, monkeypatch):
+    rawpy = pytest.importorskip("rawpy")
+    from localsr.core import image_io
+
+    path = tmp_path / "IMG_0001.CR3"
+    path.write_bytes(b"x")
+    sizes = SimpleNamespace(width=6000, height=4000, raw_width=6048, raw_height=4032, flip=6)
+
+    class FakeRaw:
+        def __init__(self):
+            self.sizes = sizes
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def postprocess(self, **_):
+            raise AssertionError("the photo was developed to read its size")
+
+    monkeypatch.setattr(rawpy, "imread", lambda _path: FakeRaw())
+    monkeypatch.setattr(
+        image_io, "load_preview", lambda *_: (_ for _ in ()).throw(AssertionError("developed"))
+    )
+    assert source_size(str(path)) == (4000, 6000)  # turned to portrait
+    sizes.flip = 0
+    assert source_size(str(path)) == (6000, 4000)
+
+
+# --- a target a little above the photo's size runs no model --------------------------------
+
+
+def test_a_target_under_five_percent_above_the_photo_only_resamples(tmp_path):
+    path = _photo(tmp_path / "in.png", 100, 75)
+    loaded: list = []
+    emitted = _run(tmp_path, path, "png", native=4, loaded=loaded, target_size={"max_width": 104})
+    done = [m for m in emitted if isinstance(m, JobCompleted)]
+    assert done, emitted
+    assert _output_size(tmp_path, "png") == (104, 78)
+    assert not loaded and "no model ran" in done[0].notes
+    # Exactly 5 % more runs the model.
+    loaded = []
+    emitted = _run(
+        tmp_path, path, "png", native=4, loaded=loaded, name="five", target_size={"max_width": 105}
+    )
+    assert [m for m in emitted if isinstance(m, JobCompleted)], emitted
+    assert _output_size(tmp_path, "png", "five") == (105, 79)
+    assert loaded == [4]
+
+
+def test_a_fix_still_runs_before_a_small_enlargement_that_runs_no_upscaler(tmp_path):
+    path = _photo(tmp_path / "in.png", 100, 75)
+    loaded: list = []
+    fix = {
+        "kind": "restore",
+        "role": "fix",
+        "fix": "noise",
+        "model_id": "fix",
+        "model_path": "fix.pth",
+    }
+    emitted = _run(
+        tmp_path,
+        path,
+        "png",
+        native=1,
+        loaded=loaded,
+        model_path="",
+        stages=[fix],
+        target_size={"max_width": 104},
+    )
+    assert [m for m in emitted if isinstance(m, JobCompleted)], emitted
+    assert _output_size(tmp_path, "png") == (104, 78)
+    assert loaded == [1], "the fix model loaded, no upscaler"
+
+
+# --- the 1 GP cap is a promise only where the save fits in memory ---------------------------
+
+GIB = 1024**3
+
+
+def test_the_save_memory_estimate_is_never_below_what_a_save_held():
+    from localsr.core.disk_space import save_memory_bytes
+
+    # Peak resident memory beyond the planes, measured saving 27 MP as 61 MP (and 61 MP as 61 MP).
+    n, f = 27_000_000, 60_750_000
+    measured = {
+        ("png", 8, False): 498e6,
+        ("webp", 8, False): 838e6,
+        ("png", 8, True): 516e6,
+        ("png", 16, False): 2_716e6,
+        ("tif", 16, False): 2_266e6,
+        ("png", 16, True): 3_134e6,
+    }
+    for (fmt, depth, alpha), held in measured.items():
+        estimate = save_memory_bytes(n, f, fmt, alpha, depth)
+        assert held <= estimate <= 1.3 * held, (fmt, depth, alpha, held, estimate)
+    assert save_memory_bytes(f, f, "png", False, 8) >= 273e6
+    assert save_memory_bytes(f, f, "png", False, 16) >= 868e6
+
+
+def test_a_save_that_cannot_fit_the_computers_memory_is_refused_up_front():
+    from localsr.core.disk_space import require_save_memory
+
+    # A 1 GP picture (31623 px square) from a 192 MP model output: 8-bit fits 16 GB, not 8 GB.
+    side = 31_623
+    require_save_memory("png", 192_000_000, side, side, total_memory=16 * GIB)
+    with pytest.raises(ValueError, match="needs about .* GB of memory.*8 GB"):
+        require_save_memory("png", 192_000_000, side, side, total_memory=8 * GIB)
+    # 16 bits is 5 times the memory: 1 GP does not fit 16 GB, and the sentence offers 8-bit.
+    with pytest.raises(ValueError, match="16-bit PNG.*as 8-bit"):
+        require_save_memory("png", 192_000_000, side, side, bit_depth=16, total_memory=16 * GIB)
+    # A quarter of that fits.
+    require_save_memory("png", 48_000_000, 15_811, 15_811, bit_depth=16, total_memory=16 * GIB)
+
+
+def test_a_job_whose_save_cannot_fit_is_refused_before_its_model_runs(tmp_path, monkeypatch):
+    import psutil
+
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: SimpleNamespace(total=2 * GIB))
+    path = _photo(tmp_path / "in.png", 600, 450)
+    loaded: list = []
+    emitted = _run(
+        tmp_path, path, "png", loaded=loaded, output_bit_depth=16, target_size={"max_width": 8000}
+    )
+    failed = [m for m in emitted if isinstance(m, JobFailed)]
+    assert failed and "of memory" in failed[0].error_message, emitted
+    assert not (tmp_path / "out.png").exists()

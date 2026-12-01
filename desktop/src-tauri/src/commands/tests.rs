@@ -343,10 +343,13 @@ fn the_model_is_left_out_only_when_every_photo_is_only_resized() {
     photo.media_ids = vec!["media".into()];
     photo.target_size = Some(long_edge(50));
     assert!(target_needs_no_model(&state, &photo).unwrap());
-    // The photo's own size is only a resize too; one pixel more enlarges it.
+    // The photo's own size is only a resize too, and so is anything under 5 % more; 5 % more
+    // (105 px of 100) enlarges it.
     photo.target_size = Some(long_edge(100));
     assert!(target_needs_no_model(&state, &photo).unwrap());
-    photo.target_size = Some(long_edge(101));
+    photo.target_size = Some(long_edge(104));
+    assert!(target_needs_no_model(&state, &photo).unwrap());
+    photo.target_size = Some(long_edge(105));
     assert!(!target_needs_no_model(&state, &photo).unwrap());
     // Without a target, for another task, or for a photo this app does not know: the model stays.
     photo.target_size = None;

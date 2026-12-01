@@ -54,7 +54,7 @@ pub struct TargetBox {
 pub struct TargetPlan {
     pub width: u32,
     pub height: u32,
-    /// The enlargement asked for: at most 1 when no model runs.
+    /// The enlargement asked for: under 1.05 when no model runs.
     pub factor: f64,
     pub resample_only: bool,
     /// The x2 or x4 mode of a main model that has modes of its own (1 for a resize).
@@ -69,7 +69,37 @@ fn in_ppi_range(ppi: u32) -> bool {
     (MIN_PPI..=MAX_PPI).contains(&ppi)
 }
 
+/// The largest side the writer of an output format stores, where it is below `MAX_EDGE`
+/// (`FORMAT_MAX_EDGE` in the engine): Pillow refuses a WebP above 16383 pixels and a JPEG above
+/// 65500, after the whole model run.
+pub fn format_max_edge(format: &str) -> u32 {
+    match format.to_ascii_lowercase().as_str() {
+        "webp" => 16_383,
+        "jpg" | "jpeg" => 65_500,
+        _ => MAX_EDGE,
+    }
+}
+
 impl TargetSizeSetting {
+    /// `validate`, and for a size in pixels that the output `format` cannot store (a long edge,
+    /// a width or a height ends on exactly that many pixels, so no photo can fit it). A print
+    /// size depends on each photo's shape, so the engine checks it per photo.
+    pub fn validate_for_format(&self, format: &str) -> Result<(), String> {
+        self.validate()?;
+        let limit = format_max_edge(format);
+        if matches!(self.kind.as_str(), "long_edge" | "width" | "height") && self.pixels > limit {
+            let name = if format.eq_ignore_ascii_case("webp") {
+                "WebP"
+            } else {
+                "JPEG"
+            };
+            return Err(format!(
+                "a {name} image holds at most {limit} pixels on a side; choose a smaller size or another format"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if let Some(ppi) = self.ppi {
             if !in_ppi_range(ppi) {
@@ -240,7 +270,9 @@ impl TargetBox {
                 "{out_w} \u{00d7} {out_h} px is {factor:.0} times the photo's size; the most LocalSR enlarges is {MAX_FACTOR:.0} times"
             ));
         }
-        let resample_only = factor <= 1.0;
+        // Under 5 % above the photo on both sides: resampling alone (whole numbers, so a factor
+        // of exactly 1.05 runs the model, as in the engine and the window).
+        let resample_only = out_w * 20 < w * 21 && out_h * 20 < h * 21;
         Ok(TargetPlan {
             width: out_w as u32,
             height: out_h as u32,
@@ -333,6 +365,26 @@ mod tests {
         let height = setting("height", 2000).to_box().unwrap();
         assert_eq!((height.max_width, height.max_height), (None, Some(2000)));
         assert!(!long.match_orientation && !width.match_orientation && !height.match_orientation);
+    }
+
+    #[test]
+    fn a_size_the_output_format_cannot_store_is_refused_before_any_work() {
+        let webp = setting("long_edge", 16_384);
+        let error = webp.validate_for_format("webp").unwrap_err();
+        assert!(error.contains("WebP") && error.contains("16383"), "{error}");
+        assert!(setting("width", 16_383).validate_for_format("webp").is_ok());
+        assert!(webp.validate_for_format("png").is_ok());
+        assert!(webp.validate_for_format("jpg").is_ok());
+        assert!(webp.validate_for_format("heic").is_ok());
+        let jpeg = setting("height", 65_501)
+            .validate_for_format("jpeg")
+            .unwrap_err();
+        assert!(jpeg.contains("JPEG") && jpeg.contains("65500"), "{jpeg}");
+        assert!(setting("height", 65_500).validate_for_format("jpg").is_ok());
+        // A print size depends on each photo's shape: the engine checks it per photo.
+        assert!(print(100.0, 20.0, "cm", 600)
+            .validate_for_format("webp")
+            .is_ok());
     }
 
     #[test]
