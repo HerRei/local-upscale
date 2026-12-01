@@ -111,6 +111,8 @@ export function outputSummary(
     photoName?: string;
     /** The video is written in 10-bit SDR (the Bit depth row is on and pressed). */
     highDepth?: boolean;
+    /** SDR to HDR is chosen: the line names the HDR format after the codec. */
+    sdrToHdr?: 'pq' | 'hlg' | null;
   } = {},
 ): string {
   const folder = options.includeFolder === false ? '' : outputFolderName(settings.output_directory);
@@ -125,7 +127,13 @@ export function outputSummary(
       settings.video_container === 'sequence'
         ? ''
         : `CRF ${settings.video_crf}`;
-    const hdr = options.preservingHdr ? 'HDR' : '';
+    const hdr = options.preservingHdr
+      ? 'HDR'
+      : options.sdrToHdr === 'pq'
+        ? 'HDR10'
+        : options.sdrToHdr === 'hlg'
+          ? 'HLG'
+          : '';
     const audio = options.audioDisabled
       ? ''
       : options.slowMotion

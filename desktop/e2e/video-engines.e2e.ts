@@ -329,3 +329,53 @@ test.describe('Image sequence output', () => {
     await expect(page.locator('#crf')).toHaveCount(1);
   });
 });
+
+test.describe('SDR to HDR', () => {
+  test('HDR10 shows the strength, fixes 10-bit, disables the SDR-only formats and joins the plan line', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...videoScenario,
+      worker: 'ready',
+      settings: { ...videoScenario.settings, video_interpolation: 'off' },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    const colour = page.locator('#hdr-output');
+    await expect(colour.locator('option')).toHaveText([
+      'SDR',
+      'HDR10 (PQ) · 10-bit · Labs',
+      'HLG · 10-bit · Labs',
+    ]);
+    await expect(page.getByRole('slider', { name: 'HDR strength' })).toHaveCount(0);
+    await colour.selectOption('pq');
+    const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { step_stages: unknown[] };
+    };
+    expect(saved.settings.step_stages).toEqual([
+      { step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } },
+    ]);
+    await expect(page.getByRole('slider', { name: 'HDR strength' })).toHaveValue('50');
+    await expect(page.getByRole('radio', { name: '8-bit' })).toBeDisabled();
+    await expect(page.getByRole('radio', { name: '10-bit' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await expect(page.locator('#video-codec option[value="h264"]')).toBeDisabled();
+    await expect(page.locator('#video-codec option[value="h264"]')).toContainText('SDR only');
+    await expect(page.locator('#container option[value="sequence"]')).toBeDisabled();
+    await page.getByRole('slider', { name: 'HDR strength' }).evaluate((input: HTMLInputElement) => {
+      input.value = '80';
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const stronger = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { step_stages: { params: { strength: number } }[] };
+    };
+    expect(stronger.settings.step_stages[0].params.strength).toBe(0.8);
+    await expect(page.locator('.foot-output')).toContainText('HDR10');
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.foot-plan')).toContainText('SDR to HDR');
+  });
+});

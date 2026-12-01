@@ -459,6 +459,206 @@ describe('Image sequence and ProRes 422 HQ output', () => {
   });
 });
 
+describe('SDR to HDR in Colour output', () => {
+  const FEATURES = ['video_sdr_to_hdr', 'video_high_depth_sdr', 'video_sequence_output'];
+  const sdrClip = {
+    ...demoSnapshot().media[0],
+    kind: 'video' as const,
+    width: 1920,
+    height: 1080,
+    fps: 24,
+  };
+  const hdrClip = { ...sdrClip, hdr_format: 'HLG' as const };
+  const video = (patch: Partial<UiSettings> = {}) => ({
+    task: 'video' as const,
+    video_container: 'mp4' as const,
+    video_codec: 'av1' as const,
+    step_stages: [],
+    ...patch,
+  });
+  const colour = () => screen.queryByLabelText('Colour output') as HTMLSelectElement | null;
+  const optionTexts = (select: HTMLSelectElement) =>
+    Array.from(select.options).map((option) => option.textContent);
+
+  it('an SDR video with the feature lists SDR, HDR10 and HLG', () => {
+    renderSheet(video(), mac, { features: FEATURES, selectedMedia: sdrClip });
+    expect(optionTexts(colour()!)).toEqual([
+      'SDR',
+      'HDR10 (PQ) · 10-bit · Labs',
+      'HLG · 10-bit · Labs',
+    ]);
+    expect(colour()!.value).toBe('sdr');
+    expect(screen.queryByLabelText('HDR strength')).toBeNull();
+    expect(document.getElementById('help-colour-output')?.textContent).toBe(
+      'SDR writes the video as it is. HDR10 and HLG stretch the highlights for an HDR screen: shadows, mid-tones and skin keep their brightness. HDR strength sets how bright white becomes, from about 330 to 1000 nits. The video is written in 10-bit.',
+    );
+  });
+
+  it('is not there without the feature, for a temporal model or with no video open', () => {
+    renderSheet(video(), mac, { features: [], selectedMedia: sdrClip });
+    expect(colour()).toBeNull();
+    cleanup();
+    renderSheet(video(), mac, {
+      features: FEATURES,
+      selectedMedia: sdrClip,
+      usingTemporalVideo: true,
+    });
+    expect(colour()).toBeNull();
+    cleanup();
+    renderSheet(video(), mac, { features: FEATURES });
+    expect(colour()).toBeNull();
+  });
+
+  it('an HDR source keeps today’s two options', () => {
+    renderSheet(video(), mac, {
+      features: FEATURES,
+      selectedMedia: hdrClip,
+      hdrPreservationAvailable: true,
+    });
+    expect(optionTexts(colour()!)).toEqual([
+      'Preserve HLG · 10-bit HEVC · Labs',
+      'Convert to SDR · 8-bit H.264',
+    ]);
+  });
+
+  it('HDR10 stores the step with format pq and strength 0.5', async () => {
+    const update = renderSheet(video(), mac, { features: FEATURES, selectedMedia: sdrClip });
+    await fireEvent.change(colour()!, { target: { value: 'pq' } });
+    expect(update).toHaveBeenLastCalledWith({
+      step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }],
+    });
+  });
+
+  it('it moves H.264 to Automatic in the same update', async () => {
+    const update = renderSheet(video({ video_codec: 'h264' }), mac, {
+      features: FEATURES,
+      selectedMedia: sdrClip,
+    });
+    await fireEvent.change(colour()!, { target: { value: 'hlg' } });
+    expect(update).toHaveBeenLastCalledWith({
+      step_stages: [{ step: 'sdr_to_hdr', params: { format: 'hlg', strength: 0.5 } }],
+      video_codec: 'auto',
+      video_container: 'mp4',
+    });
+  });
+
+  it('SDR removes the step', async () => {
+    const update = renderSheet(
+      video({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }] }),
+      mac,
+      { features: FEATURES, selectedMedia: sdrClip },
+    );
+    expect(colour()!.value).toBe('pq');
+    await fireEvent.change(colour()!, { target: { value: 'sdr' } });
+    expect(update).toHaveBeenLastCalledWith({ step_stages: [] });
+  });
+
+  it('HDR strength shows only with an HDR choice, and 80 stores 0.8', async () => {
+    const update = renderSheet(
+      video({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }] }),
+      mac,
+      { features: FEATURES, selectedMedia: sdrClip },
+    );
+    const slider = screen.getByLabelText('HDR strength') as HTMLInputElement;
+    expect(slider.min).toBe('0');
+    expect(slider.max).toBe('100');
+    expect(slider.step).toBe('5');
+    expect(slider.value).toBe('50');
+    expect(document.getElementById('help-hdr-strength')?.textContent).toBe(
+      'How bright full white becomes on an HDR screen: 0 is about 330 nits, 100 is 1000.',
+    );
+    await fireEvent.input(slider, { target: { value: '80' } });
+    expect(update).not.toHaveBeenCalled();
+    await fireEvent.change(slider, { target: { value: '80' } });
+    expect(update).toHaveBeenLastCalledWith({
+      step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.8 } }],
+    });
+  });
+
+  it('while HDR is chosen the formats that cannot hold it are disabled and read SDR only', () => {
+    renderSheet(
+      video({
+        video_container: 'mov',
+        video_codec: 'hevc',
+        step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }],
+      }),
+      mac,
+      { features: FEATURES, selectedMedia: sdrClip },
+    );
+    const codec = screen.getByLabelText('Video format') as HTMLSelectElement;
+    const byValue = (value: string) => Array.from(codec.options).find((o) => o.value === value)!;
+    expect(byValue('prores').disabled).toBe(true);
+    expect(byValue('prores').textContent).toBe('Apple ProRes 422 · via macOS · SDR only');
+    expect(byValue('prores_hq').disabled).toBe(true);
+    expect(byValue('prores_hq').textContent).toBe(
+      'Apple ProRes 422 HQ · 10-bit · via macOS · SDR only',
+    );
+    expect(byValue('hevc').disabled).toBe(false);
+    const container = screen.getByLabelText('Container') as HTMLSelectElement;
+    const sequence = Array.from(container.options).find((o) => o.value === 'sequence')!;
+    expect(sequence.disabled).toBe(true);
+    expect(sequence.textContent).toBe('Image sequence · SDR only');
+    expect(Array.from(container.options).find((o) => o.value === 'mov')!.disabled).toBe(false);
+  });
+
+  it('H.264 reads SDR only too', () => {
+    renderSheet(
+      video({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'hlg', strength: 0.5 } }] }),
+      mac,
+      { features: FEATURES, selectedMedia: sdrClip },
+    );
+    const h264 = Array.from(
+      (screen.getByLabelText('Video format') as HTMLSelectElement).options,
+    ).find((o) => o.value === 'h264')!;
+    expect(h264.disabled).toBe(true);
+    expect(h264.textContent).toBe('H.264 · via macOS · SDR only');
+  });
+
+  it('Bit depth shows 10-bit, fixed', () => {
+    renderSheet(
+      video({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }] }),
+      mac,
+      { features: FEATURES, selectedMedia: sdrClip },
+    );
+    expect(screen.getByRole('radio', { name: '10-bit' }).getAttribute('aria-checked')).toBe('true');
+    const eight = screen.getByRole('radio', { name: '8-bit' }) as HTMLButtonElement;
+    expect(eight.disabled).toBe(true);
+    expect(eight.getAttribute('title')).toBe('HDR video is always 10-bit.');
+  });
+
+  it('formats stay enabled while the output is SDR', () => {
+    renderSheet(video({ video_codec: 'h264' }), mac, {
+      features: FEATURES,
+      selectedMedia: sdrClip,
+    });
+    const h264 = Array.from(
+      (screen.getByLabelText('Video format') as HTMLSelectElement).options,
+    ).find((o) => o.value === 'h264')!;
+    expect(h264.disabled).toBe(false);
+    expect(h264.textContent).toBe('H.264 · via macOS');
+  });
+});
+
+describe('the Output line with SDR to HDR', () => {
+  const settings = {
+    ...demoSnapshot().settings,
+    task: 'video' as const,
+    video_container: 'mp4' as const,
+    video_codec: 'av1' as const,
+    video_crf: 18,
+    output_directory: '/Users/hermes/Desktop',
+  };
+  it('adds HDR10 or HLG after the format', () => {
+    expect(outputSummary(settings, { sdrToHdr: 'pq' })).toBe(
+      'MP4 · AV1 · HDR10 · CRF 18 · Desktop',
+    );
+    expect(outputSummary(settings, { sdrToHdr: 'hlg', highDepth: true })).toBe(
+      'MP4 · AV1 · 10-bit · HLG · CRF 18 · Desktop',
+    );
+    expect(outputSummary(settings, { sdrToHdr: null })).toBe('MP4 · AV1 · CRF 18 · Desktop');
+  });
+});
+
 describe('Bit depth row', () => {
   const FEATURES = ['video_high_depth_sdr'];
   const video = (patch: Partial<UiSettings> = {}) => ({

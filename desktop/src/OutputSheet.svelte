@@ -8,6 +8,12 @@
     bitDepthState,
     codecPatch,
     codecsForContainer,
+    colourOutputChoices,
+    colourOutputValue,
+    hdrPatch,
+    hdrStrength,
+    sdrOnlyFormat,
+    sdrToHdrOffered,
     containerChoices,
     containerPatch,
     imageFormatChoices,
@@ -80,7 +86,21 @@
   // ProRes and the image sequences have no quality setting.
   $: hasCrf =
     settings.video_container !== 'sequence' && codec !== 'prores' && codec !== 'prores_hq';
-  $: bitDepth = bitDepthState(settings, { features, usingTemporalVideo, preservingHdr });
+  $: sourceHdr = Boolean(selectedMedia?.hdr_format);
+  $: bitDepth = bitDepthState(settings, { features, usingTemporalVideo, preservingHdr, sourceHdr });
+  // SDR to HDR: the Colour output row of an SDR video. While HDR is chosen the formats that
+  // cannot hold it are disabled.
+  $: hdrOffered = sdrToHdrOffered(settings, {
+    features,
+    usingTemporalVideo,
+    sourceHdr,
+    hasVideo: selectedMedia?.kind === 'video',
+  });
+  $: hdrChoice = colourOutputValue(settings);
+  $: hdrOn = hdrOffered && hdrChoice !== 'sdr';
+  let hdrDraft: number | null = null;
+  $: hdrPercent = hdrDraft ?? hdrStrength(settings);
+  const sdrOnlyNote = ' · SDR only';
 
   $: colourOutputTip = selectedMedia?.hdr_format
     ? [
@@ -203,9 +223,10 @@
         value={settings.video_container}
         on:change={(event) =>
           chooseContainer(event.currentTarget.value as UiSettings['video_container'])}
-        >{#each containers as choice}<option
+        >{#each containers as choice}{@const sdrOnly = hdrOn && choice.value === 'sequence'}<option
             value={choice.value}
-            disabled={choice.value === 'mp4' && codec === 'ffv1'}>{choice.label}</option
+            disabled={(choice.value === 'mp4' && codec === 'ffv1') || sdrOnly}
+            >{choice.label}{sdrOnly ? sdrOnlyNote : ''}</option
           >{/each}</select
       >
     </div>
@@ -220,7 +241,10 @@
         {disabled}
         value={codec}
         on:change={(event) => chooseCodec(event.currentTarget.value as VideoCodec)}
-        >{#each codecs as value}<option {value}>{codecLabel(value)}</option>{/each}</select
+        >{#each codecs as value}{@const sdrOnly = hdrOn && sdrOnlyFormat(value, undefined)}<option
+            {value}
+            disabled={sdrOnly}>{codecLabel(value)}{sdrOnly ? sdrOnlyNote : ''}</option
+          >{/each}</select
       >
     </div>
     {#if bitDepth.shown}
@@ -327,6 +351,52 @@
           <option value="tone_map">Convert to SDR · 8-bit H.264</option>
         </select>
       </div>
+    {/if}
+    {#if hdrOffered}
+      <div class="field-row">
+        <span class="label-with-tip"
+          ><label for="hdr-output">Colour output</label><HelpTip
+            label="Colour output"
+            text="SDR writes the video as it is. HDR10 and HLG stretch the highlights for an HDR screen: shadows, mid-tones and skin keep their brightness. HDR strength sets how bright white becomes, from about 330 to 1000 nits. The video is written in 10-bit."
+          /></span
+        ><select
+          id="hdr-output"
+          {disabled}
+          value={hdrChoice}
+          on:change={(event) =>
+            updateSettings(hdrPatch(settings, event.currentTarget.value as 'sdr' | 'pq' | 'hlg'))}
+        >
+          {#each colourOutputChoices() as choice (choice.value)}
+            <option value={choice.value}>{choice.label}</option>
+          {/each}
+        </select>
+      </div>
+      {#if hdrOn}
+        <div class="range-row">
+          <div class="range-head">
+            <span class="label-with-tip"
+              ><label for="hdr-strength">HDR strength</label><HelpTip
+                label="HDR strength"
+                text="How bright full white becomes on an HDR screen: 0 is about 330 nits, 100 is 1000."
+              /></span
+            ><b>{hdrPercent}</b>
+          </div>
+          <input
+            id="hdr-strength"
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            {disabled}
+            value={hdrPercent}
+            on:input={(event) => (hdrDraft = Number(event.currentTarget.value))}
+            on:change={(event) => {
+              updateSettings(hdrPatch(settings, hdrChoice, Number(event.currentTarget.value)));
+              hdrDraft = null;
+            }}
+          />
+        </div>
+      {/if}
     {/if}
     <div class="check-line">
       <label class="check-row"

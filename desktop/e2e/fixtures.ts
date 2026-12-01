@@ -7,6 +7,7 @@ const FEATURES = [
   'image_sharpen',
   'video_high_depth_sdr',
   'video_sequence_output',
+  'video_sdr_to_hdr',
 ];
 const QUICK = 'localsr_quick_x4_v1';
 

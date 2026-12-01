@@ -426,6 +426,16 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-output-sheet-video');
   });
 
+  test('the Output sheet of a video with HDR10 chosen', async ({ page }) => {
+    await openApp(page, video);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    await page.locator('#hdr-output').selectOption('pq');
+    await expect(page.getByRole('slider', { name: 'HDR strength' })).toBeVisible();
+    await shoot(page, 'panel-output-hdr');
+  });
+
   test('Frames at 2× slower', async ({ page }) => {
     await openApp(page, slow);
     await showPane(page, 'enhance');

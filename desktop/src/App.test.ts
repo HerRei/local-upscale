@@ -17529,3 +17529,62 @@ describe('Bit depth', () => {
     expect(within(sheet).queryByRole('radiogroup', { name: 'Bit depth' })).toBeNull();
   });
 });
+
+describe('SDR to HDR', () => {
+  function sdrClip(extra: Partial<UiSettings> = {}) {
+    const snapshot = readySnapshot([{ ...video('clip', true), width: 1920, height: 1080 }]);
+    snapshot.engine!.features.push('video_sdr_to_hdr', 'video_high_depth_sdr');
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'hat_s_x4',
+      output_scale: 2,
+      video_interpolation: 'off',
+      video_codec: 'h264',
+      ...extra,
+    });
+    return snapshot;
+  }
+  const last = () => api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings;
+
+  it('HDR10 moves H.264 to Automatic, shows 10-bit fixed, the strength row and the plan line', async () => {
+    const user = await mountWith(sdrClip());
+    const sheet = await openOutputSheet(user);
+    await user.selectOptions(within(sheet).getByLabelText('Colour output'), 'pq');
+    await waitFor(() => expect(last().video_codec).toBe('auto'));
+    expect(last().video_container).toBe('mp4');
+    expect(last().step_stages).toEqual([
+      { step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } },
+    ]);
+    expect(
+      (within(sheet).getByRole('radio', { name: '8-bit' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+    expect(within(sheet).getByRole('radio', { name: '10-bit' }).getAttribute('aria-checked')).toBe(
+      'true',
+    );
+    expect(within(sheet).getByLabelText('HDR strength')).toBeTruthy();
+    expect(document.querySelector('.foot-output')?.textContent).toContain('HDR10');
+    await waitFor(() =>
+      expect(document.querySelector('.foot-plan')?.textContent?.trim()).toMatch(/SDR to HDR$/),
+    );
+    // SDR takes it all off again.
+    await user.selectOptions(within(sheet).getByLabelText('Colour output'), 'sdr');
+    await waitFor(() => expect(last().step_stages).toEqual([]));
+    expect(within(sheet).queryByLabelText('HDR strength')).toBeNull();
+  });
+
+  it('an HDR source keeps Convert to SDR and Preserve, and no SDR to HDR', async () => {
+    const snapshot = sdrClip();
+    snapshot.media = [
+      { ...snapshot.media[0], hdr_format: 'HLG' as const, width: 1920, height: 1080 },
+    ];
+    const user = await mountWith(snapshot);
+    const sheet = await openOutputSheet(user);
+    const options = Array.from(
+      (within(sheet).getByLabelText('Colour output') as HTMLSelectElement).options,
+    ).map((option) => option.textContent);
+    expect(options[1]).toBe('Convert to SDR · 8-bit H.264');
+    expect(options).toHaveLength(2);
+  });
+});

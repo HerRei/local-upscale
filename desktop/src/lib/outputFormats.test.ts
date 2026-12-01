@@ -3,6 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
 import {
   bitDepthState,
+  colourOutputChoices,
+  colourOutputValue,
+  hdrPatch,
+  hdrStrength,
+  HDR_STRENGTH_DEFAULT,
+  sdrOnlyFormat,
+  SDR_TO_HDR_FEATURE,
+  sdrToHdrOffered,
   codecsForContainer,
   containerChoices,
   containerLabel,
@@ -462,5 +470,165 @@ describe('the actions of a sequence result', () => {
       open: 'Open',
       reveal: 'Reveal',
     });
+  });
+});
+
+describe('SDR to HDR', () => {
+  const settings = (patch: Partial<UiSettings> = {}): UiSettings =>
+    ({
+      ...demoSnapshot().settings,
+      task: 'video',
+      video_container: 'mp4',
+      video_codec: 'av1',
+      step_stages: [],
+      ...patch,
+    }) as UiSettings;
+  const offered = (
+    extra: Partial<{
+      sourceHdr: boolean;
+      usingTemporalVideo: boolean;
+      features: string[];
+      hasVideo: boolean;
+    }> = {},
+  ) =>
+    sdrToHdrOffered(settings(), {
+      features: [SDR_TO_HDR_FEATURE],
+      usingTemporalVideo: false,
+      sourceHdr: false,
+      hasVideo: true,
+      ...extra,
+    });
+
+  it('the engine feature is one constant', () => {
+    expect(SDR_TO_HDR_FEATURE).toBe('video_sdr_to_hdr');
+  });
+
+  it('an SDR video with the feature lists SDR, HDR10 and HLG', () => {
+    expect(offered()).toBe(true);
+    expect(colourOutputChoices()).toEqual([
+      { value: 'sdr', label: 'SDR' },
+      { value: 'pq', label: 'HDR10 (PQ) · 10-bit · Labs' },
+      { value: 'hlg', label: 'HLG · 10-bit · Labs' },
+    ]);
+  });
+
+  it('is not offered for an HDR source, a temporal model, no feature, a photo or no video', () => {
+    expect(offered({ sourceHdr: true })).toBe(false);
+    expect(offered({ usingTemporalVideo: true })).toBe(false);
+    expect(offered({ features: [] })).toBe(false);
+    expect(offered({ hasVideo: false })).toBe(false);
+    expect(
+      sdrToHdrOffered(settings({ task: 'upscale' }), {
+        features: [SDR_TO_HDR_FEATURE],
+        usingTemporalVideo: false,
+        sourceHdr: false,
+        hasVideo: true,
+      }),
+    ).toBe(false);
+  });
+
+  it('reads the chosen output from the step', () => {
+    expect(colourOutputValue(settings())).toBe('sdr');
+    expect(
+      colourOutputValue(
+        settings({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'hlg' } }] }),
+      ),
+    ).toBe('hlg');
+    expect(
+      colourOutputValue(
+        settings({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq' } }] }),
+      ),
+    ).toBe('pq');
+    expect(colourOutputValue(settings({ step_stages: [{ step: 'sdr_to_hdr' }] }))).toBe('pq');
+  });
+
+  it('HDR10 stores the step with format pq and strength 0.5', () => {
+    expect(hdrPatch(settings(), 'pq')).toEqual({
+      step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }],
+    });
+    expect(HDR_STRENGTH_DEFAULT).toBe(0.5);
+    expect(hdrPatch(settings(), 'hlg').step_stages).toEqual([
+      { step: 'sdr_to_hdr', params: { format: 'hlg', strength: 0.5 } },
+    ]);
+  });
+
+  it('keeps the other steps and the strength when the format changes', () => {
+    const current = settings({
+      step_stages: [
+        { step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.8 } },
+        { step: 'dehalo', params: { strength: 1 } },
+      ],
+    });
+    expect(hdrPatch(current, 'hlg').step_stages).toEqual([
+      { step: 'sdr_to_hdr', params: { format: 'hlg', strength: 0.8 } },
+      { step: 'dehalo', params: { strength: 1 } },
+    ]);
+  });
+
+  it('it moves H.264, ProRes and sequences to Automatic in MP4 in the same update', () => {
+    expect(hdrPatch(settings({ video_codec: 'h264' }), 'pq')).toMatchObject({
+      video_codec: 'auto',
+      video_container: 'mp4',
+    });
+    expect(
+      hdrPatch(settings({ video_container: 'mov', video_codec: 'prores' }), 'pq'),
+    ).toMatchObject({ video_codec: 'auto', video_container: 'mp4' });
+    expect(
+      hdrPatch(settings({ video_container: 'mov', video_codec: 'prores_hq' }), 'hlg'),
+    ).toMatchObject({ video_codec: 'auto', video_container: 'mp4' });
+    expect(
+      hdrPatch(settings({ video_container: 'sequence', video_codec: 'png16' }), 'pq'),
+    ).toMatchObject({ video_codec: 'auto', video_container: 'mp4' });
+    // A format that holds HDR stays.
+    expect(hdrPatch(settings({ video_codec: 'hevc' }), 'pq')).not.toHaveProperty('video_codec');
+    expect(
+      hdrPatch(settings({ video_container: 'mov', video_codec: 'hevc' }), 'pq'),
+    ).not.toHaveProperty('video_container');
+    expect(hdrPatch(settings(), 'pq')).not.toHaveProperty('video_codec');
+  });
+
+  it('SDR removes the step and leaves the format alone', () => {
+    const current = settings({
+      step_stages: [
+        { step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } },
+        { step: 'sharpen', params: { strength: 0.5 } },
+      ],
+    });
+    expect(hdrPatch(current, 'sdr')).toEqual({
+      step_stages: [{ step: 'sharpen', params: { strength: 0.5 } }],
+    });
+  });
+
+  it('HDR strength 80 stores 0.8, and reads back as 80', () => {
+    const current = settings({
+      step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }],
+    });
+    expect(hdrPatch(current, 'pq', 80).step_stages).toEqual([
+      { step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.8 } },
+    ]);
+    expect(hdrStrength(settings())).toBe(50);
+    expect(
+      hdrStrength(settings({ step_stages: [{ step: 'sdr_to_hdr', params: { strength: 0.8 } }] })),
+    ).toBe(80);
+    expect(
+      hdrStrength(settings({ step_stages: [{ step: 'sdr_to_hdr', params: { strength: 7 } }] })),
+    ).toBe(50);
+  });
+
+  it('knows the formats that cannot hold HDR', () => {
+    for (const [container, codec] of [
+      ['mp4', 'h264'],
+      ['mov', 'prores'],
+      ['mov', 'prores_hq'],
+      ['sequence', 'png16'],
+      ['sequence', 'tiff16'],
+    ] as const) {
+      expect(sdrOnlyFormat(codec, container), `${container} ${codec}`).toBe(true);
+    }
+    expect(sdrOnlyFormat('hevc', 'mov')).toBe(false);
+    expect(sdrOnlyFormat('av1', 'mp4')).toBe(false);
+    expect(sdrOnlyFormat('auto', 'mp4')).toBe(false);
+    // The container alone: the option Image sequence.
+    expect(sdrOnlyFormat(undefined, 'sequence')).toBe(true);
   });
 });

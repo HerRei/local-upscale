@@ -242,6 +242,8 @@ export interface BitDepthContext {
   features: readonly string[];
   usingTemporalVideo: boolean;
   preservingHdr: boolean;
+  /** The open video's source is HDR: a stored SDR to HDR step does nothing for it. */
+  sourceHdr?: boolean;
 }
 
 export interface BitDepthState {
@@ -276,7 +278,10 @@ export function bitDepthState(settings: UiSettings, context: BitDepthContext): B
     return hidden;
   }
   const codec = settings.video_codec ?? 'auto';
-  if ((settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr')) {
+  if (
+    !context.sourceHdr &&
+    (settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr')
+  ) {
     return {
       shown: true,
       value: 10,
@@ -333,4 +338,103 @@ export function highDepthLock(settings: UiSettings, context: BitDepthContext): b
   if (settings.video_codec === 'prores_hq') return true;
   const state = bitDepthState(settings, context);
   return state.shown && state.value === 10;
+}
+
+/** The engine lists SDR to HDR for video (the step `sdr_to_hdr`'s feature). */
+export const SDR_TO_HDR_FEATURE = 'video_sdr_to_hdr';
+export const HDR_STRENGTH_DEFAULT = 0.5;
+
+export type ColourOutputChoice = 'sdr' | 'pq' | 'hlg';
+
+/** The Colour output list of an SDR video: it stays SDR, or is written as HDR. */
+export function colourOutputChoices(): { value: ColourOutputChoice; label: string }[] {
+  return [
+    { value: 'sdr', label: 'SDR' },
+    { value: 'pq', label: 'HDR10 (PQ) · 10-bit · Labs' },
+    { value: 'hlg', label: 'HLG · 10-bit · Labs' },
+  ];
+}
+
+export interface SdrToHdrContext {
+  features: readonly string[];
+  usingTemporalVideo: boolean;
+  /** The open video's source is HDR: its row keeps today's two options. */
+  sourceHdr: boolean;
+  /** A video is open. */
+  hasVideo: boolean;
+}
+
+/** The Colour output row offers SDR to HDR: a frame-by-frame video with an SDR source. */
+export function sdrToHdrOffered(settings: UiSettings, context: SdrToHdrContext): boolean {
+  return (
+    settings.task === 'video' &&
+    context.hasVideo &&
+    !context.sourceHdr &&
+    !context.usingTemporalVideo &&
+    context.features.includes(SDR_TO_HDR_FEATURE)
+  );
+}
+
+type StepEntry = NonNullable<UiSettings['step_stages']>[number];
+
+function hdrEntry(settings: Pick<UiSettings, 'step_stages'>): StepEntry | undefined {
+  return (settings.step_stages ?? []).find((entry) => entry.step === 'sdr_to_hdr');
+}
+
+/** What the Colour output of an SDR video is set to, from its `sdr_to_hdr` step. */
+export function colourOutputValue(settings: Pick<UiSettings, 'step_stages'>): ColourOutputChoice {
+  const entry = hdrEntry(settings);
+  if (!entry) return 'sdr';
+  return entry.params?.format === 'hlg' ? 'hlg' : 'pq';
+}
+
+/** HDR strength in percent, 0 to 100: the step's 0 to 1, or 50. */
+export function hdrStrength(settings: Pick<UiSettings, 'step_stages'>): number {
+  const value = hdrEntry(settings)?.params?.strength;
+  return typeof value === 'number' && value >= 0 && value <= 1
+    ? Math.round(value * 100)
+    : HDR_STRENGTH_DEFAULT * 100;
+}
+
+/** A format SDR to HDR cannot be written into: 8-bit H.264, ProRes 422 and 422 HQ, sequences. */
+export function sdrOnlyFormat(
+  codec: VideoCodec | undefined,
+  container: VideoContainer | undefined,
+): boolean {
+  return (
+    container === 'sequence' ||
+    codec === 'h264' ||
+    codec === 'prores' ||
+    codec === 'prores_hq' ||
+    codec === 'png16' ||
+    codec === 'tiff16'
+  );
+}
+
+/**
+ * Choosing a Colour output of an SDR video, as one update: SDR removes the step; an HDR choice
+ * writes it with the format and the strength (a percent; the step's own when none is given) and
+ * moves a format that cannot hold HDR to Automatic in MP4.
+ */
+export function hdrPatch(
+  settings: UiSettings,
+  choice: ColourOutputChoice,
+  strengthPercent?: number,
+): Partial<UiSettings> {
+  const others = (settings.step_stages ?? []).filter((entry) => entry.step !== 'sdr_to_hdr');
+  if (choice === 'sdr') return { step_stages: others };
+  const strength =
+    strengthPercent !== undefined ? strengthPercent / 100 : hdrStrength(settings) / 100;
+  const entry: StepEntry = { step: 'sdr_to_hdr', params: { format: choice, strength } };
+  const at = (settings.step_stages ?? []).findIndex((item) => item.step === 'sdr_to_hdr');
+  const step_stages =
+    at < 0
+      ? [...others, entry]
+      : (settings.step_stages ?? []).map((item, index) => (index === at ? entry : item));
+  return {
+    step_stages,
+    ...(sdrOnlyFormat(settings.video_codec, settings.video_container)
+      ? { video_codec: 'auto' as const, video_container: 'mp4' as const }
+      : {}),
+  };
 }

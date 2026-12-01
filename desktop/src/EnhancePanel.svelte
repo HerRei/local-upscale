@@ -36,7 +36,13 @@
     type EnhancePanelView,
   } from './lib/enhancePanel';
   import { formatEta } from './lib/eta-display';
-  import { bitDepthState, highDepthLock, isRawName } from './lib/outputFormats';
+  import {
+    bitDepthState,
+    colourOutputValue,
+    highDepthLock,
+    isRawName,
+    sdrToHdrOffered,
+  } from './lib/outputFormats';
   import { formatBytes, formatDuration } from './lib/format';
   import {
     choosePresetModel,
@@ -216,7 +222,17 @@
   $: photoName = selectedMedia?.kind === 'image' ? selectedMedia.name : undefined;
   $: rawQueued = snapshot.media.some((media) => media.kind === 'image' && isRawName(media.name));
   // 10-bit SDR: De-flicker, Colour and added frames are off, and the Output line says so.
-  $: bitContext = { features: engineFeatures, usingTemporalVideo, preservingHdr };
+  $: sourceHdr = Boolean(selectedMedia?.hdr_format);
+  $: bitContext = { features: engineFeatures, usingTemporalVideo, preservingHdr, sourceHdr };
+  // SDR to HDR chosen for an SDR video: the Output line names the HDR format.
+  $: hdrOutput = sdrToHdrOffered(settings, {
+    features: engineFeatures,
+    usingTemporalVideo,
+    sourceHdr,
+    hasVideo: selectedMedia?.kind === 'video',
+  })
+    ? colourOutputValue(settings)
+    : 'sdr';
   $: highDepth = highDepthLock(settings, bitContext);
   $: tenBit = (() => {
     const state = bitDepthState(settings, bitContext);
@@ -228,6 +244,7 @@
     slowMotion,
     photoName,
     highDepth: tenBit,
+    sdrToHdr: hdrOutput === 'sdr' ? null : hdrOutput,
   });
   $: outputLineTitle = outputTitle(settings, {
     preservingHdr,
@@ -235,6 +252,7 @@
     slowMotion,
     photoName,
     highDepth: tenBit,
+    sdrToHdr: hdrOutput === 'sdr' ? null : hdrOutput,
   });
   $: engineFeatures = snapshot.engine?.features ?? [];
   $: cutoutModel = backgroundModel(snapshot.catalog.models);
