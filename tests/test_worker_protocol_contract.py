@@ -339,6 +339,56 @@ def test_patch_messages_carry_the_fields_the_host_reads():
     assert _message(PatchFailed("p", "x"))["data"] == {"patch_id": "p", "error_message": "x"}
 
 
+def test_photo_check_messages_carry_the_fields_the_host_reads():
+    """docs/design/autopilot.md, 8.2: the request names the photo by path and the check by
+    request id and generation; each of the three answers repeats both."""
+    from localsr.protocol.messages import (
+        DiagnoseRequest,
+        Diagnosis,
+        DiagnosisCancelled,
+        DiagnosisFailed,
+    )
+
+    schema = _schema()
+    assert {"$ref": "#/$defs/diagnoseRequest"} in schema["oneOf"]
+    data = schema["$defs"]["diagnoseRequest"]["allOf"][1]["properties"]["data"]
+    assert data["required"] == ["request_id", "generation", "media_path"]
+    assert data["additionalProperties"] is False
+    fields = data["properties"]
+    assert (fields["max_crops"]["minimum"], fields["max_crops"]["maximum"]) == (1, 9)
+    assert (fields["threads"]["minimum"], fields["threads"]["maximum"]) == (1, 4)
+    assert fields["frame_index"]["minimum"] == -1
+    request = _message(DiagnoseRequest("0b6f", 41, "/photos/IMG_0412.jpg"))
+    assert request == {
+        "type": "diagnose_request",
+        "data": {
+            "request_id": "0b6f", "generation": 41, "media_path": "/photos/IMG_0412.jpg",
+            "frame_index": -1, "model_id": None, "model_path": None, "max_crops": 9,
+            "threads": 2, "low_priority": False,
+        },
+    }  # fmt: skip
+    found = _message(
+        Diagnosis("0b6f", 41, "/p.jpg", {"size": 1, "modified": 2, "inode": 3, "device": 4},
+                  1, "p1", "", "c1", {}, [], 0.31)
+    )  # fmt: skip
+    assert found["type"] == "diagnosis"
+    assert list(found["data"]) == [
+        "request_id", "generation", "media_path", "file_identity", "schema", "preprocessing",
+        "model_id", "calibration", "defects", "regions", "elapsed_seconds",
+    ]  # fmt: skip
+    failed = _message(DiagnosisFailed("0b6f", 41, "/p.jpg", "unsupported", "HDR."))
+    assert failed["type"] == "diagnosis_failed"
+    assert list(failed["data"]) == [
+        "request_id", "generation", "media_path", "reason", "error_message",
+    ]  # fmt: skip
+    cancelled = _message(DiagnosisCancelled("0b6f", 41))
+    assert cancelled == {
+        "type": "diagnosis_cancelled", "data": {"request_id": "0b6f", "generation": 41},
+    }  # fmt: skip
+    response = _schema_properties(schema, schema["$defs"]["workerResponse"])["type"]["enum"]
+    assert {"diagnosis", "diagnosis_failed", "diagnosis_cancelled"} <= set(response)
+
+
 def test_job_schemas_carry_heic_images_and_mov_prores_videos():
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     text = json.dumps(schema)
@@ -418,6 +468,7 @@ REQUEST_SCHEMAS = {
     "RegionRequest": "regionRequest",
     "PatchRequest": "patchRequest",
     "ModelSpeedsRequest": "modelSpeedsRequest",
+    "DiagnoseRequest": "diagnoseRequest",
     # preview_request and media_probe_request share one property bag, so the
     # dataclass may use a subset of it (see test below).
     "MediaProbeRequest": "pathRequest",

@@ -223,3 +223,11 @@ __class__
 # the packed mask the engine writes (the host reads it in Rust, the tests read it here).
 DustFindRequest
 read_found
+# Suggestions' photo check (protocol/messages.py): the request the Rust host builds, and the
+# fields of the answer the host reads from the JSON.
+DiagnoseRequest
+max_crops
+low_priority
+preprocessing
+defects
+regions

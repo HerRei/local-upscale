@@ -36,6 +36,7 @@ datas = spandrel_datas + [
         str(SOURCE / "localsr" / "core" / "benchmark_references.json"),
         "localsr/core",
     ),
+    (str(SOURCE / "localsr" / "core" / "diagnosis_calibration.json"), "localsr/core"),
     (str(SOURCE / "localsr" / "core" / "edit_catalog.json"), "localsr/core"),
     (str(SOURCE / "localsr" / "core" / "fp16_gate.json"), "localsr/core"),
     (

@@ -484,6 +484,8 @@ export interface UiSettings {
   preview_patch?: PreviewPatchSetting;
   /** The remembered on/off of the viewer's Preview button. */
   preview_patch_shown?: boolean;
+  /** Suggestions (Settings › Labs), off by default; host-owned like `preview_patch`. */
+  suggestions?: boolean;
   accent?: 'system' | 'localsr';
   interface_scale: 100 | 110 | 125;
   batch_mode: boolean;
@@ -670,6 +672,75 @@ export interface PatchStep {
   note: string;
 }
 
+/** A reason code and its values; the window turns it into words (docs/design/autopilot.md, 8.3). */
+export interface AutopilotReason {
+  code: string;
+  args: Record<string, number | string | string[]>;
+}
+
+/** One defect the photo check looked for. Only a sure `clear` or `strong` reaches the planner. */
+export interface AutopilotFinding {
+  defect: 'noise' | 'jpeg' | string;
+  level: 'none' | 'slight' | 'clear' | 'strong';
+  severity: number;
+  sure: boolean;
+  /** `iso`, `crops_over`, `table_quality`, `grid_crops`: the sentences behind `?`. */
+  evidence: Record<string, unknown>;
+}
+
+/** One place the check looked at, in source pixels; the preview square opens on the strongest. */
+export interface AutopilotRegion {
+  x: number;
+  y: number;
+  size: number;
+  noise: number;
+  jpeg: number;
+}
+
+/** Exactly what `use_suggestion` writes: one fix's tick, model and strength. */
+export interface AutopilotChange {
+  fix: 'jpeg' | 'noise';
+  model_id: string;
+  strength: number;
+  held_by?: 'pin';
+}
+
+/** What `Use` wrote, for whichever photo; `undo_suggestion` reverts it. */
+export interface AutopilotApplied {
+  media_id: string;
+  plan_id: string;
+  fields: Record<string, unknown>;
+}
+
+/** Suggestions for the selected photo; `RuntimeStatus.autopilot` while they are switched on. */
+export interface AutopilotPlan {
+  plan_id: string;
+  media_id: string;
+  quality: string;
+  data_version: string;
+  /** False for the pilot table: every plan then carries the note `not_measured`. */
+  measured: boolean;
+  check:
+    | 'not_offered'
+    | 'not_checked'
+    | 'checking'
+    | 'checked'
+    | 'failed'
+    | 'unsupported'
+    | 'model_missing'
+    | 'unavailable';
+  findings: AutopilotFinding[];
+  regions: AutopilotRegion[];
+  state: 'suggest' | 'matches' | 'nothing_at_quality' | 'none';
+  change?: AutopilotChange;
+  reason: AutopilotReason;
+  notes: AutopilotReason[];
+  /** Catalog units (`relative_time` × megapixels); the window turns them into time. */
+  added_cost: number;
+  download_bytes: number;
+  applied?: AutopilotApplied;
+}
+
 export interface PatchState {
   state: 'idle' | 'running' | 'ready' | 'stale' | 'busy' | 'failed';
   media_id: string;
@@ -693,6 +764,8 @@ export interface PatchReplace {
 export interface RuntimeStatus {
   /** Sent when the engine lists `patch_preview`. */
   patches?: { a: PatchState; b: PatchState };
+  /** Suggestions for the selected photo; absent while they are switched off. */
+  autopilot?: AutopilotPlan;
   comparison_pair?: ComparisonPair;
   preview_original?: PreviewOriginalRegion;
   compare?: CompareState;

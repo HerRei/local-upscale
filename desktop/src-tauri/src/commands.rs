@@ -1153,6 +1153,7 @@ fn keep_update_switches(current: &UiSettings, incoming: &mut UiSettings) {
     incoming.stopped_job_result = current.stopped_job_result.clone();
     incoming.preview_patch = current.preview_patch.clone();
     incoming.preview_patch_shown = current.preview_patch_shown;
+    incoming.suggestions = current.suggestions;
     incoming.skipped_update_version = current.skipped_update_version.clone();
     incoming.model_directory = current.model_directory.clone();
     incoming.gpu_download_notice_dismissed = current.gpu_download_notice_dismissed;
@@ -1311,7 +1312,7 @@ fn apply_privacy_choice(state: &AppState, choices: SetupChoices) -> AppResult<()
 
 /// Change one preference and write it, as one step: other writers wait, so two quick
 /// changes apply in order and no older copy of the settings lands after this one.
-fn apply_preference(state: &AppState, name: &str, value: &Value) -> AppResult<()> {
+pub(crate) fn apply_preference(state: &AppState, name: &str, value: &Value) -> AppResult<()> {
     let _io = lock(&state.settings_io)?;
     let previous = {
         let mut settings = lock(&state.settings)?;
@@ -1352,6 +1353,7 @@ fn apply_preference(state: &AppState, name: &str, value: &Value) -> AppResult<()
                     AppError::Validation("preview_patch_shown must be true or false".into())
                 })?;
             }
+            "suggestions" => settings.suggestions = bool_value()?,
             "appearance" => {
                 let appearance = value
                     .as_str()
@@ -1421,6 +1423,8 @@ fn apply_preference(state: &AppState, name: &str, value: &Value) -> AppResult<()
             drop(settings);
             crate::patch_preview::switched_off(state);
         }
+    } else if name == "suggestions" && !lock(&state.settings)?.suggestions {
+        crate::autopilot::switched_off(state);
     }
     Ok(())
 }

@@ -55,6 +55,7 @@ from localsr.protocol.messages import (
     BenchmarkStarted,
     BenchmarkTile,
     CapabilitiesInfo,
+    DiagnosisFailed,
     DustFindFailed,
     EngineInfo,
     EngineStatus,
@@ -87,6 +88,7 @@ from localsr.worker.request_validation import (
     InvalidRequest,
     usable_job_id,
     validate_benchmark_request,
+    validate_diagnose_request,
     validate_dust_find_request,
     validate_edit_job,
     validate_image_job,
@@ -279,6 +281,12 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     if generative_fill_available():
         features.append(GENERATIVE_FEATURE)
     features.append("compare_regions")
+    # Suggestions' photo check, when the engine carries the module that reads a photo.
+    from localsr.worker.diagnosis import FEATURE as DIAGNOSIS_FEATURE
+    from localsr.worker.diagnosis import feature_available as diagnosis_available
+
+    if diagnosis_available():
+        features.append(DIAGNOSIS_FEATURE)
     features.append("preview_regions")
     features.append("patch_preview")
     features.append("model_speeds")
@@ -478,6 +486,10 @@ class WorkerServer:
         from localsr.worker.dust_find import DustSearches
 
         self.dust_searches = DustSearches(send_message, self.shutdown_event)
+        from localsr.worker.diagnosis import DiagnosisService
+
+        # Suggestions' photo check: its own thread, so a check never waits behind a job.
+        self.diagnosis = DiagnosisService(send_message)
         # Built with the first preview patch: a worker that never previews keeps nothing.
         self.patch_cache: Any = None
         # Set when a job lost its GPU device: only a new process gets a working one.
@@ -747,6 +759,9 @@ class WorkerServer:
         if request_type == "region_clear":
             self.compare_regions.clear()
             return
+        if request_type == "diagnose_request":
+            self._submit_diagnosis(data)
+            return
         if request_type == "preview_request":
             self.result_previews.submit(data)
             return
@@ -773,6 +788,33 @@ class WorkerServer:
                 requested_job_id if isinstance(requested_job_id, str) else "",
                 keep_partial=keep_partial if isinstance(keep_partial, bool) else False,
             )
+
+    def _submit_diagnosis(self, data: object) -> None:
+        """Hand a photo check to its service; a request the schema refuses is answered with
+        `diagnosis_failed` when it carries an identity the host can match, else logged."""
+        try:
+            validate_diagnose_request(data)
+        except InvalidRequest as error:
+            if (
+                isinstance(data, dict)
+                and isinstance(data.get("request_id"), str)
+                and data["request_id"]
+                and isinstance(data.get("generation"), int)
+                and not isinstance(data.get("generation"), bool)
+            ):
+                send_message(
+                    DiagnosisFailed(
+                        request_id=data["request_id"],
+                        generation=data["generation"],
+                        media_path=str(data.get("media_path") or ""),
+                        reason="invalid",
+                        error_message=str(error),
+                    )
+                )
+            else:
+                send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            return
+        self.diagnosis.submit(data)
 
     def _drop_queued_patches(self, data: object) -> None:
         """A newer patch for a slot replaces one still waiting for the worker."""
@@ -1311,6 +1353,7 @@ class WorkerServer:
 
         self.result_previews.close()
         self.compare_regions.close()
+        self.diagnosis.close()
 
     def _run_benchmark(self, job_id: str, data: dict) -> None:
         """Authenticate and execute the fixed, production-path benchmark."""
@@ -2953,6 +2996,7 @@ DEFERRED_IMPORTS = (
     "localsr.video_models.rife.engine",
     "localsr.worker.compare_regions",
     "localsr.worker.dust_find",
+    "localsr.worker.diagnosis",
     "localsr.worker.image_batch",
     "localsr.worker.image_job",
     "localsr.worker.model_speeds",

@@ -59,6 +59,9 @@ class ModelPurpose(StrEnum):
     LOWLIGHT = "lowlight"
     # Finds the lines of text in a photo (Text, Labs); never a fix, upscaler or preset choice.
     TEXT = "text"
+    # Checks a photo for clear JPEG damage and noise (Suggestions, Labs); never a fix, upscaler
+    # or preset choice.
+    DIAGNOSIS = "diagnosis"
 
 
 class QualityTier(IntEnum):
@@ -992,6 +995,49 @@ MODEL_CATALOG = (
         preset_eligible=False,
     ),
 )
+
+# Candidate N of the photo check (docs/design/autopilot.md, 5.3 and 5.4): LocalSR's own small
+# network, trained from scratch on CC0 photos. Its file is not published yet, so the entry has no
+# size, SHA-256 or address and stays out of MODEL_CATALOG: nothing offers, downloads or loads it,
+# and the engine checks with the rules, which need no file. Publishing the file means filling in
+# those three fields; `released_diagnosis_models` then adds it to the catalog by itself.
+PENDING_DIAGNOSIS_MODEL = CatalogModel(
+    model_id="localsr_diagnosis_v1",
+    name="LocalSR Photo Check",
+    role="Finds clear JPEG damage and noise for Suggestions",
+    stage="diagnosis",
+    filename="localsr_diagnosis_v1.onnx",
+    description=(
+        "Looks at nine places of a photo at its own pixels and says how clear its JPEG damage "
+        "and noise are, for Suggestions. Runs on the CPU in well under a second."
+    ),
+    size_bytes=0,
+    sha256="",
+    download_url="",
+    architecture="LocalSR Diagnosis",
+    native_scale=1,
+    purposes=(ModelPurpose.DIAGNOSIS,),
+    speed_tier=SpeedTier.FAST,
+    recommended_halo=0,
+    source_url="https://github.com/HerRei/localsr-models",
+    license_name="CC BY 4.0",
+    author="Hermes Reisner",
+    preset_eligible=False,
+)
+
+
+def released_diagnosis_models(
+    candidates: tuple[CatalogModel, ...] = (PENDING_DIAGNOSIS_MODEL,),
+) -> tuple[CatalogModel, ...]:
+    """The check models whose file is published: a pinned size, SHA-256 and address."""
+    return tuple(
+        model
+        for model in candidates
+        if model.size_bytes > 0 and len(model.sha256) == 64 and model.download_url
+    )
+
+
+MODEL_CATALOG = MODEL_CATALOG + released_diagnosis_models()
 
 CATALOG_BY_ID = {model.model_id: model for model in MODEL_CATALOG}
 # The model Dust & scratches uses for wide marks when it is installed (core/repair.py).

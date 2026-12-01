@@ -1,0 +1,1172 @@
+use std::sync::mpsc;
+
+use super::*;
+use crate::{
+    paths::AppPaths,
+    types::{DeviceInfo, EngineInfo, PatchRegion},
+};
+
+const NAFNET: &str = "nafnet_sidd_width64";
+const SCUNET: &str = "scunet_color_real_psnr";
+const FBCNN: &str = "fbcnn_color";
+const BEST_UPSCALER: &str = "realplksr_nomoswebphoto_x4";
+const QUICK_UPSCALER: &str = "localsr_quick_x4_v1";
+const FEATURES: [&str; 5] = [
+    FEATURE,
+    "fix_strength",
+    "stage_params_and_masks",
+    "image_multi_fix",
+    "patch_preview",
+];
+
+struct Harness {
+    directory: tempfile::TempDir,
+    state: Arc<AppState>,
+    sent: mpsc::Receiver<String>,
+    photo: std::path::PathBuf,
+}
+
+impl Harness {
+    fn new() -> Self {
+        Self::with_features(&FEATURES)
+    }
+
+    fn with_features(features: &[&str]) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::from_paths(AppPaths::under(directory.path())).unwrap());
+        let photo = directory.path().join("IMG_0412.jpg");
+        std::fs::write(&photo, "a photo").unwrap();
+        state.grants.grant_media_file(&photo);
+        {
+            let database = lock(&state.database).unwrap();
+            database
+                .insert_media("photo", photo.to_str().unwrap(), "IMG_0412.jpg", "image")
+                .unwrap();
+            database
+                .update_media_probe(
+                    photo.to_str().unwrap(),
+                    "image",
+                    4000,
+                    3000,
+                    1,
+                    0.0,
+                    0.0,
+                    "",
+                    "",
+                    "",
+                    true,
+                    "",
+                )
+                .unwrap();
+        }
+        *lock(&state.engine).unwrap() = Some(EngineInfo {
+            protocol_version: 1,
+            minimum_protocol_version: 1,
+            engine_id: "test".into(),
+            engine_version: "1".into(),
+            features: features.iter().map(|f| (*f).to_owned()).collect(),
+            model_formats: Vec::new(),
+            video_engines: Vec::new(),
+        });
+        {
+            let mut settings = lock(&state.settings).unwrap();
+            settings.suggestions = true;
+            settings.task = "upscale".into();
+            settings.quality = "best".into();
+            settings.content = "photo".into();
+            settings.output_scale = 4;
+            settings.selected_model_id = BEST_UPSCALER.into();
+            settings.device_id = "cpu".into();
+            settings.fix_stages.clear();
+            settings.fixes.clear();
+        }
+        let (sender, sent) = mpsc::channel();
+        *lock(&state.worker.sender).unwrap() = Some(sender);
+        Self {
+            directory,
+            state,
+            sent,
+            photo,
+        }
+    }
+
+    fn settings(&self, change: impl FnOnce(&mut UiSettings)) {
+        change(&mut lock(&self.state.settings).unwrap());
+    }
+
+    fn install(&self, model_id: &str) {
+        let mut catalog = lock(&self.state.catalog).unwrap();
+        let model = catalog
+            .models
+            .iter_mut()
+            .find(|model| model.model_id == model_id)
+            .unwrap();
+        model.installed = true;
+        model.installed_path = Some(self.photo.to_string_lossy().into_owned());
+    }
+
+    fn sent(&self) -> Vec<Value> {
+        self.sent
+            .try_iter()
+            .map(|line| serde_json::from_str(&line).unwrap())
+            .collect()
+    }
+
+    fn plan(&self) -> AutopilotPlan {
+        current_plan(&self.state).unwrap().0.unwrap()
+    }
+
+    /// Asks for a check and returns the request the engine received.
+    fn ask(&self) -> Value {
+        request_checked(&self.state, "photo").unwrap();
+        let mut sent = self.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        sent.remove(0)
+    }
+
+    fn answer(&self, request: &Value, defects: Value) {
+        self.answer_about(request, defects, identity_on_disk(&self.photo).unwrap());
+    }
+
+    fn answer_about(&self, request: &Value, defects: Value, identity: FileIdentity) {
+        let data = &request["data"];
+        let envelope = WorkerEnvelope {
+            message_type: "diagnosis".into(),
+            data: json!({
+                "request_id": data["request_id"], "generation": data["generation"],
+                "media_path": data["media_path"], "file_identity": identity,
+                "schema": 1, "preprocessing": "p1", "model_id": data["model_id"],
+                "calibration": "c1", "defects": defects,
+                "regions": [{"x": 1024, "y": 768, "size": 224, "noise": 0.78, "jpeg": 0.28}],
+                "elapsed_seconds": 0.31,
+            }),
+        };
+        apply_message(&self.state, &envelope).unwrap();
+    }
+
+    /// A check that found what `defects` says, answered.
+    fn checked(&self, defects: Value) {
+        let request = self.ask();
+        self.answer(&request, defects);
+    }
+}
+
+fn found(level: &str, sure: bool) -> Value {
+    json!({"severity": 0.7, "level": level, "sure": sure, "evidence": {"iso": 6400}})
+}
+
+fn noise(level: &str) -> Value {
+    json!({"noise": found(level, true), "jpeg": found("none", true)})
+}
+
+fn jpeg(level: &str) -> Value {
+    json!({"noise": found("none", true), "jpeg": found(level, true)})
+}
+
+fn args(plan: &AutopilotPlan, key: &str) -> Value {
+    plan.reason.args.get(key).cloned().unwrap_or(Value::Null)
+}
+
+// --- the table ---------------------------------------------------------------------------
+
+#[test]
+fn the_bundled_table_parses_and_says_it_is_the_unmeasured_pilot() {
+    let table = table();
+    assert!(!table.measured);
+    assert_eq!(table.sizes, vec![1, 2, 4]);
+    assert_eq!(table.plans.len(), 12);
+    assert!(table.version.starts_with("pilot-1:"));
+    assert!(table
+        .cell("best", 4, "noise/nafnet_sidd_width64/1", "strong", "none")
+        .is_some());
+    // An empty cell: the pilot measured nothing for a slight level.
+    assert!(table
+        .cell("best", 4, "noise/nafnet_sidd_width64/1", "slight", "none")
+        .is_none());
+}
+
+// --- asking ------------------------------------------------------------------------------
+
+#[test]
+fn a_check_names_the_media_rows_path_and_the_schema_accepts_it() {
+    let harness = Harness::new();
+    let request = harness.ask();
+    assert_eq!(request["type"], "diagnose_request");
+    let data = &request["data"];
+    assert_eq!(data["media_path"], harness.photo.to_str().unwrap());
+    assert_eq!(data["generation"], 1);
+    assert_eq!(data["threads"], 2);
+    assert_eq!(data["max_crops"], 9);
+    assert_eq!(data["low_priority"], false);
+    // The rules: no model, no file.
+    assert!(data["model_id"].is_null() && data["model_path"].is_null());
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../../protocol/worker-protocol.schema.json"
+    ))
+    .unwrap();
+    assert!(jsonschema::validator_for(&schema)
+        .unwrap()
+        .is_valid(&request));
+    assert_eq!(harness.plan().check, "checking");
+    // A second request is a newer generation.
+    assert_eq!(harness.ask()["data"]["generation"], 2);
+}
+
+#[test]
+fn with_suggestions_off_nothing_is_checked_or_shown() {
+    let harness = Harness::new();
+    harness.settings(|settings| settings.suggestions = false);
+    let refused = request_checked(&harness.state, "photo").unwrap_err();
+    assert!(refused.to_string().contains("Suggestions are off"));
+    assert!(harness.sent().is_empty());
+    assert!(current_plan(&harness.state).unwrap().0.is_none());
+    assert!(harness
+        .state
+        .snapshot()
+        .unwrap()
+        .runtime
+        .autopilot
+        .is_none());
+}
+
+#[test]
+fn switching_suggestions_off_forgets_the_findings() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    assert_eq!(harness.plan().check, "checked");
+    crate::commands::apply_preference(&harness.state, "suggestions", &json!(false)).unwrap();
+    crate::commands::apply_preference(&harness.state, "suggestions", &json!(true)).unwrap();
+    assert_eq!(harness.plan().check, "not_checked");
+}
+
+#[test]
+fn an_engine_without_the_check_is_not_asked() {
+    let harness = Harness::with_features(&["fix_strength"]);
+    let refused = request_checked(&harness.state, "photo").unwrap_err();
+    assert!(refused.to_string().contains("cannot check photos"));
+    assert!(harness.sent().is_empty());
+    assert_eq!(harness.plan().check, "unavailable");
+}
+
+fn running_job(harness: &Harness, device: &str) {
+    let database = lock(&harness.state.database).unwrap();
+    let request = json!({"type": "job_request", "data": {"device": device}});
+    database
+        .insert_job("job", "photo", &request.to_string())
+        .unwrap();
+    database.set_job_status("job", "running").unwrap();
+    drop(database);
+    lock(&harness.state.runtime).unwrap().active_job_id = "job".into();
+}
+
+#[test]
+fn no_check_runs_beside_a_cpu_job_and_one_beside_a_gpu_job_runs_at_low_priority() {
+    let harness = Harness::new();
+    running_job(&harness, "cpu");
+    let refused = request_checked(&harness.state, "photo").unwrap_err();
+    assert!(refused.to_string().contains("running on the CPU"));
+    assert!(harness.sent().is_empty());
+
+    let harness = Harness::new();
+    running_job(&harness, "mps");
+    assert_eq!(harness.ask()["data"]["low_priority"], true);
+}
+
+#[test]
+fn a_video_or_an_unready_picture_is_not_checked() {
+    let harness = Harness::new();
+    lock(&harness.state.database)
+        .unwrap()
+        .update_media_probe(
+            harness.photo.to_str().unwrap(),
+            "video",
+            1920,
+            1080,
+            10,
+            24.0,
+            1.0,
+            "",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    assert!(request_checked(&harness.state, "photo").is_err());
+    assert!(harness.sent().is_empty());
+}
+
+fn with_check_model(harness: &Harness, installed: bool) -> String {
+    let mut catalog = lock(&harness.state.catalog).unwrap();
+    let mut model = catalog
+        .models
+        .iter()
+        .find(|model| model.model_id == "migan")
+        .unwrap()
+        .clone();
+    model.model_id = "localsr_diagnosis_v1".into();
+    model.purposes = vec!["diagnosis".into()];
+    model.sha256 = "e".repeat(64);
+    model.size_bytes = 9_000_000;
+    model.installed = installed;
+    model.installed_path = installed.then(|| "/models/localsr_diagnosis_v1.onnx".into());
+    catalog.models.push(model);
+    "e".repeat(64)
+}
+
+#[test]
+fn the_check_model_is_downloaded_first_and_then_named_with_its_file() {
+    let harness = Harness::new();
+    with_check_model(&harness, false);
+    let refused = request_checked(&harness.state, "photo").unwrap_err();
+    assert!(refused.to_string().contains("Download"));
+    assert!(harness.sent().is_empty());
+    let plan = harness.plan();
+    assert_eq!(plan.check, "model_missing");
+    assert_eq!(plan.download_bytes, 9_000_000);
+
+    let harness = Harness::new();
+    with_check_model(&harness, true);
+    let request = harness.ask();
+    assert_eq!(request["data"]["model_id"], "localsr_diagnosis_v1");
+    assert_eq!(
+        request["data"]["model_path"],
+        "/models/localsr_diagnosis_v1.onnx"
+    );
+    harness.answer(&request, noise("strong"));
+    assert_eq!(harness.plan().check, "checked");
+    // Findings belong to the model file that made them.
+    lock(&harness.state.catalog)
+        .unwrap()
+        .models
+        .last_mut()
+        .unwrap()
+        .sha256 = "f".repeat(64);
+    assert_eq!(harness.plan().check, "not_checked");
+}
+
+// --- answers -----------------------------------------------------------------------------
+
+#[test]
+fn only_the_answer_to_the_newest_request_counts() {
+    let harness = Harness::new();
+    let first = harness.ask();
+    let second = harness.ask();
+    // The first check had started and finishes; its answer is late.
+    harness.answer(&first, noise("strong"));
+    assert_eq!(harness.plan().check, "checking");
+    harness.answer(&second, jpeg("clear"));
+    let plan = harness.plan();
+    assert_eq!(plan.check, "checked");
+    assert_eq!(plan.findings[1].defect, "jpeg");
+    assert_eq!(plan.findings[1].level, "clear");
+    assert_eq!(plan.findings[0].level, "none");
+}
+
+#[test]
+fn an_answer_about_an_earlier_file_at_the_same_path_is_dropped() {
+    let harness = Harness::new();
+    let request = harness.ask();
+    let mut earlier = identity_on_disk(&harness.photo).unwrap();
+    earlier.size += 1;
+    harness.answer_about(&request, noise("strong"), earlier);
+    assert_eq!(harness.plan().check, "not_checked");
+    // A file replaced after the check: its findings are not this file's.
+    harness.checked(noise("strong"));
+    assert_eq!(harness.plan().check, "checked");
+    std::fs::write(&harness.photo, "another photo, longer").unwrap();
+    assert_eq!(harness.plan().check, "not_checked");
+}
+
+#[test]
+fn a_failed_or_cancelled_check_shows_as_such() {
+    let harness = Harness::new();
+    let request = harness.ask();
+    let data = &request["data"];
+    apply_message(
+        &harness.state,
+        &WorkerEnvelope {
+            message_type: "diagnosis_failed".into(),
+            data: json!({"request_id": data["request_id"], "generation": data["generation"],
+                "media_path": data["media_path"], "reason": "unsupported",
+                "error_message": "HDR pictures are not checked yet."}),
+        },
+    )
+    .unwrap();
+    let plan = harness.plan();
+    assert_eq!(plan.check, "unsupported");
+    assert_eq!(plan.reason.code, "cannot_check");
+    assert_eq!(args(&plan, "message"), "HDR pictures are not checked yet.");
+
+    let request = harness.ask();
+    let data = &request["data"];
+    apply_message(
+        &harness.state,
+        &WorkerEnvelope {
+            message_type: "diagnosis_cancelled".into(),
+            data: json!({"request_id": data["request_id"], "generation": data["generation"]}),
+        },
+    )
+    .unwrap();
+    assert_eq!(harness.plan().check, "not_checked");
+}
+
+#[test]
+fn a_new_engine_ends_the_checks_under_way_and_drops_their_late_answers() {
+    let harness = Harness::new();
+    let request = harness.ask();
+    engine_started(&harness.state);
+    assert_eq!(harness.plan().check, "not_checked");
+    harness.answer(&request, noise("strong"));
+    assert_eq!(harness.plan().check, "not_checked");
+}
+
+#[test]
+fn another_engine_version_drops_the_findings() {
+    let harness = Harness::new();
+    let info = |version: &str| EngineInfo {
+        protocol_version: 1,
+        minimum_protocol_version: 1,
+        engine_id: "test".into(),
+        engine_version: version.into(),
+        features: Vec::new(),
+        model_formats: Vec::new(),
+        video_engines: Vec::new(),
+    };
+    engine_ready(&harness.state, &info("1"));
+    harness.checked(noise("strong"));
+    engine_ready(&harness.state, &info("1"));
+    assert_eq!(harness.plan().check, "checked");
+    engine_ready(&harness.state, &info("2"));
+    assert_eq!(harness.plan().check, "not_checked");
+}
+
+// --- the cache ---------------------------------------------------------------------------
+
+fn findings() -> Findings {
+    Findings {
+        findings: Vec::new(),
+        regions: Vec::new(),
+    }
+}
+
+fn key(size: u64) -> CacheKey {
+    CacheKey {
+        identity: FileIdentity {
+            size,
+            modified: 1,
+            inode: 2,
+            device: 3,
+        },
+        preprocessing: "p1".into(),
+        model_sha256: String::new(),
+        calibration: "c1".into(),
+    }
+}
+
+#[test]
+fn the_cache_keeps_the_256_most_recently_used_photos() {
+    let mut book = AutopilotBook::default();
+    for size in 0..300 {
+        book.remember(key(size), findings());
+        if size == 100 {
+            // Looked at again: it counts as recent.
+            assert!(book.findings_for(&key(0).identity, "").is_some());
+        }
+    }
+    assert_eq!(book.cache.len(), CACHE_LIMIT);
+    assert!(book.findings_for(&key(0).identity, "").is_some());
+    assert!(book.findings_for(&key(44).identity, "").is_none());
+    assert!(book.findings_for(&key(45).identity, "").is_some());
+    assert!(book.findings_for(&key(299).identity, "").is_some());
+}
+
+#[test]
+fn the_cache_is_keyed_by_identity_preprocessing_model_and_calibration() {
+    let mut book = AutopilotBook::default();
+    book.remember(key(1), findings());
+    let mut other = key(1);
+    other.calibration = "c2".into();
+    book.remember(other.clone(), findings());
+    other.preprocessing = "p2".into();
+    book.remember(other, findings());
+    // The same key again replaces its entry.
+    book.remember(key(1), findings());
+    assert_eq!(book.cache.len(), 3);
+    assert!(book.findings_for(&key(1).identity, "a model").is_none());
+    let mut moved = key(1).identity;
+    moved.inode += 1;
+    assert!(book.findings_for(&moved, "").is_none());
+}
+
+#[test]
+fn the_host_compares_inode_and_device_only_where_it_reads_them() {
+    let host = FileIdentity {
+        size: 1,
+        modified: 2,
+        inode: 3,
+        device: 4,
+    };
+    assert!(same_file(&host, &host));
+    assert!(!same_file(
+        &FileIdentity {
+            inode: 9,
+            ..host.clone()
+        },
+        &host
+    ));
+    // Windows: the host has no inode; the engine's is not compared.
+    let windows = FileIdentity {
+        inode: 0,
+        device: 0,
+        ..host.clone()
+    };
+    assert!(same_file(&host, &windows));
+    assert!(!same_file(
+        &FileIdentity {
+            modified: 3,
+            ..host.clone()
+        },
+        &windows
+    ));
+}
+
+// --- the plan ----------------------------------------------------------------------------
+
+#[test]
+fn strong_noise_at_best_suggests_the_full_noise_fix_and_says_the_table_is_not_measured() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    assert_eq!(plan.state, "suggest");
+    let change = plan.change.clone().unwrap();
+    // Three noise models tie in the pilot; none is installed, so the table's order decides.
+    assert_eq!(
+        (
+            change.fix.as_str(),
+            change.model_id.as_str(),
+            change.strength
+        ),
+        ("noise", NAFNET, 1.0)
+    );
+    assert_eq!(plan.reason.code, "found");
+    assert_eq!(args(&plan, "level"), "strong");
+    assert!(plan.notes.iter().any(|note| note.code == "not_measured"));
+    assert!(!plan.measured);
+    assert_eq!(plan.download_bytes, 464_154_961);
+    // NAFNet SIDD 6.6 x 12 MP.
+    assert!((plan.added_cost - 79.2).abs() < 1e-9, "{}", plan.added_cost);
+    assert_eq!(plan.regions.len(), 1);
+}
+
+#[test]
+fn an_installed_model_wins_a_tie_over_a_download() {
+    let harness = Harness::new();
+    harness.install(SCUNET);
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    assert_eq!(plan.change.unwrap().model_id, SCUNET);
+    assert_eq!(plan.download_bytes, 0);
+}
+
+#[test]
+fn a_clear_level_suggests_medium_and_falls_back_to_full_on_an_engine_without_the_mix() {
+    let harness = Harness::new();
+    harness.checked(jpeg("clear"));
+    let change = harness.plan().change.unwrap();
+    assert_eq!((change.model_id.as_str(), change.strength), (FBCNN, 0.7));
+
+    let harness = Harness::with_features(&[FEATURE, "image_multi_fix"]);
+    harness.checked(jpeg("clear"));
+    let change = harness.plan().change.unwrap();
+    assert_eq!(change.strength, 1.0);
+}
+
+#[test]
+fn no_sure_clear_or_strong_finding_suggests_nothing() {
+    for defects in [
+        noise("slight"),
+        json!({"noise": found("strong", false), "jpeg": found("none", true)}),
+        json!({"noise": found("loud", true)}),
+    ] {
+        let harness = Harness::new();
+        harness.checked(defects);
+        let plan = harness.plan();
+        assert_eq!(
+            (plan.state.as_str(), plan.reason.code.as_str()),
+            ("none", "no_confident_finding")
+        );
+        assert!(plan.change.is_none());
+    }
+}
+
+#[test]
+fn quick_on_a_large_photo_suggests_no_extra_fix_and_says_what_best_would() {
+    let harness = Harness::new();
+    harness.settings(|settings| {
+        settings.quality = "quick".into();
+        settings.selected_model_id = QUICK_UPSCALER.into();
+    });
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    assert_eq!(plan.state, "nothing_at_quality");
+    assert_eq!(plan.reason.code, "no_extra_fix");
+    assert_eq!(args(&plan, "why"), "time");
+    assert_eq!(args(&plan, "best_would"), "noise");
+    assert!(plan.change.is_none());
+}
+
+#[test]
+fn quick_on_a_small_photo_suggests_the_fix() {
+    let harness = Harness::new();
+    lock(&harness.state.database)
+        .unwrap()
+        .update_media_probe(
+            harness.photo.to_str().unwrap(),
+            "image",
+            1000,
+            750,
+            1,
+            0.0,
+            0.0,
+            "",
+            "",
+            "",
+            true,
+            "",
+        )
+        .unwrap();
+    harness.settings(|settings| {
+        settings.quality = "quick".into();
+        settings.selected_model_id = QUICK_UPSCALER.into();
+    });
+    harness.checked(jpeg("strong"));
+    let plan = harness.plan();
+    assert_eq!(plan.state, "suggest", "{plan:?}");
+    assert_eq!(plan.change.unwrap().model_id, FBCNN);
+}
+
+#[test]
+fn a_photo_with_both_defects_gets_one_fix_and_the_other_is_named() {
+    let harness = Harness::new();
+    harness.checked(json!({"noise": found("strong", true), "jpeg": found("clear", true)}));
+    let plan = harness.plan();
+    assert_eq!(plan.state, "suggest");
+    let fix = plan.change.unwrap().fix;
+    let other = if fix == "noise" { "jpeg" } else { "noise" };
+    assert!(plan
+        .notes
+        .iter()
+        .any(|note| note.code == "also_found" && note.args["defect"] == other));
+}
+
+#[test]
+fn a_pinned_model_is_the_one_asked_about() {
+    let harness = Harness::new();
+    harness.settings(|settings| {
+        settings
+            .preset_pins
+            .insert("fix/noise/best".into(), SCUNET.into());
+    });
+    harness.checked(noise("strong"));
+    let change = harness.plan().change.unwrap();
+    assert_eq!(change.model_id, SCUNET);
+    assert_eq!(change.held_by.as_deref(), Some("pin"));
+}
+
+#[test]
+fn a_model_too_heavy_for_the_device_is_off_the_menu() {
+    let harness = Harness::new();
+    // 3 GiB: NAFNet SIDD (4000 MB) does not fit, SCUNet (1500 MB) does.
+    lock(&harness.state.capabilities).unwrap().devices = vec![DeviceInfo {
+        id: "cpu".into(),
+        device_type: "cpu".into(),
+        name: "CPU".into(),
+        total_memory: 3 << 30,
+        ..DeviceInfo::default()
+    }];
+    harness.checked(noise("strong"));
+    assert_eq!(harness.plan().change.unwrap().model_id, SCUNET);
+}
+
+type SettingsChange = fn(&mut UiSettings);
+
+#[test]
+fn settings_that_were_not_measured_get_no_suggestion() {
+    let cases: [(&str, SettingsChange); 9] = [
+        ("upscaler_not_measured", |s| {
+            s.selected_model_id = "hat_s_x4".into()
+        }),
+        ("other_steps", |s| {
+            s.fix_stages = vec![FixStageSelection {
+                fix: "blur".into(),
+                model_id: "nafnet_gopro_deblur".into(),
+                ..FixStageSelection::default()
+            }]
+        }),
+        ("two_fixes", |s| {
+            s.fix_stages = ["jpeg", "noise"]
+                .map(|fix| FixStageSelection {
+                    fix: fix.into(),
+                    model_id: if fix == "jpeg" { FBCNN } else { NAFNET }.into(),
+                    ..FixStageSelection::default()
+                })
+                .to_vec()
+        }),
+        ("other_steps", |s| s.enable_face_model = true),
+        ("not_photo", |s| s.content = "illustration".into()),
+        ("quality", |s| s.quality = "custom".into()),
+        ("size", |s| s.output_scale = 3),
+        ("main_model", |s| {
+            s.selected_model_id = "kandinsky_imagesr_2_q8".into()
+        }),
+        ("edit", |s| s.task = "edit".into()),
+    ];
+    for (code, change) in cases {
+        let harness = Harness::new();
+        harness.checked(noise("strong"));
+        harness.settings(change);
+        let plan = harness.plan();
+        assert_eq!(plan.state, "none", "{code}");
+        assert_eq!(plan.reason.code, code);
+        assert!(plan.change.is_none(), "{code}");
+    }
+}
+
+#[test]
+fn several_photos_or_a_job_get_no_suggestion() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    running_job(&harness, "mps");
+    let plan = harness.plan();
+    assert_eq!(
+        (plan.state.as_str(), plan.reason.code.as_str()),
+        ("none", "busy")
+    );
+    // The findings still show.
+    assert_eq!(plan.check, "checked");
+
+    let catalog = lock(&harness.state.catalog).unwrap().clone();
+    let settings = lock(&harness.state.settings).unwrap().clone();
+    let media = lock(&harness.state.database).unwrap().list_media().unwrap();
+    let inputs = Inputs {
+        table: table(),
+        catalog: &catalog,
+        settings: &settings,
+        capabilities: &CapabilityInfo::default(),
+        features: &[FEATURE.to_owned()],
+        selected: vec![&media[0], &media[0]],
+        busy: false,
+    };
+    let plan = plan_for(&inputs, &mut AutopilotBook::default(), None).unwrap();
+    assert_eq!(plan.reason.code, "several_photos");
+    assert_eq!(plan.check, "not_offered");
+}
+
+#[test]
+fn the_settings_already_doing_it_match() {
+    let harness = Harness::new();
+    harness.settings(|settings| {
+        settings.fix_stages = vec![FixStageSelection {
+            fix: "noise".into(),
+            model_id: NAFNET.into(),
+            ..FixStageSelection::default()
+        }];
+    });
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    assert_eq!(plan.state, "matches");
+    assert_eq!(plan.added_cost, 0.0);
+}
+
+// --- plan_id -----------------------------------------------------------------------------
+
+#[test]
+fn the_plan_id_is_stable_and_changes_with_photo_settings_table_or_entry() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    let first = harness.plan().plan_id;
+    assert_eq!(harness.plan().plan_id, first);
+    assert_eq!(first.len(), 32);
+    // A setting the planner does not read keeps it.
+    harness.settings(|settings| settings.appearance = "light".into());
+    assert_eq!(harness.plan().plan_id, first);
+    // A setting it reads changes it.
+    harness.settings(|settings| settings.output_scale = 2);
+    let at_two = harness.plan().plan_id;
+    assert_ne!(at_two, first);
+    harness.settings(|settings| settings.output_scale = 4);
+    assert_eq!(harness.plan().plan_id, first);
+    // Another chosen entry (an installed model now wins).
+    harness.install(SCUNET);
+    let installed = harness.plan().plan_id;
+    assert_ne!(installed, first);
+    // Another table.
+    let catalog = lock(&harness.state.catalog).unwrap().clone();
+    let settings = lock(&harness.state.settings).unwrap().clone();
+    let media = lock(&harness.state.database).unwrap().list_media().unwrap();
+    let features: Vec<String> = FEATURES.iter().map(|f| (*f).to_owned()).collect();
+    let other = Table::parse(&TABLE_JSON.replace("\"pilot-1\"", "\"pilot-2\"")).unwrap();
+    let identity = identity_on_disk(&harness.photo).unwrap();
+    let mut book = std::mem::take(&mut *lock(&harness.state.autopilot).unwrap());
+    let plan_with = |table: &Table, book: &mut AutopilotBook| {
+        plan_for(
+            &Inputs {
+                table,
+                catalog: &catalog,
+                settings: &settings,
+                capabilities: &CapabilityInfo::default(),
+                features: &features,
+                selected: vec![&media[0]],
+                busy: false,
+            },
+            book,
+            Some(&identity),
+        )
+        .unwrap()
+        .plan_id
+    };
+    assert_eq!(plan_with(table(), &mut book), installed);
+    assert_ne!(plan_with(&other, &mut book), installed);
+    // The photo changed.
+    std::fs::write(&harness.photo, "the same photo, edited").unwrap();
+    *lock(&harness.state.autopilot).unwrap() = book;
+    harness.checked(noise("strong"));
+    assert_ne!(harness.plan().plan_id, installed);
+}
+
+// --- Use and Undo ------------------------------------------------------------------------
+
+#[test]
+fn use_writes_the_one_fix_into_the_settings_and_records_it() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    use_checked(&harness.state, &plan.plan_id).unwrap();
+    let settings = lock(&harness.state.settings).unwrap().clone();
+    assert_eq!(
+        settings.fix_stages,
+        vec![FixStageSelection {
+            fix: "noise".into(),
+            model_id: NAFNET.into(),
+            ..FixStageSelection::default()
+        }]
+    );
+    assert_eq!(settings.fixes, vec!["noise".to_owned()]);
+    // Nothing else, and no pin.
+    assert_eq!(settings.selected_model_id, BEST_UPSCALER);
+    assert_eq!(settings.output_scale, 4);
+    assert!(settings.preset_pins.is_empty());
+    // Written to the settings file, so a job sees ordinary settings.
+    let (saved, _) = crate::settings::load(&harness.state.paths);
+    assert_eq!(saved.fix_stages, settings.fix_stages);
+    let after = harness.plan();
+    assert_eq!(after.state, "matches");
+    let applied = after.applied.unwrap();
+    assert_eq!(applied.media_id, "photo");
+    assert_eq!(applied.plan_id, plan.plan_id);
+    assert_eq!(applied.fields["tick"], true);
+    assert_eq!(applied.fields["model_id"], NAFNET);
+}
+
+#[test]
+fn use_refuses_a_plan_that_is_no_longer_the_one_shown() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    let shown = harness.plan().plan_id;
+    let refuse = |harness: &Harness| {
+        let error = use_checked(&harness.state, &shown).unwrap_err();
+        assert_eq!(error.to_string(), CHANGED);
+        assert!(lock(&harness.state.settings).unwrap().fix_stages.is_empty());
+    };
+    // Another setting.
+    harness.settings(|settings| settings.output_scale = 2);
+    refuse(&harness);
+    harness.settings(|settings| settings.output_scale = 4);
+    // Another photo selected.
+    let other = harness.directory.path().join("other.jpg");
+    std::fs::write(&other, "x").unwrap();
+    {
+        let database = lock(&harness.state.database).unwrap();
+        database
+            .insert_media("other", other.to_str().unwrap(), "other.jpg", "image")
+            .unwrap();
+        database.select_media("other").unwrap();
+    }
+    refuse(&harness);
+    lock(&harness.state.database)
+        .unwrap()
+        .select_media("photo")
+        .unwrap();
+    // The file changed.
+    std::fs::write(&harness.photo, "the photo, saved again").unwrap();
+    refuse(&harness);
+    // A plan that suggests nothing cannot be used either.
+    let harness = Harness::new();
+    harness.checked(noise("slight"));
+    let none = harness.plan().plan_id;
+    assert!(use_checked(&harness.state, &none).is_err());
+}
+
+#[test]
+fn use_refuses_when_the_settings_moved_after_the_plan_was_computed() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    let (_, revision) = current_plan(&harness.state).unwrap();
+    harness.settings(|settings| settings.output_scale = 2);
+    assert_ne!(
+        settings_revision(&lock(&harness.state.settings).unwrap()),
+        revision
+    );
+    assert!(use_checked(&harness.state, &plan.plan_id).is_err());
+}
+
+#[test]
+fn undo_puts_back_a_tick_the_user_left_alone() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    use_checked(&harness.state, &harness.plan().plan_id).unwrap();
+    undo_checked(&harness.state).unwrap();
+    let settings = lock(&harness.state.settings).unwrap().clone();
+    assert!(settings.fix_stages.is_empty() && settings.fixes.is_empty());
+    assert!(harness.plan().applied.is_none());
+    let (saved, _) = crate::settings::load(&harness.state.paths);
+    assert!(saved.fix_stages.is_empty());
+}
+
+#[test]
+fn undo_leaves_a_row_the_user_changed_since() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    use_checked(&harness.state, &harness.plan().plan_id).unwrap();
+    harness.settings(|settings| {
+        set_strength(&mut settings.fix_stages[0].params, 0.4);
+    });
+    undo_checked(&harness.state).unwrap();
+    let settings = lock(&harness.state.settings).unwrap().clone();
+    assert_eq!(settings.fix_stages.len(), 1);
+    assert_eq!(settings.fix_stages[0].model_id, NAFNET);
+    assert!((strength_of(&settings.fix_stages[0]) - 0.4).abs() < SAME_STRENGTH);
+}
+
+#[test]
+fn undo_of_a_changed_model_reverts_only_the_fields_that_still_hold_it() {
+    let harness = Harness::new();
+    harness.settings(|settings| {
+        settings.fix_stages = vec![FixStageSelection {
+            fix: "noise".into(),
+            model_id: SCUNET.into(),
+            ..FixStageSelection::default()
+        }];
+        settings.fixes = vec!["noise".into()];
+    });
+    harness.checked(noise("clear"));
+    let plan = harness.plan();
+    let change = plan.change.clone().unwrap();
+    assert_eq!(plan.state, "suggest");
+    // Medium of the model the row has: only the strength changes.
+    assert_eq!((change.model_id.as_str(), change.strength), (SCUNET, 0.7));
+    use_checked(&harness.state, &plan.plan_id).unwrap();
+    let applied = harness.plan().applied.unwrap();
+    assert_eq!(applied.fields["tick"], false);
+    undo_checked(&harness.state).unwrap();
+    let settings = lock(&harness.state.settings).unwrap().clone();
+    assert_eq!(settings.fix_stages.len(), 1);
+    assert_eq!(strength_of(&settings.fix_stages[0]), 1.0);
+    assert!(settings.fix_stages[0].params.is_none());
+}
+
+#[test]
+fn undo_reaches_a_suggestion_applied_for_another_photo() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    use_checked(&harness.state, &harness.plan().plan_id).unwrap();
+    let other = harness.directory.path().join("other.jpg");
+    std::fs::write(&other, "x").unwrap();
+    {
+        let database = lock(&harness.state.database).unwrap();
+        database
+            .insert_media("other", other.to_str().unwrap(), "other.jpg", "image")
+            .unwrap();
+        database.select_media("other").unwrap();
+    }
+    let plan = harness.plan();
+    assert_eq!(plan.media_id, "other");
+    assert_eq!(plan.applied.unwrap().media_id, "photo");
+    undo_checked(&harness.state).unwrap();
+    assert!(lock(&harness.state.settings).unwrap().fix_stages.is_empty());
+}
+
+#[test]
+fn at_same_size_use_makes_the_fix_the_main_model_and_undo_puts_it_back() {
+    let harness = Harness::new();
+    harness.settings(|settings| {
+        settings.task = "denoise".into();
+        settings.output_scale = 1;
+        settings.selected_model_id = String::new();
+    });
+    harness.checked(noise("strong"));
+    let plan = harness.plan();
+    assert_eq!(plan.state, "suggest", "{plan:?}");
+    use_checked(&harness.state, &plan.plan_id).unwrap();
+    assert_eq!(
+        lock(&harness.state.settings).unwrap().selected_model_id,
+        NAFNET
+    );
+    undo_checked(&harness.state).unwrap();
+    let settings = lock(&harness.state.settings).unwrap().clone();
+    assert_eq!(settings.selected_model_id, "");
+    assert!(settings.fix_stages.is_empty());
+}
+
+#[test]
+fn use_ticks_the_fix_at_its_place_in_the_default_order() {
+    let mut stages = vec![FixStageSelection {
+        fix: "colour".into(),
+        ..FixStageSelection::default()
+    }];
+    apply_fix(
+        &mut stages,
+        &AutopilotChange {
+            fix: "jpeg".into(),
+            model_id: FBCNN.into(),
+            strength: 0.4,
+            held_by: None,
+        },
+    );
+    assert_eq!(stages[0].fix, "jpeg");
+    assert_eq!(stages[0].params.as_ref().unwrap()["strength"], 0.4);
+    apply_fix(
+        &mut stages,
+        &AutopilotChange {
+            fix: "blur".into(),
+            model_id: "nafnet_gopro_deblur".into(),
+            strength: 1.0,
+            held_by: None,
+        },
+    );
+    let order: Vec<&str> = stages.iter().map(|stage| stage.fix.as_str()).collect();
+    assert_eq!(order, ["blur", "jpeg", "colour"]);
+}
+
+#[test]
+fn undo_is_refused_while_a_job_runs() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    use_checked(&harness.state, &harness.plan().plan_id).unwrap();
+    running_job(&harness, "mps");
+    assert!(undo_checked(&harness.state)
+        .unwrap_err()
+        .to_string()
+        .contains("Finish or cancel"));
+    assert_eq!(lock(&harness.state.settings).unwrap().fix_stages.len(), 1);
+}
+
+// --- the preview's slot b ------------------------------------------------------------------
+
+fn patch_input() -> StartBatchInput {
+    serde_json::from_value(json!({
+        "media_ids": ["photo"], "batch_mode": false, "task": "upscale",
+        "model_id": BEST_UPSCALER, "video_model_id": "frame_by_frame",
+        "fix_stages": [], "custom_model_path": "", "output_directory": "",
+        "output_format": "png", "output_scale": 4, "preserve_metadata": true,
+        "jpeg_quality": 98, "device": "cpu", "tile_size": 256, "halo": 32,
+        "precision": "fp32", "safe_memory": false, "deflicker": false,
+        "deflicker_window": 3, "video_container": "mp4", "video_crf": 18,
+        "enable_face_model": false, "face_fidelity": 70, "enable_live_preview": true,
+        "allow_unsafe_pickle_model": false,
+    }))
+    .unwrap()
+}
+
+fn patch_ask(slot: &str, alternative: Option<String>) -> crate::patch_preview::PatchAsk {
+    crate::patch_preview::PatchAsk {
+        media_id: "photo".into(),
+        slot: slot.into(),
+        region: PatchRegion {
+            x: 0,
+            y: 0,
+            width: 384,
+            height: 384,
+        },
+        input: patch_input(),
+        replace: None,
+        alternative,
+        stage_limit: None,
+        force: true,
+    }
+}
+
+#[test]
+fn slot_b_previews_the_suggested_plan_built_by_the_host() {
+    let harness = Harness::new();
+    harness.install(NAFNET);
+    harness.install(BEST_UPSCALER);
+    harness.checked(noise("strong"));
+    let plan_id = harness.plan().plan_id;
+    crate::patch_preview::request_checked(&harness.state, patch_ask("b", Some(plan_id.clone())))
+        .unwrap();
+    let sent = harness.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let stages = sent[0]["data"]["stages"].as_array().unwrap();
+    assert_eq!(stages.len(), 2);
+    assert_eq!(stages[0]["fix"], "noise");
+    assert_eq!(stages[0]["model_id"], NAFNET);
+    assert_eq!(stages[1]["model_id"], BEST_UPSCALER);
+    // Slot a, a stale id, or a model swap beside it are refused.
+    assert!(crate::patch_preview::request_checked(
+        &harness.state,
+        patch_ask("a", Some(plan_id.clone()))
+    )
+    .is_err());
+    assert!(crate::patch_preview::request_checked(
+        &harness.state,
+        patch_ask("b", Some("0".repeat(32)))
+    )
+    .is_err());
+    let mut swapped = patch_ask("b", Some(plan_id));
+    swapped.replace = Some(crate::patch_preview::PatchReplace {
+        slot: "b".into(),
+        fix: "upscale".into(),
+        model_id: "hat_s_x4".into(),
+    });
+    assert!(crate::patch_preview::request_checked(&harness.state, swapped).is_err());
+    assert!(harness.sent().is_empty());
+}
+
+// --- privacy -----------------------------------------------------------------------------
+
+#[test]
+fn a_crash_report_carries_no_finding_and_no_file_name() {
+    let harness = Harness::new();
+    harness.checked(noise("strong"));
+    use_checked(&harness.state, &harness.plan().plan_id).unwrap();
+    running_job(&harness, "mps");
+    let report = crate::crash_reports::CrashReport::new("host", "a crash").with_job(&harness.state);
+    let text = serde_json::to_string(&report).unwrap();
+    for private in [
+        "IMG_0412",
+        "strong",
+        "severity",
+        "6400",
+        "autopilot",
+        "noise",
+    ] {
+        assert!(!text.contains(private), "{private} in {text}");
+    }
+}
+
+#[test]
+fn the_suggestions_switch_is_a_host_preference_a_window_save_keeps() {
+    let harness = Harness::new();
+    let mut from_window = lock(&harness.state.settings).unwrap().clone();
+    from_window.suggestions = false;
+    crate::commands::save_settings_checked(&harness.state, from_window).unwrap();
+    assert!(lock(&harness.state.settings).unwrap().suggestions);
+    crate::commands::apply_preference(&harness.state, "suggestions", &json!(false)).unwrap();
+    assert!(!crate::settings::load(&harness.state.paths).0.suggestions);
+    assert!(
+        crate::commands::apply_preference(&harness.state, "suggestions", &json!("on")).is_err()
+    );
+}
