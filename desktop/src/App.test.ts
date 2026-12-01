@@ -17394,3 +17394,75 @@ describe('Format limits', () => {
     expect(webp.textContent).toBe('WebP · up to 16383 px');
   });
 });
+
+describe('Bit depth', () => {
+  const lock = 'Not available with 10-bit output.';
+
+  function clip(extra: Partial<UiSettings> = {}) {
+    const snapshot = readySnapshot([{ ...video('clip', true), width: 1920, height: 1080 }]);
+    snapshot.engine!.features.push('video_high_depth_sdr');
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'hat_s_x4',
+      output_scale: 2,
+      video_interpolation: 'off',
+      ...extra,
+    });
+    return snapshot;
+  }
+  const last = () => api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings;
+
+  it('10-bit writes video_bit_depth 10, locks the three rows and joins the Output line', async () => {
+    const user = await mountWith(clip());
+    const sheet = await openOutputSheet(user);
+    await user.click(within(sheet).getByRole('radio', { name: '10-bit' }));
+    await waitFor(() => expect(last().video_bit_depth).toBe(10));
+    // De-flicker and Colour are off with it.
+    for (const name of ['De-flicker', 'Colour']) {
+      const box = screen.getByRole('checkbox', { name }) as HTMLInputElement;
+      await waitFor(() => expect(box.disabled, name).toBe(true));
+      expect(box.closest('.fix-row')?.getAttribute('title'), name).toBe(lock);
+    }
+    // So are the Frames choices that add frames.
+    const frames = screen.getByRole('combobox', { name: 'Frames' }) as HTMLSelectElement;
+    expect(frames.getAttribute('title')).toBe(lock);
+    const add = Array.from(frames.options).filter((option) => option.value !== 'off');
+    expect(add.length).toBeGreaterThan(0);
+    expect(add.every((option) => option.disabled)).toBe(true);
+    expect(frames.options[0].disabled).toBe(false);
+    expect(document.querySelector('.foot-output')?.textContent).toContain('10-bit');
+  });
+
+  it('choosing H.264 afterwards writes 8 in the same update', async () => {
+    const user = await mountWith(clip({ video_bit_depth: 10, video_codec: 'hevc' }));
+    const sheet = await openOutputSheet(user);
+    await user.selectOptions(within(sheet).getByLabelText('Video format'), 'h264');
+    await waitFor(() => expect(last().video_codec).toBe('h264'));
+    expect(last().video_bit_depth).toBe(8);
+    expect(
+      (within(sheet).getByRole('radio', { name: '10-bit' }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it('De-flicker on disables 10-bit with the reason', async () => {
+    const user = await mountWith(clip({ deflicker: true }));
+    const sheet = await openOutputSheet(user);
+    const ten = within(sheet).getByRole('radio', { name: '10-bit' }) as HTMLButtonElement;
+    expect(ten.disabled).toBe(true);
+    expect(ten.getAttribute('title')).toBe(
+      'Turn off De-flicker first: it works on 8-bit pictures.',
+    );
+  });
+
+  it('is not there without the engine feature', async () => {
+    const snapshot = clip();
+    snapshot.engine!.features = snapshot.engine!.features.filter(
+      (feature) => feature !== 'video_high_depth_sdr',
+    );
+    const user = await mountWith(snapshot);
+    const sheet = await openOutputSheet(user);
+    expect(within(sheet).queryByRole('radiogroup', { name: 'Bit depth' })).toBeNull();
+  });
+});

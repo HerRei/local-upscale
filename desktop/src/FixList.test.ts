@@ -327,4 +327,43 @@ describe('FixList', () => {
       expect(screen.getByRole('tooltip').textContent).not.toContain('Temporal denoise');
     });
   });
+
+  describe('with 10-bit output', () => {
+    const lock = 'Not available with 10-bit output.';
+
+    it('De-flicker and Colour are disabled with their reason, and the others are not', () => {
+      render(FixList, { ...props('video', { task: 'video' }, []), highDepth: true });
+      for (const name of ['De-flicker', 'Colour']) {
+        const box = screen.getByRole('checkbox', { name }) as HTMLInputElement;
+        expect(box.disabled, name).toBe(true);
+        expect(box.closest('.fix-row')?.getAttribute('title'), name).toBe(lock);
+      }
+      for (const name of ['Blur', 'Noise']) {
+        expect((screen.getByRole('checkbox', { name }) as HTMLInputElement).disabled, name).toBe(
+          false,
+        );
+      }
+    });
+
+    it('a ticked one can still be unticked', async () => {
+      const user = userEvent.setup();
+      const start = {
+        ...props('video', { task: 'video', deflicker: true }, []),
+        highDepth: true,
+      };
+      render(FixList, start);
+      const box = screen.getByRole('checkbox', { name: 'De-flicker' }) as HTMLInputElement;
+      expect(box.checked).toBe(true);
+      expect(box.disabled).toBe(false);
+      await user.click(box);
+      expect(start.updateSettings).toHaveBeenLastCalledWith({ deflicker: false });
+    });
+
+    it('is no lock without 10-bit', () => {
+      render(FixList, props('video', { task: 'video' }, []));
+      expect(
+        (screen.getByRole('checkbox', { name: 'De-flicker' }) as HTMLInputElement).disabled,
+      ).toBe(false);
+    });
+  });
 });

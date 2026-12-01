@@ -50,6 +50,7 @@ interface Variant {
   selectedMedia?: MediaItem;
   preservingHdr?: boolean;
   rawQueued?: boolean;
+  features?: string[];
   expected: string[];
 }
 
@@ -84,6 +85,13 @@ const variants: Variant[] = [
     expected: ['Format', ...TAIL],
   },
   {
+    name: 'video with the 10-bit row',
+    settings: { task: 'video' },
+    capabilities: mac,
+    features: ['video_high_depth_sdr'],
+    expected: [...VIDEO],
+  },
+  {
     name: 'video on a Mac with audio cleanup',
     settings: { task: 'video', video_clean_audio: true },
     capabilities: mac,
@@ -111,6 +119,7 @@ function mountVariant(variant: Variant, disabled = false): HTMLElement {
     settings: { ...snapshot.settings, ...variant.settings },
     selectedMedia: variant.selectedMedia,
     rawQueued: variant.rawQueued ?? false,
+    features: variant.features ?? [],
     capabilities: variant.capabilities,
     usingTemporalVideo: false,
     preservingHdr: variant.preservingHdr ?? false,
@@ -184,8 +193,9 @@ describe('the wording of the help tips in OutputSheet', () => {
     expect(texts.size).toBeGreaterThanOrEqual(7);
     for (const [text, id] of texts) {
       const words = text.trim().split(/\s+/).length;
-      // The Format tip also explains DNG, which the other tips have no counterpart to.
-      expect(words, text).toBeLessThanOrEqual(id === 'help-format' ? 75 : 46);
+      // The Format tip also explains DNG, and the Bit depth tip says what 10-bit costs and locks.
+      const limit = id === 'help-format' ? 75 : id === 'help-bit-depth' ? 58 : 46;
+      expect(words, text).toBeLessThanOrEqual(limit);
       expect(text, text).not.toMatch(/!|\b(simply|just|easily)\b/i);
       // The metadata tip says "colour profile" to match the sheet's British spelling.
       expect(text, text).not.toMatch(/colour(?! profile)/);

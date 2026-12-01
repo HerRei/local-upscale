@@ -109,6 +109,8 @@ export function outputSummary(
     steps?: readonly StepDefinition[];
     /** The open photo's name: DNG is saved as a 16-bit TIFF for a photo that is not a RAW. */
     photoName?: string;
+    /** The video is written in 10-bit SDR (the Bit depth row is on and pressed). */
+    highDepth?: boolean;
   } = {},
 ): string {
   const folder = options.includeFolder === false ? '' : outputFolderName(settings.output_directory);
@@ -125,7 +127,8 @@ export function outputSummary(
         : settings.video_clean_audio
           ? 'sound cleaned'
           : '';
-    return [container, codecName, hdr, crf, audio, folder].filter(Boolean).join(' · ');
+    const depth = options.highDepth && !options.preservingHdr ? '10-bit' : '';
+    return [container, codecName, depth, hdr, crf, audio, folder].filter(Boolean).join(' · ');
   }
   // A step that sets the alpha saves in a format that keeps it, as the start input does.
   const saved = savedPhotoFormat(settings, options.steps);

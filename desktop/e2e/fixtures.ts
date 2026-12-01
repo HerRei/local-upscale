@@ -1,6 +1,12 @@
 import type { Scenario } from './fake-host';
 
-const FEATURES = ['image_multi_fix', 'video_interpolation', 'image_dehalo', 'image_sharpen'];
+const FEATURES = [
+  'image_multi_fix',
+  'video_interpolation',
+  'image_dehalo',
+  'image_sharpen',
+  'video_high_depth_sdr',
+];
 const QUICK = 'localsr_quick_x4_v1';
 
 /** One photo, Quick upscale selected, no worker (the app's browser preview). */

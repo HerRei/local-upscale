@@ -36,7 +36,7 @@
     type EnhancePanelView,
   } from './lib/enhancePanel';
   import { formatEta } from './lib/eta-display';
-  import { isRawName } from './lib/outputFormats';
+  import { bitDepthState, highDepthLock, isRawName } from './lib/outputFormats';
   import { formatBytes, formatDuration } from './lib/format';
   import {
     choosePresetModel,
@@ -215,17 +215,26 @@
   // DNG is for camera RAW photos: the open photo's name says what the line reads.
   $: photoName = selectedMedia?.kind === 'image' ? selectedMedia.name : undefined;
   $: rawQueued = snapshot.media.some((media) => media.kind === 'image' && isRawName(media.name));
+  // 10-bit SDR: De-flicker, Colour and added frames are off, and the Output line says so.
+  $: bitContext = { features: engineFeatures, usingTemporalVideo, preservingHdr };
+  $: highDepth = highDepthLock(settings, bitContext);
+  $: tenBit = (() => {
+    const state = bitDepthState(settings, bitContext);
+    return state.shown && state.value === 10;
+  })();
   $: outputLineText = outputSummary(settings, {
     preservingHdr,
     audioDisabled,
     slowMotion,
     photoName,
+    highDepth: tenBit,
   });
   $: outputLineTitle = outputTitle(settings, {
     preservingHdr,
     audioDisabled,
     slowMotion,
     photoName,
+    highDepth: tenBit,
   });
   $: engineFeatures = snapshot.engine?.features ?? [];
   $: cutoutModel = backgroundModel(snapshot.catalog.models);
@@ -934,6 +943,7 @@
                 {settings}
                 mediaKind={settings.task === 'video' ? 'video' : 'image'}
                 features={snapshot.engine?.features ?? []}
+                {highDepth}
                 {plan}
                 models={snapshot.catalog.models}
                 {downloadMap}
@@ -1190,7 +1200,9 @@
                     ? 'Not available while HDR is preserved.'
                     : !interpolationSupported
                       ? 'This engine cannot add frames.'
-                      : undefined}
+                      : highDepth
+                        ? 'Not available with 10-bit output.'
+                        : undefined}
                   value={(settings.video_interpolation ?? 'off') === 'off'
                     ? 'off'
                     : slowMotion
@@ -1221,6 +1233,7 @@
                         : 'Add frames before upscaling (slower)'}
                       >{#each ['x2', 'x4', 'fps60', 'fps120'] as target}<option
                           value={`${target}:${order}`}
+                          disabled={highDepth}
                           >{frameLabel(
                             target as Exclude<InterpolationTarget, 'off'>,
                             baseFps,
@@ -1230,7 +1243,8 @@
                       label="Slow motion (no sound)"
                       >{#each [2, 4].filter((factor) => slowSupported || settings.video_interpolation === `x${factor}`) as factor}<option
                           value={`slow:x${factor}`}
-                          disabled={!slowSupported}>{slowLabel(factor as 2 | 4)}</option
+                          disabled={!slowSupported || highDepth}
+                          >{slowLabel(factor as 2 | 4)}</option
                         >{/each}</optgroup
                     >{/if}</select
                 >
@@ -1623,6 +1637,8 @@
             {settings}
             {selectedMedia}
             {rawQueued}
+            features={engineFeatures}
+            {radioGroupKeydown}
             capabilities={snapshot.capabilities}
             {usingTemporalVideo}
             {preservingHdr}

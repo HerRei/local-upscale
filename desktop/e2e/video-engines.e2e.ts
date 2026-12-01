@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, openUpscalerLibrary as openFromRow, showPane } from './app';
 import { hostCalls, type Scenario } from './fake-host';
+import { video as videoScenario } from './fixtures';
 
 // A 16 GB Apple silicon Mac whose worker runs both Labs video engines.
 const mac: Scenario = {
@@ -223,4 +224,73 @@ test('in Photo upscale the library shows no video rows in For this job', async (
   const library = await openUpscalerLibrary(page);
   await expect(library.getByText('Several frames at once · Labs')).toHaveCount(0);
   await expect(library.getByRole('button', { name: /^FlashVSR v1\.1 — Labs/ })).toHaveCount(0);
+});
+
+test.describe('Bit depth', () => {
+  const sheetRow = (page: Page) => page.getByRole('radiogroup', { name: 'Bit depth' });
+
+  test('10-bit locks De-flicker, Colour and the added frames, and the Output line says it', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...videoScenario,
+      worker: 'ready',
+      settings: { ...videoScenario.settings, video_interpolation: 'off' },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    await expect(sheetRow(page).getByRole('radio', { name: '8-bit' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    await sheetRow(page).getByRole('radio', { name: '10-bit' }).click();
+    await expect(sheetRow(page).getByRole('radio', { name: '10-bit' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { video_bit_depth: number };
+    };
+    expect(saved.settings.video_bit_depth).toBe(10);
+    await page.keyboard.press('Escape');
+    const fix = page.getByRole('group', { name: 'Fix' });
+    for (const name of ['De-flicker', 'Colour']) {
+      const box = fix.getByRole('checkbox', { name, exact: true });
+      await expect(box).toBeDisabled();
+      await expect(box.locator('../..')).toHaveAttribute(
+        'title',
+        'Not available with 10-bit output.',
+      );
+    }
+    await expect(page.locator('#frame-rate')).toHaveAttribute(
+      'title',
+      'Not available with 10-bit output.',
+    );
+    await expect(page.locator('#frame-rate option[value="x2:after_upscale"]')).toBeDisabled();
+    await expect(page.locator('.foot-output')).toContainText('10-bit');
+  });
+
+  test('H.264 afterwards goes back to 8-bit in the same save', async ({ page }) => {
+    await openApp(page, {
+      ...videoScenario,
+      worker: 'ready',
+      settings: { ...videoScenario.settings, video_interpolation: 'off', video_bit_depth: 10 },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.foot-output').click();
+    await page.locator('#video-codec').selectOption('h264');
+    const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+      settings: { video_codec: string; video_bit_depth: number };
+    };
+    expect(saved.settings.video_codec).toBe('h264');
+    expect(saved.settings.video_bit_depth).toBe(8);
+    const ten = sheetRow(page).getByRole('radio', { name: '10-bit' });
+    await expect(ten).toBeDisabled();
+    await expect(ten).toHaveAttribute(
+      'title',
+      'H.264 is written in 8-bit here. Choose HEVC, AV1, VP9 or FFV1.',
+    );
+  });
 });

@@ -2,15 +2,19 @@ import { describe, expect, it } from 'vitest';
 
 import { demoSnapshot } from './demo';
 import {
+  bitDepthState,
   codecsForContainer,
   containerChoices,
   containerPatch,
   codecPatch,
+  highDepthBlocks,
+  HIGH_DEPTH_FEATURE,
+  highDepthLock,
   imageFormatChoices,
   isRawName,
   imageQualityName,
 } from './outputFormats';
-import type { CapabilityInfo } from './types';
+import type { CapabilityInfo, UiSettings } from './types';
 
 const base = demoSnapshot().capabilities;
 const mac: CapabilityInfo = {
@@ -202,5 +206,160 @@ describe('video containers and codecs', () => {
     expect(codecPatch('ffv1')).toEqual({ video_codec: 'ffv1', video_container: 'mkv' });
     expect(codecPatch('prores')).toEqual({ video_codec: 'prores', video_container: 'mov' });
     expect(codecPatch('hevc')).toEqual({ video_codec: 'hevc' });
+  });
+});
+
+describe('Bit depth', () => {
+  const settings = (patch: Partial<UiSettings> = {}): UiSettings =>
+    ({
+      ...demoSnapshot().settings,
+      task: 'video',
+      video_container: 'mp4',
+      video_codec: 'av1',
+      video_bit_depth: 8,
+      deflicker: false,
+      video_interpolation: 'off',
+      fix_stages: [],
+      step_stages: [],
+      ...patch,
+    }) as UiSettings;
+  const context = (
+    extra: Partial<{ usingTemporalVideo: boolean; preservingHdr: boolean }> = {},
+  ) => ({
+    features: [HIGH_DEPTH_FEATURE],
+    usingTemporalVideo: false,
+    preservingHdr: false,
+    ...extra,
+  });
+
+  it('the feature of the engine is one constant', () => {
+    expect(HIGH_DEPTH_FEATURE).toBe('video_high_depth_sdr');
+  });
+
+  it('is shown for a frame-by-frame SDR video with the feature, on 8-bit', () => {
+    expect(bitDepthState(settings(), context())).toEqual({
+      shown: true,
+      value: 8,
+      disabled: null,
+    });
+    expect(bitDepthState(settings({ video_bit_depth: 10 }), context())).toEqual({
+      shown: true,
+      value: 10,
+      disabled: null,
+    });
+  });
+
+  it('is hidden for a temporal video model, with HDR preserved, without the feature, for a photo', () => {
+    expect(bitDepthState(settings(), context({ usingTemporalVideo: true })).shown).toBe(false);
+    expect(bitDepthState(settings(), context({ preservingHdr: true })).shown).toBe(false);
+    expect(bitDepthState(settings(), { ...context(), features: [] }).shown).toBe(false);
+    expect(bitDepthState(settings({ task: 'upscale' }), context()).shown).toBe(false);
+  });
+
+  it('is hidden for an image sequence', () => {
+    expect(
+      bitDepthState(settings({ video_container: 'sequence', video_codec: 'png16' }), context())
+        .shown,
+    ).toBe(false);
+  });
+
+  it('H.264 disables 10-bit with its reason', () => {
+    expect(bitDepthState(settings({ video_codec: 'h264' }), context())).toEqual({
+      shown: true,
+      value: 8,
+      disabled: {
+        segment: 10,
+        reason: 'H.264 is written in 8-bit here. Choose HEVC, AV1, VP9 or FFV1.',
+      },
+    });
+  });
+
+  it('Apple ProRes 422 disables 10-bit and points to ProRes 422 HQ', () => {
+    expect(
+      bitDepthState(settings({ video_container: 'mov', video_codec: 'prores' }), context())
+        .disabled,
+    ).toEqual({
+      segment: 10,
+      reason: 'Apple ProRes 422 is written in 8-bit here. Choose ProRes 422 HQ.',
+    });
+  });
+
+  it('ProRes 422 HQ presses 10-bit and disables 8-bit', () => {
+    expect(
+      bitDepthState(settings({ video_container: 'mov', video_codec: 'prores_hq' }), context()),
+    ).toEqual({
+      shown: true,
+      value: 10,
+      disabled: { segment: 8, reason: 'ProRes 422 HQ is always 10-bit.' },
+    });
+  });
+
+  it('SDR to HDR presses 10-bit and disables 8-bit', () => {
+    const hdr = settings({
+      step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }],
+    });
+    expect(bitDepthState(hdr, context())).toEqual({
+      shown: true,
+      value: 10,
+      disabled: { segment: 8, reason: 'HDR video is always 10-bit.' },
+    });
+  });
+
+  it('De-flicker, added frames and Colour disable 10-bit, naming only the ones that are on', () => {
+    const reason = (patch: Partial<UiSettings>) =>
+      bitDepthState(settings(patch), context()).disabled;
+    expect(reason({ deflicker: true })).toEqual({
+      segment: 10,
+      reason: 'Turn off De-flicker first: it works on 8-bit pictures.',
+    });
+    expect(reason({ video_interpolation: 'x2' })?.reason).toBe(
+      'Turn off added frames first: they work on 8-bit pictures.',
+    );
+    expect(
+      reason({ fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }] })?.reason,
+    ).toBe('Turn off Colour first: it works on 8-bit pictures.');
+    expect(reason({ deflicker: true, video_interpolation: 'fps60' })?.reason).toBe(
+      'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
+    );
+    expect(
+      reason({
+        deflicker: true,
+        video_interpolation: 'x2',
+        fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }],
+      })?.reason,
+    ).toBe('Turn off De-flicker, added frames and Colour first: they work on 8-bit pictures.');
+    expect(highDepthBlocks(settings())).toEqual([]);
+  });
+
+  it('a stored 10-bit with one of them on stays pressed and can be turned back', () => {
+    const state = bitDepthState(settings({ video_bit_depth: 10, deflicker: true }), context());
+    expect(state.value).toBe(10);
+    expect(state.disabled).toBeNull();
+  });
+
+  it('10-bit locks De-flicker, Colour and added frames, and 8-bit does not', () => {
+    expect(highDepthLock(settings({ video_bit_depth: 10 }), context())).toBe(true);
+    expect(highDepthLock(settings(), context())).toBe(false);
+    expect(
+      highDepthLock(settings({ video_container: 'mov', video_codec: 'prores_hq' }), context()),
+    ).toBe(true);
+    // A stored 10-bit the engine cannot show is not a lock: nothing could unlock it.
+    expect(highDepthLock(settings({ video_bit_depth: 10 }), { ...context(), features: [] })).toBe(
+      false,
+    );
+    expect(highDepthLock(settings({ video_bit_depth: 10 }), context({ preservingHdr: true }))).toBe(
+      false,
+    );
+  });
+
+  it('choosing H.264 or ProRes 422 afterwards writes 8 in the same update', () => {
+    expect(codecPatch('h264', 10)).toEqual({ video_codec: 'h264', video_bit_depth: 8 });
+    expect(codecPatch('prores', 10)).toEqual({
+      video_codec: 'prores',
+      video_container: 'mov',
+      video_bit_depth: 8,
+    });
+    expect(codecPatch('h264', 8)).toEqual({ video_codec: 'h264' });
+    expect(codecPatch('hevc', 10)).toEqual({ video_codec: 'hevc' });
   });
 });

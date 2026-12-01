@@ -5,6 +5,7 @@
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
   import { formatOptionLimit, resultEdge } from './lib/targetSize';
   import {
+    bitDepthState,
     codecPatch,
     codecsForContainer,
     containerChoices,
@@ -24,6 +25,10 @@
   export let selectedMedia: MediaItem | undefined = undefined;
   /** A camera RAW photo is in the queue: DNG is a format for it. */
   export let rawQueued = false;
+  /** `engine.features`: 10-bit SDR export is on offer when it lists it. */
+  export let features: readonly string[] = [];
+  /** Arrow keys between the segments of a row (the panel's own handler). */
+  export let radioGroupKeydown: (event: KeyboardEvent) => void = () => undefined;
   export let capabilities: CapabilityInfo;
   export let usingTemporalVideo = false;
   export let preservingHdr = false;
@@ -72,6 +77,7 @@
   $: qualityName = imageQualityName(savedFormat);
   $: containers = containerChoices(capabilities, settings.video_container);
   $: codecs = codecsForContainer(settings.video_container ?? 'mp4');
+  $: bitDepth = bitDepthState(settings, { features, usingTemporalVideo, preservingHdr });
 
   $: colourOutputTip = selectedMedia?.hdr_format
     ? [
@@ -104,7 +110,7 @@
   }
 
   function chooseCodec(value: VideoCodec): void {
-    updateSettings(codecPatch(value));
+    updateSettings(codecPatch(value, settings.video_bit_depth === 10 ? 10 : 8));
   }
 
   function chooseContainer(value: UiSettings['video_container']): void {
@@ -208,6 +214,31 @@
         >{#each codecs as value}<option {value}>{codecLabel(value)}</option>{/each}</select
       >
     </div>
+    {#if bitDepth.shown}
+      <div class="field-row">
+        <span class="label-with-tip"
+          ><span class="field-label" id="bit-depth-label">Bit depth</span><HelpTip
+            label="Bit depth"
+            text="10-bit keeps smoother gradients in skies and shadows and is what an editing program expects from an intermediate. The video is worked on in full precision, which takes more memory and time. It needs AV1, VP9, FFV1 or HEVC. De-flicker, added frames and Colour work on 8-bit pictures and are off with it."
+          /></span
+        >
+        <div class="seg-inline" role="radiogroup" aria-labelledby="bit-depth-label">
+          {#each [8, 10] as const as depth (depth)}
+            {@const blocked = bitDepth.disabled?.segment === depth}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={bitDepth.value === depth}
+              class:active={bitDepth.value === depth}
+              disabled={disabled || blocked}
+              title={blocked ? bitDepth.disabled?.reason : undefined}
+              on:keydown={radioGroupKeydown}
+              on:click={() => updateSettings({ video_bit_depth: depth })}>{depth}-bit</button
+            >
+          {/each}
+        </div>
+      </div>
+    {/if}
     {#if codec === 'prores'}
       <p class="model-description">
         Apple ProRes 422 is written by {system?.label}'s own encoder into MOV. It is made for

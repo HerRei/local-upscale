@@ -107,6 +107,8 @@
   export let repairDownload = false;
   export let paintRepair: EnhancePanelActions['paintRepair'] = () => {};
   export let moreOpen = false;
+  /** The video is written in 10-bit: De-flicker and Colour work on 8-bit pictures and are off. */
+  export let highDepth = false;
   /** A model chosen in a row's list for this job (a pick, nothing saved). */
   export let pickFixModel: EnhancePanelActions['pickFixModel'] = () => {};
   /** The model Quick or Best uses for a fix here, with the saved pins. */
@@ -271,7 +273,18 @@
     return field ? Boolean(currentSettings[field]) : false;
   }
 
+  /** De-flicker and Colour of a video, which 10-bit output turns off (a ticked one can still go). */
+  function lockedByDepth(row: FixRow, ticked: boolean): boolean {
+    return (
+      highDepth &&
+      !ticked &&
+      mediaKind === 'video' &&
+      (row.id === 'deflicker' || row.id === 'colour')
+    );
+  }
+
   function isRowDisabled(row: FixRow, hdrPreserved: boolean, ticked: boolean): boolean {
+    if (lockedByDepth(row, ticked)) return true;
     // A stored step stays tickable off, so it can still be removed.
     if (row.id === LOWLIGHT_STEP) return !ticked && !lowFits;
     if (row.id === DEREFLECT_STEP) return !ticked && !reflectionFits;
@@ -282,6 +295,7 @@
   }
 
   function rowTitle(row: FixRow, hdrPreserved: boolean, ticked: boolean): string {
+    if (lockedByDepth(row, ticked)) return 'Not available with 10-bit output.';
     if (row.id === DEREFLECT_STEP) {
       if (!reflectionFits) {
         return `Not available on ${reflectionNeed.where}: Reflections needs ${reflectionNeed.need}.`;

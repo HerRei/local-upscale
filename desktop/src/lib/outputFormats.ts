@@ -140,9 +140,130 @@ export function containerPatch(container: VideoContainer, codec: VideoCodec): Pa
     : { video_container: container };
 }
 
-/** FFV1 is lossless and only fits MKV, ProRes only MOV; the others keep the container. */
-export function codecPatch(codec: VideoCodec): Partial<UiSettings> {
-  if (codec === 'ffv1') return { video_codec: codec, video_container: 'mkv' };
-  if (codec === 'prores') return { video_codec: codec, video_container: 'mov' };
-  return { video_codec: codec };
+/**
+ * FFV1 is lossless and only fits MKV, ProRes only MOV; the others keep the container. With
+ * 10-bit on, H.264 and Apple ProRes 422 are written in 8-bit: choosing one writes 8 in the same
+ * update, as the host refuses the pair.
+ */
+export function codecPatch(codec: VideoCodec, bitDepth: 8 | 10 = 8): Partial<UiSettings> {
+  const eight = bitDepth === 10 && (codec === 'h264' || codec === 'prores');
+  const patch: Partial<UiSettings> =
+    codec === 'ffv1'
+      ? { video_codec: codec, video_container: 'mkv' }
+      : codec === 'prores'
+        ? { video_codec: codec, video_container: 'mov' }
+        : { video_codec: codec };
+  return eight ? { ...patch, video_bit_depth: 8 } : patch;
+}
+
+/** The engine lists 10-bit SDR export (`server.py`; the host names it for the window, H3). */
+export const HIGH_DEPTH_FEATURE = 'video_high_depth_sdr';
+
+/** The things that work on 8-bit pictures and so cannot be on with 10-bit output. */
+export function highDepthBlocks(
+  settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages'>,
+): string[] {
+  return [
+    ...(settings.deflicker ? ['De-flicker'] : []),
+    ...((settings.video_interpolation ?? 'off') !== 'off' ? ['added frames'] : []),
+    ...(settings.fix_stages.some((stage) => stage.fix === 'colour') ? ['Colour'] : []),
+  ];
+}
+
+export interface BitDepthContext {
+  /** `engine.features`. */
+  features: readonly string[];
+  usingTemporalVideo: boolean;
+  preservingHdr: boolean;
+}
+
+export interface BitDepthState {
+  /** The row is on offer. */
+  shown: boolean;
+  /** The segment that reads pressed. */
+  value: 8 | 10;
+  /** The segment that cannot be pressed, and why. */
+  disabled: { segment: 8 | 10; reason: string } | null;
+}
+
+function turnOffReason(blocks: readonly string[]): string {
+  const list =
+    blocks.length > 1 ? `${blocks.slice(0, -1).join(', ')} and ${blocks.at(-1)}` : blocks[0];
+  const plural = blocks.length > 1 || blocks[0] === 'added frames';
+  return `Turn off ${list} first: ${plural ? 'they work' : 'it works'} on 8-bit pictures.`;
+}
+
+/**
+ * The Bit depth row of the Output sheet: whether it is offered, which segment is pressed and
+ * which cannot be, with the reason (docs/design/gui-wave2.md, Bit depth states).
+ */
+export function bitDepthState(settings: UiSettings, context: BitDepthContext): BitDepthState {
+  const hidden: BitDepthState = { shown: false, value: 8, disabled: null };
+  if (
+    settings.task !== 'video' ||
+    !context.features.includes(HIGH_DEPTH_FEATURE) ||
+    context.usingTemporalVideo ||
+    context.preservingHdr ||
+    settings.video_container === 'sequence'
+  ) {
+    return hidden;
+  }
+  const codec = settings.video_codec ?? 'auto';
+  if ((settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr')) {
+    return {
+      shown: true,
+      value: 10,
+      disabled: { segment: 8, reason: 'HDR video is always 10-bit.' },
+    };
+  }
+  if (codec === 'prores_hq') {
+    return {
+      shown: true,
+      value: 10,
+      disabled: { segment: 8, reason: 'ProRes 422 HQ is always 10-bit.' },
+    };
+  }
+  if (codec === 'h264') {
+    return {
+      shown: true,
+      value: 8,
+      disabled: {
+        segment: 10,
+        reason: 'H.264 is written in 8-bit here. Choose HEVC, AV1, VP9 or FFV1.',
+      },
+    };
+  }
+  if (codec === 'prores') {
+    return {
+      shown: true,
+      value: 8,
+      disabled: {
+        segment: 10,
+        reason: 'Apple ProRes 422 is written in 8-bit here. Choose ProRes 422 HQ.',
+      },
+    };
+  }
+  const value = settings.video_bit_depth === 10 ? 10 : 8;
+  const blocks = highDepthBlocks(settings);
+  // A stored 10-bit with one of them on stays pressed: 8-bit is the way back.
+  return {
+    shown: true,
+    value,
+    disabled:
+      value === 8 && blocks.length > 0 ? { segment: 10, reason: turnOffReason(blocks) } : null,
+  };
+}
+
+/**
+ * The output is high-bit-depth, so De-flicker, Colour and added frames are off: a shown 10-bit
+ * row at 10, or ProRes 422 HQ. A stored 10-bit that the row does not show is no lock, as
+ * nothing could unlock it.
+ */
+export function highDepthLock(settings: UiSettings, context: BitDepthContext): boolean {
+  if (settings.task !== 'video' || context.usingTemporalVideo || context.preservingHdr) {
+    return false;
+  }
+  if (settings.video_codec === 'prores_hq') return true;
+  const state = bitDepthState(settings, context);
+  return state.shown && state.value === 10;
 }

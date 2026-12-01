@@ -36,6 +36,7 @@ function renderSheet(
     onOpenFfmpegSettings: () => void;
     selectedMedia: ReturnType<typeof demoSnapshot>['media'][number];
     rawQueued: boolean;
+    features: string[];
     usingTemporalVideo: boolean;
     preservingHdr: boolean;
     hdrPreservationAvailable: boolean;
@@ -53,6 +54,7 @@ function renderSheet(
     settings: fullSettings,
     selectedMedia: extra.selectedMedia,
     rawQueued: extra.rawQueued ?? false,
+    features: extra.features ?? [],
     capabilities,
     usingTemporalVideo: extra.usingTemporalVideo ?? false,
     preservingHdr: extra.preservingHdr ?? false,
@@ -372,6 +374,144 @@ describe('MOV video output', () => {
     renderSheet({ task: 'video', video_container: 'mp4', video_codec: 'av1' }, base);
     expect(options('Container')).toEqual(['mp4', 'mkv']);
     expect(options('Video format')).not.toContain('prores');
+  });
+});
+
+describe('Bit depth row', () => {
+  const FEATURES = ['video_high_depth_sdr'];
+  const video = (patch: Partial<UiSettings> = {}) => ({
+    task: 'video' as const,
+    video_container: 'mp4' as const,
+    video_codec: 'av1' as const,
+    video_bit_depth: 8 as const,
+    deflicker: false,
+    video_interpolation: 'off' as const,
+    fix_stages: [],
+    step_stages: [],
+    ...patch,
+  });
+  const row = () => screen.queryByRole('radiogroup', { name: 'Bit depth' });
+  const segment = (name: string) => screen.getByRole('radio', { name }) as HTMLButtonElement;
+
+  it('is hidden without the engine feature', () => {
+    renderSheet(video(), mac);
+    expect(row()).toBeNull();
+  });
+
+  it('sits after Video format and before the quality, with 8-bit pressed', () => {
+    renderSheet(video(), mac, { features: FEATURES });
+    expect(row()).toBeTruthy();
+    expect(segment('8-bit').getAttribute('aria-checked')).toBe('true');
+    expect(segment('10-bit').getAttribute('aria-checked')).toBe('false');
+    expect(segment('10-bit').disabled).toBe(false);
+    const codecField = screen.getByLabelText('Video format');
+    const crf = document.getElementById('crf')!;
+    expect(
+      codecField.compareDocumentPosition(row()!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(row()!.compareDocumentPosition(crf) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(document.getElementById('help-bit-depth')?.textContent).toBe(
+      '10-bit keeps smoother gradients in skies and shadows and is what an editing program expects from an intermediate. The video is worked on in full precision, which takes more memory and time. It needs AV1, VP9, FFV1 or HEVC. De-flicker, added frames and Colour work on 8-bit pictures and are off with it.',
+    );
+  });
+
+  it('10-bit writes video_bit_depth 10, and 8-bit writes 8', async () => {
+    const update = renderSheet(video(), mac, { features: FEATURES });
+    await fireEvent.click(segment('10-bit'));
+    expect(update).toHaveBeenLastCalledWith({ video_bit_depth: 10 });
+    cleanup();
+    const back = renderSheet(video({ video_bit_depth: 10 }), mac, { features: FEATURES });
+    expect(segment('10-bit').getAttribute('aria-checked')).toBe('true');
+    await fireEvent.click(segment('8-bit'));
+    expect(back).toHaveBeenLastCalledWith({ video_bit_depth: 8 });
+  });
+
+  it('H.264 disables 10-bit with its reason, and choosing it afterwards writes 8 in the same update', async () => {
+    renderSheet(video({ video_codec: 'h264' }), mac, { features: FEATURES });
+    expect(segment('10-bit').disabled).toBe(true);
+    expect(segment('10-bit').getAttribute('title')).toBe(
+      'H.264 is written in 8-bit here. Choose HEVC, AV1, VP9 or FFV1.',
+    );
+    cleanup();
+    const update = renderSheet(video({ video_bit_depth: 10, video_codec: 'hevc' }), mac, {
+      features: FEATURES,
+    });
+    await fireEvent.change(screen.getByLabelText('Video format'), { target: { value: 'h264' } });
+    expect(update).toHaveBeenLastCalledWith({ video_codec: 'h264', video_bit_depth: 8 });
+  });
+
+  it('Apple ProRes 422 disables 10-bit', () => {
+    renderSheet(video({ video_container: 'mov', video_codec: 'prores' }), mac, {
+      features: FEATURES,
+    });
+    expect(segment('10-bit').disabled).toBe(true);
+    expect(segment('10-bit').getAttribute('title')).toBe(
+      'Apple ProRes 422 is written in 8-bit here. Choose ProRes 422 HQ.',
+    );
+  });
+
+  it('ProRes 422 HQ presses 10-bit and disables 8-bit', () => {
+    renderSheet(video({ video_container: 'mov', video_codec: 'prores_hq' }), mac, {
+      features: FEATURES,
+    });
+    expect(segment('10-bit').getAttribute('aria-checked')).toBe('true');
+    expect(segment('8-bit').disabled).toBe(true);
+    expect(segment('8-bit').getAttribute('title')).toBe('ProRes 422 HQ is always 10-bit.');
+  });
+
+  it('SDR to HDR presses 10-bit and disables 8-bit', () => {
+    renderSheet(video({ step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq' } }] }), mac, {
+      features: FEATURES,
+    });
+    expect(segment('10-bit').getAttribute('aria-checked')).toBe('true');
+    expect(segment('8-bit').disabled).toBe(true);
+    expect(segment('8-bit').getAttribute('title')).toBe('HDR video is always 10-bit.');
+  });
+
+  it('De-flicker, added frames and Colour disable 10-bit, naming the ones that are on', () => {
+    renderSheet(video({ deflicker: true, video_interpolation: 'x2' }), mac, {
+      features: FEATURES,
+    });
+    expect(segment('10-bit').disabled).toBe(true);
+    expect(segment('10-bit').getAttribute('title')).toBe(
+      'Turn off De-flicker and added frames first: they work on 8-bit pictures.',
+    );
+  });
+
+  it('is hidden for a temporal video model, with HDR preserved and for an image sequence', () => {
+    renderSheet(video(), mac, { features: FEATURES, usingTemporalVideo: true });
+    expect(row()).toBeNull();
+    cleanup();
+    renderSheet(video(), mac, { features: FEATURES, preservingHdr: true });
+    expect(row()).toBeNull();
+    cleanup();
+    renderSheet(video({ video_container: 'sequence', video_codec: 'png16' }), mac, {
+      features: FEATURES,
+    });
+    expect(row()).toBeNull();
+  });
+
+  it('a photo has no Bit depth row', () => {
+    renderSheet({ task: 'upscale' }, mac, { features: FEATURES });
+    expect(row()).toBeNull();
+  });
+});
+
+describe('the Output line with 10-bit', () => {
+  const settings = {
+    ...demoSnapshot().settings,
+    task: 'video' as const,
+    video_container: 'mp4' as const,
+    video_codec: 'av1' as const,
+    video_crf: 18,
+    video_bit_depth: 10 as const,
+    output_directory: '/Users/hermes/Desktop',
+  };
+  it('adds 10-bit after the format when the row is on', () => {
+    expect(outputSummary(settings, { highDepth: true })).toBe(
+      'MP4 · AV1 · 10-bit · CRF 18 · Desktop',
+    );
+    expect(outputSummary(settings)).toBe('MP4 · AV1 · CRF 18 · Desktop');
   });
 });
 
