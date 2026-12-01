@@ -361,6 +361,23 @@ export interface TargetSizeSetting {
   ppi?: number | null;
 }
 
+/** The box of one found mark: left, top, right, bottom, kind and area (`found_marks.rs`). */
+export type FoundMark = [number, number, number, number, number, number];
+
+/** What a search for dust and scratches found (`find_marks`). */
+export interface FoundSummary {
+  /** How many marks the engine found. */
+  count: number;
+  /** The boxes of the marks, top to bottom, at most 5000. */
+  marks: FoundMark[];
+  seconds: number;
+  /** The photo's paint revision after the search. */
+  rev: number;
+  marks_per_megapixel: number;
+  /** So many for the photo's size that stars, glints, sand or small text are probably marked. */
+  many: boolean;
+}
+
 export interface Recipe {
   id: string;
   name: string;

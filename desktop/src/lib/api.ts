@@ -8,6 +8,8 @@ import type {
   EngineCatalogEntry,
   EngineDownloadStatus,
   FixKind,
+  FoundMark,
+  FoundSummary,
   IntegrationStatus,
   LaunchIntent,
   ModelMoveProgress,
@@ -146,6 +148,20 @@ export const addMedia = (paths: string[], replace: boolean): Promise<void> =>
 export const selectMedia = (id: string): Promise<void> => invoke('select_media', { id });
 export const removeMedia = (id: string): Promise<void> => invoke('remove_media', { id });
 export const clearMedia = (): Promise<void> => invoke('clear_media');
+/** Looks for the dust and scratches of a photo by itself; the marks are kept apart from the paint. */
+export const findMarks = (mediaId: string, sensitivity: number): Promise<FoundSummary> =>
+  invoke('find_marks', { mediaId, sensitivity });
+/** Stops the searches that run; each answers as failed with `Stopped.`. */
+export const cancelFindMarks = (): Promise<void> => invoke('cancel_find_marks');
+/** Takes the found marks off a photo and leaves the person's own paint. */
+export const clearFoundMarks = (mediaId: string): Promise<void> =>
+  invoke('clear_found_marks', { mediaId });
+/** The boxes of the marks found on a photo, top to bottom. */
+export const getFoundMarks = (mediaId: string): Promise<FoundMark[]> =>
+  invoke('get_found_marks', { mediaId });
+/** The found marks as a PNG data URL (white where a mark is), or null for a photo without. */
+export const getFoundMask = (mediaId: string): Promise<string | null> =>
+  invoke('get_found_mask', { mediaId });
 /** The strokes the host keeps for a photo under one painted step (`repair`, `remove`, an area). */
 export const getStepStrokes = (mediaId: string, step: string): Promise<RepairStroke[]> =>
   invoke('get_step_strokes', { mediaId, step });

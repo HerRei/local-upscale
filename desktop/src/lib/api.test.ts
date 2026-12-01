@@ -25,6 +25,11 @@ import {
   dismissLinuxMenuPrompt,
   exportBenchmark,
   importEngine,
+  cancelFindMarks,
+  clearFoundMarks,
+  findMarks,
+  getFoundMarks,
+  getFoundMask,
   getRepairStrokes,
   getStepStrokes,
   importImageSequence,
@@ -371,4 +376,23 @@ it('the repair wrappers are the step calls for repair', async () => {
     step: 'repair',
     strokes,
   });
+});
+
+it('looks for marks with a sensitivity, stops the search, clears and reads what was found', async () => {
+  const answer = { count: 2, marks: [], seconds: 1, rev: 2, marks_per_megapixel: 1, many: false };
+  invoke.mockResolvedValueOnce(answer);
+  expect(await findMarks('m1', 0.6)).toEqual(answer);
+  expect(invoke).toHaveBeenLastCalledWith('find_marks', { mediaId: 'm1', sensitivity: 0.6 });
+  invoke.mockResolvedValueOnce(undefined);
+  await cancelFindMarks();
+  expect(invoke).toHaveBeenLastCalledWith('cancel_find_marks');
+  invoke.mockResolvedValueOnce(undefined);
+  await clearFoundMarks('m1');
+  expect(invoke).toHaveBeenLastCalledWith('clear_found_marks', { mediaId: 'm1' });
+  invoke.mockResolvedValueOnce([[1, 2, 3, 4, 0, 9]]);
+  expect(await getFoundMarks('m1')).toEqual([[1, 2, 3, 4, 0, 9]]);
+  expect(invoke).toHaveBeenLastCalledWith('get_found_marks', { mediaId: 'm1' });
+  invoke.mockResolvedValueOnce(null);
+  expect(await getFoundMask('m1')).toBeNull();
+  expect(invoke).toHaveBeenLastCalledWith('get_found_mask', { mediaId: 'm1' });
 });
