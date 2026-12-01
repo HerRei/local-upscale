@@ -166,7 +166,12 @@ export interface PlanStage {
     | 'lowlight'
     | 'deinterlace'
     | 'stabilise'
-    | 'sdr_to_hdr';
+    | 'sdr_to_hdr'
+    | 'dehalo'
+    | 'sharpen'
+    | 'text'
+    | 'temporal_denoise'
+    | 'faces';
   /**
    * What the row's Change opens: the fix before the upscaler, the main model, or Faces.
    * Frame interpolation and audio cleanup are set directly and have no Change.
