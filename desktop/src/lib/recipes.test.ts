@@ -7,6 +7,7 @@ import {
   recipeSettingsPatch,
   sameFixStages,
 } from './recipes';
+import { recipeDetails, recipePlanLine } from './recipeList';
 import type { Recipe, UiSettings } from './types';
 
 describe('recipeFixStages and recipeMatches', () => {
@@ -40,7 +41,6 @@ describe('recipeFixStages and recipeMatches', () => {
       halo: 8,
       precision: 'fp32',
       safe_memory: false,
-      enable_face_model: false,
       fixes: ['noise'],
       fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
     };
@@ -328,7 +328,6 @@ describe('recipes with Kandinsky ImageSR', () => {
     halo: 8,
     precision: 'fp16',
     safe_memory: false,
-    enable_face_model: false,
     fixes: [],
     fix_stages: [],
     primary_params,
@@ -382,5 +381,52 @@ describe('recipes with Kandinsky ImageSR', () => {
         snapshot.catalog,
       ),
     ).toBe(true);
+  });
+});
+
+describe('a recipe saved with the old Faces step', () => {
+  // The old fused Faces stage left the window: what an older recipe stored for it is read and
+  // dropped, and the recipe still applies and runs without it.
+  const snapshot = demoSnapshot();
+  const old = {
+    id: 'portrait',
+    name: 'Portrait',
+    task: 'upscale',
+    quality: 'custom',
+    model_id: 'hat_s_x4',
+    output_scale: 4,
+    tile_size: 256,
+    halo: 32,
+    precision: 'fp32',
+    safe_memory: true,
+    enable_face_model: true,
+    face_fidelity: 70,
+    fixes: ['noise', 'faces'],
+    stages: [
+      { kind: 'restore', model_id: 'denoise_realplksr_1x', fix: 'noise' },
+      { kind: 'upscale', model_id: 'hat_s_x4' },
+      { kind: 'face_restore', model_id: 'a_face_model', fidelity: 0.7 },
+    ],
+  } as unknown as Recipe;
+
+  it('still loads and runs without it', () => {
+    const patch = recipeSettingsPatch(old, snapshot, snapshot.settings);
+    expect(patch.fix_stages).toEqual([{ fix: 'noise', model_id: 'denoise_realplksr_1x' }]);
+    expect(patch.fixes).toEqual(['noise']);
+    expect(patch.selected_model_id).toBe('hat_s_x4');
+    expect(patch).not.toHaveProperty('enable_face_model');
+    expect(patch).not.toHaveProperty('face_fidelity');
+    // What the recipe stores for Faces does not keep it from matching the settings it makes.
+    const applied = { ...snapshot.settings, ...patch } as UiSettings;
+    expect(recipeMatches(old, applied, snapshot.catalog)).toBe(true);
+  });
+
+  it('shows no Faces stage in its plan line and details', () => {
+    const line = recipePlanLine(old, snapshot.catalog);
+    expect(line).not.toMatch(/Faces/);
+    expect(line).toBe('Noise → Upscale 4×');
+    const details = recipeDetails(old, snapshot, snapshot.settings);
+    expect(details.steps.map((step) => step.name)).not.toContain('Faces');
+    expect(details.steps).toHaveLength(2);
   });
 });

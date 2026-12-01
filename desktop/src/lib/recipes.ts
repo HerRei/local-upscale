@@ -133,8 +133,6 @@ export function recipeSettingsPatch(
     video_slow_motion: recipe.video_slow_motion ?? false,
     video_clean_audio: recipe.video_clean_audio ?? false,
     video_audio_model: recipe.video_audio_model ?? '',
-    enable_face_model: false,
-    face_fidelity: recipe.face_fidelity ?? current.face_fidelity,
     allow_unsafe_pickle_model: false,
     quality: recipe.quality || 'custom',
     content: recipe.content || current.content,
@@ -314,7 +312,6 @@ export function recipeMatches(
     (recipe.output_bit_depth === undefined ||
       (current.output_bit_depth ?? 8) === recipe.output_bit_depth) &&
     sameFixStages(current.fix_stages, fixes) &&
-    !current.enable_face_model &&
     (current.quality || 'custom') === (recipe.quality || 'custom') &&
     (effectiveTask !== 'video' ||
       ((current.video_interpolation || 'off') === (recipe.video_interpolation || 'off') &&

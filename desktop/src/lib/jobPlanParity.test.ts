@@ -3,7 +3,6 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { HostPlanStage } from './api';
 import { demoSnapshot } from './demo';
-import { FACE_TEST_MODEL_ID, faceTestModel } from './faceTestModel';
 import { toHostStage } from './jobPlanClient';
 import { withListedDevice } from './neuralEngine';
 import { resolvePlan } from './plan';
@@ -33,8 +32,6 @@ interface ParityCase {
   capabilities: CapabilityInfo;
   settings: UiSettings;
   options: {
-    face_model_id: string | null;
-    face_enabled: boolean;
     using_temporal_video: boolean;
     selected_video_model_id: string | null;
     edit_model_id: string | null;
@@ -100,8 +97,6 @@ function makeCase(
     settingsPatch: Partial<UiSettings>;
     installedIds?: string[];
     deviceIds?: string[];
-    faceModelId?: string | null;
-    faceEnabled?: boolean;
     usingTemporalVideo?: boolean;
     selectedVideoModelId?: string | null;
     editModelId?: string | null;
@@ -118,13 +113,7 @@ function makeCase(
   },
 ): ParityCase {
   const shared = demoSnapshot();
-  const faceModelId = spec.faceModelId ?? null;
-  const extraModels = [
-    ...(spec.extraModels ?? []).map((model) => structuredClone(model)),
-    ...(faceModelId === FACE_TEST_MODEL_ID || spec.installedIds?.includes(FACE_TEST_MODEL_ID)
-      ? [faceTestModel(shared.catalog.models.find((model) => model.model_id === 'span_photo_x4')!)]
-      : []),
-  ];
+  const extraModels = (spec.extraModels ?? []).map((model) => structuredClone(model));
   const snapshot =
     extraModels.length > 0
       ? {
@@ -162,7 +151,6 @@ function makeCase(
   };
   const effectiveSettings = withListedDevice(settings, capabilities);
 
-  const faceEnabled = spec.faceEnabled ?? false;
   const usingTemporalVideo = spec.usingTemporalVideo ?? false;
   const selectedVideoModelId = spec.selectedVideoModelId ?? null;
   const editModelId = spec.editModelId ?? null;
@@ -171,9 +159,6 @@ function makeCase(
   const features = spec.features ?? [];
   const sourceSizes = spec.sourceSizes ?? [];
 
-  const faceModel = faceModelId
-    ? snapshot.catalog.models.find((m) => m.model_id === faceModelId)
-    : undefined;
   const selectedVideoModel = selectedVideoModelId
     ? snapshot.catalog.video_models.find((m) => m.model_id === selectedVideoModelId)
     : undefined;
@@ -185,8 +170,6 @@ function makeCase(
     : undefined;
 
   const plan = resolvePlan(snapshot, effectiveSettings, {
-    faceModel,
-    faceEnabled,
     usingTemporalVideo,
     selectedVideoModel,
     editModel,
@@ -220,8 +203,6 @@ function makeCase(
     capabilities,
     settings,
     options: {
-      face_model_id: faceModelId,
-      face_enabled: faceEnabled,
       using_temporal_video: usingTemporalVideo,
       selected_video_model_id: selectedVideoModelId,
       edit_model_id: editModelId,
@@ -262,23 +243,20 @@ function buildCorpus(): ParityCase[] {
             ? 'realesrgan_x4plus_anime_6b'
             : 'esrgan_hfa2k_x4';
       for (const fix of ALL_FIXES) {
-        for (const faceEnabled of [false, true]) {
+        for (const mainInstalled of [false, true]) {
           const fixModelId = DEFAULT_FIX_MODELS[fix];
-          const installedIds = faceEnabled ? [selectedModelId, FACE_TEST_MODEL_ID] : [fixModelId];
-          push(`upscale-${quality}-${content}-${fix}-face_${faceEnabled}`, {
+          const installedIds = mainInstalled ? [selectedModelId, fixModelId] : [fixModelId];
+          push(`upscale-${quality}-${content}-${fix}-main_${mainInstalled}`, {
             settingsPatch: {
               task: 'upscale',
               quality,
               content,
               output_scale: quality === 'quick' ? 2 : 4,
               selected_model_id: selectedModelId,
-              fixes: faceEnabled ? [fix, 'faces'] : [fix],
+              fixes: [fix],
               fix_stages: [{ fix, model_id: fixModelId }],
-              enable_face_model: faceEnabled,
             },
             installedIds,
-            faceEnabled,
-            faceModelId: faceEnabled ? FACE_TEST_MODEL_ID : FACE_TEST_MODEL_ID,
           });
         }
       }
@@ -315,8 +293,6 @@ function buildCorpus(): ParityCase[] {
             preset_pins: presetPins,
           },
           installedIds: pinFirst ? [primaryId, firstModel] : [secondModel],
-          faceEnabled: true,
-          faceModelId: FACE_TEST_MODEL_ID,
         });
       }
     }
@@ -404,10 +380,10 @@ function buildCorpus(): ParityCase[] {
 
   // 4. Upscale custom model, preset pins, face installed/uninstalled, batch/device fallback (36 cases)
   for (const customPath of ['', '/models/my_upscaler.pth']) {
-    for (const faceEnabled of [false, true]) {
-      for (const faceInstalled of [false, true]) {
+    for (const batched of [false, true]) {
+      for (const upscalerInstalled of [false, true]) {
         push(
-          `upscale-custom-${customPath ? 'set' : 'empty'}-face_${faceEnabled}_${faceInstalled}`,
+          `upscale-custom-${customPath ? 'set' : 'empty'}-batch_${batched}_${upscalerInstalled}`,
           {
             settingsPatch: {
               task: 'upscale',
@@ -418,11 +394,9 @@ function buildCorpus(): ParityCase[] {
               device_id: 'cuda:0', // unlisted in ['cpu', 'mps'] -> falls back to cpu
             },
             deviceIds: ['cpu', 'mps'],
-            installedIds: faceInstalled ? [FACE_TEST_MODEL_ID] : [],
-            faceEnabled,
-            faceModelId: FACE_TEST_MODEL_ID,
-            batchMode: true,
-            mediaIds: ['m1', 'm2'],
+            installedIds: upscalerInstalled ? ['span_photo_x4'] : [],
+            batchMode: batched,
+            mediaIds: batched ? ['m1', 'm2'] : ['m1'],
             recipeName: 'Custom upscale',
           },
         );
@@ -576,8 +550,6 @@ function buildCorpus(): ParityCase[] {
                 usingTemporalVideo: true,
                 selectedVideoModelId: videoModelId,
                 hasAudio,
-                faceEnabled: true,
-                faceModelId: FACE_TEST_MODEL_ID,
               },
             );
           }
@@ -643,8 +615,6 @@ function buildCorpus(): ParityCase[] {
         },
         installedIds: installed && editModelId ? [editModelId] : [],
         editModelId,
-        faceEnabled: true,
-        faceModelId: FACE_TEST_MODEL_ID,
       });
     }
   }
@@ -703,14 +673,13 @@ function buildCorpus(): ParityCase[] {
   ][] = [
     ['upscale', { task: 'upscale', step_stages: [grain] }],
     [
-      'upscale-fix-face-mask',
+      'upscale-fix-mask',
       {
         task: 'upscale',
         fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
-        fixes: ['noise', 'faces'],
+        fixes: ['noise'],
         step_stages: [maskedGrain],
       },
-      { faceEnabled: true, faceModelId: FACE_TEST_MODEL_ID },
     ],
     [
       'upscale-unknown-step',
@@ -886,13 +855,11 @@ function buildCorpus(): ParityCase[] {
     ['unknown-model', { step_stages: [cutout('not_in_this_catalog')] }],
     ['other-task-model', { step_stages: [cutout('denoise_realplksr_1x')] }],
     [
-      'key-face-tone',
+      'key-tone',
       {
         output_format: 'jpg',
-        fixes: ['faces'],
         step_stages: [{ step: 'test_key' }, tone],
       },
-      { faceEnabled: true, faceModelId: FACE_TEST_MODEL_ID },
     ],
     ['tone-only-no-alpha', { output_format: 'jpg', step_stages: [tone] }],
     [
@@ -1458,7 +1425,6 @@ describe('job_plan parity corpus', () => {
         'deblock',
         'restore',
         'upscale',
-        'face_restore',
         'video',
         'edit',
         'edit_addon',

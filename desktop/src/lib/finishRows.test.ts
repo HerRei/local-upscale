@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { demoSnapshot } from './demo';
 import {
   FINISH_STEPS,
+  faceDetectors,
+  faceFit,
+  faceModel,
+  faceNeed,
   finishBlock,
   grainAmount,
   grainColour,
@@ -14,6 +19,7 @@ import {
   splitFinishRows,
   type FinishContext,
 } from './finishRows';
+import type { DeviceInfo } from './types';
 
 const ALL_FEATURES = ['image_dehalo', 'image_sharpen', 'film_grain', 'image_text'];
 
@@ -203,5 +209,57 @@ describe('splitFinishRows', () => {
     const nearlyAll = splitFinishRows(rows, (row) => row.id !== 'text', false);
     expect(nearlyAll.shown).toHaveLength(4);
     expect(nearlyAll.hiddenCount).toBe(0);
+  });
+});
+
+describe("the Faces row's model", () => {
+  const catalog = demoSnapshot().catalog.models;
+  const device = (total: number, type: 'mps' | 'cpu' | 'cuda' = 'mps'): DeviceInfo =>
+    ({ id: type, type, name: type, total_memory: total, free_memory: total }) as DeviceInfo;
+
+  it('is the catalog model of purpose face_recovery', () => {
+    expect(faceModel(catalog)?.model_id).toBe('localsr_faces_x1');
+    expect(
+      faceModel(catalog.filter((model) => model.model_id !== 'localsr_faces_x1')),
+    ).toBeUndefined();
+    expect(faceModel([])).toBeUndefined();
+  });
+
+  it('runs or is too heavy for the device, never heavy', () => {
+    const model = faceModel(catalog);
+    const need = (model?.vram_estimate_mb ?? 0) * 1024 * 1024;
+    expect(faceFit(model, device(need * 4))).toBe('runs');
+    // Between two thirds and all of the memory is `heavy` elsewhere, and runs here.
+    expect(faceFit(model, device(need * 1.2))).toBe('runs');
+    expect(faceFit(model, device(need * 0.9))).toBe('too_heavy');
+    expect(faceFit(model, undefined)).toBe('unknown');
+    expect(faceFit(undefined, device(need))).toBe('unknown');
+  });
+
+  it('says where it cannot run and what it needs', () => {
+    const model = faceModel(catalog);
+    expect(faceNeed(model, device(1))).toEqual({
+      where: 'this Mac',
+      need: 'about 3.6 GB of memory',
+    });
+    expect(faceNeed(model, device(1, 'cuda'))).toEqual({
+      where: 'this device',
+      need: 'about 3.6 GB of graphics memory',
+    });
+  });
+
+  it('names the detector the step fetches at its first job', () => {
+    expect(faceDetectors()).toEqual([
+      { id: 'face_landmarker_bundle', name: 'Face Landmarker bundle', size_bytes: 3_758_596 },
+    ]);
+    expect(faceDetectors([])).toEqual([]);
+  });
+
+  it('is blocked where it is too heavy, before the HDR reason', () => {
+    const heavy = 'Not available on this Mac: Faces needs about 3.6 GB of memory.';
+    expect(finishBlock({ id: 'faces' }, context({ faceHeavy: heavy }))).toBe(heavy);
+    expect(
+      finishBlock({ id: 'faces' }, context({ media: 'video', hdrSource: true, faceHeavy: heavy })),
+    ).toBe(heavy);
   });
 });

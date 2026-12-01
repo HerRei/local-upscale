@@ -151,7 +151,6 @@ export interface PlanStage {
     | 'deblock'
     | 'restore'
     | 'upscale'
-    | 'face_restore'
     | 'video'
     | 'edit'
     | 'edit_addon'
@@ -332,8 +331,6 @@ export function resolvePlan(
   snapshot: AppSnapshot,
   settings: UiSettings,
   options: {
-    faceModel?: CatalogModel;
-    faceEnabled: boolean;
     usingTemporalVideo: boolean;
     selectedVideoModel?: CatalogVideoModel;
     editModel?: EditModel;
@@ -578,11 +575,6 @@ export function resolvePlan(
     );
     if (stage) stages.push(stage);
     else if (chip) stages.push(missingStage('restore', 'primary', FIX_ROW_LABELS[chip], chip));
-  }
-
-  if (options.faceEnabled && options.faceModel && !restoring && !noRestoreModel) {
-    const stage = stageFor('face_restore', 'face', 'Faces', options.faceModel);
-    if (stage) stages.push(stage);
   }
 
   if (settings.task === 'video' && !options.usingTemporalVideo && settings.deflicker) {

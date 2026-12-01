@@ -68,10 +68,10 @@
     },
     {
       "id": "face",
-      "match": {"catalog": "models", "stage": "face_restore"},
+      "match": {"catalog": "models", "purposes": "face_recovery"},
       "kind": "face",
       "status": "no-example",
-      "reason": "No example while LocalSR does not distribute the weights (bring your own checkpoint; the catalog URLs answer 404): decision of 2026-11-29. The recipe stays for a face model whose weights LocalSR ships; its source is a portrait of 1863, no living person.",
+      "reason": "No example while the catalog lists the pilot face model as a stand-in (it is not hosted, and the release check refuses it): the trained model gets its own example. The source is a portrait of 1863, no living person.",
       "source": "lincoln-gardner-1863",
       "prepare": [{"op": "resize", "width": 200}],
       "focus": [0.48, 0.4],

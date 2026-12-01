@@ -160,7 +160,29 @@ fn parse_document(contents: &str) -> Option<SettingsDocument> {
     }
     pin_the_first_recipes_of_an_older_file(&mut value);
     read_automatic_precision(&mut value);
+    drop_the_old_faces_step(&mut value);
     serde_json::from_value(value).ok()
+}
+
+/// The old fused Faces step (a face companion of the upscaler, `enable_face_model`) is gone: the
+/// settings and each recipe lose its switch, its fidelity, its chip and its stage, and run
+/// without it. The Faces step of 0.7.0 (`step_stages`) is a different thing and stays.
+fn drop_the_old_faces_step(value: &mut Value) {
+    let drop_from = |holder: &mut serde_json::Map<String, Value>| {
+        holder.remove("enable_face_model");
+        holder.remove("face_fidelity");
+        for (key, kind) in [("fixes", None), ("stages", Some("face_restore"))] {
+            if let Some(list) = holder.get_mut(key).and_then(Value::as_array_mut) {
+                list.retain(|entry| match kind {
+                    None => entry.as_str() != Some("faces"),
+                    Some(kind) => entry["kind"].as_str() != Some(kind),
+                });
+            }
+        }
+    };
+    for holder in precision_holders(value) {
+        drop_from(holder);
+    }
 }
 
 /// The file field that says the precision is Automatic. LocalSR 0.6 accepts only fp32, fp16
@@ -492,6 +514,57 @@ mod tests {
     }
 
     #[test]
+    fn settings_and_recipes_saved_with_the_old_faces_step_load_without_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        fs::create_dir_all(&paths.next_root).unwrap();
+        fs::write(
+            &paths.settings,
+            serde_json::json!({
+                "schema_version": 2,
+                "ui": {
+                    "task": "upscale", "enable_face_model": true, "face_fidelity": 40,
+                    "fixes": ["noise", "faces"],
+                    "step_stages": [{"step": "faces", "model_id": "localsr_faces_x1"}]
+                },
+                "recipes": [{
+                    "id": "portrait", "name": "Portrait", "task": "upscale", "model_id": "span_photo_x4",
+                    "output_scale": 4, "tile_size": 256, "halo": 32, "precision": "fp32",
+                    "safe_memory": true,
+                    "enable_face_model": true, "face_fidelity": 70, "fixes": ["faces"],
+                    "stages": [
+                        {"kind": "upscale", "model_id": "span_photo_x4"},
+                        {"kind": "face_restore", "model_id": "a_face_model", "fidelity": 0.7}
+                    ]
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (settings, recipes) = load(&paths);
+        assert!(!settings.fixes.iter().any(|fix| fix == "faces"));
+        // The Faces step of 0.7.0 is a different thing and stays.
+        assert!(settings
+            .step_stages
+            .iter()
+            .any(|stage| stage.step == "faces"));
+        assert!(recipes[0].fixes.is_empty());
+        assert_eq!(
+            recipes[0]
+                .stages
+                .iter()
+                .map(|stage| stage.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["upscale"]
+        );
+        // Saved again, the old fields are gone from the file.
+        save(&paths, &settings, &recipes).unwrap();
+        let saved = fs::read_to_string(&paths.settings).unwrap();
+        assert!(!saved.contains("enable_face_model") && !saved.contains("face_fidelity"));
+        assert!(!saved.contains("face_restore"));
+    }
+
+    #[test]
     fn completion_sound_defaults_off_and_round_trips_in_schema_two() {
         let directory = tempfile::tempdir().unwrap();
         let paths = AppPaths::under(directory.path());
@@ -734,7 +807,8 @@ mod tests {
             "fixes": ["jpeg", "faces"], "preprocess_model_id": "fbcnn_color"
         }));
         assert_eq!(video["fix_stages"], serde_json::json!([]));
-        assert_eq!(video["fixes"], serde_json::json!(["faces"]));
+        // The old Faces chip no longer runs anything, so it is not kept.
+        assert_eq!(video["fixes"], serde_json::json!([]));
         // Restore without a chip has no fix; its model is a plain restore choice.
         let plain = migrated_ui(serde_json::json!({
             "task": "denoise", "selected_model_id": "scunet_color_real_psnr", "fixes": []
@@ -749,7 +823,7 @@ mod tests {
             edit["fix_stages"],
             serde_json::json!([{"fix": "jpeg", "model_id": "fbcnn_color"}])
         );
-        assert_eq!(edit["fixes"], serde_json::json!(["jpeg", "faces"]));
+        assert_eq!(edit["fixes"], serde_json::json!(["jpeg"]));
         // Edit after Restore: 0.3.5 kept Restore's model and chip for the way back. Only
         // Restore selects a 1x model, so that is where Edit came from.
         let restore_then_edit = migrated_ui(serde_json::json!({
@@ -1297,7 +1371,6 @@ mod precision_tests {
                 && within("deflicker_window", 1..=9)
                 && within("video_crf", 0..=51)
                 && within("jpeg_quality", 1..=100)
-                && within("face_fidelity", 0..=100)
                 && number("video_target_resolution")
                     .is_none_or(|v| [0, 256, 512, 720, 1080, 1440, 2160].contains(&v)),
             "numeric ranges",

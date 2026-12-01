@@ -64,7 +64,7 @@ export interface CatalogModel {
 export type Quality = 'quick' | 'best' | 'custom';
 export type ContentKind = 'photo' | 'illustration' | 'face';
 export type FixKind = 'noise' | 'jpeg' | 'blur' | 'colour' | 'faces';
-export type StageKind = 'upscale' | 'deblock' | 'restore' | 'face_restore';
+export type StageKind = 'upscale' | 'deblock' | 'restore' | 'face_recovery';
 export type RightsStatus = 'verified' | 'attribution' | 'unresolved' | 'non_commercial';
 
 export interface ModelFile {
@@ -413,8 +413,6 @@ export interface Recipe {
   video_container?: 'mp4' | 'mkv' | 'mov' | 'sequence';
   video_codec?: VideoCodec | '';
   video_crf?: number;
-  enable_face_model?: boolean;
-  face_fidelity?: number;
   stages?: RecipeStage[];
   quality?: Quality | '';
   content?: Exclude<ContentKind, 'face'> | '';
@@ -468,7 +466,7 @@ export type InterpolationOrder = 'after_upscale' | 'before_upscale';
 export interface RecipeStage {
   /** The problem a restoration stage fixes; recipes saved before several fixes omit it. */
   fix?: Exclude<FixKind, 'faces'>;
-  kind: 'deblock' | 'restore' | 'upscale' | 'face_restore' | 'video';
+  kind: 'deblock' | 'restore' | 'upscale' | 'video';
   model_id: string;
   fidelity?: number;
   params?: Record<string, unknown>;
@@ -543,8 +541,6 @@ export interface UiSettings {
   privacy_choice_made?: boolean;
   crash_reports?: boolean;
   skipped_update_version?: string;
-  enable_face_model: boolean;
-  face_fidelity: number;
   enable_live_preview: boolean;
   low_priority?: boolean;
   allow_unsafe_pickle_model: boolean;
@@ -1033,8 +1029,6 @@ export interface StartBatchInput {
   video_bit_depth?: number;
   external_ffmpeg_path: string;
   video_crf: number;
-  enable_face_model: boolean;
-  face_fidelity: number;
   enable_live_preview: boolean;
   allow_unsafe_pickle_model: boolean;
   video_interpolation?: InterpolationTarget;

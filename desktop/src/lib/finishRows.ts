@@ -1,6 +1,8 @@
+import { formatBytes } from './format';
 import { STRENGTH_STOPS, strengthLabel, type RowChoice } from './fixRows';
+import { fitFor, servesStep, type Fit } from './plan';
 import { PHASES, STEPS, type StepDefinition } from './steps';
-import type { CatalogModel, StepStageSelection } from './types';
+import type { CatalogModel, DeviceInfo, StepStageSelection } from './types';
 
 /** The steps that run after the main model, in the Finish list. */
 export const FINISH_STEPS = ['faces', 'text', 'dehalo', 'sharpen', 'grain'] as const;
@@ -272,6 +274,51 @@ export function finishValue(row: Pick<FinishRow, 'id'>, entry: Entry): string {
   }
 }
 
+/** The catalog model that serves the Faces step (purpose `face_recovery`). */
+export function faceModel(
+  models: readonly CatalogModel[],
+  steps: readonly StepDefinition[] = STEPS,
+): CatalogModel | undefined {
+  const step = steps.find((candidate) => candidate.id === FACES_STEP);
+  return step ? models.find((model) => servesStep(model, step)) : undefined;
+}
+
+/**
+ * How Faces fits the device it runs on: its need is the measured memory of one batch of face
+ * crops, so it runs or is too heavy (never `heavy`, as Low light's).
+ */
+export function faceFit(model: CatalogModel | undefined, device: DeviceInfo | undefined): Fit {
+  if (!model || !device?.total_memory) return 'unknown';
+  const fit = fitFor(model, device);
+  return fit === 'heavy' ? 'runs' : fit;
+}
+
+/** Where Faces cannot run and what it needs there, for the row's title: `this Mac`, `about 3.4 GB`. */
+export function faceNeed(
+  model: CatalogModel | undefined,
+  device: DeviceInfo | undefined,
+): { where: string; need: string } {
+  const memory = model?.vram_estimate_mb
+    ? formatBytes(model.vram_estimate_mb * 1024 * 1024).replace(/^([\d.]+) /, 'about $1 ')
+    : 'more memory';
+  const kind = device?.type === 'cpu' || device?.type === 'mps' ? 'memory' : 'graphics memory';
+  return {
+    where: device?.type === 'mps' ? 'this Mac' : 'this device',
+    need: `${memory} of ${kind}`,
+  };
+}
+
+/**
+ * The files Faces' detector adds to the model's own download: the host fetches the model before
+ * Start (the plan's size), the engine fetches the detector at the first job, so it is named
+ * beside the model's size and not counted in it.
+ */
+export function faceDetectors(
+  steps: readonly StepDefinition[] = STEPS,
+): readonly { id: string; name: string; size_bytes: number }[] {
+  return steps.find((step) => step.id === FACES_STEP)?.downloads ?? [];
+}
+
 export const HDR_PRESERVED_REASON = 'Not available while HDR is preserved.';
 export const FINISH_ENGINE_REASON = 'This engine cannot do this. Update LocalSR.';
 export const TEXT_NEEDS_ENLARGEMENT = 'Needs an enlargement: at Same size the text is not redrawn.';
@@ -287,6 +334,8 @@ export interface FinishContext {
   hdrSource: boolean;
   /** The engine lists this row's feature. */
   listed?: boolean;
+  /** Faces: the device cannot run its model (`faceFit`); the reason, or empty. */
+  faceHeavy?: string;
 }
 
 /** Why a row cannot be ticked, or `''`. A stored row stays tickable off whatever the reason. */
@@ -300,6 +349,7 @@ export function finishBlock(row: Pick<FinishRow, 'id'>, context: FinishContext):
     case 'text':
       return context.enlarges ? '' : TEXT_NEEDS_ENLARGEMENT;
     case 'faces':
+      if (context.faceHeavy) return context.faceHeavy;
       return context.media === 'video' && context.hdrSource ? FACES_HDR_REASON : '';
   }
 }

@@ -173,13 +173,6 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
     );
   }
 
-  if (
-    !restoring &&
-    (recipe.enable_face_model || recipe.stages?.some((stage) => stage.kind === 'face_restore'))
-  ) {
-    stages.push(makePlanStage('face_restore', 'face', 'Faces'));
-  }
-
   const slow =
     isVideo &&
     !temporalVideo &&
@@ -539,17 +532,7 @@ function recipeStagesForDetail(
         (entry) => entry.model_id === previewSettings.selected_video_model_id,
       )
     : undefined;
-  const faceEnabled =
-    !restoring &&
-    Boolean(
-      recipe.enable_face_model || recipe.stages?.some((stage) => stage.kind === 'face_restore'),
-    );
-  const faceModel = faceEnabled
-    ? snapshot.catalog.models.find((entry) => entry.purposes.includes('face'))
-    : undefined;
   const stages = resolvePlan(snapshot, previewSettings, {
-    faceEnabled,
-    faceModel,
     usingTemporalVideo,
     selectedVideoModel,
   });

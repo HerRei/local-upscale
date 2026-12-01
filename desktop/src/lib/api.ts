@@ -238,8 +238,6 @@ export interface SetupChoices {
 export const setPrivacyChoice = (choices: SetupChoices): Promise<void> =>
   invoke('set_privacy_choice', { choices });
 export interface PlanJobOptions {
-  face_model_id?: string | null;
-  face_enabled?: boolean;
   using_temporal_video?: boolean | null;
   selected_video_model_id?: string | null;
   edit_model_id?: string | null;

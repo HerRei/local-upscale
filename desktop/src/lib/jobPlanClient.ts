@@ -106,9 +106,6 @@ export function hydrateStage(stage: HostPlanStage, snapshot: AppSnapshot): PlanS
 }
 
 function resolveOptions(snapshot: AppSnapshot, settings: UiSettings, options: PlanJobOptions) {
-  const faceModel = options.face_model_id
-    ? snapshot.catalog.models.find((model) => model.model_id === options.face_model_id)
-    : undefined;
   const videoId = options.selected_video_model_id ?? settings.selected_video_model_id;
   const selectedVideoModel = snapshot.catalog.video_models.find(
     (model) => model.model_id === videoId,
@@ -129,8 +126,6 @@ function resolveOptions(snapshot: AppSnapshot, settings: UiSettings, options: Pl
       !isRestoreTask(settings) &&
       settings.selected_video_model_id !== 'frame_by_frame');
   return {
-    faceModel,
-    faceEnabled: Boolean(options.face_enabled),
     usingTemporalVideo,
     selectedVideoModel,
     editModel,
@@ -168,8 +163,6 @@ export function planKey(
   return JSON.stringify({
     settings: sortedSettings,
     options: {
-      face_model_id: options.face_model_id ?? null,
-      face_enabled: Boolean(options.face_enabled),
       using_temporal_video: options.using_temporal_video ?? null,
       selected_video_model_id: options.selected_video_model_id ?? null,
       edit_model_id: options.edit_model_id ?? null,

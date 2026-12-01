@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
-import { FACE_TEST_MODEL_ID, withFaceTestModel } from './faceTestModel';
 import { outputSummary, outputTitle } from './enhancePanel';
 import {
   ALPHA_FORMAT_NOTE,
@@ -32,23 +31,11 @@ function settingsWith(patch: Partial<UiSettings>): UiSettings {
 }
 
 describe('step stages', () => {
-  it('run after the main model and Faces on photos, as a plan row and in the start input', () => {
-    const snapshot = withFaceTestModel(demoSnapshot());
+  it('run after the main model on photos, as a plan row and in the start input', () => {
+    const snapshot = demoSnapshot();
     const settings = settingsWith({ task: 'upscale' });
-    const faceModel = snapshot.catalog.models.find(
-      (model) => model.model_id === FACE_TEST_MODEL_ID,
-    );
-    const plan = resolvePlan(snapshot, settings, {
-      faceModel,
-      faceEnabled: true,
-      usingTemporalVideo: false,
-    });
-    expect(plan.map((stage) => stage.kind)).toEqual([
-      'restore',
-      'upscale',
-      'face_restore',
-      'grain',
-    ]);
+    const plan = resolvePlan(snapshot, settings, { usingTemporalVideo: false });
+    expect(plan.map((stage) => stage.kind)).toEqual(['restore', 'upscale', 'grain']);
     expect(plan.at(-1)).toEqual({
       kind: 'grain',
       role: 'step',
@@ -67,9 +54,7 @@ describe('step stages', () => {
       output_scale: 1,
     });
     expect(
-      resolvePlan(snapshot, restore, { faceEnabled: false, usingTemporalVideo: false }).map(
-        (stage) => stage.kind,
-      ),
+      resolvePlan(snapshot, restore, { usingTemporalVideo: false }).map((stage) => stage.kind),
     ).toEqual(['restore', 'grain']);
   });
 
@@ -78,15 +63,13 @@ describe('step stages', () => {
     // A frame-by-frame video takes grain after the upscale (photos and video).
     const frames = settingsWith({ task: 'video', selected_video_model_id: 'frame_by_frame' });
     expect(
-      resolvePlan(snapshot, frames, { faceEnabled: false, usingTemporalVideo: false }).map(
-        (stage) => stage.kind,
-      ),
+      resolvePlan(snapshot, frames, { usingTemporalVideo: false }).map((stage) => stage.kind),
     ).toContain('grain');
     for (const [settings, usingTemporalVideo] of [
       [settingsWith({ task: 'video', selected_video_model_id: 'seedvr2_3b' }), true],
       [settingsWith({ task: 'edit' }), false],
     ] as const) {
-      const plan = resolvePlan(snapshot, settings, { faceEnabled: false, usingTemporalVideo });
+      const plan = resolvePlan(snapshot, settings, { usingTemporalVideo });
       expect(plan.some((stage) => stage.kind === 'grain')).toBe(false);
       const input = buildStartInput(settings, {
         mediaIds: ['m'],
@@ -165,7 +148,7 @@ describe('step stages with a model or a matte', () => {
 
   it('waits for the step model like a fix model: a download row, then ready', () => {
     const snapshot = withCutoutModels();
-    const options = { faceEnabled: false, usingTemporalVideo: false, steps };
+    const options = { usingTemporalVideo: false, steps };
     const settings = photo({ step_stages: [{ step: 'test_cutout', model_id: 'cutout_download' }] });
     const plan = resolvePlan(snapshot, settings, options);
     expect(plan.map((stage) => stage.kind)).toEqual(['test_cutout', 'upscale']);
@@ -262,7 +245,6 @@ describe('step stages with a model or a matte', () => {
       step_stages: [{ step: 'test_cutout', model_id: 'cutout_ready' }],
     });
     const plan = resolvePlan(snapshot, settings, {
-      faceEnabled: false,
       usingTemporalVideo: false,
       steps,
     });
@@ -325,7 +307,6 @@ describe('a step with an optional model', () => {
     return {
       snapshot,
       stages: resolvePlan(snapshot, settings, {
-        faceEnabled: false,
         usingTemporalVideo: false,
         maskedSteps: ['repair'],
         features,

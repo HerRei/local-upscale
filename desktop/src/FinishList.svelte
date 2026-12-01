@@ -5,6 +5,11 @@
   import Popover from './Popover.svelte';
   import StepArea from './StepArea.svelte';
   import {
+    faceDetectors,
+    faceFit,
+    faceModel,
+    faceNeed,
+    FACES_STEP,
     finishBlock,
     finishDefault,
     finishRows,
@@ -20,11 +25,19 @@
     type FinishRow,
     type FinishStep,
   } from './lib/finishRows';
+  import { formatBytes } from './lib/format';
   import { NO_AREAS, takesArea, type AreaFacts } from './lib/maskPaint';
+  import { displayName } from './lib/plan';
   import { stepFeature } from './lib/steps';
   import { withStepStage } from './lib/stepRows';
   import type { EnhancePanelActions } from './lib/enhancePanel';
-  import type { StepStageSelection, UiSettings } from './lib/types';
+  import type {
+    CatalogModel,
+    DeviceInfo,
+    ModelDownloadStatus,
+    StepStageSelection,
+    UiSettings,
+  } from './lib/types';
 
   export let settings: UiSettings;
   export let mediaKind: 'image' | 'video';
@@ -47,15 +60,32 @@
   export let paintArea: EnhancePanelActions['paintArea'] = () => {};
   export let clearArea: EnhancePanelActions['clearArea'] = () => {};
   export let moreOpen = false;
+  /** The catalog: Faces is offered when it lists a model of purpose `face_recovery`. */
+  export let models: readonly CatalogModel[] = [];
+  /** Models being downloaded now (a model in it is not counted as missing). */
+  export let downloadMap: Map<string, ModelDownloadStatus> = new Map();
+  /** The device a job runs on: Faces is not offered where its model is too heavy. */
+  export let activeDevice: DeviceInfo | undefined = undefined;
 
   // The rows whose control this build of the window has.
-  const BUILT: readonly FinishStep[] = ['text', 'dehalo', 'sharpen', 'grain'];
+  const BUILT: readonly FinishStep[] = ['faces', 'text', 'dehalo', 'sharpen', 'grain'];
 
   $: areasShown = areas.offered && mediaKind === 'image';
   $: areaPainted = (step: string): boolean => areasShown && (areas.painted[step] ?? 0) > 0;
   $: stages = settings.step_stages ?? [];
   $: storedIds = stages.map((selection) => selection.step);
-  $: rows = finishRows(mediaKind, features, storedIds).filter((row) => BUILT.includes(row.id));
+  $: facesModel = faceModel(models);
+  $: facesFit = faceFit(facesModel, activeDevice);
+  $: facesNeed = faceNeed(facesModel, activeDevice);
+  $: facesMissing = Boolean(
+    facesModel && !facesModel.installed && !downloadMap.has(facesModel.model_id),
+  );
+  // What a tick still downloads before Start (the plan's size); the detector comes with the first job.
+  $: facesBytes = facesMissing && facesModel ? facesModel.size_bytes : 0;
+  $: facesDetector = faceDetectors().reduce((total, file) => total + file.size_bytes, 0);
+  $: rows = finishRows(mediaKind, features, storedIds, facesModel ? [FACES_STEP] : []).filter(
+    (row) => BUILT.includes(row.id),
+  );
   $: tip = finishTip(
     mediaKind,
     rows.map((row) => row.id),
@@ -72,7 +102,30 @@
       enlarges,
       hdrSource,
       listed: features.includes(stepFeature(row.id)),
+      faceHeavy:
+        facesFit === 'too_heavy'
+          ? `Not available on ${facesNeed.where}: Faces needs ${facesNeed.need}.`
+          : '',
     });
+  }
+
+  /** The row's `title`: why it is off, or what it does and, while it is missing, what it downloads. */
+  function titleOf(row: FinishRow, why: string, ticked: boolean): string {
+    if (why) return why;
+    if (row.id === FACES_STEP && ticked && facesBytes > 0) {
+      const detector =
+        facesDetector > 0 ? `, then ${(facesDetector / 1e6).toFixed(1)} MB at the first job` : '';
+      return `${row.title.replace(/\.$/, '')} · ${formatBytes(facesBytes)} download${detector}`;
+    }
+    return row.title;
+  }
+
+  /** The value button: the amount, and for Faces ` · 69 MB` while its files are still to download. */
+  function valueOf(row: FinishRow, entry: StepStageSelection | undefined): string {
+    const value = finishValue(row, entry);
+    return row.id === FACES_STEP && facesBytes > 0
+      ? `${value} · ${formatBytes(facesBytes)}`
+      : value;
   }
 
   // A stored step that HDR preservation blocks reads unticked, as De-flicker does.
@@ -149,13 +202,40 @@
       step_stages: withStepStage(
         settings.step_stages,
         row.id,
-        checked ? finishDefault(row.id) : null,
+        checked ? finishDefault(row.id, row.id === FACES_STEP ? facesModel : undefined) : null,
       ),
     });
   }
 
+  // Faces' slider, as Film grain's: the number follows the pointer, nothing is saved until release.
+  let facesOpen = false;
+  let facesDraft: number | null = null;
+  $: facesEntry = stages.find((selection) => selection.step === FACES_STEP);
+  $: if (settingsLocked || !facesEntry || !rows.some((row) => row.id === FACES_STEP))
+    facesOpen = false;
+  $: if (!facesOpen) endFacesDraft();
+  $: facesPercent = facesDraft ?? Math.round(finishStrength(FACES_STEP, facesEntry) * 100);
+  onDestroy(endFacesDraft);
+
+  function endFacesDraft(): void {
+    if (facesDraft === null) return;
+    facesDraft = null;
+    previewStepParams(FACES_STEP, null);
+  }
+
+  function dragFaces(value: number): void {
+    facesDraft = value;
+    previewStepParams(FACES_STEP, { strength: value / 100 });
+  }
+
+  function setFaces(value: number): void {
+    setStrength(rows.find((row) => row.id === FACES_STEP) as FinishRow, value / 100);
+    endFacesDraft();
+  }
+
   function setStrength(row: FinishRow, value: number): void {
-    const entry = entryOf(row) ?? finishDefault(row.id);
+    const entry =
+      entryOf(row) ?? finishDefault(row.id, row.id === FACES_STEP ? facesModel : undefined);
     updateSettings({
       step_stages: withStepStage(settings.step_stages, row.id, {
         ...entry,
@@ -188,12 +268,12 @@
         {@const entry = entryOf(row)}
         {@const why = reason(row)}
         {@const rowDisabled = why !== '' && !ticked}
-        {@const value = finishValue(row, entry)}
+        {@const value = valueOf(row, entry)}
         <div
           class="fix-row"
           class:disabled={rowDisabled && !settingsLocked}
           data-step={row.id}
-          title={why || row.title}
+          title={titleOf(row, why, ticked)}
         >
           <label class="fix-check" class:disabled={rowDisabled && !settingsLocked}>
             <input
@@ -264,6 +344,67 @@
                   whole={() => clearArea(row.id)}
                 />
               {/if}
+              {#if patchLink === 'photo'}
+                <div class="fix-pop-change">
+                  <button
+                    class="link-button"
+                    type="button"
+                    on:click={() => {
+                      close(true);
+                      seeFixOnPhoto(row.id);
+                    }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                  >
+                </div>
+              {/if}
+            </Popover>
+          {/if}
+          {#if ticked && row.id === FACES_STEP && row.amount}
+            <Popover
+              label={`${row.label} options`}
+              triggerLabel={`${row.label} options, ${value}`}
+              triggerClass="fix-value"
+              triggerTitle={`${value}${facesModel ? ` · ${displayName(facesModel)}` : ''}`}
+              disabled={settingsLocked}
+              bind:open={facesOpen}
+              let:close
+            >
+              <svelte:fragment slot="trigger">
+                <span class="fix-value-text">{value}</span><svg
+                  class="pop-chevron"
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                >
+              </svelte:fragment>
+              <div class="fix-pop-head">{row.label}</div>
+              <AmountSlider
+                id="faces-strength"
+                label={row.amount.name}
+                value={facesPercent}
+                min={row.amount.min}
+                max={row.amount.max}
+                step={row.amount.step}
+                text={`${facesPercent}%`}
+                valueText={`${facesPercent} %`}
+                drag={dragFaces}
+                commit={setFaces}
+                end={endFacesDraft}
+              />
+              <div class="fix-pop-model">
+                <span>Model</span><strong>{facesModel ? displayName(facesModel) : ''}</strong>
+              </div>
+              {#if facesModel?.support_tier === 'labs'}<p class="fix-pop-note">Labs</p>{/if}
+              <p class="fix-pop-note">
+                At 100 % you see everything the model does; lower it to keep more of the original. A
+                restored face can look different from the person: check it at 100 %.
+              </p>
               {#if patchLink === 'photo'}
                 <div class="fix-pop-change">
                   <button

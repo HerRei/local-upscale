@@ -405,7 +405,7 @@
           ),
         ].sort((left, right) => Number(right.installed) - Number(left.installed))
       : [];
-  $: trialReason = (model: CatalogModel): string => trialIncompatibility(model, settings, models);
+  $: trialReason = (model: CatalogModel): string => trialIncompatibility(model, settings);
   $: if (context.slot === 'try' && trialIds.join('|') !== estimateKey)
     void estimateTrials(trialIds.join('|'));
 
@@ -1765,10 +1765,7 @@
           <div class="trial-summary" aria-live="polite">
             <h3>{trialIds.length === 1 ? '1 model picked' : `${trialIds.length} models picked`}</h3>
             <p>
-              Each runs the full image with your current settings ({keptTrialSettings(
-                settings,
-                Boolean(trialBase?.enable_face_model),
-              )}).
+              Each runs the full image with your current settings ({keptTrialSettings(settings)}).
             </p>
             {#if trialIds.length && trialEstimates.length === trialIds.length}
               <p>{trialTime(trialEstimates)}</p>

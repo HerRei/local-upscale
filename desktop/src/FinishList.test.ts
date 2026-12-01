@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FinishList from './FinishList.svelte';
 import { demoSnapshot } from './lib/demo';
+import { FACE_TEST_MODEL_ID, facesModel } from './lib/faceTestModel';
 import type { StepStageSelection, UiSettings } from './lib/types';
 
 afterEach(cleanup);
@@ -458,6 +459,140 @@ describe('FinishList', () => {
       await user.click(trigger);
       await user.click(screen.getByRole('button', { name: 'Whole photo' }));
       expect(start.clearArea).toHaveBeenCalledWith('sharpen');
+    });
+  });
+
+  describe('Faces', () => {
+    const FACES_FEATURES = [...FEATURES, 'image_faces'];
+
+    /** The demo catalog with its face model missing, installed or too heavy for the device. */
+    function faceProps(
+      mediaKind: 'image' | 'video',
+      stages: StepStageSelection[] = [],
+      model: Partial<import('./lib/types').CatalogModel> = {},
+      extra: Record<string, unknown> = {},
+    ) {
+      const snapshot = demoSnapshot();
+      facesModel(snapshot.catalog, { installed: false, ...model });
+      return {
+        ...props(mediaKind, stages, { features: FACES_FEATURES, moreOpen: true, ...extra }),
+        models: snapshot.catalog.models,
+        downloadMap: new Map(),
+      };
+    }
+
+    it('the row needs the feature and a face_recovery model', () => {
+      // Neither: no row.
+      render(FinishList, props('image', [], { moreOpen: true }));
+      expect(screen.queryByRole('checkbox', { name: 'Faces' })).toBeNull();
+      cleanup();
+      // The feature without a model in the catalog.
+      const noModel = faceProps('image');
+      noModel.models = noModel.models.filter((model) => model.model_id !== FACE_TEST_MODEL_ID);
+      render(FinishList, noModel);
+      expect(screen.queryByRole('checkbox', { name: 'Faces' })).toBeNull();
+      cleanup();
+      // A model without the feature.
+      render(FinishList, { ...faceProps('image'), features: FEATURES });
+      expect(screen.queryByRole('checkbox', { name: 'Faces' })).toBeNull();
+      cleanup();
+      // Both: the row, first of the three, tagged Labs.
+      render(FinishList, faceProps('image'));
+      const group = screen.getByRole('group', { name: 'Finish' });
+      expect(Array.from(group.querySelectorAll('.fix-name')).map((n) => n.textContent)).toEqual([
+        'Faces',
+        'Dehalo',
+        'Natural sharpen',
+      ]);
+      expect(group.querySelector('[data-step="faces"] .fix-tag')?.textContent).toBe('Labs');
+    });
+
+    it('ticking stores strength 0.7 and the model', async () => {
+      const user = userEvent.setup();
+      const start = faceProps('image');
+      render(FinishList, start);
+      await user.click(screen.getByRole('checkbox', { name: 'Faces' }));
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'faces', model_id: FACE_TEST_MODEL_ID, params: { strength: 0.7 } }],
+      });
+    });
+
+    it('the value adds the download while the model is missing', async () => {
+      const stored: StepStageSelection[] = [
+        { step: 'faces', model_id: FACE_TEST_MODEL_ID, params: { strength: 0.7 } },
+      ];
+      const view = render(FinishList, faceProps('image', stored));
+      const value = () =>
+        screen.getByRole('button', { name: /^Faces options/ }).textContent?.trim();
+      // The model's 69 MB, which Start downloads; the detector (3.8 MB) comes with the first job.
+      expect(value()).toBe('70% · 69 MB');
+      expect(
+        screen
+          .getByRole('group', { name: 'Finish' })
+          .querySelector('[data-step="faces"]')
+          ?.getAttribute('title'),
+      ).toBe('Restores small or soft faces · 69 MB download, then 3.8 MB at the first job');
+      cleanup();
+      // Installed: the amount alone.
+      view.unmount();
+      render(FinishList, faceProps('image', stored, { installed: true }));
+      expect(value()).toBe('70%');
+    });
+
+    it('it is disabled for an HDR video with Not for HDR video.', async () => {
+      const user = userEvent.setup();
+      render(FinishList, faceProps('video', [], {}, { hdrSource: true }));
+      const box = screen.getByRole('checkbox', { name: 'Faces' }) as HTMLInputElement;
+      expect(box.disabled).toBe(true);
+      expect(box.closest('.fix-row')?.getAttribute('title')).toBe('Not for HDR video.');
+      cleanup();
+      // An SDR video, or a photo, can tick it.
+      render(FinishList, faceProps('video'));
+      expect((screen.getByRole('checkbox', { name: 'Faces' }) as HTMLInputElement).disabled).toBe(
+        false,
+      );
+      expect(user).toBeTruthy();
+    });
+
+    it('it is disabled where the model is too heavy, with what it needs', () => {
+      const small = {
+        id: 'mps',
+        type: 'mps',
+        name: 'Apple GPU',
+        total_memory: 2 * 1024 ** 3,
+        free_memory: 1 * 1024 ** 3,
+      } as import('./lib/types').DeviceInfo;
+      render(FinishList, faceProps('image', [], {}, { activeDevice: small }));
+      const box = screen.getByRole('checkbox', { name: 'Faces' }) as HTMLInputElement;
+      expect(box.disabled).toBe(true);
+      expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
+        'Not available on this Mac: Faces needs about 3.6 GB of memory.',
+      );
+    });
+
+    it('the popover names the model and a slider changes the strength', async () => {
+      const user = userEvent.setup();
+      const stored: StepStageSelection[] = [
+        { step: 'faces', model_id: FACE_TEST_MODEL_ID, params: { strength: 0.7 } },
+      ];
+      const start = faceProps('image', stored, { installed: true });
+      render(FinishList, start);
+      await user.click(screen.getByRole('button', { name: /^Faces options/ }));
+      const popover = screen.getByRole('group', { name: 'Faces options' });
+      expect(within(popover).getByText('Model').nextElementSibling?.textContent).toBe(
+        'LocalSR Faces',
+      );
+      const slider = within(popover).getByRole('slider', { name: 'Strength' });
+      expect((slider as HTMLInputElement).min).toBe('10');
+      expect((slider as HTMLInputElement).max).toBe('100');
+      expect((slider as HTMLInputElement).step).toBe('5');
+      await fireEvent.input(slider, { target: { value: '85' } });
+      expect(start.previewStepParams).toHaveBeenLastCalledWith('faces', { strength: 0.85 });
+      expect(start.updateSettings).not.toHaveBeenCalled();
+      await fireEvent.change(slider, { target: { value: '85' } });
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'faces', model_id: FACE_TEST_MODEL_ID, params: { strength: 0.85 } }],
+      });
     });
   });
 });
