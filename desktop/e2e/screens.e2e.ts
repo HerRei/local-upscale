@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, openUpscalerLibrary, showPane } from './app';
 import { emit, failDownload, progressDownload } from './fake-host';
@@ -43,6 +44,8 @@ import {
 // behaviour tests cannot see. Update them with `npm run e2e:update` after a
 // deliberate visual change and review the images in the diff.
 
+const VIDEO_PIXELS_HIDDEN = fileURLToPath(new URL('./hide-video-pixels.css', import.meta.url));
+
 async function settle(page: Page): Promise<void> {
   await page.evaluate(async () => {
     await document.fonts.ready;
@@ -53,6 +56,46 @@ async function settle(page: Page): Promise<void> {
 async function shoot(page: Page, name: string): Promise<void> {
   await settle(page);
   await expect(page).toHaveScreenshot(`${name}.png`);
+}
+
+/**
+ * A screenshot of a page with a video in it, which pins down the player's interface and not the
+ * pixels of the clip. The decoded frame is not a stable thing to compare: after a seek the engine
+ * paints the new frame some time after `seeked`, WebKit and Chromium present neighbouring frames
+ * of the clip under load, and a picture taken in between differs by a few hundred pixels from run
+ * to run (or never settles, and the 7 s expectation times out). So the video's own pixels are
+ * hidden (`visibility: hidden`, which keeps the layout, the split line and its handle, the bars
+ * and the time readout in the picture) and the page is taken once every video is paused with its
+ * seek done.
+ */
+async function shootStill(page: Page, name: string): Promise<void> {
+  // WebKit sometimes leaves a seek on a clip unfinished (`seeking` stays true for good); seeking
+  // to the time the video already reports finishes it, so do that when a seek takes over a second.
+  await page.evaluate(
+    () =>
+      new Promise<void>((done, fail) => {
+        const videos = [...document.querySelectorAll<HTMLVideoElement>('video')];
+        const started = performance.now();
+        const seekingSince = new Map<HTMLVideoElement, number>();
+        const poll = () => {
+          const now = performance.now();
+          for (const video of videos) {
+            if (!video.seeking) seekingSince.delete(video);
+            else if (now - (seekingSince.get(video) ?? now) > 1000) {
+              video.currentTime = video.currentTime;
+              seekingSince.set(video, now);
+            } else if (!seekingSince.has(video)) seekingSince.set(video, now);
+          }
+          if (videos.length > 0 && videos.every((v) => v.paused && !v.seeking && v.readyState >= 2))
+            done();
+          else if (now - started > 20_000) fail(new Error('the videos did not come to rest'));
+          else setTimeout(poll, 100);
+        };
+        poll();
+      }),
+  );
+  await settle(page);
+  await expect(page).toHaveScreenshot(`${name}.png`, { stylePath: VIDEO_PIXELS_HIDDEN });
 }
 
 const recipeFixture = {
@@ -185,7 +228,7 @@ test.describe('screens @visual', () => {
     await row.check();
     await row.locator('../..').locator('.fix-value').click();
     await expect(page.getByRole('slider', { name: 'Strength' })).toBeVisible();
-    await shoot(page, 'panel-temporal');
+    await shootStill(page, 'panel-temporal');
   });
 
   test('Your video with the Source rate of an image sequence', async ({ page }) => {
@@ -241,7 +284,7 @@ test.describe('screens @visual', () => {
     );
     await page.getByRole('button', { name: 'Preview section', exact: true }).focus();
     await page.mouse.move(0, 0);
-    await shoot(page, 'section-range');
+    await shootStill(page, 'section-range');
   });
 
   test('The section of a video: ready to run, and the result on Split', async ({ page }) => {
@@ -261,26 +304,16 @@ test.describe('screens @visual', () => {
     await expect(bar.getByRole('button', { name: /^Preview · about \d+ s$/ })).toBeVisible();
     await page.getByRole('button', { name: 'Preview section', exact: true }).focus();
     await page.mouse.move(0, 0);
-    await shoot(page, 'section-ready');
+    await shootStill(page, 'section-ready');
     await bar.getByRole('button', { name: /^Preview · about/ }).click();
     await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
     await expect(page.locator('.video-loading')).toHaveCount(0);
     // A still frame: pause the loop and look at the same moment of both videos.
     await page.getByRole('button', { name: 'Pause comparison' }).click();
-    await page.evaluate(async () => {
-      const videos = [...document.querySelectorAll<HTMLVideoElement>('.video-comparison video')];
-      await Promise.all(
-        videos.map(
-          (video) =>
-            new Promise<void>((resolve) => {
-              video.addEventListener('seeked', () => resolve(), { once: true });
-              video.currentTime = 1;
-            }),
-        ),
-      );
-    });
+    // Seek through the player's own slider, so that the original follows with its offset.
+    await page.getByRole('slider', { name: 'Video position' }).fill('1');
     await page.mouse.move(0, 0);
-    await shoot(page, 'section-done');
+    await shootStill(page, 'section-done');
   });
 
   test('Remove objects: the row ticked and the paint bar with its Fill list', async ({ page }) => {
