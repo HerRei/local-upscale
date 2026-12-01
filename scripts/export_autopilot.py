@@ -182,6 +182,8 @@ def build_table(
     catalog's is an error, since its numbers belong to another file."""
     if search.get("format") != SEARCH_FORMAT:
         raise TableError(f"not a search table of format {SEARCH_FORMAT}")
+    if search.get("stand_in") and search.get("measured"):
+        raise TableError("A run with stand-in models proves the pipeline; it is never measured.")
     by_id = {model.model_id: model for model in catalog}
     problems: list[str] = []
     baselines = []
