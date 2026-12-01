@@ -34,6 +34,8 @@ for required in build/lgpl-media/dist/corresponding-source build/lgpl-media/open
   }
 done
 python -c 'import dmgbuild' 2>/dev/null || { echo "missing dmgbuild: uv pip install --python .venv/bin/python 'dmgbuild>=1.6.7,<2'"; exit 1; }
+# Suggestions plan from a measured table; the unmeasured pilot never ships.
+python scripts/export_autopilot.py --release-check
 COMMIT=$(git rev-parse HEAD)
 export LOCALSR_UPDATE_PUBLIC_KEY="$(tr -d '\n' < packaging/updates/production.pub)"
 export LOCALSR_UPDATE_BACKEND=mps

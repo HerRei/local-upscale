@@ -1,0 +1,1470 @@
+//! Suggestions (docs/design/autopilot.md, 8.3): the host's half of `Check this photo` and the plan
+//! it suggests.
+//!
+//! - **Grants.** The window names a `media_id`; the host sends the path of the media row it holds.
+//! - **Cache.** What the engine found lives in memory only, at most `CACHE_LIMIT` entries, keyed
+//!   by the file's identity, the check's preprocessing and calibration and its model's SHA-256.
+//! - **Late answers.** Each request gets a generation; an answer counts only when it answers the
+//!   newest request for its photo and describes the same file the host asked about.
+//! - **Plan.** `RuntimeStatus.autopilot` for the selected photo, from the cached findings, the
+//!   settings, the catalog, the capabilities and the planner's table (`resources/autopilot.json`).
+//!   Its `plan_id` hashes the photo's identity, the settings revision, the table's version and the
+//!   chosen entry.
+//! - **Use and Undo.** `use_suggestion` recomputes the plan, applies it only when its id is the
+//!   one shown, and writes the one fix into `UiSettings`, so a job sees ordinary settings.
+//!   `undo_suggestion` reverts only the fields that still hold the suggestion's value.
+//! - **Where the check runs.** Never beside a job on the CPU; beside a GPU job, on two threads at
+//!   low priority.
+//!
+//! Lock order: `scheduler`, `settings_io`, then single locks one at a time; `autopilot` is never
+//! held while another lock is taken.
+
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    path::Path,
+    sync::{Arc, LazyLock},
+    time::UNIX_EPOCH,
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, State};
+
+use crate::{
+    error::{AppError, AppResult},
+    state::{emit_state_changed, lock, AppState},
+    types::{
+        AutopilotApplied, AutopilotChange, AutopilotFinding, AutopilotPlan, AutopilotReason,
+        AutopilotRegion, CapabilityInfo, CatalogManifest, CatalogModel, EngineInfo,
+        FixStageSelection, MediaItem, StartBatchInput, UiSettings, WorkerEnvelope,
+    },
+    worker::send,
+};
+
+/// The engine feature that answers `diagnose_request`.
+pub(crate) const FEATURE: &str = "diagnosis";
+/// The most checked photos the host keeps findings for.
+pub(crate) const CACHE_LIMIT: usize = 256;
+/// The most photos whose last check request the host remembers.
+const CHECKS_KEPT: usize = 256;
+/// ONNX Runtime's intra-op threads for a check (5.4).
+const CHECK_THREADS: u32 = 2;
+/// Nine places of the photo, a 3 x 3 grid (5.3).
+const MAX_CROPS: u32 = 9;
+const DIAGNOSIS_PURPOSE: &str = "diagnosis";
+const LEVELS: [&str; 4] = ["none", "slight", "clear", "strong"];
+/// The defects of the first release, in the order the window lists them.
+const DEFECTS: [&str; 2] = ["noise", "jpeg"];
+const FIX_STRENGTH_PARAM: &str = crate::commands::FIX_STRENGTH_PARAM;
+/// A fix's strength below Full needs both: the parameter and the mix.
+const STRENGTH_FEATURES: [&str; 2] = ["fix_strength", "stage_params_and_masks"];
+/// Strengths closer than this are the same stop (`strengthLabel` in fixRows.ts).
+const SAME_STRENGTH: f64 = 0.005;
+/// The window's smallest photo for a suggestion (7.6).
+const MIN_SIDE: u32 = 96;
+
+/// The refusal of 4.3, when what `Use` would apply is no longer what was shown.
+pub(crate) const CHANGED: &str = "The photo or the settings changed.";
+const SWITCHED_OFF: &str = "Suggestions are off. Turn them on in Settings, Labs.";
+const NO_FEATURE: &str = "This engine cannot check photos. Update LocalSR.";
+const CPU_JOB: &str = "A job is running on the CPU. Check this photo when it has finished.";
+const NOT_A_PHOTO: &str = "Only a photo that has finished loading can be checked.";
+const MODEL_MISSING: &str = "Download the photo check's model first.";
+const QUEUE_LOCKED: &str = "Finish or cancel the current queue before changing settings.";
+const PREVIEW_SLOT: &str = "The suggested plan is previewed in slot b, on its own.";
+
+// ---------------------------------------------------------------------------------------------
+// The planner's table (6.3), written by scripts/export_autopilot.py.
+
+const TABLE_JSON: &str = include_str!("../resources/autopilot.json");
+
+static TABLE: LazyLock<Table> =
+    LazyLock::new(|| Table::parse(TABLE_JSON).expect("bundled autopilot.json must be valid"));
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct Table {
+    measured: bool,
+    data_version: String,
+    content: String,
+    sizes: Vec<u32>,
+    min_count: u32,
+    score: Score,
+    tau: f64,
+    lambda: Lambda,
+    baselines: Vec<Baseline>,
+    plans: Vec<TablePlan>,
+    cells: Vec<Cell>,
+    /// The data version and a hash of the file: a new export is a new table.
+    #[serde(skip)]
+    version: String,
+    #[serde(skip)]
+    index: HashMap<String, usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Score {
+    tie_margin: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct Lambda {
+    quick: f64,
+    best: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct Baseline {
+    quality: String,
+    size: u32,
+    model_id: String,
+    sha256: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TablePlan {
+    id: String,
+    fix: String,
+    model_id: String,
+    sha256: String,
+    strength: f64,
+    /// Catalog units per megapixel of the photo.
+    cost: f64,
+}
+
+#[derive(Debug, Deserialize)]
+struct Cell {
+    quality: String,
+    size: u32,
+    plan: String,
+    noise: String,
+    jpeg: String,
+    gain: f64,
+    chance_helps: f64,
+    count: u32,
+}
+
+fn cell_key(quality: &str, size: u32, plan: &str, noise: &str, jpeg: &str) -> String {
+    format!("{quality}|{size}|{plan}|{noise}|{jpeg}")
+}
+
+impl Table {
+    pub(crate) fn parse(text: &str) -> Result<Self, serde_json::Error> {
+        let mut table: Table = serde_json::from_str(text)?;
+        table.version = format!("{}:{}", table.data_version, &hex(text.as_bytes())[..16]);
+        table.index = table
+            .cells
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| {
+                (
+                    cell_key(
+                        &cell.quality,
+                        cell.size,
+                        &cell.plan,
+                        &cell.noise,
+                        &cell.jpeg,
+                    ),
+                    index,
+                )
+            })
+            .collect();
+        Ok(table)
+    }
+
+    fn baseline(&self, quality: &str, size: u32) -> Option<&Baseline> {
+        self.baselines
+            .iter()
+            .find(|entry| entry.quality == quality && entry.size == size)
+    }
+
+    /// The cell, unless it is empty (fewer pictures than `min_count`).
+    fn cell(&self, quality: &str, size: u32, plan: &str, noise: &str, jpeg: &str) -> Option<&Cell> {
+        self.index
+            .get(&cell_key(quality, size, plan, noise, jpeg))
+            .map(|&index| &self.cells[index])
+            .filter(|cell| cell.count >= self.min_count)
+    }
+}
+
+pub(crate) fn table() -> &'static Table {
+    &TABLE
+}
+
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// The file's identity, as the engine reports it in `file_identity`.
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq, Hash)]
+pub(crate) struct FileIdentity {
+    pub size: u64,
+    /// Nanoseconds since 1970.
+    pub modified: i64,
+    /// 0 where the host cannot read it (Windows); the engine's value is then not compared.
+    #[serde(default)]
+    pub inode: u64,
+    #[serde(default)]
+    pub device: u64,
+}
+
+pub(crate) fn identity_on_disk(path: &Path) -> Option<FileIdentity> {
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let modified = match metadata.modified().ok()?.duration_since(UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_nanos()).ok()?,
+        Err(before) => -i64::try_from(before.duration().as_nanos()).ok()?,
+    };
+    #[cfg(unix)]
+    let (inode, device) = {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.ino(), metadata.dev())
+    };
+    #[cfg(not(unix))]
+    let (inode, device) = (0, 0);
+    Some(FileIdentity {
+        size: metadata.len(),
+        modified,
+        inode,
+        device,
+    })
+}
+
+/// Whether the engine's identity of a file is the one the host holds.
+fn same_file(engine: &FileIdentity, host: &FileIdentity) -> bool {
+    engine.size == host.size
+        && engine.modified == host.modified
+        && (host.inode == 0 || (engine.inode == host.inode && engine.device == host.device))
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the host keeps: the last request per photo, the findings, and what `Use` applied.
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CacheKey {
+    identity: FileIdentity,
+    preprocessing: String,
+    model_sha256: String,
+    calibration: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Findings {
+    findings: Vec<AutopilotFinding>,
+    regions: Vec<AutopilotRegion>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum CheckState {
+    Checking,
+    Failed { reason: String, message: String },
+}
+
+#[derive(Clone, Debug)]
+struct Check {
+    generation: u64,
+    request_id: String,
+    path: String,
+    identity: FileIdentity,
+    model_sha256: String,
+    state: CheckState,
+}
+
+/// What `Use` changed, enough to put it back.
+#[derive(Clone, Debug, PartialEq)]
+struct Applied {
+    media_id: String,
+    plan_id: String,
+    fix: String,
+    model_id: String,
+    strength: f64,
+    /// `Use` ticked the row; otherwise it changed a ticked row's model or strength.
+    ticked: bool,
+    /// `Use` added the fix to the list of chosen fixes.
+    listed: bool,
+    previous_model: String,
+    previous_strength: f64,
+    /// At Same size the main model is the last fix: (written, before).
+    primary: Option<(String, String)>,
+}
+
+impl Applied {
+    fn view(&self) -> AutopilotApplied {
+        let mut fields = serde_json::Map::new();
+        fields.insert("fix".into(), json!(self.fix));
+        fields.insert("tick".into(), json!(self.ticked));
+        fields.insert("model_id".into(), json!(self.model_id));
+        fields.insert("strength".into(), json!(self.strength));
+        if let Some((written, _)) = &self.primary {
+            fields.insert("selected_model_id".into(), json!(written));
+        }
+        AutopilotApplied {
+            media_id: self.media_id.clone(),
+            plan_id: self.plan_id.clone(),
+            fields,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct AutopilotBook {
+    generation: u64,
+    checks: HashMap<String, Check>,
+    /// The oldest first; a lookup moves its entry to the end.
+    cache: VecDeque<(CacheKey, Findings)>,
+    /// The engine the findings came from (`engine_id` and version).
+    engine: String,
+    applied: Option<Applied>,
+}
+
+impl AutopilotBook {
+    fn remember(&mut self, key: CacheKey, findings: Findings) {
+        self.cache.retain(|(kept, _)| *kept != key);
+        self.cache.push_back((key, findings));
+        while self.cache.len() > CACHE_LIMIT {
+            self.cache.pop_front();
+        }
+    }
+
+    fn findings_for(
+        &mut self,
+        identity: &FileIdentity,
+        model_sha256: &str,
+    ) -> Option<(CacheKey, Findings)> {
+        let index = self
+            .cache
+            .iter()
+            .rposition(|(key, _)| key.identity == *identity && key.model_sha256 == model_sha256)?;
+        let entry = self.cache.remove(index)?;
+        self.cache.push_back(entry.clone());
+        Some(entry)
+    }
+
+    fn start_check(&mut self, media_id: &str, mut check: Check) -> Check {
+        self.generation += 1;
+        check.generation = self.generation;
+        self.checks.insert(media_id.to_owned(), check.clone());
+        if self.checks.len() > CHECKS_KEPT {
+            if let Some(oldest) = self
+                .checks
+                .iter()
+                .min_by_key(|(_, kept)| kept.generation)
+                .map(|(id, _)| id.clone())
+            {
+                self.checks.remove(&oldest);
+            }
+        }
+        check
+    }
+}
+
+/// Suggestions were switched off: the findings go, what `Use` applied stays revertible.
+pub(crate) fn switched_off(state: &AppState) {
+    if let Ok(mut book) = lock(&state.autopilot) {
+        book.checks.clear();
+        book.cache.clear();
+    }
+}
+
+/// A new engine process knows no request: the checks under way are over.
+pub(crate) fn engine_started(state: &AppState) {
+    if let Ok(mut book) = lock(&state.autopilot) {
+        book.checks
+            .retain(|_, check| check.state != CheckState::Checking);
+    }
+}
+
+/// An engine reported itself: findings of another engine or version are dropped.
+pub(crate) fn engine_ready(state: &AppState, info: &EngineInfo) {
+    let engine = format!("{}|{}", info.engine_id, info.engine_version);
+    if let Ok(mut book) = lock(&state.autopilot) {
+        if book.engine != engine {
+            book.engine = engine;
+            book.cache.clear();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Asking the engine, and its answers.
+
+#[tauri::command]
+pub async fn request_diagnosis(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    media_id: String,
+) -> AppResult<()> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let outcome = request_checked(&state, &media_id);
+        emit_state_changed(&app);
+        outcome
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not check the photo: {error}")))?
+}
+
+fn has_feature(features: &[String], feature: &str) -> bool {
+    features.iter().any(|f| f == feature)
+}
+
+fn diagnosis_model(catalog: &CatalogManifest) -> Option<&CatalogModel> {
+    catalog
+        .models
+        .iter()
+        .find(|model| model.purposes.iter().any(|p| p == DIAGNOSIS_PURPOSE))
+}
+
+fn engine_features(state: &AppState) -> AppResult<Vec<String>> {
+    Ok(lock(&state.engine)?
+        .as_ref()
+        .map(|engine| engine.features.clone())
+        .unwrap_or_default())
+}
+
+/// The device of the job the engine runs now, if one runs. A job whose request names no device
+/// counts as a CPU job.
+fn running_job_device(state: &AppState) -> AppResult<Option<String>> {
+    let ids = {
+        let runtime = lock(&state.runtime)?;
+        let mut ids = runtime.active_batch_job_ids.clone();
+        if !runtime.active_job_id.is_empty() {
+            ids.insert(0, runtime.active_job_id.clone());
+        }
+        ids
+    };
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let database = lock(&state.database)?;
+    for id in &ids {
+        if let Some(source) = database.job_for_cpu_retry(id)? {
+            let request: Value = serde_json::from_str(&source.request_json).unwrap_or_default();
+            if let Some(device) = request["data"]["device"].as_str() {
+                return Ok(Some(device.to_owned()));
+            }
+        }
+    }
+    Ok(Some("cpu".into()))
+}
+
+pub(crate) fn request_checked(state: &AppState, media_id: &str) -> AppResult<()> {
+    if !lock(&state.settings)?.suggestions {
+        return Err(AppError::Validation(SWITCHED_OFF.into()));
+    }
+    if !has_feature(&engine_features(state)?, FEATURE) {
+        return Err(AppError::Validation(NO_FEATURE.into()));
+    }
+    let media = lock(&state.database)?
+        .get_media(media_id)?
+        .ok_or_else(|| AppError::Validation("the picture no longer exists".into()))?;
+    if media.kind != "image" || media.probe_status != "ready" {
+        return Err(AppError::Validation(NOT_A_PHOTO.into()));
+    }
+    state.grants.check_media_input(Path::new(&media.path))?;
+    let identity = identity_on_disk(Path::new(&media.path))
+        .ok_or_else(|| AppError::Validation(format!("{} is no longer available", media.name)))?;
+    let model = diagnosis_model(&*lock(&state.catalog)?).cloned();
+    let (model_id, model_path, model_sha256) = match model {
+        None => (None, None, String::new()),
+        Some(model) => match model.installed_path.filter(|_| model.installed) {
+            Some(path) => (Some(model.model_id), Some(path), model.sha256),
+            None => return Err(AppError::Validation(MODEL_MISSING.into())),
+        },
+    };
+    let low_priority = match running_job_device(state)? {
+        Some(device) if device == "cpu" => return Err(AppError::Validation(CPU_JOB.into())),
+        Some(_) => true,
+        None => false,
+    };
+    let check = lock(&state.autopilot)?.start_check(
+        media_id,
+        Check {
+            generation: 0,
+            request_id: uuid::Uuid::new_v4().to_string(),
+            path: media.path.clone(),
+            identity,
+            model_sha256,
+            state: CheckState::Checking,
+        },
+    );
+    let sent = send(
+        state,
+        &json!({"type": "diagnose_request", "data": {
+            "request_id": check.request_id,
+            "generation": check.generation,
+            "media_path": media.path,
+            "frame_index": -1,
+            "model_id": model_id,
+            "model_path": model_path,
+            "max_crops": MAX_CROPS,
+            "threads": CHECK_THREADS,
+            "low_priority": low_priority,
+        }}),
+    );
+    if let Err(error) = sent {
+        let mut book = lock(&state.autopilot)?;
+        if book
+            .checks
+            .get(media_id)
+            .is_some_and(|kept| kept.generation == check.generation)
+        {
+            book.checks.remove(media_id);
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    media_path: String,
+    file_identity: FileIdentity,
+    preprocessing: String,
+    calibration: String,
+    defects: BTreeMap<String, Defect>,
+    #[serde(default)]
+    regions: Vec<AutopilotRegion>,
+}
+
+#[derive(Deserialize)]
+struct Defect {
+    severity: f64,
+    level: String,
+    sure: bool,
+    #[serde(default)]
+    evidence: serde_json::Map<String, Value>,
+}
+
+fn findings_of(defects: BTreeMap<String, Defect>) -> Vec<AutopilotFinding> {
+    let mut findings: Vec<AutopilotFinding> = defects
+        .into_iter()
+        .map(|(defect, found)| {
+            let known = LEVELS.contains(&found.level.as_str());
+            AutopilotFinding {
+                defect,
+                level: if known { found.level } else { "none".into() },
+                severity: found.severity,
+                sure: known && found.sure,
+                evidence: found.evidence,
+            }
+        })
+        .collect();
+    let rank = |defect: &str| {
+        DEFECTS
+            .iter()
+            .position(|known| *known == defect)
+            .unwrap_or(DEFECTS.len())
+    };
+    findings.sort_by(|a, b| {
+        rank(&a.defect)
+            .cmp(&rank(&b.defect))
+            .then(a.defect.cmp(&b.defect))
+    });
+    findings
+}
+
+/// The engine's `diagnosis`, `diagnosis_failed` or `diagnosis_cancelled`. Only the answer to the
+/// newest request for its photo counts, and a finding only when it describes the file the host
+/// asked about.
+pub(crate) fn apply_message(state: &AppState, envelope: &WorkerEnvelope) -> AppResult<()> {
+    let data = &envelope.data;
+    let (Some(request_id), Some(generation)) =
+        (data["request_id"].as_str(), data["generation"].as_u64())
+    else {
+        return Ok(());
+    };
+    let mut book = lock(&state.autopilot)?;
+    let Some(media_id) = book
+        .checks
+        .iter()
+        .find(|(_, check)| check.request_id == request_id && check.generation == generation)
+        .map(|(id, _)| id.clone())
+    else {
+        return Ok(());
+    };
+    let check = book.checks[&media_id].clone();
+    match envelope.message_type.as_str() {
+        "diagnosis" => {
+            book.checks.remove(&media_id);
+            let Ok(answer) = serde_json::from_value::<Answer>(data.clone()) else {
+                book.checks.insert(
+                    media_id,
+                    Check {
+                        state: CheckState::Failed {
+                            reason: "error".into(),
+                            message: "Could not check this photo.".into(),
+                        },
+                        ..check
+                    },
+                );
+                return Ok(());
+            };
+            if answer.media_path != check.path || !same_file(&answer.file_identity, &check.identity)
+            {
+                // About an earlier file at the same path.
+                return Ok(());
+            }
+            book.remember(
+                CacheKey {
+                    identity: check.identity,
+                    preprocessing: answer.preprocessing,
+                    model_sha256: check.model_sha256,
+                    calibration: answer.calibration,
+                },
+                Findings {
+                    findings: findings_of(answer.defects),
+                    regions: answer.regions,
+                },
+            );
+        }
+        "diagnosis_failed" => {
+            let text = |key: &str| data[key].as_str().unwrap_or_default().to_owned();
+            if let Some(kept) = book.checks.get_mut(&media_id) {
+                kept.state = CheckState::Failed {
+                    reason: text("reason"),
+                    message: text("error_message"),
+                };
+            }
+        }
+        _ => {
+            book.checks.remove(&media_id);
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
+// The planner (6.1 to 6.3).
+
+/// Everything a plan is computed from, read from the state beforehand.
+pub(crate) struct Inputs<'a> {
+    pub table: &'a Table,
+    pub catalog: &'a CatalogManifest,
+    pub settings: &'a UiSettings,
+    pub capabilities: &'a CapabilityInfo,
+    pub features: &'a [String],
+    pub selected: Vec<&'a MediaItem>,
+    /// A job runs or waits.
+    pub busy: bool,
+}
+
+fn reason(code: &str, args: &[(&str, Value)]) -> AutopilotReason {
+    AutopilotReason {
+        code: code.into(),
+        args: args
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), value.clone()))
+            .collect(),
+    }
+}
+
+/// The settings the planner reads, hashed: a plan stays valid while this does not change.
+pub(crate) fn settings_revision(settings: &UiSettings) -> String {
+    let pins: BTreeMap<&String, &String> = settings
+        .preset_pins
+        .iter()
+        .filter(|(slot, _)| slot.starts_with("fix/"))
+        .collect();
+    let read = json!({
+        "suggestions": settings.suggestions,
+        "task": settings.task,
+        "quality": settings.quality,
+        "content": settings.content,
+        "output_scale": settings.output_scale,
+        "selected_model_id": settings.selected_model_id,
+        "custom_model_path": settings.custom_model_path,
+        "fix_stages": settings.fix_stages,
+        "fixes": settings.fixes,
+        "step_stages": settings.step_stages,
+        "fix_pins": pins,
+        "device_id": settings.device_id,
+    });
+    hex(read.to_string().as_bytes())[..16].to_owned()
+}
+
+/// Same size runs no upscaler: the Restore task, or Upscale at 1x.
+fn size_of(settings: &UiSettings) -> u32 {
+    if settings.task == "denoise" {
+        1
+    } else {
+        settings.output_scale
+    }
+}
+
+fn strength_of(stage: &FixStageSelection) -> f64 {
+    stage
+        .params
+        .as_ref()
+        .and_then(|params| params.get(FIX_STRENGTH_PARAM))
+        .and_then(Value::as_f64)
+        .unwrap_or(1.0)
+}
+
+fn not_offered(inputs: &Inputs) -> Option<AutopilotReason> {
+    let settings = inputs.settings;
+    let media = match inputs.selected.as_slice() {
+        [] => return Some(reason("no_photo", &[])),
+        [media] => *media,
+        several => return Some(reason("several_photos", &[("count", json!(several.len()))])),
+    };
+    if media.kind != "image" {
+        return Some(reason("video", &[]));
+    }
+    if media.probe_status != "ready" {
+        return Some(reason("not_ready", &[]));
+    }
+    if !media.hdr_format.is_empty() {
+        return Some(reason("hdr", &[]));
+    }
+    if media.width.min(media.height) < MIN_SIDE {
+        return Some(reason("too_small", &[("minimum", json!(MIN_SIDE))]));
+    }
+    if settings.task == "edit" {
+        return Some(reason("edit", &[]));
+    }
+    if !matches!(settings.task.as_str(), "upscale" | "denoise") {
+        return Some(reason("task", &[("task", json!(settings.task))]));
+    }
+    if settings.content != inputs.table.content {
+        return Some(reason("not_photo", &[("content", json!(settings.content))]));
+    }
+    if !matches!(settings.quality.as_str(), "quick" | "best") {
+        return Some(reason("quality", &[("quality", json!(settings.quality))]));
+    }
+    let size = size_of(settings);
+    if !inputs.table.sizes.contains(&size) {
+        return Some(reason("size", &[("scale", json!(size))]));
+    }
+    let main = settings.selected_model_id.as_str();
+    if !settings.custom_model_path.trim().is_empty() || main == "__custom__" {
+        return Some(reason("main_model", &[("model_id", json!("custom"))]));
+    }
+    if inputs
+        .catalog
+        .photo_models
+        .iter()
+        .any(|model| model.model_id == main)
+    {
+        return Some(reason("main_model", &[("model_id", json!(main))]));
+    }
+    None
+}
+
+/// What the planner decided for one Quality.
+struct Decision {
+    state: &'static str,
+    change: Option<AutopilotChange>,
+    reason: AutopilotReason,
+    notes: Vec<AutopilotReason>,
+    added_cost: f64,
+    download_bytes: u64,
+    chosen: String,
+}
+
+impl Decision {
+    fn nothing(state: &'static str, reason: AutopilotReason) -> Self {
+        Self {
+            state,
+            change: None,
+            reason,
+            notes: Vec::new(),
+            added_cost: 0.0,
+            download_bytes: 0,
+            chosen: String::new(),
+        }
+    }
+}
+
+struct Candidate<'a> {
+    index: usize,
+    plan: &'a TablePlan,
+    cell: &'a Cell,
+    model: &'a CatalogModel,
+    net: f64,
+    pinned: bool,
+    current: bool,
+}
+
+/// Higher net gain first; then an installed model, then the model the row already has, then the
+/// table's order.
+fn better(a: &Candidate, b: &Candidate) -> std::cmp::Ordering {
+    a.net
+        .partial_cmp(&b.net)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then(a.model.installed.cmp(&b.model.installed))
+        .then(a.current.cmp(&b.current))
+        .then(b.index.cmp(&a.index))
+}
+
+fn too_heavy(model: &CatalogModel, capabilities: &CapabilityInfo, device: &str) -> bool {
+    let Some(device) = capabilities.devices.iter().find(|entry| entry.id == device) else {
+        return false;
+    };
+    device.total_memory > 0
+        && model.vram_estimate_mb > 0
+        && model.vram_estimate_mb.saturating_mul(1024 * 1024) > device.total_memory
+}
+
+/// The saved model for a fix and Quality, when it is still one a preset may run for that fix.
+fn pinned_model<'a>(
+    catalog: &'a CatalogManifest,
+    settings: &UiSettings,
+    fix: &str,
+    quality: &str,
+) -> Option<&'a CatalogModel> {
+    let id = settings.preset_pins.get(&format!("fix/{fix}/{quality}"))?;
+    catalog.models.iter().find(|model| {
+        model.model_id == *id
+            && model.native_scale == 1
+            && model.fixes.iter().any(|found| found == fix)
+            && model.commercial_use_allowed == Some(true)
+    })
+}
+
+/// The plan for one Quality. `as_if_pressed` asks what that Quality would suggest once pressed,
+/// when the preset's own upscaler would run: it skips the check of the upscaler set now.
+fn decide(
+    inputs: &Inputs,
+    findings: &[AutopilotFinding],
+    quality: &str,
+    as_if_pressed: bool,
+) -> Decision {
+    let settings = inputs.settings;
+    let table = inputs.table;
+    let level = |defect: &str| {
+        findings
+            .iter()
+            .find(|found| found.defect == defect)
+            .map_or("none", |found| found.level.as_str())
+    };
+    let confident: Vec<&str> = DEFECTS
+        .into_iter()
+        .filter(|defect| {
+            findings.iter().any(|found| {
+                found.defect == *defect
+                    && found.sure
+                    && matches!(found.level.as_str(), "clear" | "strong")
+            })
+        })
+        .collect();
+    if confident.is_empty() {
+        return Decision::nothing("none", reason("no_confident_finding", &[]));
+    }
+    let size = size_of(settings);
+    let Some(baseline) = table.baseline(quality, size) else {
+        return Decision::nothing("none", reason("size", &[("scale", json!(size))]));
+    };
+    if size > 1 && !as_if_pressed {
+        let upscaler = inputs
+            .catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == settings.selected_model_id);
+        if baseline.model_id != settings.selected_model_id
+            || upscaler.is_none_or(|model| model.sha256 != baseline.sha256)
+        {
+            return Decision::nothing(
+                "none",
+                reason(
+                    "upscaler_not_measured",
+                    &[("model_id", json!(settings.selected_model_id))],
+                ),
+            );
+        }
+    }
+    if let Some(step) = settings.step_stages.first() {
+        return Decision::nothing("none", reason("other_steps", &[("step", json!(step.step))]));
+    }
+    let ticked: Vec<&str> = settings
+        .fix_stages
+        .iter()
+        .map(|stage| stage.fix.as_str())
+        .collect();
+    // One fix at a time: a plan with two was not measured, nor one beside another step.
+    let allowed: Vec<&str> = match ticked.as_slice() {
+        [] => confident.clone(),
+        [fix] if confident.contains(fix) => vec![*fix],
+        [fix] => {
+            return Decision::nothing("none", reason("other_steps", &[("step", json!(fix))]));
+        }
+        several => {
+            return Decision::nothing("none", reason("two_fixes", &[("fixes", json!(several))]));
+        }
+    };
+    let media = inputs.selected[0];
+    let megapixels = f64::from(media.width) * f64::from(media.height) / 1_000_000.0;
+    let lambda = if quality == "quick" {
+        table.lambda.quick
+    } else {
+        table.lambda.best
+    };
+    let strength_runs = STRENGTH_FEATURES
+        .iter()
+        .all(|feature| has_feature(inputs.features, feature));
+    let mut candidates = Vec::new();
+    for (index, plan) in table.plans.iter().enumerate() {
+        if !allowed.contains(&plan.fix.as_str()) {
+            continue;
+        }
+        let Some(model) = inputs
+            .catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == plan.model_id && model.sha256 == plan.sha256)
+        else {
+            continue;
+        };
+        let pin = pinned_model(inputs.catalog, settings, &plan.fix, quality);
+        if pin.is_some_and(|pin| pin.model_id != plan.model_id) {
+            continue;
+        }
+        if too_heavy(model, inputs.capabilities, &settings.device_id)
+            || (plan.strength < 1.0 && !strength_runs)
+        {
+            continue;
+        }
+        let Some(cell) = table.cell(quality, size, &plan.id, level("noise"), level("jpeg")) else {
+            continue;
+        };
+        candidates.push(Candidate {
+            index,
+            plan,
+            cell,
+            model,
+            net: cell.gain - lambda * plan.cost * megapixels,
+            pinned: pin.is_some(),
+            current: settings
+                .fix_stages
+                .iter()
+                .any(|stage| stage.fix == plan.fix && stage.model_id == plan.model_id),
+        });
+    }
+    let Some(best) = candidates.iter().max_by(|a, b| better(a, b)) else {
+        return Decision::nothing(
+            "nothing_at_quality",
+            reason("no_extra_fix", &[("why", json!("not_measured"))]),
+        );
+    };
+    // An installed model measured nearly as good is taken over a download.
+    let chosen = if best.model.installed {
+        best
+    } else {
+        candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.model.installed
+                    && candidate.cell.gain >= best.cell.gain - table.score.tie_margin
+            })
+            .max_by(|a, b| better(a, b))
+            .unwrap_or(best)
+    };
+    if chosen.cell.chance_helps < table.tau || chosen.net <= 0.0 {
+        let why = if chosen.cell.chance_helps < table.tau {
+            "chance"
+        } else {
+            "time"
+        };
+        return Decision::nothing(
+            "nothing_at_quality",
+            reason("no_extra_fix", &[("why", json!(why))]),
+        );
+    }
+    let plan = chosen.plan;
+    let stage = settings
+        .fix_stages
+        .iter()
+        .find(|stage| stage.fix == plan.fix);
+    let matches = stage.is_some_and(|stage| {
+        stage.model_id == plan.model_id
+            && (strength_of(stage) - plan.strength).abs() < SAME_STRENGTH
+    });
+    let replaced = stage
+        .and_then(|stage| {
+            inputs
+                .catalog
+                .models
+                .iter()
+                .find(|model| model.model_id == stage.model_id)
+        })
+        .map_or(0.0, |model| model.relative_time * megapixels);
+    let notes = confident
+        .iter()
+        .filter(|defect| **defect != plan.fix)
+        .map(|defect| {
+            reason(
+                "also_found",
+                &[("defect", json!(defect)), ("level", json!(level(defect)))],
+            )
+        })
+        .collect();
+    Decision {
+        state: if matches { "matches" } else { "suggest" },
+        change: Some(AutopilotChange {
+            fix: plan.fix.clone(),
+            model_id: plan.model_id.clone(),
+            strength: plan.strength,
+            held_by: chosen.pinned.then(|| "pin".into()),
+        }),
+        reason: reason(
+            "found",
+            &[
+                ("defect", json!(plan.fix)),
+                ("level", json!(level(&plan.fix))),
+            ],
+        ),
+        notes,
+        added_cost: plan.cost * megapixels - replaced,
+        download_bytes: if chosen.model.installed {
+            0
+        } else {
+            chosen.model.size_bytes
+        },
+        chosen: plan.id.clone(),
+    }
+}
+
+/// `RuntimeStatus.autopilot` for the selected photo; None while Suggestions are off.
+/// `identity` is the selected file as it is on disk now.
+pub(crate) fn plan_for(
+    inputs: &Inputs,
+    book: &mut AutopilotBook,
+    identity: Option<&FileIdentity>,
+) -> Option<AutopilotPlan> {
+    let settings = inputs.settings;
+    if !settings.suggestions {
+        return None;
+    }
+    let mut plan = AutopilotPlan {
+        quality: settings.quality.clone(),
+        data_version: inputs.table.data_version.clone(),
+        measured: inputs.table.measured,
+        check: "not_offered".into(),
+        state: "none".into(),
+        applied: book.applied.as_ref().map(Applied::view),
+        ..AutopilotPlan::default()
+    };
+    if let [media] = inputs.selected.as_slice() {
+        plan.media_id.clone_from(&media.id);
+    }
+    let mut cache_key = String::new();
+    let decision = 'decided: {
+        if let Some(why) = not_offered(inputs) {
+            break 'decided Decision::nothing("none", why);
+        }
+        let media = inputs.selected[0];
+        if !has_feature(inputs.features, FEATURE) {
+            plan.check = "unavailable".into();
+            break 'decided Decision::nothing("none", reason("engine", &[]));
+        }
+        let model = diagnosis_model(inputs.catalog);
+        if let Some(model) = model.filter(|model| !model.installed) {
+            plan.check = "model_missing".into();
+            plan.download_bytes = model.size_bytes;
+            break 'decided Decision::nothing(
+                "none",
+                reason(
+                    "model_missing",
+                    &[
+                        ("model_id", json!(model.model_id)),
+                        ("download_bytes", json!(model.size_bytes)),
+                    ],
+                ),
+            );
+        }
+        let Some(identity) = identity else {
+            plan.check = "failed".into();
+            break 'decided Decision::nothing("none", reason("missing_file", &[]));
+        };
+        if let Some(check) = book
+            .checks
+            .get(&media.id)
+            .filter(|check| check.identity == *identity)
+        {
+            match &check.state {
+                CheckState::Checking => {
+                    plan.check = "checking".into();
+                    break 'decided Decision::nothing("none", reason("checking", &[]));
+                }
+                CheckState::Failed {
+                    reason: why,
+                    message,
+                } => {
+                    let unsupported = why == "unsupported";
+                    plan.check = if unsupported { "unsupported" } else { "failed" }.into();
+                    break 'decided Decision::nothing(
+                        "none",
+                        reason(
+                            if unsupported {
+                                "cannot_check"
+                            } else {
+                                "failed"
+                            },
+                            &[("reason", json!(why)), ("message", json!(message))],
+                        ),
+                    );
+                }
+            }
+        }
+        let model_sha256 = model.map(|model| model.sha256.as_str()).unwrap_or_default();
+        let Some((key, found)) = book.findings_for(identity, model_sha256) else {
+            plan.check = "not_checked".into();
+            break 'decided Decision::nothing("none", reason("not_checked", &[]));
+        };
+        cache_key = format!(
+            "{}|{}|{}",
+            key.preprocessing, key.model_sha256, key.calibration
+        );
+        plan.check = "checked".into();
+        plan.findings = found.findings;
+        plan.regions = found.regions;
+        if inputs.busy {
+            break 'decided Decision::nothing("none", reason("busy", &[]));
+        }
+        let mut decision = decide(inputs, &plan.findings, &settings.quality, false);
+        if decision.state == "nothing_at_quality" && settings.quality == "quick" {
+            let best = decide(inputs, &plan.findings, "best", true);
+            if let Some(change) = best.change.filter(|_| best.state != "nothing_at_quality") {
+                decision
+                    .reason
+                    .args
+                    .insert("best_would".into(), json!(change.fix));
+            }
+        }
+        decision
+    };
+    plan.state = decision.state.into();
+    plan.change = decision.change;
+    plan.reason = decision.reason;
+    plan.notes = decision.notes;
+    if !inputs.table.measured {
+        plan.notes.push(reason("not_measured", &[]));
+    }
+    plan.added_cost = decision.added_cost;
+    plan.download_bytes = plan.download_bytes.max(decision.download_bytes);
+    let photo = identity
+        .map(|identity| serde_json::to_string(identity).unwrap_or_default())
+        .unwrap_or_default();
+    plan.plan_id = hex(format!(
+        "{}\n{photo}\n{cache_key}\n{}\n{}\n{}\n{}",
+        plan.media_id,
+        settings_revision(settings),
+        inputs.table.version,
+        plan.state,
+        decision.chosen,
+    )
+    .as_bytes())[..32]
+        .to_owned();
+    Some(plan)
+}
+
+/// The plan as the snapshot shows it, from the copies the snapshot already took.
+pub(crate) fn status_for(
+    state: &AppState,
+    catalog: &CatalogManifest,
+    settings: &UiSettings,
+    capabilities: &CapabilityInfo,
+    engine: Option<&EngineInfo>,
+    media: &[MediaItem],
+    busy: bool,
+) -> Option<AutopilotPlan> {
+    if !settings.suggestions {
+        return None;
+    }
+    let selected: Vec<&MediaItem> = media.iter().filter(|item| item.selected).collect();
+    let identity = match selected.as_slice() {
+        [one] => identity_on_disk(Path::new(&one.path)),
+        _ => None,
+    };
+    let features = engine
+        .map(|engine| engine.features.clone())
+        .unwrap_or_default();
+    let inputs = Inputs {
+        table: table(),
+        catalog,
+        settings,
+        capabilities,
+        features: &features,
+        selected,
+        busy,
+    };
+    let mut book = lock(&state.autopilot).ok()?;
+    plan_for(&inputs, &mut book, identity.as_ref())
+}
+
+/// The plan computed afresh from the state, and the settings revision it was computed from.
+fn current_plan(state: &AppState) -> AppResult<(Option<AutopilotPlan>, String)> {
+    let catalog = lock(&state.catalog)?.clone();
+    let settings = lock(&state.settings)?.clone();
+    let capabilities = lock(&state.capabilities)?.clone();
+    let engine = lock(&state.engine)?.clone();
+    let (media, queued) = {
+        let database = lock(&state.database)?;
+        (
+            database.list_media()?,
+            database.next_queued_job()?.is_some(),
+        )
+    };
+    let busy = queued || {
+        let runtime = lock(&state.runtime)?;
+        !runtime.active_job_id.is_empty() || !runtime.active_batch_job_ids.is_empty()
+    };
+    let plan = status_for(
+        state,
+        &catalog,
+        &settings,
+        &capabilities,
+        engine.as_ref(),
+        &media,
+        busy,
+    );
+    Ok((plan, settings_revision(&settings)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Use, Undo, and the preview's slot b.
+
+/// Ticks the fix at its place in the default order (`toggleFixStage`), or changes the ticked
+/// row's model and strength. Returns the row as it was, if it was ticked.
+fn apply_fix(
+    stages: &mut Vec<FixStageSelection>,
+    change: &AutopilotChange,
+) -> Option<FixStageSelection> {
+    if let Some(stage) = stages.iter_mut().find(|stage| stage.fix == change.fix) {
+        let before = stage.clone();
+        stage.model_id.clone_from(&change.model_id);
+        set_strength(&mut stage.params, change.strength);
+        return Some(before);
+    }
+    let steps = crate::steps::registry();
+    let order = |fix: &str| steps.step(fix).map_or(i64::MAX, |step| step.order);
+    let rank = order(&change.fix);
+    let at = stages
+        .iter()
+        .position(|stage| order(&stage.fix) > rank)
+        .unwrap_or(stages.len());
+    let mut stage = FixStageSelection {
+        fix: change.fix.clone(),
+        model_id: change.model_id.clone(),
+        ..FixStageSelection::default()
+    };
+    set_strength(&mut stage.params, change.strength);
+    stages.insert(at, stage);
+    None
+}
+
+fn set_strength(params: &mut Option<serde_json::Map<String, Value>>, strength: f64) {
+    if strength >= 1.0 - SAME_STRENGTH {
+        if let Some(map) = params.as_mut() {
+            map.remove(FIX_STRENGTH_PARAM);
+            if map.is_empty() {
+                *params = None;
+            }
+        }
+    } else {
+        params
+            .get_or_insert_with(serde_json::Map::new)
+            .insert(FIX_STRENGTH_PARAM.into(), json!(strength));
+    }
+}
+
+fn last_fix_model(stages: &[FixStageSelection]) -> String {
+    stages
+        .last()
+        .map(|stage| stage.model_id.clone())
+        .unwrap_or_default()
+}
+
+fn write_change(
+    settings: &mut UiSettings,
+    change: &AutopilotChange,
+    media_id: &str,
+    plan_id: &str,
+) -> Applied {
+    let before = apply_fix(&mut settings.fix_stages, change);
+    let listed = !settings.fixes.contains(&change.fix);
+    if listed {
+        settings.fixes.push(change.fix.clone());
+    }
+    // At Same size the last fix is the main model (the window's Restore task).
+    let primary = (settings.task == "denoise").then(|| {
+        let written = last_fix_model(&settings.fix_stages);
+        let previous = std::mem::replace(&mut settings.selected_model_id, written.clone());
+        (written, previous)
+    });
+    Applied {
+        media_id: media_id.to_owned(),
+        plan_id: plan_id.to_owned(),
+        fix: change.fix.clone(),
+        model_id: change.model_id.clone(),
+        strength: change.strength,
+        ticked: before.is_none(),
+        listed,
+        previous_model: before
+            .as_ref()
+            .map(|stage| stage.model_id.clone())
+            .unwrap_or_default(),
+        previous_strength: before.as_ref().map_or(1.0, strength_of),
+        primary,
+    }
+}
+
+/// Puts back the fields that still hold what `Use` wrote; a row the user changed since keeps
+/// its tick.
+fn revert(settings: &mut UiSettings, applied: &Applied) {
+    if let Some(index) = settings
+        .fix_stages
+        .iter()
+        .position(|stage| stage.fix == applied.fix)
+    {
+        let stage = &mut settings.fix_stages[index];
+        let model_holds = stage.model_id == applied.model_id;
+        let strength_holds = (strength_of(stage) - applied.strength).abs() < SAME_STRENGTH;
+        if applied.ticked {
+            if model_holds && strength_holds {
+                settings.fix_stages.remove(index);
+                if applied.listed {
+                    settings.fixes.retain(|fix| *fix != applied.fix);
+                }
+            }
+        } else {
+            if model_holds {
+                stage.model_id.clone_from(&applied.previous_model);
+            }
+            if strength_holds {
+                set_strength(&mut stage.params, applied.previous_strength);
+            }
+        }
+    }
+    if let Some((written, previous)) = &applied.primary {
+        if settings.selected_model_id == *written {
+            settings.selected_model_id.clone_from(previous);
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn use_suggestion(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    plan_id: String,
+) -> AppResult<()> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let outcome = use_checked(&state, &plan_id);
+        emit_state_changed(&app);
+        outcome
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not use the suggestion: {error}")))?
+}
+
+#[tauri::command]
+pub async fn undo_suggestion(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
+    let state = Arc::clone(&state);
+    tauri::async_runtime::spawn_blocking(move || {
+        let outcome = undo_checked(&state);
+        emit_state_changed(&app);
+        outcome
+    })
+    .await
+    .map_err(|error| AppError::Config(format!("Could not undo the suggestion: {error}")))?
+}
+
+/// Writes the plan the window showed, or refuses with 4.3's sentence when it is not the plan
+/// the host computes now.
+pub(crate) fn use_checked(state: &AppState, plan_id: &str) -> AppResult<()> {
+    crate::updates::ensure_not_installing(state)?;
+    let _scheduler = lock(&state.scheduler)?;
+    let _io = lock(&state.settings_io)?;
+    let (plan, revision) = current_plan(state)?;
+    let Some((plan, change)) = plan
+        .filter(|plan| plan.plan_id == plan_id && plan.state == "suggest")
+        .and_then(|plan| plan.change.clone().map(|change| (plan, change)))
+    else {
+        return Err(AppError::Validation(CHANGED.into()));
+    };
+    let (previous, applied) = {
+        let mut settings = lock(&state.settings)?;
+        // Another window save may have landed since the plan was computed.
+        if settings_revision(&settings) != revision {
+            return Err(AppError::Validation(CHANGED.into()));
+        }
+        let previous = settings.clone();
+        let applied = write_change(&mut settings, &change, &plan.media_id, &plan.plan_id);
+        (previous, applied)
+    };
+    if let Err(error) = state.write_settings() {
+        *lock(&state.settings)? = previous;
+        return Err(error);
+    }
+    lock(&state.autopilot)?.applied = Some(applied);
+    Ok(())
+}
+
+pub(crate) fn undo_checked(state: &AppState) -> AppResult<()> {
+    crate::updates::ensure_not_installing(state)?;
+    let _scheduler = lock(&state.scheduler)?;
+    if !lock(&state.runtime)?.active_job_id.is_empty() {
+        return Err(AppError::Validation(QUEUE_LOCKED.into()));
+    }
+    let _io = lock(&state.settings_io)?;
+    let Some(applied) = lock(&state.autopilot)?.applied.clone() else {
+        return Ok(());
+    };
+    let previous = {
+        let mut settings = lock(&state.settings)?;
+        let previous = settings.clone();
+        revert(&mut settings, &applied);
+        previous
+    };
+    if let Err(error) = state.write_settings() {
+        *lock(&state.settings)? = previous;
+        return Err(error);
+    }
+    let mut book = lock(&state.autopilot)?;
+    if book.applied.as_ref() == Some(&applied) {
+        book.applied = None;
+    }
+    Ok(())
+}
+
+/// Slot b's plan for `Preview` (`PatchAsk.alternative`): slot a's input with the suggestion's
+/// fields, once the host has recomputed the plan and found it is the one named.
+pub(crate) fn apply_alternative(
+    state: &AppState,
+    slot: &str,
+    media_id: &str,
+    plan_id: &str,
+    input: &mut StartBatchInput,
+) -> AppResult<()> {
+    if slot != "b" {
+        return Err(AppError::Validation(PREVIEW_SLOT.into()));
+    }
+    let (plan, _) = current_plan(state)?;
+    let Some(change) = plan
+        .filter(|plan| {
+            plan.plan_id == plan_id
+                && plan.media_id == media_id
+                && matches!(plan.state.as_str(), "suggest" | "matches")
+        })
+        .and_then(|plan| plan.change)
+    else {
+        return Err(AppError::Validation(CHANGED.into()));
+    };
+    apply_fix(&mut input.fix_stages, &change);
+    if input.task == "denoise" {
+        input.model_id = last_fix_model(&input.fix_stages);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

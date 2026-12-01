@@ -9,6 +9,7 @@
     { "$ref": "#/$defs/emptyRequest" },
     { "$ref": "#/$defs/pathRequest" },
     { "$ref": "#/$defs/regionRequest" },
+    { "$ref": "#/$defs/diagnoseRequest" },
     { "$ref": "#/$defs/patchRequest" },
     { "$ref": "#/$defs/jobRequest" },
     { "$ref": "#/$defs/imageBatchRequest" },
@@ -208,6 +209,30 @@
             }
           }
         }
+      ]
+    },
+    "diagnoseRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        { "properties": {
+          "type": { "const": "diagnose_request" },
+          "data": {
+            "type": "object",
+            "required": ["request_id", "generation", "media_path"],
+            "properties": {
+              "request_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+              "generation": { "type": "integer", "minimum": 1 },
+              "media_path": { "type": "string", "minLength": 1 },
+              "frame_index": { "type": "integer", "minimum": -1 },
+              "model_id": { "type": ["string", "null"], "minLength": 1 },
+              "model_path": { "type": ["string", "null"], "minLength": 1 },
+              "max_crops": { "type": "integer", "minimum": 1, "maximum": 9 },
+              "threads": { "type": "integer", "minimum": 1, "maximum": 4 },
+              "low_priority": { "type": "boolean" }
+            },
+            "additionalProperties": false
+          }
+        } }
       ]
     },
     "regionRequest": {
@@ -644,7 +669,10 @@
                 "benchmark_tile",
                 "benchmark_completed",
                 "benchmark_cancelled",
-                "benchmark_failed"
+                "benchmark_failed",
+                "diagnosis",
+                "diagnosis_failed",
+                "diagnosis_cancelled"
               ]
             }
           }

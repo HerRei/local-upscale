@@ -1002,3 +1002,75 @@ class PatchCancelled:
 
     def to_json(self) -> str:
         return json.dumps({"type": "patch_cancelled", "data": asdict(self)})
+
+
+@dataclass
+class DiagnoseRequest:
+    """Check one photo for clear JPEG damage and noise (engine feature diagnosis). The host
+    names the request (`request_id`) and counts its requests (`generation`), so it can drop an
+    answer that a newer request made out of date."""
+
+    request_id: str
+    generation: int
+    media_path: str
+    # -1 for a photo; a video's frame number in a later stage.
+    frame_index: int = -1
+    # The catalog's check model and its file; both None for the rules, which load no file.
+    model_id: str | None = None
+    model_path: str | None = None
+    max_crops: int = 9
+    threads: int = 2
+    # A job runs on the GPU: the check runs at low priority beside it.
+    low_priority: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "diagnose_request", "data": asdict(self)})
+
+
+@dataclass
+class Diagnosis:
+    """What the check found. `file_identity` is the file as it was opened (size, modification
+    time in nanoseconds, inode, device); `defects` holds one entry per defect looked for, and a
+    missing key means it was not looked for."""
+
+    request_id: str
+    generation: int
+    media_path: str
+    file_identity: dict[str, int]
+    schema: int
+    preprocessing: str
+    # Empty for the rules, which use no model.
+    model_id: str
+    calibration: str
+    defects: dict[str, object]
+    regions: list[dict[str, object]]
+    elapsed_seconds: float
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "diagnosis", "data": asdict(self)})
+
+
+@dataclass
+class DiagnosisFailed:
+    """The photo was not checked: `reason` is a short code (`unsupported` for a picture the
+    check does not read, such as HDR), `error_message` one sentence for the window."""
+
+    request_id: str
+    generation: int
+    media_path: str
+    reason: str
+    error_message: str
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "diagnosis_failed", "data": asdict(self)})
+
+
+@dataclass
+class DiagnosisCancelled:
+    """A newer request replaced this one before it ran, or the engine is shutting down."""
+
+    request_id: str
+    generation: int
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "diagnosis_cancelled", "data": asdict(self)})

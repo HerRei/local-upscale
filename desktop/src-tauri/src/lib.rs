@@ -1,5 +1,6 @@
 #[cfg(target_os = "linux")]
 mod appimage_gstreamer;
+mod autopilot;
 mod cache_cleanup;
 mod cancellation;
 mod catalog;
@@ -413,6 +414,9 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
             commands::request_preview_regions,
             patch_preview::request_patch_preview,
             patch_preview::cancel_patch_preview,
+            autopilot::request_diagnosis,
+            autopilot::use_suggestion,
+            autopilot::undo_suggestion,
             commands::clear_preview_regions,
             commands::retry_engine,
             commands::retry_job_on_cpu,

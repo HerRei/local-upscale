@@ -1,3 +1,4 @@
+import type { DownloadFailure } from './downloadProgress';
 import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
 import type { AreaFacts } from './maskPaint';
@@ -255,6 +256,8 @@ export interface EnhancePanelView {
   videoAvailable: Record<string, VideoUnavailable | undefined>;
   activeDevice: DeviceInfo | undefined;
   downloadMap: Map<string, ModelDownloadStatus>;
+  /** What the failed downloads said, by model id. */
+  downloadFailures: Record<string, DownloadFailure>;
   canOpenTrials: boolean;
   canTryOthers: boolean;
   customModelNeedsOptIn: boolean;
@@ -355,4 +358,12 @@ export interface EnhancePanelActions {
   chooseOutput: () => Promise<void>;
   openSettings: (section?: SettingsSection, focusTarget?: 'hardware' | 'ffmpeg' | null) => void;
   refreshCapabilities: () => Promise<boolean>;
+  /** Suggestions (Labs): `Check this photo`, `Use` and `Undo` (docs/design/autopilot.md, 4.1, 4.3). */
+  checkPhoto: (mediaId: string) => Promise<void>;
+  /** Stops the download of the check's model. */
+  cancelCheckDownload: (modelId: string) => Promise<void>;
+  useSuggestion: (planId: string) => Promise<void>;
+  undoSuggestion: () => Promise<void>;
+  /** This computer's measured speeds, for the time a suggestion adds. */
+  loadSpeeds: (device: string) => Promise<import('./modelTime').ModelSpeedsAnswer>;
 }

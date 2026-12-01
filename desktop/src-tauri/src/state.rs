@@ -138,6 +138,8 @@ pub struct AppState {
     pub stay_awake: crate::stay_awake::StayAwake,
     /// What the host knows about each preview patch slot beyond the snapshot.
     pub patch: Mutex<crate::patch_preview::PatchBook>,
+    /// Suggestions' checks, findings and what `Use` applied; in memory only.
+    pub autopilot: Mutex<crate::autopilot::AutopilotBook>,
     /// The library's requests for the engine's measured speeds that wait for an answer.
     pub model_speeds: crate::model_speeds::SpeedsBook,
     pub scan_checks: crate::scan_check::ScanBook,
@@ -252,6 +254,7 @@ impl AppState {
             run_low_priority: Mutex::new(None),
             stay_awake: crate::stay_awake::StayAwake::default(),
             patch: Mutex::new(crate::patch_preview::PatchBook::default()),
+            autopilot: Mutex::new(crate::autopilot::AutopilotBook::default()),
             model_speeds: crate::model_speeds::SpeedsBook::default(),
             scan_checks: crate::scan_check::ScanBook::default(),
             found_marks: crate::found_marks::FoundBook::default(),
@@ -323,6 +326,20 @@ impl AppState {
             self,
             &crate::updates::UpdateConfig::load(),
             crate::gpu_notice::engine_recommendation_now().clone(),
+        );
+        // Suggestions for the selected photo, from the copies above; a job running or waiting
+        // gets none.
+        let busy = !runtime.active_job_id.is_empty()
+            || !runtime.active_batch_job_ids.is_empty()
+            || jobs.iter().any(|job| job.status == "queued");
+        runtime.autopilot = crate::autopilot::status_for(
+            self,
+            &catalog,
+            &settings,
+            &capabilities,
+            engine.as_ref(),
+            &media,
+            busy,
         );
 
         let recommendation = &engines.recommendation;

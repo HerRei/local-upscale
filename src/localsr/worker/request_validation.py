@@ -233,6 +233,7 @@ _SCAN_CHECK_SPEC = _compile_request_spec(_SCHEMA, "scanCheckRequest")
 _DUST_FIND_SPEC = _compile_request_spec(_SCHEMA, "dustFindRequest")
 _PATCH_SPEC = _compile_request_spec(_SCHEMA, "patchRequest")
 _REGION_SPEC = _compile_request_spec(_SCHEMA, "regionRequest")
+_DIAGNOSE_SPEC = _compile_request_spec(_SCHEMA, "diagnoseRequest")
 _BENCHMARK_SPEC = _compile_request_spec(_SCHEMA, "benchmarkRequest")
 _PATCH_REGION_SPEC = _compile_object_spec(
     _SCHEMA,
@@ -467,6 +468,20 @@ def validate_patch_request(data: Any) -> None:
 
 def validate_region_request(data: Any) -> None:
     _validate_object(data, _REGION_SPEC, "compare region request")
+
+
+def validate_diagnose_request(data: Any) -> None:
+    _validate_object(data, _DIAGNOSE_SPEC, "photo check request")
+    if (data.get("model_id") is None) != (data.get("model_path") is None):
+        raise InvalidRequest(
+            'The photo check request names "model_id" and "model_path" together or neither.'
+        )
+    for key in ("media_path", "model_path"):
+        if data.get(key) is not None:
+            try:
+                require_ordinary_source(data[key])
+            except ValueError as error:
+                raise InvalidRequest(str(error)) from None
 
 
 def validate_benchmark_request(data: Any) -> None:

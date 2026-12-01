@@ -2729,6 +2729,22 @@
   }
 
   /**
+   * The fix row holds the model `Use` wrote for the selected photo (docs/design/autopilot.md,
+   * 4.3): a later tick or Quality changes the other rows but not this one.
+   */
+  function suggestionHolds(selection: FixStageSelection): boolean {
+    const applied = snapshot.runtime.autopilot?.applied;
+    const photo = snapshot.media.find((media) => media.selected);
+    return Boolean(
+      applied &&
+      photo &&
+      applied.media_id === photo.id &&
+      applied.fields.fix === selection.fix &&
+      applied.fields.model_id === selection.model_id,
+    );
+  }
+
+  /**
    * Resolve the plan for the active recipe from the catalog. Reads
    * `snapshot.settings` (updated synchronously by `updateSettings`) so callers
    * can chain it after a task or content change within the same tick.
@@ -2771,6 +2787,8 @@
         fitsFix(picked, selection.fix)
       )
         return { ...selection, model_id: picked.model_id };
+      // What Use wrote for this photo (a suggestion's model) stays until the row changes or Undo.
+      if (suggestionHolds(selection)) return selection;
       chosen.add(selection.fix);
       return {
         ...selection,
@@ -3329,6 +3347,10 @@
     if (api.isTauri()) {
       void api
         .saveSettings(snapshot.settings)
+        // The host computes the suggestion from the saved settings: ask again for it.
+        .then(() => {
+          if (snapshot.settings.suggestions) scheduleRefresh();
+        })
         .catch((error) => showModal('Could not save settings', String(error)));
     }
   }
@@ -6540,6 +6562,11 @@
     setContent,
     radioGroupKeydown,
     toggleFix,
+    checkPhoto: api.requestDiagnosis,
+    cancelCheckDownload: cancelDownloadById,
+    useSuggestion: api.useSuggestion,
+    undoSuggestion: api.undoSuggestion,
+    loadSpeeds: api.modelSpeeds,
     pickFixModel,
     pickUpscaler,
     resetPicks,
@@ -6628,6 +6655,7 @@
     videoAvailable,
     activeDevice,
     downloadMap,
+    downloadFailures,
     canOpenTrials,
     canTryOthers,
     customModelNeedsOptIn,
@@ -7306,6 +7334,7 @@
     section={settingsSection}
     focusTarget={settingsFocusTarget}
     {settingsLocked}
+    suggestionsAvailable={Boolean(snapshot.engine?.features.includes('diagnosis'))}
     defaultModelDirectory={snapshot.default_model_directory ?? ''}
     modelDirectoryMissing={Boolean(snapshot.model_directory_missing)}
     {movingModels}

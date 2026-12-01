@@ -181,6 +181,9 @@ const api = vi.hoisted(() => ({
   requestPreviewRegions: vi.fn(async () => undefined),
   requestPatchPreview: vi.fn(async (_request: Record<string, unknown>): Promise<void> => undefined),
   cancelPatchPreview: vi.fn(async (_slot: string): Promise<void> => undefined),
+  requestDiagnosis: vi.fn(async (_mediaId: string): Promise<void> => undefined),
+  useSuggestion: vi.fn(async (_planId: string): Promise<void> => undefined),
+  undoSuggestion: vi.fn(async (): Promise<void> => undefined),
   clearPreviewRegions: vi.fn(async () => undefined),
   startModelTrials: vi.fn(
     async (_mediaId: string, _modelIds: string[], _base: StartBatchInput): Promise<string[]> => [],
@@ -481,6 +484,21 @@ function video(id: string, selected = false): MediaItem {
     fps: 24,
     duration_seconds: 1,
   };
+}
+
+/**
+ * The host answers a refresh with the settings it was last given: with Suggestions on, a settings
+ * save is followed by one, and a mock that kept returning the first snapshot would undo it.
+ */
+function keepSavedSettings(snapshot: AppSnapshot): void {
+  const live = structuredClone(snapshot);
+  // What the window already saved on opening (the task it chose) is the host's by now.
+  const saved = api.saveSettings.mock.calls.at(-1)?.[0];
+  if (saved) live.settings = structuredClone(saved);
+  api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+    live.settings = structuredClone(settings);
+  });
+  api.refreshSnapshot.mockImplementation(async () => structuredClone(live));
 }
 
 async function mountWith(snapshot: AppSnapshot): Promise<ReturnType<typeof userEvent.setup>> {
@@ -5520,6 +5538,89 @@ describe('LocalSR desktop interface', () => {
         expect.objectContaining({
           fixes: ['jpeg'],
           fix_stages: [{ fix: 'jpeg', model_id: 'fbcnn_color' }],
+        }),
+      ),
+    );
+  });
+
+  it('keeps the model Use wrote when another fix is ticked', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.suggestions = true;
+    snapshot.settings.quality = 'best';
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }];
+    snapshot.settings.fixes = ['noise'];
+    snapshot.runtime.autopilot = {
+      plan_id: 'p',
+      media_id: 'photo',
+      quality: 'best',
+      data_version: 'v',
+      measured: true,
+      check: 'checked',
+      findings: [],
+      regions: [],
+      state: 'matches',
+      reason: { code: 'found', args: {} },
+      notes: [],
+      added_cost: 0,
+      download_bytes: 0,
+      applied: {
+        media_id: 'photo',
+        plan_id: 'p0',
+        fields: { fix: 'noise', tick: true, model_id: 'scunet_color_real_psnr', strength: 1 },
+      },
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    await user.click(screen.getByRole('checkbox', { name: 'JPEG artifacts' }));
+    // Best's own noise model is NAFNet; the suggestion's model stays while the row stays.
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          fix_stages: [
+            { fix: 'jpeg', model_id: 'fbcnn_color' },
+            { fix: 'noise', model_id: 'scunet_color_real_psnr' },
+          ],
+        }),
+      ),
+    );
+  });
+
+  it('chooses a fix model again for a photo whose suggestion was for another one', async () => {
+    const snapshot = readySnapshot([image('photo', true), image('other')]);
+    snapshot.settings.suggestions = true;
+    snapshot.settings.quality = 'best';
+    snapshot.settings.fix_stages = [{ fix: 'noise', model_id: 'scunet_color_real_psnr' }];
+    snapshot.settings.fixes = ['noise'];
+    snapshot.runtime.autopilot = {
+      plan_id: 'p',
+      media_id: 'photo',
+      quality: 'best',
+      data_version: 'v',
+      measured: true,
+      check: 'not_checked',
+      findings: [],
+      regions: [],
+      state: 'none',
+      reason: { code: 'not_checked', args: {} },
+      notes: [],
+      added_cost: 0,
+      download_bytes: 0,
+      applied: {
+        media_id: 'other',
+        plan_id: 'p0',
+        fields: { fix: 'noise', tick: true, model_id: 'scunet_color_real_psnr', strength: 1 },
+      },
+    };
+    const user = await mountWith(snapshot);
+    keepSavedSettings(snapshot);
+    await user.click(screen.getByRole('checkbox', { name: 'JPEG artifacts' }));
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          fix_stages: [
+            { fix: 'jpeg', model_id: 'fbcnn_color' },
+            { fix: 'noise', model_id: 'nafnet_sidd_width64' },
+          ],
         }),
       ),
     );

@@ -211,6 +211,26 @@ export interface Scenario {
    * none, whatever the shipped catalog measured, so one row shows the "no estimate" state.
    */
   relativeTime?: Record<string, number>;
+  /**
+   * With the `diagnosis` feature: how Suggestions behave. `finding` is what the check of the
+   * selected photo sees; `quickNothing` makes Quick find no plan worth its time (Best has one);
+   * `download` is the size of the plan's model when it is not installed; `reject` is what
+   * `request_diagnosis` is refused with; `fail` ends every check in `failed`; `modelMissing`
+   * is the size of the check's own model, which is not installed.
+   */
+  suggestions?: {
+    finding?: 'noise' | 'jpeg' | 'both' | 'none';
+    quickNothing?: boolean;
+    download?: number;
+    reject?: string;
+    fail?: boolean;
+    modelMissing?: number;
+    /** `use_suggestion` is refused as if the photo or the settings had changed. */
+    refuseUse?: boolean;
+    delayMs?: number;
+    /** The seconds the plan's change adds. */
+    seconds?: number;
+  };
   /** Dust & scratches painted on photo n: the strokes the host keeps, kept per media in the page. */
   marks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
 }
@@ -1276,11 +1296,225 @@ function hostScript(scenario: Scenario): void {
         : '',
     settings_recovery: false,
   });
+  // Suggestions: the check, the plan the host computes from it and the settings, Use and Undo.
+  const suggestion = {
+    phase: new Map<string, 'checking' | 'checked' | 'failed'>(),
+    applied: null as Json | null,
+    seq: 0,
+  };
+  const NAFNET = 'nafnet_sidd_width64';
+  const finding = (defect: string, level: string): Json => ({
+    defect,
+    level,
+    severity: level === 'none' ? 0.05 : 0.8,
+    sure: true,
+    evidence:
+      defect === 'noise' ? { iso: 6400, crops_over: 8 } : { table_quality: 40, grid_crops: 7 },
+  });
+  function autopilotPlan(): Json | undefined {
+    const config = scenario.suggestions;
+    if (!config || !snapshot?.settings.suggestions) return undefined;
+    const settings = snapshot.settings;
+    const selected: Json[] = snapshot.media.filter((media: Json) => media.selected);
+    const plan: Json = {
+      plan_id: '',
+      media_id: selected.length === 1 ? selected[0].id : '',
+      quality: settings.quality,
+      data_version: 'e2e',
+      measured: true,
+      check: 'not_offered',
+      findings: [],
+      regions: [],
+      state: 'none',
+      reason: { code: 'no_photo', args: {} },
+      notes: [],
+      added_cost: 0,
+      download_bytes: 0,
+    };
+    const stages: Json[] = settings.fix_stages ?? [];
+    const sign = JSON.stringify([
+      stages,
+      settings.quality,
+      settings.content,
+      settings.output_scale,
+    ]);
+    const refuse = (code: string, args: Json = {}) => {
+      plan.reason = { code, args };
+      plan.plan_id = `ap-${code}-${sign}`;
+      return plan;
+    };
+    if (selected.length !== 1)
+      return selected.length
+        ? refuse('several_photos', { count: selected.length })
+        : refuse('no_photo');
+    if (settings.task === 'edit') return refuse('edit');
+    if (settings.content === 'illustration')
+      return refuse('not_photo', { content: 'illustration' });
+    if (settings.output_scale === 3 && settings.task !== 'denoise')
+      return refuse('size', { scale: 3 });
+    if (config.modelMissing) {
+      // The check's own model is a catalog entry that downloads like any other.
+      let model: Json = snapshot.catalog.models.find(
+        (entry: Json) => entry.model_id === 'localsr_diagnosis_v1',
+      );
+      if (!model) {
+        model = {
+          ...structuredClone(snapshot.catalog.models[0]),
+          model_id: 'localsr_diagnosis_v1',
+          name: 'Photo check',
+          installed: false,
+          size_bytes: config.modelMissing,
+          automated_download_allowed: true,
+          terms_acceptance_required: false,
+        };
+        snapshot.catalog.models.push(model);
+      }
+      if (!model.installed) {
+        plan.check = 'model_missing';
+        plan.download_bytes = config.modelMissing;
+        plan.reason = { code: 'model_missing', args: { model_id: 'localsr_diagnosis_v1' } };
+        plan.plan_id = 'ap-model-missing';
+        return plan;
+      }
+    }
+    const phase = suggestion.phase.get(plan.media_id);
+    plan.applied = suggestion.applied
+      ? {
+          media_id: suggestion.applied.media_id,
+          plan_id: suggestion.applied.plan_id,
+          fields: suggestion.applied.fields,
+        }
+      : undefined;
+    if (!phase) {
+      plan.check = 'not_checked';
+      plan.reason = { code: 'not_checked', args: {} };
+      plan.plan_id = `ap-not-checked-${plan.media_id}`;
+      return plan;
+    }
+    if (phase === 'checking') {
+      plan.check = 'checking';
+      plan.reason = { code: 'checking', args: {} };
+      plan.plan_id = `ap-checking-${plan.media_id}`;
+      return plan;
+    }
+    if (phase === 'failed') {
+      plan.check = 'failed';
+      plan.reason = { code: 'failed', args: { reason: 'failed', message: 'The check stopped.' } };
+      plan.plan_id = `ap-failed-${plan.media_id}`;
+      return plan;
+    }
+    plan.check = 'checked';
+    const kind = config.finding ?? 'noise';
+    plan.findings = [
+      finding('noise', kind === 'noise' || kind === 'both' ? 'strong' : 'none'),
+      finding('jpeg', kind === 'jpeg' || kind === 'both' ? 'strong' : 'none'),
+    ];
+    plan.regions = Array.from({ length: 9 }, () => ({
+      x: 0,
+      y: 0,
+      size: 224,
+      noise: 0.8,
+      jpeg: 0.1,
+    }));
+    if (kind === 'none') {
+      plan.reason = { code: 'no_confident_finding', args: {} };
+      plan.plan_id = `ap-none-${plan.media_id}`;
+      return plan;
+    }
+    if (settings.quality === 'quick' && config.quickNothing) {
+      plan.state = 'nothing_at_quality';
+      plan.reason = { code: 'no_extra_fix', args: { why: 'time', best_would: 'noise' } };
+      plan.plan_id = `ap-nothing-${sign}`;
+      return plan;
+    }
+    const fix = kind === 'jpeg' ? 'jpeg' : 'noise';
+    const modelId = fix === 'jpeg' ? 'fbcnn_color' : NAFNET;
+    plan.change = { fix, model_id: modelId, strength: 1 };
+    if (kind === 'both')
+      plan.notes = [{ code: 'also_found', args: { defect: 'jpeg', level: 'strong' } }];
+    const row = stages.find((stage: Json) => stage.fix === fix);
+    const same = row && row.model_id === modelId && (row.params?.strength ?? 1) === 1;
+    plan.state = same ? 'matches' : 'suggest';
+    plan.reason = { code: 'found', args: { defect: fix, level: 'strong' } };
+    plan.added_cost = same ? 0 : 79;
+    plan.download_bytes = same ? 0 : (config.download ?? 0);
+    plan.plan_id = `ap-${plan.state}-${sign}-${suggestion.seq}`;
+    return plan;
+  }
+  function useSuggestion(planId: string): void {
+    const plan = autopilotPlan();
+    if (
+      scenario.suggestions?.refuseUse ||
+      !plan ||
+      plan.plan_id !== planId ||
+      plan.state !== 'suggest' ||
+      !plan.change
+    )
+      throw new Error('The photo or the settings changed.');
+    const settings = snapshot!.settings;
+    const stages: Json[] = (settings.fix_stages ??= []);
+    const found = stages.find((stage: Json) => stage.fix === plan.change.fix);
+    const before = found ? structuredClone(found) : null;
+    if (found) found.model_id = plan.change.model_id;
+    else stages.push({ fix: plan.change.fix, model_id: plan.change.model_id });
+    suggestion.seq += 1;
+    suggestion.applied = {
+      media_id: plan.media_id,
+      plan_id: plan.plan_id,
+      fields: {
+        fix: plan.change.fix,
+        tick: before === null,
+        model_id: plan.change.model_id,
+        strength: plan.change.strength,
+        previous_model: before?.model_id ?? '',
+      },
+    };
+  }
+  function undoSuggestion(): void {
+    const applied = suggestion.applied;
+    if (!applied) return;
+    const settings = snapshot!.settings;
+    const stages: Json[] = settings.fix_stages ?? [];
+    const row = stages.find((stage: Json) => stage.fix === applied.fields.fix);
+    if (row && row.model_id === applied.fields.model_id) {
+      if (applied.fields.tick) settings.fix_stages = stages.filter((stage: Json) => stage !== row);
+      else row.model_id = applied.fields.previous_model;
+    }
+    suggestion.applied = null;
+    suggestion.seq += 1;
+  }
+  function refreshAutopilot(): void {
+    if (!snapshot) return;
+    const plan = autopilotPlan();
+    if (plan) snapshot.runtime.autopilot = plan;
+    else delete snapshot.runtime.autopilot;
+  }
   async function handle(command: string, args: Json): Promise<unknown> {
     snapshot ??= await build();
     switch (command) {
+      case 'request_diagnosis': {
+        const config = scenario.suggestions;
+        if (!config) throw new Error('This engine cannot check photos. Update LocalSR.');
+        if (config.reject) throw new Error(config.reject);
+        suggestion.phase.set(args.mediaId, 'checking');
+        emit('state-changed', null);
+        setTimeout(() => {
+          suggestion.phase.set(args.mediaId, config.fail ? 'failed' : 'checked');
+          emit('state-changed', null);
+        }, config.delayMs ?? 30);
+        return null;
+      }
+      case 'use_suggestion':
+        useSuggestion(args.planId);
+        emit('state-changed', null);
+        return null;
+      case 'undo_suggestion':
+        undoSuggestion();
+        emit('state-changed', null);
+        return null;
       case 'bootstrap':
       case 'get_snapshot':
+        refreshAutopilot();
         return structuredClone(snapshot);
       case 'list_crash_reports':
         return snapshot.settings.crash_reports ? structuredClone(crashReports) : [];
