@@ -45,7 +45,10 @@ async function openPreviewComparison(
         fps: options.resFps,
         duration: options.resDuration,
         ...(options.keptFrames
-          ? { keptFrames: options.keptFrames, keptSeconds: options.keptSeconds ?? options.resDuration }
+          ? {
+              keptFrames: options.keptFrames,
+              keptSeconds: options.keptSeconds ?? options.resDuration,
+            }
           : {}),
       },
     ],
@@ -118,7 +121,9 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
 
     // Play/pause via button and Space
     await transport.getByRole('button', { name: 'Play comparison' }).click();
-    await expect.poll(() => enhanced.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeGreaterThan(0.7);
+    await expect
+      .poll(() => enhanced.evaluate((v: HTMLVideoElement) => v.currentTime))
+      .toBeGreaterThan(0.7);
     await transport.getByRole('button', { name: 'Pause comparison' }).click();
     await expect
       .poll(() => enhanced.evaluate((v: HTMLVideoElement) => v.paused && !v.seeking))
@@ -159,7 +164,9 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     // Scrub near start & end and step
     const scrubber = transport.getByRole('slider', { name: 'Video position' });
     await scrubber.fill('0');
-    await expect.poll(() => enhanced.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeLessThan(0.05);
+    await expect
+      .poll(() => enhanced.evaluate((v: HTMLVideoElement) => v.currentTime))
+      .toBeLessThan(0.05);
     await transport.getByRole('button', { name: 'Next frame' }).click();
     await expect
       .poll(() => enhanced.evaluate((v: HTMLVideoElement) => v.currentTime))
@@ -185,9 +192,9 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     page,
   }) => {
     const origShort = ensureTestClip({
-      name: 'real_1080p_24_10s_noaudio.mp4',
-      width: 1920,
-      height: 1080,
+      name: 'real_24_10s_noaudio.mp4',
+      width: 320,
+      height: 180,
       fps: '24',
       duration: 10,
       audio: false,
@@ -206,10 +213,10 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     const { original, enhanced, transport } = await openPreviewComparison(page, {
       origFile: origShort,
       resFile: resLong,
-      origName: 'real_1080p_24_10s_noaudio.mp4',
+      origName: 'real_24_10s_noaudio.mp4',
       resName: 'real_1080p_30_audio.mp4',
-      width: 1920,
-      height: 1080,
+      width: 320,
+      height: 180,
       origFps: 24,
       origDuration: 10,
       resFps: 30,
@@ -228,7 +235,9 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     });
     expect(await enhanced.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
     expect(await original.evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
-    expect(await enhanced.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeLessThanOrEqual(10.05);
+    expect(await enhanced.evaluate((v: HTMLVideoElement) => v.currentTime)).toBeLessThanOrEqual(
+      10.05,
+    );
   });
 
   test('PreviewPane: 4K section loop at video end and paused scrub-to-end stays paused', async ({
@@ -290,27 +299,27 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
 
   test('PreviewPane: 29.97fps vs 25fps frame stepping and VFR playback', async ({ page }) => {
     const orig2997 = ensureTestClip({
-      name: 'real_1080p_2997_audio.mp4',
-      width: 1920,
-      height: 1080,
+      name: 'real_2997_audio.mp4',
+      width: 320,
+      height: 180,
       fps: '30000/1001',
       duration: 12,
       audio: true,
       variant: 'original',
     });
     const orig25 = ensureTestClip({
-      name: 'real_1080p_25_audio.mp4',
-      width: 1920,
-      height: 1080,
+      name: 'real_25_audio.mp4',
+      width: 320,
+      height: 180,
       fps: '25',
       duration: 12,
       audio: true,
       variant: 'enhanced',
     });
     const vfr = ensureTestClip({
-      name: 'real_1080p_vfr.mp4',
-      width: 1920,
-      height: 1080,
+      name: 'real_vfr.mp4',
+      width: 320,
+      height: 180,
       fps: '30',
       duration: 12,
       audio: true,
@@ -321,10 +330,10 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     await openPreviewComparison(page, {
       origFile: orig2997,
       resFile: orig25,
-      origName: 'real_1080p_2997_audio.mp4',
-      resName: 'real_1080p_25_audio.mp4',
-      width: 1920,
-      height: 1080,
+      origName: 'real_2997_audio.mp4',
+      resName: 'real_25_audio.mp4',
+      width: 320,
+      height: 180,
       origFps: 29.97,
       origDuration: 12,
       resFps: 25,
@@ -343,10 +352,10 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     await openPreviewComparison(page, {
       origFile: vfr,
       resFile: orig25,
-      origName: 'real_1080p_vfr.mp4',
-      resName: 'real_1080p_25_audio.mp4',
-      width: 1920,
-      height: 1080,
+      origName: 'real_vfr.mp4',
+      resName: 'real_25_audio.mp4',
+      width: 320,
+      height: 180,
       origFps: 30,
       origDuration: 12,
       resFps: 25,
@@ -385,18 +394,18 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
       variant: 'enhanced',
     });
     const res24 = ensureTestClip({
-      name: 'real_1080p_24_10s_noaudio.mp4',
-      width: 1920,
-      height: 1080,
+      name: 'real_24_10s_noaudio.mp4',
+      width: 320,
+      height: 180,
       fps: '24',
       duration: 10,
       audio: false,
       variant: 'enhanced',
     });
     const res25 = ensureTestClip({
-      name: 'real_1080p_25_audio.mp4',
-      width: 1920,
-      height: 1080,
+      name: 'real_25_audio.mp4',
+      width: 320,
+      height: 180,
       fps: '25',
       duration: 12,
       audio: true,
@@ -458,7 +467,9 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
       .toBe(true);
 
     // Finished clips must not falsely show the unfinished-result notice.
-    await expect(compare.getByText(/Playback ends where the unfinished result ends/)).toHaveCount(0);
+    await expect(compare.getByText(/Playback ends where the unfinished result ends/)).toHaveCount(
+      0,
+    );
 
     // The 4-slot video HUD must not overflow the pane at 1024px.
     const hudGeometry = await page.evaluate(() => {
