@@ -190,6 +190,12 @@ export interface Scenario {
   };
   /** Start answers by running a job on the first photo, which marks both patch slots busy. */
   startRuns?: boolean;
+  /**
+   * A `start_jobs` with a `video_range` runs a section job on the video: its frames count up, then
+   * it ends with a clip (a result row with `section: true`), fails with `fail`, or never ends
+   * (`hold`, for Stop). The clip plays from a tiny real source.
+   */
+  sectionRun?: { fail?: string; hold?: boolean };
   /** Override system_accent response on macOS. */
   systemAccent?: { light: string; dark: string };
   /** Pre-set edit.runtime_path so Edit plans can start without picking the runtime interactively. */
@@ -369,6 +375,7 @@ function hostScript(scenario: Scenario): void {
     return limit === null || limit === undefined ? steps : steps.slice(0, limit);
   };
   const calls: { command: string; args: unknown }[] = [];
+  let sectionJobs = 0;
   // Tests make the host refuse a command (failures), answer one with a fixed value
   // (answers), or deliver an event the way Tauri does (emit).
   const failures: Record<string, string> = {};
@@ -965,6 +972,30 @@ function hostScript(scenario: Scenario): void {
       );
     }
     for (const job of snapshot?.jobs ?? []) {
+      if (job.section_clip && job.status === 'completed') {
+        const list = byMedia.get(job.media_id) ?? [];
+        list.unshift({
+          job_id: job.id,
+          completed_at: job.created_at,
+          status: 'completed',
+          kind: 'video',
+          section: true,
+          output_path: job.output_path,
+          output_name: job.output_path.split('/').pop(),
+          available: true,
+          model_id: 'span_photo_x4',
+          model_label: 'SPAN ×4',
+          scale: 4,
+          prompt: '',
+          max_dimension: 0,
+          stages: [],
+          notes: '',
+          elapsed_seconds: 3,
+          ui: { quality: 'Quick', content: 'video', recipe_name: '' },
+        });
+        byMedia.set(job.media_id, list);
+        continue;
+      }
       if (job.media_kind !== 'image' || job.status !== 'completed' || !job.output_path) continue;
       const list = byMedia.get(job.media_id) ?? [];
       if (list.some((item) => item.job_id === job.id)) continue;
@@ -1489,6 +1520,13 @@ function hostScript(scenario: Scenario): void {
         };
       }
       case 'prepare_video_comparison': {
+        if (scenario.sectionRun && String(args.resultId ?? '').startsWith('job-section')) {
+          return {
+            original_url: scenario.playbackFixtures![0],
+            enhanced_url: scenario.playbackFixtures![1],
+            playback_note: '',
+          };
+        }
         if (scenario.videoSyncCompare) {
           const map = scenario.playbackFixtureMap!;
           return {
@@ -1731,6 +1769,67 @@ function hostScript(scenario: Scenario): void {
         return null;
       }
       case 'start_jobs': {
+        const range = (args.input as Json | undefined)?.video_range as
+          { start_frame: number; end_frame: number } | undefined;
+        if (scenario.sectionRun && range) {
+          const total = range.end_frame - range.start_frame;
+          const id = `job-section-${++sectionJobs}`;
+          Object.assign(snapshot.runtime, {
+            active_job_id: id,
+            status_title: 'Enhancing video',
+            progress: 0,
+            frames_processed: 0,
+            total_frames: total,
+            estimated_remaining_seconds: 12,
+          });
+          snapshot.jobs = [
+            {
+              id,
+              media_id: 'video-1',
+              media_name: 'Alpine lake.mp4',
+              media_kind: 'video',
+              status: 'running',
+              progress: 0,
+              elapsed_seconds: 0,
+              output_path: '',
+              error: '',
+              created_at: 1794160000 + sectionJobs,
+              section_clip: true,
+            },
+            ...snapshot.jobs,
+          ];
+          let done = 0;
+          const timer = setInterval(() => {
+            const job = snapshot.jobs.find((entry: Json) => entry.id === id);
+            const end = (status: string) => {
+              clearInterval(timer);
+              job.status = status;
+              snapshot.runtime.active_job_id = '';
+              snapshot.runtime.status_title = status === 'completed' ? 'Complete' : 'Cancelled';
+              snapshot.runtime.progress = 0;
+              snapshot.runtime.frames_processed = 0;
+              snapshot.runtime.total_frames = 0;
+              snapshot.runtime.estimated_remaining_seconds = 0;
+              emit('state-changed', null);
+            };
+            if (!job) return clearInterval(timer);
+            if (job.status === 'cancelling') return end('cancelled');
+            if (scenario.sectionRun?.hold) return;
+            done = Math.min(total, done + Math.ceil(total / 4));
+            snapshot.runtime.frames_processed = done;
+            snapshot.runtime.progress = (done / total) * 100;
+            snapshot.runtime.estimated_remaining_seconds = Math.max(0, 12 - done / 10);
+            if (done < total) return emit('state-changed', null);
+            if (scenario.sectionRun?.fail) {
+              job.error = scenario.sectionRun.fail;
+              return end('failed');
+            }
+            job.output_path = `/fixture/sections/${id}.mp4`;
+            end('completed');
+          }, 200);
+          emit('state-changed', null);
+          return null;
+        }
         if (!scenario.startRuns) return null;
         // The host cancels running patches and marks both slots busy when it dispatches a job.
         for (const slot of ['a', 'b']) {

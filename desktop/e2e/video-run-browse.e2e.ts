@@ -1,6 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { noisyClip } from './fixtures';
+import { noisyClip, sectionClip } from './fixtures';
+import { hostCalls } from './fake-host';
+import type { Scenario } from './fake-host';
 
 test('browse a finished photo while a video continues running', async ({ page }) => {
   await page.setViewportSize({ width: 1380, height: 860 });
@@ -35,8 +37,8 @@ test('browse a finished photo while a video continues running', async ({ page })
 });
 
 /** A clip with Temporal denoise ticked, and the section preview opened on its player. */
-async function openSection(page: Page) {
-  await openApp(page, noisyClip);
+async function openSection(page: Page, scenario: Scenario = noisyClip) {
+  await openApp(page, scenario);
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await page.getByRole('button', { name: /^More fixes/ }).click();
@@ -104,4 +106,125 @@ test('the bar does not cover the transport at 1024', async ({ page }) => {
     const box = (await page.getByRole('button', { name }).boundingBox())!;
     expect(box.x + box.width).toBeLessThanOrEqual(transportBox.x + transportBox.width + 1);
   }
+});
+
+const previewButton = (page: Page) => page.getByRole('button', { name: /^Preview( again)?( ·|$)/ });
+
+test('a section runs with the frame range of the bar and the result plays in Split', async ({
+  page,
+}) => {
+  const bar = await openSection(page, sectionClip);
+  await expect(bar.getByRole('button', { name: /^Preview · about \d+ s$/ })).toBeVisible();
+  await previewButton(page).click();
+  const calls = await hostCalls(page, 'start_jobs');
+  expect(calls).toHaveLength(1);
+  const input = (calls[0].args as { input: Record<string, unknown> }).input;
+  // The clip is four seconds at 24 fps; the end is exclusive.
+  expect(input.video_range).toEqual({ start_frame: 0, end_frame: 96 });
+  expect(input.media_ids).toEqual(['video-1']);
+  await expect(bar).toContainText(/Frame \d+ of 96/);
+  await expect(bar.getByRole('button', { name: 'Stop' })).toBeVisible();
+  // Done: the clip against the original, on Split, with the three views.
+  const showing = bar.getByRole('group', { name: 'Showing' });
+  await expect(showing).toBeVisible();
+  await expect(showing.getByRole('button', { name: 'Split' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(page.locator('.video-comparison video')).toHaveCount(2);
+  await expect(page.locator('.enhanced-clip')).toHaveAttribute(
+    'style',
+    /inset\(0(px)? 0(px)? 0(px)? 50%\)/,
+  );
+  await showing.getByRole('button', { name: 'Result' }).click();
+  await expect(page.locator('.enhanced-clip')).toHaveAttribute(
+    'style',
+    /inset\(0(px)? 0(px)? 0(px)? 0(%|px)\)/,
+  );
+  // The clip is no result of the video: the Outputs list has none.
+  await page.getByRole('tab', { name: /^Outputs/ }).click();
+  await expect(page.getByText('Results appear here as they finish.')).toBeVisible();
+});
+
+test('a plan change after the run reads Out of date and keeps the result until Preview again', async ({
+  page,
+}) => {
+  const bar = await openSection(page, sectionClip);
+  await previewButton(page).click();
+  await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
+  await expect(bar.getByText('Out of date', { exact: true })).toHaveCount(0);
+  await showPane(page, 'enhance');
+  await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
+  await showPane(page, 'preview');
+  await expect(bar.getByText('Out of date', { exact: true })).toBeVisible();
+  // The old result stays on show.
+  await expect(page.locator('.video-comparison video')).toHaveCount(2);
+  await previewButton(page).click();
+  expect(await hostCalls(page, 'start_jobs')).toHaveLength(2);
+  await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
+  await expect(bar.getByText('Out of date', { exact: true })).toHaveCount(0);
+});
+
+test('Stop cancels the job of this video and the bar is ready again', async ({ page }) => {
+  const bar = await openSection(page, { ...sectionClip, sectionRun: { hold: true } });
+  await previewButton(page).click();
+  await bar.getByRole('button', { name: 'Stop' }).click();
+  const cancels = await hostCalls(page, 'cancel_jobs_for_media');
+  expect((cancels[0].args as { mediaId: string }).mediaId).toBe('video-1');
+  await expect(bar.getByRole('button', { name: /^Preview · about/ })).toBeVisible();
+  await expect(bar).not.toContainText('Preview failed.');
+});
+
+test('a failed run says so, shows the sentence as its title and Try again runs it once more', async ({
+  page,
+}) => {
+  const bar = await openSection(page, {
+    ...sectionClip,
+    sectionRun: { fail: 'The model needs more frames than the section holds.' },
+  });
+  await previewButton(page).click();
+  const failed = bar.getByText('Preview failed.');
+  await expect(failed).toBeVisible();
+  await expect(failed).toHaveAttribute(
+    'title',
+    'The model needs more frames than the section holds.',
+  );
+  await bar.getByRole('button', { name: 'Try again' }).click();
+  await expect.poll(async () => (await hostCalls(page, 'start_jobs')).length).toBe(2);
+});
+
+test('closing returns the player to the time and rate it had, and the range stays', async ({
+  page,
+}) => {
+  const bar = await openSection(page, sectionClip);
+  await bar.getByRole('button', { name: 'Close preview' }).click();
+  await expect(bar).toHaveCount(0);
+  const video = page.locator('.enhanced-clip video');
+  await video.evaluate((node) => {
+    (node as HTMLVideoElement).currentTime = 1.5;
+  });
+  await page.getByRole('button', { name: 'Playback speed' }).click();
+  await page.getByRole('button', { name: 'Preview section', exact: true }).click();
+  await expect(bar).toBeVisible();
+  await previewButton(page).click();
+  await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(bar).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Playback speed' })).toHaveText('1.5×');
+  await expect
+    .poll(() =>
+      page
+        .locator('.enhanced-clip video')
+        .evaluate((node) => (node as HTMLVideoElement).currentTime),
+    )
+    .toBeCloseTo(1.5, 0);
+});
+
+test('Start closes the preview and sends no range', async ({ page }) => {
+  const bar = await openSection(page, sectionClip);
+  await page.getByRole('button', { name: 'Start selected video' }).click();
+  await expect(bar).toHaveCount(0);
+  const calls = await hostCalls(page, 'start_jobs');
+  expect(calls).toHaveLength(1);
+  expect((calls[0].args as { input: Record<string, unknown> }).input.video_range).toBeUndefined();
 });

@@ -242,6 +242,13 @@ export const noisyClip: Scenario = {
   },
 };
 
+/** A noisy clip whose section preview runs in the fake host and ends with a clip. */
+export const sectionClip: Scenario = {
+  ...noisyClip,
+  estimateSeconds: 40,
+  sectionRun: {},
+};
+
 /** Two photos on an engine that repairs marks; the first has three marks painted on its sky. */
 export const scratched: Scenario = {
   ...ready,

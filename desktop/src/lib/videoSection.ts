@@ -150,3 +150,61 @@ export function sectionEstimate(
 export function sameRange(a: SectionRange | null, b: SectionRange | null): boolean {
   return a === b || (a !== null && b !== null && a.start === b.start && a.end === b.end);
 }
+
+/** What the bar of the section preview says between the range and the help. */
+export type SectionPhase =
+  /** Nothing run yet: `seconds` is the estimate for this part, or null. */
+  | { kind: 'ready'; seconds: number | null }
+  | { kind: 'running'; frame: number; frames: number; seconds: number | null }
+  /** A clip is on show; `stale` when the plan or the range changed after it was made. */
+  | { kind: 'done'; stale: boolean; seconds: number | null }
+  | { kind: 'failed'; error: string }
+  /** The panel's own line: there is nothing to run. */
+  | { kind: 'empty'; reason: string };
+
+export interface SectionPhaseInput {
+  /** The panel's reason when nothing is ticked; empty when there is work. */
+  emptyReason: string;
+  running: boolean;
+  frame: number;
+  frames: number;
+  /** The engine's time left for the running job, or null. */
+  secondsLeft: number | null;
+  failure: string;
+  clip: boolean;
+  stale: boolean;
+  estimate: number | null;
+}
+
+/** The state of the bar: a run that goes on, nothing to run, a failure, a clip, or ready. */
+export function sectionPhase(input: SectionPhaseInput): SectionPhase {
+  if (input.running) {
+    return {
+      kind: 'running',
+      frame: Math.max(0, Math.floor(input.frame)),
+      frames: Math.max(0, Math.floor(input.frames)),
+      seconds: input.secondsLeft !== null && input.secondsLeft > 0 ? input.secondsLeft : null,
+    };
+  }
+  if (input.emptyReason) return { kind: 'empty', reason: input.emptyReason };
+  if (input.failure) return { kind: 'failed', error: input.failure };
+  if (input.clip) return { kind: 'done', stale: input.stale, seconds: input.estimate };
+  return { kind: 'ready', seconds: input.estimate };
+}
+
+/**
+ * A video's results without the clips of its section previews, which stay out of every normal
+ * list (they are cache files, not results of the video), and the clips by video.
+ */
+export function splitSections<
+  T extends { media_id: string; results: readonly { section?: boolean }[] },
+>(histories: readonly T[]): { normal: T[]; clips: Record<string, T['results'][number][]> } {
+  const clips: Record<string, T['results'][number][]> = {};
+  const normal = histories.map((history) => {
+    const sections = history.results.filter((row) => row.section);
+    if (sections.length === 0) return history;
+    clips[history.media_id] = sections;
+    return { ...history, results: history.results.filter((row) => !row.section) };
+  });
+  return { normal, clips };
+}

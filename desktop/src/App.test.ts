@@ -18025,6 +18025,182 @@ describe('The area of a step', () => {
   });
 });
 
+describe('The section preview of a video', () => {
+  function clipSnapshot(): AppSnapshot {
+    const snapshot = readySnapshot([
+      { ...video('clip', true), frame_count: 240, duration_seconds: 10 },
+    ]);
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      deflicker: true,
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 2,
+    });
+    return snapshot;
+  }
+  const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+  const head = () => screen.getByRole('button', { name: 'Preview section' });
+  const bar = () => screen.queryByRole('group', { name: 'Preview section' });
+  const sectionJob = (status: 'running' | 'completed' | 'failed', error = '') => ({
+    id: 'section-1',
+    media_id: 'clip',
+    media_name: 'clip.mp4',
+    media_kind: 'video' as const,
+    status,
+    progress: 40,
+    output_path: status === 'completed' ? '/cache/sections/clip_section.mp4' : '',
+    error,
+    created_at: 2,
+  });
+  const clipRow = () =>
+    row('section-1', {
+      kind: 'video',
+      section: true,
+      output_path: '/cache/sections/clip_section.mp4',
+      output_name: 'clip_section.mp4',
+    });
+
+  async function opened() {
+    const snapshot = clipSnapshot();
+    const user = await mountWith(snapshot);
+    await waitFor(() => expect((head() as HTMLButtonElement).disabled).toBe(false));
+    await user.click(head());
+    await waitFor(() => expect(bar()).not.toBeNull());
+    return { snapshot, user };
+  }
+
+  /** The snapshot the host sends once the section job runs, or ends. */
+  function hostSays(
+    snapshot: AppSnapshot,
+    job: ReturnType<typeof sectionJob> | null,
+    runtime: Partial<AppSnapshot['runtime']> = {},
+  ) {
+    const next = structuredClone(snapshot);
+    next.jobs = job ? [job] : [];
+    Object.assign(
+      next.runtime,
+      { active_job_id: job?.status === 'running' ? job.id : '' },
+      runtime,
+    );
+    api.refreshSnapshot.mockResolvedValue(next);
+    return next;
+  }
+
+  it('opens on five seconds from the playhead and offers Preview with the estimate', async () => {
+    api.estimateStart.mockResolvedValue(60);
+    await opened();
+    expect(screen.getByText('Section 0:00.0 – 0:05.0 · 5.0 s')).toBeTruthy();
+    await waitFor(() =>
+      expect(within(bar()!).getByRole('button', { name: /^Preview · about / })).toBeTruthy(),
+    );
+  });
+
+  it('Preview sends the frame range of the bar for this video, and Start sends none', async () => {
+    const { user } = await opened();
+    await user.click(within(bar()!).getByRole('button', { name: /^Preview/ }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    const section = api.startJobs.mock.calls[0][0];
+    // Five seconds at 24 fps, the end after the last frame.
+    expect(section.video_range).toEqual({ start_frame: 0, end_frame: 120 });
+    expect(section.media_ids).toEqual(['clip']);
+    expect(section.batch_mode).toBe(false);
+    expect(section.task).toBe('video');
+  });
+
+  it('Start closes the preview and sends no range', async () => {
+    const { user } = await opened();
+    await user.click(screen.getByRole('button', { name: 'Start selected video' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.startJobs.mock.calls[0][0].video_range).toBeUndefined();
+    await waitFor(() => expect(bar()).toBeNull());
+  });
+
+  it('runs with its frame and the time left, and Stop cancels this video’s job', async () => {
+    const { snapshot, user } = await opened();
+    api.startJobs.mockImplementationOnce(async () => {
+      hostSays(snapshot, sectionJob('running'), {
+        frames_processed: 34,
+        total_frames: 125,
+        estimated_remaining_seconds: 20,
+      });
+    });
+    await user.click(within(bar()!).getByRole('button', { name: /^Preview/ }));
+    await waitFor(() =>
+      expect(within(bar()!).getByText('Frame 34 of 125 · 20 s left')).toBeTruthy(),
+    );
+    // Another job does not end it: this one is the preview's own.
+    expect(bar()).not.toBeNull();
+    await user.click(within(bar()!).getByRole('button', { name: 'Stop' }));
+    expect(api.cancelJobsForMedia).toHaveBeenCalledWith('clip');
+    hostSays(snapshot, { ...sectionJob('running'), status: 'running' }, {});
+    await waitFor(() => expect(within(bar()!).queryByRole('button', { name: 'Stop' })).toBeNull());
+    expect(within(bar()!).queryByText('Preview failed.')).toBeNull();
+  });
+
+  it('a clip plays on Split against the original; a plan change reads Out of date and keeps it', async () => {
+    const { snapshot, user } = await opened();
+    api.listAllMediaResults.mockResolvedValue([historyOf('clip', [clipRow()])]);
+    api.startJobs.mockImplementationOnce(async () => {
+      hostSays(snapshot, sectionJob('completed'));
+    });
+    await user.click(within(bar()!).getByRole('button', { name: /^Preview/ }));
+    stateChanged();
+    const showing = await within(bar()!).findByRole('group', { name: 'Showing' });
+    expect(
+      within(showing).getByRole('button', { name: 'Split' }).getAttribute('aria-pressed'),
+    ).toBe('true');
+    // The clip, not a result of the video: asked for by its job id.
+    await waitFor(() =>
+      expect(api.prepareVideoComparison).toHaveBeenCalledWith(
+        'clip',
+        expect.any(String),
+        false,
+        'section-1',
+      ),
+    );
+    expect(within(bar()!).queryByText('Out of date')).toBeNull();
+    await user.click(screen.getByRole('checkbox', { name: 'De-flicker' }));
+    await waitFor(() => expect(within(bar()!).getByText('Out of date')).toBeTruthy());
+    expect(within(bar()!).getByRole('button', { name: /^Preview again/ })).toBeTruthy();
+    expect(within(bar()!).getByRole('group', { name: 'Showing' })).toBeTruthy();
+  });
+
+  it('the clip is in no list of the video’s results', async () => {
+    const snapshot = clipSnapshot();
+    api.listAllMediaResults.mockResolvedValue([historyOf('clip', [clipRow()])]);
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('tab', { name: /^Outputs/ }));
+    expect(screen.queryByRole('button', { name: /^Show section-1/ })).toBeNull();
+    expect(screen.getByText('Results appear here as they finish.')).toBeTruthy();
+  });
+
+  it('a failed run says so with the host’s sentence as its title, and Try again asks once more', async () => {
+    const { snapshot, user } = await opened();
+    api.startJobs.mockRejectedValueOnce(
+      new Error('The section ends after the last frame of clip.mp4.'),
+    );
+    await user.click(within(bar()!).getByRole('button', { name: /^Preview/ }));
+    const failed = await within(bar()!).findByText('Preview failed.');
+    expect(failed.getAttribute('title')).toBe('The section ends after the last frame of clip.mp4.');
+    api.startJobs.mockImplementationOnce(async () => {
+      hostSays(snapshot, sectionJob('running'), { frames_processed: 1, total_frames: 120 });
+    });
+    await user.click(within(bar()!).getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(within(bar()!).getByText(/^Frame 1 of 120/)).toBeTruthy());
+  });
+
+  it('another job ends the preview, and it is not offered while one runs', async () => {
+    const { snapshot } = await opened();
+    hostSays(snapshot, { ...sectionJob('running'), id: 'other', media_id: 'elsewhere' });
+    stateChanged();
+    await waitFor(() => expect(bar()).toBeNull());
+    expect((head() as HTMLButtonElement).disabled).toBe(true);
+    expect(head().getAttribute('title')).toBe('Available when the job finishes.');
+  });
+});
+
 describe('Find marks', () => {
   const answer = (count: number, many = false) => ({
     count,

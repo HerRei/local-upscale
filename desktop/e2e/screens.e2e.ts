@@ -17,6 +17,7 @@ import {
   kandinskyMid,
   lettered,
   noisyClip,
+  sectionClip,
   objects,
   patchNine,
   photoTimes,
@@ -241,6 +242,45 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Preview section', exact: true }).focus();
     await page.mouse.move(0, 0);
     await shoot(page, 'section-range');
+  });
+
+  test('The section of a video: ready to run, and the result on Split', async ({ page }) => {
+    await openApp(page, sectionClip);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More fixes/ }).click();
+    await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
+    await showPane(page, 'preview');
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Preview section' }).click();
+    await page.getByRole('slider', { name: 'Section start' }).focus();
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.getByRole('slider', { name: 'Section end' }).focus();
+    await page.keyboard.press('Shift+ArrowLeft');
+    const bar = page.getByRole('group', { name: 'Preview section' });
+    await expect(bar.getByRole('button', { name: /^Preview · about \d+ s$/ })).toBeVisible();
+    await page.getByRole('button', { name: 'Preview section', exact: true }).focus();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'section-ready');
+    await bar.getByRole('button', { name: /^Preview · about/ }).click();
+    await expect(bar.getByRole('group', { name: 'Showing' })).toBeVisible();
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    // A still frame: pause the loop and look at the same moment of both videos.
+    await page.getByRole('button', { name: 'Pause comparison' }).click();
+    await page.evaluate(async () => {
+      const videos = [...document.querySelectorAll<HTMLVideoElement>('.video-comparison video')];
+      await Promise.all(
+        videos.map(
+          (video) =>
+            new Promise<void>((resolve) => {
+              video.addEventListener('seeked', () => resolve(), { once: true });
+              video.currentTime = 1;
+            }),
+        ),
+      );
+    });
+    await page.mouse.move(0, 0);
+    await shoot(page, 'section-done');
   });
 
   test('Remove objects: the row ticked and the paint bar with its Fill list', async ({ page }) => {

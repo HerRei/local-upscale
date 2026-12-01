@@ -488,4 +488,72 @@ describe('video comparison slider', () => {
       expect(onSectionChange).toHaveBeenLastCalledWith({ start: 2, end: 8.2 });
     });
   });
+
+  describe('with the clip of a section', () => {
+    async function clip(extra: Record<string, unknown> = {}) {
+      const rendered = render(VideoComparison, {
+        originalSrc: 'asset://localhost/clip.mp4',
+        enhancedSrc: 'asset://localhost/section.mp4',
+        ...extra,
+      });
+      const [original, enhanced] = Array.from(
+        rendered.container.querySelectorAll('video'),
+      ) as HTMLVideoElement[];
+      const times = new Map<HTMLVideoElement, number>([
+        [original, 0],
+        [enhanced, 0],
+      ]);
+      let paused = true;
+      for (const [video, length] of [
+        [original, 20],
+        [enhanced, 5],
+      ] as const) {
+        Object.defineProperty(video, 'duration', { configurable: true, value: length });
+        Object.defineProperty(video, 'currentTime', {
+          configurable: true,
+          get: () => times.get(video) ?? 0,
+          set: (value: number) => times.set(video, value),
+        });
+        Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+      }
+      await fireEvent.loadedMetadata(original);
+      await fireEvent.loadedMetadata(enhanced);
+      await fireEvent.loadedData(original);
+      await fireEvent.loadedData(enhanced);
+      return { rendered, original, enhanced, times, play: () => (paused = false) };
+    }
+
+    it('the original is the whole video: it starts at the offset and follows the clip', async () => {
+      const { original, enhanced, times } = await clip({ originalOffset: 12.4 });
+      expect(times.get(original)).toBe(12.4);
+      // The length is the clip's, not what is left of the video.
+      expect(screen.getByRole('slider', { name: 'Video position' }).getAttribute('max')).toBe('5');
+      const scrubber = screen.getByRole('slider', { name: 'Video position' });
+      await fireEvent.input(scrubber, { target: { value: '2' } });
+      expect(times.get(enhanced)).toBe(2);
+      expect(times.get(original)).toBeCloseTo(14.4, 6);
+    });
+
+    it('a clip that ends plays again from its start', async () => {
+      const { enhanced, times } = await clip({ loops: true });
+      times.set(enhanced, 5);
+      await fireEvent.ended(enhanced);
+      await vi.waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalled());
+      expect(times.get(enhanced)).toBe(0);
+    });
+
+    it('starts by itself, and a browser that refuses leaves it paused without an error', async () => {
+      vi.mocked(HTMLMediaElement.prototype.play).mockRejectedValue(new Error('blocked'));
+      await clip({ loops: true });
+      await vi.waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalled());
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Play comparison' })).toBeTruthy();
+    });
+
+    it('a player that comes back starts at its time and rate once it knows its length', async () => {
+      const { enhanced, times } = await clip({ startTime: 3.5, startRate: 1.5 });
+      expect(times.get(enhanced)).toBe(3.5);
+      expect(screen.getByRole('button', { name: 'Playback speed' }).textContent).toBe('1.5×');
+    });
+  });
 });

@@ -42,7 +42,7 @@
   } from './lib/maskPaint';
   import { detectPlatform } from './lib/platform';
   import SectionBar from './SectionBar.svelte';
-  import { openingRange, type SectionRange } from './lib/videoSection';
+  import { openingRange, type SectionPhase, type SectionRange } from './lib/videoSection';
   import type { RemoveMethod } from './lib/fixRows';
   import { markCentre, nextMark } from './lib/foundMarks';
   import type { FoundMark } from './lib/types';
@@ -235,6 +235,12 @@
   export let setSectionShown: (shown: boolean) => void = () => {};
   /** The range of a file changed (seconds), for the app that starts the run. */
   export let sectionMoved: (mediaId: string, range: SectionRange) => void = () => {};
+  /** What the bar says: ready, running, a clip, a failure or nothing to run. */
+  export let sectionState: SectionPhase = { kind: 'ready', seconds: null };
+  /** The clip of the last section run of a video, and where in the video it starts (seconds). */
+  export let sectionClip: { mediaId: string; jobId: string; offset: number } | null = null;
+  export let onSectionRun: () => void = () => {};
+  export let onSectionStop: () => void = () => {};
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
   export let openWorkflows: () => void = () => {};
@@ -777,6 +783,20 @@
       : sectionEmpty
         ? 'Tick a fix or choose a larger size first.'
         : 'Runs the plan on a few seconds of this video (P)';
+  // With a clip the viewer plays it against the same part of the original, starting on Split;
+  // Original shows the whole video again, with the marked part, to change it.
+  let sectionView: 'original' | 'split' | 'enhanced' = 'split';
+  let sectionClipId = '';
+  $: if ((sectionClip?.jobId ?? '') !== sectionClipId) {
+    sectionClipId = sectionClip?.jobId ?? '';
+    sectionView = 'split';
+  }
+  $: sectionClipShown = Boolean(
+    sectionPressed &&
+    sectionClip &&
+    sectionClip.mediaId === selectedMedia?.id &&
+    sectionView !== 'original',
+  );
   // The preview ends by itself where the file it is for is not the one shown, or the job starts.
   $: if (
     sectionShown &&
@@ -786,6 +806,10 @@
     setSectionShown(false);
   }
   $: if (!sectionShown) sectionReturn = null;
+
+  // Where the player of the video starts after the clip's player closes.
+  let returnTo: { time: number; rate: number } | null = null;
+  $: if (returnTo && selectedMedia?.id !== sectionFor) returnTo = null;
 
   function setRange(range: SectionRange): void {
     if (!selectedMedia) return;
@@ -813,6 +837,7 @@
       rate: state.rate,
       focus: document.activeElement,
     };
+    returnTo = null;
     videoPlayer.pausePlayer();
     sectionFor = id;
     if (range !== kept) setRange(range);
@@ -822,11 +847,17 @@
   /** The user closes it (✕, Esc, P or the head button): the player goes back to its time and rate. */
   function closeSectionByUser(): void {
     const back = sectionReturn;
+    const remounts = sectionClipShown;
     sectionReturn = null;
     setSectionShown(false);
-    if (back && selectedMedia?.id === back.mediaId && videoPlayer) {
-      videoPlayer.goTo(back.time);
-      videoPlayer.setRate(back.rate);
+    if (back && selectedMedia?.id === back.mediaId) {
+      if (remounts) {
+        // The clip's player gives way to the video's: the new one starts where this one was.
+        returnTo = { time: back.time, rate: back.rate };
+      } else if (videoPlayer) {
+        videoPlayer.goTo(back.time);
+        videoPlayer.setRate(back.rate);
+      }
     }
     void restoreSectionFocus(back?.focus ?? null);
   }
@@ -917,11 +948,13 @@
   $: desiredVideoComparisonKey =
     selectedMedia?.kind !== 'video'
       ? ''
-      : completedVideoOutput
-        ? `${selectedMedia.id}:${completedVideoOutput}`
-        : processing || selectedMedia.probe_status !== 'ready'
-          ? ''
-          : `${selectedMedia.id}:source`;
+      : sectionClipShown && sectionClip && !processing
+        ? `${selectedMedia.id}:section:${sectionClip.jobId}`
+        : completedVideoOutput
+          ? `${selectedMedia.id}:${completedVideoOutput}`
+          : processing || selectedMedia.probe_status !== 'ready'
+            ? ''
+            : `${selectedMedia.id}:source`;
   $: if (desiredVideoComparisonKey !== videoComparisonKey) {
     void loadVideoComparison(desiredVideoComparisonKey);
   }
@@ -1847,7 +1880,9 @@
     videoRequestId = '';
     if (oldRequest && api.isTauri()) void api.cancelVideoComparison(oldRequest).catch(() => {});
     videoComparisonKey = key;
-    if (key) comparisonView = completedVideoOutput ? 'enhanced' : 'original';
+    if (key && !key.includes(':section:')) {
+      comparisonView = completedVideoOutput ? 'enhanced' : 'original';
+    }
     videoComparison = null;
     videoComparisonError = '';
     videoPreparationProgress = null;
@@ -1880,7 +1915,7 @@
         mediaId,
         requestId,
         forceCompatible,
-        videoResultId,
+        key.includes(':section:') && sectionClip ? sectionClip.jobId : videoResultId,
         ...(videoEngineBusy ? ([true] as const) : []),
       );
       if (disposed || requestId !== videoRequestId || mediaId !== selectedMedia?.id) return;
@@ -2204,10 +2239,14 @@
             keptFrames={videoComparison.enhanced_url ? (showingUnfinished?.frames ?? 0) : 0}
             keptSeconds={videoComparison.enhanced_url ? (showingUnfinished?.seconds ?? 0) : 0}
             bind:compare
-            section={sectionPressed ? sectionRange : null}
+            section={sectionPressed && !sectionClipShown ? sectionRange : null}
             sectionFps={selectedMedia.fps}
             onSectionChange={setRange}
-            view={shownView}
+            startTime={returnTo?.time ?? 0}
+            startRate={returnTo?.rate ?? 1}
+            originalOffset={sectionClipShown ? (sectionClip?.offset ?? 0) : 0}
+            loops={sectionClipShown}
+            view={sectionClipShown ? sectionView : shownView}
             {viewerBackground}
             {setViewerBackground}
             on:compatibilityneeded={compatiblePlayback}
@@ -2418,7 +2457,15 @@
         {@render patchView()}
       {/if}
       {#if sectionPressed && sectionRange}
-        <SectionBar range={sectionRange} onClose={closeSectionByUser} />
+        <SectionBar
+          range={sectionRange}
+          phase={sectionState}
+          view={sectionView}
+          onView={(view) => (sectionView = view)}
+          onRun={onSectionRun}
+          onStop={onSectionStop}
+          onClose={closeSectionByUser}
+        />
       {/if}
       {#each marks as { side, mark } (side)}
         {#if mark.tiles && !videoComparison}

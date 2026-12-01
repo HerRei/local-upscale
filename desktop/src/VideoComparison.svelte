@@ -43,6 +43,15 @@
   export let section: SectionRange | null = null;
   export let sectionFps = 0;
   export let onSectionChange: (range: SectionRange) => void = () => {};
+  /**
+   * The result is the clip of a section: the original is the whole video, and its time is the
+   * clip's plus this many seconds. The clip plays over and over, starting by itself.
+   */
+  export let originalOffset = 0;
+  export let loops = false;
+  /** Where the player starts once it knows its length (seconds), and how fast: a player that comes back. */
+  export let startTime = 0;
+  export let startRate = 1;
 
   const RATES = [0.5, 1, 1.5, 2];
 
@@ -270,13 +279,24 @@
     const source = original ?? enhanced;
     frameWidth = source.videoWidth || 0;
     frameHeight = source.videoHeight || 0;
+    // The original starts where the clip's part of it does.
+    if (original && originalOffset > 0) original.currentTime = originalOffset;
     updateDuration();
   }
 
+  let started = false;
   function updateDuration(): void {
-    const common = commonDuration(original?.duration ?? 0, enhanced?.duration ?? 0);
+    const common = commonDuration(
+      original ? Math.max(0, (original.duration || 0) - originalOffset) : 0,
+      enhanced?.duration ?? 0,
+    );
     duration =
       keptDuration > 0 && common > 0 ? Math.min(common, keptDuration) : common || keptDuration;
+    if (!started && duration > 0 && (startTime > 0 || startRate !== 1)) {
+      started = true;
+      setRate(startRate);
+      if (startTime > 0) seek(startTime);
+    }
   }
   $: if (keptDuration >= 0 && (originalLoaded || enhancedLoaded)) updateDuration();
 
@@ -309,7 +329,8 @@
   function seek(seconds: number): void {
     const target = Math.max(0, Math.min(duration || 0, seconds));
     currentTime = target;
-    if (original) original.currentTime = Math.min(target, finiteDuration(original));
+    if (original)
+      original.currentTime = Math.min(target + originalOffset, finiteDuration(original));
     if (enhanced) enhanced.currentTime = Math.min(target, finiteDuration(enhanced));
   }
 
@@ -342,12 +363,12 @@
     if (!original) return;
     const decision = synchronizationDecision(
       enhanced.currentTime,
-      original.currentTime,
+      original.currentTime - originalOffset,
       enhanced.paused,
       playbackRate,
     );
     if (decision.seekTo !== null)
-      original.currentTime = Math.min(decision.seekTo, finiteDuration(original));
+      original.currentTime = Math.min(decision.seekTo + originalOffset, finiteDuration(original));
     original.playbackRate = decision.playbackRate;
   }
 
@@ -434,6 +455,19 @@
       seek(section.start);
     }
     watching = requestAnimationFrame(watchSection);
+  }
+
+  /** A clip starts by itself; a browser that refuses leaves it paused, without an error. */
+  async function startLoop(): Promise<void> {
+    try {
+      if (original) original.playbackRate = playbackRate;
+      await Promise.all([original?.play(), enhanced.play()]);
+      playing = true;
+    } catch {
+      original?.pause();
+      enhanced.pause();
+      playing = false;
+    }
   }
 
   function nextRate(): void {
@@ -533,14 +567,17 @@
           playsinline
           preload="auto"
           on:loadedmetadata={single ? originalMetadata : updateDuration}
-          on:loadeddata={() => (enhancedLoaded = true)}
+          on:loadeddata={() => {
+            enhancedLoaded = true;
+            if (loops) void startLoop();
+          }}
           on:timeupdate={updateTime}
           on:ended={() => {
             playing = false;
             original?.pause();
-            // A section that reaches the end of the video loops from its start.
-            if (section) {
-              seek(section.start);
+            // A section that reaches the end of the video, and a clip, loop from their start.
+            if (section || loops) {
+              seek(section?.start ?? 0);
               void togglePlayback();
             }
           }}

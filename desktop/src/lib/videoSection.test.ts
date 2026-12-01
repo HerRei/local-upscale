@@ -5,10 +5,13 @@ import {
   openingRange,
   sameRange,
   sectionEstimate,
+  sectionPhase,
   sectionLabel,
   sectionTime,
   setIn,
   setOut,
+  splitSections,
+  type SectionPhaseInput,
 } from './videoSection';
 
 const length = (range: { start: number; end: number }) => range.end - range.start;
@@ -150,5 +153,91 @@ describe('sameRange', () => {
     expect(sameRange({ start: 1, end: 2 }, { start: 1, end: 3 })).toBe(false);
     expect(sameRange(null, null)).toBe(true);
     expect(sameRange(null, { start: 1, end: 2 })).toBe(false);
+  });
+});
+
+describe('the state of the bar', () => {
+  const idle: SectionPhaseInput = {
+    emptyReason: '',
+    running: false,
+    frame: 0,
+    frames: 0,
+    secondsLeft: null,
+    failure: '',
+    clip: false,
+    stale: false,
+    estimate: null,
+  };
+
+  it('is ready with the estimate, or without it', () => {
+    expect(sectionPhase(idle)).toEqual({ kind: 'ready', seconds: null });
+    expect(sectionPhase({ ...idle, estimate: 40 })).toEqual({ kind: 'ready', seconds: 40 });
+  });
+
+  it('runs with its frame and the time left when the engine knows one', () => {
+    const running = { ...idle, running: true, frame: 34.7, frames: 125 };
+    expect(sectionPhase(running)).toEqual({
+      kind: 'running',
+      frame: 34,
+      frames: 125,
+      seconds: null,
+    });
+    expect(sectionPhase({ ...running, secondsLeft: 20 })).toMatchObject({ seconds: 20 });
+    expect(sectionPhase({ ...running, secondsLeft: 0 })).toMatchObject({ seconds: null });
+  });
+
+  it('shows a clip, stale or not, and a failure with its text', () => {
+    expect(sectionPhase({ ...idle, clip: true })).toEqual({
+      kind: 'done',
+      stale: false,
+      seconds: null,
+    });
+    expect(sectionPhase({ ...idle, clip: true, stale: true, estimate: 12 })).toEqual({
+      kind: 'done',
+      stale: true,
+      seconds: 12,
+    });
+    expect(sectionPhase({ ...idle, failure: 'The section ends after the last frame.' })).toEqual({
+      kind: 'failed',
+      error: 'The section ends after the last frame.',
+    });
+  });
+
+  it('a run that goes on wins, then nothing to run, then a failure, then a clip', () => {
+    const all = {
+      ...idle,
+      running: true,
+      emptyReason: 'Nothing to run.',
+      failure: 'x',
+      clip: true,
+    };
+    expect(sectionPhase(all).kind).toBe('running');
+    expect(sectionPhase({ ...all, running: false }).kind).toBe('empty');
+    expect(sectionPhase({ ...all, running: false, emptyReason: '' }).kind).toBe('failed');
+    expect(sectionPhase({ ...all, running: false, emptyReason: '', failure: '' }).kind).toBe(
+      'done',
+    );
+  });
+});
+
+describe('the clips of sections', () => {
+  const row = (job: string, section = false) => ({ job_id: job, ...(section ? { section } : {}) });
+
+  it('stay out of the normal results and are kept by video', () => {
+    const histories = [
+      { media_id: 'a', results: [row('1'), row('s1', true), row('2')], total_count: 3 },
+      { media_id: 'b', results: [row('3')], total_count: 1 },
+    ];
+    const { normal, clips } = splitSections(histories);
+    expect(normal[0].results.map((entry) => entry.job_id)).toEqual(['1', '2']);
+    expect(normal[0].total_count).toBe(3);
+    expect(normal[1]).toBe(histories[1]);
+    expect(clips).toEqual({ a: [row('s1', true)] });
+  });
+
+  it('a video with only a clip has no normal result', () => {
+    const { normal, clips } = splitSections([{ media_id: 'a', results: [row('s1', true)] }]);
+    expect(normal[0].results).toEqual([]);
+    expect(clips.a).toHaveLength(1);
   });
 });
