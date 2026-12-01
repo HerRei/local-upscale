@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   FINISH_STEPS,
   finishBlock,
+  grainAmount,
+  grainColour,
+  grainSize,
+  grainSizeLabel,
   finishDefault,
   finishRows,
   finishTip,
@@ -142,6 +146,41 @@ describe('finishRows', () => {
       'This engine cannot do this. Update LocalSR.',
     );
     expect(finishBlock({ id: 'dehalo' }, context({ listed: true }))).toBe('');
+  });
+});
+
+describe('Film grain values', () => {
+  it('reads the stored amount, size and colour, with the defaults', () => {
+    expect(grainAmount(undefined)).toBe(25);
+    expect(grainSize(undefined)).toBe(1);
+    expect(grainColour(undefined)).toBe(false);
+    const entry = { step: 'grain', params: { strength: 40, size: 2.5, colour: true } };
+    expect(grainAmount(entry)).toBe(40);
+    expect(grainSize(entry)).toBe(2.5);
+    expect(grainColour(entry)).toBe(true);
+  });
+
+  it('keeps the values inside the registry limits', () => {
+    expect(grainAmount({ params: { strength: 400 } })).toBe(100);
+    expect(grainAmount({ params: { strength: 0 } })).toBe(5);
+    expect(grainSize({ params: { size: 40 } })).toBe(8);
+    expect(grainSize({ params: { size: 0.2 } })).toBe(1);
+  });
+
+  it('prints the size as 1 px and 2.5 px', () => {
+    expect(grainSizeLabel(1)).toBe('1 px');
+    expect(grainSizeLabel(2.5)).toBe('2.5 px');
+    expect(grainSizeLabel(8)).toBe('8 px');
+  });
+
+  it('is a row with an amount, a size and a Colour check', () => {
+    const [row] = finishRows('image', ['film_grain']);
+    expect(row.id).toBe('grain');
+    expect(row.amount).toMatchObject({ min: 5, max: 100, step: 5 });
+    expect(row.size).toMatchObject({ min: 1, max: 8, step: 0.5 });
+    expect(row.colour).toBe(true);
+    expect(row.title).toBe('Adds grain to the finished picture.');
+    expect(finishRows('video', ['film_grain'])[0].title).toBe('Adds grain to the finished video.');
   });
 });
 

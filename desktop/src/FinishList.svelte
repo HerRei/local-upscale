@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+  import AmountSlider from './AmountSlider.svelte';
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
   import {
@@ -8,6 +10,11 @@
     finishStrength,
     finishTip,
     finishValue,
+    grainAmount,
+    grainColour,
+    grainSize,
+    grainSizeLabel,
+    GRAIN_STEP,
     splitFinishRows,
     type FinishRow,
     type FinishStep,
@@ -28,13 +35,15 @@
   /** The open video has an HDR source. */
   export let hdrSource = false;
   export let seeFixOnPhoto: EnhancePanelActions['seeFixOnPhoto'];
+  /** A slider that moves: the preview follows it, nothing is saved until release. */
+  export let previewStepParams: EnhancePanelActions['previewStepParams'] = () => {};
   export let patchLink: 'photo' | 'example' | '' = '';
   export let updateSettings: EnhancePanelActions['updateSettings'];
   export let radioGroupKeydown: EnhancePanelActions['radioGroupKeydown'];
   export let moreOpen = false;
 
   // The rows whose control this build of the window has.
-  const BUILT: readonly FinishStep[] = ['dehalo', 'sharpen'];
+  const BUILT: readonly FinishStep[] = ['dehalo', 'sharpen', 'grain'];
 
   $: stages = settings.step_stages ?? [];
   $: storedIds = stages.map((selection) => selection.step);
@@ -82,6 +91,50 @@
     (row) => isTicked(row, stages, mediaKind, preservingHdr),
     moreOpen,
   ));
+
+  // Film grain's sliders: what the pointer shows while one moves. Nothing is saved until release.
+  let grainOpen = false;
+  let grainDraft: { param: 'strength' | 'size'; value: number } | null = null;
+  $: grainEntry = stages.find((selection) => selection.step === GRAIN_STEP);
+  // A job that starts, a row that goes or an unticked step close the popover and end the draft.
+  $: if (
+    settingsLocked ||
+    !grainEntry ||
+    (mediaKind === 'video' && preservingHdr) ||
+    !rows.some((row) => row.id === GRAIN_STEP)
+  )
+    grainOpen = false;
+  $: if (!grainOpen) endGrainDraft();
+  $: grainAmountShown =
+    grainDraft?.param === 'strength' ? grainDraft.value : grainAmount(grainEntry);
+  $: grainSizeShown = grainDraft?.param === 'size' ? grainDraft.value : grainSize(grainEntry);
+  onDestroy(endGrainDraft);
+
+  function endGrainDraft(): void {
+    if (grainDraft === null) return;
+    grainDraft = null;
+    previewStepParams(GRAIN_STEP, null);
+  }
+
+  function dragGrain(param: 'strength' | 'size', value: number): void {
+    grainDraft = { param, value };
+    previewStepParams(GRAIN_STEP, { [param]: value });
+  }
+
+  function setGrain(change: Record<string, unknown>): void {
+    updateSettings({
+      step_stages: withStepStage(settings.step_stages, GRAIN_STEP, {
+        step: GRAIN_STEP,
+        params: {
+          strength: grainAmount(grainEntry),
+          size: grainSize(grainEntry),
+          colour: grainColour(grainEntry),
+          ...change,
+        },
+      }),
+    });
+    endGrainDraft();
+  }
 
   function toggle(row: FinishRow, checked: boolean): void {
     updateSettings({
@@ -190,6 +243,80 @@
                   >
                 {/each}
               </div>
+              {#if patchLink === 'photo'}
+                <div class="fix-pop-change">
+                  <button
+                    class="link-button"
+                    type="button"
+                    on:click={() => {
+                      close(true);
+                      seeFixOnPhoto(row.id);
+                    }}>See it on this {mediaKind === 'video' ? 'frame' : 'photo'}</button
+                  >
+                </div>
+              {/if}
+            </Popover>
+          {/if}
+          {#if ticked && row.amount && row.size}
+            {@const grainValue = `${grainAmountShown}%`}
+            <Popover
+              label={`${row.label} options`}
+              triggerLabel={`${row.label} options, ${grainValue}`}
+              triggerClass="fix-value"
+              triggerTitle={grainValue}
+              disabled={settingsLocked}
+              bind:open={grainOpen}
+              let:close
+            >
+              <svelte:fragment slot="trigger">
+                <span class="fix-value-text">{grainValue}</span><svg
+                  class="pop-chevron"
+                  aria-hidden="true"
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2.25"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                >
+              </svelte:fragment>
+              <div class="fix-pop-head">{row.label}</div>
+              <AmountSlider
+                id="grain-amount"
+                label={row.amount.name}
+                value={grainAmountShown}
+                min={row.amount.min}
+                max={row.amount.max}
+                step={row.amount.step}
+                text={grainValue}
+                valueText={`${grainAmountShown} %`}
+                drag={(value) => dragGrain('strength', value)}
+                commit={(value) => setGrain({ strength: value })}
+                end={endGrainDraft}
+              />
+              <AmountSlider
+                id="grain-size"
+                label={row.size.name}
+                value={grainSizeShown}
+                min={row.size.min}
+                max={row.size.max}
+                step={row.size.step}
+                text={grainSizeLabel(grainSizeShown)}
+                drag={(value) => dragGrain('size', value)}
+                commit={(value) => setGrain({ size: value })}
+                end={endGrainDraft}
+              />
+              <label class="check-row" title="Grain in each colour channel instead of grey grain">
+                <input
+                  type="checkbox"
+                  checked={grainColour(grainEntry)}
+                  on:change={(event) => setGrain({ colour: event.currentTarget.checked })}
+                />
+                Colour
+              </label>
               {#if patchLink === 'photo'}
                 <div class="fix-pop-change">
                   <button

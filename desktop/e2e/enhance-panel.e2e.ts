@@ -9,6 +9,7 @@ import {
   glass,
   glassMid,
   glassSmall,
+  grainy,
   ready,
   scratched,
   scratchedModel,
@@ -1326,3 +1327,42 @@ for (const scale of [100, 125]) {
     await expect(finishRow(page, 'Dehalo').locator('.fix-value')).toBeFocused();
   });
 }
+
+test('Film grain shows its chip in the preview on the photo', async ({ page }) => {
+  await openApp(page, grainy);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('button', { name: 'More (3)' }).click();
+  await finishRow(page, 'Film grain').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('25%');
+  await expect(page.locator('.foot-plan')).toHaveText(/^Upscale 4× → Film grain\s*$/);
+  // The preview lists it after the upscale; a drag shows in the row and saves nothing until release.
+  await showPane(page, 'preview');
+  await page.getByRole('button', { name: 'Preview on photo', exact: true }).click();
+  const chips = page
+    .getByRole('group', { name: 'Preview on photo' })
+    .getByRole('group', { name: 'Step the preview shows' });
+  await expect(chips.getByRole('button')).toHaveText(['Original', '4×', 'Film grain']);
+  await showPane(page, 'enhance');
+  await finishRow(page, 'Film grain').locator('.fix-value').click();
+  const before = (await hostCalls(page, 'save_settings')).length;
+  await page.getByRole('slider', { name: 'Amount' }).evaluate((input: HTMLInputElement) => {
+    input.value = '70';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await expect(page.locator('.pop .range-head b').first()).toHaveText('70%');
+  await expect(finishRow(page, 'Film grain').locator('.fix-value')).toHaveText('70%');
+  // Nothing is saved while it moves.
+  expect((await hostCalls(page, 'save_settings')).length).toBe(before);
+  await page.getByRole('slider', { name: 'Amount' }).evaluate((input: HTMLInputElement) => {
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await expect
+    .poll(async () => {
+      const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+        settings: { step_stages: { params: { strength: number } }[] };
+      };
+      return saved.settings.step_stages[0].params.strength;
+    })
+    .toBe(70);
+});

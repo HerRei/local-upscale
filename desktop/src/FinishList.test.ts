@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FinishList from './FinishList.svelte';
@@ -9,6 +9,7 @@ import type { StepStageSelection, UiSettings } from './lib/types';
 afterEach(cleanup);
 
 const FEATURES = ['image_dehalo', 'image_sharpen'];
+const WITH_GRAIN = [...FEATURES, 'film_grain'];
 
 function props(
   mediaKind: 'image' | 'video',
@@ -201,5 +202,128 @@ describe('FinishList', () => {
     );
     await user.click(screen.getByRole('button', { name: /^Natural sharpen options/ }));
     expect(screen.getByRole('button', { name: 'See it on this frame' })).toBeTruthy();
+  });
+
+  describe('Film grain', () => {
+    const grain = (params: Record<string, unknown> = { strength: 25, size: 1, colour: false }) =>
+      [{ step: 'grain', params }] as StepStageSelection[];
+
+    it('is the last row, and a ticked row stays when the list is closed', async () => {
+      const user = userEvent.setup();
+      const start = props('image', grain(), { features: WITH_GRAIN });
+      const view = render(FinishList, start);
+      const names = () =>
+        Array.from(screen.getByRole('group', { name: 'Finish' }).querySelectorAll('.fix-name')).map(
+          (name) => name.textContent,
+        );
+      expect(names()).toEqual(['Film grain']);
+      expect(screen.getByRole('button', { name: 'More (2)' })).toBeTruthy();
+      await user.click(screen.getByRole('button', { name: 'More (2)' }));
+      expect(names()).toEqual(['Dehalo', 'Natural sharpen', 'Film grain']);
+      await view.rerender({ settings: { ...start.settings, step_stages: [] } });
+      expect(screen.getByRole('button', { name: 'Fewer' })).toBeTruthy();
+    });
+
+    it('ticking stores strength 25, size 1 and no colour', async () => {
+      const user = userEvent.setup();
+      const start = props('image', [], { features: ['film_grain'] });
+      render(FinishList, start);
+      await user.click(screen.getByRole('checkbox', { name: 'Film grain' }));
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'grain', params: { strength: 25, size: 1, colour: false } }],
+      });
+    });
+
+    it('the value follows the drag and is saved on release', async () => {
+      const user = userEvent.setup();
+      const start = props('image', grain(), { features: WITH_GRAIN });
+      render(FinishList, start);
+      const value = screen.getByRole('button', { name: /^Film grain options/ });
+      expect(value.textContent?.trim()).toBe('25%');
+      await user.click(value);
+      const slider = screen.getByRole('slider', { name: 'Amount' });
+      await fireEvent.input(slider, { target: { value: '60' } });
+      expect(value.textContent?.trim()).toBe('60%');
+      expect(
+        within(screen.getByRole('group', { name: 'Film grain options' })).getByText('60%'),
+      ).toBeTruthy();
+      expect(start.updateSettings).not.toHaveBeenCalled();
+      await fireEvent.change(slider, { target: { value: '60' } });
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'grain', params: { strength: 60, size: 1, colour: false } }],
+      });
+    });
+
+    it('Size reads 2.5 px and is saved as a number', async () => {
+      const user = userEvent.setup();
+      const start = props('image', grain(), { features: WITH_GRAIN });
+      render(FinishList, start);
+      await user.click(screen.getByRole('button', { name: /^Film grain options/ }));
+      expect(screen.getByRole('slider', { name: 'Size' }).getAttribute('aria-valuetext')).toBe(
+        '1 px',
+      );
+      const slider = screen.getByRole('slider', { name: 'Size' });
+      await fireEvent.input(slider, { target: { value: '2.5' } });
+      expect(screen.getByText('2.5 px')).toBeTruthy();
+      await fireEvent.change(slider, { target: { value: '2.5' } });
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'grain', params: { strength: 25, size: 2.5, colour: false } }],
+      });
+    });
+
+    it('Colour writes colour: true', async () => {
+      const user = userEvent.setup();
+      const start = props('image', grain(), { features: WITH_GRAIN });
+      render(FinishList, start);
+      await user.click(screen.getByRole('button', { name: /^Film grain options/ }));
+      const colour = screen.getByRole('checkbox', { name: 'Colour' });
+      expect(colour.closest('label')?.getAttribute('title')).toBe(
+        'Grain in each colour channel instead of grey grain',
+      );
+      await user.click(colour);
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'grain', params: { strength: 25, size: 1, colour: true } }],
+      });
+    });
+
+    it('a drag calls previewStepParams and its end clears it', async () => {
+      const user = userEvent.setup();
+      const start = props('image', grain(), { features: WITH_GRAIN });
+      render(FinishList, start);
+      await user.click(screen.getByRole('button', { name: /^Film grain options/ }));
+      const slider = screen.getByRole('slider', { name: 'Amount' });
+      await fireEvent.input(slider, { target: { value: '70' } });
+      expect(start.previewStepParams).toHaveBeenLastCalledWith('grain', { strength: 70 });
+      await fireEvent.change(slider, { target: { value: '70' } });
+      expect(start.previewStepParams).toHaveBeenLastCalledWith('grain', null);
+      const size = screen.getByRole('slider', { name: 'Size' });
+      await fireEvent.input(size, { target: { value: '3' } });
+      expect(start.previewStepParams).toHaveBeenLastCalledWith('grain', { size: 3 });
+    });
+
+    it('a draft that is not let go ends when the popover closes and the row shows the saved value', async () => {
+      const user = userEvent.setup();
+      const start = props('image', grain(), { features: WITH_GRAIN });
+      render(FinishList, start);
+      await user.click(screen.getByRole('button', { name: /^Film grain options/ }));
+      await fireEvent.input(screen.getByRole('slider', { name: 'Amount' }), {
+        target: { value: '80' },
+      });
+      await user.keyboard('{Escape}');
+      expect(start.previewStepParams).toHaveBeenLastCalledWith('grain', null);
+      expect(screen.getByRole('button', { name: /^Film grain options/ }).textContent?.trim()).toBe(
+        '25%',
+      );
+    });
+
+    it('a video says See it on this frame and is blocked while HDR is preserved', async () => {
+      const user = userEvent.setup();
+      const start = props('video', grain(), { features: WITH_GRAIN, patchLink: 'photo' });
+      const view = render(FinishList, start);
+      await user.click(screen.getByRole('button', { name: /^Film grain options/ }));
+      expect(screen.getByRole('button', { name: 'See it on this frame' })).toBeTruthy();
+      await view.rerender({ preservingHdr: true });
+      expect(screen.queryByRole('button', { name: /^Film grain options/ })).toBeNull();
+    });
   });
 });

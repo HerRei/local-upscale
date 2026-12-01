@@ -1214,6 +1214,7 @@
                 {enlarges}
                 hdrSource={Boolean(selectedMedia?.kind === 'video' && selectedMedia.hdr_format)}
                 {seeFixOnPhoto}
+                {previewStepParams}
                 {patchLink}
                 {updateSettings}
                 {radioGroupKeydown}

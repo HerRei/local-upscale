@@ -40,6 +40,9 @@ export interface FinishRow {
   choice?: RowChoice;
   /** The value is an amount (Film grain, Faces): `strength` as a percent. */
   amount?: FinishAmount;
+  /** Film grain: a size in pixels and a Colour check beside the amount. */
+  size?: FinishAmount;
+  colour?: true;
 }
 
 interface FinishCopy {
@@ -164,6 +167,14 @@ export function finishRows(
                 max: 100,
                 step: 5,
               },
+              size: {
+                param: 'size' as const,
+                name: 'Size' as const,
+                min: 1,
+                max: 8,
+                step: 0.5,
+              },
+              colour: true as const,
             }
           : {}),
         ...(id === FACES_STEP
@@ -222,6 +233,21 @@ export function grainAmount(entry: Entry): number {
   return value !== undefined
     ? Math.min(100, Math.max(5, Math.round(value)))
     : GRAIN_DEFAULT.strength;
+}
+
+/** Film grain's size in pixels, 1 to 8. */
+export function grainSize(entry: Entry): number {
+  const value = numberParam(entry, 'size');
+  return value !== undefined ? Math.min(8, Math.max(1, value)) : GRAIN_DEFAULT.size;
+}
+
+export function grainColour(entry: Entry): boolean {
+  return entry?.params?.colour === true;
+}
+
+/** `1 px`, `2.5 px`. */
+export function grainSizeLabel(size: number): string {
+  return `${Number(size.toFixed(1))} px`;
 }
 
 /** Natural sharpen's stop for a value, or `55%` for an amount more than 0.005 from every stop. */

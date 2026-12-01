@@ -10,6 +10,7 @@ import {
   firstRun,
   glass,
   glassMid,
+  grainy,
   kandinsky,
   kandinskyMid,
   patchNine,
@@ -98,6 +99,17 @@ test.describe('screens @visual', () => {
     await page.getByRole('checkbox', { name: 'Natural sharpen', exact: true }).check();
     await expect(page.locator('.foot-plan')).toContainText('Natural sharpen');
     await shoot(page, 'panel-finish');
+  });
+
+  test('the Film grain popover open', async ({ page }) => {
+    await openApp(page, grainy);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More \(/ }).click();
+    await page.getByRole('checkbox', { name: 'Film grain', exact: true }).check();
+    await page.getByRole('button', { name: /^Film grain options/ }).click();
+    await expect(page.getByRole('slider', { name: 'Size' })).toBeVisible();
+    await shoot(page, 'panel-finish-grain');
   });
 
   test('plan with the background removed', async ({ page }) => {

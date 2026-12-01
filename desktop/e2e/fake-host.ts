@@ -296,6 +296,7 @@ function hostScript(scenario: Scenario): void {
   // known (`bundleTileSeconds` per 1024 px tile, 9 s by default), as the host keeps it per mode.
   const timedBundles = new Set<string>();
   const bundleTiles = (scale: number) => (scale >= 4 ? 4 : 1);
+  const AFTER_PRIMARY = ['text', 'dehalo', 'sharpen', 'grain'];
   const patchSteps = (input: Json, replace: Json | null, slot: string, limit: number | null) => {
     const steps: Json[] = [];
     // Dust & scratches runs first, then Low light, then the cut-out, all before the fixes, as
@@ -338,6 +339,8 @@ function hostScript(scenario: Scenario): void {
     }
     for (const stage of input.step_stages ?? []) {
       if (['remove_background', 'repair', 'dereflect', 'lowlight'].includes(stage.step)) continue;
+      // The finishing steps run after the main model.
+      if (AFTER_PRIMARY.includes(stage.step)) continue;
       steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
     }
     // A photo bundle (Kandinsky ImageSR) also runs at the same size: its own x1 mode.
@@ -349,6 +352,12 @@ function hostScript(scenario: Scenario): void {
         fix: '',
         model_id: swapped ? replace.model_id : input.model_id,
       });
+    }
+    // Text, Dehalo, Natural sharpen and Film grain follow the main model, in the registry's order.
+    for (const step of AFTER_PRIMARY) {
+      for (const stage of input.step_stages ?? []) {
+        if (stage.step === step) steps.push({ kind: step, fix: '', model_id: '' });
+      }
     }
     return limit === null || limit === undefined ? steps : steps.slice(0, limit);
   };

@@ -71,6 +71,13 @@ export const glassMid: Scenario = { ...glass, memoryGb: 12 };
 /** `glass` on a 6 GB card: no size fits. */
 export const glassSmall: Scenario = { ...glass, memoryGb: 6 };
 
+/** A ready engine that can add film grain and preview a part of a photo, at 4×. */
+export const grainy: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'film_grain', 'stage_params_and_masks', 'patch_preview'],
+  settings: { ...ready.settings, output_scale: 4, output_directory: '/Users/test/Desktop' },
+};
+
 /** `dim` on a graphics card with 4 GB, too little for Low light. */
 export const dimSmall: Scenario = { ...dim, devices: 'cuda', memoryGb: 4 };
 
