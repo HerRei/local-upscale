@@ -426,3 +426,38 @@ def test_the_ladder_report_skips_pictures_without_a_route():
     item = {"id": "a", "scene": "s", "set": "synthetic", "labels": {}, "path": "a.png"}
     report = evaluation.ladder_report([(item, payload(0.1, 0.1))])
     assert report["monotone_steps"] == {"gauss": "0/0", "camera": "0/0", "jpeg": "0/0"}
+
+
+def test_speed_times_a_model_and_its_own_run(tmp_path, capsys):
+    spec = importlib.util.spec_from_file_location(
+        "diagnosis_tests_speed", ROOT / "tests" / "test_diagnosis.py"
+    )
+    helpers = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helpers)
+    data = helpers.tiny_onnx(helpers.WEIGHTS)
+    model = tmp_path / "localsr_diagnosis_speed.onnx"
+    model.write_bytes(data)
+    sha256 = __import__("hashlib").sha256(data).hexdigest()
+    photo = tmp_path / "photo.png"
+    Image.fromarray(helpers.scene(400, 300)).save(photo)
+    with helpers.calibrated(sha256):
+        code = evaluation.main(
+            [
+                "speed",
+                str(photo),
+                "--repeat",
+                "2",
+                "--cold",
+                "0",
+                "--model",
+                str(model),
+                "--sha256",
+                sha256,
+            ]
+        )
+    assert code == 0
+    line = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert line["candidate"] == f"N {sha256[:12]}"
+    assert (
+        line["network_run_median_s"] > 0 and line["warm_median_s"] >= line["network_run_median_s"]
+    )

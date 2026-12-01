@@ -1236,7 +1236,8 @@ t0 = time.perf_counter()
 from localsr.core.diagnosis import check_photo
 import localsr.core.image_io  # what the engine has loaded already
 t1 = time.perf_counter()
-result = check_photo(sys.argv[1], threads=int(sys.argv[2]))
+model = {"model_path": sys.argv[3], "model_sha256": sys.argv[4]} if len(sys.argv) > 4 else {}
+result = check_photo(sys.argv[1], threads=int(sys.argv[2]), **model)
 t2 = time.perf_counter()
 print(json.dumps({"import": t1 - t0, "first_check": t2 - t1, "reported": result["elapsed_seconds"]}))
 """
@@ -1244,6 +1245,8 @@ print(json.dumps({"import": t1 - t0, "first_check": t2 - t1, "reported": result[
 
 def command_speed(args: argparse.Namespace) -> int:
     env = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
+    model = {"model_path": args.model, "model_sha256": args.sha256} if args.model else {}
+    model_args = [args.model, args.sha256] if args.model else []
     for photo in args.photos:
         from localsr.core.image_io import open_image
 
@@ -1252,7 +1255,7 @@ def command_speed(args: argparse.Namespace) -> int:
         cold = []
         for _ in range(args.cold):
             output = subprocess.run(
-                [sys.executable, "-c", _COLD, photo, str(args.threads)],
+                [sys.executable, "-c", _COLD, photo, str(args.threads), *model_args],
                 capture_output=True,
                 text=True,
                 env=env,
@@ -1260,11 +1263,23 @@ def command_speed(args: argparse.Namespace) -> int:
             ).stdout
             cold.append(json.loads(output.strip().splitlines()[-1]))
         warm = []
-        diagnosis.check_photo(photo, threads=args.threads)
+        diagnosis.check_photo(photo, threads=args.threads, **model)
         for _ in range(args.repeat):
             started = time.perf_counter()
-            diagnosis.check_photo(photo, threads=args.threads)
+            diagnosis.check_photo(photo, threads=args.threads, **model)
             warm.append(time.perf_counter() - started)
+        network = []
+        if args.model:
+            # The network's own run on this photo's crops, without decode and placement.
+            opened = diagnosis._open(photo, lambda: None)
+            luma_map, clipped_map = diagnosis._maps(opened)
+            places = measures.place_crops(luma_map, clipped_map, opened.width, opened.height)
+            crops = diagnosis._cut(opened, places)
+            opened.image.close()
+            for _ in range(args.repeat):
+                started = time.perf_counter()
+                diagnosis._network(crops, args.model, args.sha256.lower(), args.threads)
+                network.append(time.perf_counter() - started)
         decode = []
         for _ in range(min(5, args.repeat)):
             started = time.perf_counter()
@@ -1282,6 +1297,12 @@ def command_speed(args: argparse.Namespace) -> int:
                     "warm_median_s": round(float(np.median(warm)), 3),
                     "warm_range_s": [round(min(warm), 3), round(max(warm), 3)],
                     "decode_median_s": round(float(np.median(decode)), 3),
+                    **(
+                        {"network_run_median_s": round(float(np.median(network)), 3)}
+                        if network
+                        else {}
+                    ),
+                    "candidate": "N " + args.sha256[:12] if args.model else "R (rules)",
                 }
             )
         )
@@ -1324,6 +1345,8 @@ def main(argv: list[str] | None = None) -> int:
     speed.add_argument("--repeat", type=int, default=7)
     speed.add_argument("--cold", type=int, default=3)
     speed.add_argument("--threads", type=int, default=2)
+    speed.add_argument("--model")
+    speed.add_argument("--sha256")
     args = parser.parse_args(argv)
     if args.command == "gate" and args.split is None and args.which == "7.1":
         args.split = "held-out"
