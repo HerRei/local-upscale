@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
-import { withEdit } from './fixtures';
+import { refuse } from './fake-host';
+import { withEdit, withOutputs } from './fixtures';
 
 // An Edit result is saved at the engine's Edit size (512 x 320 for the fixture's 3:2
 // photo), yet it gets the same before/after view as an upscale: one frame, the divider,
@@ -82,3 +83,20 @@ for (const [width, height] of [
     });
   });
 }
+
+// A DNG result above what Compare shows at full size is refused by the engine with its own
+// sentence; the window shows it as it comes, in the Compare tab's error line.
+test('a refused DNG shows the engine’s sentence in the Compare tab', async ({ page }) => {
+  const sentence =
+    'This DNG has 200 megapixels, which is more than Compare shows at full size (179). The saved file is not affected: open it in a RAW editor.';
+  await openApp(page, { ...withOutputs, worker: 'ready', pairs: true });
+  await showPane(page, 'preview');
+  // The engine refuses the next picture the viewer asks for: go to the other photo and back.
+  await refuse(page, 'request_image_comparison', sentence);
+  await page.getByRole('button', { name: /^Alpine lake 2\.jpg/ }).click();
+  await page.getByRole('button', { name: /^Alpine lake 1\.jpg/ }).click();
+  const error = page.locator('.comparison-error');
+  await expect(error).toBeVisible();
+  await expect(error).toContainText(sentence);
+  await expect(error).toHaveAttribute('role', 'alert');
+});

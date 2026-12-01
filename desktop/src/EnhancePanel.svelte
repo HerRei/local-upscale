@@ -36,6 +36,7 @@
     type EnhancePanelView,
   } from './lib/enhancePanel';
   import { formatEta } from './lib/eta-display';
+  import { isRawName } from './lib/outputFormats';
   import { formatBytes, formatDuration } from './lib/format';
   import {
     choosePresetModel,
@@ -211,8 +212,21 @@
     outputOpen = false;
   }
   $: slowMotion = slowMotionApplies(settings, usingTemporalVideo);
-  $: outputLineText = outputSummary(settings, { preservingHdr, audioDisabled, slowMotion });
-  $: outputLineTitle = outputTitle(settings, { preservingHdr, audioDisabled, slowMotion });
+  // DNG is for camera RAW photos: the open photo's name says what the line reads.
+  $: photoName = selectedMedia?.kind === 'image' ? selectedMedia.name : undefined;
+  $: rawQueued = snapshot.media.some((media) => media.kind === 'image' && isRawName(media.name));
+  $: outputLineText = outputSummary(settings, {
+    preservingHdr,
+    audioDisabled,
+    slowMotion,
+    photoName,
+  });
+  $: outputLineTitle = outputTitle(settings, {
+    preservingHdr,
+    audioDisabled,
+    slowMotion,
+    photoName,
+  });
   $: engineFeatures = snapshot.engine?.features ?? [];
   $: cutoutModel = backgroundModel(snapshot.catalog.models);
   $: cutoutRemoved = backgroundRemoved(settings);
@@ -1608,6 +1622,7 @@
           <OutputSheet
             {settings}
             {selectedMedia}
+            {rawQueued}
             capabilities={snapshot.capabilities}
             {usingTemporalVideo}
             {preservingHdr}

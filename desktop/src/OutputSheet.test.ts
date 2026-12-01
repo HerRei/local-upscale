@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import OutputSheet from './OutputSheet.svelte';
 import { demoSnapshot } from './lib/demo';
-import { outputSummary } from './lib/enhancePanel';
+import { outputSummary, outputTitle } from './lib/enhancePanel';
 import type { CapabilityInfo, UiSettings } from './lib/types';
 
 vi.mock('./lib/api', () => ({}));
@@ -35,6 +35,7 @@ function renderSheet(
     chooseOutput: () => Promise<void>;
     onOpenFfmpegSettings: () => void;
     selectedMedia: ReturnType<typeof demoSnapshot>['media'][number];
+    rawQueued: boolean;
     usingTemporalVideo: boolean;
     preservingHdr: boolean;
     hdrPreservationAvailable: boolean;
@@ -51,6 +52,7 @@ function renderSheet(
   render(OutputSheet, {
     settings: fullSettings,
     selectedMedia: extra.selectedMedia,
+    rawQueued: extra.rawQueued ?? false,
     capabilities,
     usingTemporalVideo: extra.usingTemporalVideo ?? false,
     preservingHdr: extra.preservingHdr ?? false,
@@ -147,6 +149,94 @@ describe('outputSummary', () => {
         video_codec: 'ffv1',
       }),
     ).toBe('MKV · FFV1 · Desktop');
+  });
+});
+
+describe('DNG output line', () => {
+  const dngSettings = {
+    ...demoSnapshot().settings,
+    task: 'upscale' as const,
+    output_format: 'dng' as const,
+    output_directory: '/Users/hermes/Desktop',
+  };
+
+  it('reads TIFF 16-bit for a JPEG and DNG for a .CR3', () => {
+    expect(outputSummary(dngSettings, { photoName: 'lake.jpg' })).toBe('TIFF 16-bit · Desktop');
+    expect(outputSummary(dngSettings, { photoName: 'IMG_0007.CR3' })).toBe('DNG · Desktop');
+    expect(outputSummary(dngSettings, { photoName: 'photo.dng' })).toBe('DNG · Desktop');
+  });
+
+  it('reads DNG when no photo is open, and leaves other formats alone', () => {
+    expect(outputSummary(dngSettings)).toBe('DNG · Desktop');
+    expect(outputSummary({ ...dngSettings, output_format: 'png' }, { photoName: 'a.jpg' })).toBe(
+      'PNG · Desktop',
+    );
+  });
+
+  it('the title says why the photo is saved as a TIFF', () => {
+    expect(outputTitle(dngSettings, { photoName: 'lake.jpg' })).toBe(
+      'TIFF 16-bit · Desktop · This photo is not a camera RAW, so it is saved as a 16-bit TIFF.',
+    );
+    expect(outputTitle(dngSettings, { photoName: 'IMG_0007.CR3' })).toBe('DNG · Desktop');
+    expect(outputTitle(dngSettings)).toBe('DNG · Desktop');
+  });
+
+  it('a cut-out still wins: it is saved as PNG', () => {
+    const cutOut = { ...dngSettings, step_stages: [{ step: 'remove_background' }] };
+    expect(outputSummary(cutOut, { photoName: 'a.jpg' })).toBe('PNG · transparent · Desktop');
+  });
+});
+
+describe('DNG in the Format list', () => {
+  const dngEngine: CapabilityInfo = {
+    ...base,
+    media: { ...base.media!, image_output: ['dng'] },
+  };
+  const dngOption = () =>
+    Array.from((screen.getByLabelText('Format') as HTMLSelectElement).options).find(
+      (option) => option.value === 'dng',
+    )!;
+
+  it('is enabled with a RAW in the queue', () => {
+    renderSheet({ task: 'upscale', output_format: 'png' }, dngEngine, { rawQueued: true });
+    expect(dngOption().textContent).toBe('DNG');
+    expect(dngOption().disabled).toBe(false);
+  });
+
+  it('reads RAW photos only and is disabled without one', () => {
+    renderSheet({ task: 'upscale', output_format: 'png' }, dngEngine, { rawQueued: false });
+    expect(dngOption().textContent).toBe('DNG · RAW photos only');
+    expect(dngOption().disabled).toBe(true);
+  });
+
+  it('a stored DNG stays chosen', () => {
+    renderSheet({ task: 'upscale', output_format: 'dng' }, dngEngine, { rawQueued: false });
+    expect((screen.getByLabelText('Format') as HTMLSelectElement).value).toBe('dng');
+    expect(dngOption().disabled).toBe(false);
+  });
+
+  it('a stored DNG of an engine that cannot save one keeps its option and says why', () => {
+    renderSheet({ task: 'upscale', output_format: 'dng' }, base, { rawQueued: true });
+    expect(dngOption().disabled).toBe(false);
+    expect(dngOption().getAttribute('title')).toBe(
+      'This engine cannot save DNG files. Update LocalSR or choose another format.',
+    );
+  });
+
+  it('has no quality slider', () => {
+    renderSheet({ task: 'upscale', output_format: 'dng' }, dngEngine, { rawQueued: true });
+    expect(screen.queryByLabelText(/quality/)).toBeNull();
+  });
+
+  it('the Format tip describes DNG only where it is listed', async () => {
+    renderSheet({ task: 'upscale', output_format: 'png' }, dngEngine, { rawQueued: true });
+    const tip = document.getElementById('help-format')?.textContent ?? '';
+    expect(tip).toContain(
+      'DNG is for camera RAW photos: the result is a Linear DNG that Lightroom, Capture One or darktable keep editing as a RAW file. It is always 16-bit. A photo that is not a RAW is saved as a 16-bit TIFF instead.',
+    );
+    cleanup();
+    renderSheet({ task: 'upscale', output_format: 'png' }, base);
+    expect(document.getElementById('help-format')?.textContent ?? '').not.toContain('DNG');
   });
 });
 

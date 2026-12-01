@@ -22,6 +22,8 @@
 
   export let settings: UiSettings;
   export let selectedMedia: MediaItem | undefined = undefined;
+  /** A camera RAW photo is in the queue: DNG is a format for it. */
+  export let rawQueued = false;
   export let capabilities: CapabilityInfo;
   export let usingTemporalVideo = false;
   export let preservingHdr = false;
@@ -54,7 +56,7 @@
       ? 'via FFmpeg'
       : 'needs your FFmpeg';
 
-  $: imageFormats = imageFormatChoices(capabilities, settings.output_format);
+  $: imageFormats = imageFormatChoices(capabilities, settings.output_format, rawQueued);
   // The long edge of the result of the open photo, or the size asked for in pixels: a format that
   // cannot store it is not offered. Nothing is known without a photo, so nothing is limited.
   $: limitEdge = ((): number => {
@@ -117,7 +119,7 @@
       <span class="label-with-tip"
         ><label for="format">Format</label><HelpTip
           label="Format"
-          text={`PNG and TIFF are lossless. JPEG, WebP and HEIC make smaller files at some loss of detail, which the quality slider sets. HEIC is offered on Mac only.${transparent ? ' While the background is removed, JPEG and HEIC are not offered: they cannot store transparency, so the result is saved as PNG.' : ''}`}
+          text={`PNG and TIFF are lossless. JPEG, WebP and HEIC make smaller files at some loss of detail, which the quality slider sets. HEIC is offered on Mac only.${transparent ? ' While the background is removed, JPEG and HEIC are not offered: they cannot store transparency, so the result is saved as PNG.' : ''}${imageFormats.some((choice) => choice.value === 'dng') ? ' DNG is for camera RAW photos: the result is a Linear DNG that Lightroom, Capture One or darktable keep editing as a RAW file. It is always 16-bit. A photo that is not a RAW is saved as a 16-bit TIFF instead.' : ''}`}
         /></span
       ><select
         id="format"
@@ -131,7 +133,8 @@
             transparent && (choice.value === 'jpg' || choice.value === 'heic')}{@const tooSmall =
             formatOptionLimit(choice.value, limitEdge)}<option
             value={choice.value}
-            disabled={noAlpha || Boolean(tooSmall)}
+            title={choice.title}
+            disabled={noAlpha || Boolean(tooSmall) || choice.disabled}
             >{choice.label}{noAlpha
               ? ' · no transparency'
               : tooSmall

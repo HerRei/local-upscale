@@ -7,6 +7,7 @@ import {
   containerPatch,
   codecPatch,
   imageFormatChoices,
+  isRawName,
   imageQualityName,
 } from './outputFormats';
 import type { CapabilityInfo } from './types';
@@ -47,7 +48,9 @@ describe('image formats', () => {
       'webp',
       'dng',
     ]);
-    expect(imageFormatChoices(withDng).find((choice) => choice.value === 'dng')?.label).toBe('DNG');
+    expect(
+      imageFormatChoices(withDng, undefined, true).find((choice) => choice.value === 'dng')?.label,
+    ).toBe('DNG');
     expect(imageQualityName('dng')).toBeNull();
     const both: CapabilityInfo = {
       ...mac,
@@ -91,6 +94,66 @@ describe('image formats', () => {
     expect(imageQualityName('heic')).toBe('HEIC');
     expect(imageQualityName('png')).toBeNull();
     expect(imageQualityName('tif')).toBeNull();
+  });
+});
+
+describe('DNG output', () => {
+  const dngEngine: CapabilityInfo = {
+    ...linuxWithFfmpeg,
+    media: { ...linuxWithFfmpeg.media!, image_output: ['dng'] },
+  };
+  const dng = (capabilities: CapabilityInfo | undefined, current?: 'dng' | 'png', raw = false) =>
+    imageFormatChoices(capabilities, current, raw).find((choice) => choice.value === 'dng');
+
+  it("every extension of the host's list is a RAW name, in any case", () => {
+    const list =
+      'dng cr2 cr3 nef nrw arw srf sr2 raf orf rw2 pef srw 3fr iiq erf rwl mrw mef mos dcr kdc'.split(
+        ' ',
+      );
+    expect(list).toHaveLength(22);
+    for (const extension of list) {
+      expect(isRawName(`IMG_0001.${extension}`)).toBe(true);
+      expect(isRawName(`img_0001.${extension.toUpperCase()}`)).toBe(true);
+      expect(isRawName(`/Users/me/Photos/a.b.${extension}`)).toBe(true);
+    }
+  });
+
+  it('is not a RAW name for anything else', () => {
+    for (const name of ['a.jpg', 'a.png', 'a.tif', 'a.heic', 'a.mp4', 'raw', 'cr2', '.cr2x', '']) {
+      expect(isRawName(name)).toBe(false);
+    }
+  });
+
+  it('DNG is enabled with a RAW in the queue and reads RAW photos only without one', () => {
+    expect(dng(dngEngine, undefined, true)).toEqual({ value: 'dng', label: 'DNG' });
+    expect(dng(dngEngine, undefined, false)).toMatchObject({
+      value: 'dng',
+      label: 'DNG · RAW photos only',
+      disabled: true,
+    });
+    // The other formats are never limited by the queue.
+    const png = imageFormatChoices(dngEngine, undefined, false).find((c) => c.value === 'png');
+    expect(png).toEqual({ value: 'png', label: 'PNG' });
+  });
+
+  it('a stored DNG stays chosen, enabled, even without a RAW in the queue', () => {
+    const stored = dng(dngEngine, 'dng', false)!;
+    expect(stored.label).toBe('DNG · RAW photos only');
+    expect(stored.disabled).toBeUndefined();
+  });
+
+  it('an engine that cannot save DNG keeps a stored choice, with its reason', () => {
+    const stored = dng(linuxWithFfmpeg, 'dng', true)!;
+    expect(stored.label).toBe('DNG');
+    expect(stored.disabled).toBeUndefined();
+    expect(stored.title).toBe(
+      'This engine cannot save DNG files. Update LocalSR or choose another format.',
+    );
+    expect(dng(linuxWithFfmpeg, 'png', true)).toBeUndefined();
+  });
+
+  it('shows no quality slider for DNG', () => {
+    expect(imageQualityName('dng')).toBeNull();
   });
 });
 

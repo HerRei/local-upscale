@@ -49,6 +49,7 @@ interface Variant {
   capabilities: CapabilityInfo;
   selectedMedia?: MediaItem;
   preservingHdr?: boolean;
+  rawQueued?: boolean;
   expected: string[];
 }
 
@@ -68,6 +69,13 @@ const variants: Variant[] = [
     settings: { task: 'upscale', output_format: 'jpg' },
     capabilities: base,
     expected: [...IMAGE, 'JPEG quality', ...TAIL],
+  },
+  {
+    name: 'upscale a RAW photo to DNG, with no quality slider',
+    settings: { task: 'upscale', output_format: 'dng' },
+    capabilities: { ...base, media: { ...base.media!, image_output: ['dng'] } },
+    rawQueued: true,
+    expected: [...IMAGE, ...TAIL],
   },
   {
     name: 'restore with PNG',
@@ -102,6 +110,7 @@ function mountVariant(variant: Variant, disabled = false): HTMLElement {
   render(OutputSheet, {
     settings: { ...snapshot.settings, ...variant.settings },
     selectedMedia: variant.selectedMedia,
+    rawQueued: variant.rawQueued ?? false,
     capabilities: variant.capabilities,
     usingTemporalVideo: false,
     preservingHdr: variant.preservingHdr ?? false,
@@ -164,18 +173,19 @@ describe('every labelled control in OutputSheet has a help tip or a reason not t
 
 describe('the wording of the help tips in OutputSheet', () => {
   it('stays short and plain', () => {
-    const texts = new Set<string>();
+    const texts = new Map<string, string>();
     for (const variant of variants) {
       const root = mountVariant(variant);
       for (const tip of root.querySelectorAll('[role=tooltip]')) {
-        if (tip.id !== 'help-colour-output') texts.add(tip.textContent ?? '');
+        if (tip.id !== 'help-colour-output') texts.set(tip.textContent ?? '', tip.id);
       }
       cleanup();
     }
     expect(texts.size).toBeGreaterThanOrEqual(7);
-    for (const text of texts) {
+    for (const [text, id] of texts) {
       const words = text.trim().split(/\s+/).length;
-      expect(words, text).toBeLessThanOrEqual(46);
+      // The Format tip also explains DNG, which the other tips have no counterpart to.
+      expect(words, text).toBeLessThanOrEqual(id === 'help-format' ? 75 : 46);
       expect(text, text).not.toMatch(/!|\b(simply|just|easily)\b/i);
       // The metadata tip says "colour profile" to match the sheet's British spelling.
       expect(text, text).not.toMatch(/colour(?! profile)/);

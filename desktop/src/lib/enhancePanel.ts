@@ -1,11 +1,12 @@
 import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
 import type { PlanState } from './jobPlanClient';
-import { imageQualityName } from './outputFormats';
+import { imageQualityName, isRawName } from './outputFormats';
 import type { ChangedPick } from './picks';
 import {
   ALPHA_FORMAT_NOTE,
   activeStepStages,
+  NOT_RAW_FORMAT,
   outputFormatKeepingAlpha,
   type Fit,
   type PendingDownloads,
@@ -106,6 +107,8 @@ export function outputSummary(
     includeFolder?: boolean;
     /** The step registry; tests add steps that exist only in them. */
     steps?: readonly StepDefinition[];
+    /** The open photo's name: DNG is saved as a 16-bit TIFF for a photo that is not a RAW. */
+    photoName?: string;
   } = {},
 ): string {
   const folder = options.includeFolder === false ? '' : outputFolderName(settings.output_directory);
@@ -126,7 +129,9 @@ export function outputSummary(
   }
   // A step that sets the alpha saves in a format that keeps it, as the start input does.
   const saved = savedPhotoFormat(settings, options.steps);
-  const format = PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase();
+  const format = savesAsTiff(saved, options.photoName)
+    ? `${PHOTO_FORMAT_NAMES[NOT_RAW_FORMAT]} 16-bit`
+    : (PHOTO_FORMAT_NAMES[saved] ?? saved.toUpperCase());
   const formatPart = imageQualityName(saved) ? `${format} ${settings.jpeg_quality}` : format;
   const transparent = setsAlpha(settings, options.steps) ? 'transparent' : '';
   return [formatPart, transparent, folder].filter(Boolean).join(' · ');
@@ -152,6 +157,13 @@ export function savedPhotoFormat(
   );
 }
 
+/** DNG is chosen for a photo that is not a camera RAW: it is saved as a 16-bit TIFF instead. */
+function savesAsTiff(saved: UiSettings['output_format'], photoName: string | undefined): boolean {
+  return saved === 'dng' && photoName !== undefined && !isRawName(photoName);
+}
+
+export const NOT_RAW_NOTE = 'This photo is not a camera RAW, so it is saved as a 16-bit TIFF.';
+
 /** The Output line, plus why the format differs when a transparent result replaced it. */
 export function outputTitle(
   settings: UiSettings,
@@ -159,9 +171,9 @@ export function outputTitle(
 ): string {
   const summary = outputSummary(settings, options);
   if (settings.task === 'video') return summary;
-  return savedPhotoFormat(settings, options.steps) === settings.output_format
-    ? summary
-    : `${summary} · ${ALPHA_FORMAT_NOTE}`;
+  const saved = savedPhotoFormat(settings, options.steps);
+  if (savesAsTiff(saved, options.photoName)) return `${summary} · ${NOT_RAW_NOTE}`;
+  return saved === settings.output_format ? summary : `${summary} · ${ALPHA_FORMAT_NOTE}`;
 }
 
 /** What the preview on the photo can be asked to show: a fix, or a step by its id. */

@@ -32,17 +32,71 @@ function withCurrent<T extends string>(values: T[], current?: T): T[] {
   return current && !values.includes(current) ? [...values, current] : values;
 }
 
+/** The extensions of a camera RAW photo: the host's `RAW_EXTENSIONS` (commands.rs). */
+const RAW_EXTENSIONS = new Set([
+  'dng',
+  'cr2',
+  'cr3',
+  'nef',
+  'nrw',
+  'arw',
+  'srf',
+  'sr2',
+  'raf',
+  'orf',
+  'rw2',
+  'pef',
+  'srw',
+  '3fr',
+  'iiq',
+  'erf',
+  'rwl',
+  'mrw',
+  'mef',
+  'mos',
+  'dcr',
+  'kdc',
+]);
+
+/** Whether a file name or path is a camera RAW photo, by its extension in any case. */
+export function isRawName(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  return dot > 0 && RAW_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+}
+
+export interface ImageFormatChoice {
+  value: ImageFormat;
+  label: string;
+  disabled?: true;
+  title?: string;
+}
+
+/**
+ * The Format list. DNG is for camera RAW photos: with none in the queue it reads `DNG · RAW
+ * photos only` and is disabled, unless it is the saved choice. A saved DNG that this engine
+ * cannot write stays listed, with the reason as its title.
+ */
 export function imageFormatChoices(
   capabilities?: CapabilityInfo | null,
   current?: ImageFormat,
-): { value: ImageFormat; label: string }[] {
+  rawQueued = false,
+): ImageFormatChoice[] {
   const announced = (capabilities?.media?.image_output ?? []).filter(
     (name): name is ImageFormat => name === 'heic' || name === 'dng',
   );
-  return withCurrent([...EVERYWHERE_IMAGE, ...announced], current).map((value) => ({
-    value,
-    label: IMAGE_LABELS[value],
-  }));
+  return withCurrent([...EVERYWHERE_IMAGE, ...announced], current).map((value) => {
+    if (value !== 'dng') return { value, label: IMAGE_LABELS[value] };
+    const stored = current === 'dng';
+    const writable = announced.includes('dng');
+    return {
+      value,
+      label: rawQueued ? IMAGE_LABELS.dng : `${IMAGE_LABELS.dng} · RAW photos only`,
+      ...(!rawQueued && !stored ? { disabled: true as const } : {}),
+      ...(!writable
+        ? { title: 'This engine cannot save DNG files. Update LocalSR or choose another format.' }
+        : {}),
+    };
+  });
 }
 
 /** The lossy formats show a quality slider; the others have none. */
