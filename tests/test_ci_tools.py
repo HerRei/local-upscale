@@ -217,6 +217,22 @@ def test_the_real_catalog_lists_the_pilot_face_model_and_the_release_check_refus
     assert any(item.startswith("hosted-faces-model:") for item in blockers)
 
 
+def test_an_unmeasured_autopilot_table_blocks_a_release_and_a_measured_one_does_not(tmp_path):
+    root = _readiness_root(tmp_path / "table", "0123456789abcdef0123456789abcdef01234567")
+    table = root / "desktop" / "src-tauri" / "resources" / "autopilot.json"
+    table.parent.mkdir(parents=True, exist_ok=True)
+    table.write_text(json.dumps({"measured": False}), encoding="utf-8")
+    blockers = beta_readiness.hosted_file_blockers(root)
+    assert len(blockers) == 1 and blockers[0].startswith("measured-autopilot-table:")
+    table.write_text(json.dumps({"measured": True}), encoding="utf-8")
+    assert beta_readiness.hosted_file_blockers(root) == []
+    # The real tree ships the unmeasured pilot table today, so the release check refuses it.
+    assert any(
+        item.startswith("measured-autopilot-table:")
+        for item in beta_readiness.hosted_file_blockers(ROOT)
+    )
+
+
 def test_optional_labs_do_not_block_an_otherwise_ready_release(tmp_path):
     data = json.loads((ROOT / "ci/public-beta-readiness.json").read_text())
     for gate in data["gates"]:

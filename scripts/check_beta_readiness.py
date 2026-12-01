@@ -71,6 +71,18 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
             "model as faces/localsr_faces_x1.safetensors in HerRei/localsr-models, set the "
             "revision to that commit and update the catalog entry (size, SHA-256, licence, card)."
         )
+    # The autopilot's suggestion table ships with the app; the pilot prior says "measured": false
+    # until the plan search has run (scripts/export_autopilot.py, which the Mac release script
+    # also checks with --release-check). A tree without the table has nothing to refuse.
+    table_path = root / "desktop" / "src-tauri" / "resources" / "autopilot.json"
+    if table_path.is_file():
+        table = json.loads(table_path.read_text(encoding="utf-8"))
+        if table.get("measured") is not True:
+            blockers.append(
+                "measured-autopilot-table: desktop/src-tauri/resources/autopilot.json is not "
+                'measured yet ("measured": false). Run the plan search (scripts/autopilot_search.py) '
+                "and export its table with scripts/export_autopilot.py before a release."
+            )
     return blockers
 
 
