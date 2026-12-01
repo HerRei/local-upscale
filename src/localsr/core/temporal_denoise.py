@@ -23,7 +23,9 @@ aligned frames), so there is no noise profile to build.
 
 from __future__ import annotations
 
+import contextvars
 import statistics
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, TypeVar
@@ -61,6 +63,11 @@ NOISE_CEILING = 40.0
 NOISE_MEMORY = 0.6
 # Frames with a side below this are handed back as they are: the motion search needs room.
 MIN_EDGE = 16
+# Byte budget for cached low-resolution optical flows kept between frames (about 4 MiB each at
+# 4K, where flows are 960 x 540 float32 x 2; 64 MiB holds up to 16 flows, covering MAX_RADIUS=4).
+FLOW_CACHE_BUDGET_BYTES = 64 * 1024 * 1024
+# Fixed-point iterations used when inverting a cached forward flow (i -> j) into (j -> i).
+_FLOW_INVERT_ITERS = 2
 # A cut: the frame is compared with the one before it on a 32 x 24 copy of the grey frames. Two
 # frames of one shot stay correlated through motion, noise and a change of brightness (measured:
 # 0.93 and up on real clips, 0.96 on the moving-object test, 1.0 on a flash and a fade); two
@@ -86,6 +93,8 @@ class _Entry:
     shot: int
     # Presentation time in seconds, when the caller has it.
     time: float | None = None
+    # Picture identity shared by consecutive identical frames so repeated frames reuse flows.
+    pic_id: int = 0
 
 
 def radius_for(strength: int) -> int:
@@ -130,26 +139,145 @@ def is_cut(previous: np.ndarray, current: np.ndarray) -> bool:
     return correlation < CUT_CORRELATION
 
 
-def _flow(source: np.ndarray, target: np.ndarray, size: tuple[int, int]) -> np.ndarray:
-    """Flow at full size such that ``source(x) ~ target(x + flow(x))``."""
-    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
-    flow = dis.calc(source, target, None)
-    width, height = size
-    if flow.shape[1] != width or flow.shape[0] != height:
-        scale_x, scale_y = width / flow.shape[1], height / flow.shape[0]
-        flow = cv2.resize(flow, (width, height), interpolation=cv2.INTER_LINEAR)
-        flow[:, :, 0] *= scale_x
-        flow[:, :, 1] *= scale_y
-    return flow
+class _FlowCache:
+    """Bounded LRU cache of low-resolution optical flows reused across frames."""
+
+    def __init__(self, max_bytes: int = FLOW_CACHE_BUDGET_BYTES) -> None:
+        self.max_bytes = max(0, max_bytes)
+        self._entries: OrderedDict[tuple[int, int], np.ndarray] = OrderedDict()
+        self.used_bytes = 0
+        self._dis: cv2.DISOpticalFlow | None = None
+        self._grids: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+        self._scaled: dict[tuple[int, int], np.ndarray] = {}
+
+    def _estimator(self) -> cv2.DISOpticalFlow:
+        if self._dis is None:
+            self._dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_MEDIUM)
+        return self._dis
+
+    def _grid(self, height: int, width: int) -> tuple[np.ndarray, np.ndarray]:
+        grid = self._grids.get((height, width))
+        if grid is None:
+            grid_x, grid_y = np.meshgrid(
+                np.arange(width, dtype=np.float32), np.arange(height, dtype=np.float32)
+            )
+            grid = (grid_x, grid_y)
+            self._grids[(height, width)] = grid
+        return grid
+
+    def _invert(self, flow: np.ndarray) -> np.ndarray:
+        """Approximate backward flow ``v(y) = -u(y + v(y))`` at flow resolution."""
+        height, width = flow.shape[:2]
+        grid_x, grid_y = self._grid(height, width)
+        inv = -flow
+        for _ in range(_FLOW_INVERT_ITERS):
+            inv = -cv2.remap(
+                flow,
+                grid_x + inv[:, :, 0],
+                grid_y + inv[:, :, 1],
+                cv2.INTER_LINEAR,
+                borderMode=cv2.BORDER_REPLICATE,
+            )
+        return inv
+
+    def scaled_scratch(self, height: int, width: int) -> np.ndarray:
+        """Contiguous ``(2, H, W)`` buffer for scaling flow components before resizing."""
+        buf = self._scaled.get((height, width))
+        if buf is None:
+            self._scaled.clear()
+            buf = np.empty((2, height, width), dtype=np.float32)
+            self._scaled[(height, width)] = buf
+        return buf
+
+    def get(
+        self, src_id: int, dst_id: int, src_grey: np.ndarray, dst_grey: np.ndarray
+    ) -> np.ndarray:
+        """Return low-res flow ``src(x) ~ dst(x + flow(x))``, reusing or inverting cached entries."""
+        forward = (src_id, dst_id)
+        cached = self._entries.get(forward)
+        if cached is not None:
+            self._entries.move_to_end(forward)
+            return cached
+        reverse = (dst_id, src_id)
+        cached_rev = self._entries.get(reverse)
+        if cached_rev is not None:
+            self._entries.move_to_end(reverse)
+            return self._invert(cached_rev)
+        flow = self._estimator().calc(src_grey, dst_grey, None)
+        nbytes = flow.nbytes
+        if nbytes <= self.max_bytes:
+            while self.used_bytes + nbytes > self.max_bytes and self._entries:
+                _, evicted = self._entries.popitem(last=False)
+                self.used_bytes -= evicted.nbytes
+            self._entries[forward] = flow
+            self.used_bytes += nbytes
+        return flow
+
+    def evict_unused(self, alive_ids: set[int]) -> None:
+        """Drop cached flows referencing frames no longer in an active window."""
+        dead = [key for key in self._entries if key[0] not in alive_ids or key[1] not in alive_ids]
+        for key in dead:
+            self.used_bytes -= self._entries.pop(key).nbytes
 
 
-def _align(rgb: np.ndarray, flow: np.ndarray, grid: tuple[np.ndarray, np.ndarray]) -> np.ndarray:
-    x, y = grid
-    return cv2.remap(
-        rgb,
-        x + flow[:, :, 0],
-        y + flow[:, :, 1],
+class _DenoiseWorkspace:
+    """Reusable full-resolution scratch arrays for ``_denoise_one`` to avoid per-neighbour allocs."""
+
+    def __init__(self, height: int, width: int) -> None:
+        self.shape = (height, width)
+        self.arange_x = np.arange(width, dtype=np.float32)[None, :]
+        self.arange_y = np.arange(height, dtype=np.float32)[:, None]
+        self.aligned = np.empty((height, width, 3), dtype=np.uint8)
+        self.total = np.empty((height, width, 3), dtype=np.float32)
+        self.weights = np.empty((height, width), dtype=np.float32)
+        self.msd2 = np.empty((height, width), dtype=np.float32)
+        self.scratch_a = np.empty((height, width, 3), dtype=np.float32)
+        self.scratch_b = np.empty((height, width, 3), dtype=np.float32)
+        pixels = height * width
+        flat_a = self.scratch_a.ravel()
+        self.map_x = flat_a[:pixels].reshape(height, width)
+        self.map_y = flat_a[pixels : 2 * pixels].reshape(height, width)
+        self.msd = self.scratch_b.ravel()[:pixels].reshape(height, width)
+
+
+def _pictures_equal(a: np.ndarray, b: np.ndarray) -> bool:
+    if a is b:
+        return True
+    if a.shape != b.shape:
+        return False
+    if not np.array_equal(a[::32, ::32], b[::32, ::32]):
+        return False
+    return np.array_equal(a, b)
+
+
+def _align_into(
+    src: _Entry,
+    dst: _Entry,
+    flow_cache: _FlowCache,
+    ws: _DenoiseWorkspace,
+) -> None:
+    """Warp ``dst.rgb`` into ``ws.aligned`` using the cached or computed flow ``src -> dst``."""
+    height, width = ws.shape
+    flow_lr = flow_cache.get(src.pic_id, dst.pic_id, src.grey, dst.grey)
+    flow_height, flow_width = flow_lr.shape[:2]
+    if flow_width != width or flow_height != height:
+        scale_x, scale_y = width / flow_width, height / flow_height
+        scaled = flow_cache.scaled_scratch(flow_height, flow_width)
+        np.multiply(flow_lr[:, :, 0], scale_x, out=scaled[0])
+        np.multiply(flow_lr[:, :, 1], scale_y, out=scaled[1])
+        cv2.resize(scaled[0], (width, height), dst=ws.map_x, interpolation=cv2.INTER_LINEAR)
+        cv2.resize(scaled[1], (width, height), dst=ws.map_y, interpolation=cv2.INTER_LINEAR)
+    else:
+        np.copyto(ws.map_x, flow_lr[:, :, 0])
+        np.copyto(ws.map_y, flow_lr[:, :, 1])
+    ws.map_x += ws.arange_x
+    ws.map_y += ws.arange_y
+    cv2.remap(
+        dst.rgb,
+        ws.map_x,
+        ws.map_y,
         cv2.INTER_LINEAR,
+        dst=ws.aligned,
         borderMode=cv2.BORDER_REPLICATE,
     )
 
@@ -161,22 +289,42 @@ def measure_noise(frame: np.ndarray, aligned: np.ndarray) -> float:
     return float(spread / _NOISE_RATIO)
 
 
-def _weight(
-    frame: np.ndarray, aligned: np.ndarray, variance2: float, tolerance: float
-) -> np.ndarray:
-    """Per pixel weight (H, W, 1) of ``aligned`` against ``frame``; ``variance2`` is twice the
-    noise variance."""
-    difference = frame.astype(np.float32)
-    difference -= aligned
-    np.multiply(difference, difference, out=difference)
-    msd = difference.mean(axis=2)
-    msd = cv2.boxFilter(msd, -1, (MATCH_WINDOW, MATCH_WINDOW), borderType=cv2.BORDER_REPLICATE)
-    msd /= variance2
-    msd -= MATCH_MARGIN
-    np.maximum(msd, 0.0, out=msd)
-    msd /= -tolerance
-    np.exp(msd, out=msd)
-    return msd[:, :, None]
+def _accumulate_neighbour(
+    frame: np.ndarray,
+    ws: _DenoiseWorkspace,
+    inv_3var2: float,
+    inv_neg_tol: float,
+    share: float,
+) -> None:
+    """Compute patch-match weight for ``ws.aligned`` against ``frame`` and add into ``ws.total``."""
+    np.subtract(frame, ws.aligned, out=ws.scratch_a, dtype=np.float32)
+    cv2.multiply(ws.scratch_a, ws.scratch_a, dst=ws.scratch_a)
+    np.add(ws.scratch_a[:, :, 0], ws.scratch_a[:, :, 1], out=ws.msd)
+    np.add(ws.msd, ws.scratch_a[:, :, 2], out=ws.msd)
+    cv2.boxFilter(
+        ws.msd,
+        -1,
+        (MATCH_WINDOW, MATCH_WINDOW),
+        dst=ws.msd2,
+        borderType=cv2.BORDER_REPLICATE,
+    )
+    ws.msd2 *= inv_3var2
+    ws.msd2 -= MATCH_MARGIN
+    np.maximum(ws.msd2, 0.0, out=ws.msd2)
+    ws.msd2 *= inv_neg_tol
+    cv2.exp(ws.msd2, dst=ws.msd2)
+    if share != 1.0:
+        ws.msd2 *= share
+    cv2.merge((ws.msd2, ws.msd2, ws.msd2), dst=ws.scratch_b)
+    np.copyto(ws.scratch_a, ws.aligned)
+    cv2.multiply(ws.scratch_a, ws.scratch_b, dst=ws.scratch_a)
+    cv2.add(ws.total, ws.scratch_a, dst=ws.total)
+    cv2.add(ws.weights, ws.msd2, dst=ws.weights)
+
+
+_ACTIVE_DENOISE_STATE: contextvars.ContextVar[
+    tuple[_FlowCache, _DenoiseWorkspace | None] | None
+] = contextvars.ContextVar("_ACTIVE_DENOISE_STATE", default=None)
 
 
 def _denoise_one(
@@ -192,7 +340,6 @@ def _denoise_one(
     height, width = entry.rgb.shape[:2]
     if min(height, width) < MIN_EDGE:
         return entry.rgb, noise
-    grid = np.meshgrid(np.arange(width, dtype=np.float32), np.arange(height, dtype=np.float32))
     # A neighbour that is the very same picture (footage with repeated frames: 24 to 30 fps
     # conversion, 12 fps drawn at 24, a screen capture) carries the frame's own noise: it adds
     # nothing to the average, shows no noise to measure, and counted in full it would hold the
@@ -200,34 +347,49 @@ def _denoise_one(
     distinct: list[tuple[_Entry, int]] = []
     for other, distance in neighbours:
         same_as = [entry.rgb, *(kept.rgb for kept, _ in distinct)]
-        if not any(np.array_equal(other.rgb, picture) for picture in same_as):
+        if not any(_pictures_equal(other.rgb, picture) for picture in same_as):
             distinct.append((other, distance))
-    aligned: list[np.ndarray] = []
-    for other, _distance in distinct:
+    if not distinct:
+        return entry.rgb, noise
+    state = _ACTIVE_DENOISE_STATE.get()
+    cache = state[0] if state is not None else _FlowCache(0)
+    shared_ws = state[1] if state is not None else None
+    ws = (
+        shared_ws
+        if shared_ws is not None and shared_ws.shape == (height, width)
+        else _DenoiseWorkspace(height, width)
+    )
+    # The nearest neighbour that is another picture is the best aligned, so process it first to
+    # measure noise without holding every aligned neighbour in memory at once.
+    nearest = min(range(len(distinct)), key=lambda index: distinct[index][1])
+    ordered = (
+        distinct
+        if nearest == 0
+        else [distinct[nearest], *distinct[:nearest], *distinct[nearest + 1 :]]
+    )
+    np.copyto(ws.total, entry.rgb)
+    ws.weights.fill(1.0)
+    level: float | None = None
+    inv_3var2 = 0.0
+    inv_neg_tol = -1.0 / TOLERANCE
+    for index, (other, distance) in enumerate(ordered):
         if check_cancelled is not None:
             check_cancelled()
-        flow = _flow(entry.grey, other.grey, (width, height))
-        aligned.append(_align(other.rgb, flow, grid))
-    if not aligned:
-        return entry.rgb, noise
-    neighbours = distinct
-    # The nearest neighbour that is another picture is the best aligned, so the noise is
-    # measured on it.
-    nearest = min(range(len(neighbours)), key=lambda index: neighbours[index][1])
-    measured = measure_noise(entry.rgb, aligned[nearest])
-    measured = min(max(measured, NOISE_FLOOR), NOISE_CEILING)
-    level = measured if noise is None else NOISE_MEMORY * noise + (1 - NOISE_MEMORY) * measured
-    variance2 = 2.0 * level * level
-    total = entry.rgb.astype(np.float32)
-    weights = np.ones((height, width, 1), dtype=np.float32)
-    for (_other, distance), neighbour in zip(neighbours, aligned, strict=True):
-        weight = _weight(entry.rgb, neighbour, variance2, TOLERANCE)
-        weight *= share_for(strength, distance)
-        total += weight * neighbour
-        weights += weight
-    total /= weights
-    np.clip(total, 0.0, 255.0, out=total)
-    return np.rint(total).astype(np.uint8), level
+        _align_into(entry, other, cache, ws)
+        if index == 0:
+            measured = measure_noise(entry.rgb, ws.aligned)
+            measured = min(max(measured, NOISE_FLOOR), NOISE_CEILING)
+            level = (
+                measured if noise is None else NOISE_MEMORY * noise + (1 - NOISE_MEMORY) * measured
+            )
+            variance2 = 2.0 * level * level
+            inv_3var2 = 1.0 / (3.0 * variance2)
+        _accumulate_neighbour(entry.rgb, ws, inv_3var2, inv_neg_tol, share_for(strength, distance))
+    cv2.merge((ws.weights, ws.weights, ws.weights), dst=ws.scratch_b)
+    cv2.divide(ws.total, ws.scratch_b, dst=ws.total)
+    np.clip(ws.total, 0.0, 255.0, out=ws.total)
+    np.rint(ws.total, out=ws.total)
+    return ws.total.astype(np.uint8), level
 
 
 def temporal_denoise_frames(
@@ -236,6 +398,7 @@ def temporal_denoise_frames(
     strength: int,
     check_cancelled: Callable[[], None] | None = None,
     time_of: Callable[[K], float | None] | None = None,
+    flow_cache_bytes: int = FLOW_CACHE_BUDGET_BYTES,
 ) -> Iterator[tuple[K, np.ndarray]]:
     """Denoise ``(key, pixels)`` pairs (8-bit RGB) in order, yielding each key with its pixels.
 
@@ -258,6 +421,9 @@ def temporal_denoise_frames(
     levels: dict[int, float] = {}
     # The gaps between consecutive frames seen so far (seconds), for the usual frame interval.
     gaps: list[float] = []
+    flow_cache = _FlowCache(flow_cache_bytes) if strength > 0 else None
+    workspace: _DenoiseWorkspace | None = None
+    next_pic_id = 0
 
     def distance(index: int, other: int) -> int:
         a, b = buffer[index].time, buffer[other].time
@@ -266,21 +432,34 @@ def temporal_denoise_frames(
         return max(1, round(abs(a - b) / statistics.median(gaps)))
 
     def leave(index: int) -> tuple[K, np.ndarray]:
+        nonlocal workspace
         entry = buffer[index]
         if strength <= 0:
             return entry.key, entry.rgb  # type: ignore[return-value]
+        height, width = entry.rgb.shape[:2]
+        if min(height, width) >= MIN_EDGE and (
+            workspace is None or workspace.shape != (height, width)
+        ):
+            workspace = _DenoiseWorkspace(height, width)
         neighbours = [
             (buffer[j], distance(index, j))
             for j in range(max(0, index - radius), min(len(buffer), index + radius + 1))
             if j != index and buffer[j].shot == entry.shot and distance(index, j) <= radius
         ]
-        rgb, level = _denoise_one(
-            entry,
-            neighbours,
-            strength=strength,
-            noise=levels.get(entry.shot),
-            check_cancelled=check_cancelled,
+        token = (
+            _ACTIVE_DENOISE_STATE.set((flow_cache, workspace)) if flow_cache is not None else None
         )
+        try:
+            rgb, level = _denoise_one(
+                entry,
+                neighbours,
+                strength=strength,
+                noise=levels.get(entry.shot),
+                check_cancelled=check_cancelled,
+            )
+        finally:
+            if token is not None:
+                _ACTIVE_DENOISE_STATE.reset(token)
         if level is not None:
             levels[entry.shot] = level
         for old in [number for number in levels if number < buffer[0].shot]:
@@ -301,6 +480,11 @@ def temporal_denoise_frames(
             if surplus > 0:
                 del buffer[:surplus]
                 ready -= surplus
+            if flow_cache is not None:
+                active_shots = {item.shot for item in buffer[ready:]}
+                flow_cache.evict_unused(
+                    {item.pic_id for item in buffer if item.shot in active_shots}
+                )
 
     previous: _Entry | None = None
     for key, rgb in frames:
@@ -318,7 +502,12 @@ def temporal_denoise_frames(
             if time > previous.time:
                 gaps.append(time - previous.time)
                 del gaps[:-64]
-        previous = _Entry(key, rgb, grey, shot, time)
+        if previous is not None and previous.shot == shot and _pictures_equal(rgb, previous.rgb):
+            pic_id = previous.pic_id
+        else:
+            pic_id = next_pic_id
+            next_pic_id += 1
+        previous = _Entry(key, rgb, grey, shot, time, pic_id=pic_id)
         buffer.append(previous)
         yield from drain(False)
     yield from drain(True)
