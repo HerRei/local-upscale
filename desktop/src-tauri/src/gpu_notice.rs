@@ -613,7 +613,7 @@ fn run_tool_with_timeout(
 /// (`warm_engine_recommendation`), so a long wait costs nothing.
 #[cfg(any(windows, target_os = "linux", test))]
 const NVIDIA_SMI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(target_os = "linux", test))]
 const LSPCI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 const VERDICT_FILE: &str = "gpu-verdict.json";
 
