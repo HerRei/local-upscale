@@ -349,8 +349,10 @@ def _link(engine: Path) -> None:
     (engine / "lib" / "model.bin").symlink_to("../localsr-worker")
 
 
-def _make_executable(engine: Path) -> None:
-    (engine / "localsr-worker").chmod(0o755)
+def _make_read_only(engine: Path) -> None:
+    # A read-only file differs in its mode on every system; Windows has no execute bits,
+    # so chmod(0o755) changes nothing there.
+    (engine / "localsr-worker").chmod(0o444)
 
 
 @pytest.mark.parametrize(
@@ -360,7 +362,7 @@ def _make_executable(engine: Path) -> None:
         (_change("lib/model.bin", None), "not the engine"),
         (_change("lib/extra.dylib", b"extra"), "not the engine"),
         (_link, "link or special file"),
-        (_make_executable, "other file modes"),
+        (_make_read_only, "other file modes"),
     ],
     ids=["changed", "missing", "extra", "link", "mode"],
 )
