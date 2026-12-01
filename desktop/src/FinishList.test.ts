@@ -326,4 +326,67 @@ describe('FinishList', () => {
       expect(screen.queryByRole('button', { name: /^Film grain options/ })).toBeNull();
     });
   });
+
+  describe('Text', () => {
+    const FEATURE = ['image_text'];
+    const text = (extra: Record<string, unknown> = {}) =>
+      props('image', [], { features: FEATURE, ...extra });
+
+    it('is a tick without a value, and carries Labs', async () => {
+      const user = userEvent.setup();
+      const start = text();
+      const view = render(FinishList, start);
+      const box = screen.getByRole('checkbox', { name: 'Text' });
+      expect(box.closest('.fix-row')?.querySelector('.fix-tag')?.textContent).toBe('Labs');
+      expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
+        'Keeps lettering readable when the photo is enlarged.',
+      );
+      await user.click(box);
+      expect(start.updateSettings).toHaveBeenLastCalledWith({ step_stages: [{ step: 'text' }] });
+      await view.rerender({ settings: { ...start.settings, step_stages: [{ step: 'text' }] } });
+      const row = screen.getByRole('checkbox', { name: 'Text' }).closest('.fix-row')!;
+      expect((screen.getByRole('checkbox', { name: 'Text' }) as HTMLInputElement).checked).toBe(
+        true,
+      );
+      expect(row.querySelector('.fix-value')).toBeNull();
+    });
+
+    it('is disabled at Same size with its reason', () => {
+      render(FinishList, text({ enlarges: false }));
+      const box = screen.getByRole('checkbox', { name: 'Text' }) as HTMLInputElement;
+      expect(box.disabled).toBe(true);
+      expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
+        'Needs an enlargement: at Same size the text is not redrawn.',
+      );
+    });
+
+    it('stays ticked when disabled and can still be unticked', async () => {
+      const user = userEvent.setup();
+      const start = props('image', [{ step: 'text' }], { features: FEATURE, enlarges: false });
+      render(FinishList, start);
+      const box = screen.getByRole('checkbox', { name: 'Text' }) as HTMLInputElement;
+      expect(box.checked).toBe(true);
+      expect(box.disabled).toBe(false);
+      expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
+        'Needs an enlargement: at Same size the text is not redrawn.',
+      );
+      await user.click(box);
+      expect(start.updateSettings).toHaveBeenLastCalledWith({ step_stages: [] });
+    });
+
+    it('is absent for a video', () => {
+      render(FinishList, props('video', [], { features: [...FEATURE, 'image_dehalo'] }));
+      expect(screen.queryByRole('checkbox', { name: 'Text' })).toBeNull();
+    });
+
+    it('comes first in the list, before Dehalo', async () => {
+      const user = userEvent.setup();
+      render(FinishList, props('image', [], { features: [...FEATURE, ...FEATURES] }));
+      await user.click(screen.getByRole('button', { name: 'More (3)' }));
+      const names = Array.from(
+        screen.getByRole('group', { name: 'Finish' }).querySelectorAll('.fix-name'),
+      ).map((name) => name.textContent);
+      expect(names).toEqual(['Text', 'Dehalo', 'Natural sharpen']);
+    });
+  });
 });

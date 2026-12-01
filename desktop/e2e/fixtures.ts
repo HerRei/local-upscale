@@ -71,6 +71,13 @@ export const glassMid: Scenario = { ...glass, memoryGb: 12 };
 /** `glass` on a 6 GB card: no size fits. */
 export const glassSmall: Scenario = { ...glass, memoryGb: 6 };
 
+/** A ready engine that can keep lettering readable: Text joins the Finish list. */
+export const lettered: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_text', 'stage_params_and_masks'],
+  settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+};
+
 /** A ready engine that can add film grain and preview a part of a photo, at 4×. */
 export const grainy: Scenario = {
   ...ready,

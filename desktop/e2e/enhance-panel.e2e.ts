@@ -10,6 +10,7 @@ import {
   glassMid,
   glassSmall,
   grainy,
+  lettered,
   ready,
   scratched,
   scratchedModel,
@@ -1365,4 +1366,25 @@ test('Film grain shows its chip in the preview on the photo', async ({ page }) =
       return saved.settings.step_stages[0].params.strength;
     })
     .toBe(70);
+});
+
+test('the plan line names Text right after the upscale', async ({ page }) => {
+  await openApp(page, lettered);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('button', { name: 'More (3)' }).click();
+  await finishRow(page, 'Natural sharpen').getByRole('checkbox').check();
+  await finishRow(page, 'Text').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Text').locator('.fix-tag')).toHaveText('Labs');
+  // Text is a tick and nothing else.
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveCount(0);
+  await expect(page.locator('.foot-plan')).toHaveText(/^Upscale 4× → Text → Natural sharpen\s*$/);
+  // Same size has no enlargement: the row says so and stays ticked.
+  await page.getByRole('radio', { name: 'Same size' }).click();
+  await expect(finishRow(page, 'Text')).toHaveAttribute(
+    'title',
+    'Needs an enlargement: at Same size the text is not redrawn.',
+  );
+  await expect(finishRow(page, 'Text').getByRole('checkbox')).toBeChecked();
+  await expect(finishRow(page, 'Text').getByRole('checkbox')).toBeEnabled();
 });

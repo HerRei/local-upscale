@@ -13,6 +13,7 @@ import {
   grainy,
   kandinsky,
   kandinskyMid,
+  lettered,
   noisyClip,
   patchNine,
   photoTimes,
@@ -92,10 +93,10 @@ test.describe('screens @visual', () => {
   });
 
   test('the Finish list opened with Dehalo and Natural sharpen ticked', async ({ page }) => {
-    await openApp(page, ready);
+    await openApp(page, lettered);
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
-    await page.getByRole('button', { name: 'More (2)' }).click();
+    await page.getByRole('button', { name: 'More (3)' }).click();
     await page.getByRole('checkbox', { name: 'Dehalo', exact: true }).check();
     await page.getByRole('checkbox', { name: 'Natural sharpen', exact: true }).check();
     await expect(page.locator('.foot-plan')).toContainText('Natural sharpen');

@@ -17183,3 +17183,47 @@ describe('Finish list', () => {
     expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Light' }));
   });
 });
+
+describe('Finish list: Text', () => {
+  const textBox = () => screen.getByRole('checkbox', { name: 'Text' }) as HTMLInputElement;
+  const reason = 'Needs an enlargement: at Same size the text is not redrawn.';
+
+  async function open(settings: Partial<UiSettings> = {}) {
+    const snapshot = readySnapshot([{ ...image('photo', true), width: 2000, height: 1000 }]);
+    snapshot.engine!.features.push('image_text', 'image_dehalo');
+    Object.assign(snapshot.settings, { task: 'upscale', output_scale: 4 }, settings);
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: /^More/ }));
+    return user;
+  }
+
+  it('is enabled with an enlargement and disabled at Same size', async () => {
+    const user = await open();
+    expect(textBox().disabled).toBe(false);
+    await user.click(textBox());
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ step_stages: [{ step: 'text' }] }),
+      ),
+    );
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    // Ticked and disabled: it stays ticked and can be unticked.
+    await waitFor(() => expect(textBox().closest('.fix-row')?.getAttribute('title')).toBe(reason));
+    expect(textBox().checked).toBe(true);
+    expect(textBox().disabled).toBe(false);
+  });
+
+  it('is disabled with no enlargement chosen', async () => {
+    await open({ output_scale: 1 });
+    expect(textBox().disabled).toBe(true);
+    expect(textBox().closest('.fix-row')?.getAttribute('title')).toBe(reason);
+  });
+
+  it('is disabled for a size that only resizes the photo, and enabled for one that enlarges', async () => {
+    await open({ target_size: { kind: 'long_edge', pixels: 2050 } });
+    expect(textBox().disabled).toBe(true);
+    cleanup();
+    await open({ target_size: { kind: 'long_edge', pixels: 6000 } });
+    expect(textBox().disabled).toBe(false);
+  });
+});

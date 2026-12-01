@@ -43,7 +43,7 @@
   export let moreOpen = false;
 
   // The rows whose control this build of the window has.
-  const BUILT: readonly FinishStep[] = ['dehalo', 'sharpen', 'grain'];
+  const BUILT: readonly FinishStep[] = ['text', 'dehalo', 'sharpen', 'grain'];
 
   $: stages = settings.step_stages ?? [];
   $: storedIds = stages.map((selection) => selection.step);
