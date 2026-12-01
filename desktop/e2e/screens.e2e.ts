@@ -222,6 +222,27 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-area');
   });
 
+  test('The section of a video: the bar and the range on the timeline', async ({ page }) => {
+    await openApp(page, noisyClip);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More fixes/ }).click();
+    await page.getByRole('checkbox', { name: 'Temporal denoise', exact: true }).check();
+    await showPane(page, 'preview');
+    await expect(page.locator('.video-loading')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Preview section' }).click();
+    await page.getByRole('slider', { name: 'Section start' }).focus();
+    await page.keyboard.press('Shift+ArrowRight');
+    await page.getByRole('slider', { name: 'Section end' }).focus();
+    await page.keyboard.press('Shift+ArrowLeft');
+    await expect(page.getByRole('group', { name: 'Preview section' })).toContainText(
+      'Section 0:01.0 – 0:03.0 · 2.0 s',
+    );
+    await page.getByRole('button', { name: 'Preview section', exact: true }).focus();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'section-range');
+  });
+
   test('Remove objects: the row ticked and the paint bar with its Fill list', async ({ page }) => {
     await openApp(page, objects);
     await showPane(page, 'enhance');

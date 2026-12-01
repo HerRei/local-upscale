@@ -3963,11 +3963,19 @@ select {
   white-space: nowrap;
 }
 /* A 2 px track like the divider, filled to the playhead, with a square-cut thumb. */
-.transport-scrubber {
+/* The scrubber with the section drawn over it. */
+.transport-track {
+  position: relative;
   flex: 1;
   min-width: 60px;
-  height: 28px;
   margin: 0 4px;
+  display: flex;
+}
+.transport-scrubber {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
   background: transparent;
   cursor: pointer;
   appearance: none;
@@ -4012,6 +4020,40 @@ select {
   border: 0;
   border-radius: var(--radius);
   background: var(--compare-line-color);
+}
+/* The section of the preview on the timeline: the marked part in the accent, a handle at each end. */
+.section-band {
+  position: absolute;
+  top: 12px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.section-handle {
+  position: absolute;
+  top: 5px;
+  width: 8px;
+  height: 18px;
+  margin-left: -4px;
+  box-sizing: border-box;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--hud-bg);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.section-handle:hover,
+.section-handle.dragging {
+  background: var(--accent);
+}
+.section-handle:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.video-transport .transport-mark {
+  min-width: 26px;
+  font-weight: 600;
 }
 .video-error,
 .video-comparison-load-error {

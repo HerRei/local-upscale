@@ -150,6 +150,7 @@
     type PaintTarget,
   } from './lib/maskPaint';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
+  import type { SectionRange } from './lib/videoSection';
   import {
     NO_PICKS,
     changedPicks,
@@ -4431,6 +4432,19 @@
   $: if (patchOn && (patchJobBusy || !patchAvailable || paintingRepair || mainTab === 'compare')) {
     closePatch();
   }
+  // The section preview of a video: window state like the preview on a photo, never saved. It
+  // is offered for a video of a known frame count and rate (the host runs a range of frames), in
+  // Upscale or Restore with a video model; a job that runs or waits, another file, another task
+  // and the Compare tab end it.
+  let sectionOn = false;
+  let sectionRanges: Record<string, SectionRange> = {};
+  $: sectionOffered =
+    settings.task === 'video' &&
+    selectedMedia?.kind === 'video' &&
+    selectedMedia.probe_status === 'ready' &&
+    (selectedMedia.frame_count ?? 0) > 0 &&
+    (selectedMedia.fps ?? 0) > 0;
+  $: if (sectionOn && (!sectionOffered || patchJobBusy || mainTab === 'compare')) sectionOn = false;
   $: patchPlan = patchPlanEntries(plan, settings);
   // A step's own bundle (Reflections' size) is the missing model of its chip too.
   $: patchMissingStage = plan.find(
@@ -6729,6 +6743,12 @@
           addFiles={() => void addFiles()}
           {openWorkflows}
           dropping={filesDragging}
+          {sectionOffered}
+          sectionBlocked={patchJobBusy}
+          sectionEmpty={hasNothingToRun}
+          sectionShown={sectionOn}
+          setSectionShown={(shown) => (sectionOn = shown)}
+          sectionMoved={(id, range) => (sectionRanges = { ...sectionRanges, [id]: range })}
           {patchAvailable}
           {patchShown}
           setPatchShown={(shown) => (shown ? openPatch() : closePatch())}

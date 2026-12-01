@@ -41,6 +41,8 @@
     type RepairStroke,
   } from './lib/maskPaint';
   import { detectPlatform } from './lib/platform';
+  import SectionBar from './SectionBar.svelte';
+  import { openingRange, type SectionRange } from './lib/videoSection';
   import type { RemoveMethod } from './lib/fixRows';
   import { markCentre, nextMark } from './lib/foundMarks';
   import type { FoundMark } from './lib/types';
@@ -223,6 +225,16 @@
   export let onStopFind: () => void = () => {};
   export let onClearFound: () => void = () => {};
   export let videoEngineBusy = false;
+  /** The section preview of a video: the host can run a range of this one (a frame count and rate are known). */
+  export let sectionOffered = false;
+  /** A job runs or waits. */
+  export let sectionBlocked = false;
+  /** The panel has nothing to run. */
+  export let sectionEmpty = false;
+  export let sectionShown = false;
+  export let setSectionShown: (shown: boolean) => void = () => {};
+  /** The range of a file changed (seconds), for the app that starts the run. */
+  export let sectionMoved: (mediaId: string, range: SectionRange) => void = () => {};
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
   export let openWorkflows: () => void = () => {};
@@ -740,6 +752,145 @@
   function togglePatch(): void {
     if (patchPressed) closeByUser();
     else showPatch();
+  }
+
+  // The section preview of a video. The range is kept per file for the session; the player
+  // keeps the time and rate it had when the bar opened, and gets them back when the user closes it.
+  let sectionRanges: Record<string, SectionRange> = {};
+  let sectionReturn: { mediaId: string; time: number; rate: number; focus: Element | null } | null =
+    null;
+  let sectionFor = '';
+  $: sectionAvailable = sectionOffered && !editing && selectedMedia?.kind === 'video';
+  $: sectionRange = selectedMedia ? (sectionRanges[selectedMedia.id] ?? null) : null;
+  // Pressed exactly while the bar is on screen.
+  $: sectionPressed = Boolean(
+    sectionAvailable &&
+    sectionShown &&
+    !sectionBlocked &&
+    sectionRange &&
+    sectionFor === selectedMedia?.id,
+  );
+  $: sectionButtonTitle = sectionBlocked
+    ? 'Available when the job finishes.'
+    : sectionPressed
+      ? 'Close the preview (P or Esc)'
+      : sectionEmpty
+        ? 'Tick a fix or choose a larger size first.'
+        : 'Runs the plan on a few seconds of this video (P)';
+  // The preview ends by itself where the file it is for is not the one shown, or the job starts.
+  $: if (
+    sectionShown &&
+    (!sectionAvailable || sectionBlocked || (selectedMedia && sectionFor !== selectedMedia.id))
+  ) {
+    sectionReturn = null;
+    setSectionShown(false);
+  }
+  $: if (!sectionShown) sectionReturn = null;
+
+  function setRange(range: SectionRange): void {
+    if (!selectedMedia) return;
+    sectionRanges = { ...sectionRanges, [selectedMedia.id]: range };
+    sectionMoved(selectedMedia.id, range);
+  }
+
+  /** Turning it on pauses the player at its frame and marks five seconds from there. */
+  export function showSection(): void {
+    if (!sectionAvailable || sectionBlocked || !selectedMedia || !videoPlayer) return;
+    if (sectionPressed) return;
+    if (sectionEmpty) return;
+    const id = selectedMedia.id;
+    const state = videoPlayer.playerState();
+    const duration = state.duration > 0 ? state.duration : selectedMedia.duration_seconds;
+    const kept = sectionRanges[id];
+    let range: SectionRange | null = kept && kept.end <= duration + 1e-6 ? kept : null;
+    if (!range) {
+      range = openingRange(videoPlayer.frameTime(), duration, selectedMedia.fps);
+      if (!range) return;
+    }
+    sectionReturn = {
+      mediaId: id,
+      time: state.time,
+      rate: state.rate,
+      focus: document.activeElement,
+    };
+    videoPlayer.pausePlayer();
+    sectionFor = id;
+    if (range !== kept) setRange(range);
+    setSectionShown(true);
+  }
+
+  /** The user closes it (✕, Esc, P or the head button): the player goes back to its time and rate. */
+  function closeSectionByUser(): void {
+    const back = sectionReturn;
+    sectionReturn = null;
+    setSectionShown(false);
+    if (back && selectedMedia?.id === back.mediaId && videoPlayer) {
+      videoPlayer.goTo(back.time);
+      videoPlayer.setRate(back.rate);
+    }
+    void restoreSectionFocus(back?.focus ?? null);
+  }
+
+  async function restoreSectionFocus(opener: Element | null): Promise<void> {
+    await tick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (disposed) return;
+    if (opener instanceof HTMLElement && opener !== document.body && opener.isConnected) {
+      opener.focus();
+    } else if (!document.activeElement || document.activeElement === document.body) {
+      paneRoot?.querySelector<HTMLElement>('.patch-toggle')?.focus();
+    }
+  }
+
+  function toggleSection(): void {
+    if (sectionPressed) closeSectionByUser();
+    else showSection();
+  }
+
+  /**
+   * P opens and closes the section preview, Esc closes it, I and O mark its ends (with Shift
+   * they go to them). P and Esc work while focus is in the viewer or on nothing, also on the
+   * timeline; I and O while the bar is on. None of them in a text field.
+   */
+  function sectionKey(event: KeyboardEvent): boolean {
+    if (selectedMedia?.kind !== 'video' || !sectionAvailable) return false;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.repeat) return false;
+    if (event.defaultPrevented) return false;
+    const key = event.key.toLowerCase();
+    if (event.key !== 'Escape' && key !== 'p' && key !== 'i' && key !== 'o') return false;
+    if (paneRoot && getComputedStyle(paneRoot).display === 'none') return false;
+    const target = event.target instanceof Element ? event.target : null;
+    const marking = key === 'i' || key === 'o';
+    if (
+      target &&
+      target !== document.body &&
+      target !== document.documentElement &&
+      (target.closest('textarea, select, [contenteditable], [aria-modal="true"]') ||
+        target.closest('input:not([type="range"])') ||
+        // P and Esc work where the viewer has the focus; I and O wherever the bar is on.
+        (!marking && target.closest('.preview-pane, nav[aria-label="Workspace"]') === null))
+    ) {
+      return false;
+    }
+    if (event.key === 'Escape') {
+      if (!sectionPressed) return false;
+      // A tip, a popover or a dialog takes its own Escape first: judge it once all have run.
+      setTimeout(() => {
+        if (!event.defaultPrevented && sectionPressed) closeSectionByUser();
+      }, 0);
+      return false;
+    }
+    if (key === 'p') {
+      toggleSection();
+      event.preventDefault();
+      return true;
+    }
+    if (!sectionPressed || !videoPlayer) return false;
+    const handle = key === 'i' ? 'start' : 'end';
+    if (event.shiftKey) videoPlayer.jumpToSection(handle);
+    else videoPlayer.markSection(handle);
+    event.preventDefault();
+    return true;
   }
 
   $: handleStagePreviewChange(stagePreview);
@@ -1673,6 +1824,7 @@
   function windowKeyDown(event: KeyboardEvent): void {
     if (paintsHere && paintKey(event)) return;
     if (patchKey(event)) return;
+    if (sectionKey(event)) return;
     if (!canPeek || slowResult || !holdsOriginalKey(event)) return;
     const target = event.target instanceof Element ? event.target : null;
     if (target?.closest('input, textarea, select, [contenteditable], [aria-modal="true"]')) return;
@@ -1957,9 +2109,22 @@
     {/if}
   {/snippet}
 
+  {#snippet sectionButton()}
+    {#if sectionAvailable}
+      <button
+        type="button"
+        class="patch-toggle"
+        aria-pressed={sectionPressed}
+        disabled={sectionBlocked || !videoPlayer || (sectionEmpty && !sectionPressed)}
+        title={sectionButtonTitle}
+        on:click={toggleSection}>Preview section</button
+      >
+    {/if}
+  {/snippet}
+
   <div
     class="preview-header"
-    class:has-steps={stepChips.length > 0 && !patchPressed}
+    class:has-steps={stepChips.length > 0 && !patchPressed && !sectionPressed}
     data-tauri-drag-region
   >
     <div class="header-file" data-tauri-drag-region>
@@ -1972,9 +2137,10 @@
     </div>
     {#if painting}
       <!-- While painting the head names the photo only. -->
-    {:else if patchPressed}
+    {:else if patchPressed || sectionPressed}
       <!-- While the preview is on, the bar has the steps; the head keeps the file and the button. -->
       {@render patchButton()}
+      {@render sectionButton()}
     {:else if stepChips.length > 0}
       <div class="header-steps" data-tauri-drag-region>
         <StepChips
@@ -1985,10 +2151,12 @@
         />
         {@render viewSwitch()}
         {@render patchButton()}
+        {@render sectionButton()}
       </div>
     {:else}
       {@render viewSwitch()}
       {@render patchButton()}
+      {@render sectionButton()}
     {/if}
   </div>
 
@@ -2036,6 +2204,9 @@
             keptFrames={videoComparison.enhanced_url ? (showingUnfinished?.frames ?? 0) : 0}
             keptSeconds={videoComparison.enhanced_url ? (showingUnfinished?.seconds ?? 0) : 0}
             bind:compare
+            section={sectionPressed ? sectionRange : null}
+            sectionFps={selectedMedia.fps}
+            onSectionChange={setRange}
             view={shownView}
             {viewerBackground}
             {setViewerBackground}
@@ -2245,6 +2416,9 @@
           </div>
         {/if}
         {@render patchView()}
+      {/if}
+      {#if sectionPressed && sectionRange}
+        <SectionBar range={sectionRange} onClose={closeSectionByUser} />
       {/if}
       {#each marks as { side, mark } (side)}
         {#if mark.tiles && !videoComparison}
