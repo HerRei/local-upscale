@@ -303,6 +303,9 @@ def run_video_job(
         )
 
     validate_output(config.video_codec, config.container)
+    # The 10-bit refusal comes first, so it reads the same on every computer (whether
+    # H.264 and ProRes can be written at all differs by platform and is checked after).
+    _refuse_eight_bit_hdr_export(config)
     validate_export(config.external_ffmpeg, config.video_codec, config.container)
     with decodable_source(
         config.video_path,
@@ -622,6 +625,24 @@ def export_hdr_mode(path, external_ffmpeg, hdr_mode: str, converts_to_hdr: bool)
     return hdr_mode if source_hdr else "preserve"
 
 
+SDR_TO_HDR_EIGHT_BIT_MESSAGE = (
+    "SDR to HDR writes 10-bit HDR video: choose HEVC, AV1, VP9 or FFV1 as the format."
+)
+
+
+def _refuse_eight_bit_hdr_export(config: VideoJobConfig) -> None:
+    """Refuse SDR to HDR into an 8-bit format (H.264, ProRes) before anything else looks
+    at the export. A source that is already HDR skips the step, so it is not refused here."""
+    if config.sdr_to_hdr is None or config.video_codec not in {"h264", "prores"}:
+        return
+    try:
+        source_hdr = probe_video(config.video_path, config.external_ffmpeg).hdr_format
+    except Exception:  # noqa: BLE001 - the job's own probe reports an unreadable source
+        return
+    if not source_hdr:
+        raise ValueError(SDR_TO_HDR_EIGHT_BIT_MESSAGE)
+
+
 def _sdr_to_hdr_converter(config: VideoJobConfig, probe, engine) -> SdrToHdr | None:
     """The job's SDR to HDR conversion, checked against the export before any model loads."""
     if config.sdr_to_hdr is None:
@@ -638,9 +659,7 @@ def _sdr_to_hdr_converter(config: VideoJobConfig, probe, engine) -> SdrToHdr | N
             )
         return None
     if config.video_codec in {"h264", "prores"}:
-        raise ValueError(
-            "SDR to HDR writes 10-bit HDR video: choose HEVC, AV1, VP9 or FFV1 as the format."
-        )
+        raise ValueError(SDR_TO_HDR_EIGHT_BIT_MESSAGE)
     validate_hdr_encoder(config.video_codec, config.external_ffmpeg, config.container)
     kind = config.device_str.split(":", 1)[0]
     usable = (kind == "cuda" and torch.cuda.is_available()) or (

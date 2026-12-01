@@ -378,21 +378,45 @@ def luma(rgb):
     return rgb.astype(float) @ np.array([0.299, 0.587, 0.114])
 
 
+def through_420(path, frames):
+    """``frames`` (RGB) as the job writes them: lossless FFV1 in 4:2:0, decoded again.
+
+    The 4:2:0 rounding of RGB differs a little between platforms' scalers, so the written
+    clip is compared with the same frames through the same conversion, not with the
+    unconverted decode.
+    """
+    with av.open(str(path), "w") as container:
+        stream = container.add_stream("ffv1", rate=NTSC)
+        stream.width, stream.height, stream.pix_fmt = 192, 144, "yuv420p"
+        for index, pixels in enumerate(frames):
+            frame = av.VideoFrame.from_ndarray(pixels, format="rgb24").reformat(format="yuv420p")
+            frame.pts, frame.time_base = index, 1 / NTSC
+            for packet in stream.encode(frame):
+                container.mux(packet)
+        for packet in stream.encode():
+            container.mux(packet)
+    return [luma(f.rgb) for f in decode_timed_frames(str(path))]
+
+
 def test_detect_passes_flagged_progressive_frames_through(tmp_path):
     source = flagged(tmp_path / "psf.mkv", FILM[:60])
     with av.open(str(source)) as container:
         assert all(frame.interlaced_frame for frame in container.decode(container.streams.video[0]))
     # Decoding as the file is, with no bwdif on the flagged frames.
-    as_decoded = [
-        luma(f.rgb) for f in decode_timed_frames(str(source), deinterlace=Deinterlace("keep"))
-    ]
+    kept = [f.rgb for f in decode_timed_frames(str(source), deinterlace=Deinterlace("keep"))]
     output = tmp_path / "out.mkv"
     assert "Not interlaced · kept as it is" in job(source, output, {"mode": "detect"})
     written = [luma(f.rgb) for f in decode_timed_frames(str(output))]
-    assert len(written) == len(as_decoded)
-    # Only the 4:2:0 re-encode differs (0.36 levels); bwdif rebuilding every other row
-    # put this clip 1.2 levels away.
-    assert max(np.abs(a - b).mean() for a, b in zip(written, as_decoded, strict=True)) < 0.6
+    assert len(written) == len(kept)
+
+    def distance(a, b):
+        return max(np.abs(x - y).mean() for x, y in zip(a, b, strict=True))
+
+    # Written exactly as the kept frames are (0.0 on macOS and Linux)...
+    assert distance(written, through_420(tmp_path / "kept.mkv", kept)) < 0.05
+    # ...while the default bwdif would have rebuilt every other row (1.0 levels away).
+    rebuilt = [f.rgb for f in decode_timed_frames(str(source))]
+    assert distance(written, through_420(tmp_path / "rebuilt.mkv", rebuilt)) > 0.6
 
 
 def test_keep_decodes_flagged_frames_exactly_as_they_are(tmp_path):

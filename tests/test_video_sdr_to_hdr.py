@@ -219,8 +219,12 @@ def test_a_stage_named_by_kind_counts_as_sdr_to_hdr():
 
 
 def hdr_master(tmp_path, metadata):
-    """A lossless HDR10 master, as the export routes write it for HEVC."""
-    frames = [np.full((32, 48, 3), value, np.float32) for value in (0.2, 0.5, 0.7)]
+    """A lossless HDR10 master, as the export routes write it for HEVC.
+
+    64x48, not 48x32: the libx265 of Ubuntu 24.04's FFmpeg 6.1 crashes (SIGSEGV or abort)
+    on every picture 48 pixels wide, with or without HDR options.
+    """
+    frames = [np.full((48, 64, 3), value, np.float32) for value in (0.2, 0.5, 0.7)]
     master = tmp_path / "master.mkv"
     encode_video(
         iter(frames),
@@ -228,8 +232,8 @@ def hdr_master(tmp_path, metadata):
         fps=24,
         container_format="mkv",
         video_codec="ffv1",
-        width=48,
-        height=32,
+        width=64,
+        height=48,
         hdr_format="PQ",
         hdr_metadata=metadata,
     )
