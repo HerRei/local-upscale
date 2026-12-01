@@ -247,7 +247,12 @@ def assert_main10_or_prores(path, profile, pix_fmt):
     assert [stream[key] for key in ("color_space", "color_transfer", "color_primaries")] == [
         "bt709"
     ] * 3
-    assert stream["color_range"] == "tv"
+    if profile == "HQ":
+        # ProRes carries limited range without a flag: FFmpeg 6.1's ffprobe reports no
+        # color_range for it (the PyAV fallback reports "tv"); what it must never say is full.
+        assert stream.get("color_range") in {"tv", None}
+    else:
+        assert stream["color_range"] == "tv"
     binary = shutil.which("ffmpeg")
     if binary is None:
         assert len(list(decode_timed_frames(str(path), high_depth=True))) == 2

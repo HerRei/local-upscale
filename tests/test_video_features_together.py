@@ -11,7 +11,7 @@ from test_video_sdr_to_hdr import run_job
 from localsr.core.hdr import hdr_to_linear_nits
 from localsr.core.sdr_to_hdr import SdrToHdr
 from localsr.core.sharpen_steps import FrameFilter
-from localsr.core.video_io import VideoStageError, decode_timed_frames
+from localsr.core.video_io import decode_timed_frames
 
 FINISH = [{"kind": "sharpen", "step": "sharpen", "params": {"strength": 1.0}}]
 
@@ -118,6 +118,31 @@ def test_sdr_to_hdr_refuses_an_sdr_only_delivery_before_any_frame(
     tmp_path, codec, container, extra
 ):
     source = edge_clip(tmp_path / "in.mkv", frames=2)
-    with pytest.raises(VideoStageError, match="SDR"):
+    with pytest.raises(Exception, match="SDR") as refused:
         run_job(source, tmp_path / f"out.{container}", codec, container, **extra)
+    assert "not selected" not in str(refused.value)
     assert not (tmp_path / f"out.{container}").exists()
+
+
+@pytest.mark.parametrize(
+    "codec,container", [("prores_hq", "mov"), ("png16", "sequence"), ("h264", "mp4")]
+)
+def test_the_sdr_only_refusal_does_not_depend_on_the_computer_s_ffmpeg(
+    tmp_path, monkeypatch, codec, container
+):
+    """Whether a platform can write the format at all is checked after, so the reason the
+    user reads is the same on every computer (Windows has no system encoder and no FFmpeg
+    selected)."""
+    import localsr.core.media_bridge as media_bridge
+
+    def no_ffmpeg(*_args, **_kwargs):
+        raise ValueError(
+            f"{codec.upper()} export uses the FFmpeg installed on this computer, "
+            "which is not selected."
+        )
+
+    monkeypatch.setattr(media_bridge, "validate_export", no_ffmpeg)
+    source = edge_clip(tmp_path / "in.mkv", frames=2)
+    with pytest.raises(Exception, match="SDR") as refused:
+        run_job(source, tmp_path / f"out.{container}", codec, container)
+    assert "not selected" not in str(refused.value)

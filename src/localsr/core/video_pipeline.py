@@ -678,16 +678,28 @@ SDR_TO_HDR_EIGHT_BIT_MESSAGE = (
 
 
 def _refuse_eight_bit_hdr_export(config: VideoJobConfig) -> None:
-    """Refuse SDR to HDR into an 8-bit format (H.264, ProRes) before anything else looks
-    at the export. A source that is already HDR skips the step, so it is not refused here."""
-    if config.sdr_to_hdr is None or config.video_codec not in {"h264", "prores"}:
+    """Refuse SDR to HDR into a format that cannot hold HDR before anything else looks at the
+    export: 8-bit H.264 and ProRes, ProRes 422 HQ and the image sequences, which are SDR only.
+    Whether a platform can write a format at all differs by computer and is checked after, so
+    the reason is the same everywhere. A source that is already HDR skips the step, so it is
+    not refused here."""
+    if config.sdr_to_hdr is None:
+        return
+    sdr_only = config.video_codec in {"prores_hq", "png16", "tiff16"} or (
+        config.container == "sequence"
+    )
+    if config.video_codec not in {"h264", "prores"} and not sdr_only:
         return
     try:
         source_hdr = probe_video(config.video_path, config.external_ffmpeg).hdr_format
     except Exception:  # noqa: BLE001 - the job's own probe reports an unreadable source
         return
-    if not source_hdr:
-        raise ValueError(SDR_TO_HDR_EIGHT_BIT_MESSAGE)
+    if source_hdr:
+        return
+    if sdr_only:
+        # The format's own reason: "ProRes export is SDR", "Image sequence export is SDR only".
+        validate_output(config.video_codec, config.container, hdr=True)
+    raise ValueError(SDR_TO_HDR_EIGHT_BIT_MESSAGE)
 
 
 def _sdr_to_hdr_converter(config: VideoJobConfig, probe, engine) -> SdrToHdr | None:
