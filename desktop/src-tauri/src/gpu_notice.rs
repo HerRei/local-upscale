@@ -192,6 +192,16 @@ fn blocked_recommendation(
     backend: &str,
     adapter_name: Option<String>,
 ) -> EngineRecommendation {
+    blocked_recommendation_with_note(block, backend, adapter_name, false)
+}
+
+#[cfg(any(windows, target_os = "linux", test))]
+fn blocked_recommendation_with_note(
+    block: &CudaBlock,
+    backend: &str,
+    adapter_name: Option<String>,
+    no_directml: bool,
+) -> EngineRecommendation {
     let engine = match backend {
         "directml" => "DirectML engine",
         "rocm" => "ROCm engine",
@@ -200,20 +210,32 @@ fn blocked_recommendation(
     let reason = match block {
         CudaBlock::OldCards(names) => {
             let (major, minor) = MIN_CUDA_COMPUTE_CAPABILITY;
+            let clause = if no_directml {
+                ", and cannot run DirectML (it needs Direct3D 12)"
+            } else {
+                ""
+            };
             format!(
                 "Your {} {} below compute capability {major}.{minor}, which LocalSR's CUDA \
-                 engine needs (Turing, including the RTX 20 series, or newer). Use the {engine} \
-                 on this computer.",
+                 engine needs (Turing, including the RTX 20 series, or newer){clause}. Use the \
+                 {engine} on this computer.",
                 join_names(names),
                 if names.len() == 1 { "is" } else { "are" },
             )
         }
-        CudaBlock::OldDriver { driver, card } => format!(
-            "Your NVIDIA driver ({driver}) is older than {MIN_CUDA_DRIVER_MAJOR}, which \
-             LocalSR's CUDA engine needs for your {}. Update your NVIDIA driver, or use the \
-             {engine} on this computer.",
-            join_names(std::slice::from_ref(card)),
-        ),
+        CudaBlock::OldDriver { driver, card } => {
+            let clause = if no_directml {
+                ", and DirectML cannot run (it needs Direct3D 12)"
+            } else {
+                ""
+            };
+            format!(
+                "Your NVIDIA driver ({driver}) is older than {MIN_CUDA_DRIVER_MAJOR}, which \
+                 LocalSR's CUDA engine needs for your {}{clause}. Update your NVIDIA driver, or \
+                 use the {engine} on this computer.",
+                join_names(std::slice::from_ref(card)),
+            )
+        }
     };
     let first = match block {
         CudaBlock::OldCards(names) => names.first().cloned(),
@@ -276,13 +298,15 @@ pub fn clean_adapter_name(name: &str) -> String {
     stripped.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Pick the strongest DirectX 12 capable AMD, Intel or NVIDIA adapter.
-pub fn select_best_adapter(adapters: &[DxgiAdapter]) -> Option<&DxgiAdapter> {
+fn select_best_hardware_adapter(
+    adapters: &[DxgiAdapter],
+    require_d3d12: bool,
+) -> Option<&DxgiAdapter> {
     adapters
         .iter()
         .filter(|adapter| {
             !adapter.is_software
-                && adapter.supports_d3d12
+                && (!require_d3d12 || adapter.supports_d3d12)
                 && !clean_adapter_name(&adapter.name).is_empty()
                 && !matches!(
                     GpuVendor::from_pci_id(adapter.vendor_id),
@@ -295,6 +319,11 @@ pub fn select_best_adapter(adapters: &[DxgiAdapter]) -> Option<&DxgiAdapter> {
                 GpuVendor::from_pci_id(adapter.vendor_id).priority(),
             )
         })
+}
+
+/// Pick the strongest DirectX 12 capable AMD, Intel or NVIDIA adapter.
+pub fn select_best_adapter(adapters: &[DxgiAdapter]) -> Option<&DxgiAdapter> {
+    select_best_hardware_adapter(adapters, true)
 }
 
 /// Format the one-line GPU download suggestion for the highest-ranked adapter.
@@ -369,9 +398,26 @@ fn windows_nvidia_seen(adapters: &[DxgiAdapter]) -> Vec<String> {
     )
 }
 
-/// The recommendation and the verdict to keep for the next start. A block on Windows
-/// recommends DirectML. (Not checked: that the old card can do Direct3D 12; a Fermi or
-/// Kepler card without it would still get DirectML.)
+/// On Windows, a CUDA block recommends DirectML when a Direct3D 12 hardware adapter is
+/// present (including an integrated GPU beside a Fermi or Kepler card without it), and the
+/// CPU engine with a reason when no adapter supports Direct3D 12.
+#[cfg(any(windows, test))]
+fn windows_blocked_recommendation(
+    block: &CudaBlock,
+    adapters: &[DxgiAdapter],
+) -> EngineRecommendation {
+    match select_best_adapter(adapters) {
+        Some(adapter) => blocked_recommendation_with_note(
+            block,
+            "directml",
+            Some(clean_adapter_name(&adapter.name)),
+            false,
+        ),
+        None => blocked_recommendation_with_note(block, "cpu", None, true),
+    }
+}
+
+/// The recommendation and the verdict to keep for the next start.
 #[cfg(any(windows, test))]
 fn recommend_for_windows_outputs(
     adapters: &[DxgiAdapter],
@@ -380,7 +426,7 @@ fn recommend_for_windows_outputs(
 ) -> (EngineRecommendation, Option<StoredVerdict>) {
     let (block, store) = judge_nvidia(&windows_nvidia_seen(adapters), probe, cached);
     let recommendation = match block {
-        Some(block) => blocked_recommendation(&block, "directml", None),
+        Some(block) => windows_blocked_recommendation(&block, adapters),
         None => recommend_for_dxgi_adapters(adapters),
     };
     (recommendation, store)
@@ -390,6 +436,22 @@ fn recommend_for_windows_outputs(
 #[cfg(any(windows, test))]
 pub fn recommend_for_dxgi_adapters(adapters: &[DxgiAdapter]) -> EngineRecommendation {
     let Some(adapter) = select_best_adapter(adapters) else {
+        if let Some(legacy) = select_best_hardware_adapter(adapters, false) {
+            let name = clean_adapter_name(&legacy.name);
+            let subject = if GpuVendor::from_pci_id(legacy.vendor_id) == GpuVendor::Nvidia {
+                join_names(std::slice::from_ref(&name))
+            } else {
+                name.clone()
+            };
+            return EngineRecommendation {
+                backend: "cpu".into(),
+                adapter_name: Some(name),
+                cuda_unavailable_reason: Some(format!(
+                    "Your {subject} cannot run DirectML (it needs Direct3D 12). Use the CPU \
+                     engine (slower than a graphics card) on this computer."
+                )),
+            };
+        }
         return EngineRecommendation {
             backend: "cpu".into(),
             adapter_name: None,
@@ -787,7 +849,7 @@ fn detect_windows(
     let adapters = detect_dxgi_adapters();
     let cached = load_verdict(cache);
     if let Some(block) = cached_old_cards(&windows_nvidia_seen(&adapters), cached.as_ref()) {
-        provisional(blocked_recommendation(&block, "directml", None));
+        provisional(windows_blocked_recommendation(&block, &adapters));
     }
     let probe = probe_nvidia(NVIDIA_SMI_TIMEOUT);
     let (recommendation, verdict) =
@@ -1650,6 +1712,188 @@ mod tests {
         let names = NvidiaProbe::parse("NVIDIA GeForce GTX 1070, 472.12\n", false);
         let (again, _) = recommend_for_windows_outputs(&adapters, names.as_ref(), Some(&verdict));
         assert_eq!(again.backend, "directml");
+    }
+
+    #[test]
+    fn fermi_without_direct3d_12_recommends_cpu_with_reason_and_keeps_igpu_directml() {
+        let fermi_only = [adapter("NVIDIA GeForce GTX 560", 0x10DE, GIB, false, false)];
+        // Both with compute capability (2.1) and on an older driver that only answers
+        // name+driver, Fermi lacks Direct3D 12 and must fall back to CPU with a reason.
+        let (recommendation, verdict) =
+            windows(&fermi_only, Some("GeForce GTX 560, 2.1, 391.35\n"), None);
+        assert_eq!(recommendation.backend, "cpu");
+        assert_eq!(
+            recommendation.adapter_name.as_deref(),
+            Some("GeForce GTX 560")
+        );
+        let reason = recommendation.cuda_unavailable_reason.as_deref().unwrap();
+        assert!(reason.contains("Direct3D 12"), "{reason}");
+        assert!(reason.contains("DirectML"), "{reason}");
+        assert!(reason.contains("CPU"), "{reason}");
+
+        // Cached Fermi verdict on a subsequent cold start where nvidia-smi fails stays CPU.
+        let (cached_rec, _) = windows(&fermi_only, None, verdict.as_ref());
+        assert_eq!(cached_rec.backend, "cpu");
+        assert!(cached_rec
+            .cuda_unavailable_reason
+            .as_deref()
+            .is_some_and(|text| text.contains("Direct3D 12")));
+
+        let legacy_probe = NvidiaProbe::parse("GeForce GTX 560, 391.35\n", false);
+        let (legacy_rec, _) =
+            recommend_for_windows_outputs(&fermi_only, legacy_probe.as_ref(), None);
+        assert_eq!(legacy_rec.backend, "cpu");
+        assert!(legacy_rec
+            .cuda_unavailable_reason
+            .as_deref()
+            .is_some_and(|text| text.contains("Direct3D 12")));
+
+        // If a Direct3D 12 integrated GPU is also present, DirectML can run on it.
+        let fermi_plus_igpu = [
+            adapter(
+                "Intel(R) UHD Graphics 630",
+                0x8086,
+                128 * 1024 * 1024,
+                false,
+                true,
+            ),
+            fermi_only[0].clone(),
+        ];
+        let (hybrid_rec, _) = windows(
+            &fermi_plus_igpu,
+            Some("GeForce GTX 560, 2.1, 391.35\n"),
+            None,
+        );
+        assert_eq!(hybrid_rec.backend, "directml");
+        assert_eq!(
+            hybrid_rec.adapter_name.as_deref(),
+            Some("Intel UHD Graphics 630")
+        );
+    }
+
+    #[test]
+    fn kepler_recommends_directml_only_when_driver_supports_direct3d_12() {
+        let kepler_with_d3d12 = [nvidia_adapter("NVIDIA GeForce GTX 760")];
+        let (rec_470, _) = windows(
+            &kepler_with_d3d12,
+            Some("NVIDIA GeForce GTX 760, 3.0, 472.12\n"),
+            None,
+        );
+        assert_eq!(rec_470.backend, "directml");
+        assert_eq!(
+            rec_470.adapter_name.as_deref(),
+            Some("NVIDIA GeForce GTX 760")
+        );
+        assert!(rec_470
+            .cuda_unavailable_reason
+            .as_deref()
+            .is_some_and(|text| text.contains("DirectML")));
+
+        // Older pre-WDDM 2.0 driver without Direct3D 12 falls back to CPU.
+        let kepler_no_d3d12 = [adapter(
+            "NVIDIA GeForce GTX 760",
+            0x10DE,
+            2 * GIB,
+            false,
+            false,
+        )];
+        let old_probe = NvidiaProbe::parse("NVIDIA GeForce GTX 760, 340.108\n", false);
+        let (rec_old, _) =
+            recommend_for_windows_outputs(&kepler_no_d3d12, old_probe.as_ref(), None);
+        assert_eq!(rec_old.backend, "cpu");
+        let old_reason = rec_old.cuda_unavailable_reason.as_deref().unwrap();
+        assert!(old_reason.contains("Direct3D 12"), "{old_reason}");
+        assert!(old_reason.contains("CPU"), "{old_reason}");
+
+        // Post-470 driver without Direct3D 12 support also falls back to CPU.
+        let (rec_new_no_d3d12, _) = windows(
+            &kepler_no_d3d12,
+            Some("NVIDIA GeForce GTX 760, 3.0, 535.1\n"),
+            None,
+        );
+        assert_eq!(rec_new_no_d3d12.backend, "cpu");
+        let new_reason = rec_new_no_d3d12.cuda_unavailable_reason.as_deref().unwrap();
+        assert!(new_reason.contains("Direct3D 12"), "{new_reason}");
+        assert!(new_reason.contains("CPU"), "{new_reason}");
+    }
+
+    #[test]
+    fn maxwell_and_pascal_cards_still_recommend_directml() {
+        for (name, cap, driver) in [
+            ("NVIDIA GeForce GTX 960", "5.2", "472.12"),
+            ("NVIDIA GeForce GTX 1070", "6.1", "535.1"),
+        ] {
+            let adapters = [nvidia_adapter(name)];
+            let output = format!("{name}, {cap}, {driver}\n");
+            let (recommendation, _) = windows(&adapters, Some(&output), None);
+            assert_eq!(recommendation.backend, "directml", "{name}");
+            assert_eq!(recommendation.adapter_name.as_deref(), Some(name));
+            assert!(recommendation
+                .cuda_unavailable_reason
+                .as_deref()
+                .is_some_and(|text| text.contains("DirectML")));
+        }
+    }
+
+    #[test]
+    fn amd_and_intel_without_direct3d_12_recommend_cpu_with_reason() {
+        for (name, vendor_id) in [
+            ("AMD Radeon(TM) HD 6850", 0x1002_u32),
+            ("Intel(R) HD Graphics 3000", 0x8086_u32),
+        ] {
+            let adapters = [
+                adapter("Microsoft Basic Render Driver", 0x1414, 0, true, true),
+                adapter(name, vendor_id, GIB, false, false),
+            ];
+            let (recommendation, _) = windows(&adapters, None, None);
+            assert_eq!(recommendation.backend, "cpu", "{name}");
+            assert_eq!(
+                recommendation.adapter_name.as_deref(),
+                Some(clean_adapter_name(name).as_str())
+            );
+            let reason = recommendation.cuda_unavailable_reason.as_deref().unwrap();
+            assert!(reason.contains("Direct3D 12"), "{reason}");
+            assert!(reason.contains("DirectML"), "{reason}");
+            assert!(reason.contains("CPU"), "{reason}");
+        }
+
+        // A second D3D12-capable GPU beside a legacy one keeps DirectML.
+        let mixed = [
+            adapter(
+                "Intel(R) HD Graphics 3000",
+                0x8086,
+                128 * 1024 * 1024,
+                false,
+                false,
+            ),
+            adapter("AMD Radeon RX 7800 XT", 0x1002, 16 * GIB, false, true),
+        ];
+        let (mixed_rec, _) = windows(&mixed, None, None);
+        assert_eq!(mixed_rec.backend, "directml");
+        assert_eq!(
+            mixed_rec.adapter_name.as_deref(),
+            Some("AMD Radeon RX 7800 XT")
+        );
+        assert_eq!(mixed_rec.cuda_unavailable_reason, None);
+    }
+
+    #[test]
+    fn probe_failure_keeps_existing_windows_behaviour() {
+        let gtx = [nvidia_adapter(GTX_1070)];
+        let (no_probe, _) = windows(&gtx, None, None);
+        assert_eq!(no_probe.backend, "cuda");
+        assert_eq!(no_probe.adapter_name.as_deref(), Some(GTX_1070));
+        assert_eq!(no_probe.cuda_unavailable_reason, None);
+
+        let (empty_probe, _) = windows(&[], None, None);
+        assert_eq!(
+            empty_probe,
+            EngineRecommendation {
+                backend: "cpu".into(),
+                adapter_name: None,
+                cuda_unavailable_reason: None,
+            }
+        );
     }
 
     #[test]

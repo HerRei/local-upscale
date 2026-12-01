@@ -30,6 +30,7 @@
   window. An NVIDIA driver older than 580 gets an "update your NVIDIA driver" message
   instead of a CUDA engine that cannot start, and an older card is no longer offered as
   `cuda:0` beside a newer one.
+- **CPU fallback when Direct3D 12 is missing.** Windows GPUs and drivers without Direct3D 12 (such as Fermi, Kepler without a D3D12 driver, or older AMD/Intel graphics) now recommend the CPU engine with a reason instead of offering DirectML.
 - **Face models with unclear rights are gone.** The two face-tuned HAT checkpoints (HAT-S Face and
   HAT-L Face) are no longer in the model library, are never downloaded and no longer pair with a
   stock HAT model, because we could not verify the rights to their weights. A copy you downloaded
