@@ -3,13 +3,18 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   describeTarget,
+  formatLimitSentence,
+  formatMaxEdge,
   MAX_EDGE,
+  parseTargetField,
   planTarget,
+  resultEdge,
   sizeNumber,
   targetBox,
   targetLabel,
   targetNameSuffix,
   targetOnlyResizes,
+  targetProblem,
   targetScaleUsed,
   type TargetBox,
 } from './targetSize';
@@ -183,5 +188,91 @@ describe('the words for a target', () => {
     expect(targetScaleUsed(plan(1000, 750, 3000), 2)).toEqual({ enlargedBy: 2, resize: 'up' });
     expect(targetScaleUsed(plan(1000, 750, 4000), 4)).toEqual({ enlargedBy: 4, resize: 'none' });
     expect(targetScaleUsed(plan(4000, 3000, 1000), 4)).toEqual({ enlargedBy: 1, resize: 'down' });
+  });
+});
+
+describe('the limit of an output format', () => {
+  it('WebP 16383, JPEG 65500, PNG 65535', () => {
+    expect(formatMaxEdge('webp')).toBe(16_383);
+    expect(formatMaxEdge('jpg')).toBe(65_500);
+    expect(formatMaxEdge('jpeg')).toBe(65_500);
+    expect(formatMaxEdge('JPG')).toBe(65_500);
+    for (const other of ['png', 'tif', 'heic', 'dng']) expect(formatMaxEdge(other)).toBe(MAX_EDGE);
+  });
+
+  it('says the limit with the format name', () => {
+    expect(formatLimitSentence('webp')).toBe(
+      'A WebP image holds at most 16383 pixels on a side. Choose a smaller size or another format.',
+    );
+    expect(formatLimitSentence('jpg')).toBe(
+      'A JPEG image holds at most 65500 pixels on a side. Choose a smaller size or another format.',
+    );
+  });
+
+  it('a long edge of 20000 is a problem for WebP and none for PNG', () => {
+    expect(targetProblem(longEdge(20_000), 'webp')).toBe(formatLimitSentence('webp'));
+    expect(targetProblem(longEdge(20_000), 'png')).toBeNull();
+    expect(targetProblem(longEdge(16_383), 'webp')).toBeNull();
+    expect(targetProblem({ kind: 'width', pixels: 65_500 }, 'jpg')).toBeNull();
+    expect(targetProblem({ kind: 'height', pixels: 65_535 }, 'jpg')).toBe(
+      formatLimitSentence('jpg'),
+    );
+  });
+
+  it('a print size is never a format problem without a photo', () => {
+    const sheet = print(100, 150, 'cm', 300);
+    expect(targetProblem(sheet, 'webp')).toBeNull();
+    // With a photo it is the sheet the photo is fitted into: 100 x 150 cm at 300 PPI is 11811 x 17717 px.
+    expect(targetProblem(sheet, 'webp', [4000, 6000])).toBe(formatLimitSentence('webp'));
+    expect(targetProblem(sheet, 'png', [4000, 6000])).toBeNull();
+    expect(targetProblem(print(20, 30, 'cm', 300), 'webp', [4000, 6000])).toBeNull();
+  });
+
+  it("gives the box's own reason first, as it is", () => {
+    expect(targetProblem(longEdge(0), 'webp')).toBe(targetBox(longEdge(0)));
+    expect(targetProblem(print(20, 30, 'cm', null), 'png')).toBe(
+      'A print size needs a PPI from 1 to 2400.',
+    );
+    expect(targetProblem(longEdge(70_000), 'png')).toBe(
+      `The size must be from 1 to ${MAX_EDGE} pixels.`,
+    );
+  });
+
+  it("with a photo, gives the photo's own reason when the size is too large for it", () => {
+    expect(targetProblem(longEdge(60_000), 'png', [2000, 1000])).toBe(
+      planTarget({ max_width: 60_000, max_height: 60_000 }, 2000, 1000),
+    );
+  });
+});
+
+describe('the result of a factor', () => {
+  it('4× of 6000 × 4000 is 24000', () => {
+    expect(resultEdge({ output_scale: 4 }, 6000, 4000)).toBe(24_000);
+    expect(resultEdge({ output_scale: 2 }, 4000, 6000)).toBe(12_000);
+    expect(resultEdge({ output_scale: 4 }, 6000, 4000, true)).toBe(6000);
+  });
+
+  it('follows a target size when one is set', () => {
+    expect(resultEdge({ output_scale: 4, target_size: longEdge(3000) }, 6000, 4000)).toBe(3000);
+    expect(resultEdge({ output_scale: 4, target_size: print(20, 30, 'cm', 300) }, 4000, 6000)).toBe(
+      3543,
+    );
+    // A target that makes no box leaves the factor's result.
+    expect(resultEdge({ output_scale: 3, target_size: longEdge(0) }, 1000, 500)).toBe(3000);
+  });
+});
+
+describe('a number typed in a size field', () => {
+  it('accepts 3000 and 20.5', () => {
+    expect(parseTargetField('3000')).toBe(3000);
+    expect(parseTargetField(' 20.5 ')).toBe(20.5);
+    expect(parseTargetField('20,5')).toBe(20.5);
+    expect(parseTargetField('0.25')).toBe(0.25);
+  });
+
+  it('refuses 0, 1e9 and text', () => {
+    for (const text of ['0', '1e9', '1000000000', 'abc', '', ' ', '12px', '-5', '1.234', '1..2']) {
+      expect(parseTargetField(text)).toBeNull();
+    }
   });
 });

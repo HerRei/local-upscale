@@ -196,3 +196,80 @@ export function targetScaleUsed(
   const resize = modelScale > plan.factor ? 'down' : modelScale < plan.factor ? 'up' : 'none';
   return { enlargedBy: modelScale, resize };
 }
+
+/**
+ * The largest side the writer of an output format stores, where it is below `MAX_EDGE`: the
+ * mirror of `format_max_edge` in `target_size.rs` (WebP 16383, JPEG 65500).
+ */
+export function formatMaxEdge(format: string): number {
+  switch (format.toLowerCase()) {
+    case 'webp':
+      return 16_383;
+    case 'jpg':
+    case 'jpeg':
+      return 65_500;
+    default:
+      return MAX_EDGE;
+  }
+}
+
+/** `A WebP image holds at most 16383 pixels on a side. Choose a smaller size or another format.` */
+export function formatLimitSentence(format: string): string {
+  const name = format.toLowerCase() === 'webp' ? 'WebP' : 'JPEG';
+  return `A ${name} image holds at most ${formatMaxEdge(format)} pixels on a side. Choose a smaller size or another format.`;
+}
+
+/**
+ * Why a setting cannot be used, or null: the box's own reason (`targetBox`), with a photo that
+ * photo's (`planTarget`), then the limit of the output `format`. A size in pixels ends on exactly
+ * that many pixels, so no photo fits it; a print size depends on the photo's shape and is judged
+ * only with `photo` (its pixels).
+ */
+export function targetProblem(
+  setting: TargetSizeSetting,
+  format: string,
+  photo?: readonly [number, number],
+): string | null {
+  const box = targetBox(setting);
+  if (typeof box === 'string') return box;
+  const limit = formatMaxEdge(format);
+  if (setting.kind !== 'print') {
+    if (photo) {
+      const plan = planTarget(box, photo[0], photo[1]);
+      if (typeof plan === 'string') return plan;
+    }
+    return (setting.pixels ?? 0) > limit ? formatLimitSentence(format) : null;
+  }
+  if (!photo) return null;
+  const plan = planTarget(box, photo[0], photo[1]);
+  if (typeof plan === 'string') return plan;
+  return Math.max(plan.width, plan.height) > limit ? formatLimitSentence(format) : null;
+}
+
+/**
+ * The long edge the result of a photo will have: the target size's when one is set and makes a
+ * box, else the photo's long edge times the factor (1 when restoring).
+ */
+export function resultEdge(
+  settings: { output_scale: number; target_size?: TargetSizeSetting | null },
+  width: number,
+  height: number,
+  restoring = false,
+): number {
+  if (settings.target_size) {
+    const box = targetBox(settings.target_size);
+    if (typeof box !== 'string') {
+      const plan = planTarget(box, width, height);
+      if (typeof plan !== 'string') return Math.max(plan.width, plan.height);
+    }
+  }
+  return Math.max(width, height) * (restoring ? 1 : settings.output_scale);
+}
+
+/** A number typed in a size field: whole or with up to two decimals, more than 0 and at most 100000. */
+export function parseTargetField(text: string): number | null {
+  const value = text.trim().replace(',', '.');
+  if (!/^\d+(\.\d{1,2})?$/.test(value)) return null;
+  const number = Number(value);
+  return number > 0 && number <= MAX_PRINT_SIDE ? number : null;
+}
