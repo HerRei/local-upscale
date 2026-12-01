@@ -266,8 +266,10 @@ files below the size limit, and verifies both statements of every entry (includi
 the updater public key over the local copies of the files. The engine manifest must
 list the engine parts the feed names, and `unpacked_size` must cover the engine. The engine
 inside the Mac app archive must be exactly the signed file list, by the rules the app reads
-it with ([The Mac engine from the app package](#the-mac-engine-from-the-app-package)), so no
-Mac update downloads its engine twice. All
+it with ([The Mac engine from the app package](#the-mac-engine-from-the-app-package)), and
+must be plain regular files with the same permission bits as the engine package's (the
+list has none, and the engine installs with those of the archive it comes from), so no Mac
+update downloads its engine twice. All
 files must be at the release's own GitHub download URL, or at the prefix named with
 `--host`. The channel of the Windows and Linux entries is `beta` for a version with
 a prerelease suffix and `stable` otherwise. Serve immutable files over HTTPS
@@ -370,13 +372,16 @@ downloads the app package, the engine manifest and the signed file list, not the
   the app package is read once more as a stream; its size, SHA-256 and signature are checked
   over the bytes read, and nothing counts unless they pass. The files under
   `<bundle>/Contents/Resources/engine/` must be exactly the signed list: the same paths,
-  sizes and SHA-256, none more or less. Only regular files and folders may be there: a link
-  of either kind (wherever it points), a special file, a name that repeats in any case or an
-  unsafe path is refused, and so are a second bundle and anything but a folder at the
+  sizes and SHA-256, none more or less. Only plain regular files and folders may be there: a
+  link of either kind (wherever it points), a special file, a contiguous or sparse entry
+  (including bsdtar's sparse form under a made-up name), a name that repeats in any case or
+  an unsafe path is refused, and so are a second bundle and anything but a folder at the
   bundle, `Contents`, `Resources` or `engine`. The list must pass the checks it passes for
   the parts (signed with the update key, naming this engine, host and protocol, describing
   the manifest), and the manifest's parts must be the ones the signed release statement
-  names. The size of the engine read is bounded by the list's.
+  names. The size of the engine read and the number of its files are bounded by the
+  list's. (The tar crate reads a GNU long-name or PAX header whole, with no limit to set;
+  only the signed archive's own size bounds it, and the archive is verified by then.)
 - **Fallback.** If anything differs, the update checks the room for the parts and downloads
   them as before (the size shown grows by them), and takes the parts for that engine id
   until LocalSR quits.
@@ -387,11 +392,15 @@ downloads the app package, the engine manifest and the signed file list, not the
   `stage_engine_with` checks the code files again and runs the handshake, and
   `StagedEngine::publish` swaps the engine in, exactly as for the parts. The same verified
   bytes then go to the Tauri updater.
-- **A failed copy.** If the copy fails before the handshake (a file differs, a full disk, a
-  write error), nothing is published, the staging folder is removed and the installed
-  engines and app stay as they were. The download is dropped from the install, the engine id
-  takes the parts until LocalSR quits, and Software Update offers the download again, which
-  fetches the parts (the app package is kept). A crash during the copy leaves only the
+- **A failed copy.** The folders of the copy are made one at a time and never through a
+  link, and the copy only creates new files (it never replaces one it wrote). If the copy
+  fails before the handshake, nothing is published, the staging folder is removed and the
+  installed engines and app stay as they were. If the app package does not hold the signed
+  engine (a file differs, an unusable layout or archive), the download is dropped from the
+  install, the engine id takes the parts until LocalSR quits, and Software Update offers the
+  download again, which fetches the parts (the app package is kept). A failure of the disk (a
+  full volume, a failed write or sync) only stops the update with its error: the package may
+  be fine, and the next attempt starts from it again. A crash during the copy leaves only the
   staging folder, which the next start removes. A failed handshake stops the update as it
   does for the parts.
 
@@ -537,11 +546,13 @@ lock, startup rollback after a crash, the Windows confirmation at the next start
 Mac engine from the app package (`app_archive_engine/tests.rs` and
 `updates/tests.rs`, `engine_from_app_archive`: taken when it is the listed engine; the parts
 for a changed, missing or extra file, a link, a strange layout, an app package that is not the
-signed one, a list that is not this release's, a full disk, a failed write and a crash at
-every file; the parts as before on every other edition). With
+signed one, a list that is not this release's, long (GNU and PAX) names, sparse and
+contiguous entries; no refusal for a full disk or a failed write, which stop the update, and
+a crash at every file; the parts as before on every other edition). With
 `LOCALSR_REAL_MAC_RELEASE` naming a folder with a published Mac app package, engine
 manifest and part, the ignored test `a_published_mac_app_archive_holds_its_engine_package`
-checks a real release. The production candidate test downloads a real signed archive through
+checks a real release (a release checklist step, run on the built folder before publishing:
+[Releasing](releasing.md)). The production candidate test downloads a real signed archive through
 the app's own downloader and checks that truncation and substituted content are
 rejected.
 

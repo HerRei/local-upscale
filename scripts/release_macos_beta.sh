@@ -102,8 +102,11 @@ UPDATE="$OUT/LocalSR-v$VERSION-macOS-arm64.app.tar.gz"
 rm -f "$UPDATE" "$UPDATE.sig"
 # macOS tar stores extended attributes as hidden AppleDouble "._" entries by default.
 # The updater strips the bundle name from every entry, so the top-level "._<app>" entry
-# became an empty path and unpacking failed (0.1.0/0.1.1). Write plain entries only.
-COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags -C "$OUT" -czf "$UPDATE" "$APP_NAME"
+# became an empty path and unpacking failed (0.1.0/0.1.1). Write plain entries only. For the
+# same reason bsdtar must not read sparse files as sparse: it would write such a file under a
+# made-up name ("GNUSparseFile.0/..."), which the app's engine reader (and Tauri's installer)
+# takes at its word.
+COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags --no-read-sparse -C "$OUT" -czf "$UPDATE" "$APP_NAME"
 python3 - "$UPDATE" "$APP_NAME" <<'PY'
 import sys, tarfile
 archive, app = sys.argv[1:]

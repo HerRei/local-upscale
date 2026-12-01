@@ -3725,6 +3725,77 @@ mod engine_from_app_archive {
         );
     }
 
+    /// Every file of an update lands in one folder, the app archive among them: a feed that
+    /// names the engine's file list (or its manifest) like the app archive would have the
+    /// verified list renamed over the archive. The contract is refused for it.
+    #[test]
+    fn a_feed_cannot_name_an_engine_file_like_the_app_archive_or_another_file() {
+        let release = matching_release();
+        let contract = |engine: EngineUpdate| ReleaseContract {
+            channel: "beta".into(),
+            backend: "mps".into(),
+            kind: "native".into(),
+            protocol: PROTOCOL_VERSION,
+            engine_id: ID.into(),
+            size: release.application.size,
+            unpacked_size: 1024,
+            sha256: release.application.sha256.clone(),
+            parts: Vec::new(),
+            statement_v2: String::new(),
+            statement_v2_signature: String::new(),
+            engine: Some(engine),
+        };
+        let config = mac_config("https://localsr.com/updates");
+        validate_contract(
+            &config,
+            "beta",
+            "1.2.3-beta",
+            &contract(release.engine.clone()),
+        )
+        .unwrap();
+        let mut renamed = Vec::new();
+        for name in [
+            APPLICATION.to_owned(),
+            release.engine.manifest.name.clone(),
+            release.engine.parts[0].name.clone(),
+        ] {
+            let mut engine = release.engine.clone();
+            engine.files.as_mut().unwrap().name = name.clone();
+            renamed.push(validate_contract(
+                &config,
+                "beta",
+                "1.2.3-beta",
+                &contract(engine),
+            ));
+        }
+        assert!(renamed.iter().all(|result| result.is_err()), "{renamed:?}");
+    }
+
+    /// What `install_checked` does when the archive does not hold the signed engine: the staged
+    /// update is dropped, the status offers the update again with the size of the parts as
+    /// well, and that engine id (and only it) takes the parts for the session.
+    #[test]
+    fn a_refusal_clears_the_staged_update_and_offers_the_parts_for_that_engine_only() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
+        let mac = mac_config("https://localsr.com/updates");
+        let release = matching_release();
+        *lock(&state.updates.staged).unwrap() = Some(root.path().join("downloads"));
+        let mut status = state.updates.status.lock().unwrap().clone();
+        status.stage = "installing".into();
+        fall_back_to_engine_package(&state, ID, 1000, Some(&release.engine), &mut status).unwrap();
+        assert!(lock(&state.updates.staged).unwrap().is_none());
+        assert_eq!(status.stage, "available");
+        let parts: u64 = release.engine.downloads().map(|file| file.size).sum();
+        assert_eq!(status.size, 1000 + parts);
+        assert_eq!(engine_source(&state, &mac, "mps", ID), EngineSource::Parts);
+        let other = engine_source(&state, &mac, "mps", "macos-arm64-mps-another");
+        assert_eq!(
+            other,
+            engine_source_for(std::env::consts::OS, &mac, "mps", false)
+        );
+    }
+
     /// A folder of the profile with an engine already installed and active, which every
     /// failed attempt must leave as it was.
     fn profile_with_engine() -> (tempfile::TempDir, PathBuf, PathBuf) {
@@ -3878,6 +3949,9 @@ mod engine_from_app_archive {
             ),
         ];
         for (case, release, setup, reason) in cases {
+            // A full disk is not the archive's fault: the update says so and does not switch
+            // the session to the larger download.
+            let mismatch = case != "a full disk";
             let (_root, next_root, downloads) = profile_with_engine();
             release.write(&downloads);
             setup();
@@ -3888,7 +3962,7 @@ mod engine_from_app_archive {
             crate::engine_payload::FREE_SPACE.with(|free| free.set(None));
             let error = prepared.err().unwrap().to_string();
             assert!(error.contains(reason), "{case}: {error}");
-            assert!(refused, "{case}");
+            assert_eq!(refused, mismatch, "{case}");
             assert_untouched(&next_root, case);
             let leftovers: Vec<_> = fs::read_dir(next_root.join("engines"))
                 .unwrap()
@@ -3913,7 +3987,8 @@ mod engine_from_app_archive {
         assert_untouched(&next_root, "handshake");
     }
 
-    /// A failed write at any step of the copy falls back like a mismatch; a crash there leaves
+    /// A failed write at any step of the copy stops the update without a refusal (the archive
+    /// may be fine; the next attempt copies again); a crash there leaves
     /// the installed engines as they were and only a staging folder, which the next start
     /// removes (`remove_abandoned_engine_staging`).
     #[test]
@@ -3948,7 +4023,8 @@ mod engine_from_app_archive {
             fault::arm(None);
             let error = prepared.err().unwrap().to_string();
             assert!(error.contains("injected failure"), "{index}: {error}");
-            assert!(refused, "{index}");
+            // A failed write is the disk's, not the archive's: no switch for the session.
+            assert!(!refused, "{index}");
             assert_untouched(&next_root, &format!("failure at {index}"));
             assert_eq!(fs::read_dir(next_root.join("engines")).unwrap().count(), 1);
         }

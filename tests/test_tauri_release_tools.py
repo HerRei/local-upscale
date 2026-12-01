@@ -349,6 +349,10 @@ def _link(engine: Path) -> None:
     (engine / "lib" / "model.bin").symlink_to("../localsr-worker")
 
 
+def _make_executable(engine: Path) -> None:
+    (engine / "localsr-worker").chmod(0o755)
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -356,8 +360,9 @@ def _link(engine: Path) -> None:
         (_change("lib/model.bin", None), "not the engine"),
         (_change("lib/extra.dylib", b"extra"), "not the engine"),
         (_link, "link or special file"),
+        (_make_executable, "other file modes"),
     ],
-    ids=["changed", "missing", "extra", "link"],
+    ids=["changed", "missing", "extra", "link", "mode"],
 )
 def test_the_feed_check_refuses_a_mac_app_archive_whose_engine_is_not_the_listed_one(
     tmp_path: Path, change: Callable[[Path], None], message: str
@@ -378,13 +383,17 @@ def test_the_feed_check_reads_the_mac_app_archives_engine_as_the_app_does(tmp_pa
     engine = fake_engine(tmp_path / "engine", "localsr-worker")
     archive = tmp_path / "app.tar.gz"
     write_app_archive(archive, engine)
-    assert verify_prepared.app_archive_engine(archive) == [
+    assert [file[:3] for file in verify_prepared.app_archive_engine(archive)] == [
         (
             "lib/model.bin",
             2048,
             hashlib.sha256(bytes(range(256)) * 8).hexdigest(),
         ),
         ("localsr-worker", 6, hashlib.sha256(b"worker").hexdigest()),
+    ]
+    assert [file[3] for file in verify_prepared.app_archive_engine(archive)] == [
+        (engine / "lib" / "model.bin").stat().st_mode & 0o777,
+        (engine / "localsr-worker").stat().st_mode & 0o777,
     ]
 
     def written(add: Callable[[tarfile.TarFile], None]) -> Path:
@@ -420,6 +429,63 @@ def test_the_feed_check_reads_the_mac_app_archives_engine_as_the_app_does(tmp_pa
     ]:
         with pytest.raises(ValueError, match=message):
             verify_prepared.app_archive_engine(written(add))
+
+
+def _app_archive_with(tmp_path: Path, add: Callable[[tarfile.TarFile], None]) -> Path:
+    engine = fake_engine(tmp_path / "engine", "localsr-worker")
+    path = tmp_path / "other.tar.gz"
+    with tarfile.open(path, "w:gz") as tar:
+        tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
+        add(tar)
+    return path
+
+
+def _typed_entry(kind: bytes) -> Callable[[tarfile.TarFile], None]:
+    def add(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/lib/other.bin")
+        info.type = kind
+        info.size = 4
+        tar.addfile(info, io.BytesIO(b"data"))
+
+    return add
+
+
+def _pax_sparse_entry(tar: tarfile.TarFile) -> None:
+    """What bsdtar writes for a sparse file by default (`--read-sparse`): a regular entry
+    under a made-up name, whose PAX header gives the real name and the sparse map. Python
+    decodes it to the real file; the app (tar crate) reads it under the made-up name."""
+    prefix = "LocalSR.app/Contents/Resources/engine"
+    info = tarfile.TarInfo(f"{prefix}/GNUSparseFile.0/sparse.bin")
+    info.pax_headers = {
+        "GNU.sparse.major": "1",
+        "GNU.sparse.minor": "0",
+        "GNU.sparse.name": f"{prefix}/lib/sparse.bin",
+        "GNU.sparse.realsize": "4",
+    }
+    body = b"1\n0\n4\n".ljust(512, b"\0") + b"data"
+    info.size = len(body)
+    tar.addfile(info, io.BytesIO(body))
+
+
+@pytest.mark.parametrize(
+    "add",
+    [_typed_entry(tarfile.CONTTYPE), _typed_entry(tarfile.GNUTYPE_SPARSE), _pax_sparse_entry],
+    ids=["contiguous", "gnu-sparse", "pax-sparse"],
+)
+def test_the_feed_check_refuses_sparse_and_contiguous_engine_entries_as_the_app_does(
+    tmp_path: Path, add: Callable[[tarfile.TarFile], None]
+) -> None:
+    """The app reads only plain regular files; Python's tarfile also takes these, so the
+    gate would pass an archive from which every Mac update then downloads the engine twice."""
+    with pytest.raises(ValueError, match="sparse or contiguous"):
+        verify_prepared.app_archive_engine(_app_archive_with(tmp_path, add))
+
+
+def test_the_release_script_writes_the_app_archive_without_sparse_entries() -> None:
+    """bsdtar reads sparse files as sparse by default and writes them under a made-up name."""
+    script = (ROOT / "scripts" / "release_macos_beta.sh").read_text()
+    archives = [line for line in script.splitlines() if '-czf "$UPDATE"' in line]
+    assert archives and all("--no-read-sparse" in line for line in archives)
 
 
 @pytest.mark.parametrize("tag", ["v0.3.0-beta", *load_script("upgrade_check").OLDER_RELEASES])

@@ -31,6 +31,18 @@ pub(crate) enum Entry {
     Fifo(String),
     /// A file whose stored name is exactly these bytes, unchecked (`../x`).
     RawName(Vec<u8>, Vec<u8>),
+    /// An entry of another type (contiguous, GNU sparse), with data.
+    Typed(String, tar::EntryType, Vec<u8>),
+    /// A file whose name is given in a PAX header, as bsdtar does for a name over 100
+    /// characters (the header itself holds a placeholder).
+    PaxFile(String, Vec<u8>, u32),
+    /// A sparse file as bsdtar writes it by default: a regular entry under a made-up name
+    /// whose PAX header carries the real name and the sparse map (GNU sparse 1.0).
+    PaxSparse {
+        made_up: String,
+        real: String,
+        data: Vec<u8>,
+    },
 }
 
 /// A file of the engine: its path in the engine, its bytes and its mode.
@@ -134,6 +146,53 @@ pub(crate) fn tar_gz(entries: &[Entry]) -> Vec<u8> {
                 header.set_size(0);
                 archive
                     .append_data(&mut header, path, std::io::empty())
+                    .unwrap();
+            }
+            Entry::Typed(path, kind, data) => {
+                header.set_entry_type(*kind);
+                if *kind == tar::EntryType::GNUSparse {
+                    header
+                        .as_gnu_mut()
+                        .unwrap()
+                        .set_real_size(data.len() as u64);
+                }
+                header.set_mode(0o644);
+                header.set_size(data.len() as u64);
+                archive
+                    .append_data(&mut header, path, data.as_slice())
+                    .unwrap();
+            }
+            Entry::PaxFile(path, data, mode) => {
+                archive
+                    .append_pax_extensions([("path", path.as_bytes())])
+                    .unwrap();
+                header.set_mode(*mode);
+                header.set_size(data.len() as u64);
+                archive
+                    .append_data(&mut header, "pax-placeholder", data.as_slice())
+                    .unwrap();
+            }
+            Entry::PaxSparse {
+                made_up,
+                real,
+                data,
+            } => {
+                let mut body = format!("1\n0\n{}\n", data.len()).into_bytes();
+                body.resize(512, 0);
+                body.extend_from_slice(data);
+                let size = data.len().to_string();
+                archive
+                    .append_pax_extensions([
+                        ("GNU.sparse.major", b"1".as_slice()),
+                        ("GNU.sparse.minor", b"0"),
+                        ("GNU.sparse.name", real.as_bytes()),
+                        ("GNU.sparse.realsize", size.as_bytes()),
+                    ])
+                    .unwrap();
+                header.set_mode(0o644);
+                header.set_size(body.len() as u64);
+                archive
+                    .append_data(&mut header, made_up, body.as_slice())
                     .unwrap();
             }
             Entry::RawName(name, data) => {

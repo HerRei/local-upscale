@@ -146,6 +146,20 @@ macOS build, from the workflow runs at the same commit:
    --files build/release-<version>/platforms` must pass: one entry per release
    target except the .deb, with its backend, kind, protocol, engine id and engine package, and every
    statement and signature verified against the public key over the local files.
+   The gate reads the Mac app archive with Python's `tarfile`; the app reads it with the tar
+   crate. Run the app's own reader on the built archive as well, in a folder with links to the
+   three files it needs (about ten minutes the first time, for the build):
+   ```
+   mkdir build/release-<version>/app-reader
+   ln -s ../LocalSR-v<version>-macOS-arm64.app.tar.gz ../engine/*.engine-payload.json \
+     ../engine/*.engine.tar.gz.part-0001 build/release-<version>/app-reader/
+   LOCALSR_REAL_MAC_RELEASE=$PWD/build/release-<version>/app-reader cargo test \
+     --manifest-path desktop/src-tauri/Cargo.toml --lib \
+     a_published_mac_app_archive_holds_its_engine_package -- --ignored --nocapture
+   ```
+   It must pass (`check` and `unpack` accept the archive's engine). If it fails while the gate
+   passes, the two readers disagree: fix the gate before releasing, or every Mac update
+   downloads the engine twice.
 5. Attach the packages, their parts and engine packages from the same runs
    (`release_tag`, or `attach-release-assets.yml`; the engine file lists are among
    them), and upload the printed `.sig` files from the Mac to the release. The signatures cover the exact files of those

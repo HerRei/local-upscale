@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import gzip
 import hashlib
 import json
 import re
@@ -27,6 +28,7 @@ from prepare_engine_payload import (
     BACKENDS,
     LEGACY_PART_FIELDS,
     LEGACY_UPDATE_FIELDS,
+    _JoinedParts,
     engine_files_document,
     inspect_payload,
     legacy_update_manifest,
@@ -454,12 +456,13 @@ def _engine_file_list(
 ENGINE_IN_APP = ("Contents", "Resources", "engine")
 
 
-def app_archive_engine(archive: Path) -> list[tuple[str, int, str]]:
+def app_archive_engine(archive: Path) -> list[tuple[str, int, str, int]]:
     """The engine in a Mac app archive, read by the app's rules
-    (``desktop/src-tauri/src/app_archive_engine.rs``): path, size and SHA-256 of every regular
-    file under ``<bundle>/Contents/Resources/engine``, sorted by path. Raises ValueError for
-    what the app refuses there: a second bundle, an unsafe path, anything but a folder above
-    the engine, a link or special file in it, and a name that repeats in any case."""
+    (``desktop/src-tauri/src/app_archive_engine.rs``): path, size, SHA-256 and permission bits
+    of every file under ``<bundle>/Contents/Resources/engine``, sorted by path. Raises
+    ValueError for what the app refuses there: a second bundle, an unsafe path, anything but
+    a folder above the engine, anything but a plain regular file in it (no link, special
+    file, contiguous or sparse entry of any kind) and a name that repeats in any case."""
     bundle = None
     seen: set[str] = set()
     found = []
@@ -490,9 +493,13 @@ def app_archive_engine(archive: Path) -> list[tuple[str, int, str]]:
             if relative.lower() in seen:
                 raise ValueError(f"the app archive names an engine file twice: {relative}")
             seen.add(relative.lower())
-            if not member.isreg():
+            # The app reads only a plain regular file (type 0 or NUL). Python's isreg() also
+            # takes contiguous ("7") and GNU sparse ("S") entries, and decodes PAX sparse
+            # files back to their real name, which the app (tar crate) does not.
+            if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE) or member.issparse():
                 raise ValueError(
-                    f"the app archive's engine holds a link or special file: {relative}"
+                    "the app archive's engine holds a link or special file, or a sparse or "
+                    f"contiguous entry: {relative}"
                 )
             digest = hashlib.sha256()
             size = 0
@@ -500,14 +507,31 @@ def app_archive_engine(archive: Path) -> list[tuple[str, int, str]]:
             while chunk := data.read(4 * 1024 * 1024):
                 digest.update(chunk)
                 size += len(chunk)
-            found.append((relative, size, digest.hexdigest()))
+            found.append((relative, size, digest.hexdigest(), member.mode & 0o777))
     return sorted(found)
 
 
-def _app_archive_engine(key: str, archive: Path, list_path: Path) -> None:
+def engine_package_modes(manifest: dict, parts_folder: Path) -> dict[str, int]:
+    """The permission bits of every file the engine package unpacks (``parts_folder`` holds
+    its parts, which ``inspect_payload`` has already checked)."""
+    modes = {}
+    joined = _JoinedParts([parts_folder / part["filename"] for part in manifest["parts"]])
+    with (
+        gzip.GzipFile(fileobj=joined, mode="rb") as decoded,
+        tarfile.open(fileobj=decoded, mode="r|") as archive,
+    ):
+        for member in archive:
+            modes[member.name] = member.mode & 0o777
+    return modes
+
+
+def _app_archive_engine(key: str, archive: Path, list_path: Path, modes: dict[str, int]) -> None:
     """The Mac update takes its engine from the app archive when it is exactly the listed
     one (step 0 of docs/design/delta-updates.md); otherwise every Mac update downloads the
-    engine package again, which works but costs about 500 MB, so a release must not."""
+    engine package again, which works but costs about 500 MB, so a release must not.
+    The signed list has no permission bits, so they are compared with the engine package's:
+    the engine installs with the modes of whichever archive it comes from, and a worker
+    that starts from one and not the other would never fall back."""
     listed = sorted(
         (file["path"], file["size"], file["sha256"])
         for file in json.loads(list_path.read_bytes())["files"]
@@ -516,11 +540,17 @@ def _app_archive_engine(key: str, archive: Path, list_path: Path) -> None:
         found = app_archive_engine(archive)
     except (ValueError, tarfile.TarError, OSError, EOFError) as error:
         raise ValueError(f"{key}: the app archive's engine cannot be read: {error}") from error
-    if found != listed:
-        differing = sorted(set(found) ^ set(listed))[:3]
+    if [file[:3] for file in found] != listed:
+        differing = sorted(set(file[:3] for file in found) ^ set(listed))[:3]
         raise ValueError(
             f"{key}: the engine in {archive.name} is not the engine its file list names "
             f"(first differences: {differing})"
+        )
+    different = sorted(path for path, *_, mode in found if modes.get(path) != mode)
+    if different:
+        raise ValueError(
+            f"{key}: the engine in {archive.name} has other file modes than the engine package "
+            f"(first differences: {different[:3]})"
         )
 
 
@@ -649,7 +679,15 @@ def verify_feed(
         for item in [*(parts or []), engine["manifest"], *engine_parts, engine["files"]]:
             _signed_file(item, [local(item["name"])], public_key, f"{key}: {item['name']}")
         if target["platform"] == "macos":
-            _app_archive_engine(key, local(name), local(files["engine_files"]))
+            _app_archive_engine(
+                key,
+                local(name),
+                local(files["engine_files"]),
+                engine_package_modes(
+                    json.loads(local(files["engine_manifest"]).read_bytes()),
+                    local(engine_parts[0]["name"]).parent,
+                ),
+            )
 
 
 def main() -> int:

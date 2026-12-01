@@ -118,7 +118,7 @@ fn an_app_archive_engine_that_differs_from_its_list_is_refused() {
             "an empty file more",
             app_entries(&with_file("_internal/extra.dylib", b"")),
             engine_files(),
-            "differs from its signed file list (not on the list: _internal/extra.dylib)",
+            "more files than its file list",
         ),
         // Reading stops once the engine is larger than its list.
         (
@@ -139,6 +139,163 @@ fn an_app_archive_engine_that_differs_from_its_list_is_refused() {
             "{case}: {error}"
         );
     }
+}
+
+/// An engine folder cannot hold more files than the list names, however small: the check
+/// stops at the first one more instead of hashing and noting every entry of a huge archive.
+#[test]
+fn the_check_stops_at_the_first_file_beyond_the_list() {
+    let mut files = engine_files();
+    files.extend((0..200).map(|index| (format!("_internal/empty/{index}"), Vec::new(), 0o644)));
+    let release = release(&app_entries(&files), &engine_files());
+    let error = check_release(&release).unwrap_err().to_string();
+    assert!(error.contains("more files than its file list"), "{error}");
+}
+
+/// Names over 100 bytes (every real engine has some) come in GNU long-name or PAX headers; the
+/// engine read from either is the listed one, and the copy writes the full names.
+#[test]
+fn long_names_in_gnu_and_pax_headers_are_read_as_their_full_names() {
+    let long = format!("_internal/{}/{}.dat", "d".repeat(60), "f".repeat(80));
+    assert!(in_engine(&long).len() > 150);
+    let mut files = engine_files();
+    files.push((long.clone(), b"long".to_vec(), 0o644));
+    let gnu = app_entries(&files);
+    let pax: Vec<Entry> = gnu
+        .iter()
+        .cloned()
+        .map(|entry| match entry {
+            Entry::File(path, data, mode) if path == in_engine(&long) => {
+                Entry::PaxFile(path, data, mode)
+            }
+            entry => entry,
+        })
+        .collect();
+    assert!(pax.iter().any(|entry| matches!(entry, Entry::PaxFile(..))));
+    for (kind, app) in [("gnu", gnu), ("pax", pax)] {
+        let release = release(&app, &files);
+        check_release(&release).unwrap_or_else(|error| panic!("{kind}: {error}"));
+        let (directory, unpacked) = unpack_release(&release);
+        let (unpacked, list) = unpacked.unwrap_or_else(|error| panic!("{kind}: {error}"));
+        assert_eq!(unpacked, list.files, "{kind}");
+        let copy = directory.path().join("staging/engine").join(&long);
+        assert_eq!(fs::read(copy).unwrap(), b"long", "{kind}");
+    }
+}
+
+/// The app reads only plain regular files. A sparse file bsdtar wrote under its made-up name,
+/// and the old GNU sparse and contiguous types, are refused by the check and the install.
+#[test]
+fn sparse_and_contiguous_entries_in_the_app_archive_engine_are_refused() {
+    let mut files = engine_files();
+    files.push(("_internal/sparse.bin".into(), b"data".to_vec(), 0o644));
+    let others = app_entries(&engine_files());
+    let cases = [
+        (
+            "contiguous",
+            Entry::Typed(
+                in_engine("_internal/sparse.bin"),
+                tar::EntryType::Continuous,
+                b"data".to_vec(),
+            ),
+            "link or a special file",
+        ),
+        (
+            "gnu sparse",
+            Entry::Typed(
+                in_engine("_internal/sparse.bin"),
+                tar::EntryType::GNUSparse,
+                b"data".to_vec(),
+            ),
+            // The reader finds the sparse map missing or wrong and says so.
+            "cannot be read as an archive",
+        ),
+        (
+            "pax sparse",
+            Entry::PaxSparse {
+                made_up: in_engine("GNUSparseFile.0/sparse.bin"),
+                real: in_engine("_internal/sparse.bin"),
+                data: b"data".to_vec(),
+            },
+            "differs from its signed file list",
+        ),
+    ];
+    for (case, entry, reason) in cases {
+        let mut app = others.clone();
+        app.push(entry);
+        let release = release(&app, &files);
+        let error = check_release(&release).unwrap_err().to_string();
+        assert!(
+            error.contains(reason) || error.contains("larger than"),
+            "{case}: {error}"
+        );
+        let (_directory, unpacked) = unpack_release(&release);
+        let error = unpacked.err().unwrap().to_string();
+        assert!(
+            error.contains(reason) || error.contains("exceeds its manifest"),
+            "{case}: {error}"
+        );
+    }
+}
+
+/// Folders of the copy are made one at a time and never through a link, as the parts path
+/// (`unpack_in`) checks: a link planted in the staging folder cannot redirect a write.
+#[cfg(unix)]
+#[test]
+fn the_copy_does_not_follow_a_link_planted_in_the_staging_folder() {
+    let directory = tempfile::tempdir().unwrap();
+    let engine = directory.path().join("engine");
+    let outside = directory.path().join("outside");
+    fs::create_dir(&engine).unwrap();
+    fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, engine.join("_internal")).unwrap();
+    let mut folders = HashSet::new();
+    let result = new_file(&engine, "_internal/data/weights.json", &mut folders);
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+
+    // A link that is the engine folder itself, or deeper down, is no better.
+    let moved = directory.path().join("moved");
+    fs::rename(&engine, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &engine).unwrap();
+    assert!(new_file(&engine, "_internal/x", &mut HashSet::new()).is_err());
+    assert_eq!(fs::read_dir(&moved).unwrap().count(), 1);
+    fs::remove_file(&engine).unwrap();
+    fs::create_dir(&engine).unwrap();
+    fs::create_dir(engine.join("a")).unwrap();
+    std::os::unix::fs::symlink(&outside, engine.join("a/b")).unwrap();
+    assert!(new_file(&engine, "a/b/c/d", &mut HashSet::new()).is_err());
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+
+    // Real folders, new or there already, work as before and are noted for the sync.
+    let mut folders = HashSet::new();
+    let path = new_file(&engine, "a/c/d/file", &mut folders).unwrap();
+    assert_eq!(path, engine.join("a/c/d/file"));
+    assert!(folders.contains(&engine.join("a/c/d")) && folders.contains(&engine.join("a/c")));
+    assert!(new_file(&engine, "a/c/other", &mut folders).is_ok());
+}
+
+/// Two names one volume holds as one file (here the composed and decomposed forms of an
+/// accent, as APFS does) must never replace a file already copied and hashed: the copy only
+/// creates new files.
+#[test]
+fn a_name_the_volume_holds_as_an_earlier_name_is_refused_not_replaced() {
+    let composed = "_internal/caf\u{e9}.txt";
+    let decomposed = "_internal/cafe\u{301}.txt";
+    let probe = tempfile::tempdir().unwrap();
+    fs::create_dir_all(probe.path().join("_internal")).unwrap();
+    fs::write(probe.path().join(composed), b"").unwrap();
+    if !probe.path().join(decomposed).exists() {
+        eprintln!("skipped: this volume keeps the two forms apart");
+        return;
+    }
+    let mut files = engine_files();
+    files.push((composed.into(), b"first".to_vec(), 0o644));
+    files.push((decomposed.into(), b"second".to_vec(), 0o644));
+    let release = release(&app_entries(&files), &files);
+    check_release(&release).unwrap();
+    let (_directory, unpacked) = unpack_release(&release);
+    assert!(unpacked.is_err(), "the second name replaced the first");
 }
 
 /// A link in the engine folder is refused, wherever it points: the one that leaves the
@@ -217,10 +374,14 @@ fn an_app_archive_with_a_strange_layout_is_refused() {
         (second_bundle, "more than one bundle"),
         (linked_folder, "not a plain folder"),
     ] {
-        let error = check_release(&release(&app, &engine_files()))
-            .unwrap_err()
-            .to_string();
+        let release = release(&app, &engine_files());
+        let error = check_release(&release).unwrap_err().to_string();
         assert!(error.contains(reason), "{reason}: {error}");
+        // The install is the side that grants trust, so it refuses each one itself.
+        let (directory, unpacked) = unpack_release(&release);
+        let error = unpacked.err().unwrap().to_string();
+        assert!(error.contains(reason), "{reason}: {error}");
+        drop(directory);
     }
 }
 
@@ -339,6 +500,26 @@ fn the_app_archive_engine_is_held_only_against_this_releases_signed_list() {
         assert!(unpacked.is_err(), "{case}");
     }
     check_release(&release).unwrap();
+}
+
+/// No part is downloaded, so nothing else ties the list to this release: a list of another
+/// build of the same engine (same id, other parts) has a manifest of its own, which the
+/// signature and `describes` accept, so only the release statement's parts refuse it.
+#[test]
+fn a_manifest_whose_parts_are_not_the_statements_is_refused_for_that_reason() {
+    let mut release = matching_release();
+    release.engine.parts[0].sha256 = "0".repeat(64);
+    let error = check_release(&release).unwrap_err().to_string();
+    assert!(
+        error.contains("does not list the engine parts of this release"),
+        "{error}"
+    );
+    let (_directory, unpacked) = unpack_release(&release);
+    let error = unpacked.err().unwrap().to_string();
+    assert!(
+        error.contains("does not list the engine parts of this release"),
+        "{error}"
+    );
 }
 
 /// The copy needs room for the whole engine first; with less, nothing is written.

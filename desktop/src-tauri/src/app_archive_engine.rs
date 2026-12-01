@@ -25,7 +25,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     engine_files::EngineFileList,
     engine_payload::{self, InstalledEngineFile, ParsedManifest},
-    error::AppResult,
+    error::{AppError, AppResult},
     update_storage,
     updates::{self, invalid, DownloadFile, EngineUpdate, UnpackedEngine},
 };
@@ -75,6 +75,13 @@ pub(crate) fn check(
             .checked_add(entry.size())
             .filter(|read| *read <= listed_bytes)
             .ok_or_else(|| invalid("The app archive's engine is larger than its file list"))?;
+        // Nor more files, however small: an archive of empty files would otherwise be noted
+        // and held name by name without end.
+        if files.len() >= list.files.len() {
+            return Err(invalid(
+                "The app archive's engine holds more files than its file list",
+            ));
+        }
         files.insert(relative.to_owned(), engine_payload::sha256_reader(entry)?);
         Ok(())
     })?;
@@ -111,15 +118,21 @@ pub(crate) fn unpack(
         .parent()
         .ok_or_else(|| invalid("The engine folder has no parent"))?;
     if engine_payload::free_space(parent)? < manifest.unpacked_bytes.saturating_add(SPACE_MARGIN) {
-        return Err(invalid(
+        // The disk's fault, not the archive's: see `is_mismatch`.
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
             "Not enough free disk space to copy the engine from the app package",
-        ));
+        )
+        .into());
     }
     fs::create_dir(engine_dir)?;
     let mut folders = HashSet::from([engine_dir.to_path_buf()]);
     let mut files = Vec::new();
     let mut written = 0u64;
     let mut archive = tar::Archive::new(GzDecoder::new(bytes));
+    // Only ever new files: the unpacking must never delete one it wrote (two names that the
+    // volume holds as one, such as the composed and decomposed forms of an accent on APFS).
+    archive.set_overwrite(false);
     walk(&mut archive, &AtomicBool::new(false), |relative, entry| {
         // Never more than the manifest, whose size the free space was checked for.
         written = written
@@ -148,6 +161,16 @@ pub(crate) fn unpack(
     files.sort_by(|a, b| a.path.cmp(&b.path));
     require_list(&files, &list)?;
     Ok((files, list))
+}
+
+/// Whether `error`, from `unpack` or from the checks after it, says that the app archive
+/// does not hold the signed engine (a difference from the list or the manifest, an unusable
+/// layout or archive), which the parts would not share: the update then takes the parts for
+/// the session. A failure of the disk (a full volume, a failed write, a failed sync) is an
+/// `Io` error and says nothing of the archive; so the update stops and the next attempt starts
+/// from the archive again. A name that already exists is an archive problem, not the disk's.
+pub(crate) fn is_mismatch(error: &AppError) -> bool {
+    !matches!(error, AppError::Io(io) if io.kind() != io::ErrorKind::AlreadyExists)
 }
 
 /// The new engine's verified manifest and signed file list, as every engine install reads
@@ -209,25 +232,42 @@ fn require_list(found: &[InstalledEngineFile], list: &EngineFileList) -> AppResu
     })
 }
 
-/// A new file `relative` in `engine_dir`, with its folders, which are noted for the sync.
+/// A new file `relative` in `engine_dir`, with its folders, which are noted for the sync. The
+/// folders are made one at a time and each must be a real folder, never a link (as the parts
+/// path's `unpack_in` checks that the parent lies inside the destination): a link planted in
+/// the staging folder would otherwise take the write anywhere.
 fn new_file(
     engine_dir: &Path,
     relative: &str,
     folders: &mut HashSet<std::path::PathBuf>,
 ) -> AppResult<std::path::PathBuf> {
     let destination = engine_dir.join(relative);
-    let folder = destination
+    let names = Path::new(relative)
         .parent()
         .ok_or_else(|| invalid("An engine file has no folder"))?;
-    fs::create_dir_all(folder)?;
-    let mut folder = Some(folder);
-    while let Some(path) = folder.filter(|path| path.starts_with(engine_dir)) {
-        if !folders.insert(path.to_path_buf()) {
-            break;
-        }
-        folder = path.parent();
+    let mut folder = engine_dir.to_path_buf();
+    plain_folder(&folder, false)?;
+    for name in names.components() {
+        folder.push(name);
+        plain_folder(&folder, true)?;
+        folders.insert(folder.clone());
     }
     Ok(destination)
+}
+
+/// `folder` is a real folder (no link), made if it is missing and `create` is set.
+fn plain_folder(folder: &Path, create: bool) -> AppResult<()> {
+    match fs::symlink_metadata(folder) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(_) => Err(invalid(
+            "The engine folder being written holds a link or a file where a folder belongs",
+        )),
+        Err(error) if create && error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(folder)?;
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// A file just written: synced, then hashed where it lies.
@@ -309,17 +349,17 @@ fn walk<R: Read>(
 ) -> AppResult<()> {
     let mut bundle = None;
     let mut names = HashSet::new();
-    for entry in archive.entries()? {
+    for entry in archive.entries().map_err(unreadable)? {
         if cancel.load(Ordering::SeqCst) {
             return Err(invalid(CANCELLED));
         }
-        let mut entry = entry?;
+        let mut entry = entry.map_err(unreadable)?;
         let kind = entry.header().entry_type();
         // A global pax header describes the archive, not a file.
         if kind.is_pax_global_extensions() {
             continue;
         }
-        let path = entry.path()?.into_owned();
+        let path = entry.path().map_err(unreadable)?.into_owned();
         let relative = match place(&path, &mut bundle)? {
             Place::App => continue,
             Place::Above if kind.is_dir() => continue,
@@ -346,6 +386,14 @@ fn walk<R: Read>(
         file(&relative, &mut entry)?;
     }
     Ok(())
+}
+
+/// A tar header the reader cannot make sense of is the archive's layout, whatever the reader
+/// calls it (`is_mismatch`).
+fn unreadable(error: io::Error) -> AppError {
+    invalid(format!(
+        "The app archive cannot be read as an archive: {error}"
+    ))
 }
 
 /// The downloaded archive, hashed and checked against its signature as it is read.

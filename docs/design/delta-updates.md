@@ -504,10 +504,12 @@ read by `verified_engine_list`, which the parts path now shares. As planned, onl
 files and folders are taken: every link in the engine folder is refused, wherever it points
 (the Tauri bundler copies the engine into the app following links, and w/070-pkgdedupe
 collapses PyInstaller's links into real files, so a release holds none; if one ever did, the
-update takes the parts). One addition: a copy that fails at install before the handshake
-(a full disk, a write error) falls back too: nothing is published, the engine id takes the
-parts until LocalSR quits, and Software Update offers the download again, which fetches
-them. The release gate checks the archive by the same rules
+update takes the parts). One addition: an archive whose engine turns out at install not to be the
+signed one (a difference found before the handshake) falls back too: nothing is published,
+the engine id takes the parts until LocalSR quits, and Software Update offers the download
+again, which fetches them. A failure of the disk (a full volume, a write or sync error) does
+not: it only stops the update (`app_archive_engine::is_mismatch`), so freeing space does not
+leave the session on the larger download. The release gate checks the archive by the same rules
 (`verify_prepared_release.app_archive_engine`).
 
 Measured with this code on the published 0.6.4 Mac release (app archive, engine manifest
@@ -567,7 +569,38 @@ with step 0, and why each is refused:
    go to Tauri.
 10. **Forcing the slow path or a loop.** Any mismatch, withheld file or error only costs the
     parts download, as before; one refusal per engine id lasts the session, so there is no
-    loop. Withholding every update (freeze) is out of scope, as today.
+    loop. Only a mismatch of the archive with the signed list or an unusable layout counts as
+    a refusal; a full disk or a failed write does not. Withholding every update (freeze) is
+    out of scope, as today.
+11. **Parser differences between the release gate and the app** (security review, 2026-12-01).
+    The gate reads the archive with Python's `tarfile`, the app with the tar crate. Python's
+    `isreg()` takes contiguous and GNU sparse entries, and decodes bsdtar's sparse form (a
+    regular entry under a made-up `GNUSparseFile.0/` name with a PAX map) back to the real
+    name; the crate does neither. A sparse engine file would pass the gate, and every Mac
+    update would then download the engine twice. Now: `release_macos_beta.sh` writes the
+    archive with `--no-read-sparse` (the only archive the app parses that a script builds
+    with `tar`; the engine package is written by Python's `tarfile`, which writes none), the
+    gate accepts only plain regular, non-sparse entries, and the app's own reader can be run
+    on the built folder (the ignored test, a release checklist step: `docs/releasing.md`;
+    not a script step, since it builds the app's Rust and the release script cannot be
+    exercised in a test).
+    The gate also compares each engine file's permission bits with the engine package's,
+    because the signed list has none and the engine takes those of the archive it is
+    unpacked from: a worker or helper with another mode in one archive would fail the
+    handshake in every session and never fall back.
+12. **Parity of the copy with the parts path.** Folders are made one at a time and each must
+    be a real folder (a link planted in the staging folder by a process of the same user
+    cannot redirect a write; `unpack_in` checks the same for the parts), and the archive is
+    read with `set_overwrite(false)`, so two names that APFS holds as one (a composed and a
+    decomposed accent, which the case-folding check does not see) cannot make the second
+    entry delete the first after it was hashed. The parts path had the same gap and has the
+    same one-line fix.
+13. **Unbounded reads in the download check.** The check stops at the first file beyond the
+    list's count (an archive of empty files no longer grows the table without end). The tar
+    crate reads GNU long-name and PAX headers whole and has no limit to set, so a huge header
+    in an archive swapped on disk by a process of the same user between the download and the
+    check could still use memory; the archive was verified by the download just before, so no
+    network attacker reaches this, and the install reads only the verified `Vec`.
 
 What the reviewers should check in particular: the nine points under
 [What the safety review must check](#what-the-safety-review-must-check) that apply to step 0

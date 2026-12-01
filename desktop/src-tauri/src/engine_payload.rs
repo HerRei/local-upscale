@@ -453,6 +453,9 @@ fn install_parts(
             current: None,
         };
         let mut archive = tar::Archive::new(GzDecoder::new(reader));
+        // Only new files: an entry must never delete a file already unpacked and hashed
+        // (two names the volume holds as one, such as an accent composed and decomposed).
+        archive.set_overwrite(false);
         let mut count = 0u64;
         let mut bytes = 0u64;
         let mut paths = HashSet::new();

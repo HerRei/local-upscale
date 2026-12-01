@@ -2969,6 +2969,25 @@ fn refuse_app_archive(state: &AppState, id: &str) {
     }
 }
 
+/// After an install found that the app archive does not hold the signed engine: nothing was
+/// published; the engine id takes the parts for the session, the staged update is dropped (the
+/// next download fetches the parts; the verified app package is kept), and `status` says an
+/// update is available again with the size of everything it then downloads.
+fn fall_back_to_engine_package(
+    state: &AppState,
+    engine_id: &str,
+    app_size: u64,
+    engine: Option<&EngineUpdate>,
+    status: &mut UpdateStatus,
+) -> AppResult<()> {
+    refuse_app_archive(state, engine_id);
+    *lock(&state.updates.staged)? = None;
+    status.size =
+        app_size + engine.map_or(0, |engine| engine.downloads().map(|file| file.size).sum());
+    status.stage = "available".into();
+    Ok(())
+}
+
 /// The files an update downloads for a changed engine: from the app archive only the
 /// manifest and the signed file list, which vouch for the engine read from it.
 pub(crate) fn engine_downloads(engine: &EngineUpdate, source: EngineSource) -> Vec<&DownloadFile> {
@@ -3531,8 +3550,9 @@ pub(crate) enum EngineFrom<'a> {
     /// The engine package's parts in the downloads folder.
     Parts,
     /// The engine inside the app archive, from these bytes, which `read_verified` returned.
-    /// `refused` is set when the engine could not be staged from them before its handshake
-    /// ran: the update then downloads the engine package instead.
+    /// `refused` is set when those bytes do not hold the signed engine, found before its
+    /// handshake ran (`app_archive_engine::is_mismatch`; not a failure of the disk): the
+    /// update then downloads the engine package instead.
     AppArchive {
         bytes: &'a [u8],
         refused: &'a std::cell::Cell<bool>,
@@ -3616,8 +3636,15 @@ fn prepare_update_engine_for(
                     handshake(executable)
                 },
             );
-            if staged.is_err() && unpack_ran.get() && !handshake_ran.get() {
-                refused.set(true);
+            // Only an archive that does not hold the signed engine switches the session to the
+            // parts; a failure of the disk (a full volume, a failed write) does not.
+            if let Err(error) = &staged {
+                if unpack_ran.get()
+                    && !handshake_ran.get()
+                    && crate::app_archive_engine::is_mismatch(error)
+                {
+                    refused.set(true);
+                }
             }
             staged?
         }
@@ -3755,14 +3782,13 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
                 // Nothing was published. The next download fetches the engine package, as
                 // every version before did; the verified app package is kept.
                 eprintln!("LocalSR: the engine in the app package cannot be used: {error}");
-                refuse_app_archive(state, &checked.engine_id);
-                *lock(&state.updates.staged)? = None;
-                status.size = contract.size
-                    + checked
-                        .engine_package
-                        .as_ref()
-                        .map_or(0, |engine| engine.downloads().map(|file| file.size).sum());
-                status.stage = "available".into();
+                fall_back_to_engine_package(
+                    state,
+                    &checked.engine_id,
+                    contract.size,
+                    checked.engine_package.as_ref(),
+                    &mut status,
+                )?;
                 publish(state, app, &mut status);
                 return Err(invalid(format!(
                     "The engine could not be taken from the app package ({error}). \
