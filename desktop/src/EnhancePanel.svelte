@@ -10,6 +10,7 @@
   import PlanSheet from './PlanSheet.svelte';
   import Popover from './Popover.svelte';
   import PromptExamples from './PromptExamples.svelte';
+  import SuggestionRows from './SuggestionRows.svelte';
   import TargetSize from './TargetSize.svelte';
   import RecipesMenu from './RecipesMenu.svelte';
   import VideoMemory from './VideoMemory.svelte';
@@ -144,6 +145,10 @@
     chooseOutput,
     openSettings,
     refreshCapabilities,
+    checkPhoto,
+    useSuggestion,
+    undoSuggestion,
+    loadSpeeds,
   } = actions;
 
   $: ({
@@ -989,6 +994,22 @@
                   ></select
                 >
               </div>{/if}
+            {#if settings.suggestions}<SuggestionRows
+                {snapshot}
+                {settings}
+                {selectedMedia}
+                {qualityName}
+                locked={settingsLocked}
+                {lockedTitle}
+                check={checkPhoto}
+                download={(modelId) => {
+                  const target = snapshot.catalog.models.find((m) => m.model_id === modelId);
+                  if (target) void runDownload(target);
+                }}
+                use={useSuggestion}
+                undo={undoSuggestion}
+                {loadSpeeds}
+              />{/if}
           </section>
 
           {#if !usingTemporalVideo}<section class="control-section">

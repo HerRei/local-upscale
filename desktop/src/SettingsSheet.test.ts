@@ -789,4 +789,32 @@ describe('SettingsSheet', () => {
     await user.selectOptions(select, 'discard');
     expect(props.setPreference).toHaveBeenCalledWith('stopped_job_result', 'discard');
   });
+
+  describe('Labs', () => {
+    it('is not offered by an engine that cannot check photos', () => {
+      renderSheet();
+      expect(screen.queryByRole('tab', { name: 'Labs' })).toBeNull();
+    });
+
+    it('offers Suggestions, off by default, and saves the switch as a host preference', async () => {
+      const user = userEvent.setup();
+      const { props } = renderSheet({ section: 'labs', suggestionsAvailable: true });
+      expect(screen.getByRole('tab', { name: 'Labs' })).toBeTruthy();
+      const row = screen.getByRole('switch', { name: 'Suggestions' }) as HTMLInputElement;
+      expect(row.checked).toBe(false);
+      await user.click(row);
+      expect(props.setPreference).toHaveBeenCalledWith('suggestions', true);
+    });
+
+    it('shows the switch on when the host says so', () => {
+      renderSheet({
+        section: 'labs',
+        suggestionsAvailable: true,
+        settings: { ...demoSnapshot().settings, suggestions: true },
+      });
+      expect(
+        (screen.getByRole('switch', { name: 'Suggestions' }) as HTMLInputElement).checked,
+      ).toBe(true);
+    });
+  });
 });

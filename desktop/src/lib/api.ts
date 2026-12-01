@@ -199,7 +199,8 @@ export type PreferenceName =
   | 'appearance'
   | 'interface_scale'
   | 'preview_patch'
-  | 'preview_patch_shown';
+  | 'preview_patch_shown'
+  | 'suggestions';
 
 /** One app-wide preference, saved by the host on its own: a full settings save never changes it. */
 export const setPreference = (
@@ -214,6 +215,15 @@ export const setPreference = (
     | NonNullable<UiSettings['accent']>
     | NonNullable<UiSettings['stopped_job_result']>,
 ): Promise<void> => invoke('set_preference', { name, value });
+
+/** Asks the engine to check the photo (`Check this photo`); the answer arrives in the snapshot. */
+export const requestDiagnosis = (mediaId: string): Promise<void> =>
+  invoke('request_diagnosis', { mediaId });
+/** Applies the plan the window showed, or refuses when the photo or the settings changed. */
+export const useSuggestion = (planId: string): Promise<void> =>
+  invoke('use_suggestion', { planId });
+/** Puts back what `useSuggestion` wrote, as far as it still stands. */
+export const undoSuggestion = (): Promise<void> => invoke('undo_suggestion');
 
 export interface SystemAccent {
   light: string;

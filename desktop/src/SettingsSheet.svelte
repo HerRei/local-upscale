@@ -30,6 +30,8 @@
   export let section: SettingsSection = 'general';
   export let focusTarget: 'hardware' | 'ffmpeg' | null = null;
   export let settingsLocked = false;
+  /** The engine lists the photo check (feature `diagnosis`): Labs offers Suggestions. */
+  export let suggestionsAvailable = false;
   export let defaultModelDirectory = '';
   export let modelDirectoryMissing = false;
   export let movingModels = false;
@@ -91,6 +93,7 @@
     { id: 'performance' as const, label: 'Performance' },
     { id: 'storage' as const, label: 'Storage' },
     { id: 'privacy' as const, label: storeBuild ? 'Privacy' : 'Privacy & updates' },
+    ...(suggestionsAvailable ? [{ id: 'labs' as const, label: 'Labs' }] : []),
   ];
 
   $: hardwareGroups = groupedHardware(hardwareChoices(capabilities));
@@ -1001,6 +1004,26 @@
               aria-describedby="settings-crash-reports-desc"
               checked={settings.crash_reports ?? false}
               on:change={(event) => setPreference('crash_reports', event.currentTarget.checked)}
+            />
+          </div>
+        {:else if section === 'labs' && suggestionsAvailable}
+          <h3 class="settings-section-heading">Labs</h3>
+          <div class="setting-row">
+            <div class="setting-copy">
+              <label class="setting-label" for="settings-suggestions">Suggestions</label>
+              <p class="setting-desc" id="settings-suggestions-desc">
+                Checks a photo for clear noise and JPEG damage and suggests a fix. Nothing is
+                changed until you press Use. The check runs on this computer.
+              </p>
+            </div>
+            <input
+              id="settings-suggestions"
+              class="switch"
+              type="checkbox"
+              role="switch"
+              aria-describedby="settings-suggestions-desc"
+              checked={settings.suggestions ?? false}
+              on:change={(event) => setPreference('suggestions', event.currentTarget.checked)}
             />
           </div>
         {/if}

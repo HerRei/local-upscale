@@ -1,5 +1,6 @@
 export type TaskKind = 'upscale' | 'denoise' | 'edit' | 'video';
-export type SettingsSection = 'general' | 'appearance' | 'performance' | 'storage' | 'privacy';
+export type SettingsSection =
+  'general' | 'appearance' | 'performance' | 'storage' | 'privacy' | 'labs';
 export type MediaKind = 'image' | 'video' | 'unknown';
 export type JobStatus =
   | 'queued'

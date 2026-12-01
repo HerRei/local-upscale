@@ -355,4 +355,10 @@ export interface EnhancePanelActions {
   chooseOutput: () => Promise<void>;
   openSettings: (section?: SettingsSection, focusTarget?: 'hardware' | 'ffmpeg' | null) => void;
   refreshCapabilities: () => Promise<boolean>;
+  /** Suggestions (Labs): `Check this photo`, `Use` and `Undo` (docs/design/autopilot.md, 4.1, 4.3). */
+  checkPhoto: (mediaId: string) => Promise<void>;
+  useSuggestion: (planId: string) => Promise<void>;
+  undoSuggestion: () => Promise<void>;
+  /** This computer's measured speeds, for the time a suggestion adds. */
+  loadSpeeds: (device: string) => Promise<import('./modelTime').ModelSpeedsAnswer>;
 }
