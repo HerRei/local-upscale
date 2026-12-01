@@ -997,10 +997,11 @@ pub(crate) fn step_mask_path(
             crate::repair_mask::write_mask_over(&path, found, &strokes, media.width, media.height)?;
         }
     }
-    // A failed job can be retried on CPU from its stored request, which names the mask it
-    // was started with; that file stays until the job is gone.
+    // A failed job can be retried on CPU from its stored request, and a queued or running one
+    // (the preview patch draws without the scheduler lock) is about to read its mask: the request
+    // names the mask it was started with, and that file stays until the job is gone.
     let retained: Vec<String> = lock(&state.database)?
-        .failed_job_requests(media_id)?
+        .retained_job_requests(media_id)?
         .iter()
         .filter_map(|request| serde_json::from_str::<Value>(request).ok())
         .flat_map(|request| {
@@ -2060,8 +2061,13 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             .map(
                 |(item, photo_input, photo_selection)| -> AppResult<NewJob> {
                     let job_id = Uuid::new_v4().to_string();
-                    let output =
-                        unique_output_path(&output_directory, &item.path, photo_input, reserved);
+                    let output = section_output_path(
+                        &output_directory,
+                        &item.path,
+                        photo_input,
+                        reserved,
+                        &job_id,
+                    );
                     let message = build_job_message_for_engine(
                         &job_id,
                         item,
@@ -2305,6 +2311,24 @@ fn queued_engine_refusal(state: &AppState, request: &Value) -> Option<&'static s
             });
             if weakened && !has(FIX_STRENGTH_FEATURE) {
                 return Some(FIX_STRENGTH_UNSUPPORTED);
+            }
+            // The area of a step is a mask the engine must know to read (an older engine
+            // refuses the request, or runs the step on the whole photo).
+            let painted_area = stages.iter().any(|stage| {
+                stage["mask_path"]
+                    .as_str()
+                    .is_some_and(|mask| !mask.is_empty())
+                    && stage["step"]
+                        .as_str()
+                        .or(stage["fix"].as_str())
+                        .is_some_and(|step| {
+                            crate::steps::registry()
+                                .step(step)
+                                .is_some_and(crate::steps::StepDefinition::takes_area)
+                        })
+            });
+            if painted_area && !has(STEP_AREAS_ENGINE_FEATURE) {
+                return Some(STEP_AREAS_UNSUPPORTED);
             }
             let bundle = lock(&state.catalog).ok().is_some_and(|catalog| {
                 stages.iter().any(|stage| {
@@ -2673,7 +2697,16 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .ok_or_else(|| AppError::Validation("The failed job has no output folder.".into()))?;
-    state.grants.check_output_folder(output_parent)?;
+    // The clip of a section is in LocalSR's cache folder, which is no output folder the person
+    // granted: the folder the host made for sections is the one allowed.
+    let own_section_folder = crate::results::is_section_request(&request)
+        && matches!(
+            (fs::canonicalize(output_parent), fs::canonicalize(&state.paths.sections_root)),
+            (Ok(parent), Ok(sections)) if parent == sections
+        );
+    if !own_section_folder {
+        state.grants.check_output_folder(output_parent)?;
+    }
 
     let new_job_id = Uuid::new_v4().to_string();
     let media_id = source.media_id.clone();
@@ -6045,6 +6078,8 @@ fn validate_bit_depth_engine(
 const PRIMARY_PARAMS_STEP: &str = "upscale";
 /// The engine feature that runs photo bundles (Kandinsky ImageSR).
 pub(crate) const PHOTO_BUNDLE_FEATURE: &str = "image_kandinsky_sr";
+const STEP_AREAS_UNSUPPORTED: &str =
+    "This engine cannot run a step on a painted area. Update LocalSR, or run the job again without the area.";
 const PHOTO_BUNDLE_UNSUPPORTED: &str =
     "This engine cannot run Kandinsky ImageSR. Update LocalSR or choose another model.";
 /// Kandinsky ImageSR's creativity (`steps.json`): it changes the picture, never the work.
@@ -7832,6 +7867,10 @@ fn validate_video_range(
     if range.end_frame <= range.start_frame {
         return refuse("The section has to end after it starts.".into());
     }
+    // The engine counts frames in 32 bits; a larger number must not turn into "no limit".
+    if range.end_frame > u64::from(u32::MAX) {
+        return refuse(format!("A section cannot reach past frame {}.", u32::MAX));
+    }
     if item.frame_count == 0 {
         return refuse(format!(
             "LocalSR does not know how many frames {} has, so it cannot run a part of it.",
@@ -7853,8 +7892,9 @@ fn validate_video_range(
     Ok(())
 }
 
-/// The engine's own frames of a section: it counts the last frame as part of the range, the
-/// range the window sends ends after it.
+/// The engine's own frames of a section: it counts the last frame as part of the range (end
+/// inclusive), the range the window and this host's input send ends after it (end exclusive), so
+/// the host takes one off the end.
 fn section_frames(range: Option<crate::types::VideoRange>) -> (Option<u32>, Option<u32>) {
     match range {
         Some(range) => (
@@ -8020,11 +8060,50 @@ fn unique_output_path_within(
     reserved: &mut ReservedOutputs,
     path_limit: Option<usize>,
 ) -> PathBuf {
+    unique_output_path_tagged(directory, input_path, input, reserved, path_limit, "")
+}
+
+/// A name for a video section's clip: the job's id (its first 8 characters) is in it, so a clip
+/// whose file was cleaned away never gives its name to the next section (a result row names its
+/// clip by path).
+fn section_output_path(
+    directory: &Path,
+    input_path: &str,
+    input: &StartBatchInput,
+    reserved: &mut ReservedOutputs,
+    job_id: &str,
+) -> PathBuf {
+    let tag = if input.video_range.is_some() {
+        format!("_{}", job_id.chars().take(8).collect::<String>())
+    } else {
+        String::new()
+    };
+    unique_output_path_tagged(
+        directory,
+        input_path,
+        input,
+        reserved,
+        platform_path_limit(),
+        &tag,
+    )
+}
+
+/// `unique_output_path_within` with `tag` after the name's ending (and before the number that
+/// keeps it unique).
+fn unique_output_path_tagged(
+    directory: &Path,
+    input_path: &str,
+    input: &StartBatchInput,
+    reserved: &mut ReservedOutputs,
+    path_limit: Option<usize>,
+    tag: &str,
+) -> PathBuf {
     let stem = Path::new(input_path)
         .file_stem()
         .and_then(|value| value.to_str())
         .unwrap_or("output");
-    let (suffix, extension) = output_ending(input);
+    let (mut suffix, extension) = output_ending(input);
+    suffix.push_str(tag);
     let room = path_limit.map(|limit| path_room(directory, limit));
     let mut counter = 0_u32;
     loop {

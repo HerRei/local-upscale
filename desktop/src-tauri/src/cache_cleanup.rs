@@ -11,11 +11,16 @@ use tauri::State;
 
 const MAX_AGE: Duration = Duration::from_secs(30 * 86400);
 const MAX_SIZE: u64 = 5 * 1024 * 1024 * 1024;
+/// The clips of video sections have a cap of their own, so one large clip never takes the
+/// compiled models and the other cache entries with it (they are measured against `MAX_SIZE`).
+const MAX_SECTION_SIZE: u64 = 2 * 1024 * 1024 * 1024;
 
 struct Entry {
     path: PathBuf,
     size: u64,
     used: SystemTime,
+    /// A clip of a video section (`LocalSR/sections`).
+    section: bool,
 }
 
 // Do not follow links, including links nested inside a compiled bundle.
@@ -56,6 +61,7 @@ fn inspect(path: &Path) -> AppResult<Entry> {
         path: path.to_path_buf(),
         size,
         used,
+        section: false,
     })
 }
 
@@ -80,6 +86,7 @@ fn children(path: &Path) -> AppResult<Vec<PathBuf>> {
 // regenerable program files are selected; verdicts and crash records stay intact.
 fn entries(base: &Path) -> AppResult<Vec<Entry>> {
     let mut paths = Vec::new();
+    let mut section_paths = Vec::new();
     let localsr = base.join("LocalSR");
     if children(base)?.contains(&localsr) {
         let local_children = children(&localsr)?;
@@ -110,7 +117,7 @@ fn entries(base: &Path) -> AppResult<Vec<Entry>> {
         // The clips of video sections: a throw-away preview of a part of a video.
         let sections = localsr.join("sections");
         if local_children.contains(&sections) {
-            paths.extend(children(&sections)?);
+            section_paths.extend(children(&sections)?);
         }
     }
     #[cfg(target_os = "macos")]
@@ -125,7 +132,32 @@ fn entries(base: &Path) -> AppResult<Vec<Entry>> {
             }
         }
     }
-    paths.into_iter().map(|path| inspect(&path)).collect()
+    let mut found = paths
+        .into_iter()
+        .map(|path| inspect(&path))
+        .collect::<AppResult<Vec<_>>>()?;
+    for path in section_paths {
+        found.push(Entry {
+            section: true,
+            ..inspect(&path)?
+        });
+    }
+    Ok(found)
+}
+
+/// The age rule for every entry, the size rule for the section clips against their own cap and
+/// for everything else against `limit`.
+fn clean_cache(
+    entries: Vec<Entry>,
+    now: SystemTime,
+    age: Duration,
+    limit: u64,
+    section_limit: u64,
+) -> AppResult<()> {
+    let (sections, others): (Vec<Entry>, Vec<Entry>) =
+        entries.into_iter().partition(|entry| entry.section);
+    clean_entries(others, now, age, limit)?;
+    clean_entries(sections, now, age, section_limit)
 }
 
 fn clean_entries(
@@ -186,11 +218,12 @@ fn guarded_cleanup(state: &AppState, bases: &[PathBuf], clear: bool) -> AppResul
             !fs::canonicalize(&entry.path).is_ok_and(|path| referenced.contains(&path))
         });
     }
-    clean_entries(
+    clean_cache(
         found,
         SystemTime::now(),
         if clear { Duration::ZERO } else { MAX_AGE },
         if clear { 0 } else { MAX_SIZE },
+        if clear { 0 } else { MAX_SECTION_SIZE },
     )?;
     crate::preview_cache::prune_missing_references(state)?;
     let mut remaining = 0u64;
@@ -246,16 +279,19 @@ mod tests {
                 path: old.clone(),
                 size: 4,
                 used: now - Duration::from_secs(40 * 86400),
+                section: false,
             },
             Entry {
                 path: middle.clone(),
                 size: 4,
                 used: now - Duration::from_secs(20 * 86400),
+                section: false,
             },
             Entry {
                 path: fresh.clone(),
                 size: 4,
                 used: now,
+                section: false,
             },
         ];
         clean_entries(entries, now, Duration::from_secs(30 * 86400), 4).unwrap();
@@ -318,10 +354,62 @@ mod tests {
         assert_eq!(found.iter().map(|entry| entry.size).sum::<u64>(), 9);
         // Old clips go with the age rule, all of them with Clear cache.
         let old = SystemTime::now() + Duration::from_secs(40 * 86400);
-        clean_entries(found, old, Duration::from_secs(30 * 86400), u64::MAX).unwrap();
+        clean_cache(
+            found,
+            old,
+            Duration::from_secs(30 * 86400),
+            u64::MAX,
+            u64::MAX,
+        )
+        .unwrap();
         assert!(!sections.join("clip_video_4x_section.mp4").exists());
         assert!(!sections.join("clip_section.frames").exists());
         assert!(other.exists());
+    }
+
+    #[test]
+    fn a_large_section_clip_never_takes_other_cache_entries_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join("LocalSR/coreml/program/model.mlmodelc");
+        let blob = dir.path().join("LocalSR/gpu-checks/npu-cache/program.blob");
+        let sections = dir.path().join("LocalSR/sections");
+        fs::create_dir_all(&model).unwrap();
+        fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        fs::create_dir_all(&sections).unwrap();
+        fs::write(model.join("program"), [0_u8; 10]).unwrap();
+        fs::write(&blob, [0_u8; 10]).unwrap();
+        let clip = sections.join("clip_video_4x_section.mp4");
+        let small = sections.join("small_video_4x_section.mp4");
+        fs::write(&clip, [0_u8; 100]).unwrap();
+        fs::write(&small, [0_u8; 5]).unwrap();
+        // The models are the oldest entries, the big clip the newest.
+        let long_ago = SystemTime::now() - Duration::from_secs(5 * 86400);
+        for path in [model.join("program"), blob.clone()] {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new()
+                        .set_accessed(long_ago)
+                        .set_modified(long_ago),
+                )
+                .unwrap();
+        }
+        let found = entries(dir.path()).unwrap();
+        // Everything beside the clips fits its limit of 50 bytes; the clips are over their cap
+        // of 50 bytes (105 in all): the big clip goes, the models stay.
+        clean_cache(
+            found,
+            SystemTime::now(),
+            Duration::from_secs(30 * 86400),
+            50,
+            50,
+        )
+        .unwrap();
+        assert!(model.exists(), "a compiled model was deleted for a clip");
+        assert!(blob.exists());
+        assert!(!clip.exists(), "the clip over the cap stays");
     }
 
     #[cfg(target_os = "macos")]

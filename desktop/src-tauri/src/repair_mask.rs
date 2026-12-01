@@ -276,15 +276,40 @@ pub fn keeps_paint(step: &str) -> bool {
 
 /// The mask of the area a step works on: the same strokes, drawn with a soft edge. Painted is
 /// 255 and the edge falls to 0 over a distance that follows the brush (`feather_sigma`), so the
-/// step fades into the rest of the photo instead of stopping on a line.
+/// step fades into the rest of the photo instead of stopping on a line. What the person erased
+/// is feathered on its own, by the erase brush (`erase_feather_sigma`), and taken out of the
+/// softened paint: a small erased hole in a wide paint stays clear instead of being filled back
+/// in by the paint's wide blur.
 pub fn draw_area_mask(strokes: &[RepairStroke], width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
     let mut pixels = draw_mask_over(None, strokes, width, height);
-    soften(
-        &mut pixels,
-        width as usize,
-        height as usize,
-        feather_sigma(strokes),
-    );
+    // The erased pixels that stayed erased (a later paint stroke over them cancels the erase).
+    let erasers: Vec<RepairStroke> = strokes
+        .iter()
+        .filter(|stroke| stroke.mode == StrokeMode::Erase)
+        .map(|stroke| RepairStroke {
+            mode: StrokeMode::Paint,
+            size: stroke.size,
+            points: stroke.points.clone(),
+        })
+        .collect();
+    let mut holes = if erasers.is_empty() {
+        Vec::new()
+    } else {
+        draw_mask_over(None, &erasers, width, height)
+    };
+    for (hole, painted) in holes.iter_mut().zip(&pixels) {
+        if *painted != 0 {
+            *hole = 0;
+        }
+    }
+    soften(&mut pixels, w, h, feather_sigma(strokes));
+    if holes.iter().any(|hole| *hole != 0) {
+        soften(&mut holes, w, h, erase_feather_sigma(strokes));
+        for (pixel, hole) in pixels.iter_mut().zip(&holes) {
+            *pixel = ((u32::from(*pixel) * u32::from(255 - *hole) + 127) / 255) as u8;
+        }
+    }
     pixels
 }
 
@@ -292,9 +317,18 @@ pub fn draw_area_mask(strokes: &[RepairStroke], width: u32, height: u32) -> Vec<
 /// eighth of the usual (median) brush width, so a wide brush fades wide and a fine one stays
 /// crisp. Held between 1 and 48 pixels.
 pub fn feather_sigma(strokes: &[RepairStroke]) -> f64 {
+    sigma_of_brush(strokes, StrokeMode::Paint)
+}
+
+/// The same for the edge of what was erased, from the erase brush.
+pub fn erase_feather_sigma(strokes: &[RepairStroke]) -> f64 {
+    sigma_of_brush(strokes, StrokeMode::Erase)
+}
+
+fn sigma_of_brush(strokes: &[RepairStroke], mode: StrokeMode) -> f64 {
     let mut sizes: Vec<f64> = strokes
         .iter()
-        .filter(|stroke| stroke.mode == StrokeMode::Paint)
+        .filter(|stroke| stroke.mode == mode)
         .map(|stroke| stroke.size)
         .collect();
     if sizes.is_empty() {
@@ -402,19 +436,14 @@ pub fn write_area_mask(
     Ok(true)
 }
 
-/// The file name a photo's mask has at one revision of its paint.
-pub fn mask_file_name(media_id: &str, revision: u32) -> String {
-    format!("{media_id}-{revision}.png")
-}
+/// Every mask this build draws starts with this, so the files of a build that numbers its paint
+/// revisions on its own (the older test builds named `<photo>-<revision>.png`) can never be
+/// taken for ours, nor ours for theirs.
+const MASK_PREFIX: &str = "paint-";
 
-/// The file name of a step's mask at one revision of its paint: Dust & scratches keeps the
-/// name it always had, another step puts its id between the photo and the revision.
+/// The file name of a step's mask at one revision of its paint.
 pub fn step_mask_file_name(step: &str, media_id: &str, revision: u32) -> String {
-    if step == "repair" {
-        mask_file_name(media_id, revision)
-    } else {
-        format!("{media_id}-{step}-{revision}.png")
-    }
+    format!("{MASK_PREFIX}{media_id}-{step}-{revision}.png")
 }
 
 /// Deletes the drawn masks of a photo, of every step, except the one named `keep`.
@@ -422,15 +451,16 @@ pub fn remove_masks_of(root: &Path, media_id: &str, keep: Option<&str>) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let prefix = format!("{media_id}-");
+    let prefix = format!("{MASK_PREFIX}{media_id}-");
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
         let ours = name.strip_prefix(&prefix).is_some_and(|rest| {
-            // `<revision>` (Dust & scratches) or `<step>-<revision>`.
+            // `<step>-<revision>`.
             let rest = rest.trim_end_matches(".png").trim_end_matches(".png.part");
             let (step, revision) = rest.rsplit_once('-').unwrap_or(("", rest));
-            !revision.is_empty()
+            !step.is_empty()
+                && !revision.is_empty()
                 && revision.bytes().all(|byte| byte.is_ascii_digit())
                 && step
                     .bytes()
@@ -447,11 +477,7 @@ pub fn remove_step_masks_except(root: &Path, step: &str, media_id: &str, keep: &
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    let prefix = if step == "repair" {
-        format!("{media_id}-")
-    } else {
-        format!("{media_id}-{step}-")
-    };
+    let prefix = format!("{MASK_PREFIX}{media_id}-{step}-");
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
@@ -576,7 +602,7 @@ mod tests {
     #[test]
     fn the_mask_has_the_photos_size_and_one_channel() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("masks").join("m-1.png");
+        let path = directory.path().join("masks").join("paint-m-repair-1.png");
         write_mask(
             &path,
             &[stroke(StrokeMode::Paint, 6.0, &[10.0, 5.0])],
@@ -630,23 +656,51 @@ mod tests {
     #[test]
     fn old_masks_of_one_photo_are_removed_and_others_stay() {
         let directory = tempfile::tempdir().unwrap();
-        for name in [
+        let names = [
+            "paint-a-repair-1.png",
+            "paint-a-repair-2.png",
+            "paint-a-repair-3.png.part",
+            "paint-ab-repair-1.png",
+            "paint-b-repair-1.png",
+            "paint-a-repair-x.png",
+            // An older build's names are not ours, whatever their revision.
             "a-1.png",
-            "a-2.png",
-            "a-3.png.part",
-            "ab-1.png",
-            "b-1.png",
-            "a-x.png",
-        ] {
+            "a-remove-2.png",
+        ];
+        for name in names {
             fs::write(directory.path().join(name), b"x").unwrap();
         }
-        remove_masks_of(directory.path(), "a", Some("a-2.png"));
+        remove_masks_of(directory.path(), "a", Some("paint-a-repair-2.png"));
         let mut left: Vec<String> = fs::read_dir(directory.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left, ["a-2.png", "a-x.png", "ab-1.png", "b-1.png"]);
+        assert_eq!(
+            left,
+            [
+                "a-1.png",
+                "a-remove-2.png",
+                "paint-a-repair-2.png",
+                "paint-a-repair-x.png",
+                "paint-ab-repair-1.png",
+                "paint-b-repair-1.png"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_mask_of_this_build_never_has_the_name_of_an_older_builds_mask() {
+        // The older builds named a mask `<photo>-<revision>.png` (Dust & scratches) or
+        // `<photo>-<step>-<revision>.png`; their revisions run on their own.
+        for revision in 0..50 {
+            for step in ["repair", "remove", "noise"] {
+                let ours = step_mask_file_name(step, "a", revision);
+                assert_ne!(ours, format!("a-{revision}.png"));
+                assert_ne!(ours, format!("a-{step}-{revision}.png"));
+                assert!(ours.starts_with("paint-"), "{ours}");
+            }
+        }
     }
 
     #[test]
@@ -693,6 +747,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_erased_hole_in_wide_paint_stays_clear() {
+        // Paint of a 384 px brush (blur sigma 48) with a 60 px hole erased in its middle: the
+        // paint's wide blur alone would fill the hole back to about 82 %.
+        let width = 1200_usize;
+        let strokes = [
+            stroke(StrokeMode::Paint, 384.0, &[600.0, 600.0]),
+            stroke(StrokeMode::Erase, 60.0, &[600.0, 600.0]),
+        ];
+        assert_eq!(feather_sigma(&strokes), 48.0);
+        let soft = draw_area_mask(&strokes, 1200, 1200);
+        // At most 5 of 255 (2 %) at the hole's centre; the paint away from it stays solid.
+        assert!(
+            at(&soft, width, 600, 600) <= 5,
+            "{}",
+            at(&soft, width, 600, 600)
+        );
+        // The paint away from the hole is what it is without one, to a few levels.
+        let plain = draw_area_mask(&strokes[..1], 1200, 1200);
+        for (x, y) in [(700, 600), (500, 600), (600, 700)] {
+            let (with, without) = (at(&soft, width, x, y), at(&plain, width, x, y));
+            assert!(
+                i32::from(without) - i32::from(with) <= 15 && with >= 200,
+                "{x},{y}: {with} vs {without}"
+            );
+        }
+        // A hole painted over again is paint again, and an erase beside the paint costs it
+        // nothing far away.
+        let repainted = [
+            stroke(StrokeMode::Paint, 384.0, &[600.0, 600.0]),
+            stroke(StrokeMode::Erase, 60.0, &[600.0, 600.0]),
+            stroke(StrokeMode::Paint, 120.0, &[600.0, 600.0]),
+        ];
+        let soft = draw_area_mask(&repainted, 1200, 1200);
+        assert!(at(&soft, width, 600, 600) >= 250);
     }
 
     #[test]
@@ -747,7 +838,7 @@ mod tests {
     #[test]
     fn an_area_that_paints_nothing_writes_no_mask() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("masks").join("m-noise-1.png");
+        let path = directory.path().join("masks").join("paint-m-noise-1.png");
         let off = [stroke(StrokeMode::Paint, 20.0, &[-500.0, -500.0])];
         assert!(!write_area_mask(&path, &off, 50, 50).unwrap());
         assert!(!path.exists());
@@ -767,19 +858,19 @@ mod tests {
     fn the_masks_of_every_step_of_a_photo_are_removed_with_it() {
         let directory = tempfile::tempdir().unwrap();
         for name in [
-            "a-1.png",
-            "a-remove-2.png",
-            "a-noise-3.png",
-            "a-sdr_to_hdr-3.png.part",
-            "a-2.png",
-            "ab-1.png",
-            "ab-noise-1.png",
-            "a-x.png",
-            "a-Noise-1.png",
+            "paint-a-repair-1.png",
+            "paint-a-remove-2.png",
+            "paint-a-noise-3.png",
+            "paint-a-sdr_to_hdr-3.png.part",
+            "paint-a-repair-2.png",
+            "paint-ab-repair-1.png",
+            "paint-ab-noise-1.png",
+            "paint-a-x.png",
+            "paint-a-Noise-1.png",
         ] {
             fs::write(directory.path().join(name), b"x").unwrap();
         }
-        remove_masks_of(directory.path(), "a", Some("a-2.png"));
+        remove_masks_of(directory.path(), "a", Some("paint-a-repair-2.png"));
         let mut left: Vec<String> = fs::read_dir(directory.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -788,11 +879,11 @@ mod tests {
         assert_eq!(
             left,
             [
-                "a-2.png",
-                "a-Noise-1.png",
-                "a-x.png",
-                "ab-1.png",
-                "ab-noise-1.png"
+                "paint-a-Noise-1.png",
+                "paint-a-repair-2.png",
+                "paint-a-x.png",
+                "paint-ab-noise-1.png",
+                "paint-ab-repair-1.png"
             ]
         );
     }

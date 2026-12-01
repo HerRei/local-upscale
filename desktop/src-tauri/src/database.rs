@@ -22,6 +22,12 @@ const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, f
     COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
     image_sequence, sequence_fps, repair_found";
 
+/// A job that is not a video section: only a section sends a frame range
+/// (`results::is_section_request`). For queries that pick a photo's newest result.
+const NOT_A_SECTION: &str = "NOT (json_valid(request_json) AND COALESCE(\
+    json_type(request_json, '$.data.start_frame') IN ('integer', 'real') \
+    OR json_type(request_json, '$.data.end_frame') IN ('integer', 'real'), 0))";
+
 /// The paint of one photo for one step (`Database::step_paint`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StepPaint {
@@ -218,7 +224,12 @@ impl Database {
             );
             ",
         )?;
-        move_paint_to_step_paint(&connection)?;
+        // The copy is a convenience for builds that kept paint in the old columns. If it fails
+        // (it rolls back), the queue stays where it is and is used without that paint: a failing
+        // statement must never be taken for a damaged file (`is_damage`).
+        if let Err(error) = copy_paint_to_step_paint(&connection) {
+            eprintln!("LocalSR could not copy the paint of an older build: {error}");
+        }
         let has_audio_col: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name='has_audio')",
             [],
@@ -516,25 +527,23 @@ impl Database {
     /// Stores how many marks the engine found on a photo (zero clears them) and a new revision
     /// of the paint, which names the mask file. Returns the revision, or `None` for an unknown id.
     pub fn set_found_marks(&self, id: &str, found: u32) -> AppResult<Option<u32>> {
-        let changed = self.connection.execute(
+        let transaction = self.connection.unchecked_transaction()?;
+        let changed = transaction.execute(
             "UPDATE media SET repair_found=?2 WHERE id=?1",
             params![id, found],
         )?;
         if changed == 0 {
             return Ok(None);
         }
-        Ok(Some(self.bump_paint_revision(id, "repair")?))
-    }
-
-    /// A new revision of one step's paint on a known photo, made if the photo had none.
-    fn bump_paint_revision(&self, id: &str, step: &str) -> AppResult<u32> {
-        Ok(self.connection.query_row(
-            "INSERT INTO step_paint (media_id, step, rev) VALUES (?1, ?2, 1)
+        let revision = transaction.query_row(
+            "INSERT INTO step_paint (media_id, step, rev) VALUES (?1, 'repair', 1)
              ON CONFLICT(media_id, step) DO UPDATE SET rev = rev + 1
              RETURNING rev",
-            params![id, step],
+            [id],
             |row| row.get(0),
-        )?)
+        )?;
+        transaction.commit()?;
+        Ok(Some(revision))
     }
 
     /// Stores one step's strokes on a photo, their count of marks, and a new revision of that
@@ -686,7 +695,15 @@ impl Database {
         has_audio: bool,
         field_order: &str,
     ) -> AppResult<()> {
-        self.connection.execute(
+        let transaction = self.connection.unchecked_transaction()?;
+        // A photo whose size changed (replaced on disk, probed again) must not reuse a mask drawn
+        // for the old size: every paint's revision moves on, which names a new mask file.
+        transaction.execute(
+            "UPDATE step_paint SET rev = rev + 1
+             WHERE media_id = (SELECT id FROM media WHERE path=?1 AND (width != ?2 OR height != ?3))",
+            params![path, width, height],
+        )?;
+        transaction.execute(
             "UPDATE media SET kind=?2, width=?3, height=?4, frame_count=?5, fps=?6, duration_seconds=?7, preview_data_url=?8, hdr_format=?9, audio_warning=?10, has_audio=?11, field_order=?12, probe_status='ready', error='' WHERE path=?1",
             params![
                 path,
@@ -703,6 +720,7 @@ impl Database {
                 field_order
             ],
         )?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -735,13 +753,13 @@ impl Database {
     }
 
     pub fn list_jobs(&self) -> AppResult<Vec<JobRecord>> {
-        let mut statement = self.connection.prepare(
+        let mut statement = self.connection.prepare(&format!(
             "SELECT jobs.id, jobs.media_id, media.name, media.kind, jobs.status, jobs.progress, jobs.output_path, jobs.error, jobs.created_at, jobs.request_json, media.width, media.height, media.frame_count, media.hdr_format, jobs.elapsed_seconds FROM jobs JOIN media ON media.id = jobs.media_id
              WHERE jobs.status IN ('queued','starting','running','cancelling')
                 OR jobs.rowid IN (SELECT rowid FROM jobs ORDER BY created_at DESC, rowid DESC LIMIT 200)
-                OR jobs.rowid IN (SELECT MAX(rowid) FROM jobs WHERE status='completed' GROUP BY media_id)
+                OR jobs.rowid IN (SELECT MAX(rowid) FROM jobs WHERE status='completed' AND {NOT_A_SECTION} GROUP BY media_id)
              ORDER BY jobs.created_at DESC, jobs.rowid DESC",
-        )?;
+        ))?;
         let rows = statement.query_map([], |row| {
             let (work_key, work_units) = crate::queue_timing::work_profile(
                 &row.get::<_, String>(9)?,
@@ -1148,7 +1166,7 @@ impl Database {
         Ok(self
             .connection
             .query_row(
-                "SELECT output_path FROM jobs WHERE media_id=?1 AND status='completed' AND output_path != '' ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+                &format!("SELECT output_path FROM jobs WHERE media_id=?1 AND status='completed' AND output_path != '' AND {NOT_A_SECTION} ORDER BY updated_at DESC, rowid DESC LIMIT 1"),
                 [media_id],
                 |row| row.get(0),
             )
@@ -1387,12 +1405,14 @@ impl Database {
             .optional()?)
     }
 
-    /// The stored requests of a photo's failed jobs: each can still be retried on CPU, so
-    /// the files they name must stay.
-    pub fn failed_job_requests(&self, media_id: &str) -> AppResult<Vec<String>> {
-        let mut statement = self
-            .connection
-            .prepare("SELECT request_json FROM jobs WHERE media_id=?1 AND status='failed'")?;
+    /// The stored requests of a photo's jobs that still need the files they name: the failed
+    /// ones (each can be retried on CPU) and the unfinished ones (queued, starting, running,
+    /// cancelling, interrupted).
+    pub fn retained_job_requests(&self, media_id: &str) -> AppResult<Vec<String>> {
+        let mut statement = self.connection.prepare(
+            "SELECT request_json FROM jobs WHERE media_id=?1
+             AND status IN ('failed','queued','starting','running','cancelling','interrupted')",
+        )?;
         let requests = statement
             .query_map([media_id], |row| row.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
@@ -1570,11 +1590,13 @@ fn has_column(connection: &Connection, table: &str, column: &str) -> AppResult<b
     )?)
 }
 
-/// Older queues kept the paint of Dust & scratches and of Remove objects in three columns each on
-/// the media table. Moves every photo's paint to `step_paint` with strokes, mark count and
-/// revision as they were (the revision names the mask file, so the files stay valid), then drops
-/// the columns. All or nothing, and a database without the columns is left alone.
-fn move_paint_to_step_paint(connection: &Connection) -> AppResult<()> {
+/// Older (test) builds kept the paint of Dust & scratches and of Remove objects in three columns
+/// each on the media table. Copies every photo's paint to `step_paint` with strokes, mark count
+/// and revision as they were (the revision names the mask file), and leaves the old columns where
+/// they are, so a build that still reads them keeps working. A photo that already has a row keeps
+/// it: paint made in an older build after this copy is not carried over, and the copy never
+/// overwrites newer paint. All or nothing; a database without the columns is left alone.
+fn copy_paint_to_step_paint(connection: &Connection) -> AppResult<()> {
     let steps: Vec<&str> = ["repair", "remove"]
         .into_iter()
         .filter(|step| {
@@ -1591,7 +1613,7 @@ fn move_paint_to_step_paint(connection: &Connection) -> AppResult<()> {
         let column = |part: &str, empty: &str| -> AppResult<String> {
             let name = format!("{step}_{part}");
             Ok(if has_column(connection, "media", &name)? {
-                name
+                format!("COALESCE({name}, {empty})")
             } else {
                 empty.to_owned()
             })
@@ -1603,17 +1625,13 @@ fn move_paint_to_step_paint(connection: &Connection) -> AppResult<()> {
         );
         transaction.execute(
             &format!(
-                "INSERT OR IGNORE INTO step_paint (media_id, step, strokes, marks, rev)
+                "INSERT INTO step_paint (media_id, step, strokes, marks, rev)
                  SELECT id, '{step}', {strokes}, {marks}, {rev} FROM media
-                 WHERE {strokes} != '' OR {marks} > 0 OR {rev} > 0"
+                 WHERE {strokes} != '' OR {marks} > 0 OR {rev} > 0
+                 ON CONFLICT(media_id, step) DO NOTHING"
             ),
             [],
         )?;
-        for part in ["strokes", "marks", "rev"] {
-            if has_column(connection, "media", &format!("{step}_{part}"))? {
-                transaction.execute(&format!("ALTER TABLE media DROP COLUMN {step}_{part}"), [])?;
-            }
-        }
     }
     transaction.commit()?;
     Ok(())

@@ -1381,7 +1381,7 @@ fn queue_with_paint_columns(path: &Path) {
 }
 
 #[test]
-fn a_queue_with_the_old_paint_columns_moves_its_paint_losslessly() {
+fn a_queue_with_the_old_paint_columns_has_its_paint_copied_losslessly() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("queue.db");
     queue_with_paint_columns(&path);
@@ -1423,7 +1423,8 @@ fn a_queue_with_the_old_paint_columns_moves_its_paint_losslessly() {
         )
         .unwrap();
     assert_eq!(rows, 0);
-    // The old columns are gone, and the new paint continues the old revisions.
+    // The old columns stay (a build that still reads them keeps working), and the new paint
+    // continues the old revisions.
     for column in [
         "repair_strokes",
         "repair_marks",
@@ -1433,8 +1434,8 @@ fn a_queue_with_the_old_paint_columns_moves_its_paint_losslessly() {
         "remove_rev",
     ] {
         assert!(
-            !has_column(&db.connection, "media", column).unwrap(),
-            "{column} is still there"
+            has_column(&db.connection, "media", column).unwrap(),
+            "{column} was dropped"
         );
     }
     assert_eq!(
@@ -1454,7 +1455,98 @@ fn a_queue_with_the_old_paint_columns_moves_its_paint_losslessly() {
 }
 
 #[test]
-fn a_queue_that_only_ever_had_the_repair_paint_moves_it_too() {
+fn the_copy_never_overwrites_paint_nor_carries_an_older_builds_edits_back() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    queue_with_paint_columns(&path);
+    drop(Database::open(&path).unwrap());
+    // An older build paints on after the copy, in the old columns; a photo it has painted that
+    // the copy did not know gets its paint copied on the next start, one that has a row keeps it.
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "UPDATE media SET repair_strokes='[1]', repair_marks=9, repair_rev=40 WHERE id='both';
+         UPDATE media SET remove_strokes='[2]', remove_marks=3, remove_rev=2 WHERE id='plain';",
+    )
+    .unwrap();
+    drop(old);
+    let db = Database::open(&path).unwrap();
+    let both = db.get_media("both").unwrap().unwrap();
+    assert_eq!((both.repair_marks, both.repair_rev), (3 + 11, 4));
+    let plain = db.get_media("plain").unwrap().unwrap();
+    assert_eq!((plain.remove_marks, plain.remove_rev), (3, 2));
+    // New paint made here is not replaced by the old columns on later starts.
+    db.set_step_strokes("both", "repair", "[7]", 6).unwrap();
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    let both = db.get_media("both").unwrap().unwrap();
+    assert_eq!((both.repair_marks, both.repair_rev), (6 + 11, 5));
+    assert_eq!(
+        db.step_strokes("both", "repair").unwrap().as_deref(),
+        Some("[7]")
+    );
+}
+
+#[test]
+fn null_in_an_old_paint_column_does_not_stop_the_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "CREATE TABLE media (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+            kind TEXT NOT NULL, created_at INTEGER NOT NULL,
+            repair_strokes TEXT, repair_marks INTEGER, repair_rev INTEGER);
+         INSERT INTO media VALUES ('n', '/p/n.png', 'n.png', 'image', 1, NULL, NULL, 3);
+         INSERT INTO media VALUES ('m', '/p/m.png', 'm.png', 'image', 2, '[]', 1, 2);",
+    )
+    .unwrap();
+    drop(old);
+    let db = Database::open(&path).unwrap();
+    let n = db.step_paint("n", "repair").unwrap().unwrap();
+    assert_eq!((n.marks, n.rev, n.strokes.as_str()), (0, 3, ""));
+    let m = db.step_paint("m", "repair").unwrap().unwrap();
+    assert_eq!((m.marks, m.rev, m.strokes.as_str()), (1, 2, "[]"));
+}
+
+#[test]
+fn a_failing_copy_never_moves_the_queue_aside() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    queue_with_paint_columns(&path);
+    // A trigger that fails with the generic SQLite error (code 1) when the copy inserts.
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(
+        "CREATE TABLE step_paint (
+            media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+            step TEXT NOT NULL,
+            strokes TEXT NOT NULL DEFAULT '',
+            marks INTEGER NOT NULL DEFAULT 0,
+            rev INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (media_id, step)
+        );
+        CREATE TRIGGER broken BEFORE INSERT ON step_paint
+        BEGIN INSERT INTO no_such_table VALUES (1); END;",
+    )
+    .unwrap();
+    drop(old);
+    let (db, aside) = Database::open_or_set_aside(&path).unwrap();
+    assert_eq!(aside, None, "the queue was moved aside");
+    assert!(path.is_file());
+    let damaged: Vec<_> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+        .filter(|name| name.contains(".damaged-"))
+        .collect();
+    assert!(damaged.is_empty(), "{damaged:?}");
+    // The photos are all there and the queue is usable, with no paint copied.
+    assert!(db.get_media("both").unwrap().is_some());
+    assert!(db.get_media("plain").unwrap().is_some());
+    assert_eq!(db.step_paint("both", "repair").unwrap().unwrap().rev, 0);
+    db.insert_media("fresh", "/p/fresh.png", "fresh.png", "image")
+        .unwrap();
+}
+
+#[test]
+fn a_queue_that_only_ever_had_the_repair_paint_has_it_copied_too() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("queue.db");
     queue_with_paint_columns(&path);
@@ -1468,4 +1560,106 @@ fn a_queue_that_only_ever_had_the_repair_paint_moves_it_too() {
     let both = db.get_media("both").unwrap().unwrap();
     assert_eq!((both.repair_marks, both.repair_rev), (3 + 11, 4));
     assert_eq!((both.remove_marks, both.remove_rev), (0, 0));
+}
+
+#[test]
+fn finding_marks_changes_the_count_and_the_revision_together_or_not_at_all() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("m1", "/tmp/a.png", "a.png", "image")
+        .unwrap();
+    assert_eq!(db.set_found_marks("m1", 4).unwrap(), Some(1));
+    // The revision's write fails (a trigger with the generic error): the count must stay.
+    db.connection
+        .execute_batch(
+            "CREATE TRIGGER broken BEFORE UPDATE ON step_paint
+             BEGIN INSERT INTO no_such_table VALUES (1); END;",
+        )
+        .unwrap();
+    assert!(db.set_found_marks("m1", 9).is_err());
+    let media = db.get_media("m1").unwrap().unwrap();
+    assert_eq!((media.repair_found, media.repair_rev), (4, 1));
+}
+
+#[test]
+fn a_photo_probed_at_another_size_gets_new_paint_revisions() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("m1", "/tmp/a.png", "a.png", "image")
+        .unwrap();
+    db.insert_media("m2", "/tmp/b.png", "b.png", "image")
+        .unwrap();
+    let probe = |path: &str, width: u32, height: u32| {
+        db.update_media_probe(
+            path, "image", width, height, 1, 0.0, 0.0, "", "", "", true, "",
+        )
+        .unwrap();
+    };
+    probe("/tmp/a.png", 400, 300);
+    probe("/tmp/b.png", 400, 300);
+    db.set_step_strokes("m1", "repair", "[]", 1).unwrap();
+    db.set_step_strokes("m1", "noise", "[]", 1).unwrap();
+    db.set_step_strokes("m2", "noise", "[]", 1).unwrap();
+    // The same size again changes nothing.
+    probe("/tmp/a.png", 400, 300);
+    assert_eq!(db.step_paint("m1", "repair").unwrap().unwrap().rev, 1);
+    // Another size moves every paint of that photo on, and only that photo's.
+    probe("/tmp/a.png", 800, 600);
+    assert_eq!(db.step_paint("m1", "repair").unwrap().unwrap().rev, 2);
+    assert_eq!(db.step_paint("m1", "noise").unwrap().unwrap().rev, 2);
+    assert_eq!(db.step_paint("m2", "noise").unwrap().unwrap().rev, 1);
+}
+
+#[test]
+fn unfinished_and_failed_jobs_keep_their_requests_for_the_mask_cleanup() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("m1", "/tmp/a.png", "a.png", "image")
+        .unwrap();
+    for (id, status) in [
+        ("queued", "queued"),
+        ("failed", "failed"),
+        ("running", "running"),
+        ("done", "completed"),
+        ("cancelled", "cancelled"),
+    ] {
+        db.insert_job(id, "m1", id).unwrap();
+        db.connection
+            .execute("UPDATE jobs SET status=?2 WHERE id=?1", [id, status])
+            .unwrap();
+    }
+    let mut kept = db.retained_job_requests("m1").unwrap();
+    kept.sort();
+    assert_eq!(kept, ["failed", "queued", "running"]);
+}
+
+#[test]
+fn a_sections_result_is_never_a_photos_latest_result() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("v", "/tmp/v.mp4", "v.mp4", "video")
+        .unwrap();
+    let whole = r#"{"type":"video_job_request","data":{"start_frame":null,"end_frame":null}}"#;
+    let section = r#"{"type":"video_job_request","data":{"start_frame":3,"end_frame":9}}"#;
+    db.insert_job("whole", "v", whole).unwrap();
+    db.finish_job("whole", "completed", "/tmp/whole.mp4", "")
+        .unwrap();
+    // Newer sections, more than the job list's window of recent jobs.
+    for index in 0..205 {
+        let id = format!("section-{index}");
+        db.insert_job(&id, "v", section).unwrap();
+        db.finish_job(&id, "completed", &format!("/tmp/{id}.mp4"), "")
+            .unwrap();
+    }
+    assert_eq!(
+        db.latest_completed_output_for_media("v")
+            .unwrap()
+            .as_deref(),
+        Some("/tmp/whole.mp4")
+    );
+    let listed = db.list_jobs().unwrap();
+    assert!(
+        listed.iter().any(|job| job.id == "whole"),
+        "the video's own newest result left the job list"
+    );
 }

@@ -74,13 +74,15 @@ available as separate tracks for an editor.
 
 The desktop host can run one video over a range of frames: `start_jobs` with `video_range`
 `{start_frame, end_frame}`, the end exclusive, for a single video. The host checks that the range
-lies inside the video and ends after it starts, and sends the engine `start_frame` and
+lies inside the video (and below frame 4294967295) and ends after it starts, and sends the engine `start_frame` and
 `end_frame - 1` (the engine counts the last frame as part of the range). The clip is written to
 `<cache>/LocalSR/sections/`, never to the output folder, and its result row has `section: true`.
 A section is a preview of the settings, not a result of the video: it is left out of the media's
 `completed_count`, `available_count` and `default_result_id`. It lives with the cache: Clear
-cache removes it, and the start-up cleanup (when on) removes clips older than 30 days or beyond
-the cache's 5 GB, oldest first.
+cache removes it, and the start-up cleanup (when on) removes clips older than 30 days, and the oldest clips
+beyond a cap of 2 GB of their own. They do not count against the cache's 5 GB, so a large clip
+never removes a compiled model. The clip's name carries the job's id. A failed section can be
+retried on CPU like any other job.
 
 ## Legacy recordings
 

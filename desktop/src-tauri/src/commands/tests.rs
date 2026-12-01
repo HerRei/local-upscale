@@ -8371,18 +8371,24 @@ mod repair {
             let path = step_mask_path(&state, id, "repair", true).unwrap().unwrap();
             assert!(path.is_file(), "{path:?}");
         }
-        assert_eq!(mask_files(&state), ["a-1.png", "b-1.png"]);
+        assert_eq!(
+            mask_files(&state),
+            ["paint-a-repair-1.png", "paint-b-repair-1.png"]
+        );
         // A newer state of the paint replaces the older file on its first use.
         set_repair_strokes_checked(&state, "a", &[paint(20.0, 20.0)]).unwrap();
         step_mask_path(&state, "a", "repair", true)
             .unwrap()
             .unwrap();
-        assert_eq!(mask_files(&state), ["a-2.png", "b-1.png"]);
+        assert_eq!(
+            mask_files(&state),
+            ["paint-a-repair-2.png", "paint-b-repair-1.png"]
+        );
         assert!(step_mask_path(&state, "c", "repair", true)
             .unwrap()
             .is_none());
         remove_media_checked(&state, "a").unwrap();
-        assert_eq!(mask_files(&state), ["b-1.png"]);
+        assert_eq!(mask_files(&state), ["paint-b-repair-1.png"]);
         clear_media_checked(&state).unwrap();
         assert!(mask_files(&state).is_empty());
     }
@@ -8421,7 +8427,10 @@ mod repair {
         // First of all, ahead of the fixes, with the host's own mask.
         assert_eq!(steps(painted)[0], "repair");
         let mask = painted["data"]["stages"][0]["mask_path"].as_str().unwrap();
-        assert!(mask.ends_with("masks/a-1.png") || mask.ends_with("masks\\a-1.png"));
+        assert!(
+            mask.ends_with("masks/paint-a-repair-1.png")
+                || mask.ends_with("masks\\paint-a-repair-1.png")
+        );
         assert!(Path::new(mask).is_file());
         let plain = &requests[1];
         assert!(!steps(plain).contains(&"repair".to_owned()));
@@ -8464,7 +8473,10 @@ mod repair {
         // Each photo's job reads its own mask; the measured time of the same plan still counts.
         assert_eq!(ask(&["c"]), Some(4.0));
         // Asking draws no mask: only the two started photos have one.
-        assert_eq!(mask_files(&state), ["a-1.png", "b-1.png"]);
+        assert_eq!(
+            mask_files(&state),
+            ["paint-a-repair-1.png", "paint-b-repair-1.png"]
+        );
         // Without paint the photo runs no repair, which is other work.
         set_repair_strokes_checked(&state, "c", &[]).unwrap();
         assert_eq!(ask(&["c"]), None);
@@ -8523,13 +8535,19 @@ mod repair {
         step_mask_path(&state, "a", "repair", true)
             .unwrap()
             .unwrap();
-        assert_eq!(mask_files(&state), ["a-1.png", "a-remove-1.png"]);
+        assert_eq!(
+            mask_files(&state),
+            ["paint-a-remove-1.png", "paint-a-repair-1.png"]
+        );
         // A new state of one step's paint replaces only that step's file.
         set_step_strokes_checked(&state, "a", "remove", &[paint(12.0, 12.0)]).unwrap();
         step_mask_path(&state, "a", "remove", true)
             .unwrap()
             .unwrap();
-        assert_eq!(mask_files(&state), ["a-1.png", "a-remove-2.png"]);
+        assert_eq!(
+            mask_files(&state),
+            ["paint-a-remove-2.png", "paint-a-repair-1.png"]
+        );
         remove_media_checked(&state, "a").unwrap();
         assert!(mask_files(&state).is_empty());
     }
@@ -8556,6 +8574,35 @@ mod repair {
             .unwrap()
             .unwrap();
         assert!(old.is_file(), "retry mask was deleted: {}", old.display());
+    }
+
+    #[test]
+    fn drawing_new_paint_keeps_the_mask_of_a_queued_or_running_job() {
+        for status in ["queued", "running"] {
+            let (_directory, state) = repairing_state();
+            set_step_strokes_checked(&state, "a", "remove", &[paint(10.0, 10.0)]).unwrap();
+            let old = step_mask_path(&state, "a", "remove", true)
+                .unwrap()
+                .unwrap();
+            let request = serde_json::json!({"type": "job_request", "data": {
+                "stages": [{"step": "remove", "mask_path": old.to_string_lossy()}]
+            }})
+            .to_string();
+            {
+                let db = lock(&state.database).unwrap();
+                db.insert_job("job", "a", &request).unwrap();
+                if status == "running" {
+                    db.update_job_progress("job", 5.0).unwrap();
+                }
+                // The preview patch works without the scheduler lock: the paint moved on after
+                // the job was queued with the old mask, and the patch draws the newer one.
+                db.set_step_strokes("a", "remove", "[]", 1).unwrap();
+            }
+            step_mask_path(&state, "a", "remove", true)
+                .unwrap()
+                .unwrap();
+            assert!(old.is_file(), "{status} job's mask was deleted");
+        }
     }
 
     #[test]
@@ -8605,11 +8652,11 @@ mod repair {
         assert_eq!(stages[0]["step"], "remove");
         assert_eq!(stages[1]["step"], "repair");
         let mask = stages[0]["mask_path"].as_str().unwrap();
-        assert!(mask.ends_with("a-remove-1.png"), "{mask}");
+        assert!(mask.ends_with("paint-a-remove-1.png"), "{mask}");
         assert!(stages[1]["mask_path"]
             .as_str()
             .unwrap()
-            .ends_with("a-1.png"));
+            .ends_with("paint-a-repair-1.png"));
         // Classic carries no model.
         assert!(stages[0].get("model_id").is_none_or(Value::is_null));
         assert_eq!(stages[0]["params"]["remove_method"], "classic");
@@ -8697,7 +8744,7 @@ mod repair {
         let stage = repair_stage(&requests[0]).unwrap();
         assert_eq!(stage["model_id"], "migan");
         assert_eq!(stage["model_path"], path.as_str());
-        assert!(stage["mask_path"].as_str().unwrap().contains("a-1"));
+        assert!(stage["mask_path"].as_str().unwrap().contains("a-repair-1"));
         assert!(repair_stage(&requests[1]).is_none());
     }
 
@@ -8769,7 +8816,7 @@ mod repair {
         for request in &requests[..2] {
             let stage = repair_stage(request).unwrap();
             let mask = stage["mask_path"].as_str().unwrap_or_default();
-            assert!(mask.contains("a-1"), "{stage}");
+            assert!(mask.contains("a-repair-1"), "{stage}");
             assert!(Path::new(mask).is_file(), "{stage}");
             assert_eq!(stage["model_id"], "migan");
             assert_eq!(stage["model_path"], path.as_str());
@@ -10845,12 +10892,136 @@ mod video_section {
             output.parent().unwrap(),
             fs::canonicalize(&state.paths.sections_root).unwrap()
         );
-        assert!(output
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .ends_with("_section.mp4"));
+        // The job's id is in the clip's name.
+        let name = output.file_name().unwrap().to_string_lossy().into_owned();
+        let (job_id, _) = only_job(&state);
+        assert!(
+            name.ends_with(&format!("_section_{}.mp4", &job_id[..8])),
+            "{name}"
+        );
         assert!(!output.starts_with(directory.path().join("output")));
+    }
+
+    #[test]
+    fn a_cleaned_up_clip_never_gives_its_name_to_the_next_section() {
+        let (_directory, state) = section_state();
+        let mut names = Vec::new();
+        for _ in 0..3 {
+            start_jobs_checked(&state, video_input(Some((10, 50)))).unwrap();
+            let (job, request) = only_job(&state);
+            let clip = PathBuf::from(request["data"]["output_video_path"].as_str().unwrap());
+            fs::write(&clip, "clip").unwrap();
+            lock(&state.database)
+                .unwrap()
+                .finish_job(&job, "completed", clip.to_str().unwrap(), "")
+                .unwrap();
+            // The cache cleanup removes the clip; the row keeps its path.
+            fs::remove_file(&clip).unwrap();
+            names.push(clip);
+        }
+        assert_ne!(names[0], names[1]);
+        assert_ne!(names[1], names[2]);
+        assert_ne!(names[0], names[2]);
+    }
+
+    #[test]
+    fn a_frame_number_beyond_32_bits_is_refused_not_run_on_the_whole_video() {
+        let (directory, state) = section_state();
+        let long = directory.path().join("long.mp4");
+        fs::write(&long, "source").unwrap();
+        state.grants.grant_media_file(&long);
+        {
+            let database = lock(&state.database).unwrap();
+            database
+                .insert_media("long", long.to_str().unwrap(), "long.mp4", "video")
+                .unwrap();
+            database
+                .update_media_probe(
+                    long.to_str().unwrap(),
+                    "video",
+                    640,
+                    480,
+                    6_000_000_000,
+                    25.0,
+                    240_000_000.0,
+                    "preview",
+                    "",
+                    "",
+                    true,
+                    "",
+                )
+                .unwrap();
+        }
+        let input = |range: (u64, u64)| StartBatchInput {
+            media_ids: vec!["long".into()],
+            ..video_input(Some(range))
+        };
+        let error = start_jobs_checked(&state, input((0, 5_000_000_000)))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cannot reach past frame"), "{error}");
+        assert!(lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .is_none());
+        // The last frame 32 bits can name is still a section.
+        start_jobs_checked(&state, input((4_000_000_000, 4_294_967_295))).unwrap();
+        let (_, request) = only_job(&state);
+        assert_eq!(request["data"]["end_frame"], 4_294_967_294_u64);
+    }
+
+    #[test]
+    fn a_failed_section_can_be_retried_on_cpu_into_the_cache_folder() {
+        let (_directory, state) = section_state();
+        lock(&state.capabilities).unwrap().devices = vec![crate::types::DeviceInfo {
+            id: "cpu".into(),
+            device_type: "cpu".into(),
+            name: "CPU".into(),
+            total_memory: 16 << 30,
+            free_memory: 8 << 30,
+            supports_fp16: false,
+            is_integrated: false,
+            recommended_tile_sizes: vec![128, 256],
+            neural_engine: false,
+        }];
+        start_jobs_checked(&state, video_input(Some((10, 50)))).unwrap();
+        let (job, request) = only_job(&state);
+        let clip = PathBuf::from(request["data"]["output_video_path"].as_str().unwrap());
+        lock(&state.database)
+            .unwrap()
+            .finish_job(&job, "failed", "", "GPU driver reset")
+            .unwrap();
+        retry_job_on_cpu_checked(&state, &job).unwrap();
+        let (retried, request) = only_job(&state);
+        assert_ne!(retried, job);
+        assert_eq!(request["data"]["device"], "cpu");
+        assert_eq!(request["data"]["start_frame"], 10);
+        let output = PathBuf::from(request["data"]["output_video_path"].as_str().unwrap());
+        assert_eq!(output.parent(), clip.parent());
+        // A section whose clip was put outside the cache folder is still refused.
+        lock(&state.database)
+            .unwrap()
+            .finish_job(&retried, "failed", "", "again")
+            .unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut moved = request.clone();
+        moved["data"]["output_video_path"] = Value::String(
+            elsewhere
+                .path()
+                .join("clip.mp4")
+                .to_string_lossy()
+                .into_owned(),
+        );
+        let database = lock(&state.database).unwrap();
+        database
+            .insert_job("outside", "clip", &moved.to_string())
+            .unwrap();
+        database
+            .finish_job("outside", "failed", "", "failed")
+            .unwrap();
+        drop(database);
+        assert!(retry_job_on_cpu_checked(&state, "outside").is_err());
     }
 
     #[test]
@@ -11176,8 +11347,11 @@ mod step_areas {
             .as_str()
             .unwrap()
             .to_owned();
-        assert!(noise.ends_with("masks/a-noise-1.png") || noise.ends_with("masks\\a-noise-1.png"));
-        assert!(sharpen.contains("a-sharpen-1.png"));
+        assert!(
+            noise.ends_with("masks/paint-a-noise-1.png")
+                || noise.ends_with("masks\\paint-a-noise-1.png")
+        );
+        assert!(sharpen.contains("paint-a-sharpen-1.png"));
         assert!(stage_of(painted, "jpeg")["mask_path"].is_null());
         assert!(stage_of(painted, "dehalo")["mask_path"].is_null());
         assert!(stage_of(painted, "grain")["mask_path"].is_null());
@@ -11217,11 +11391,11 @@ mod step_areas {
         assert!(stage_of(request, "jpeg")["mask_path"]
             .as_str()
             .unwrap()
-            .contains("a-jpeg-"));
+            .contains("paint-a-jpeg-"));
         assert!(stage_of(request, "noise")["mask_path"]
             .as_str()
             .unwrap()
-            .contains("a-noise-"));
+            .contains("paint-a-noise-"));
     }
 
     #[test]
@@ -11284,8 +11458,8 @@ mod step_areas {
                 })
                 .and_then(|stage| stage.mask_path.clone())
         };
-        assert!(mask("noise").unwrap().contains("a-noise-1"));
-        assert!(mask("dehalo").unwrap().contains("a-dehalo-1"));
+        assert!(mask("noise").unwrap().contains("paint-a-noise-1"));
+        assert!(mask("dehalo").unwrap().contains("paint-a-dehalo-1"));
         assert!(mask("jpeg").is_none() && mask("sharpen").is_none());
     }
 
@@ -11305,6 +11479,33 @@ mod step_areas {
         assert!(error.contains("cannot run"), "{error}");
         // A photo without paint runs as it always did.
         start_jobs_checked(&state, sharpened(&["b"])).unwrap();
+    }
+
+    #[test]
+    fn a_queued_job_with_a_painted_area_is_refused_when_the_engine_lost_the_feature() {
+        let (_directory, state) = areas_state();
+        set_step_strokes_checked(&state, "a", "noise", &[paint(100.0, 100.0)]).unwrap();
+        let requests = started(&state, sharpened(&["a"]));
+        // The engine was switched to an older one after the job was queued.
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != "image_step_areas");
+        let reason = queued_engine_refusal(&state, &requests[0]).expect("the job must be refused");
+        assert!(
+            reason.contains("cannot run a step on a painted area"),
+            "{reason}"
+        );
+        // With the feature, the same request passes this check.
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_step_areas".into());
+        assert_eq!(queued_engine_refusal(&state, &requests[0]), None);
     }
 
     #[test]
