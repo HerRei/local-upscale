@@ -107,6 +107,11 @@ fn entries(base: &Path) -> AppResult<Vec<Entry>> {
         if local_children.contains(&previews) {
             paths.extend(children(&previews)?);
         }
+        // The clips of video sections: a throw-away preview of a part of a video.
+        let sections = localsr.join("sections");
+        if local_children.contains(&sections) {
+            paths.extend(children(&sections)?);
+        }
     }
     #[cfg(target_os = "macos")]
     {
@@ -293,6 +298,30 @@ mod tests {
         assert!(gpu.join("crashes.json").exists());
         assert!(!coreml.join("model.mlmodelc").exists());
         assert!(!gpu.join("npu-cache/program.blob").exists());
+    }
+
+    #[test]
+    fn the_clips_of_video_sections_are_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let sections = dir.path().join("LocalSR/sections");
+        fs::create_dir_all(sections.join("clip_section.frames")).unwrap();
+        fs::write(sections.join("clip_video_4x_section.mp4"), b"clip").unwrap();
+        fs::write(
+            sections.join("clip_section.frames/frame_000001.png"),
+            b"frame",
+        )
+        .unwrap();
+        let other = dir.path().join("LocalSR/other/keep");
+        fs::create_dir_all(other.parent().unwrap()).unwrap();
+        fs::write(&other, b"keep").unwrap();
+        let found = entries(dir.path()).unwrap();
+        assert_eq!(found.iter().map(|entry| entry.size).sum::<u64>(), 9);
+        // Old clips go with the age rule, all of them with Clear cache.
+        let old = SystemTime::now() + Duration::from_secs(40 * 86400);
+        clean_entries(found, old, Duration::from_secs(30 * 86400), u64::MAX).unwrap();
+        assert!(!sections.join("clip_video_4x_section.mp4").exists());
+        assert!(!sections.join("clip_section.frames").exists());
+        assert!(other.exists());
     }
 
     #[cfg(target_os = "macos")]

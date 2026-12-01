@@ -222,6 +222,11 @@ pub struct MediaItem {
     pub remove_marks: u32,
     #[serde(default)]
     pub remove_rev: u32,
+    /// How many strokes paint the area of each other step that takes one on this photo
+    /// (Noise, Natural sharpen, ...). A step without paint is not listed and runs on the whole
+    /// photo. Dust & scratches and Remove objects have their own counts above.
+    #[serde(default)]
+    pub step_areas: std::collections::BTreeMap<String, u32>,
     pub error: String,
     pub selected: bool,
 }
@@ -1630,6 +1635,14 @@ pub struct CompareVideoSources {
     pub slots: Vec<CompareVideoSlot>,
 }
 
+/// A part of one video, in frames of the source: `start_frame` is the first frame and
+/// `end_frame` the one after the last (end exclusive).
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct VideoRange {
+    pub start_frame: u64,
+    pub end_frame: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct StartBatchInput {
     /// Host-only: "Try others…" names each output after its model. The UI
@@ -1702,6 +1715,10 @@ pub struct StartBatchInput {
     pub video_clean_audio: bool,
     #[serde(default)]
     pub video_audio_model: String,
+    /// Run only this part of the single video chosen. The result is a short clip in LocalSR's
+    /// cache, not in the output folder (`commands::start_jobs_checked`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_range: Option<VideoRange>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

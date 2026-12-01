@@ -133,6 +133,10 @@ pub struct StepDefinition {
     /// A stage of this step needs a mask; the host draws it from the photo's paint.
     #[serde(default)]
     pub requires_mask: bool,
+    /// The step's mask is not an area to work on but an edit of what the step finds itself
+    /// (Text), so it is not painted as an area.
+    #[serde(default)]
+    pub mask_edits_detection: bool,
     pub stage_kind: Option<String>,
     pub role: Option<String>,
     pub fix_kind: Option<String>,
@@ -169,6 +173,20 @@ pub struct StepDefinition {
 pub enum StepPlacement {
     BeforeFixes,
     AfterPrimary,
+}
+
+impl StepDefinition {
+    /// Whether a photo keeps paint for this step: the area it works on (any step that takes a
+    /// mask, as an area of the photo), or the marks it needs (Dust & scratches, Remove objects).
+    pub fn takes_paint(&self) -> bool {
+        self.supports_mask && !self.mask_edits_detection
+    }
+
+    /// A step whose paint is the area it works on, not marks it must have: the photo runs it
+    /// on the whole picture when it has none.
+    pub fn takes_area(&self) -> bool {
+        self.takes_paint() && !self.requires_mask
+    }
 }
 
 impl StepRegistry {
@@ -679,10 +697,9 @@ mod tests {
             ("sharpen", "Natural sharpen", "image_sharpen", 5),
         ] {
             let step = reg.step(id).unwrap();
-            assert!(
-                !step.needs_model && !step.dev_only && !step.supports_mask,
-                "{id}"
-            );
+            assert!(!step.needs_model && !step.dev_only, "{id}");
+            // Their area can be painted.
+            assert!(step.takes_area(), "{id}");
             assert_eq!(step.media, vec!["image".to_owned(), "video".to_owned()]);
             assert_eq!((step.phase.as_str(), step.order), ("grade", order));
             assert_eq!(step.label, label);

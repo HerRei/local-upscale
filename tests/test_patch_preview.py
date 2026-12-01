@@ -326,18 +326,30 @@ def test_the_patch_equals_the_same_pixels_of_a_job(harness):
     assert np.abs(bare.astype(np.int16) - window).max() > 1
 
 
-def test_a_masked_step_is_skipped_with_its_reason_and_the_picture_goes_on(
+def test_a_masked_step_is_mixed_in_by_its_mask_and_the_picture_goes_on(
     harness, tmp_path, monkeypatch
 ):
     monkeypatch.setenv("LOCALSR_DEV_STEPS", "1")
+    width, height = SIZE
+    # The photo's own mask: the step works on the right half only.
     mask = tmp_path / "mask.png"
-    Image.fromarray(np.full((8, 8), 255, dtype=np.uint8)).save(mask)
-    masked = {"kind": "grain", "step": "grain", "mask_path": str(mask)}
-    messages = harness.run([_upscale(harness.up2), masked], output_scale=2)
-    skipped = [m for m in messages if m["data"].get("state") == "skipped"]
-    assert len(skipped) == 1 and skipped[0]["data"]["note"]
-    assert len(_done(messages)) == 1
-    assert _png(_done(messages)[0]).shape == (384, 384, 3)
+    covered = np.zeros((height, width), dtype=np.uint8)
+    covered[:, width // 2 :] = 255
+    Image.fromarray(covered).save(mask)
+    grain = {"kind": "grain", "step": "grain", "params": {"strength": 60}}
+    plain = harness.run([_upscale(harness.up2), grain], output_scale=2)
+    masked = harness.run([_upscale(harness.up2), {**grain, "mask_path": str(mask)}], output_scale=2)
+    assert not [m for m in masked if m["data"].get("state") == "skipped"]
+    assert len(_done(masked)) == 2
+    before, after = _png(_done(masked)[0]), _png(_done(masked)[1])
+    assert after.shape == before.shape == (384, 384, 3)
+    # The region starts at x = 40 of the photo and shows 192 px: the mask's edge (x = 150) is
+    # at column 220 of the picture. Left of it the grain left the picture alone, right of it
+    # it is the grain's own picture.
+    assert np.array_equal(after[:, :216], before[:, :216])
+    unmasked = _png(_done(plain)[1])
+    assert not np.array_equal(unmasked[:, 224:], before[:, 224:])
+    assert np.abs(after.astype(np.int16)[:, 224:] - unmasked.astype(np.int16)[:, 224:]).max() <= 1
 
 
 def _smooth(path: Path, speck: tuple[int, int] | None = None) -> tuple[str, np.ndarray]:

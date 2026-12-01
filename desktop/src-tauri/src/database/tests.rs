@@ -1235,16 +1235,16 @@ fn media_keep_the_field_order_and_old_databases_gain_the_column() {
 }
 
 #[test]
-fn old_databases_gain_the_paint_columns() {
+fn paint_is_kept_per_photo_and_step_in_one_table() {
     let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("queue.db");
-    let db = Database::open(&path).unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
     db.insert_media("m1", "/tmp/a.png", "a.png", "image")
         .unwrap();
     assert_eq!(
         db.step_strokes("m1", "repair").unwrap().as_deref(),
         Some("")
     );
+    assert_eq!(db.step_strokes("missing", "repair").unwrap(), None);
     assert_eq!(
         db.set_step_strokes("m1", "repair", "[]", 2).unwrap(),
         Some(1)
@@ -1257,15 +1257,173 @@ fn old_databases_gain_the_paint_columns() {
         db.set_step_strokes("missing", "repair", "[]", 1).unwrap(),
         None
     );
-    // Remove objects keeps its own paint beside it.
+    // Remove objects, and the area of any other step, keep their own paint beside it.
     assert_eq!(
         db.set_step_strokes("m1", "remove", "[]", 5).unwrap(),
         Some(1)
     );
-    assert!(db.step_strokes("m1", "grain").is_err());
+    assert_eq!(
+        db.set_step_strokes("m1", "noise", "[1]", 4).unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        db.set_step_strokes("m1", "noise", "[2]", 6).unwrap(),
+        Some(2)
+    );
     let media = db.get_media("m1").unwrap().unwrap();
     assert_eq!((media.repair_marks, media.repair_rev), (3, 2));
     assert_eq!((media.remove_marks, media.remove_rev), (5, 1));
+    assert_eq!(media.step_areas, [("noise".to_owned(), 6)].into());
+    assert_eq!(
+        db.step_paint("m1", "noise").unwrap(),
+        Some(StepPaint {
+            strokes: "[2]".into(),
+            marks: 6,
+            rev: 2
+        })
+    );
+    assert_eq!(
+        db.step_paint("m1", "blur").unwrap(),
+        Some(StepPaint::default())
+    );
+    // Finding marks changes the paint's revision and nothing else of it.
+    assert_eq!(db.set_found_marks("m1", 7).unwrap(), Some(3));
+    let media = db.get_media("m1").unwrap().unwrap();
+    assert_eq!((media.repair_found, media.repair_rev), (7, 3));
+    assert_eq!(media.repair_marks, 3 + 7);
+    assert_eq!(db.step_strokes("m1", "repair").unwrap().unwrap(), "[]");
+    // A photo that never had paint gets its first revision from a search.
+    db.insert_media("m2", "/tmp/b.png", "b.png", "image")
+        .unwrap();
+    assert_eq!(db.set_found_marks("m2", 2).unwrap(), Some(1));
+    assert_eq!(db.set_found_marks("missing", 2).unwrap(), None);
+    // Removing a photo takes its paint with it.
+    db.connection
+        .execute("DELETE FROM media WHERE id='m1'", [])
+        .unwrap();
+    let left: i64 = db
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM step_paint WHERE media_id='m1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// The queue file as the build before `step_paint` wrote it: three paint columns on the media
+/// table for each of Dust & scratches and Remove objects.
+fn queue_with_paint_columns(path: &Path) {
+    let old = rusqlite::Connection::open(path).unwrap();
+    old.execute_batch(
+        "
+        CREATE TABLE media (
+            id TEXT PRIMARY KEY,
+            path TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            width INTEGER NOT NULL DEFAULT 0,
+            height INTEGER NOT NULL DEFAULT 0,
+            frame_count INTEGER NOT NULL DEFAULT 0,
+            fps REAL NOT NULL DEFAULT 0,
+            duration_seconds REAL NOT NULL DEFAULT 0,
+            preview_data_url TEXT NOT NULL DEFAULT '',
+            probe_status TEXT NOT NULL DEFAULT 'pending',
+            error TEXT NOT NULL DEFAULT '',
+            selected INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL,
+            hdr_format TEXT NOT NULL DEFAULT '',
+            audio_warning TEXT NOT NULL DEFAULT '',
+            field_order TEXT NOT NULL DEFAULT '',
+            repair_strokes TEXT NOT NULL DEFAULT '',
+            repair_marks INTEGER NOT NULL DEFAULT 0,
+            repair_rev INTEGER NOT NULL DEFAULT 0,
+            remove_strokes TEXT NOT NULL DEFAULT '',
+            remove_marks INTEGER NOT NULL DEFAULT 0,
+            remove_rev INTEGER NOT NULL DEFAULT 0,
+            image_sequence INTEGER NOT NULL DEFAULT 0,
+            sequence_fps REAL,
+            repair_found INTEGER NOT NULL DEFAULT 0,
+            has_audio INTEGER NOT NULL DEFAULT 1
+        );
+        CREATE TABLE jobs (
+            id TEXT PRIMARY KEY,
+            media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+            status TEXT NOT NULL,
+            request_json TEXT NOT NULL,
+            progress REAL NOT NULL DEFAULT 0,
+            output_path TEXT NOT NULL DEFAULT '',
+            error TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE patch_timings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            model_id TEXT NOT NULL,
+            device TEXT NOT NULL,
+            elapsed_seconds REAL NOT NULL
+        );
+        INSERT INTO media (id, path, name, kind, created_at, repair_strokes, repair_marks, repair_rev,
+                           remove_strokes, remove_marks, remove_rev, repair_found)
+            VALUES ('both', '/p/both.png', 'both.png', 'image', 1,
+                    '[{\"mode\":\"paint\",\"size\":9.0,\"points\":[1.0,2.0]}]', 3, 4,
+                    '[{\"mode\":\"erase\",\"size\":5.0,\"points\":[3.0,4.0]}]', 2, 6, 11);
+        INSERT INTO media (id, path, name, kind, created_at, repair_rev, repair_found)
+            VALUES ('found', '/p/found.png', 'found.png', 'image', 2, 5, 8);
+        INSERT INTO media (id, path, name, kind, created_at, remove_strokes, remove_marks, remove_rev)
+            VALUES ('removed', '/p/removed.png', 'removed.png', 'image', 3, '[]', 0, 1);
+        INSERT INTO media (id, path, name, kind, created_at)
+            VALUES ('plain', '/p/plain.png', 'plain.png', 'image', 4);
+        ",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_queue_with_the_old_paint_columns_moves_its_paint_losslessly() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("queue.db");
+    queue_with_paint_columns(&path);
+    let db = Database::open(&path).unwrap();
+    let both = db.get_media("both").unwrap().unwrap();
+    // The counts and revisions are as they were (the revision names the mask file).
+    assert_eq!((both.repair_marks, both.repair_rev), (3 + 11, 4));
+    assert_eq!(both.repair_found, 11);
+    assert_eq!((both.remove_marks, both.remove_rev), (2, 6));
+    assert!(both.step_areas.is_empty());
+    assert_eq!(
+        db.step_strokes("both", "repair").unwrap().as_deref(),
+        Some("[{\"mode\":\"paint\",\"size\":9.0,\"points\":[1.0,2.0]}]")
+    );
+    assert_eq!(
+        db.step_strokes("both", "remove").unwrap().as_deref(),
+        Some("[{\"mode\":\"erase\",\"size\":5.0,\"points\":[3.0,4.0]}]")
+    );
+    // A photo with only a search's revision keeps it; one with only a cleared Remove paint too.
+    let found = db.get_media("found").unwrap().unwrap();
+    assert_eq!((found.repair_marks, found.repair_rev), (8, 5));
+    assert_eq!(
+        db.step_strokes("found", "repair").unwrap().as_deref(),
+        Some("")
+    );
+    let removed = db.get_media("removed").unwrap().unwrap();
+    assert_eq!((removed.remove_marks, removed.remove_rev), (0, 1));
+    assert_eq!(
+        db.step_strokes("removed", "remove").unwrap().as_deref(),
+        Some("[]")
+    );
+    // A photo without paint gets no row.
+    let rows: i64 = db
+        .connection
+        .query_row(
+            "SELECT COUNT(*) FROM step_paint WHERE media_id='plain'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+    // The old columns are gone, and the new paint continues the old revisions.
     for column in [
         "repair_strokes",
         "repair_marks",
@@ -1274,47 +1432,40 @@ fn old_databases_gain_the_paint_columns() {
         "remove_marks",
         "remove_rev",
     ] {
-        db.connection
-            .execute(&format!("ALTER TABLE media DROP COLUMN {column}"), [])
-            .unwrap();
+        assert!(
+            !has_column(&db.connection, "media", column).unwrap(),
+            "{column} is still there"
+        );
     }
+    assert_eq!(
+        db.set_step_strokes("both", "repair", "[]", 1).unwrap(),
+        Some(5)
+    );
+    assert_eq!(
+        db.set_step_strokes("plain", "noise", "[]", 1).unwrap(),
+        Some(1)
+    );
     drop(db);
-    let reopened = Database::open(&path).unwrap();
-    let media = reopened.get_media("m1").unwrap().unwrap();
-    assert_eq!((media.repair_marks, media.repair_rev), (0, 0));
-    assert_eq!((media.remove_marks, media.remove_rev), (0, 0));
-    assert_eq!(
-        reopened.step_strokes("m1", "repair").unwrap().as_deref(),
-        Some("")
-    );
-    assert_eq!(
-        reopened.step_strokes("m1", "remove").unwrap().as_deref(),
-        Some("")
-    );
+    // Opening it again changes nothing.
+    let again = Database::open(&path).unwrap();
+    let both = again.get_media("both").unwrap().unwrap();
+    assert_eq!((both.repair_marks, both.repair_rev), (1 + 11, 5));
+    assert_eq!((both.remove_marks, both.remove_rev), (2, 6));
 }
 
 #[test]
-fn adding_remove_columns_preserves_existing_repair_paint() {
+fn a_queue_that_only_ever_had_the_repair_paint_moves_it_too() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("queue.db");
-    let db = Database::open(&path).unwrap();
-    db.insert_media("m1", "/tmp/a.png", "a.png", "image")
-        .unwrap();
-    db.set_step_strokes("m1", "repair", "[{\"points\":[1,2]}]", 3)
-        .unwrap();
-    db.set_step_strokes("m1", "repair", "[{\"points\":[3,4]}]", 4)
-        .unwrap();
+    queue_with_paint_columns(&path);
+    let old = rusqlite::Connection::open(&path).unwrap();
     for column in ["remove_strokes", "remove_marks", "remove_rev"] {
-        db.connection
-            .execute(&format!("ALTER TABLE media DROP COLUMN {column}"), [])
+        old.execute(&format!("ALTER TABLE media DROP COLUMN {column}"), [])
             .unwrap();
     }
-    drop(db);
-    let reopened = Database::open(&path).unwrap();
-    let media = reopened.get_media("m1").unwrap().unwrap();
-    assert_eq!((media.repair_marks, media.repair_rev), (4, 2));
-    assert_eq!(
-        reopened.step_strokes("m1", "repair").unwrap().as_deref(),
-        Some("[{\"points\":[3,4]}]")
-    );
+    drop(old);
+    let db = Database::open(&path).unwrap();
+    let both = db.get_media("both").unwrap().unwrap();
+    assert_eq!((both.repair_marks, both.repair_rev), (3 + 11, 4));
+    assert_eq!((both.remove_marks, both.remove_rev), (0, 0));
 }

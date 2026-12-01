@@ -70,6 +70,18 @@ decoder accepts 8- and 16-bit integer PNG/TIFF. OpenEXR sequence import is
 unavailable in the bundled media runtime. WAV files from a sequence export are
 available as separate tracks for an editor.
 
+## A part of a video (section)
+
+The desktop host can run one video over a range of frames: `start_jobs` with `video_range`
+`{start_frame, end_frame}`, the end exclusive, for a single video. The host checks that the range
+lies inside the video and ends after it starts, and sends the engine `start_frame` and
+`end_frame - 1` (the engine counts the last frame as part of the range). The clip is written to
+`<cache>/LocalSR/sections/`, never to the output folder, and its result row has `section: true`.
+A section is a preview of the settings, not a result of the video: it is left out of the media's
+`completed_count`, `available_count` and `default_result_id`. It lives with the cache: Clear
+cache removes it, and the start-up cleanup (when on) removes clips older than 30 days or beyond
+the cache's 5 GB, oldest first.
+
 ## Legacy recordings
 
 LocalSR accepts AVI/DivX, MPEG/VOB, camcorder transport streams,

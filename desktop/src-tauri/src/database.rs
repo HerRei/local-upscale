@@ -13,7 +13,25 @@ use crate::{
     types::{JobRecord, MediaItem},
 };
 
-const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, fps, duration_seconds, preview_data_url, probe_status, error, selected, hdr_format, audio_warning, has_audio, field_order, repair_marks, repair_rev, remove_marks, remove_rev, image_sequence, sequence_fps, repair_found";
+/// The paint columns are read from `step_paint` (one row per photo and step), under the names the
+/// media item has always had.
+const MEDIA_COLUMNS: &str = "id, path, name, kind, width, height, frame_count, fps, duration_seconds, preview_data_url, probe_status, error, selected, hdr_format, audio_warning, has_audio, field_order, \
+    COALESCE((SELECT marks FROM step_paint WHERE media_id = media.id AND step = 'repair'), 0), \
+    COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'repair'), 0), \
+    COALESCE((SELECT marks FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
+    COALESCE((SELECT rev FROM step_paint WHERE media_id = media.id AND step = 'remove'), 0), \
+    image_sequence, sequence_fps, repair_found";
+
+/// The paint of one photo for one step (`Database::step_paint`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StepPaint {
+    /// The strokes as JSON; empty when the photo has none.
+    pub strokes: String,
+    /// How many of the strokes paint.
+    pub marks: u32,
+    /// Counts each change of the paint, so a mask file can be named for its state.
+    pub rev: u32,
+}
 
 /// A job that `admit_jobs` inserts. `ui_json` is host-only metadata.
 #[derive(Clone, Debug)]
@@ -167,20 +185,11 @@ impl Database {
                 )?;
             }
         }
-        // The paint of Dust & scratches: the strokes as JSON, how many of them paint, and a
-        // counter that names the mask file of each state of the paint.
         for (column, definition) in [
-            ("repair_strokes", "TEXT NOT NULL DEFAULT ''"),
-            ("repair_marks", "INTEGER NOT NULL DEFAULT 0"),
-            ("repair_rev", "INTEGER NOT NULL DEFAULT 0"),
-            // The paint of Remove objects, the same three.
-            ("remove_strokes", "TEXT NOT NULL DEFAULT ''"),
-            ("remove_marks", "INTEGER NOT NULL DEFAULT 0"),
-            ("remove_rev", "INTEGER NOT NULL DEFAULT 0"),
             ("image_sequence", "INTEGER NOT NULL DEFAULT 0"),
             ("sequence_fps", "REAL"),
-            // How many marks the engine found on its own (found_marks.rs); the strokes above
-            // are the person's, and the two are kept apart.
+            // How many marks the engine found on its own (found_marks.rs); the person's strokes
+            // are kept apart, in `step_paint`.
             ("repair_found", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             let present: bool = connection.query_row(
@@ -195,6 +204,21 @@ impl Database {
                 )?;
             }
         }
+        // The paint of every step that takes any, one row per photo and step: the strokes as
+        // JSON, how many of them paint, and a counter that names the mask file of each state.
+        connection.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS step_paint (
+                media_id TEXT NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+                step TEXT NOT NULL,
+                strokes TEXT NOT NULL DEFAULT '',
+                marks INTEGER NOT NULL DEFAULT 0,
+                rev INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (media_id, step)
+            );
+            ",
+        )?;
+        move_paint_to_step_paint(&connection)?;
         let has_audio_col: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('media') WHERE name='has_audio')",
             [],
@@ -344,29 +368,47 @@ impl Database {
             "SELECT {MEDIA_COLUMNS} FROM media ORDER BY created_at, rowid"
         ))?;
         let rows = statement.query_map([], media_from_row)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let mut media = rows.collect::<Result<Vec<_>, _>>()?;
+        let mut areas = self.step_areas(None)?;
+        for item in &mut media {
+            item.step_areas = areas.remove(&item.id).unwrap_or_default();
+        }
+        Ok(media)
     }
 
     pub fn get_media(&self, id: &str) -> AppResult<Option<MediaItem>> {
-        Ok(self
+        let item = self
             .connection
             .query_row(
                 &format!("SELECT {MEDIA_COLUMNS} FROM media WHERE id = ?1"),
                 [id],
                 media_from_row,
             )
-            .optional()?)
+            .optional()?;
+        self.with_step_areas(item)
     }
 
     pub fn get_media_by_path(&self, path: &str) -> AppResult<Option<MediaItem>> {
-        Ok(self
+        let item = self
             .connection
             .query_row(
                 &format!("SELECT {MEDIA_COLUMNS} FROM media WHERE path = ?1"),
                 [path],
                 media_from_row,
             )
-            .optional()?)
+            .optional()?;
+        self.with_step_areas(item)
+    }
+
+    fn with_step_areas(&self, item: Option<MediaItem>) -> AppResult<Option<MediaItem>> {
+        let Some(mut item) = item else {
+            return Ok(None);
+        };
+        item.step_areas = self
+            .step_areas(Some(&item.id))?
+            .remove(&item.id)
+            .unwrap_or_default();
+        Ok(Some(item))
     }
 
     pub fn pending_probe_paths(&self) -> AppResult<Vec<String>> {
@@ -410,50 +452,93 @@ impl Database {
         Ok(())
     }
 
-    /// The column prefix of a painted step's strokes, marks and revision.
-    fn paint_columns(step: &str) -> AppResult<&'static str> {
-        match step {
-            "repair" => Ok("repair"),
-            "remove" => Ok("remove"),
-            _ => Err(crate::error::AppError::Validation(format!(
-                "{step} keeps no paint"
-            ))),
-        }
-    }
-
-    /// The strokes of one painted step on a photo as JSON (empty when it has none); `None`
+    /// The strokes of one step's paint on a photo as JSON (empty when it has none); `None`
     /// for an unknown id.
     pub fn step_strokes(&self, id: &str, step: &str) -> AppResult<Option<String>> {
-        let prefix = Self::paint_columns(step)?;
-        Ok(self
-            .connection
-            .query_row(
-                &format!("SELECT {prefix}_strokes FROM media WHERE id=?1"),
-                [id],
-                |row| row.get(0),
-            )
-            .optional()?)
+        Ok(self.step_paint(id, step)?.map(|paint| paint.strokes))
+    }
+
+    /// The paint of one step on a photo; `None` for an unknown id, the empty paint for a photo
+    /// that has none.
+    pub fn step_paint(&self, id: &str, step: &str) -> AppResult<Option<StepPaint>> {
+        let known: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM media WHERE id=?1)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !known {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.connection
+                .query_row(
+                    "SELECT strokes, marks, rev FROM step_paint WHERE media_id=?1 AND step=?2",
+                    params![id, step],
+                    |row| {
+                        Ok(StepPaint {
+                            strokes: row.get(0)?,
+                            marks: u32::try_from(row.get::<_, i64>(1)?).unwrap_or_default(),
+                            rev: u32::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
+                        })
+                    },
+                )
+                .optional()?
+                .unwrap_or_default(),
+        ))
+    }
+
+    /// How many strokes paint, for each step beside Dust & scratches and Remove objects (which
+    /// have their own counts on the media item) that has paint on a photo: the area the step
+    /// works on. All photos, or the one `only` names.
+    fn step_areas(
+        &self,
+        only: Option<&str>,
+    ) -> AppResult<HashMap<String, std::collections::BTreeMap<String, u32>>> {
+        let mut statement = self.connection.prepare(
+            "SELECT media_id, step, marks FROM step_paint
+             WHERE marks > 0 AND step NOT IN ('repair', 'remove') AND (?1 IS NULL OR media_id = ?1)",
+        )?;
+        let rows = statement.query_map([only], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                u32::try_from(row.get::<_, i64>(2)?).unwrap_or_default(),
+            ))
+        })?;
+        let mut areas: HashMap<String, std::collections::BTreeMap<String, u32>> = HashMap::new();
+        for row in rows {
+            let (media, step, marks) = row?;
+            areas.entry(media).or_default().insert(step, marks);
+        }
+        Ok(areas)
     }
 
     /// Stores how many marks the engine found on a photo (zero clears them) and a new revision
     /// of the paint, which names the mask file. Returns the revision, or `None` for an unknown id.
     pub fn set_found_marks(&self, id: &str, found: u32) -> AppResult<Option<u32>> {
         let changed = self.connection.execute(
-            "UPDATE media SET repair_found=?2, repair_rev=repair_rev+1 WHERE id=?1",
+            "UPDATE media SET repair_found=?2 WHERE id=?1",
             params![id, found],
         )?;
         if changed == 0 {
             return Ok(None);
         }
-        Ok(Some(self.connection.query_row(
-            "SELECT repair_rev FROM media WHERE id=?1",
-            [id],
-            |row| row.get(0),
-        )?))
+        Ok(Some(self.bump_paint_revision(id, "repair")?))
     }
 
-    /// Stores one painted step's strokes on a photo, their count of marks, and a new revision
-    /// of that paint. Returns the revision, or `None` for an unknown id.
+    /// A new revision of one step's paint on a known photo, made if the photo had none.
+    fn bump_paint_revision(&self, id: &str, step: &str) -> AppResult<u32> {
+        Ok(self.connection.query_row(
+            "INSERT INTO step_paint (media_id, step, rev) VALUES (?1, ?2, 1)
+             ON CONFLICT(media_id, step) DO UPDATE SET rev = rev + 1
+             RETURNING rev",
+            params![id, step],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Stores one step's strokes on a photo, their count of marks, and a new revision of that
+    /// paint. Returns the revision, or `None` for an unknown id.
     pub fn set_step_strokes(
         &self,
         id: &str,
@@ -461,20 +546,19 @@ impl Database {
         strokes: &str,
         marks: u32,
     ) -> AppResult<Option<u32>> {
-        let prefix = Self::paint_columns(step)?;
-        let changed = self.connection.execute(
-            &format!(
-                "UPDATE media SET {prefix}_strokes=?2, {prefix}_marks=?3, \
-                 {prefix}_rev={prefix}_rev+1 WHERE id=?1"
-            ),
-            params![id, strokes, marks],
+        let known: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM media WHERE id=?1)",
+            [id],
+            |row| row.get(0),
         )?;
-        if changed == 0 {
+        if !known {
             return Ok(None);
         }
         Ok(Some(self.connection.query_row(
-            &format!("SELECT {prefix}_rev FROM media WHERE id=?1"),
-            [id],
+            "INSERT INTO step_paint (media_id, step, strokes, marks, rev) VALUES (?1, ?2, ?3, ?4, 1)
+             ON CONFLICT(media_id, step) DO UPDATE SET strokes = ?3, marks = ?4, rev = rev + 1
+             RETURNING rev",
+            params![id, step, strokes, marks],
             |row| row.get(0),
         )?))
     }
@@ -758,14 +842,28 @@ impl Database {
         };
         // Whether a file exists is checked now, over the whole history, so the
         // chooser and the default do not depend on which page was loaded.
+        // The clips of video sections are previews, not results of the video: they are not counted
+        // and never the default.
         let mut completed = self.connection.prepare(
-            "SELECT id, output_path FROM jobs WHERE media_id=?1 AND hidden=0 AND status='completed' ORDER BY updated_at DESC, rowid DESC",
+            "SELECT id, output_path, request_json FROM jobs WHERE media_id=?1 AND hidden=0 AND status='completed' ORDER BY updated_at DESC, rowid DESC",
         )?;
         let completed = completed
             .query_map([media_id], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
             })?
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .filter(|(_, _, request)| {
+                !crate::results::is_section_request(
+                    &serde_json::from_str(request).unwrap_or_default(),
+                )
+            })
+            .map(|(id, path, _)| (id, path))
+            .collect::<Vec<_>>();
         let available: Vec<&String> = completed
             .iter()
             .filter(|(_, path)| !path.is_empty() && Path::new(path).is_file())
@@ -822,10 +920,10 @@ impl Database {
             if let Some(index) = indices.get(&id) {
                 let group = &mut groups[*index];
                 group.total_count += 1;
-                if result.status == "completed" {
+                if result.status == "completed" && !result.section {
                     group.completed_count += 1;
                 }
-                if result.available {
+                if result.available && !result.section {
                     group.available_count += 1;
                     if group.default_result_id.is_none() {
                         group.default_result_id = Some(result.job_id.clone());
@@ -1459,7 +1557,66 @@ fn media_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
         remove_rev: u32::try_from(row.get::<_, i64>(20)?).unwrap_or_default(),
         image_sequence: row.get(21)?,
         sequence_fps: row.get(22)?,
+        step_areas: Default::default(),
     })
+}
+
+/// Whether `table` has a column of that name.
+fn has_column(connection: &Connection, table: &str, column: &str) -> AppResult<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name=?2)",
+        [table, column],
+        |row| row.get(0),
+    )?)
+}
+
+/// Older queues kept the paint of Dust & scratches and of Remove objects in three columns each on
+/// the media table. Moves every photo's paint to `step_paint` with strokes, mark count and
+/// revision as they were (the revision names the mask file, so the files stay valid), then drops
+/// the columns. All or nothing, and a database without the columns is left alone.
+fn move_paint_to_step_paint(connection: &Connection) -> AppResult<()> {
+    let steps: Vec<&str> = ["repair", "remove"]
+        .into_iter()
+        .filter(|step| {
+            ["strokes", "marks", "rev"].iter().any(|part| {
+                has_column(connection, "media", &format!("{step}_{part}")).unwrap_or(false)
+            })
+        })
+        .collect();
+    if steps.is_empty() {
+        return Ok(());
+    }
+    let transaction = connection.unchecked_transaction()?;
+    for step in steps {
+        let column = |part: &str, empty: &str| -> AppResult<String> {
+            let name = format!("{step}_{part}");
+            Ok(if has_column(connection, "media", &name)? {
+                name
+            } else {
+                empty.to_owned()
+            })
+        };
+        let (strokes, marks, rev) = (
+            column("strokes", "''")?,
+            column("marks", "0")?,
+            column("rev", "0")?,
+        );
+        transaction.execute(
+            &format!(
+                "INSERT OR IGNORE INTO step_paint (media_id, step, strokes, marks, rev)
+                 SELECT id, '{step}', {strokes}, {marks}, {rev} FROM media
+                 WHERE {strokes} != '' OR {marks} > 0 OR {rev} > 0"
+            ),
+            [],
+        )?;
+        for part in ["strokes", "marks", "rev"] {
+            if has_column(connection, "media", &format!("{step}_{part}"))? {
+                transaction.execute(&format!("ALTER TABLE media DROP COLUMN {step}_{part}"), [])?;
+            }
+        }
+    }
+    transaction.commit()?;
+    Ok(())
 }
 
 /// A failure that says the file's content is unusable, as opposed to the file being

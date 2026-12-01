@@ -61,7 +61,6 @@ _DEREFLECT_TILES_KEPT = 32
 LOWLIGHT_STEP = "lowlight"
 
 FACE_NOTE = "Face restoration is not shown in the preview patch."
-MASK_NOTE = "A masked step is not shown in the preview patch."
 # Remove objects fills each object from a window around the whole object, which the patch's
 # square does not hold, so the patch would show another fill than the job's.
 REMOVE_NOTE = "Remove objects shows in the result, not in the preview patch."
@@ -333,6 +332,40 @@ def _nearest_index(count: int, source_count: int, start: int, stop: int) -> np.n
     scale = np.float32(count) / np.float32(source_count)
     cells = np.floor(np.arange(start, stop, dtype=np.float32) * scale).astype(np.int64)
     return np.minimum(cells, count - 1)
+
+
+def _blend_area(result: np.ndarray, source: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """``mask * result + (1 - mask) * source`` for channels-first pictures of one size, in the
+    result's own depth. ``mask`` (0..1, the area's pixels in the photo) is resized to the picture
+    with the bilinear resampling a job uses."""
+    if result.shape != source.shape:
+        raise ValueError("A step that takes an area must not change the picture's size.")
+    height, width = int(result.shape[1]), int(result.shape[2])
+    if mask.shape != (height, width):
+        mask = np.clip(
+            np.asarray(
+                Image.fromarray(np.ascontiguousarray(mask), mode="F").resize(
+                    (width, height), Image.Resampling.BILINEAR
+                ),
+                dtype=np.float32,
+            ),
+            0.0,
+            1.0,
+        )
+
+    def unit(pixels: np.ndarray) -> np.ndarray:
+        if pixels.dtype == np.uint8:
+            return pixels.astype(np.float32) / 255.0
+        if pixels.dtype == np.uint16:
+            return pixels.astype(np.float32) / 65535.0
+        return pixels.astype(np.float32)
+
+    mixed = mask[None] * unit(result) + (1.0 - mask[None]) * unit(source)
+    if result.dtype == np.uint8:
+        return np.rint(np.clip(mixed, 0.0, 1.0) * 255.0).astype(np.uint8)
+    if result.dtype == np.uint16:
+        return np.rint(np.clip(mixed, 0.0, 1.0) * 65535.0).astype(np.uint16)
+    return mixed
 
 
 class PatchStale(Exception):
@@ -623,6 +656,11 @@ class PatchRunner:
         if skip_note:
             return self._finish(working, scale, geometry, 0.0, skipped=True, note=skip_note)
         assert chip is not None
+        area = step_registry.STEPS_BY_ID.get(chip.step_id)
+        if chip.mask_path and area is not None and not area.requires_mask:
+            return self._run_area(
+                position, chip, pipeline, job, working, scale, geometry, source, whole=whole
+            )
         self.emit(
             PatchStage(patch_id=patch_id, stage_index=index, stage_count=count, state="running")
         )
@@ -780,6 +818,46 @@ class PatchRunner:
                 )
         return image
 
+    def _run_area(
+        self,
+        position: tuple[str, int, int],
+        chip: PipelineStage,
+        pipeline: ImagePipeline,
+        job: dict[str, Any],
+        working: np.ndarray,
+        scale: int,
+        geometry: _Geometry,
+        source: tuple[tuple, int, str],
+        *,
+        whole: bool,
+    ) -> _Done:
+        """A step that works on an area of the photo: the step runs on the whole padded square and
+        the picture it started from is mixed back by the host's mask, cut to the same square.
+
+        A job blends once after the step, ``mask * result + (1 - mask) * input``; here the mask is
+        the part of the photo's mask under the square, resized to the step's picture as a job
+        resizes it. A strength mixes the whole result afterwards, which gives the job's pixels
+        because both mixes are linear."""
+        started_at = time.monotonic()
+        assert chip.mask_path is not None
+        plain = replace(chip, mask_path=None)
+        stripped = ImagePipeline(
+            tuple(plain if item is chip else item for item in pipeline.stages),
+            pipeline.primary_index,
+        )
+        done = self._run_one(
+            position, plain, stripped, job, working, scale, geometry, source, whole=whole
+        )
+        if done.skipped:
+            return done
+        left, top, right, bottom = geometry.box
+        mask = load_mask(chip.mask_path, geometry.width, geometry.height)[top:bottom, left:right]
+        picture = _blend_area(done.working, working, mask)
+        return replace(
+            self._finish(picture, done.scale, geometry, time.monotonic() - started_at),
+            reused=done.reused,
+        )
+
     def _run_masked(
         self,
         position: tuple[str, int, int],
@@ -838,9 +916,6 @@ class PatchRunner:
             return REMOVE_NOTE
         if step is not None and step.mask_edits_detection:
             return TEXT_NOTE
-        # A step that needs paint is cut to the region with its mask; another mask is not shown.
-        if chip.mask_path and not (step is not None and step.requires_mask):
-            return MASK_NOTE
         if step is not None and step.output_alpha:
             return ALPHA_NOTE
         return ""

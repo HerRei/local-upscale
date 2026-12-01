@@ -228,6 +228,7 @@ fn plain_image(path: &str) -> crate::types::MediaItem {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        step_areas: Default::default(),
         error: String::new(),
         selected: true,
     }
@@ -1118,6 +1119,7 @@ fn input(task: &str) -> StartBatchInput {
         video_audio_model: String::new(),
         step_stages: Vec::new(),
         primary_params: None,
+        video_range: None,
     }
 }
 
@@ -1990,6 +1992,7 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        step_areas: Default::default(),
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -2160,6 +2163,7 @@ fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        step_areas: Default::default(),
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -2477,6 +2481,7 @@ fn video_media() -> crate::types::MediaItem {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        step_areas: Default::default(),
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -3342,6 +3347,7 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        step_areas: Default::default(),
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -3714,6 +3720,7 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        step_areas: Default::default(),
         repair_found: 0,
         audio_warning: String::new(),
         error: String::new(),
@@ -6389,6 +6396,7 @@ fn photo_media() -> crate::types::MediaItem {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        step_areas: Default::default(),
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -6863,6 +6871,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        step_areas: Default::default(),
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -7498,6 +7507,7 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        step_areas: Default::default(),
         repair_found: 0,
         error: String::new(),
         selected: true,
@@ -8505,8 +8515,8 @@ mod repair {
                 .len(),
             1
         );
-        assert!(get_step_strokes_checked(&state, "a", "grain").is_err());
-        assert!(set_step_strokes_checked(&state, "a", "grain", &[paint(1.0, 1.0)]).is_err());
+        assert!(get_step_strokes_checked(&state, "a", "dereflect").is_err());
+        assert!(set_step_strokes_checked(&state, "a", "dereflect", &[paint(1.0, 1.0)]).is_err());
         step_mask_path(&state, "a", "remove", true)
             .unwrap()
             .unwrap();
@@ -10762,4 +10772,552 @@ fn a_completed_sequence_folder_can_be_reimported_as_video() {
         worker::media_probe_request(&state, path)["data"]["image_sequence"],
         true
     );
+}
+
+mod video_section {
+    use super::*;
+    use crate::types::VideoRange;
+
+    /// The estimate state plus a ready 100-frame clip, `clip`, and a second one, `other`.
+    fn section_state() -> (tempfile::TempDir, Arc<AppState>) {
+        let (directory, state) = estimate_state();
+        for id in ["clip", "other"] {
+            let video = directory.path().join(format!("{id}.mp4"));
+            fs::write(&video, "source").unwrap();
+            state.grants.grant_media_file(&video);
+            let database = lock(&state.database).unwrap();
+            database
+                .insert_media(id, video.to_str().unwrap(), &format!("{id}.mp4"), "video")
+                .unwrap();
+            database
+                .update_media_probe(
+                    video.to_str().unwrap(),
+                    "video",
+                    640,
+                    480,
+                    100,
+                    25.0,
+                    4.0,
+                    "preview",
+                    "",
+                    "",
+                    true,
+                    "",
+                )
+                .unwrap();
+        }
+        (directory, state)
+    }
+
+    fn video_input(range: Option<(u64, u64)>) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: vec!["clip".into()],
+            model_id: "hat_s_x4".into(),
+            output_scale: 4,
+            video_range: range.map(|(start_frame, end_frame)| VideoRange {
+                start_frame,
+                end_frame,
+            }),
+            ..input("video")
+        }
+    }
+
+    fn only_job(state: &AppState) -> (String, Value) {
+        let job = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        (job.id, serde_json::from_str(&job.request_json).unwrap())
+    }
+
+    #[test]
+    fn a_section_sends_the_engine_its_frames_and_writes_into_the_cache() {
+        let (directory, state) = section_state();
+        start_jobs_checked(&state, video_input(Some((10, 50)))).unwrap();
+        let (_, request) = only_job(&state);
+        let data = &request["data"];
+        // The window's end is exclusive; the engine counts its last frame as part of the range.
+        assert_eq!(data["start_frame"], 10);
+        assert_eq!(data["end_frame"], 49);
+        let output = PathBuf::from(data["output_video_path"].as_str().unwrap());
+        assert_eq!(
+            output.parent().unwrap(),
+            fs::canonicalize(&state.paths.sections_root).unwrap()
+        );
+        assert!(output
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .ends_with("_section.mp4"));
+        assert!(!output.starts_with(directory.path().join("output")));
+    }
+
+    #[test]
+    fn without_a_range_the_whole_video_goes_to_the_output_folder() {
+        let (directory, state) = section_state();
+        start_jobs_checked(&state, video_input(None)).unwrap();
+        let (_, request) = only_job(&state);
+        let data = &request["data"];
+        assert!(data["start_frame"].is_null() && data["end_frame"].is_null());
+        let output = PathBuf::from(data["output_video_path"].as_str().unwrap());
+        assert!(output.starts_with(fs::canonicalize(directory.path().join("output")).unwrap()));
+        assert!(!state.paths.sections_root.exists());
+    }
+
+    #[test]
+    fn a_range_is_refused_unless_it_fits_one_video() {
+        let (_directory, state) = section_state();
+        let refusal =
+            |input: StartBatchInput| start_jobs_checked(&state, input).unwrap_err().to_string();
+        assert!(refusal(video_input(Some((50, 50)))).contains("end after it starts"));
+        assert!(refusal(video_input(Some((60, 20)))).contains("end after it starts"));
+        let past_end = refusal(video_input(Some((10, 101))));
+        assert!(past_end.contains("after the last frame") && past_end.contains("100 frames"));
+        let start_past_end = refusal(video_input(Some((100, 120))));
+        assert!(
+            start_past_end.contains("starts after the end"),
+            "{start_past_end}"
+        );
+        let two = refusal(StartBatchInput {
+            media_ids: vec!["clip".into(), "other".into()],
+            batch_mode: true,
+            ..video_input(Some((0, 10)))
+        });
+        assert!(two.contains("one video at a time"), "{two}");
+        let photo = refusal(StartBatchInput {
+            media_ids: vec!["a".into()],
+            ..StartBatchInput {
+                video_range: Some(VideoRange {
+                    start_frame: 0,
+                    end_frame: 1,
+                }),
+                ..estimate_input(4)
+            }
+        });
+        assert!(photo.contains("video only"), "{photo}");
+        // Nothing was queued by any of them, and no clip folder was filled.
+        assert!(lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .is_none());
+        // The whole video, the first and the last frame, is a range.
+        start_jobs_checked(&state, video_input(Some((0, 100)))).unwrap();
+    }
+
+    #[test]
+    fn a_video_of_unknown_length_takes_no_range() {
+        let (directory, state) = section_state();
+        let unknown = directory.path().join("unknown.mp4");
+        fs::write(&unknown, "source").unwrap();
+        state.grants.grant_media_file(&unknown);
+        {
+            let database = lock(&state.database).unwrap();
+            database
+                .insert_media("unknown", unknown.to_str().unwrap(), "unknown.mp4", "video")
+                .unwrap();
+            database
+                .update_media_probe(
+                    unknown.to_str().unwrap(),
+                    "video",
+                    640,
+                    480,
+                    0,
+                    0.0,
+                    0.0,
+                    "preview",
+                    "",
+                    "",
+                    true,
+                    "",
+                )
+                .unwrap();
+        }
+        let error = start_jobs_checked(
+            &state,
+            StartBatchInput {
+                media_ids: vec!["unknown".into()],
+                ..video_input(Some((0, 10)))
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("does not know how many frames"), "{error}");
+    }
+
+    #[test]
+    fn a_section_result_is_marked_and_is_not_a_result_of_the_video() {
+        let (directory, state) = section_state();
+        start_jobs_checked(&state, video_input(Some((10, 50)))).unwrap();
+        let (section_job, request) = only_job(&state);
+        let clip = PathBuf::from(request["data"]["output_video_path"].as_str().unwrap());
+        fs::write(&clip, "clip").unwrap();
+        lock(&state.database)
+            .unwrap()
+            .finish_job(&section_job, "completed", clip.to_str().unwrap(), "")
+            .unwrap();
+        let listed = lock(&state.database)
+            .unwrap()
+            .list_media_results("clip", 10, None)
+            .unwrap();
+        assert_eq!(listed.results.len(), 1);
+        assert!(listed.results[0].section && listed.results[0].available);
+        assert_eq!(listed.default_result_id, None);
+        assert_eq!((listed.completed_count, listed.available_count), (0, 0));
+        // The whole video's result, later or earlier, is the one the video offers.
+        start_jobs_checked(&state, video_input(None)).unwrap();
+        let (whole_job, _) = only_job(&state);
+        let whole = directory.path().join("output").join("clip_video_4x.mp4");
+        fs::write(&whole, "whole").unwrap();
+        lock(&state.database)
+            .unwrap()
+            .finish_job(&whole_job, "completed", whole.to_str().unwrap(), "")
+            .unwrap();
+        start_jobs_checked(&state, video_input(Some((0, 5)))).unwrap();
+        let (again, again_request) = only_job(&state);
+        let second = PathBuf::from(again_request["data"]["output_video_path"].as_str().unwrap());
+        fs::write(&second, "clip").unwrap();
+        lock(&state.database)
+            .unwrap()
+            .finish_job(&again, "completed", second.to_str().unwrap(), "")
+            .unwrap();
+        let one = lock(&state.database)
+            .unwrap()
+            .list_media_results("clip", 10, None)
+            .unwrap();
+        let all = lock(&state.database)
+            .unwrap()
+            .list_all_media_results()
+            .unwrap()
+            .into_iter()
+            .find(|group| group.media_id == "clip")
+            .unwrap();
+        for listed in [one, all] {
+            assert_eq!(
+                listed.default_result_id.as_deref(),
+                Some(whole_job.as_str())
+            );
+            assert_eq!((listed.completed_count, listed.available_count), (1, 1));
+            assert_eq!(listed.results.iter().filter(|row| row.section).count(), 2);
+            assert_eq!(listed.results.len(), 3);
+        }
+    }
+}
+
+mod step_areas {
+    use super::*;
+    use crate::repair_mask::{RepairStroke, StrokeMode};
+
+    fn paint(x: f64, y: f64) -> RepairStroke {
+        RepairStroke {
+            mode: StrokeMode::Paint,
+            size: 80.0,
+            points: vec![x, y, x + 300.0, y + 40.0],
+        }
+    }
+
+    /// Three 2000 x 1500 photos, and an engine that can run the area of a step.
+    fn areas_state() -> (tempfile::TempDir, Arc<AppState>) {
+        let (directory, state) = estimate_state();
+        *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+            protocol_version: 1,
+            minimum_protocol_version: 1,
+            engine_id: "test".into(),
+            engine_version: "0".into(),
+            features: vec![
+                "image_multi_fix".into(),
+                "stage_params_and_masks".into(),
+                "image_dehalo".into(),
+                "image_sharpen".into(),
+                "film_grain".into(),
+                "image_step_areas".into(),
+            ],
+            model_formats: vec![],
+            video_engines: vec![],
+        });
+        (directory, state)
+    }
+
+    fn stage_of(request: &Value, name: &str) -> Value {
+        request["data"]["stages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|stage| stage["fix"] == name || stage["step"] == name)
+            .unwrap_or_else(|| panic!("no {name} stage in {request}"))
+            .clone()
+    }
+
+    fn started(state: &AppState, input: StartBatchInput) -> Vec<Value> {
+        start_jobs_checked(state, input).unwrap();
+        let mut requests = Vec::new();
+        loop {
+            let next = lock(&state.database).unwrap().next_queued_job().unwrap();
+            let Some(job) = next else { break };
+            lock(&state.database)
+                .unwrap()
+                .finish_job(&job.id, "completed", "out.png", "")
+                .unwrap();
+            requests.push(serde_json::from_str(&job.request_json).unwrap());
+        }
+        requests
+    }
+
+    fn sharpened(ids: &[&str]) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            batch_mode: true,
+            step_stages: vec![
+                StepStageSelection {
+                    step: "dehalo".into(),
+                    ..StepStageSelection::default()
+                },
+                StepStageSelection {
+                    step: "sharpen".into(),
+                    ..StepStageSelection::default()
+                },
+            ],
+            ..estimate_input(4)
+        }
+    }
+
+    #[test]
+    fn every_step_that_takes_a_mask_keeps_paint_and_the_others_refuse_it() {
+        let (_directory, state) = areas_state();
+        for step in [
+            "noise", "blur", "jpeg", "colour", "lowlight", "dehalo", "sharpen", "grain", "repair",
+            "remove",
+        ] {
+            set_step_strokes_checked(&state, "a", step, &[paint(10.0, 10.0)])
+                .unwrap_or_else(|error| panic!("{step}: {error}"));
+            assert_eq!(
+                get_step_strokes_checked(&state, "a", step).unwrap().len(),
+                1
+            );
+        }
+        for step in ["text", "dereflect", "upscale", "deinterlace", "nothing"] {
+            let error = set_step_strokes_checked(&state, "a", step, &[paint(1.0, 1.0)])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("keeps no paint"), "{step}: {error}");
+        }
+        // Each step's paint is its own.
+        set_step_strokes_checked(&state, "a", "noise", &[]).unwrap();
+        assert!(get_step_strokes_checked(&state, "a", "noise")
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            get_step_strokes_checked(&state, "a", "blur").unwrap().len(),
+            1
+        );
+        assert!(get_step_strokes_checked(&state, "b", "blur")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn the_media_item_counts_the_strokes_of_each_area() {
+        let (_directory, state) = areas_state();
+        set_step_strokes_checked(&state, "a", "noise", &[paint(1.0, 1.0), paint(9.0, 9.0)])
+            .unwrap();
+        set_step_strokes_checked(&state, "a", "sharpen", &[paint(1.0, 1.0)]).unwrap();
+        // Dust & scratches and Remove objects keep their own counts.
+        set_step_strokes_checked(&state, "a", "repair", &[paint(1.0, 1.0)]).unwrap();
+        set_step_strokes_checked(&state, "a", "remove", &[paint(1.0, 1.0)]).unwrap();
+        // Erasing alone paints no area.
+        let erase = RepairStroke {
+            mode: StrokeMode::Erase,
+            ..paint(1.0, 1.0)
+        };
+        set_step_strokes_checked(&state, "a", "blur", &[erase]).unwrap();
+        let database = lock(&state.database).unwrap();
+        let media = database.get_media("a").unwrap().unwrap();
+        assert_eq!(
+            media.step_areas,
+            [("noise".to_owned(), 2), ("sharpen".to_owned(), 1)].into()
+        );
+        assert_eq!((media.repair_marks, media.remove_marks), (1, 1));
+        assert!(database
+            .get_media("b")
+            .unwrap()
+            .unwrap()
+            .step_areas
+            .is_empty());
+        let listed = database.list_media().unwrap();
+        assert_eq!(listed[0].step_areas.len(), 2);
+        assert!(listed[1].step_areas.is_empty());
+        let json = serde_json::to_value(&media).unwrap();
+        assert_eq!(json["step_areas"], json!({"noise": 2, "sharpen": 1}));
+    }
+
+    #[test]
+    fn start_gives_a_painted_fix_and_step_their_soft_mask_and_leaves_other_photos_whole() {
+        let (_directory, state) = areas_state();
+        set_step_strokes_checked(&state, "a", "noise", &[paint(100.0, 100.0)]).unwrap();
+        set_step_strokes_checked(&state, "a", "sharpen", &[paint(500.0, 500.0)]).unwrap();
+        let mut input = sharpened(&["a", "b"]);
+        // The area of a step a photo has no paint for runs on the whole photo.
+        input.step_stages.push(StepStageSelection {
+            step: "grain".into(),
+            ..StepStageSelection::default()
+        });
+        let requests = started(&state, input);
+        let painted = &requests[0];
+        assert!(painted["data"]["image_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("a.png"));
+        let noise = stage_of(painted, "noise")["mask_path"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sharpen = stage_of(painted, "sharpen")["mask_path"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(noise.ends_with("masks/a-noise-1.png") || noise.ends_with("masks\\a-noise-1.png"));
+        assert!(sharpen.contains("a-sharpen-1.png"));
+        assert!(stage_of(painted, "jpeg")["mask_path"].is_null());
+        assert!(stage_of(painted, "dehalo")["mask_path"].is_null());
+        assert!(stage_of(painted, "grain")["mask_path"].is_null());
+        // A grey 8-bit picture of the photo's size, with a soft edge and a solid middle.
+        let bytes = fs::read(&noise).unwrap();
+        assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 2000);
+        assert_eq!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()), 1500);
+        let plain = &requests[1];
+        assert!(plain["data"]["image_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("b.png"));
+        for name in ["noise", "jpeg", "dehalo", "sharpen", "grain"] {
+            assert!(stage_of(plain, name)["mask_path"].is_null(), "{name}");
+        }
+    }
+
+    #[test]
+    fn restore_alone_and_the_fix_before_it_carry_their_masks_too() {
+        let (_directory, state) = areas_state();
+        set_step_strokes_checked(&state, "a", "jpeg", &[paint(10.0, 10.0)]).unwrap();
+        set_step_strokes_checked(&state, "a", "noise", &[paint(20.0, 20.0)]).unwrap();
+        let requests = started(
+            &state,
+            StartBatchInput {
+                media_ids: vec!["a".into()],
+                model_id: "scunet_color_real_psnr".into(),
+                output_scale: 1,
+                ..StartBatchInput {
+                    task: "denoise".into(),
+                    ..estimate_input(1)
+                }
+            },
+        );
+        let request = &requests[0];
+        // The fix before the model is a stage of its own; the last fix is the model.
+        assert!(stage_of(request, "jpeg")["mask_path"]
+            .as_str()
+            .unwrap()
+            .contains("a-jpeg-"));
+        assert!(stage_of(request, "noise")["mask_path"]
+            .as_str()
+            .unwrap()
+            .contains("a-noise-"));
+    }
+
+    #[test]
+    fn paint_that_covers_nothing_is_no_area_and_found_marks_stay_with_dust_and_scratches() {
+        let (_directory, state) = areas_state();
+        // Everything erased: the paint counts a mark but draws no pixel.
+        set_step_strokes_checked(
+            &state,
+            "a",
+            "noise",
+            &[
+                RepairStroke {
+                    size: 20.0,
+                    ..paint(50.0, 50.0)
+                },
+                RepairStroke {
+                    mode: StrokeMode::Erase,
+                    size: 1000.0,
+                    points: vec![0.0, 0.0, 400.0, 400.0],
+                },
+            ],
+        )
+        .unwrap();
+        // A stroke off the photo.
+        set_step_strokes_checked(&state, "b", "noise", &[paint(-5000.0, -5000.0)]).unwrap();
+        // Marks the engine found are Dust & scratches' alone.
+        lock(&state.database)
+            .unwrap()
+            .set_found_marks("c", 9)
+            .unwrap();
+        let requests = started(&state, sharpened(&["a", "b", "c"]));
+        assert_eq!(requests.len(), 3);
+        for request in &requests {
+            assert!(stage_of(request, "noise")["mask_path"].is_null());
+        }
+        assert!(step_mask_path(&state, "c", "noise", true)
+            .unwrap()
+            .is_none());
+        assert!(step_mask_path(&state, "c", "repair", false)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn the_preview_plan_carries_the_photos_masks() {
+        let (_directory, state) = areas_state();
+        set_step_strokes_checked(&state, "a", "noise", &[paint(100.0, 100.0)]).unwrap();
+        set_step_strokes_checked(&state, "a", "dehalo", &[paint(300.0, 100.0)]).unwrap();
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        let plan = patch_plan(&state, sharpened(&["a"]), &media).unwrap();
+        let mask = |name: &str| {
+            plan.stages
+                .iter()
+                .find(|stage| {
+                    stage.fix.as_deref() == Some(name) || stage.step.as_deref() == Some(name)
+                })
+                .and_then(|stage| stage.mask_path.clone())
+        };
+        assert!(mask("noise").unwrap().contains("a-noise-1"));
+        assert!(mask("dehalo").unwrap().contains("a-dehalo-1"));
+        assert!(mask("jpeg").is_none() && mask("sharpen").is_none());
+    }
+
+    #[test]
+    fn a_painted_area_is_refused_by_an_engine_that_cannot_run_it() {
+        let (_directory, state) = areas_state();
+        set_step_strokes_checked(&state, "a", "noise", &[paint(100.0, 100.0)]).unwrap();
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != "image_step_areas");
+        let error = start_jobs_checked(&state, sharpened(&["a"]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("cannot run"), "{error}");
+        // A photo without paint runs as it always did.
+        start_jobs_checked(&state, sharpened(&["b"])).unwrap();
+    }
+
+    #[test]
+    fn the_host_lists_step_areas_when_the_engine_can_run_them() {
+        let (_directory, state) = areas_state();
+        let features = |state: &AppState| state.snapshot().unwrap().engine.unwrap().features;
+        assert!(features(&state).contains(&"step_areas".to_owned()));
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .retain(|feature| feature != "image_step_areas");
+        assert!(!features(&state).contains(&"step_areas".to_owned()));
+    }
 }

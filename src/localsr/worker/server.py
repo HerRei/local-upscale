@@ -220,6 +220,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         DEV_STEP_FEATURES,
         LIMITS,
         REQUIRED_STEP_FEATURES,
+        STEP_AREAS_FEATURE,
         dev_steps_enabled,
     )
 
@@ -247,6 +248,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         "stage_results",
         # `strength` on the blur, JPEG and noise fixes: a mix of the fix with its input.
         "fix_strength",
+        # A `mask_path` on every step that takes one: the area of the photo it works on.
+        STEP_AREAS_FEATURE,
         # `target_size` (exact pixels or a print size) and `output_ppi` on a photo job.
         TARGET_SIZE_FEATURE,
     ]

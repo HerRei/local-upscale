@@ -258,7 +258,8 @@ def test_lowlight_is_a_photo_cleanup_step() -> None:
     # background is found and before the fixes, which run in the next phase.
     assert STEPS_BY_ID["repair"].order < step.order < STEPS_BY_ID["remove_background"].order
     assert step.needs_model and step.model_task == "lowlight" and is_model_step_stage(step)
-    assert not step.dev_only and not step.supports_mask and not step.output_alpha
+    assert not step.dev_only and step.supports_mask and not step.requires_mask
+    assert not step.output_alpha
     assert step.required_feature == "image_lowlight" and "image_lowlight" in REQUIRED_STEP_FEATURES
     strength = parameter_for("lowlight", "lowlight_strength")
     assert (strength.kind, strength.default, strength.minimum, strength.maximum) == (
