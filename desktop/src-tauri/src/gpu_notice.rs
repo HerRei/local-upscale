@@ -186,7 +186,7 @@ fn join_names(names: &[String]) -> String {
 
 /// The recommendation while CUDA is blocked: `backend` is the engine to use instead and
 /// `adapter_name` the card it runs on.
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(target_os = "linux", test))]
 fn blocked_recommendation(
     block: &CudaBlock,
     backend: &str,
