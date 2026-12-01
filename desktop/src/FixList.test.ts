@@ -238,4 +238,93 @@ describe('FixList', () => {
       expect(screen.getByText(/Can add artifacts to sharp pictures/)).toBeTruthy();
     });
   });
+
+  describe('Temporal denoise', () => {
+    const stored = { step: 'temporal_denoise', params: { strength: 75 } };
+    const FEATURE = 'video_temporal_denoise';
+    const rowOf = () => screen.getByRole('checkbox', { name: 'Temporal denoise' });
+
+    it('ticking stores strength 75', async () => {
+      const user = userEvent.setup();
+      const start = props('video', { task: 'video' }, [FEATURE]);
+      render(FixList, start);
+      // Unticked, the row waits behind More fixes with Colour.
+      expect(screen.queryByRole('checkbox', { name: 'Temporal denoise' })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'More fixes (2)' }));
+      await user.click(rowOf());
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'temporal_denoise', params: { strength: 75 } }],
+      });
+    });
+
+    it('is not a row for a photo', () => {
+      render(FixList, props('image', {}, [FEATURE]));
+      expect(screen.queryByRole('checkbox', { name: 'Temporal denoise' })).toBeNull();
+    });
+
+    it('reads its amount, follows the drag and saves on release without asking the preview', async () => {
+      const user = userEvent.setup();
+      const start = props('video', { task: 'video', step_stages: [stored] }, [FEATURE]);
+      render(FixList, start);
+      const value = screen.getByRole('button', { name: /^Temporal denoise options/ });
+      expect(value.textContent?.trim()).toBe('75%');
+      await user.click(value);
+      const slider = screen.getByRole('slider', { name: 'Strength' });
+      expect(slider.getAttribute('min')).toBe('5');
+      expect(slider.getAttribute('max')).toBe('100');
+      expect(slider.getAttribute('step')).toBe('5');
+      await fireEvent.input(slider, { target: { value: '25' } });
+      expect(value.textContent?.trim()).toBe('25%');
+      expect(start.updateSettings).not.toHaveBeenCalled();
+      await fireEvent.change(slider, { target: { value: '25' } });
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'temporal_denoise', params: { strength: 25 } }],
+      });
+      // The preview leaves the step out, so a drag never asks it for anything.
+      expect(start.previewStepParams).not.toHaveBeenCalled();
+    });
+
+    it('is disabled and reads unticked while HDR is preserved', async () => {
+      const user = userEvent.setup();
+      const start = props(
+        'video',
+        { task: 'video', step_stages: [stored], video_hdr_mode: 'preserve' },
+        [FEATURE],
+      );
+      render(FixList, start);
+      await user.click(screen.getByRole('button', { name: /^More fixes/ }));
+      const box = rowOf() as HTMLInputElement;
+      expect(box.disabled).toBe(true);
+      expect(box.checked).toBe(false);
+      expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
+        'Not available while HDR is preserved.',
+      );
+      expect(screen.queryByRole('button', { name: /^Temporal denoise options/ })).toBeNull();
+    });
+
+    it('a stored row of an engine without the feature says to update and can be unticked', async () => {
+      const user = userEvent.setup();
+      const start = props('video', { task: 'video', step_stages: [stored] }, []);
+      render(FixList, start);
+      const box = rowOf() as HTMLInputElement;
+      expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
+        'This engine cannot do this. Update LocalSR.',
+      );
+      await user.click(box);
+      expect(start.updateSettings).toHaveBeenLastCalledWith({ step_stages: [] });
+    });
+
+    it('the Fix tip names it for a video and a photo tip does not', async () => {
+      const user = userEvent.setup();
+      const view = render(FixList, props('video', { task: 'video' }, [FEATURE]));
+      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      expect(screen.getByRole('tooltip').textContent).toContain(
+        'Temporal denoise compares each frame with the frames around it and runs before the other fixes; cuts and motion are followed. It can be ticked together with Noise.',
+      );
+      view.unmount();
+      render(FixList, props('video', { task: 'video' }, []));
+      await user.click(screen.getByRole('button', { name: 'About Fix' }));
+      expect(screen.getByRole('tooltip').textContent).not.toContain('Temporal denoise');
+    });
+  });
 });

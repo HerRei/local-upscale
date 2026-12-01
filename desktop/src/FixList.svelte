@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte';
+  import AmountSlider from './AmountSlider.svelte';
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
   import { mayBeUnstable } from './lib/fixStages';
@@ -52,11 +53,15 @@
     STABILISE_STEP,
     STRENGTH_FEATURE,
     strengthOf,
+    TEMPORAL_DEFAULT,
+    TEMPORAL_FEATURE,
+    TEMPORAL_STEP,
     withStrength,
     type FixRow,
     type MediaFacts,
   } from './lib/fixRows';
   import { formatBytes } from './lib/format';
+  import { FINISH_ENGINE_REASON } from './lib/finishRows';
   import { repairModel, withStepStage } from './lib/stepRows';
   import type { PlanStage } from './lib/plan';
   import type { ChangedPick } from './lib/picks';
@@ -126,7 +131,8 @@
         step === STABILISE_STEP ||
         step === REPAIR_STEP ||
         step === DEREFLECT_STEP ||
-        step === LOWLIGHT_STEP,
+        step === LOWLIGHT_STEP ||
+        step === TEMPORAL_STEP,
     );
   $: repairFill = repairModel(models, features);
   $: lowModel = lowLightModel(models);
@@ -211,6 +217,35 @@
     });
     endLowDraft();
   }
+  // Temporal denoise's slider: what the pointer shows while it moves. The preview leaves the step
+  // out, so nothing follows it: the value is saved on release.
+  let temporalOpen = false;
+  let temporalDraft: number | null = null;
+  $: temporalEntry = (settings.step_stages ?? []).find(
+    (selection) => selection.step === TEMPORAL_STEP,
+  );
+  $: temporalListed = features.includes(TEMPORAL_FEATURE);
+  $: if (settingsLocked || !temporalEntry || preservingHdr || mediaKind !== 'video') {
+    temporalOpen = false;
+  }
+  $: if (!temporalOpen) temporalDraft = null;
+  $: temporalSaved = temporalEntry?.params?.strength;
+  $: temporalPercent =
+    temporalDraft ??
+    (typeof temporalSaved === 'number' && Number.isFinite(temporalSaved)
+      ? Math.min(100, Math.max(5, Math.round(temporalSaved)))
+      : TEMPORAL_DEFAULT);
+
+  function setTemporal(value: number): void {
+    updateSettings({
+      step_stages: withStepStage(settings.step_stages, TEMPORAL_STEP, {
+        step: TEMPORAL_STEP,
+        params: { ...temporalEntry?.params, strength: value },
+      }),
+    });
+    temporalDraft = null;
+  }
+
   let stabiliseOpen = false;
   $: if (!stabiliseEntry || preservingHdr || mediaKind !== 'video') stabiliseOpen = false;
   $: showCropGuide(stabiliseOpen ? smoothingStop(smoothingOf(stabiliseEntry)).crop : null);
@@ -227,7 +262,7 @@
     if (row.source === 'step_stage') {
       // Kept HDR turns Stabilise off; it says nothing about a photo's Dust & scratches.
       return (
-        !(hdrPreserved && row.id === STABILISE_STEP) &&
+        !(hdrPreserved && (row.id === STABILISE_STEP || row.id === TEMPORAL_STEP)) &&
         (currentSettings.step_stages ?? []).some((s) => s.step === row.id)
       );
     }
@@ -240,7 +275,10 @@
     // A stored step stays tickable off, so it can still be removed.
     if (row.id === LOWLIGHT_STEP) return !ticked && !lowFits;
     if (row.id === DEREFLECT_STEP) return !ticked && !reflectionFits;
-    return (row.id === 'deflicker' || row.id === STABILISE_STEP) && hdrPreserved;
+    return (
+      (row.id === 'deflicker' || row.id === STABILISE_STEP || row.id === TEMPORAL_STEP) &&
+      hdrPreserved
+    );
   }
 
   function rowTitle(row: FixRow, hdrPreserved: boolean, ticked: boolean): string {
@@ -265,9 +303,13 @@
       }
       return row.title;
     }
-    if ((row.id === 'deflicker' || row.id === STABILISE_STEP) && hdrPreserved) {
+    if (
+      (row.id === 'deflicker' || row.id === STABILISE_STEP || row.id === TEMPORAL_STEP) &&
+      hdrPreserved
+    ) {
       return 'Not available while HDR is preserved.';
     }
+    if (row.id === TEMPORAL_STEP && !temporalListed) return FINISH_ENGINE_REASON;
     if (row.id === STABILISE_STEP && !features.includes(STABILISE_FEATURE)) {
       return 'This engine cannot stabilise. Update LocalSR.';
     }
@@ -298,13 +340,15 @@
           row.id,
           !checked
             ? null
-            : row.choice
-              ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
-              : row.amount && lowModel
-                ? lowLightStage(lowModel, row.amount.fallback)
-                : row.sizes
-                  ? reflectionTick()
-                  : { step: row.id },
+            : row.id === TEMPORAL_STEP && row.amount
+              ? { step: row.id, params: { [row.amount.param]: row.amount.fallback } }
+              : row.choice
+                ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
+                : row.amount && lowModel
+                  ? lowLightStage(lowModel, row.amount.fallback)
+                  : row.sizes
+                    ? reflectionTick()
+                    : { step: row.id },
         ),
       });
       // Ticking opens painting on an open photo that has no paint yet.
@@ -393,6 +437,7 @@
     reflectionFits,
     reflectionNeed,
     reflectionDevice?.id === 'mps',
+    rows.some((row) => row.id === TEMPORAL_STEP),
   );
 
   function fixTipFor(
@@ -407,6 +452,7 @@
     reflectionsFit: boolean,
     reflectionsNeed: { where: string; need: string },
     onMac: boolean,
+    temporal: boolean,
   ): string {
     const thing = media === 'video' ? 'video' : 'picture';
     const unit = media === 'video' ? 'frame' : 'picture';
@@ -414,7 +460,7 @@
     const middle = strengthOffered
       ? ` A ticked row names its model. Click the name for another model, or for how strongly the fix is applied: Light and Medium mix the fixed ${unit} with the ${unit} before the fix, so more of its grain and texture stays.`
       : ' A ticked row names its model; click the name to choose another one for this job. Pressing Quick or Best again goes back to their models.';
-    return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${reflections && media === 'image' ? ` Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes, and the brightness of the photo can change a little. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. The Small size may remove strong reflections only partly.${reflectionsFit ? (onMac ? ' Measured on a 16 GB Mac with Small: about 2 minutes 40 seconds for each part of the photo; most photos take two parts.' : ' Measured on a 16 GB graphics card: about 12 seconds for each part of the photo; most photos take two parts.') : ` It is not available on ${reflectionsNeed.where}: it needs ${reflectionsNeed.need}.`}` : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on ${lowlightNeed.where}: it needs ${lowlightNeed.need}.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
+    return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${temporal && media === 'video' ? ' Temporal denoise compares each frame with the frames around it and runs before the other fixes; cuts and motion are followed. It can be ticked together with Noise.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${reflections && media === 'image' ? ` Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes, and the brightness of the photo can change a little. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. The Small size may remove strong reflections only partly.${reflectionsFit ? (onMac ? ' Measured on a 16 GB Mac with Small: about 2 minutes 40 seconds for each part of the photo; most photos take two parts.' : ' Measured on a 16 GB graphics card: about 12 seconds for each part of the photo; most photos take two parts.') : ` It is not available on ${reflectionsNeed.where}: it needs ${reflectionsNeed.need}.`}` : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on ${lowlightNeed.where}: it needs ${lowlightNeed.need}.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
   }
 </script>
 
@@ -550,7 +596,7 @@
           </div>
         </Popover>
       {/if}
-      {#if ticked && row.source === 'step_stage' && row.amount}
+      {#if ticked && row.source === 'step_stage' && row.id === LOWLIGHT_STEP && row.amount}
         {@const lowSize = lowMissing && lowModel ? ` · ${formatBytes(lowModel.size_bytes)}` : ''}
         {@const lowValue = `${lowLightPercent(lowPercent / 100)}${lowSize}`}
         <Popover
@@ -611,6 +657,47 @@
               >
             </div>
           {/if}
+        </Popover>
+      {/if}
+      {#if ticked && row.id === TEMPORAL_STEP && row.amount}
+        {@const temporalValue = `${temporalPercent}%`}
+        <Popover
+          label={`${row.label} options`}
+          triggerLabel={`${row.label} options, ${temporalValue}`}
+          triggerClass="fix-value"
+          triggerTitle={temporalValue}
+          disabled={settingsLocked || !temporalListed}
+          bind:open={temporalOpen}
+        >
+          <svelte:fragment slot="trigger">
+            <span class="fix-value-text">{temporalValue}</span><svg
+              class="pop-chevron"
+              aria-hidden="true"
+              xmlns="http://www.w3.org/2000/svg"
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.25"
+              stroke-linecap="round"
+              stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+            >
+          </svelte:fragment>
+          <div class="fix-pop-head">{row.label}</div>
+          <AmountSlider
+            id="temporal-strength"
+            label={row.amount.name}
+            value={temporalPercent}
+            min={row.amount.min}
+            max={row.amount.max}
+            step={row.amount.step}
+            text={temporalValue}
+            valueText={`${temporalPercent} %`}
+            drag={(value) => (temporalDraft = value)}
+            commit={setTemporal}
+            end={() => (temporalDraft = null)}
+          />
         </Popover>
       {/if}
       {#if ticked && row.source === 'step_stage' && row.sizes}

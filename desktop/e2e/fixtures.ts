@@ -175,6 +175,19 @@ export const shaky: Scenario = {
   },
 };
 
+/** A noisy 1080p clip on a ready engine that can take out noise over time. */
+export const noisyClip: Scenario = {
+  ...video,
+  worker: 'ready',
+  videoSource: true,
+  features: [...FEATURES, 'video_temporal_denoise', 'stage_params_and_masks'],
+  settings: {
+    ...video.settings,
+    video_interpolation: 'off',
+    output_directory: '/Users/test/Desktop',
+  },
+};
+
 /** Two photos on an engine that repairs marks; the first has three marks painted on its sky. */
 export const scratched: Scenario = {
   ...ready,

@@ -19,14 +19,19 @@ export interface RowChoice {
   fallback: number | string;
 }
 
-/** A row whose value is an amount: its popover shows a slider. Percent on screen, 0..1 stored. */
+/**
+ * A row whose value is an amount: its popover shows a slider. Percent on screen; `perUnit` is
+ * how many percent one stored unit is: 100 for a stored 0..1 (Low light), 1 for a stored 0..100
+ * (Temporal denoise).
+ */
 export interface RowAmount {
-  param: typeof LOWLIGHT_PARAM;
+  param: string;
   name: 'Strength';
-  min: 10;
-  max: 100;
-  step: 5;
+  min: number;
+  max: number;
+  step: number;
   fallback: number;
+  perUnit: 1 | 100;
 }
 
 export interface FixRow {
@@ -95,7 +100,17 @@ export function choiceShown(
 }
 
 /** Steps whose Fix row is ticked by an entry in `settings.step_stages`. */
-export const STEP_ROWS = new Set<string>(['stabilise', 'repair', 'dereflect', 'lowlight']);
+export const STEP_ROWS = new Set<string>([
+  'stabilise',
+  'repair',
+  'dereflect',
+  'lowlight',
+  'temporal_denoise',
+]);
+
+export const TEMPORAL_STEP = 'temporal_denoise';
+export const TEMPORAL_FEATURE = 'video_temporal_denoise';
+export const TEMPORAL_DEFAULT = 75;
 
 export const STABILISE_STEP = 'stabilise';
 export const REPAIR_STEP = 'repair';
@@ -368,6 +383,12 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
         title:
           'Brightens photos taken in too little light. A photo that is already bright changes little.',
       };
+    case 'temporal_denoise':
+      return {
+        label: 'Temporal denoise',
+        title:
+          'Takes out noise that changes from frame to frame by comparing each frame with its neighbours.',
+      };
     case 'deflicker':
       return {
         label: 'De-flicker',
@@ -454,10 +475,24 @@ export function fixRows(
               amount: {
                 param: LOWLIGHT_PARAM,
                 name: 'Strength' as const,
-                min: 10 as const,
-                max: 100 as const,
-                step: 5 as const,
+                min: 10,
+                max: 100,
+                step: 5,
                 fallback: LOWLIGHT_DEFAULT,
+                perUnit: 100 as const,
+              },
+            }
+          : {}),
+        ...(step.id === TEMPORAL_STEP
+          ? {
+              amount: {
+                param: 'strength',
+                name: 'Strength' as const,
+                min: 5,
+                max: 100,
+                step: 5,
+                fallback: TEMPORAL_DEFAULT,
+                perUnit: 1 as const,
               },
             }
           : {}),
@@ -471,7 +506,7 @@ export function fixRows(
               },
             }
           : {}),
-        ...(takesStrength(step.id, steps)
+        ...(step.is_fix_stage && takesStrength(step.id, steps)
           ? {
               choice: {
                 param: 'strength' as const,

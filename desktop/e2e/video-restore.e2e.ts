@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { hostCalls } from './fake-host';
+import { noisyClip } from './fixtures';
 
 const fix = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
@@ -158,4 +159,45 @@ test('video Same size with nothing picked disables Start until a fix or video op
   await fix(page, 'Blur').click();
   await expect(page.getByText(/Nothing to run\. Pick what to fix/)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Start selected video' })).toBeEnabled();
+});
+
+test('Temporal denoise: ticking stores 75, fills the plan and the popover is inside the window', async ({
+  page,
+}) => {
+  await openApp(page, noisyClip);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const group = page.getByRole('group', { name: 'Fix' });
+  // Unticked it waits behind More fixes, ticked it stays.
+  await expect(group.getByRole('checkbox', { name: 'Temporal denoise' })).toHaveCount(0);
+  await group.getByRole('button', { name: /^More fixes/ }).click();
+  const row = group.getByRole('checkbox', { name: 'Temporal denoise' });
+  await row.check();
+  const value = row.locator('../..').locator('.fix-value');
+  await expect(value).toHaveText('75%');
+  await expect(page.locator('.foot-plan')).toContainText('Temporal denoise');
+  const saved = (await hostCalls(page, 'save_settings')).at(-1)!.args as {
+    settings: { step_stages: unknown[] };
+  };
+  expect(saved.settings.step_stages).toEqual([
+    { step: 'temporal_denoise', params: { strength: 75 } },
+  ]);
+  // It can be ticked together with Noise.
+  await fix(page, 'Noise').check();
+  await expect(row).toBeChecked();
+  await value.click();
+  const pop = (await page.locator('.pop').boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(pop.x).toBeGreaterThanOrEqual(0);
+  expect(pop.y).toBeGreaterThanOrEqual(0);
+  expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+  expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+  // The arrow keys move the amount by 5, and nothing is asked of a preview.
+  const slider = page.getByRole('slider', { name: 'Strength' });
+  await slider.focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(value).toHaveText('70%');
+  await page.keyboard.press('Escape');
+  await expect(value).toBeFocused();
+  expect(await hostCalls(page, 'request_patch_preview')).toHaveLength(0);
 });

@@ -439,6 +439,20 @@ describe('Patch, video', () => {
     );
     expect(entries.map((entry) => entry.name)).toEqual(['Noise', '2×']);
   });
+
+  it("the preview's chips leave Temporal denoise out: it needs the frames around one frame", () => {
+    const stage = (kind: string, role: string, label: string, fix?: string) =>
+      ({ kind, role, label, fix, installed: true }) as never;
+    const entries = patchPlanEntries(
+      [
+        stage('temporal_denoise', 'step', 'Temporal denoise'),
+        stage('restore', 'fix', 'Noise', 'noise'),
+        stage('upscale', 'primary', 'Upscale ×2'),
+      ],
+      { task: 'video', output_scale: 2, video_target_resolution: 0, video_interpolation: 'off' },
+    );
+    expect(entries.map((entry) => entry.name)).toEqual(['Noise', '2×']);
+  });
 });
 
 describe('Patch, strength', () => {

@@ -75,6 +75,7 @@ describe('fixRows', () => {
       'repair',
       'dereflect',
       'lowlight',
+      'temporal_denoise',
       'blur',
       'jpeg',
       'noise',
@@ -84,6 +85,56 @@ describe('fixRows', () => {
     expect(
       rows.some((row) => ['face_restore', 'interpolate', 'audio_denoise'].includes(row.id)),
     ).toBe(false);
+  });
+
+  describe('Temporal denoise', () => {
+    const row = (media: 'image' | 'video', features: string[], stored: string[] = []) =>
+      fixRows(media, features, undefined, undefined, stored).find(
+        (entry) => entry.id === 'temporal_denoise',
+      );
+
+    it('the row is offered for a video with the feature and never for a photo', () => {
+      expect(row('video', ['video_temporal_denoise'])).toBeDefined();
+      expect(row('video', [])).toBeUndefined();
+      expect(row('image', ['video_temporal_denoise'])).toBeUndefined();
+      expect(row('image', ['video_temporal_denoise'], ['temporal_denoise'])).toBeUndefined();
+    });
+
+    it('a stored step keeps its row without the feature, so it can be unticked', () => {
+      expect(row('video', [], ['temporal_denoise'])).toBeDefined();
+    });
+
+    it('is a step row with its own amount, no Labs tag and a place behind More fixes', () => {
+      const found = row('video', ['video_temporal_denoise'])!;
+      expect(found.source).toBe('step_stage');
+      expect(found.label).toBe('Temporal denoise');
+      expect(found.title).toBe(
+        'Takes out noise that changes from frame to frame by comparing each frame with its neighbours.',
+      );
+      expect(found.tag).toBe('');
+      expect(found.common).toBe(false);
+      expect(found.amount).toEqual({
+        param: 'strength',
+        name: 'Strength',
+        min: 5,
+        max: 100,
+        step: 5,
+        fallback: 75,
+        perUnit: 1,
+      });
+    });
+
+    it('Low light keeps its fraction amount', () => {
+      const found = fixRows(
+        'image',
+        ['image_lowlight'],
+        undefined,
+        undefined,
+        [],
+        ['lowlight'],
+      ).find((entry) => entry.id === 'lowlight')!;
+      expect(found.amount).toMatchObject({ param: 'lowlight_strength', min: 10, perUnit: 100 });
+    });
   });
 
   it('returns video rows with Compression and De-flicker (Labs) last', () => {

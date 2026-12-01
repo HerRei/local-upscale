@@ -13,6 +13,7 @@ import {
   grainy,
   kandinsky,
   kandinskyMid,
+  noisyClip,
   patchNine,
   photoTimes,
   qwenMac16,
@@ -133,6 +134,18 @@ test.describe('screens @visual', () => {
       .selectOption({ label: 'Double rate · 50 fps' });
     await expect(page.locator('.foot-plan')).toContainText('Deinterlace to 50 fps');
     await shoot(page, 'panel-scan');
+  });
+
+  test('a video with Temporal denoise ticked and its popover open', async ({ page }) => {
+    await openApp(page, noisyClip);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More fixes/ }).click();
+    const row = page.getByRole('checkbox', { name: 'Temporal denoise', exact: true });
+    await row.check();
+    await row.locator('../..').locator('.fix-value').click();
+    await expect(page.getByRole('slider', { name: 'Strength' })).toBeVisible();
+    await shoot(page, 'panel-temporal');
   });
 
   test('plan with Stabilise, the band in the viewer', async ({ page }) => {
