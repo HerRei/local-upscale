@@ -5580,7 +5580,7 @@ describe('LocalSR desktop interface', () => {
     );
   });
 
-  it('keeps a fix chosen for a hand-picked upscaler through a chip round trip', async () => {
+  it('keeps a fix chosen in the library for an upscaler chosen for this job through a chip round trip', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
@@ -5594,15 +5594,17 @@ describe('LocalSR desktop interface', () => {
     await user.click(screen.getByRole('button', { name: 'Change the noise fix model' }));
     library = screen.getByRole('dialog', { name: 'Model library' });
     await user.click(within(library).getByRole('button', { name: /SCUNet/ }));
-    await user.click(within(library).getByRole('button', { name: 'Use for Noise' }));
+    // Quick stays pressed, so the library's button names Quick and saves the pin.
+    await user.click(within(library).getByRole('button', { name: 'Use for Noise · Quick' }));
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          quality: 'custom',
+          quality: 'quick',
           selected_model_id: 'hat_l_x4_imagenet',
           fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
+          preset_pins: { 'fix/noise/quick': 'scunet_color_real_psnr' },
         }),
       ),
     );
@@ -5862,7 +5864,7 @@ describe('LocalSR desktop interface', () => {
     );
   });
 
-  it('picks a model for this job from the library and marks the recipe as custom', async () => {
+  it('picks a model for this job from the library and keeps Quick pressed until Best is pressed', async () => {
     const snapshot = readySnapshot([image('photo', true)]);
     const user = await mountWith(snapshot);
     await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
@@ -5875,11 +5877,14 @@ describe('LocalSR desktop interface', () => {
     ).toBeTruthy();
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull());
-    expect(screen.getByTitle('Chosen by you. Pick Quick or Best to go back.')).toBeTruthy();
+    expect(screen.queryByTitle('Chosen by you. Pick Quick or Best to go back.')).toBeNull();
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ selected_model_id: 'hat_l_x4_imagenet', quality: 'custom' }),
+        expect.objectContaining({ selected_model_id: 'hat_l_x4_imagenet', quality: 'quick' }),
       ),
+    );
+    expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
+      'true',
     );
     await user.click(screen.getByRole('button', { name: /^Best/ }));
     await waitFor(() =>
@@ -10562,44 +10567,54 @@ describe('Size decides', () => {
     }
   });
 
-  it('remembers a hand-picked upscaler across Same size and forgets it when a preset is clicked there', async () => {
-    const snapshot = readySnapshot([image('photo', true)]);
-    const user = await mountWith(snapshot);
+  async function useInLibrary(user: ReturnType<typeof userEvent.setup>, rowName: RegExp) {
     await user.click(screen.getByRole('button', { name: 'Change the upscaler' }));
     const library = screen.getByRole('dialog', { name: 'Model library' });
-    await user.click(within(library).getByRole('button', { name: /HAT-L ×4 ImageNet/ }));
+    await user.click(within(library).getByRole('button', { name: rowName }));
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
-    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+  }
+  const fixStageModels = () =>
+    Object.fromEntries(lastSaved().fix_stages.map((stage) => [stage.fix, stage.model_id]));
+
+  it('an upscaler chosen for this job keeps Quick pressed and comes back after Same size', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    const user = await mountWith(snapshot);
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         selected_model_id: 'hat_l_x4_imagenet',
-        quality: 'custom',
+        quality: 'quick',
       }),
     );
+    expect(screen.getByRole('button', { name: /^Quick/ }).getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await waitFor(() => expect(fixStageModels().noise).toBeTruthy());
+    expect(lastSaved()).toMatchObject({ selected_model_id: 'hat_l_x4_imagenet', quality: 'quick' });
 
-    // Same size falls to best (not quick), keeping nafnet_sidd_width64.
+    // Same size keeps Quick, and Quick's own fix model.
     await user.click(screen.getByRole('radio', { name: 'Same size' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         task: 'denoise',
-        quality: 'best',
-        selected_model_id: 'nafnet_sidd_width64',
+        quality: 'quick',
+        selected_model_id: 'denoise_realplksr_1x',
       }),
     );
 
-    // Back to 4× brings the hand-picked upscaler and Model · chosen by you.
+    // Back to 4× brings the upscaler chosen for this job.
     await user.click(screen.getByRole('radio', { name: '4×' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         task: 'upscale',
         output_scale: 4,
-        quality: 'custom',
+        quality: 'quick',
         selected_model_id: 'hat_l_x4_imagenet',
       }),
     );
-    expect(screen.getByTitle('Chosen by you. Pick Quick or Best to go back.')).toBeTruthy();
 
-    // Clicking Quick at Same size forgets the remembered upscaler.
+    // Pressing Quick forgets it, also at Same size and back.
     await user.click(screen.getByRole('radio', { name: 'Same size' }));
     await user.click(screen.getByRole('button', { name: /^Quick/ }));
     await user.click(screen.getByRole('radio', { name: '4×' }));
@@ -10611,6 +10626,92 @@ describe('Size decides', () => {
       }),
     );
   });
+
+  it("a fix ticked after an upscaler pick takes Quick's model, not Best's", async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await waitFor(() => expect(fixStageModels().noise).toBe('denoise_realplksr_1x'));
+    expect(lastSaved().quality).toBe('quick');
+  });
+
+  it('an upscaler pick at 2× keeps 2×', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await user.click(screen.getByRole('radio', { name: '2×' }));
+    await waitFor(() => expect(lastSaved().output_scale).toBe(2));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() =>
+      expect(lastSaved()).toMatchObject({
+        selected_model_id: 'hat_l_x4_imagenet',
+        output_scale: 2,
+        quality: 'quick',
+      }),
+    );
+  });
+
+  it('pressing Quick again forgets the picks, and Best does too', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(lastSaved().selected_model_id).toBe('hat_l_x4_imagenet'));
+    // The pressed segment too.
+    await user.click(screen.getByRole('button', { name: /^Quick/ }));
+    await waitFor(() => expect(lastSaved().selected_model_id).toBe('localsr_quick_x4_v1'));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await waitFor(() => expect(lastSaved().selected_model_id).toBe('hat_l_x4_imagenet'));
+    await user.click(screen.getByRole('button', { name: /^Best/ }));
+    await waitFor(() => expect(lastSaved().quality).toBe('best'));
+    await user.click(screen.getByRole('button', { name: /^Quick/ }));
+    await waitFor(() => expect(lastSaved()).toMatchObject({ quality: 'quick' }));
+    expect(lastSaved().selected_model_id).toBe('localsr_quick_x4_v1');
+  });
+
+  it('nothing is written to preset_pins', async () => {
+    const user = await mountWith(readySnapshot([image('photo', true)]));
+    await useInLibrary(user, /HAT-L ×4 ImageNet/);
+    await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
+    await user.click(screen.getByRole('radio', { name: 'Same size' }));
+    await user.click(screen.getByRole('radio', { name: '4×' }));
+    await waitFor(() => expect(lastSaved().selected_model_id).toBe('hat_l_x4_imagenet'));
+    for (const call of api.saveSettings.mock.calls) {
+      expect((call[0] as UiSettings).preset_pins).toEqual({});
+    }
+  });
+
+  it("a recipe's own models hold through a later tick", async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.recipes = [
+      {
+        id: 'scunet',
+        name: 'Scunet',
+        task: 'upscale',
+        quality: 'quick',
+        model_id: 'localsr_quick_x4_v1',
+        output_scale: 4,
+        tile_size: 256,
+        halo: 8,
+        precision: 'fp32',
+        safe_memory: false,
+        fixes: ['noise'],
+        stages: [
+          { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
+          { kind: 'upscale', model_id: 'localsr_quick_x4_v1' },
+        ],
+      },
+    ];
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user.click(screen.getByRole('button', { name: /^Scunet/ }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Recipes' })).toBeNull());
+    await waitFor(() => expect(fixStageModels().noise).toBe('scunet_color_real_psnr'));
+    await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
+    await waitFor(() => expect(Object.keys(fixStageModels())).toContain('blur'));
+    // Quick would have chosen RealPLKSR Denoise: the recipe's model held.
+    expect(fixStageModels().noise).toBe('scunet_color_real_psnr');
+    expect(lastSaved().quality).toBe('quick');
+    // Pressing Quick forgets it.
+    await user.click(screen.getByRole('button', { name: /^Quick/ }));
+    await waitFor(() => expect(fixStageModels().noise).toBe('denoise_realplksr_1x'));
+  }, 20_000);
 
   it('switches fix models between Quick and Best, shows Same size downloads, and honours Use for Noise · Quick', async () => {
     const snapshot = readySnapshot([image('photo', true)]);

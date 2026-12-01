@@ -2,6 +2,7 @@ import type { MediaFacts } from './fixRows';
 import { formatDuration } from './format';
 import type { PlanState } from './jobPlanClient';
 import { imageQualityName } from './outputFormats';
+import type { ChangedPick } from './picks';
 import {
   ALPHA_FORMAT_NOTE,
   activeStepStages,
@@ -201,6 +202,8 @@ export interface EnhancePanelView {
   noRestoreModel: boolean;
   planState: PlanState;
   plan: PlanStage[];
+  /** The models chosen in a row's list for this job that differ from the pressed preset's. */
+  changedPicks: ChangedPick[];
   videoAvailable: Record<string, VideoUnavailable | undefined>;
   activeDevice: DeviceInfo | undefined;
   downloadMap: Map<string, ModelDownloadStatus>;
@@ -251,6 +254,12 @@ export interface EnhancePanelActions {
   setContent: (content: UiSettings['content']) => void;
   radioGroupKeydown: (event: KeyboardEvent) => void;
   toggleFix: (fix: FixKind) => void;
+  /** A fix model chosen in its row's list: a pick for this job, nothing saved. */
+  pickFixModel: (model: CatalogModel, fix: Exclude<FixKind, 'faces'>) => void;
+  /** The upscaler chosen in its list: a pick for this job, nothing saved. */
+  pickUpscaler: (model: CatalogModel) => void;
+  /** Forgets every pick and goes back to the pressed preset's models. */
+  resetPicks: () => void;
   /** Turns the preview patch on with this fix's (or step's) chip pressed. */
   seeFixOnPhoto: (fix: FixKind | 'lowlight' | 'dereflect' | 'upscale') => void;
   /**

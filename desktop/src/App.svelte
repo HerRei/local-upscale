@@ -118,6 +118,15 @@
   import { brushLimits, emptyHistory, type PaintHistory } from './lib/maskPaint';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
   import {
+    NO_PICKS,
+    changedPicks,
+    clearedOn,
+    pinsFor,
+    withPick,
+    withoutPick,
+    type SessionPicks,
+  } from './lib/picks';
+  import {
     chooseFixModel,
     fitsFix,
     fixQuality,
@@ -1672,6 +1681,9 @@
     if (quickModel && settings.selected_model_id === quickModel.model_id) return 'quick';
     return 'custom';
   })();
+  // Models chosen in a row's list for this job (docs/design/gui-070-round.md, part 2). They live
+  // in the window only: nothing here reaches `preset_pins`, and quitting forgets them.
+  let sessionPicks: SessionPicks = NO_PICKS;
   const planClient = createPlanClient(fetchPlan);
   const planState = planClient.state;
   let planErrorRecorded = false;
@@ -1683,6 +1695,7 @@
     });
   }
   $: plan = $planState.stages;
+  $: pickedChanges = changedPicks(snapshot, settings, plan, sessionPicks);
   // The run time on the cost line: asked for what Start would process, never while a job
   // runs (the host reads every measured run from the queue database to answer).
   const startEstimate = createStartEstimate();
@@ -2653,6 +2666,8 @@
     if (!task || task === 'edit') return;
     const quality: 'quick' | 'best' =
       current.quality === 'quick' || current.quality === 'best' ? current.quality : 'best';
+    // The saved pins with this job's picks over the pressed quality's slots.
+    const pins = pinsFor(current, sessionPicks);
     const byId = (id: string): CatalogModel | undefined =>
       snapshot.catalog.models.find((model) => model.model_id === id);
     const keepPrimary = current.quality === 'custom';
@@ -2683,8 +2698,7 @@
       chosen.add(selection.fix);
       return {
         ...selection,
-        model_id:
-          chooseFixModel(snapshot, selection.fix, quality, current.preset_pins)?.model_id ?? '',
+        model_id: chooseFixModel(snapshot, selection.fix, quality, pins)?.model_id ?? '',
       };
     });
     const patchSettings: Partial<UiSettings> = {
@@ -2722,14 +2736,7 @@
     } else {
       const primary = keepPrimary
         ? undefined
-        : choosePresetModel(
-            snapshot,
-            task,
-            quality,
-            current.content,
-            current.preset_pins,
-            currentVideoTask,
-          );
+        : choosePresetModel(snapshot, task, quality, current.content, pins, currentVideoTask);
       if (primary) {
         patchSettings.selected_model_id = primary.model_id;
         // Quick and Best are frame-by-frame recipes; a saved SeedVR2 or FlashVSR
@@ -2754,11 +2761,17 @@
 
   function setContent(content: UiSettings['content']): void {
     if (settings.content === content) return;
+    // The upscaler pick was for the other content's slot.
+    sessionPicks = clearedOn(sessionPicks, { type: 'content' });
     resolveRecipe({ content, quality: activeQuality }, { keepScale: true });
   }
 
   function toggleFix(fix: FixKind): void {
     if (fix === 'faces') return;
+    // Unticking a fix ends its pick.
+    if (settings.fix_stages.some((stage) => stage.fix === fix)) {
+      sessionPicks = clearedOn(sessionPicks, { type: 'unticked', fix });
+    }
     // Noise, JPEG and blur each run as their own fix before the main model.
     resolveRecipe(
       { fix_stages: toggleFixStage(settings.fix_stages, fix), quality: activeQuality },
@@ -2797,8 +2810,104 @@
 
   function useModelForJob(model: CatalogModel | undefined): void {
     if (!model) return;
-    selectPrimaryModel(model.model_id);
+    // With Quick or Best pressed the library's `Use for this job` is a pick: the preset stays
+    // pressed and later fixes still take its models. Otherwise the model replaces the setup.
+    if (!restoring && (activeQuality === 'quick' || activeQuality === 'best')) pickUpscaler(model);
+    else selectPrimaryModel(model.model_id);
     libraryOpen = false;
+  }
+
+  /**
+   * The upscaler for this job, chosen in its list or in the library. While Quick or Best is
+   * pressed it is a pick (window state, nothing saved) and Size stays when the model reaches
+   * it; choosing the model the preset would use ends the pick.
+   */
+  function pickUpscaler(model: CatalogModel): void {
+    const quality = activeQuality;
+    if (!settings.task || settings.task === 'edit' || restoring) return;
+    if (quality !== 'quick' && quality !== 'best') {
+      selectPrimaryModel(model.model_id);
+      return;
+    }
+    const preset = choosePresetModel(
+      snapshot,
+      settings.task,
+      quality,
+      settings.content,
+      settings.preset_pins,
+      videoTask,
+    );
+    sessionPicks =
+      preset?.model_id === model.model_id
+        ? withoutPick(sessionPicks, 'upscaler')
+        : withPick(sessionPicks, 'upscaler', model.model_id);
+    resolveRecipe({ quality }, { keepScale: true });
+  }
+
+  /**
+   * A fix model for this job, chosen in its row's list. A pick while Quick or Best is
+   * pressed; with neither pressed the model is swapped in as it is (nothing is saved).
+   */
+  function pickFixModel(model: CatalogModel, fix: Exclude<FixKind, 'faces'>): void {
+    const quality = activeQuality;
+    if (quality !== 'quick' && quality !== 'best') {
+      const fix_stages = settings.fix_stages.map((selection) =>
+        selection.fix === fix ? { ...selection, model_id: model.model_id } : selection,
+      );
+      updateSettings({
+        fix_stages,
+        ...(restoring && fix_stages.at(-1)?.fix === fix
+          ? { selected_model_id: model.model_id, output_scale: 1, halo: model.recommended_halo }
+          : {}),
+      });
+      return;
+    }
+    const preset = chooseFixModel(snapshot, fix, quality, settings.preset_pins);
+    sessionPicks =
+      preset?.model_id === model.model_id
+        ? withoutPick(sessionPicks, fix)
+        : withPick(sessionPicks, fix, model.model_id);
+    resolveRecipe({ quality }, { keepScale: true });
+  }
+
+  /** Forgets every pick and resolves the plan again with the pressed preset's models. */
+  function resetPicks(): void {
+    sessionPicks = clearedOn(sessionPicks, { type: 'reset' });
+    if (activeQuality === 'quick' || activeQuality === 'best') {
+      resolveRecipe({ quality: activeQuality }, { keepScale: true });
+    }
+  }
+
+  /**
+   * The models of a recipe that differ from what its quality chooses here, with the saved
+   * pins, become picks: they hold through later ticks, are counted and Reset removes them.
+   */
+  function picksOfRecipe(applied: UiSettings): SessionPicks {
+    const quality = applied.quality;
+    if ((quality !== 'quick' && quality !== 'best') || !applied.task || applied.task === 'edit') {
+      return NO_PICKS;
+    }
+    let picks = NO_PICKS;
+    for (const stage of applied.fix_stages) {
+      const preset = chooseFixModel(snapshot, stage.fix, quality, applied.preset_pins);
+      if (stage.model_id && preset?.model_id !== stage.model_id) {
+        picks = withPick(picks, stage.fix, stage.model_id);
+      }
+    }
+    if (!isRestoreTask(applied) && applied.selected_model_id) {
+      const preset = choosePresetModel(
+        snapshot,
+        applied.task,
+        quality,
+        applied.content,
+        applied.preset_pins,
+        applied.video_task === 'denoise' ? 'denoise' : 'upscale',
+      );
+      if (preset && preset.model_id !== applied.selected_model_id) {
+        picks = withPick(picks, 'upscaler', applied.selected_model_id);
+      }
+    }
+    return picks;
   }
 
   function pinPreset(model: CatalogModel, quality: 'quick' | 'best'): void {
@@ -4003,6 +4112,8 @@
     // Quick and Best never choose Kandinsky ImageSR: at its Same size they go to Same size's
     // own task first, and the fixes stay ticked.
     if (chosenPhotoModel && settings.output_scale === 1) setTask('denoise');
+    // Every press, also on the pressed segment, forgets the picks.
+    sessionPicks = clearedOn(sessionPicks, { type: 'quality' });
     // Keep the current size: Quick and Best choose the upscaler and every fix model.
     resolveRecipe({ quality: kind }, { keepScale: true });
   }
@@ -5229,6 +5340,7 @@
     lastAppliedRecipeId = recipe.id;
     const patch = recipeSettingsPatch(recipe, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
+    sessionPicks = picksOfRecipe({ ...settings, ...patch });
     updateSettings({
       ...patch,
       recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
@@ -5268,6 +5380,7 @@
     lastAppliedRecipeId = '';
     const patch = workflowSettings(workflow, snapshot, settings);
     if (patch.task && patch.task !== 'video') lastImageTask = patch.task;
+    sessionPicks = NO_PICKS;
     updateSettings({
       ...patch,
       recipe_recent: recordUse(snapshot.settings.recipe_recent, workflow.id),
@@ -5892,6 +6005,9 @@
     setContent,
     radioGroupKeydown,
     toggleFix,
+    pickFixModel,
+    pickUpscaler,
+    resetPicks,
     seeFixOnPhoto,
     previewStepParams,
     showCropGuide,
@@ -5968,6 +6084,7 @@
     noRestoreModel,
     planState: $planState,
     plan,
+    changedPicks: pickedChanges,
     videoAvailable,
     activeDevice,
     downloadMap,
