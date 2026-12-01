@@ -415,6 +415,9 @@ class WorkerServer:
         from localsr.worker.compare_regions import RegionService
 
         self.compare_regions = RegionService(send_message)
+        from localsr.worker.dust_find import DustSearches
+
+        self.dust_searches = DustSearches(send_message, self.shutdown_event)
         # Built with the first preview patch: a worker that never previews keeps nothing.
         self.patch_cache: Any = None
         # Set when a job lost its GPU device: only a new process gets a working one.
@@ -672,6 +675,15 @@ class WorkerServer:
                 return
             self.compare_regions.submit(data)
             return
+        if request_type == "dust_find_request":
+            self._answer_dust_find(data)
+            return
+        if (
+            request_type == "cancel_request"
+            and isinstance(data, dict)
+            and self.dust_searches.cancel(str(data.get("job_id") or ""))
+        ):
+            return
         if request_type == "region_clear":
             self.compare_regions.clear()
             return
@@ -747,7 +759,9 @@ class WorkerServer:
 
     def _answer_dust_find(self, data: Any) -> None:
         """Look for the dust and scratches of one photo (engine feature dust_find) and answer
-        with where they are; the mask is written where the request says."""
+        with where they are; the mask is written where the request says. Runs on the reader
+        thread, which only checks the request: the search runs on its own thread, so it never
+        holds up another request and a `cancel_request` can stop it."""
         request_id = data.get("request_id") if isinstance(data, dict) else None
         request_id = request_id if isinstance(request_id, int) and request_id > 0 else 0
         try:
@@ -758,19 +772,7 @@ class WorkerServer:
             else:
                 send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
             return
-        from localsr.worker.dust_find import find_marks
-
-        def check_cancelled() -> None:
-            if self.shutdown_event.is_set():
-                raise InterruptedError("The engine is shutting down.")
-
-        try:
-            send_message(find_marks(data, check_cancelled=check_cancelled))
-        except InterruptedError:
-            send_message(DustFindFailed(request_id=request_id, error_message="Stopped."))
-        except Exception as error:  # noqa: BLE001 - a search never ends the worker
-            traceback.print_exc(file=sys.stderr)
-            send_message(DustFindFailed(request_id=request_id, error_message=str(error)))
+        self.dust_searches.start(data)
 
     def _run_patch(self, data: dict) -> None:
         """One preview patch, run like a job: after the one before it, stopped by its own id."""
@@ -937,9 +939,6 @@ class WorkerServer:
 
                 elif req_type == "model_speeds_request":
                     self._answer_model_speeds(data)
-
-                elif req_type == "dust_find_request":
-                    self._answer_dust_find(data)
 
                 elif req_type == "patch_request":
                     self._run_patch(data)

@@ -372,6 +372,7 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
             commands::get_repair_strokes,
             commands::set_repair_strokes,
             found_marks::find_marks,
+            found_marks::cancel_find_marks,
             found_marks::clear_found_marks,
             found_marks::get_found_marks,
             found_marks::get_found_mask,

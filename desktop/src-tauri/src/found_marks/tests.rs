@@ -379,3 +379,112 @@ fn removing_a_photo_or_clearing_the_queue_removes_the_found_marks() {
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
     let _ = &harness.directory;
 }
+
+#[test]
+fn an_engine_that_stops_ends_the_waiting_searches_at_once() {
+    let harness = Harness::new(&[FEATURE]);
+    let state = Arc::clone(&harness.state);
+    let waiting = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let error = find_marks_waiting(&state, "scan", None, Duration::from_secs(60))
+            .unwrap_err()
+            .to_string();
+        (error, started.elapsed())
+    });
+    // The request has gone out; the engine dies before it answers (worker.rs calls `fail_all`
+    // when the engine's process has ended).
+    harness.sent.recv_timeout(Duration::from_secs(5)).unwrap();
+    harness
+        .state
+        .found_marks
+        .fail_all("The engine stopped before it answered.");
+    let (error, waited) = waiting.join().unwrap();
+    assert_eq!(error, "The engine stopped before it answered.");
+    assert!(waited < Duration::from_secs(10), "{waited:?}");
+    // Nothing is left waiting, and a later answer finds nobody.
+    assert!(harness.state.found_marks.waiting_ids().is_empty());
+}
+
+#[test]
+fn a_search_that_gets_no_answer_is_cancelled_in_the_engine() {
+    let harness = Harness::new(&[FEATURE]);
+    find_marks_waiting(&harness.state, "scan", None, Duration::from_millis(50)).unwrap_err();
+    let request: Value = serde_json::from_str(&harness.sent.try_recv().unwrap()).unwrap();
+    let cancel: Value = serde_json::from_str(&harness.sent.try_recv().unwrap()).unwrap();
+    assert_eq!(cancel["type"], "cancel_request");
+    assert_eq!(
+        cancel["data"]["job_id"],
+        format!("dust:{}", request["data"]["request_id"])
+    );
+}
+
+#[test]
+fn the_answer_says_how_many_marks_there_are_per_megapixel() {
+    let harness = Harness::new(&[FEATURE]);
+    let state = Arc::clone(&harness.state);
+    let (sent, receiver) = mpsc::channel();
+    *lock(&state.worker.sender).unwrap() = Some(sent);
+    let engine = std::thread::spawn(move || {
+        let line = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+        let request: Value = serde_json::from_str(&line).unwrap();
+        let output = request["data"]["output_path"].as_str().unwrap().to_owned();
+        fs::write(output, packed(&[(1, 1)])).unwrap();
+        state
+            .found_marks
+            .deliver(
+                &json!({"request_id": request["data"]["request_id"], "count": 1,
+                    "width": WIDTH, "height": HEIGHT, "seconds": 0.5, "marks": [],
+                    "marks_per_megapixel": 61.5, "many": true}),
+                false,
+            )
+            .unwrap();
+    });
+    let summary = find_marks_waiting(&harness.state, "scan", None, Duration::from_secs(5)).unwrap();
+    engine.join().unwrap();
+    assert_eq!((summary.marks_per_megapixel, summary.many), (61.5, true));
+    // An engine that does not say (an older one) reads as "not many".
+    let engine = answering_engine(&harness, vec![(1, 1)], WIDTH);
+    let summary = find_marks_waiting(&harness.state, "scan", None, Duration::from_secs(5)).unwrap();
+    engine.join().unwrap();
+    assert_eq!((summary.marks_per_megapixel, summary.many), (0.0, false));
+}
+
+#[test]
+fn marks_whose_file_is_gone_are_an_error_not_a_step_that_fills_nothing() {
+    let harness = Harness::new(&[FEATURE]);
+    let engine = answering_engine(&harness, vec![(1, 1), (5, 5)], WIDTH);
+    find_marks_waiting(&harness.state, "scan", None, Duration::from_secs(5)).unwrap();
+    engine.join().unwrap();
+    // The folder is cleaned, or the photo is another one by the same id.
+    let root = found_root(&harness.state.paths.next_root);
+    fs::remove_file(mask_file(&root, "scan")).unwrap();
+    for with_strokes in [false, true] {
+        if with_strokes {
+            crate::commands::set_repair_strokes_checked(
+                &harness.state,
+                "scan",
+                &[stroke(StrokeMode::Paint, 15.5, 8.5)],
+            )
+            .unwrap();
+        }
+        let error = crate::commands::repair_mask_path(&harness.state, "scan", true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no longer saved"), "{with_strokes}: {error}");
+        let error = found_mask_png_checked(&harness.state, "scan")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no longer saved"), "{with_strokes}: {error}");
+    }
+    // Clearing takes the marks off and the strokes alone make the mask again.
+    clear_found_checked(&harness.state, "scan").unwrap();
+    assert!(
+        crate::commands::repair_mask_path(&harness.state, "scan", true)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        found_mask_png_checked(&harness.state, "scan").unwrap(),
+        None
+    );
+}

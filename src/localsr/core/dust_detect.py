@@ -57,6 +57,11 @@ MAX_SPECK_AREA = 300
 MAX_SPECK_LENGTH = 40.0
 MIN_LINE_LENGTH = 12.0
 MAX_LINE_WIDTH = 4.5
+# The picture's own calm and noise are read from up to this many strips of this many rows
+# spread over the picture (all rows when it is short), so every band is judged by the same
+# numbers whatever the band boundaries are.
+STATS_STRIPS = 6
+STATS_STRIP_ROWS = 256
 # Rows of a band processed at once, and the rows shared with the next band; the largest scatter
 # window at the quartered scale reaches 4 * 31 / 2 rows from a pixel.
 BAND_ROWS = 1536
@@ -81,6 +86,12 @@ PARAMETERS: dict[str, tuple[float, float]] = {
     "texture_max": (2.0, 12.0),
     "crowd_max": (12.0, 64.0),
 }
+# A search that marks more than this many marks per megapixel is "many": measured at the default
+# on clean photos it is 0 to 12 (sand, with 55, and a night sky, with 25 to 66, are the high
+# ones) and on real scans 2 to 69 (the dustiest), see docs/dust-detection.md.
+MANY_MARKS_PER_MEGAPIXEL = 50.0
+# A handful of marks on a small picture is not "many" whatever the rate.
+MANY_MIN_MARKS = 20
 # What a search uses unless the person moves the control (the stops are 0.15, 0.35 and 0.6).
 DEFAULT_SENSITIVITY = 0.35
 
@@ -117,6 +128,16 @@ class Detection:
     marks: tuple[Mark, ...]
     count: int  # every mark, also those past MAX_LISTED
     candidates: int = 0  # regions looked at before the rules
+
+    @property
+    def marks_per_megapixel(self) -> float:
+        height, width = self.mask.shape
+        return self.count / max(height * width / 1e6, 1e-6)
+
+    @property
+    def many(self) -> bool:
+        """So many marks that some are probably stars, glints, sand or text, not dust."""
+        return self.count >= MANY_MIN_MARKS and self.marks_per_megapixel > MANY_MARKS_PER_MEGAPIXEL
 
 
 FOUND_MAGIC = b"LSRD"
@@ -162,32 +183,100 @@ def luminance(pixels: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(np.ascontiguousarray(pixels[..., :3]), cv2.COLOR_RGB2GRAY)
 
 
-def _scale_candidates(grey: np.ndarray, scale: int) -> tuple[list[dict[str, Any]], list[Any]]:
-    """Candidate regions of one scale of a band: feature arrays (full-size units) per sign, and
-    for each the label image and the indices of its candidates."""
+def _scaled(grey: np.ndarray, scale: int) -> np.ndarray:
+    """``grey`` at 1/``scale`` size, as a box average. The edge pixels are repeated to a multiple
+    of ``scale`` first, so pixel (x, y) of the result is the block (x * scale, y * scale) of the
+    picture and a mask made at this scale lines up with the picture to the last column."""
     import cv2
 
+    if scale == 1:
+        return grey
     height, width = grey.shape
-    if scale != 1:
-        small = cv2.resize(
-            grey, (max(width // scale, 1), max(height // scale, 1)), interpolation=cv2.INTER_AREA
-        )
+    pad_y, pad_x = -height % scale, -width % scale
+    if pad_y or pad_x:
+        grey = cv2.copyMakeBorder(grey, 0, pad_y, 0, pad_x, cv2.BORDER_REPLICATE)
+    return cv2.resize(
+        grey,
+        (grey.shape[1] // scale, grey.shape[0] // scale),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
+def _residual_size(small: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The 7 x 7 median, the signed residual and its size (float32)."""
+    import cv2
+
+    background = cv2.medianBlur(small, MEDIAN)
+    residual = small.astype(np.int16) - background.astype(np.int16)
+    return background, residual, np.abs(residual).astype(np.float32)
+
+
+def _noise_level(size: np.ndarray) -> float:
+    """The spread of the residual's size, from its median (robust against the marks)."""
+    h, w = size.shape
+    step_y, step_x = max(1, h // 512), max(1, w // 512)
+    return float(np.median(size[::step_y, ::step_x])) * 1.4826 + 0.5
+
+
+def _scatter(size: np.ndarray, global_sigma: float) -> np.ndarray:
+    import cv2
+
+    capped = np.minimum(size, 4.0 * global_sigma + 2.0)
+    return np.maximum(
+        cv2.blur(capped, (SCATTER_WINDOW, SCATTER_WINDOW)) * 1.25, max(0.8 * global_sigma, 1.5)
+    )
+
+
+def picture_statistics(grey: np.ndarray) -> dict[int, tuple[float, float]] | None:
+    """The noise level and the calm (20th percentile of the scatter) of the whole picture at each
+    scale, read from strips spread over it. ``None`` when the picture is one band, which then
+    reads them from itself."""
+    height = grey.shape[0]
+    if height <= BAND_ROWS + BAND_HALO:
+        return None
+    if height <= STATS_STRIPS * STATS_STRIP_ROWS:
+        count = -(-height // STATS_STRIP_ROWS)
+        edges = np.linspace(0, height, count + 1).astype(int)
+        spans = list(zip(edges[:-1], edges[1:], strict=True))
     else:
-        small = grey
+        starts = np.linspace(0, height - STATS_STRIP_ROWS, STATS_STRIPS).astype(int)
+        spans = [(start, start + STATS_STRIP_ROWS) for start in starts]
+    result: dict[int, tuple[float, float]] = {}
+    for scale in SCALES:
+        sizes = [
+            _residual_size(small)[2]
+            for small in (_scaled(np.ascontiguousarray(grey[a:b]), scale) for a, b in spans)
+            if min(small.shape) >= MEDIAN
+        ]
+        if not sizes:
+            continue
+        samples = [
+            size[:: max(1, size.shape[0] // 512), :: max(1, size.shape[1] // 512)].ravel()
+            for size in sizes
+        ]
+        sigma = float(np.median(np.concatenate(samples))) * 1.4826 + 0.5
+        scatter = np.concatenate([_scatter(size, sigma)[::4, ::4].ravel() for size in sizes])
+        result[scale] = (sigma, max(float(np.percentile(scatter, 20)), 1.0))
+    return result
+
+
+def _scale_candidates(
+    grey: np.ndarray, scale: int, statistics: tuple[float, float] | None = None
+) -> tuple[list[dict[str, Any]], list[Any]]:
+    """Candidate regions of one scale of a band: feature arrays (full-size units) per sign, and
+    for each the label image and the indices of its candidates. ``statistics`` is the picture's
+    (noise level, calm) at this scale; without it the band's own are used."""
+    import cv2
+
+    small = _scaled(grey, scale)
     h, w = small.shape
     if min(h, w) < MEDIAN:
         return [], []
-    background = cv2.medianBlur(small, MEDIAN)
-    residual = small.astype(np.int16) - background.astype(np.int16)
-    size = np.abs(residual).astype(np.float32)
-    step_y, step_x = max(1, h // 512), max(1, w // 512)
-    global_sigma = float(np.median(size[::step_y, ::step_x])) * 1.4826 + 0.5
-    capped = np.minimum(size, 4.0 * global_sigma + 2.0)
-    scatter = np.maximum(
-        cv2.blur(capped, (SCATTER_WINDOW, SCATTER_WINDOW)) * 1.25, max(0.8 * global_sigma, 1.5)
-    )
+    background, residual, size = _residual_size(small)
+    global_sigma = statistics[0] if statistics else _noise_level(size)
+    scatter = _scatter(size, global_sigma)
     z = size / scatter
-    calm = max(float(np.percentile(scatter[::4, ::4], 20)), 1.0)
+    calm = statistics[1] if statistics else max(float(np.percentile(scatter[::4, ::4], 20)), 1.0)
     wide = cv2.medianBlur(small, EDGE_MEDIAN)
     slope = np.hypot(
         cv2.Sobel(wide, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(wide, cv2.CV_32F, 0, 1, ksize=3)
@@ -309,21 +398,28 @@ class BandCandidates:
             table[members[chosen]] = True
             region = table[labels].astype(np.uint8)
             if scale != 1:
-                region = cv2.resize(region, (width, height), interpolation=cv2.INTER_NEAREST)
+                region = cv2.resize(
+                    region,
+                    (region.shape[1] * scale, region.shape[0] * scale),
+                    interpolation=cv2.INTER_NEAREST,
+                )[:height, :width]
             mask |= region
         return mask
 
 
 def band_candidates(
-    grey: np.ndarray, check_cancelled: Callable[[], None] = lambda: None
+    grey: np.ndarray,
+    check_cancelled: Callable[[], None] = lambda: None,
+    statistics: dict[int, tuple[float, float]] | None = None,
 ) -> BandCandidates:
-    """Every candidate region of one band (8-bit luminance), with its features."""
+    """Every candidate region of one band (8-bit luminance), with its features;
+    ``statistics`` are the picture's (`picture_statistics`)."""
     height, width = grey.shape
     pieces: list[dict[str, Any]] = []
     labelled: list[Any] = []
     for scale in SCALES:
         check_cancelled()
-        found, labels = _scale_candidates(grey, scale)
+        found, labels = _scale_candidates(grey, scale, (statistics or {}).get(scale))
         for piece in found:
             piece["label_index"] += len(labelled)
         pieces += found
@@ -338,10 +434,13 @@ def band_candidates(
 
 
 def _band_mask(
-    grey: np.ndarray, limits: Limits, check_cancelled: Callable[[], None]
+    grey: np.ndarray,
+    limits: Limits,
+    check_cancelled: Callable[[], None],
+    statistics: dict[int, tuple[float, float]] | None = None,
 ) -> tuple[np.ndarray, int]:
     """The kept regions of one band as a uint8 mask (before growing), and how many candidates."""
-    found = band_candidates(grey, check_cancelled)
+    found = band_candidates(grey, check_cancelled, statistics)
     return found.mask(limits), found.count
 
 
@@ -358,12 +457,15 @@ def detect_marks(
     height, width = grey.shape
     limits = limits_for(sensitivity)
     mask = np.zeros((height, width), dtype=np.uint8)
+    statistics = picture_statistics(grey)
     candidates = 0
     top = 0
     while top < height:
         bottom = min(top + BAND_ROWS, height)
         lo, hi = max(top - BAND_HALO, 0), min(bottom + BAND_HALO, height)
-        band, found = _band_mask(np.ascontiguousarray(grey[lo:hi]), limits, check_cancelled)
+        band, found = _band_mask(
+            np.ascontiguousarray(grey[lo:hi]), limits, check_cancelled, statistics
+        )
         mask[top:bottom] |= band[top - lo : top - lo + (bottom - top)]
         candidates += found
         top = bottom

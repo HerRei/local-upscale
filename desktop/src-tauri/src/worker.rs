@@ -599,6 +599,10 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             .map(|s| s.clone())
             .unwrap_or_default();
         record_engine_exit_report(&state, &status, stopped_by_app, &last_error);
+        // A search for dust that waits for this engine will never be answered.
+        state
+            .found_marks
+            .fail_all("The engine stopped before it answered.");
         if supervisor_should_return(&state.worker, generation) {
             state.worker.pid.store(0, Ordering::SeqCst);
             return;

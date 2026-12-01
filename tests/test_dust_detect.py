@@ -7,6 +7,7 @@ test can say which marks were found and what else was marked.
 from __future__ import annotations
 
 import json
+import time
 
 import cv2
 import numpy as np
@@ -241,3 +242,252 @@ def test_the_engine_lists_the_feature():
     from localsr.worker.server import _engine_features
 
     assert "dust_find" in _engine_features()
+
+
+def _textured_bottom(sigma: float = 30.0) -> np.ndarray:
+    """A clean scan (grain 1) over a heavily textured half, with 16 dark and light specks in the
+    textured half."""
+    rng = np.random.default_rng(1)
+
+    def noise(level: float) -> np.ndarray:
+        field = rng.normal(0, level, (400, 800)).astype(np.float32)
+        return cv2.GaussianBlur(field, (0, 0), 0.7)
+
+    picture = 120 + np.concatenate([noise(1.0), noise(sigma)])
+    for index in range(16):
+        cx, cy = int(rng.integers(30, 770)), int(rng.integers(430, 770))
+        layer = np.zeros((800, 800), np.float32)
+        cv2.circle(layer, (cx, cy), 3, 1, -1)
+        alpha = np.clip(cv2.GaussianBlur(layer, (0, 0), 0.6) * 0.9, 0, 1)
+        picture = picture * (1 - alpha) + (250 if index % 2 else 5) * alpha
+    grey = np.clip(picture, 0, 255).astype(np.uint8)
+    return np.repeat(grey[..., None], 3, axis=2)
+
+
+def test_every_band_is_judged_by_the_whole_pictures_calm(monkeypatch):
+    # The upper half is clean, the lower one heavy texture. Judged against its own band, the
+    # textured band looked calm to itself and its specks were marked; against the picture's
+    # calm areas they are texture, as in the picture cut into no bands at all.
+    picture = _textured_bottom()
+    whole = dust_detect.detect_marks(picture)
+    monkeypatch.setattr(dust_detect, "BAND_ROWS", 200)
+    monkeypatch.setattr(dust_detect, "BAND_HALO", 160)
+    banded = dust_detect.detect_marks(picture)
+    assert banded.count == whole.count
+    assert (whole.mask ^ banded.mask).sum() <= 0.01 * max(whole.mask.sum(), 100)
+
+
+def test_the_mask_of_the_wider_scales_lines_up_to_the_last_column():
+    # The mean error of a mark's place stays under half a pixel for widths that are not
+    # multiples of 4 (the quartered picture used to be stretched back by a rounded factor).
+    errors = []
+    for width, height in ((801, 603), (803, 601), (802, 602)):
+        rng = np.random.default_rng(1)
+        y, x = np.mgrid[0:height, 0:width].astype(np.float32)
+        luma = 110 + 40 * x / width + 25 * y / height
+        luma += cv2.GaussianBlur(
+            rng.normal(0, 4.0, (height, width)).astype(np.float32), (0, 0), 0.7
+        )
+        picture = np.clip(np.stack([luma * 0.95, luma, luma * 1.05], -1), 0, 255).astype(np.uint8)
+        spots = [(60, 60), (width // 2, height // 2), (width - 60, height - 60), (60, height - 60)]
+        truth = np.zeros((height, width), bool)
+        for cx, cy in spots:
+            truth[cy - 8 : cy + 8, cx - 8 : cx + 8] = True
+        picture[truth] = (picture[truth] * 0.15).astype(np.uint8)
+        found = dust_detect.detect_marks(picture).mask
+        for cx, cy in spots:
+            near = np.zeros_like(truth)
+            near[cy - 20 : cy + 20, cx - 20 : cx + 20] = True
+            ys, xs = np.nonzero(found & near)
+            assert len(xs), (width, height, cx, cy)
+            errors += [abs(xs.mean() - (cx - 0.5)), abs(ys.mean() - (cy - 0.5))]
+    assert max(errors) < 0.5, max(errors)
+
+
+@pytest.mark.parametrize("size", [(1, 1), (5, 300), (300, 5), (7, 7), (8, 200), (13, 13), (33, 17)])
+def test_tiny_and_odd_pictures_give_an_empty_mask_of_their_size(size):
+    height, width = size
+    rng = np.random.default_rng(2)
+    picture = rng.integers(90, 110, (height, width, 3)).astype(np.uint8)
+    found = dust_detect.detect_marks(picture)
+    assert found.mask.shape == (height, width) and found.count == 0
+    assert found.marks_per_megapixel == 0 and not found.many
+
+
+def _stars(count: int, height: int = 1000, width: int = 1000, seed: int = 7) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    sky = 12 + cv2.GaussianBlur(rng.normal(0, 1.5, (height, width)).astype(np.float32), (0, 0), 0.7)
+    for _ in range(count):
+        cx, cy = int(rng.integers(20, width - 20)), int(rng.integers(20, height - 20))
+        radius, peak = rng.uniform(0.8, 2.2), rng.uniform(100, 255)
+        ys, xs = np.ogrid[cy - 6 : cy + 7, cx - 6 : cx + 7]
+        patch = peak * np.exp(-((xs - cx) ** 2 + (ys - cy) ** 2) / (2 * radius**2))
+        sky[cy - 6 : cy + 7, cx - 6 : cx + 7] = np.maximum(
+            sky[cy - 6 : cy + 7, cx - 6 : cx + 7], patch
+        )
+    return np.repeat(np.clip(sky, 0, 255).astype(np.uint8)[..., None], 3, axis=2)
+
+
+def test_stars_are_marked_like_dust_and_the_search_says_there_are_many():
+    # A known limit (docs/dust-detection.md): a star is a light speck. What the search can do
+    # is say that the marks are many for the size of the picture, so the window can show
+    # them before the step fills them.
+    found = dust_detect.detect_marks(_stars(80))
+    assert found.count >= 70
+    assert found.marks_per_megapixel > dust_detect.MANY_MARKS_PER_MEGAPIXEL
+    assert found.many
+    # A scan with a few real marks is not "many", and neither is a clean one.
+    picture, _truth, _marks = _marked()
+    assert not dust_detect.detect_marks(picture).many
+    assert not dust_detect.detect_marks(_scan()).many
+    # Twenty marks on a picture of 0.05 megapixels is a rate, not a verdict: too few to say.
+    assert not dust_detect.Detection(mask=np.zeros((200, 250), bool), marks=(), count=19).many
+
+
+def test_small_text_is_marked_only_at_the_higher_stops():
+    rng = np.random.default_rng(3)
+    page = np.full((600, 900), 235, np.uint8)
+    for row in range(16):
+        cv2.putText(
+            page,
+            "Hello World 1925 i j ; : . , dust",
+            (20, 30 + row * 36),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.5,
+            20,
+            1,
+            cv2.LINE_AA,
+        )
+    page = np.clip(page + rng.normal(0, 2, page.shape), 0, 255).astype(np.uint8)
+    picture = np.repeat(page[..., None], 3, axis=2)
+    counts = [dust_detect.detect_marks(picture, s).count for s in (0.15, 0.35, 0.6)]
+    assert counts[0] <= counts[1] <= counts[2]
+    # Careful marks hardly anything of it; the highest stop marks i-dots and punctuation.
+    assert counts[0] <= 2 and counts[2] > 2 * counts[1] > 0
+
+
+def test_the_photo_is_read_as_a_job_reads_it(tmp_path):
+    from localsr.worker.dust_find import photo_pixels
+
+    # EXIF orientation 6 turns a 300 x 200 file into a 200 wide, 300 high picture.
+    rotated = Image.fromarray(np.full((200, 300, 3), 120, np.uint8))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    rotated.save(tmp_path / "rotated.jpg", exif=exif)
+    assert photo_pixels(str(tmp_path / "rotated.jpg")).shape == (300, 200, 3)
+    # Alpha and grey files give three colour planes, the size of the file.
+    Image.fromarray(np.full((40, 60, 4), 200, np.uint8), "RGBA").save(tmp_path / "alpha.png")
+    assert photo_pixels(str(tmp_path / "alpha.png")).shape == (40, 60, 3)
+    Image.fromarray(np.full((40, 60), 90, np.uint8), "L").save(tmp_path / "grey.png")
+    assert photo_pixels(str(tmp_path / "grey.png")).shape == (40, 60, 3)
+    Image.fromarray(np.full((40, 60), 9000, np.uint16)).save(tmp_path / "deep.png")
+    assert photo_pixels(str(tmp_path / "deep.png")).shape == (40, 60, 3)
+    # The mask of any of them has the size the host knows the photo by.
+    assert dust_detect.detect_marks(photo_pixels(str(tmp_path / "rotated.jpg"))).mask.shape == (
+        300,
+        200,
+    )
+
+
+def test_the_answer_carries_the_rate_and_the_verdict(tmp_path):
+    from localsr.worker.dust_find import find_marks
+
+    Image.fromarray(_stars(80)).save(tmp_path / "scan.png")
+    answer = find_marks(_request(tmp_path))
+    assert answer.many and answer.marks_per_megapixel > 50
+    payload = json.loads(answer.to_json())["data"]
+    assert payload["many"] is True and payload["marks_per_megapixel"] == answer.marks_per_megapixel
+
+
+def _searches(sent):
+    from localsr.worker.dust_find import DustSearches
+
+    return DustSearches(sent.append)
+
+
+def test_a_search_runs_off_the_engines_main_loop(tmp_path, monkeypatch):
+    import threading
+
+    from localsr.worker import dust_find, server
+
+    gate, entered = threading.Event(), threading.Event()
+    sent = []
+
+    def slow_search(data, *, check_cancelled):
+        entered.set()
+        gate.wait(10)
+        check_cancelled()
+        return "answer"
+
+    monkeypatch.setattr(dust_find, "find_marks", slow_search)
+    monkeypatch.setattr(server, "send_message", sent.append)
+    worker = server.WorkerServer.__new__(server.WorkerServer)
+    worker.dust_searches = _searches(sent)
+    handled = threading.Thread(target=worker._answer_dust_find, args=(_request(tmp_path),))
+    handled.start()
+    try:
+        # The request is handed over at once; the engine is free while the search runs.
+        handled.join(2)
+        assert not handled.is_alive(), "the request holds up the engine until the search is done"
+        assert entered.wait(2)
+        assert sent == []
+    finally:
+        gate.set()
+    worker.dust_searches.threads[0].join(5)
+    assert sent == ["answer"]
+
+
+def test_a_cancel_request_stops_a_waiting_and_a_running_search(tmp_path, monkeypatch):
+    import threading
+
+    from localsr.worker import dust_find
+
+    started = threading.Event()
+    sent = []
+
+    def search(data, *, check_cancelled):
+        started.set()
+        while True:
+            check_cancelled()
+            time.sleep(0.01)
+
+    monkeypatch.setattr(dust_find, "find_marks", search)
+    searches = _searches(sent)
+    first = searches.start(_request(tmp_path, request_id=1))
+    assert started.wait(2)
+    # The second waits for the first (one search at a time); both are stopped by their ids.
+    second = searches.start(_request(tmp_path, request_id=2))
+    assert searches.cancel("dust:2") and searches.cancel("dust:1")
+    assert (
+        not searches.cancel("job-7")
+        and not searches.cancel("dust:")
+        and not searches.cancel("dust:x")
+    )
+    first.join(5)
+    second.join(5)
+    assert sorted((m.request_id, m.error_message) for m in sent) == [
+        (1, "Stopped."),
+        (2, "Stopped."),
+    ]
+    assert searches._cancelled == set()
+
+
+def test_the_engine_shutting_down_ends_a_search_and_an_error_is_answered(tmp_path, monkeypatch):
+    import threading
+
+    from localsr.worker import dust_find
+
+    sent = []
+    shutdown = threading.Event()
+    monkeypatch.setattr(
+        dust_find,
+        "find_marks",
+        lambda data, *, check_cancelled: (shutdown.set(), check_cancelled())[1],
+    )
+    searches = dust_find.DustSearches(sent.append, shutdown)
+    searches.start(_request(tmp_path, request_id=3)).join(5)
+    assert [(m.request_id, m.error_message) for m in sent] == [(3, "Stopped.")]
+    sent.clear()
+    monkeypatch.setattr(dust_find, "find_marks", lambda data, *, check_cancelled: 1 / 0)
+    dust_find.DustSearches(sent.append).start(_request(tmp_path, request_id=4)).join(5)
+    assert [m.request_id for m in sent] == [4] and "division" in sent[0].error_message

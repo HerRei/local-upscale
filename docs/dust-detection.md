@@ -34,7 +34,13 @@ described in `desktop/src-tauri/src/found_marks.rs` and `protocol/README.md` (`d
 5. The kept regions grow by 1 px and are split into marks (specks or lines) for the list.
 
 The picture is processed in bands of 1536 rows with 160 rows shared, so a 24 megapixel scan needs
-about 1.1 GB of working memory (measured on ddp's CPU, 24 threads) and takes seconds.
+about 1.1 GB of working memory (measured on ddp's CPU, 24 threads) and takes seconds. The noise
+level and the calm areas (steps 2 and 3) are read once from strips spread over the whole picture
+and used by every band, so the result does not depend on where the bands end: before, a band that
+was all texture took itself for calm (a test picture with a clean half and a heavily textured
+half marked 16 specks in the textured half when cut into bands and none when not). The half and
+quarter size pictures are padded to a multiple of 2 or 4 first, so their marks line up with the
+picture to the last column.
 
 ## How the numbers were measured
 
@@ -67,6 +73,20 @@ Per photo at the default (visible marks found / false marks per MP): blonde port
 grain scan 0.76 / 10.3, portrait with hair 0.60 / 7.2, waves 0.54 / 3.3, stars 0.45 / 56, beach
 0.31 / 60 (sand and foam are texture too), foliage 0.29 / 3.0, facade 0.26 / 10.3, beech forest
 0.04 / 3.2, fabric 0.00 / 0.
+
+## Many marks
+
+The answer also says how many marks there are per megapixel and whether that is "many" (above 50 per
+megapixel, from 20 marks on). Stars, glints, sand and small text are marked like dust, so a high
+rate is the sign to look at the marks before the step fills them. Measured at the default (0.35),
+marks per megapixel on the ten clean photos (3000 x 2000 crops): 0.0 to 11.8 for eight of them,
+24.8 for the night sky photo and 55 for the beach (sand and foam); on 13 real scans 1.7 to 69 (the
+two dustiest ones, 59 and 69). On a synthetic night sky with 400 stars on 6 megapixels: 66.5 at
+every stop; 10 glints on dark metal: 10 per megapixel at every stop (the rate cannot tell those
+from dust, but a handful of marks is not "many"); a page of 12 px text: 2.7 at the default and 31
+at 0.6. At 0.15 the same photos and scans give 0.0 to 28.5, at 0.6 0.0 to 154. The limit sits above all
+clean photos but the beach, and flags the sky with stars and the two very dusty scans, where
+looking at the marks first is right too. Nothing else changes: the default sensitivity stays 0.35.
 
 ## What it cannot do
 

@@ -53,13 +53,17 @@ Compatibility rules:
 - An engine that lists the feature `dust_find` answers `dust_find_request` (`request_id`,
   `image_path`, `output_path`, `sensitivity` from 0 to 1) by looking for the dust, hairs and
   scratches of that photo (`core/dust_detect.py`), writing them to `output_path` and answering
-  with `dust_found` (`request_id`, `count`, `width` and `height` of the picture, `marks`, `seconds`)
+  with `dust_found` (`request_id`, `count`, `width` and `height` of the picture, `marks`, `seconds`,
+  `marks_per_megapixel` and `many`: true when there are more than 50 per megapixel, from 20 marks
+  on, which means stars, glints, sand or text are probably marked too)
   or `dust_find_failed` (`request_id`, `error_message`). Each mark is `[left, top, right, bottom,
   kind, area]` (`kind` is `speck` or `line`), top to bottom, at most 5000 of them; `count` is
   every mark. The file is `LSRD`, the width and the height as 32-bit little-endian numbers, then
   the mask's bits row by row, most significant bit first; it is written beside its name and
-  renamed. There is no job: the request is answered between jobs, takes seconds on a 24
-  megapixel scan and is not cancelled except by the engine shutting down.
+  renamed. There is no job: the search runs on its own thread, one at a time, so the engine keeps
+  answering other requests; it takes seconds on a 24 megapixel scan. A `cancel_request` whose
+  `job_id` is `dust:<request_id>` stops it (a waiting or a running one), as does the engine
+  shutting down; it answers `dust_find_failed` with "Stopped.".
 - Arbitrary worker stdout is never interpreted as a shell command.
 - Model paths and media bytes stay on the local machine.
 - Catalog-pinned checkpoints are verified by size and SHA-256. A custom

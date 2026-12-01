@@ -38,6 +38,13 @@ const MAGIC: &[u8; 4] = b"LSRD";
 /// The engine lists at most this many marks.
 const MAX_LISTED: usize = 5000;
 const DEFAULT_SENSITIVITY: f64 = 0.35;
+/// The job id of a `cancel_request` that stops a search (core: worker/dust_find.py `JOB_PREFIX`).
+fn cancel_job_id(request_id: u64) -> String {
+    format!("dust:{request_id}")
+}
+/// What a photo with found marks says when their file is gone or is not its size.
+pub const FOUND_LOST: &str = "The marks LocalSR found on this photo are no longer saved. Find \
+    them again, or clear them.";
 
 /// The folder the host keeps the found marks in, beside the drawn masks.
 pub fn found_root(next_root: &Path) -> PathBuf {
@@ -85,6 +92,27 @@ impl FoundBook {
         }
     }
 
+    /// The ids of the searches waiting for an answer.
+    fn waiting_ids(&self) -> Vec<u64> {
+        self.waiting
+            .lock()
+            .map(|waiting| waiting.keys().copied().collect())
+            .unwrap_or_default()
+    }
+
+    /// Ends every waiting search with `message`: the engine that was to answer them has stopped
+    /// or restarted, and no answer will come.
+    pub fn fail_all(&self, message: &str) {
+        let senders: Vec<_> = self
+            .waiting
+            .lock()
+            .map(|mut waiting| waiting.drain().map(|(_, sender)| sender).collect())
+            .unwrap_or_default();
+        for sender in senders {
+            let _ = sender.send(Err(message.to_owned()));
+        }
+    }
+
     /// The engine's `dust_found` or `dust_find_failed` message: hands it to the request that
     /// asked.
     pub fn deliver(&self, data: &Value, failed: bool) -> AppResult<()> {
@@ -116,6 +144,10 @@ pub struct FoundSummary {
     pub seconds: f64,
     /// The photo's paint revision after the search; a view that holds an older one is stale.
     pub rev: u32,
+    /// Marks per megapixel, and whether that is many (stars, glints, sand and text are marked
+    /// like dust): the window should show the marks before the step fills them.
+    pub marks_per_megapixel: f64,
+    pub many: bool,
 }
 
 /// The packed mask the engine wrote, as one byte per pixel (255 found, 0 not), with its size.
@@ -224,9 +256,14 @@ fn find_marks_waiting(
         }}),
     );
     let answer = match sent {
-        Ok(()) => receiver
-            .recv_timeout(timeout)
-            .map_err(|_| AppError::Worker("The engine did not answer in time.".into())),
+        Ok(()) => receiver.recv_timeout(timeout).map_err(|_| {
+            // No answer in time (or the book was dropped): the search must not go on.
+            let _ = crate::worker::send(
+                state,
+                &json!({"type": "cancel_request", "data": {"job_id": cancel_job_id(id)}}),
+            );
+            AppError::Worker("The engine did not answer in time.".into())
+        }),
         Err(error) => Err(error),
     };
     state.found_marks.forget(id);
@@ -253,6 +290,8 @@ fn find_marks_waiting(
         marks,
         seconds: data["seconds"].as_f64().unwrap_or(0.0),
         rev,
+        marks_per_megapixel: data["marks_per_megapixel"].as_f64().unwrap_or(0.0),
+        many: data["many"].as_bool().unwrap_or(false),
     })
 }
 
@@ -294,7 +333,7 @@ pub fn found_mask_png_checked(state: &AppState, media_id: &str) -> AppResult<Opt
         return Ok(None);
     }
     let Some(mask) = found_base(state, media_id, media.width, media.height) else {
-        return Ok(None);
+        return Err(AppError::Validation(FOUND_LOST.into()));
     };
     let png = encode_grey_png(&mask, media.width, media.height)?;
     Ok(Some(format!(
@@ -321,6 +360,17 @@ pub async fn find_marks(
     .map_err(|error| AppError::Config(format!("Could not look for marks: {error}")))??;
     emit_state_changed(&app);
     Ok(summary)
+}
+
+/// Stops the searches that are running. Each one answers as a failed search ("Stopped.").
+#[tauri::command]
+pub fn cancel_find_marks(state: State<'_, Arc<AppState>>) {
+    for id in state.found_marks.waiting_ids() {
+        let _ = crate::worker::send(
+            &state,
+            &json!({"type": "cancel_request", "data": {"job_id": cancel_job_id(id)}}),
+        );
+    }
 }
 
 /// Takes the found marks off a photo and leaves the person's strokes.

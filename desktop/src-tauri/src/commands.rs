@@ -863,8 +863,13 @@ pub(crate) fn repair_mask_path(
         } else {
             serde_json::from_str(&stored)?
         };
+        // Marks the photo counts but whose file is gone (the folder was cleaned, the photo was
+        // replaced) must not become a step that fills nothing without a word.
         let found = if media.repair_found > 0 {
-            crate::found_marks::found_base(state, media_id, media.width, media.height)
+            Some(
+                crate::found_marks::found_base(state, media_id, media.width, media.height)
+                    .ok_or_else(|| AppError::Validation(crate::found_marks::FOUND_LOST.into()))?,
+            )
         } else {
             None
         };
