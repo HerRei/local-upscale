@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { hostCalls } from './fake-host';
 import { kandinsky, kandinskyMid, kandinskySmall, ready, upscale, video } from './fixtures';
@@ -121,10 +121,19 @@ test.describe('Kandinsky ImageSR', () => {
     };
     await openApp(page, withCutout);
     await panel(page);
+    // Rows are measured inside the scrolling body: opening the library from the row below
+    // may scroll it.
+    const top = (locator: Locator) =>
+      locator.evaluate(
+        (el) =>
+          el.getBoundingClientRect().y -
+          el.closest('.inspector-scroll')!.getBoundingClientRect().y +
+          el.closest('.inspector-scroll')!.scrollTop,
+      );
     const tops = async () => ({
-      size: (await page.locator('#size-label').boundingBox())!.y,
-      quality: (await page.getByRole('group', { name: 'Quality' }).boundingBox())!.y,
-      background: (await page.getByRole('radiogroup', { name: 'Background' }).boundingBox())!.y,
+      size: await top(page.locator('#size-label')),
+      quality: await top(page.getByRole('group', { name: 'Quality' })),
+      background: await top(page.getByRole('radiogroup', { name: 'Background' })),
     });
     const before = await tops();
     const library = await openLibrary(page);
@@ -157,7 +166,7 @@ test.describe('Kandinsky ImageSR', () => {
         );
       expect(cut).toEqual([]);
       // The model name may end in an ellipsis; its title holds the name.
-      await expect(page.locator('.result-model-name')).toHaveAttribute(
+      await expect(page.locator('.result-model button')).toHaveAttribute(
         'title',
         'Chosen by you. Pick Quick or Best to go back.',
       );

@@ -24,6 +24,38 @@ const fix = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
 const value = (page: Page, name: string) => fix(page, name).locator('../..').locator('.fix-value');
 
+for (const scale of [100, 125]) {
+  test(`the Upscaler row is labelled, names its model and opens the library, at interface_scale ${scale}`, async ({
+    page,
+  }) => {
+    await openApp(page, { ...ready, settings: { ...ready.settings, interface_scale: scale } });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    const result = page.getByRole('region', { name: 'Result' });
+    const label = result.locator('.panel-label', { hasText: 'Upscaler' });
+    const row = label.locator('xpath=ancestor::*[contains(@class,"panel-row")][1]');
+    const button = row.getByRole('button', { name: 'Change the upscaler' });
+    await expect(button).toHaveText('LocalSR Photo S');
+    // It sits under Size, nothing in it is cut, and the label and value share a line.
+    const size = (await page.getByRole('radiogroup', { name: 'Size' }).boundingBox())!;
+    const box = (await row.boundingBox())!;
+    expect(box.y).toBeGreaterThan(size.y);
+    const cut = await row
+      .locator('.panel-label, .result-model-name')
+      .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
+    expect(cut).toBe(0);
+    const column = (await page.locator('.inspector-scroll').boundingBox())!;
+    const value = (await button.boundingBox())!;
+    expect(value.x + value.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+    await button.click();
+    await expect(page.getByRole('dialog', { name: 'Model library' })).toBeVisible();
+    // At Same size the row is gone.
+    await page.keyboard.press('Escape');
+    await page.getByRole('radio', { name: 'Same size' }).click();
+    await expect(page.getByRole('button', { name: 'Change the upscaler' })).toHaveCount(0);
+  });
+}
+
 test('Quality is the second row for a photo, a video and with no file', async ({ page }) => {
   for (const scenario of [ready, video, empty]) {
     await openApp(page, scenario);

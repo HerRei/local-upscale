@@ -443,7 +443,6 @@
         : '';
   $: primaryMeta = primaryStage?.model
     ? [
-        primaryStage.remembered || activeQuality === 'custom' ? 'your pick' : '',
         primaryStage.model.support_tier === 'labs' ? 'Labs' : '',
         primaryStage.model.commercial_use_allowed === false ? 'Non-commercial' : '',
         ['heavy', 'too_heavy'].includes(fitFor(primaryStage.model, activeDevice))
@@ -882,23 +881,40 @@
                 </div>
               {/if}
             </div>
-            {#if (!restoring || primaryStage?.custom !== undefined) && primaryName}<div
-                class="panel-row"
-              >
-                <span></span>
+            {#if (!restoring || primaryStage?.custom !== undefined) && primaryName}{@const upscalerLabel =
+                restoring ? 'Restore model' : usingTemporalVideo ? 'Video model' : 'Upscaler'}
+              <div class="panel-row upscaler-row">
+                <div class="panel-key">
+                  <span class="panel-label">{upscalerLabel}</span><HelpTip
+                    label={upscalerLabel}
+                    text="The model that enlarges the picture. Quality chooses it; the list under its name has others, with what each is good at."
+                  />
+                </div>
                 <div class="result-model">
-                  <span
-                    class="result-model-name"
+                  <button
+                    type="button"
+                    aria-label={restoring ? 'Change the restore model' : 'Change the upscaler'}
                     title={activeQuality === 'custom'
                       ? usingTemporalVideo
                         ? 'Chosen by you. Fix, Same size, De-flicker and Frame rate need a frame-by-frame model: pick Quick or Best to go back.'
                         : 'Chosen by you. Pick Quick or Best to go back.'
-                      : undefined}>{primaryName}{primaryMeta ? ` · ${primaryMeta}` : ''}</span
-                  ><button
-                    type="button"
-                    class="link-button"
-                    aria-label={restoring ? 'Change the restore model' : 'Change the upscaler'}
-                    on:click={() => openLibrary('primary')}>Models…</button
+                      : undefined}
+                    on:click={() => openLibrary('primary')}
+                    ><span class="result-model-name"
+                      >{primaryName}{primaryMeta ? ` · ${primaryMeta}` : ''}</span
+                    ><svg
+                      class="pop-chevron"
+                      aria-hidden="true"
+                      xmlns="http://www.w3.org/2000/svg"
+                      width="12"
+                      height="12"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2.25"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg
+                    ></button
                   >
                 </div>
               </div>{/if}
@@ -1380,22 +1396,39 @@
 </aside>
 
 <style>
+  /* The label and its tip may be wider than the shared key column at a larger interface. */
+  .upscaler-row {
+    grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
+  }
   .result-model {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
     min-width: 0;
     min-height: calc(30px * var(--ui-scale));
     font-size: calc(12px * var(--ui-scale));
+  }
+  .result-model button {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-height: calc(24px * var(--ui-scale));
+    padding: 2px 4px 2px 0;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: var(--text);
+    font-size: inherit;
+    text-align: left;
+  }
+  .result-model button:hover:not(:disabled) {
+    background: var(--hover);
   }
   .result-model-name {
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .result-model button {
-    flex: none;
   }
 </style>

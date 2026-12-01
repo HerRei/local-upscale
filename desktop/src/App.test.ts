@@ -11534,6 +11534,45 @@ describe('Result', () => {
     expect(tip).toContain('For a video, Quick and Best go back to a frame-by-frame model.');
   });
 
+  it('the Upscaler row names the model and opens the library', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.settings.task = 'upscale';
+    snapshot.settings.output_scale = 4;
+    const user = await mountWith(snapshot);
+    const result = screen.getByRole('region', { name: 'Result' });
+    const row = within(result).getByText('Upscaler').closest('.panel-row') as HTMLElement;
+    const value = within(row).getByRole('button', { name: 'Change the upscaler' });
+    expect(value.textContent?.trim()).toBe('LocalSR Photo S');
+    expect(within(row).queryByText('Models…')).toBeNull();
+    // The row sits under Size, and the label has its own tip.
+    const size = within(result).getByRole('radiogroup', { name: 'Size' }).closest('.panel-row')!;
+    expect(size.nextElementSibling).toBe(row);
+    await user.click(within(row).getByRole('button', { name: 'About Upscaler' }));
+    expect(screen.getByRole('tooltip').textContent).toBe(
+      'The model that enlarges the picture. Quality chooses it; the list under its name has others, with what each is good at.',
+    );
+    await user.click(value);
+    expect(screen.getByRole('dialog', { name: 'Model library' })).toBeTruthy();
+  });
+
+  it('has no Upscaler row at Same size, and calls a SeedVR2 or FlashVSR model a video model', async () => {
+    const same = readySnapshot([image('photo', true)]);
+    same.settings.task = 'upscale';
+    same.settings.output_scale = 1;
+    await mountWith(same);
+    expect(screen.queryByRole('button', { name: 'Change the upscaler' })).toBeNull();
+    expect(screen.queryByText('Upscaler')).toBeNull();
+    cleanup();
+    const clip = readySnapshot([video('clip', true)]);
+    clip.settings.task = 'video';
+    clip.settings.selected_video_model_id = clip.catalog.video_models[0].model_id;
+    await mountWith(clip);
+    const result = screen.getByRole('region', { name: 'Result' });
+    expect(within(result).getByText('Video model')).toBeTruthy();
+    expect(within(result).queryByText('Upscaler')).toBeNull();
+    expect(within(result).getByRole('button', { name: 'Change the upscaler' })).toBeTruthy();
+  });
+
   it('saves Frames target and order together and shows the resulting rate', async () => {
     const snapshot = readySnapshot([video('clip', true)]);
     snapshot.settings.task = 'video';
