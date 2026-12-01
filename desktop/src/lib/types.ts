@@ -344,6 +344,21 @@ export interface EngineInfo {
   video_engines: string[];
 }
 
+/**
+ * A photo's output size in pixels or as a print size (`target_size.rs`); when set it replaces
+ * the factor `output_scale`, which stays saved for when it is cleared. Photos only.
+ */
+export interface TargetSizeSetting {
+  /** `long_edge`, `width` and `height` use `pixels`; `print` uses `width` x `height` in `unit`. */
+  kind: 'long_edge' | 'width' | 'height' | 'print';
+  pixels?: number;
+  width?: number;
+  height?: number;
+  unit?: 'cm' | 'in';
+  /** Written into the file; needed for a print size, optional otherwise. */
+  ppi?: number | null;
+}
+
 export interface Recipe {
   id: string;
   name: string;
@@ -351,6 +366,8 @@ export interface Recipe {
   video_task?: 'upscale' | 'denoise' | '';
   model_id: string;
   output_scale: number;
+  /** A photo's output size instead of `output_scale`. */
+  target_size?: TargetSizeSetting | null;
   tile_size: number;
   halo: number;
   precision: string;
@@ -459,6 +476,8 @@ export interface UiSettings {
   custom_models?: { path: string; name: string }[];
   trusted_checkpoint_sha256?: string[];
   output_scale: number;
+  /** A photo's output size instead of the factor `output_scale` (which stays for when it is cleared). */
+  target_size?: TargetSizeSetting | null;
   output_directory: string;
   output_format: 'png' | 'jpg' | 'tif' | 'webp' | 'heic' | 'dng';
   output_bit_depth?: 8 | 16;
@@ -967,6 +986,8 @@ export interface StartBatchInput {
   output_format: string;
   output_bit_depth?: 8 | 16;
   output_scale: number;
+  /** Photos only; the engine is then sent this instead of `output_scale`. */
+  target_size?: TargetSizeSetting | null;
   preserve_metadata: boolean;
   jpeg_quality: number;
   device: string;

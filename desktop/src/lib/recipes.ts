@@ -13,6 +13,7 @@ import type {
   Recipe,
   FixKind,
   FixStageSelection,
+  TargetSizeSetting,
   TaskKind,
   UiSettings,
 } from './types';
@@ -92,6 +93,8 @@ export function recipeSettingsPatch(
             )?.model_id ?? '')))
     : recipe.model_id;
 
+  const recipeTarget =
+    targetTask === 'upscale' && !targetRestoring ? (recipe.target_size ?? null) : null;
   return {
     task: targetTask,
     ...(targetTask === 'video' ? { video_task: targetVideoTask } : {}),
@@ -104,6 +107,9 @@ export function recipeSettingsPatch(
     output_scale: targetRestoring
       ? 1
       : Math.min(recipeModel?.native_scale ?? recipe.output_scale, recipe.output_scale),
+    // A photo's output size (a recipe without one clears the current one); the factor above
+    // stays for when it is cleared.
+    ...(recipeTarget || current.target_size ? { target_size: recipeTarget } : {}),
     output_format: recipe.output_format ?? current.output_format,
     output_bit_depth: recipe.output_bit_depth ?? current.output_bit_depth,
     preserve_metadata: recipe.preserve_metadata ?? current.preserve_metadata,
@@ -212,6 +218,22 @@ export function recipeFixStages(
   return result;
 }
 
+/** Whether two target sizes ask for the same output (none and none are the same). */
+export function sameTargetSize(
+  left: TargetSizeSetting | null | undefined,
+  right: TargetSizeSetting | null | undefined,
+): boolean {
+  if (!left || !right) return !left && !right;
+  return (
+    left.kind === right.kind &&
+    (left.pixels ?? 0) === (right.pixels ?? 0) &&
+    (left.width ?? 0) === (right.width ?? 0) &&
+    (left.height ?? 0) === (right.height ?? 0) &&
+    (left.unit ?? '') === (right.unit ?? '') &&
+    (left.ppi ?? null) === (right.ppi ?? null)
+  );
+}
+
 export function sameFixStages(left: FixStageSelection[], right: FixStageSelection[]): boolean {
   return (
     left.length === right.length &&
@@ -282,6 +304,7 @@ export function recipeMatches(
     (!bundleRecipe ||
       creativityOf(current.primary_params) === (recipeCreativity(recipe) ?? CREATIVITY_DEFAULT)) &&
     current.output_scale === scale &&
+    sameTargetSize(current.target_size, restoring ? null : recipe.target_size) &&
     current.precision === recipe.precision &&
     current.tile_size === recipe.tile_size &&
     current.halo === recipe.halo &&

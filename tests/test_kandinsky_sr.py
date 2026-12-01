@@ -761,6 +761,50 @@ def test_three_times_runs_x4_and_saves_three_times(tmp_path, monkeypatch):
         assert result.size == (210, 150)
 
 
+@pytest.mark.parametrize(
+    ("box", "size", "factor"),
+    [
+        # 70 x 50 asked for 100 px wide: x1.43, so the x2 mode, resized down to the pixels.
+        ({"max_width": 100}, (100, 71), 2),
+        # Asked for 200 px wide: x2.86, so the x4 mode, resized down.
+        ({"max_width": 200}, (200, 143), 4),
+        # Asked for 140 px wide: exactly x2.
+        ({"max_width": 140}, (140, 100), 2),
+        # Beyond x4 the model's x4 picture is enlarged by resampling.
+        ({"max_width": 350}, (350, 250), 4),
+    ],
+)
+def test_a_target_size_runs_the_smallest_mode_that_reaches_it(
+    tmp_path, monkeypatch, box, size, factor
+):
+    source = tmp_path / "in.png"
+    write_photo(source)
+    pipeline = StubPipeline()
+    runner, emitted, _ = make_runner(monkeypatch, tmp_path, pipeline)
+    data = job_data(tmp_path, source, scale=None)
+    data["target_size"] = box
+    validate_image_job(data)
+    runner.run("k1", data)
+    assert [m for m in emitted if isinstance(m, JobCompleted)]
+    assert pipeline.calls == E.plan_tiles(50, 70, factor, tile_size=64).count
+    with Image.open(data["output_path"]) as result:
+        assert result.size == size
+
+
+def test_a_target_size_under_the_photo_runs_no_kandinsky_not_even_at_x1(tmp_path, monkeypatch):
+    source = tmp_path / "in.png"
+    write_photo(source)
+    pipeline = StubPipeline()
+    runner, emitted, seen = make_runner(monkeypatch, tmp_path, pipeline)
+    data = job_data(tmp_path, source, scale=None)
+    data["target_size"] = {"max_width": 35}
+    runner.run("k1", data)
+    assert [m for m in emitted if isinstance(m, JobCompleted)]
+    assert pipeline.calls == 0 and "model" not in seen
+    with Image.open(data["output_path"]) as result:
+        assert result.size == (35, 25)
+
+
 def test_a_stop_that_keeps_the_part_saves_the_finished_rows(tmp_path, monkeypatch):
     source = tmp_path / "in.png"
     write_photo(source)

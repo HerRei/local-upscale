@@ -3752,6 +3752,8 @@ struct PlanLineSettings<'a> {
     output_scale: u32,
     video_target_resolution: u32,
     video_interpolation: &'a str,
+    /// A photo's target size as the job names it (`Upscale to 3000 px`); it has no output scale.
+    target: Option<&'a str>,
 }
 
 /// The plan line's short name of a step (`stageStepName`, src/lib/planLine.ts), so the
@@ -3776,6 +3778,9 @@ fn plan_step_name(
     if stage.role == "primary" && matches!(stage.kind, "upscale" | "video") {
         if stage.kind == "video" && settings.video_target_resolution > 0 {
             return format!("Upscale to {} px", settings.video_target_resolution);
+        }
+        if let Some(target) = settings.target {
+            return format!("Upscale to {target}");
         }
         return format!("Upscale {}×", settings.output_scale);
     }
@@ -3813,12 +3818,17 @@ fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
         Some(stages) if message["type"] == "job_request" && stages.len() >= 2 => stages,
         _ => return (Vec::new(), Vec::new()),
     };
+    let target_name =
+        serde_json::from_value::<crate::target_size::TargetBox>(data["target_size"].clone())
+            .ok()
+            .map(|target| target.describe());
     let settings = PlanLineSettings {
         output_scale: u32::try_from(integer(data, "output_scale"))
             .unwrap_or(1)
             .max(1),
         video_target_resolution: 0,
         video_interpolation: "off",
+        target: target_name.as_deref(),
     };
     let steps = crate::steps::registry();
     stages

@@ -93,6 +93,10 @@ pub struct PlanOptions<'a> {
     /// The editing catalog's step models with their install state (`EditSetup::step_models`):
     /// a step whose models are native bundles takes the one its entry names from these.
     pub step_models: &'a [EditModel],
+    /// The pixels of the photos the job is for (a target size is resolved from them): the Upscale
+    /// row names the scale one photo gets, and is a model-less resize when none of them is
+    /// enlarged.
+    pub source_sizes: Vec<(u32, u32)>,
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -494,6 +498,54 @@ fn missing_stage(kind: &str, role: &str, label: &str, fix: Option<&str>) -> Plan
     }
 }
 
+/// The label of an Upscale row for a photo: `Upscale ×2`, or its target size.
+fn upscale_label(settings: &UiSettings, options: &PlanOptions<'_>, resize_only: bool) -> String {
+    let Some(target) = settings
+        .target_size
+        .as_ref()
+        .filter(|_| settings.task == "upscale")
+    else {
+        return format!("Upscale \u{00d7}{}", settings.output_scale);
+    };
+    if let ([(width, height)], Ok(target_box)) = (options.source_sizes.as_slice(), target.to_box())
+    {
+        if let Ok(plan) = target_box.plan(*width, *height) {
+            let size = format!("{} \u{00d7} {} px", plan.width, plan.height);
+            return if plan.resample_only {
+                format!("Resize to {size}")
+            } else {
+                format!(
+                    "Upscale \u{00d7}{} to {size}",
+                    crate::target_size::number(plan.factor)
+                )
+            };
+        }
+    }
+    format!(
+        "{} to {}",
+        if resize_only { "Resize" } else { "Upscale" },
+        target.describe()
+    )
+}
+
+/// Whether the target size only resizes every photo of the job: no model is needed.
+fn target_only_resizes(settings: &UiSettings, options: &PlanOptions<'_>) -> bool {
+    let Some(Ok(target_box)) = settings
+        .target_size
+        .as_ref()
+        .filter(|_| settings.task == "upscale" && !options.using_temporal_video)
+        .map(crate::target_size::TargetSizeSetting::to_box)
+    else {
+        return false;
+    };
+    !options.source_sizes.is_empty()
+        && options.source_sizes.iter().all(|(width, height)| {
+            target_box
+                .plan(*width, *height)
+                .is_ok_and(|plan| plan.resample_only)
+        })
+}
+
 fn stage_for(
     catalog: &CatalogManifest,
     settings: &UiSettings,
@@ -687,6 +739,27 @@ pub fn resolve_plan(
                 video.total_size_bytes
             },
         });
+    } else if target_only_resizes(settings, options) {
+        // Every photo is brought down to the target (or already is): no model is needed.
+        stages.push(PlanStage {
+            kind: "upscale".into(),
+            role: "primary".into(),
+            fix: None,
+            remembered: None,
+            missing: None,
+            label: upscale_label(settings, options, true),
+            model_id: None,
+            video_model_id: None,
+            interpolation_model_id: None,
+            audio_model_id: None,
+            edit_model_id: None,
+            photo_model_id: None,
+            custom: None,
+            installed: true,
+            can_download: false,
+            needs_file: false,
+            size_bytes: 0,
+        });
     } else if settings.selected_model_id == "__custom__" {
         let custom_set = !settings.custom_model_path.is_empty();
         stages.push(PlanStage {
@@ -698,7 +771,7 @@ pub fn resolve_plan(
             label: if restoring {
                 "Fix".into()
             } else {
-                format!("Upscale ×{}", settings.output_scale)
+                upscale_label(settings, options, false)
             },
             model_id: None,
             video_model_id: None,
@@ -723,7 +796,7 @@ pub fn resolve_plan(
             fix: None,
             remembered: None,
             missing: None,
-            label: format!("Upscale ×{}", settings.output_scale),
+            label: upscale_label(settings, options, false),
             model_id: None,
             video_model_id: None,
             interpolation_model_id: None,
@@ -760,7 +833,7 @@ pub fn resolve_plan(
         let label = if restoring {
             restore_label.to_owned()
         } else {
-            format!("Upscale ×{}", settings.output_scale)
+            upscale_label(settings, options, false)
         };
         if let Some(stage) = stage_for(
             catalog,
@@ -972,6 +1045,10 @@ pub fn build_start_input(
         custom_model_path: settings.custom_model_path.clone(),
         output_directory: settings.output_directory.clone(),
         output_scale: settings.output_scale,
+        target_size: settings
+            .target_size
+            .clone()
+            .filter(|_| settings.task == "upscale"),
         preserve_metadata: settings.preserve_metadata,
         jpeg_quality: settings.jpeg_quality,
         device: settings.device_id.clone(),
@@ -1080,6 +1157,8 @@ mod tests {
         masked_steps: Vec<String>,
         #[serde(default)]
         features: Vec<String>,
+        #[serde(default)]
+        source_sizes: Vec<(u32, u32)>,
     }
 
     #[derive(Deserialize)]
@@ -1178,6 +1257,7 @@ mod tests {
                 masked_steps: case.options.masked_steps.clone(),
                 features: case.options.features.clone(),
                 step_models: &step_models,
+                source_sizes: case.options.source_sizes.clone(),
             };
             let request = StartRequest {
                 media_ids: case.start_request.media_ids.clone(),

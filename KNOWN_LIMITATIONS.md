@@ -250,7 +250,8 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   blurred pixels; at 8 they got deeper lines. It is not offered on the CPU, nor on DirectML, Intel or OpenVINO
   devices. The memory limits for NVIDIA and AMD cards come from the release's own measurements
   and were not measured by LocalSR. The preview patch runs the model on the square with its own
-  tiles, so at a tile edge it can differ slightly from the saved photo.
+  tiles, so at a tile edge it can differ slightly from the saved photo. It takes no text
+  prompt: the released model was trained without one and carries no text path.
 - **Reflections** (WindowSeat) is Labs, for photos only, and runs on Mac and Linux, in the
   editing runtime LocalSR builds with its own change to stable-diffusion.cpp; the Windows
   editions use upstream's prebuilt runtime and do not offer it yet. On a graphics card it needs

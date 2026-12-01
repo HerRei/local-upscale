@@ -541,6 +541,61 @@ def test_the_pipeline_scale_is_applied_before_the_dng_is_made(raw_photo, develop
         assert (raw.sizes.width, raw.sizes.height) == (pixels.shape[2] // 2, pixels.shape[1] // 2)
 
 
+def test_a_target_size_is_the_size_of_the_dng(raw_photo, developed, tmp_path):
+    loaded, pixels = developed
+    height, width = pixels.shape[1:]
+    target = (width // 2, height // 2 + 1)
+    manager = ImageManager()
+    writer = OutputWriter(pixels.shape, dtype=np.uint16, temporary_directory=tmp_path)
+    try:
+        writer.mmap[:] = pixels
+        out = tmp_path / "target.dng"
+        manager.save(
+            writer,
+            str(out),
+            format="dng",
+            safe_exif=loaded["safe_exif"],
+            scale=2,
+            output_scale=2,
+            output_bit_depth=16,
+            raw_source=str(raw_photo),
+            target_pixels=target,
+        )
+    finally:
+        writer.cleanup()
+    with rawpy.imread(str(out)) as raw:
+        assert (raw.sizes.width, raw.sizes.height) == target
+
+
+def _plenty_of_memory(monkeypatch):
+    """The save-memory guard (core/disk_space.py) is its own test; here only the DNG limit."""
+    import types
+
+    import psutil
+
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: types.SimpleNamespace(total=1024 * 1024**3)
+    )
+
+
+def test_a_dng_beyond_its_limit_at_the_target_size_is_refused_before_inference(
+    tmp_path, monkeypatch
+):
+    from localsr.core.disk_space import require_image_room
+
+    _plenty_of_memory(monkeypatch)
+    data = {
+        "output_format": "dng",
+        "output_bit_depth": 16,
+        "output_scale": 4,
+        "output_path": str(tmp_path / "a.dng"),
+    }
+    # The target size is the size saved: 4000 x 3000 fits, 30000 x 25000 (750 MP) does not.
+    require_image_room({**data, "target_pixels": [4000, 3000]}, 9000, 6000, 4)
+    with pytest.raises(ValueError, match="too large for a DNG"):
+        require_image_room({**data, "target_pixels": [30000, 25000]}, 9000, 6000, 4)
+
+
 # -- refusals --------------------------------------------------------------------------------
 
 
@@ -673,6 +728,7 @@ def test_a_photo_beyond_what_a_dng_holds_is_refused_before_any_inference(
 ):
     from localsr.core.disk_space import require_image_room
 
+    _plenty_of_memory(monkeypatch)
     # 24 megapixels at 4x is 384 megapixels: fine. 54 megapixels at 4x (864) would not fit.
     data = {"output_format": "dng", "output_bit_depth": 16, "output_scale": 4}
     require_image_room({**data, "output_path": str(tmp_path / "a.dng")}, 6000, 4000, 4)

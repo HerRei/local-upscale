@@ -28,7 +28,12 @@ from localsr.core.disk_space import failure_fields, require_image_room
 from localsr.core.dng_output import prepare_dng_source
 from localsr.core.face_compositing import blend_with_alpha, load_mask
 from localsr.core.grain import add_grain
-from localsr.core.image_io import ImageManager, require_output_format, resize_rgb_planes
+from localsr.core.image_io import (
+    ImageManager,
+    require_output_format,
+    resize_rgb_planes,
+    source_size,
+)
 from localsr.core.inference import InferenceEngine, UnstableRestorationError
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
 from localsr.core.memory_errors import is_device_out_of_memory, is_out_of_memory
@@ -52,6 +57,13 @@ from localsr.core.pipeline import (
 from localsr.core.sharpen_steps import SHARPENING_STEPS, photo_luma_weights
 from localsr.core.sharpen_steps import run_on_tensor as run_sharpening_step
 from localsr.core.steps import FIX_SHORT_NAMES, is_model_step_stage, resolved_step_params
+from localsr.core.target_size import (
+    TargetSize,
+    TargetSizeError,
+    check_ppi,
+    plan_for,
+    require_format_edges,
+)
 from localsr.protocol.messages import (
     EngineStatus,
     JobCancelled,
@@ -320,9 +332,12 @@ class SavePipeline:
 
 def emit_save_status(emit, job_id, writer, info, data):
     height, width = writer.shape[-2:]
-    final_scale = int(data.get("output_scale") or info.scale)
-    width = round(width * final_scale / info.scale)
-    height = round(height * final_scale / info.scale)
+    if data.get("target_pixels"):
+        width, height = data["target_pixels"]
+    else:
+        final_scale = int(data.get("output_scale") or info.scale)
+        width = round(width * final_scale / info.scale)
+        height = round(height * final_scale / info.scale)
     megapixels = width * height / 1_000_000
     # A large result takes long to write; the old model message would read as still running.
     size = f"{megapixels:.1f}" if megapixels < 10 else f"{megapixels:.0f}"
@@ -361,8 +376,21 @@ def save_output(
         **({"output_bit_depth": 16} if bit_depth == 16 else {}),
         # A DNG is made in the camera colours of the RAW photo the job started from.
         **({"raw_source": data["image_path"]} if str(data["output_format"]) == "dng" else {}),
+        **({"target_pixels": tuple(data["target_pixels"])} if data.get("target_pixels") else {}),
+        **({"ppi": int(data["output_ppi"])} if data.get("output_ppi") else {}),
     )
-    return list(manager.notes)
+    notes = list(manager.notes)
+    if data.get("target_pixels"):
+        width, height = data["target_pixels"]
+        size = f"{width} \N{MULTIPLICATION SIGN} {height} px"
+        if data.get("resample_only"):
+            notes.append(f"Resized to {size}; no model ran.")
+        else:
+            notes.append(
+                f"Made at \N{MULTIPLICATION SIGN}{info.scale} and resized to {size} "
+                f"(\N{MULTIPLICATION SIGN}{data['target_factor']:.2f} of the photo)."
+            )
+    return notes
 
 
 def _stage_arrays(stage_input: Any, stage_output: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -1197,6 +1225,42 @@ IMAGE_MODEL_STEP_HANDLERS: dict[str, ModelStageImpl] = {
 }
 
 
+def resolve_target(data: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The job with its target size settled for this photo: the exact pixels in
+    ``target_pixels`` (every save resizes to them), the enlargement in ``target_factor`` and,
+    for a main model with modes of its own, the mode in ``target_model_scale``. A target at or
+    under the photo's size runs no model (``resample_only``). A job without a target is
+    returned as it is."""
+    ppi = check_ppi(data.get("output_ppi"))
+    if data.get("target_size") is None:
+        if ppi is not None:
+            raise TargetSizeError("output_ppi needs a target size.")
+        return data
+    if data.get("output_scale") is not None:
+        raise TargetSizeError("A job names a target size or an output scale, not both.")
+    plan = plan_for(
+        TargetSize.from_request(data["target_size"]), *source_size(str(data["image_path"]))
+    )
+    require_format_edges(data.get("output_format"), plan.width, plan.height)
+    return {
+        **data,
+        "output_scale": 1 if plan.resample_only else None,
+        "resample_only": plan.resample_only,
+        "target_pixels": [plan.width, plan.height],
+        "target_factor": plan.factor,
+        "target_model_scale": plan.model_scale,
+    }
+
+
+def requested_scale(data: Mapping[str, Any]) -> int | None:
+    """The scale a main model with modes of its own (x1, x2, x4) is asked for: the job's output
+    scale, or the mode a target size needs."""
+    if data.get("target_pixels") is not None:
+        return data.get("target_model_scale")
+    scale = data.get("output_scale")
+    return None if scale is None else int(scale)
+
+
 def primary_scale(pipeline: ImagePipeline, data: Mapping[str, Any]) -> int:
     """The factor the main model enlarges by: Kandinsky ImageSR's own x1, x2 or x4 for the
     requested scale, a catalog checkpoint's native scale, else the requested scale."""
@@ -1204,7 +1268,7 @@ def primary_scale(pipeline: ImagePipeline, data: Mapping[str, Any]) -> int:
     if primary is not None and kandinsky_sr.photo_model(primary.model_id) is not None:
         from localsr.image_models.kandinsky_sr import factor_for
 
-        return factor_for(primary.kind, data.get("output_scale"))
+        return factor_for(primary.kind, requested_scale(data))
     model = CATALOG_BY_ID.get(primary.model_id) if primary else None
     return model.native_scale if model else int(data.get("output_scale") or 1)
 
@@ -1255,6 +1319,7 @@ class ImageJobRunner:
             # A photo that cannot become a DNG is refused now, not after its inference.
             prepare_dng_source(data["image_path"])
         started_at = time.monotonic()
+        data = resolve_target(data)
         self.engine.neural_engine_enabled = bool(data.get("neural_engine", True))
         self.engine.status_callback = lambda message: self.emit(
             EngineStatus(job_id=job_id, message=message)
@@ -1270,6 +1335,7 @@ class ImageJobRunner:
             output_scale=data.get("output_scale"),
             face_model_path=data.get("face_model_path"),
             face_fidelity=float(data.get("face_fidelity", 0.7)),
+            resample_only=bool(data.get("resample_only")),
         )
         # The engine cache otherwise keeps every upscaler used since the engine started. A
         # fix runs alone: the upscaler is loaded after it, not kept beside it.
@@ -2050,7 +2116,7 @@ class ImageJobRunner:
             )
         status = self.engine.status_callback
         try:
-            factor = factor_for(primary.kind, data.get("output_scale"))
+            factor = factor_for(primary.kind, requested_scale(data))
             creativity = kandinsky_sr.creativity_of(primary.params)
             directory = kandinsky_sr.verify_bundle(
                 model, primary.model_path, cancel_event=self.cancel_event, status=status
@@ -2199,7 +2265,10 @@ class ImageJobRunner:
         # The stop is what ends this job; the save itself must not be refused for it.
         emit_save_status(self.emit, job_id, stopped.writer, info, partial)
         notes = save_output(manager, stopped.writer, image, info, partial, threading.Event())
-        output_scale = int(data.get("output_scale") or info.scale)
+        if data.get("target_pixels"):
+            output_scale = info.scale * data["target_pixels"][0] / stopped.writer.shape[-1]
+        else:
+            output_scale = int(data.get("output_scale") or info.scale)
         self.emit(
             JobCompleted(
                 job_id=job_id,

@@ -65,6 +65,10 @@ class JobRequest:
     preserve_metadata: bool
     safe_memory: bool
     output_scale: int | None = None
+    # The output size as a box in pixels, instead of output_scale (engine feature
+    # image_target_size), and the pixel density written into the file with it.
+    target_size: dict[str, object] | None = None
+    output_ppi: int | None = None
     face_model_path: str | None = None
     face_fidelity: float = 0.7
     allow_unverified_checkpoint: bool | None = None

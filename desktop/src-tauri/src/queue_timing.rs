@@ -26,6 +26,22 @@ pub fn work_profile(
     if width == 0 || height == 0 {
         return (String::new(), 0.0);
     }
+    // A target size has no output scale: the work is that of the mode the engine runs for this
+    // photo (no model at all when it is only resized).
+    let mut resized_only = false;
+    if !video {
+        let plan = serde_json::from_value::<crate::target_size::TargetBox>(
+            data.get("target_size").cloned().unwrap_or(Value::Null),
+        )
+        .ok()
+        .and_then(|target| target.plan(width, height).ok());
+        if let Some(plan) = plan {
+            data.remove("target_size");
+            data.remove("output_ppi");
+            data.insert("output_scale".into(), json!(plan.model_scale));
+            resized_only = plan.resample_only;
+        }
+    }
     let tile = data
         .get("tile_size")
         .and_then(Value::as_u64)
@@ -38,7 +54,10 @@ pub fn work_profile(
             .is_some_and(|kind| kind != "spandrel_image");
     let output_scale_one = data.get("output_scale").and_then(Value::as_u64) == Some(1);
     // Kandinsky ImageSR runs its own 1024 px tiles at x1, x2 or x4, whatever the tile setting.
-    let photo_bundle = (!video).then(|| photo_bundle_factor(data)).flatten();
+    // (A photo that is only resized runs no model, not even one with a mode at the same size.)
+    let photo_bundle = (!video && !resized_only)
+        .then(|| photo_bundle_factor(data))
+        .flatten();
     let skipped_upscale_stage = output_scale_one
         && photo_bundle.is_none()
         && data
@@ -742,5 +761,51 @@ mod tests {
             work_profile(&with_fix_a.to_string(), 640, 360, 10, ""),
             work_profile(&with_fix_b.to_string(), 640, 360, 10, "")
         );
+    }
+
+    #[test]
+    fn a_target_size_is_timed_as_the_mode_the_engine_runs_for_the_photo() {
+        let job = |output_scale: serde_json::Value, target: serde_json::Value| {
+            // As the host writes it: a field that is not set is not there.
+            let mut data = json!({
+                "model_path": "/models/kandinsky_imagesr_2",
+                "device": "mps",
+                "tile_size": 256,
+                "halo": 16,
+                "image_path": "a.png",
+                "stages": [{
+                    "kind": "upscale", "role": "primary",
+                    "model_id": "kandinsky_imagesr_2_q8",
+                    "model_path": "/models/kandinsky_imagesr_2"
+                }]
+            });
+            if !output_scale.is_null() {
+                data["output_scale"] = output_scale;
+            }
+            if !target.is_null() {
+                data["target_size"] = target;
+            }
+            json!({"type": "job_request", "data": data}).to_string()
+        };
+        // 1000 x 750 asked for 3000 px: x3, so the x4 mode: the work of a 4x job.
+        let long_edge = json!({"max_width": 3000, "max_height": 3000});
+        let at_four = work_profile(&job(json!(4), json!(null)), 1000, 750, 1, "");
+        let targeted = work_profile(&job(json!(null), long_edge.clone()), 1000, 750, 1, "");
+        assert_eq!(at_four, targeted);
+        assert!(at_four.1 > 0.0);
+        // 1800 px is under x2: the x2 mode.
+        let near = json!({"max_width": 1800, "max_height": 1800});
+        assert_eq!(
+            work_profile(&job(json!(2), json!(null)), 1000, 750, 1, ""),
+            work_profile(&job(json!(null), near), 1000, 750, 1, "")
+        );
+        // A target below the photo's size runs no model: nothing to time.
+        let smaller = json!({"max_width": 500, "max_height": 500});
+        assert_eq!(
+            work_profile(&job(json!(null), smaller), 1000, 750, 1, ""),
+            (String::new(), 0.0)
+        );
+        // At the same size the bundle's own x1 mode would still run; a resize never runs it.
+        assert!(work_profile(&job(json!(1), json!(null)), 1000, 750, 1, "").1 > 0.0);
     }
 }

@@ -40,6 +40,7 @@ from localsr.core.preparation import (
     abandoned_work_running,
     bounded_preparation,
 )
+from localsr.core.target_size import FEATURE as TARGET_SIZE_FEATURE
 from localsr.protocol.messages import (
     MIN_PROTOCOL_VERSION,
     PROTOCOL_VERSION,
@@ -246,6 +247,8 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         "stage_results",
         # `strength` on the blur, JPEG and noise fixes: a mix of the fix with its input.
         "fix_strength",
+        # `target_size` (exact pixels or a print size) and `output_ppi` on a photo job.
+        TARGET_SIZE_FEATURE,
     ]
     for feature in REQUIRED_STEP_FEATURES + (DEV_STEP_FEATURES if dev_steps_enabled() else ()):
         if feature not in features:

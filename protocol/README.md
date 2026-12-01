@@ -18,6 +18,21 @@ Compatibility rules:
 - A job the disk cannot hold ends with `job_failed` carrying `disk_full: true` (an optional
   field, absent from older engines) and a sentence naming the folder and the sizes; the host
   then stops the rest of the queue.
+- An engine that lists the `image_target_size` feature accepts `target_size` and `output_ppi` on
+  a photo `job_request`. `target_size` is a box in pixels, `max_width` and `max_height` (at
+  least one), with `match_orientation` for a print size (the box turns so its longer side lies
+  along the photo's longer side). It replaces `output_scale`; a job names one or the other. The
+  engine fits the photo into the box with its aspect kept, never cropped, so the side that
+  reaches its limit first ends exactly on it, and it resolves the size from the photo's own
+  oriented pixels, so each photo of a batch gets its own. A box not larger than the photo only
+  resizes it (no model runs, not even one with a mode at the same size); a larger one runs the
+  main model at its own scale (for a model with an x2 and an x4 mode, the smallest that
+  reaches the factor) and resizes the result to the exact pixels with Lanczos, down or up. The
+  most it enlarges is 16 times. `output_ppi` (1 to 2400, only with `target_size`) is written
+  into the file as JPEG JFIF density and EXIF resolution, PNG `pHYs` (and the eXIf tags), TIFF
+  and WebP resolution tags and, through the TIFF it is made from, HEIC; it is written whether
+  or not the source's metadata is kept. The completed job's `notes` say the scale used. Never
+  sent for video, which has no target size.
 - An engine that lists the `stage_results` feature accepts `stage_picture_max_dimension`
   (64 to 2048) on a `job_request`. Each step before the main model then ends with a
   `stage_result` (`job_id`, `stage_index`, `stage_count`, `step`, `fix`, `skipped`, `note`,

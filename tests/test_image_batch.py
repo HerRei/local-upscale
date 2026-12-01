@@ -488,6 +488,8 @@ def test_a_corrupt_first_photo_fails_and_the_next_one_supplies_the_gate_tile(tmp
         {"device": "cpu"},
         {"neural_engine": False},
         {"face_model_path": "face.pth"},
+        # Each photo resolves its own size from its own pixels: the normal runner does that.
+        {"target_size": {"max_width": 40}, "output_scale": None},
         {
             "stages": [
                 {"kind": "restore", "model_id": "fix", "model_path": "fix.pth"},

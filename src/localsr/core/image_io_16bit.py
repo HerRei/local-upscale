@@ -104,8 +104,9 @@ def write_png_16(
     *,
     icc_profile: bytes | None = None,
     exif_bytes: bytes | None = None,
+    ppi: int | None = None,
 ) -> None:
-    """Write a 16-bit PNG (grey, RGB, or RGBA) via OpenCV with optional iCCP and eXIf."""
+    """Write a 16-bit PNG (grey, RGB, or RGBA) via OpenCV with optional iCCP, eXIf and pHYs."""
     arr = np.asarray(pixels, dtype=np.uint16)
     if arr.ndim == 2:
         encode_input = np.ascontiguousarray(arr)
@@ -122,6 +123,10 @@ def write_png_16(
     png_bytes = encoded.tobytes()
 
     extra = bytearray()
+    if ppi is not None:
+        # Pixels per metre; the unit byte 1 says so.
+        per_metre = round(ppi / 0.0254)
+        extra.extend(_png_chunk(b"pHYs", struct.pack(">IIB", per_metre, per_metre, 1)))
     if icc_profile:
         extra.extend(_png_chunk(b"iCCP", b"ICC Profile\x00\x00" + zlib.compress(icc_profile)))
     if exif_bytes:
@@ -161,8 +166,9 @@ def write_tiff_16(
     *,
     icc_profile: bytes | None = None,
     exif_dict: dict[int, Any] | None = None,
+    ppi: int | None = None,
 ) -> None:
-    """Write a 16-bit RGB or RGBA deflated TIFF with optional ICC and allow-listed EXIF."""
+    """Write a 16-bit RGB or RGBA deflated TIFF with optional ICC, allow-listed EXIF and PPI."""
     arr = np.ascontiguousarray(pixels, dtype=np.uint16)
     has_alpha = arr.ndim == 3 and arr.shape[2] == 4
     extratags: list[tuple[int, int | str, int, Any, bool]] = []
@@ -185,4 +191,5 @@ def write_tiff_16(
         software=False,
         iccprofile=icc_profile or None,
         extratags=extratags or None,
+        **({"resolution": (ppi, ppi), "resolutionunit": "INCH"} if ppi is not None else {}),
     )

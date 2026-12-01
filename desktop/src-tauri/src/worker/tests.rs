@@ -5054,6 +5054,7 @@ fn step_names_follow_the_plan_line_fixture() {
                 output_scale: count32(&settings, "output_scale"),
                 video_target_resolution: count32(&settings, "video_target_resolution"),
                 video_interpolation: settings["video_interpolation"].as_str().unwrap(),
+                target: None,
             },
             case["video"] == true,
         );

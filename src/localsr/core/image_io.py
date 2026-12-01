@@ -342,6 +342,46 @@ def load_preview(path: str, max_dimension: int) -> tuple[np.ndarray, int, int]:
     return result["pixels"], result["width"], result["height"]
 
 
+def source_size(path: str) -> tuple[int, int]:
+    """The oriented pixel size of a photo, from its header where the format allows."""
+    if not (is_raw_input(path) or is_system_decoded(path)):
+        try:
+            with warnings.catch_warnings():
+                # Up to LocalSR's own limit (twice Pillow's warning size) a big photo opens.
+                warnings.simplefilter("ignore", Image.DecompressionBombWarning)
+                with Image.open(path, formats=PILLOW_INPUT_FORMATS) as image:
+                    width, height = image.size
+                    if image.getexif().get(274) in (5, 6, 7, 8):
+                        width, height = height, width
+            return width, height
+        except Image.DecompressionBombError as error:
+            raise ValueError(TOO_LARGE_MESSAGE) from error
+        except (OSError, SyntaxError, ValueError):
+            pass  # The full decoder says what is wrong with the file.
+    if is_raw_input(path):
+        return _raw_size(path)
+    _, width, height = load_preview(path, 64)
+    return width, height
+
+
+def _raw_size(path: str) -> tuple[int, int]:
+    """The oriented size LibRaw develops a RAW photo to, from the file's sizes (no development)."""
+    import rawpy
+
+    try:
+        with rawpy.imread(path) as raw:
+            width, height = raw.sizes.width, raw.sizes.height
+            require_pixel_budget(width, height)
+            require_pixel_budget(raw.sizes.raw_width, raw.sizes.raw_height)
+            if raw.sizes.flip in (5, 6):
+                width, height = height, width
+            return width, height
+    except Exception as error:
+        if isinstance(error, getattr(rawpy, "LibRawError", ())):
+            raise _unreadable(path) from error
+        raise
+
+
 def require_output_bit_depth(format: str, output_bit_depth: int) -> None:
     if output_bit_depth not in (8, 16):
         raise ValueError("Output bit depth must be 8 or 16.")
@@ -906,6 +946,8 @@ class ImageManager:
         cancel_event: threading.Event | None = None,
         output_bit_depth: int = 8,
         raw_source: str | os.PathLike | None = None,
+        target_pixels: tuple[int, int] | None = None,
+        ppi: int | None = None,
     ):
         """
         Saves the memory-mapped numpy array to the final destination.
@@ -931,6 +973,8 @@ class ImageManager:
             cancel_event=cancel_event,
             **({"output_bit_depth": output_bit_depth} if output_bit_depth != 8 else {}),
             **({"raw_source": raw_source} if raw_source is not None else {}),
+            **({"target_pixels": target_pixels} if target_pixels is not None else {}),
+            **({"ppi": ppi} if ppi is not None else {}),
         )
 
     def _fit_jpeg_exif(self, exif: Image.Exif, copied: dict) -> None:
@@ -966,9 +1010,14 @@ class ImageManager:
         cancel_event: threading.Event | None = None,
         output_bit_depth: int = 8,
         raw_source: str | os.PathLike | None = None,
+        target_pixels: tuple[int, int] | None = None,
+        ppi: int | None = None,
     ):
         require_output_bit_depth(format, output_bit_depth)
-        final_scale = scale if output_scale is None else int(output_scale)
+        # A target size is exact pixels and replaces the output scale.
+        final_scale = (
+            scale if output_scale is None or target_pixels is not None else int(output_scale)
+        )
         if final_scale < 1 or final_scale > scale:
             raise ValueError(
                 f"Output scale must be between 1 and the model's native {scale}× scale."
@@ -988,12 +1037,17 @@ class ImageManager:
                 temporary_directory=temporary_directory,
                 cancel_event=cancel_event,
                 raw_source=raw_source,
+                target_pixels=target_pixels,
+                ppi=ppi,
             )
             return
 
         out_img = _picture_of_planes(writer_mmap)
 
-        if final_scale != scale:
+        if target_pixels is not None:
+            if out_img.size != tuple(target_pixels):
+                out_img = out_img.resize(tuple(target_pixels), Image.Resampling.LANCZOS)
+        elif final_scale != scale:
             target_size = (
                 round(out_img.width * final_scale / scale),
                 round(out_img.height * final_scale / scale),
@@ -1037,6 +1091,16 @@ class ImageManager:
             if format.lower() in ("jpg", "jpeg"):
                 self._fit_jpeg_exif(exif, safe_exif)
             kwargs["exif"] = exif
+
+        if ppi is not None:
+            # The density the job asked for is not private, so it is written whether or not the
+            # source's metadata is kept: JFIF density, PNG pHYs or the TIFF resolution tags
+            # through dpi, and the EXIF tags for the formats that carry those (JPEG, WebP,
+            # PNG, TIFF, and the HEIC that macOS makes from the TIFF).
+            kwargs["dpi"] = (ppi, ppi)
+            resolution = kwargs.get("exif") or Image.Exif()
+            resolution[282], resolution[283], resolution[296] = ppi, ppi, 2
+            kwargs["exif"] = resolution
 
         fmt = format.lower()
         destination = Path(destination_path)
@@ -1114,6 +1178,8 @@ class ImageManager:
         temporary_directory: str | os.PathLike | None,
         cancel_event: threading.Event | None,
         raw_source: str | os.PathLike | None = None,
+        target_pixels: tuple[int, int] | None = None,
+        ppi: int | None = None,
     ) -> None:
         if self.alpha_channel is not None and format.lower() == "dng":
             raise ValueError(
@@ -1121,7 +1187,9 @@ class ImageManager:
             )
         _, height, width = writer_mmap.shape
         target_w, target_h = (
-            (round(width * final_scale / scale), round(height * final_scale / scale))
+            tuple(target_pixels)
+            if target_pixels is not None
+            else (round(width * final_scale / scale), round(height * final_scale / scale))
             if final_scale != scale
             else (width, height)
         )
@@ -1160,8 +1228,14 @@ class ImageManager:
         exif_dict: dict[int, Any] | None = None
         exif_bytes: bytes | None = None
         icc = self._profile_for_16bit_output(icc_profile, preserve_metadata)
-        if preserve_metadata:
-            exif_dict = {**safe_exif, 274: 1, 40962: target_w, 40963: target_h}
+        if preserve_metadata or ppi is not None:
+            # The density a job asked for is written whether or not the source's metadata is
+            # kept (see save_from_writer).
+            exif_dict = (
+                {**safe_exif, 274: 1, 40962: target_w, 40963: target_h} if preserve_metadata else {}
+            )
+            if ppi is not None:
+                exif_dict.update({282: ppi, 283: ppi, 296: 2})
             exif = Image.Exif()
             for k, v in exif_dict.items():
                 exif[k] = v
@@ -1174,7 +1248,7 @@ class ImageManager:
         tmp_path = owned_temporary(temporary_directory or destination.parent, "image")
         try:
             if fmt == "png":
-                write_png_16(tmp_path, out_pixels, icc_profile=icc, exif_bytes=exif_bytes)
+                write_png_16(tmp_path, out_pixels, icc_profile=icc, exif_bytes=exif_bytes, ppi=ppi)
             elif fmt == "dng":
                 assert raw_source is not None  # checked before the pixels were converted
                 write_raw_dng(
@@ -1186,7 +1260,7 @@ class ImageManager:
                     cancel_event=cancel_event,
                 )
             else:
-                write_tiff_16(tmp_path, out_pixels, icc_profile=icc, exif_dict=exif_dict)
+                write_tiff_16(tmp_path, out_pixels, icc_profile=icc, exif_dict=exif_dict, ppi=ppi)
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")

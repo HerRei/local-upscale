@@ -5,6 +5,7 @@ import { fixStageKind, FIX_ROW_LABELS } from './fixStages';
 import { CREATIVITY_DEFAULT } from './photoBundles';
 import { displayName, fixesOf, pendingDownloads, resolvePlan, type PlanStage } from './plan';
 import { planLine, slowMotionName } from './planLine';
+import { targetLabel } from './targetSize';
 import {
   editRecipeLine,
   isRestoreRecipe,
@@ -157,7 +158,11 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
   if (!restoring) {
     const kind = isVideo ? 'video' : 'upscale';
     const label =
-      isVideo && recipe.video_target_resolution ? 'Upscale' : `Upscale ×${recipe.output_scale}`;
+      isVideo && recipe.video_target_resolution
+        ? 'Upscale'
+        : !isVideo && recipe.target_size
+          ? targetLabel(recipe.target_size)
+          : `Upscale ×${recipe.output_scale}`;
     const bundle = isVideo
       ? undefined
       : catalog.photo_models?.find((entry) => entry.model_id === recipe.model_id);
@@ -199,6 +204,7 @@ export function recipePlanLine(recipe: Recipe, catalog: CatalogSubset): string {
     {
       task: recipe.task,
       output_scale: recipe.output_scale,
+      target_size: recipe.target_size,
       video_target_resolution: recipe.video_target_resolution,
       video_interpolation: recipe.video_interpolation || 'off',
       video_slow_motion: slow,

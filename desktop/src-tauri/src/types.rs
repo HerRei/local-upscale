@@ -329,6 +329,9 @@ pub struct Recipe {
     pub video_task: String,
     pub model_id: String,
     pub output_scale: u32,
+    /// A photo's output size in pixels or as a print size, instead of `output_scale`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_size: Option<crate::target_size::TargetSizeSetting>,
     pub tile_size: u32,
     pub halo: u32,
     pub precision: String,
@@ -528,6 +531,10 @@ pub struct UiSettings {
     pub custom_models: Vec<CustomModel>,
     pub trusted_checkpoint_sha256: Vec<String>,
     pub output_scale: u32,
+    /// A photo's output size in pixels or as a print size; when set, it replaces the factor
+    /// `output_scale` (which stays saved for when it is cleared). Photos only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_size: Option<crate::target_size::TargetSizeSetting>,
     pub output_directory: String,
     pub output_format: String,
     #[serde(default = "default_output_bit_depth")]
@@ -846,6 +853,7 @@ impl Default for UiSettings {
             custom_models: Vec::new(),
             trusted_checkpoint_sha256: Vec::new(),
             output_scale: steps.param_default_u32("upscale", "output_scale"),
+            target_size: None,
             output_directory: String::new(),
             output_format: "png".into(),
             output_bit_depth: default_output_bit_depth(),
@@ -1651,6 +1659,10 @@ pub struct StartBatchInput {
     #[serde(default = "default_output_bit_depth")]
     pub output_bit_depth: u8,
     pub output_scale: u32,
+    /// The photo's output size (`UiSettings::target_size`); photos only, and then the engine
+    /// is sent this instead of `output_scale`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_size: Option<crate::target_size::TargetSizeSetting>,
     pub preserve_metadata: bool,
     pub jpeg_quality: u32,
     pub device: String,

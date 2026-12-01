@@ -45,7 +45,7 @@ type PlanLineSettings = Pick<
   | 'step_stages'
   | 'primary_params'
 > &
-  Partial<Pick<UiSettings, 'fix_stages'>>;
+  Partial<Pick<UiSettings, 'fix_stages' | 'target_size'>>;
 
 function stageStepName(
   stage: PlanStage,
@@ -73,13 +73,19 @@ function stageStepName(
     if (stage.kind === 'video' && settings.video_target_resolution) {
       return `Upscale to ${settings.video_target_resolution} px`;
     }
+    // A target size names itself: its row says the size, and the scale one photo gets.
+    const targeted = settings.task === 'upscale' && Boolean(settings.target_size);
     if (stage.photoModel) {
       // Kandinsky ImageSR: its own word at the same size, and a level other than the default.
       const note = amounts ? creativityNote(settings.primary_params) : '';
-      const name = settings.output_scale === 1 ? 'Enhance' : `Upscale ${settings.output_scale}×`;
+      const name = targeted
+        ? stage.label
+        : settings.output_scale === 1
+          ? 'Enhance'
+          : `Upscale ${settings.output_scale}×`;
       return note ? `${name} (${note})` : name;
     }
-    return `Upscale ${settings.output_scale}×`;
+    return targeted ? stage.label : `Upscale ${settings.output_scale}×`;
   }
   if (stage.role === 'primary' && stage.kind === 'restore') {
     return 'Fix';

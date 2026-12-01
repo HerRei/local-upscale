@@ -1767,6 +1767,8 @@ pub struct PlanJobOptions {
     pub has_audio: Option<bool>,
     /// Steps that need paint, which the open photo has: Dust & scratches runs only for these.
     pub masked_steps: Vec<String>,
+    /// The pixels of the photos the plan is for (`PlanOptions::source_sizes`).
+    pub source_sizes: Vec<(u32, u32)>,
 }
 
 #[tauri::command]
@@ -1859,6 +1861,7 @@ pub(crate) fn plan_job_checked(
         masked_steps: options.masked_steps,
         features: engine_features(state)?,
         step_models: &step_models,
+        source_sizes: options.source_sizes,
     };
     Ok(crate::job_plan::resolve_plan(
         &catalog,
@@ -2749,7 +2752,24 @@ fn refuse_when_disk_is_short(
             u64::from(input.output_scale).min(native).max(1)
         };
     let (width, height) = (u64::from(first.width), u64::from(first.height));
-    let need = if input.task == "video" {
+    let target_plan = input
+        .target_size
+        .as_ref()
+        .filter(|_| input.task == "upscale")
+        .and_then(|target| target.to_box().ok())
+        .and_then(|target| target.plan(first.width, first.height).ok());
+    let need = if let Some(plan) = target_plan {
+        crate::disk_room::image_need_sized(
+            width,
+            height,
+            if plan.resample_only { 1 } else { native },
+            (u64::from(plan.width), u64::from(plan.height)),
+            &input.output_format,
+            false,
+            input.output_bit_depth,
+        )
+        .total()
+    } else if input.task == "video" {
         crate::disk_room::video_bytes(
             width.saturating_mul(saved),
             height.saturating_mul(saved),
@@ -5625,6 +5645,16 @@ fn prepare_start_input(
         StartScope::Patch => validate_start_input(input, external_codecs_available(state))?,
     }
     validate_bit_depth_engine(input, lock(&state.engine)?.as_ref())?;
+    validate_target_size_engine(input, lock(&state.engine)?.as_ref())?;
+    if let Some(target) = input
+        .target_size
+        .as_ref()
+        .filter(|_| input.task == "upscale")
+    {
+        target
+            .validate_for_format(&input.output_format)
+            .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+    }
     validate_fix_engine(input, lock(&state.engine)?.as_ref())?;
     validate_stage_params_engine(&input.fix_stages, lock(&state.engine)?.as_ref())?;
     validate_step_stages_engine(&input.step_stages, lock(&state.engine)?.as_ref())?;
@@ -5887,6 +5917,11 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
             "the external FFmpeg path is invalid".into(),
         ));
     }
+    if let Some(target) = &settings.target_size {
+        target
+            .validate_for_format(&settings.output_format)
+            .map_err(|reason| AppError::Validation(format!("Size: {reason}.")))?;
+    }
     if !steps.param_int_in_range("upscale", "output_scale", settings.output_scale)
         || !(32..=2048).contains(&settings.tile_size)
         || settings.halo > 256
@@ -5901,6 +5936,29 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
     {
         return Err(AppError::Validation(
             "one or more numeric settings are out of range".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// A photo job with a target size needs an engine that lists the feature: an older one would
+/// refuse the fields (and must not be sent a job it would run at the wrong size).
+fn validate_target_size_engine(
+    input: &StartBatchInput,
+    engine: Option<&crate::types::EngineInfo>,
+) -> AppResult<()> {
+    if input.task == "upscale"
+        && input.target_size.is_some()
+        && !engine.is_some_and(|engine| {
+            engine
+                .features
+                .iter()
+                .any(|f| f == crate::target_size::FEATURE)
+        })
+    {
+        return Err(AppError::Validation(
+            "This engine cannot make a photo an exact size. Update LocalSR or choose a size of 2× to 4×."
+                .into(),
         ));
     }
     Ok(())
@@ -6260,6 +6318,7 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         primary_params: input.primary_params.clone(),
         custom_model_path: input.custom_model_path.clone(),
         output_scale: input.output_scale,
+        target_size: input.target_size.clone(),
         output_directory: input.output_directory.clone(),
         output_format: input.output_format.clone(),
         output_bit_depth: input.output_bit_depth,
@@ -6370,7 +6429,11 @@ fn upscale_skips_sr(input: &StartBatchInput) -> bool {
     match input.task.as_str() {
         // Kandinsky ImageSR has a mode of its own at the same size.
         "upscale" => {
-            input.output_scale == 1 && !crate::catalog::photo_model_runs_at_1x(&input.model_id)
+            // A target size is resolved per photo by the engine (and by
+            // `target_needs_no_model` for the model, which needs the photos' sizes).
+            input.target_size.is_none()
+                && input.output_scale == 1
+                && !crate::catalog::photo_model_runs_at_1x(&input.model_id)
         }
         "video" => {
             let temporal = input.video_model_id != "frame_by_frame";
@@ -6710,6 +6773,35 @@ fn selection_with_step_models(
     selection
 }
 
+/// A target size that no selected photo needs enlarged for: they are only resized, so no
+/// upscaling model is required (the engine decides the same per photo from the same pixels).
+fn target_needs_no_model(state: &AppState, input: &StartBatchInput) -> AppResult<bool> {
+    let Some(target) = input
+        .target_size
+        .as_ref()
+        .filter(|_| input.task == "upscale")
+    else {
+        return Ok(false);
+    };
+    let target = target.to_box().map_err(AppError::Validation)?;
+    if input.media_ids.is_empty() {
+        return Ok(false);
+    }
+    let database = lock(&state.database)?;
+    for id in &input.media_ids {
+        let Some(item) = database.get_media(id)? else {
+            return Ok(false);
+        };
+        if !target
+            .plan(item.width, item.height)
+            .is_ok_and(|plan| plan.resample_only)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 fn resolve_model_selection(state: &AppState, input: &StartBatchInput) -> AppResult<ModelSelection> {
     resolve_model_selection_with(state, input, None)
 }
@@ -6733,8 +6825,9 @@ fn resolve_model_selection_with(
         ));
     }
     let features = engine_features(state)?;
+    let target_skips_model = target_needs_no_model(state, input)?;
     let catalog = lock(&state.catalog)?;
-    let skip_upscale = upscale_skips_sr(input) || no_restore_model(input);
+    let skip_upscale = upscale_skips_sr(input) || no_restore_model(input) || target_skips_model;
     if input.task == "video" && input.video_model_id != "frame_by_frame" && !skip_upscale {
         if input.video_task == "denoise" {
             return Err(AppError::Validation(
@@ -7177,11 +7270,27 @@ fn build_job_request(
             // The engine that runs the job is known only when it is sent (`dispatch_once`).
             stage_picture_max_dimension: None,
             stage_results_directory: None,
-            output_scale: Some(if input.task == "denoise" || *skip_upscale {
-                1
-            } else {
-                input.output_scale.min(*native_scale).max(1)
-            }),
+            output_scale: match &input.target_size {
+                // The engine resolves the box against the photo's own pixels.
+                Some(_) if input.task == "upscale" => None,
+                _ => Some(if input.task == "denoise" || *skip_upscale {
+                    1
+                } else {
+                    input.output_scale.min(*native_scale).max(1)
+                }),
+            },
+            target_size: input
+                .target_size
+                .as_ref()
+                .filter(|_| input.task == "upscale")
+                .map(crate::target_size::TargetSizeSetting::to_box)
+                .transpose()
+                .map_err(AppError::Validation)?,
+            output_ppi: input
+                .target_size
+                .as_ref()
+                .filter(|_| input.task == "upscale")
+                .and_then(crate::target_size::TargetSizeSetting::ppi),
             face_model_path: face_path.clone(),
             face_fidelity: f64::from(input.face_fidelity) / 100.0,
             stages: Some(image_pipeline_stages(
@@ -7605,6 +7714,16 @@ pub(crate) fn patch_plan(
             || *skip_upscale
         {
             1
+        } else if let Some(plan) = input
+            .target_size
+            .as_ref()
+            .filter(|_| input.task == "upscale")
+            .and_then(|target| target.to_box().ok())
+            .and_then(|target| target.plan(media.width, media.height).ok())
+        {
+            // The square shows the model's own mode for this photo; the resize to the exact
+            // size is not part of it.
+            plan.model_scale.min(*native_scale).max(1)
         } else {
             input.output_scale.min(*native_scale).max(1)
         },
@@ -7728,6 +7847,11 @@ fn output_ending(input: &StartBatchInput) -> (String, &str) {
         }
         "video" if input.video_slow_motion => format!("_video_{}x_slow", input.output_scale),
         "video" => format!("_video_{}x", input.output_scale),
+        "upscale" if input.target_size.is_some() => input
+            .target_size
+            .as_ref()
+            .map(crate::target_size::TargetSizeSetting::name_suffix)
+            .unwrap_or_default(),
         // Kandinsky ImageSR's x1 enhances the photo at its own size.
         "upscale"
             if input.output_scale == 1

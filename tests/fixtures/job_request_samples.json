@@ -195,6 +195,46 @@
       "approved_checkpoint_sha256": null
     }
   },
+  "image_target_size_print_with_ppi": {
+    "type": "job_request",
+    "data": {
+      "job_id": "sample-image-target",
+      "image_path": "/in/photo.png",
+      "model_path": "/models/span.safetensors",
+      "output_path": "/out/photo_30x20cm.png",
+      "scratch_directory": "/work/scratch",
+      "output_format": "png",
+      "device": "cpu",
+      "tile_size": 256,
+      "halo": 32,
+      "precision": "fp32",
+      "jpeg_quality": 98,
+      "preserve_metadata": true,
+      "safe_memory": false,
+      "neural_engine": true,
+      "preview_enabled": true,
+      "preview_max_fps": 2.0,
+      "preview_max_dimension": 320,
+      "target_size": {
+        "max_width": 3543,
+        "max_height": 2362,
+        "match_orientation": true
+      },
+      "output_ppi": 300,
+      "face_model_path": null,
+      "face_fidelity": 0.7,
+      "stages": [
+        {
+          "kind": "upscale",
+          "role": "primary",
+          "model_id": "span_photo_x4",
+          "model_path": "/models/span.safetensors"
+        }
+      ],
+      "allow_unverified_checkpoint": false,
+      "approved_checkpoint_sha256": null
+    }
+  },
   "image_step_with_model_alone": {
     "type": "job_request",
     "data": {

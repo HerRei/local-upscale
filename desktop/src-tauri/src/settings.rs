@@ -54,6 +54,7 @@ pub fn load(paths: &AppPaths) -> (UiSettings, Vec<Recipe>) {
         });
         keep_runnable_step_stages(&mut document.ui, &catalog);
         keep_valid_recipe_lists(&mut document.ui);
+        keep_valid_target_sizes(&mut document.ui, &mut document.recipes);
         for_portable_folders(paths, &mut document.ui, crate::portable_copy::resolved_path);
         return (document.ui, document.recipes);
     }
@@ -110,6 +111,25 @@ fn keep_runnable_step_stages(settings: &mut UiSettings, catalog: &CatalogManifes
         };
         model_known && seen.insert(stage.step.clone())
     });
+}
+
+/// A target size this version cannot make (a newer LocalSR may allow other kinds or larger
+/// sizes) is left out: keeping it would make every later save of these settings fail its
+/// validation. The factor next to it stays.
+fn keep_valid_target_sizes(settings: &mut UiSettings, recipes: &mut [Recipe]) {
+    let valid = |target: &Option<crate::target_size::TargetSizeSetting>| {
+        target
+            .as_ref()
+            .is_none_or(|target| target.validate().is_ok())
+    };
+    if !valid(&settings.target_size) {
+        settings.target_size = None;
+    }
+    for recipe in recipes {
+        if !valid(&recipe.target_size) {
+            recipe.target_size = None;
+        }
+    }
 }
 
 /// A newer LocalSR may allow longer lists or other ids; keeping them would make every later
@@ -975,6 +995,58 @@ mod tests {
         assert_eq!(loaded.output_scale, 1);
         assert_eq!(loaded.selected_model_id, "kandinsky_imagesr_2_q8");
         assert_eq!(loaded.primary_params, settings.primary_params);
+    }
+
+    fn target_recipe(id: &str) -> Recipe {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "task": "upscale", "model_id": "m", "output_scale": 2,
+            "tile_size": 256, "halo": 16, "precision": "fp32", "safe_memory": false,
+            "selected_model_id": "m", "selected_video_model_id": "frame_by_frame",
+            "fix_stages": [], "custom_model_path": "", "custom_models": [],
+            "trusted_checkpoint_sha256": []
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_target_size_is_saved_and_one_this_version_cannot_make_is_left_out() {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = AppPaths::under(directory.path());
+        let print = crate::target_size::TargetSizeSetting {
+            kind: "print".into(),
+            width: 30.0,
+            height: 20.0,
+            unit: "cm".into(),
+            ppi: Some(300),
+            ..Default::default()
+        };
+        let mut settings = UiSettings {
+            task: "upscale".into(),
+            output_scale: 3,
+            target_size: Some(print.clone()),
+            ..UiSettings::default()
+        };
+        let mut recipe = target_recipe("r");
+        recipe.target_size = Some(print.clone());
+        save(&paths, &settings, &[recipe]).unwrap();
+        let (loaded, recipes) = load(&paths);
+        assert_eq!(loaded.target_size, Some(print));
+        assert_eq!(loaded.output_scale, 3, "the factor stays beside it");
+        assert_eq!(recipes[0].target_size, loaded.target_size);
+
+        // A newer version's kind: dropped on load, the rest of the settings kept.
+        settings.target_size = Some(crate::target_size::TargetSizeSetting {
+            kind: "megapixels".into(),
+            pixels: 12,
+            ..Default::default()
+        });
+        let mut bad = target_recipe("b");
+        bad.target_size = settings.target_size.clone();
+        save(&paths, &settings, &[bad]).unwrap();
+        let (loaded, recipes) = load(&paths);
+        assert_eq!(loaded.target_size, None);
+        assert_eq!(loaded.output_scale, 3);
+        assert_eq!(recipes[0].target_size, None);
     }
 
     #[test]

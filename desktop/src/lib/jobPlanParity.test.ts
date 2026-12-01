@@ -17,6 +17,7 @@ import type {
   InterpolationOrder,
   InterpolationTarget,
   StartBatchInput,
+  TargetSizeSetting,
   TaskKind,
   UiSettings,
 } from './types';
@@ -44,6 +45,8 @@ interface ParityCase {
     masked_steps?: string[];
     /** The engine's features; left out of a case that names none. */
     features?: string[];
+    /** The pixels of the photos the plan is for; left out of a case that names none. */
+    source_sizes?: [number, number][];
   };
   start_request: {
     media_ids: string[];
@@ -106,6 +109,7 @@ function makeCase(
     hasAudio?: boolean | null;
     maskedSteps?: string[];
     features?: string[];
+    sourceSizes?: [number, number][];
     mediaIds?: string[];
     batchMode?: boolean;
     recipeName?: string;
@@ -165,6 +169,7 @@ function makeCase(
   const hasAudio = spec.hasAudio === undefined ? null : spec.hasAudio;
   const maskedSteps = spec.maskedSteps ?? [];
   const features = spec.features ?? [];
+  const sourceSizes = spec.sourceSizes ?? [];
 
   const faceModel = faceModelId
     ? snapshot.catalog.models.find((m) => m.model_id === faceModelId)
@@ -189,6 +194,7 @@ function makeCase(
     hasAudio: hasAudio === null ? undefined : hasAudio,
     maskedSteps,
     features,
+    sourceSizes,
     stepModels: snapshot.edit.step_models ?? [],
     steps,
   });
@@ -223,6 +229,7 @@ function makeCase(
       has_audio: hasAudio,
       ...(maskedSteps.length > 0 ? { masked_steps: maskedSteps } : {}),
       ...(features.length > 0 ? { features } : {}),
+      ...(sourceSizes.length > 0 ? { source_sizes: sourceSizes } : {}),
     },
     start_request: {
       media_ids: mediaIds,
@@ -1301,6 +1308,139 @@ function buildCorpus(): ParityCase[] {
     push(`depth-${tag}`, { settingsPatch: { task: 'upscale', ...patch } });
   }
 
+  // 12. A photo's target size: its row, the model it needs, and what start sends.
+  const target = (setting: TargetSizeSetting): Partial<UiSettings> => ({
+    task: 'upscale',
+    selected_model_id: 'span_photo_x4',
+    output_scale: 2,
+    fixes: [],
+    fix_stages: [],
+    target_size: setting,
+  });
+  const longEdge: TargetSizeSetting = { kind: 'long_edge', pixels: 3000 };
+  const printSize: TargetSizeSetting = {
+    kind: 'print',
+    width: 30,
+    height: 20,
+    unit: 'cm',
+    ppi: 300,
+  };
+  const targetCases: [string, Partial<UiSettings>, string[], [number, number][]][] = [
+    ['long-edge-no-photo', target(longEdge), ['span_photo_x4'], []],
+    ['width-no-photo', target({ kind: 'width', pixels: 4096 }), ['span_photo_x4'], []],
+    ['height-with-ppi', target({ kind: 'height', pixels: 2000, ppi: 300 }), [], []],
+    ['print-cm-no-photo', target(printSize), ['span_photo_x4'], []],
+    [
+      'print-inches',
+      target({ kind: 'print', width: 8, height: 10, unit: 'in', ppi: 300 }),
+      ['span_photo_x4'],
+      [[1500, 1000]],
+    ],
+    ['enlarged-photo', target(longEdge), ['span_photo_x4'], [[1000, 750]]],
+    ['enlarged-photo-fraction', target({ kind: 'long_edge', pixels: 3200 }), [], [[1000, 750]]],
+    ['reduced-photo-needs-no-model', target(longEdge), [], [[4000, 3000]]],
+    ['same-size-photo-needs-no-model', target(longEdge), [], [[3000, 2250]]],
+    [
+      'under-five-percent-more-needs-no-model',
+      target({ kind: 'long_edge', pixels: 4199 }),
+      [],
+      [[4000, 3000]],
+    ],
+    [
+      'five-percent-more-needs-the-model',
+      target({ kind: 'long_edge', pixels: 4200 }),
+      ['span_photo_x4'],
+      [[4000, 3000]],
+    ],
+    [
+      'batch-of-reduced-photos-needs-no-model',
+      target(longEdge),
+      [],
+      [
+        [4000, 3000],
+        [3000, 4000],
+      ],
+    ],
+    [
+      'batch-with-one-enlarged-photo-needs-the-model',
+      target(longEdge),
+      [],
+      [
+        [4000, 3000],
+        [1000, 750],
+      ],
+    ],
+    ['photo-too-small-for-the-target', target(longEdge), [], [[100, 100]]],
+    [
+      'invalid-target-falls-back-to-the-words',
+      target({ kind: 'long_edge', pixels: 0 }),
+      [],
+      [[1000, 750]],
+    ],
+    [
+      'with-a-fix-ahead',
+      {
+        ...target(longEdge),
+        fixes: ['noise'],
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      },
+      ['denoise_realplksr_1x'],
+      [[4000, 3000]],
+    ],
+    [
+      'kandinsky-bundle',
+      {
+        ...target(longEdge),
+        selected_model_id: 'kandinsky_imagesr_2_q8',
+        primary_params: { creativity: 2 },
+      },
+      ['kandinsky_imagesr_2_q8'],
+      [[1000, 750]],
+    ],
+    [
+      'custom-model',
+      {
+        ...target(longEdge),
+        selected_model_id: '__custom__',
+        custom_model_path: '/models/own.pth',
+      },
+      [],
+      [[1000, 750]],
+    ],
+    [
+      'restore-ignores-it',
+      {
+        ...target(longEdge),
+        task: 'denoise',
+        selected_model_id: 'denoise_realplksr_1x',
+        output_scale: 1,
+        fixes: ['noise'],
+        fix_stages: [{ fix: 'noise', model_id: 'denoise_realplksr_1x' }],
+      },
+      ['denoise_realplksr_1x'],
+      [[1000, 750]],
+    ],
+    [
+      'video-ignores-it',
+      {
+        ...target(longEdge),
+        task: 'video',
+        selected_video_model_id: 'frame_by_frame',
+        output_scale: 2,
+      },
+      ['span_photo_x4'],
+      [],
+    ],
+  ];
+  for (const [tag, patch, installed, sizes] of targetCases) {
+    push(`target-${tag}`, {
+      settingsPatch: patch,
+      installedIds: installed,
+      features: ['image_kandinsky_sr'],
+      sourceSizes: sizes,
+    });
+  }
+
   return cases;
 }
 
@@ -1522,6 +1662,80 @@ describe('job_plan parity corpus', () => {
       expect.objectContaining({ output_format: 'tif', output_bit_depth: 16 }),
     );
     expect(depth('png-8-bit').expected_start_input.output_bit_depth).toBe(8);
+
+    const targeted = (tag: string) => cases.find((c) => c.id.endsWith(`target-${tag}`))!;
+    expect(targeted('long-edge-no-photo').expected_plan.at(-1)).toEqual(
+      expect.objectContaining({ label: 'Upscale to 3000 px', model_id: 'span_photo_x4' }),
+    );
+    expect(targeted('width-no-photo').expected_plan.at(-1)!.label).toBe('Upscale to 4096 px wide');
+    expect(targeted('height-with-ppi').expected_plan.at(-1)!.label).toBe('Upscale to 2000 px high');
+    expect(targeted('print-cm-no-photo').expected_plan.at(-1)!.label).toBe(
+      'Upscale to 30 × 20 cm at 300 PPI',
+    );
+    // A 10 x 8 in sheet at 300 PPI turns to the landscape photo: 3000 x 2400 px.
+    expect(targeted('print-inches').expected_plan.at(-1)!.label).toBe(
+      'Upscale ×2 to 3000 × 2000 px',
+    );
+    expect(targeted('enlarged-photo').expected_plan.at(-1)!.label).toBe(
+      'Upscale ×3 to 3000 × 2250 px',
+    );
+    expect(targeted('enlarged-photo-fraction').expected_plan.at(-1)!.label).toBe(
+      'Upscale ×3.2 to 3200 × 2400 px',
+    );
+    for (const tag of ['reduced-photo-needs-no-model', 'same-size-photo-needs-no-model']) {
+      expect(targeted(tag).expected_plan).toEqual([
+        expect.objectContaining({
+          kind: 'upscale',
+          role: 'primary',
+          installed: true,
+          can_download: false,
+          size_bytes: 0,
+        }),
+      ]);
+      expect(targeted(tag).expected_plan[0].model_id).toBeUndefined();
+    }
+    expect(targeted('reduced-photo-needs-no-model').expected_plan[0].label).toBe(
+      'Resize to 3000 × 2250 px',
+    );
+    expect(targeted('batch-of-reduced-photos-needs-no-model').expected_plan[0]).toEqual(
+      expect.objectContaining({ label: 'Resize to 3000 px', installed: true, size_bytes: 0 }),
+    );
+    expect(targeted('batch-with-one-enlarged-photo-needs-the-model').expected_plan[0]).toEqual(
+      expect.objectContaining({ label: 'Upscale to 3000 px', model_id: 'span_photo_x4' }),
+    );
+    expect(targeted('photo-too-small-for-the-target').expected_plan[0].label).toBe(
+      'Upscale to 3000 px',
+    );
+    expect(targeted('invalid-target-falls-back-to-the-words').expected_plan[0].label).toBe(
+      'Upscale to 0 px',
+    );
+    expect(targeted('with-a-fix-ahead').expected_plan.map((s) => s.kind)).toEqual([
+      'restore',
+      'upscale',
+    ]);
+    expect(targeted('kandinsky-bundle').expected_plan[0]).toEqual(
+      expect.objectContaining({
+        label: 'Upscale ×3 to 3000 × 2250 px',
+        photo_model_id: 'kandinsky_imagesr_2_q8',
+      }),
+    );
+    expect(targeted('custom-model').expected_plan[0]).toEqual(
+      expect.objectContaining({ label: 'Upscale ×3 to 3000 × 2250 px', custom: '/models/own.pth' }),
+    );
+    // Photos only: Restore and video send and show the factor, not the target.
+    for (const tag of ['restore-ignores-it', 'video-ignores-it']) {
+      expect(targeted(tag).expected_start_input.target_size).toBeUndefined();
+    }
+    expect(targeted('restore-ignores-it').expected_plan.at(-1)!.label).toBe('Fix noise');
+    expect(targeted('video-ignores-it').expected_plan.at(-1)!.label).toBe('Upscale ×2');
+    expect(targeted('print-cm-no-photo').expected_start_input.target_size).toEqual({
+      kind: 'print',
+      width: 30,
+      height: 20,
+      unit: 'cm',
+      ppi: 300,
+    });
+    expect(targeted('print-cm-no-photo').expected_start_input.output_scale).toBe(2);
 
     for (const task of ['upscale', 'denoise']) {
       const full = cases.find((c) => c.id.endsWith(`strength-${task}-full`));

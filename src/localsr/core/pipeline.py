@@ -120,8 +120,15 @@ def resolve_image_pipeline(
     face_model_path: str | None = None,
     face_fidelity: float = 0.7,
     media: str = "image",
+    resample_only: bool = False,
 ) -> ImagePipeline:
-    """Resolve old requests and check stage paths before loading any model."""
+    """Resolve old requests and check stage paths before loading any model.
+
+    ``resample_only``: the photo is only resized (a target size at or under its own), so even a
+    model with a mode at the same size does not run."""
+    if resample_only and not model_path and not raw_stages:
+        # A target size at or under the photo's own, with no fix: only the resize runs.
+        return ImagePipeline((), primary_index=None)
     if output_scale == 1 and not model_path and _is_fix_only_stages(raw_stages):
         stages = _parse_fix_only_stages(raw_stages, media)
         return ImagePipeline(stages, primary_index=None)
@@ -151,7 +158,7 @@ def resolve_image_pipeline(
     if (
         output_scale == 1
         and pipeline.primary.kind == "upscale"
-        and not runs_at_1x(pipeline.primary)
+        and (resample_only or not runs_at_1x(pipeline.primary))
     ):
         # At 1× in Upscale, drop the upscaling stage (and any fused face pass)
         # so the engine never loads or runs an SR model only to resize back.

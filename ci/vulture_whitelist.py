@@ -164,6 +164,10 @@ stage_picture_max_dimension
 stage_results_directory
 skipped
 
+# Target size (engine feature image_target_size): the pixel density the Rust host sends with
+# target_size on a photo job request (protocol/messages.py).
+output_ppi
+
 # Vendored mlx_flashvsr symbols kept unmodified for parity with the upstream port.
 compatibility_mode
 return_KV

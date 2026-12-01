@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from localsr.core.batch_scheduler import max_open_photos
+from localsr.core.target_size import require_format_edges
 
 # The system volume keeps this much free, other volumes less. It is what swap can grow by while the engine works: a 12 MP photo at 4x peaks near
 # 5.8 GB of memory, the desktop app about 1 GB more, and macOS pages memory out to this volume.
@@ -178,13 +179,17 @@ def image_need(
     fmt: str,
     alpha: bool = False,
     bit_depth: int = 8,
+    target_pixels: tuple[int, int] | None = None,
 ) -> ImageNeed:
-    """Peak bytes one photo of ``width`` x ``height`` needs: its memmap and its encoded file."""
+    """Peak bytes one photo of ``width`` x ``height`` needs: its memmap and its encoded file.
+
+    ``target_pixels`` is the exact size a target size asks for, which replaces the output scale."""
     final = int(output_scale or scale)
     bytes_per_sample = 2 if bit_depth == 16 else 1
+    out_width, out_height = target_pixels or (round(width * final), round(height * final))
     return ImageNeed(
         scratch=_MEMMAP_CHANNELS * bytes_per_sample * width * scale * height * scale,
-        encoded=encoded_bound(fmt, round(width * final), round(height * final), alpha, bit_depth),
+        encoded=encoded_bound(fmt, out_width, out_height, alpha, bit_depth),
     )
 
 
@@ -208,15 +213,81 @@ def image_claims(data: Mapping[str, Any], need: ImageNeed, encoders: int = 0) ->
     ]
 
 
+# What one save holds in memory, in bytes per pixel, measured on a 27 MP picture saved at
+# 61 MP (peak resident memory beyond the memmap, rounded up by 3 to 9 %): 8-bit PNG, JPEG and
+# TIFF 8.2 per output pixel (WebP 13.8, alpha 8.5), 16-bit PNG 44.7 (TIFF 37.3, alpha 51.6),
+# and the same save at the model's own size 4.5 (8-bit) and 14.3 (16-bit PNG).
+_SAVE_NATIVE = {8: 5, 16: 15}  # the picture at the model's size
+_SAVE_RESIZED = {8: 7, 16: 40}  # the copies of a resize and the encoder, per output pixel
+_SAVE_WEBP = 6
+_SAVE_ALPHA = {8: 1, 16: 8}
+# A save may hold this share of the computer's memory; beyond it the computer swaps for
+# minutes or runs out after the whole model run.
+_SAVE_MEMORY_SHARE = 0.7
+
+
+def save_memory_bytes(
+    native_pixels: int, out_pixels: int, fmt: str, alpha: bool = False, bit_depth: int = 8
+) -> int:
+    """The memory one photo's save holds at its peak (an estimate that errs high).
+
+    ``native_pixels`` is the picture the model made, ``out_pixels`` the file's."""
+    depth = 16 if bit_depth == 16 else 8
+    total = _SAVE_NATIVE[depth] * native_pixels
+    if out_pixels != native_pixels:
+        total += _SAVE_RESIZED[depth] * out_pixels
+    if depth == 8 and fmt.lower() == "webp":
+        total += _SAVE_WEBP * out_pixels
+    if alpha:
+        total += _SAVE_ALPHA[depth] * out_pixels
+    return total
+
+
+def require_save_memory(
+    fmt: str,
+    native_pixels: int,
+    out_width: int,
+    out_height: int,
+    alpha: bool = False,
+    bit_depth: int = 8,
+    total_memory: int | None = None,
+) -> None:
+    """Refuse, before any inference, a save this computer's memory cannot hold."""
+    if total_memory is None:
+        import psutil
+
+        total_memory = int(psutil.virtual_memory().total)
+    need = save_memory_bytes(native_pixels, out_width * out_height, fmt, alpha, bit_depth)
+    if need > _SAVE_MEMORY_SHARE * total_memory:
+        gib = 1024**3
+        advice = " or save it as 8-bit" if bit_depth == 16 else ""
+        raise ValueError(
+            f"Saving a {out_width} \N{MULTIPLICATION SIGN} {out_height} px picture "
+            f"({bit_depth}-bit {fmt.upper()}) needs about {need / gib:.0f} GB of memory, and "
+            f"this computer has {total_memory / gib:.0f} GB. Choose a smaller size{advice}."
+        )
+
+
 def require_image_room(
     data: Mapping[str, Any], width: int, height: int, scale: int, alpha: bool = False
 ) -> None:
+    final = int(data.get("output_scale") or scale)
+    target = tuple(data["target_pixels"]) if data.get("target_pixels") else None
+    out_width, out_height = target or (round(width * final), round(height * final))
     if str(data["output_format"]).lower() == "dng":
         from localsr.core.dng_writer import MAX_PIXELS, TOO_LARGE_MESSAGE
 
-        final = int(data.get("output_scale") or scale)
-        if round(width * final) * round(height * final) > MAX_PIXELS:
+        if out_width * out_height > MAX_PIXELS:
             raise ValueError(TOO_LARGE_MESSAGE)
+    require_format_edges(data["output_format"], out_width, out_height)
+    require_save_memory(
+        str(data["output_format"]),
+        width * scale * height * scale,
+        out_width,
+        out_height,
+        alpha,
+        int(data.get("output_bit_depth") or 8),
+    )
     need = image_need(
         width,
         height,
@@ -225,6 +296,7 @@ def require_image_room(
         str(data["output_format"]),
         alpha,
         bit_depth=int(data.get("output_bit_depth") or 8),
+        target_pixels=tuple(data["target_pixels"]) if data.get("target_pixels") else None,
     )
     require_room(image_claims(data, need))
 

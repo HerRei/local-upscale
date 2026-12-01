@@ -157,6 +157,257 @@ fn the_benchmark_is_sent_only_to_an_engine_that_lists_it() {
     assert_eq!(benchmark_workload(Some(&engine)).unwrap(), "v3");
 }
 
+fn target_input(target: crate::target_size::TargetSizeSetting) -> StartBatchInput {
+    let mut photo = input("upscale");
+    photo.model_id = "span_photo_x4".into();
+    photo.output_scale = 2;
+    photo.target_size = Some(target);
+    photo
+}
+
+fn long_edge(pixels: u32) -> crate::target_size::TargetSizeSetting {
+    crate::target_size::TargetSizeSetting {
+        kind: "long_edge".into(),
+        pixels,
+        ..Default::default()
+    }
+}
+
+fn print_size() -> crate::target_size::TargetSizeSetting {
+    crate::target_size::TargetSizeSetting {
+        kind: "print".into(),
+        width: 30.0,
+        height: 20.0,
+        unit: "cm".into(),
+        ppi: Some(300),
+        ..Default::default()
+    }
+}
+
+fn image_selection(skip_upscale: bool) -> ModelSelection {
+    ModelSelection::Image {
+        model_id: "span_photo_x4".into(),
+        path: if skip_upscale {
+            String::new()
+        } else {
+            "/models/span.safetensors".into()
+        },
+        approved_checkpoint_sha256: None,
+        preprocess: Vec::new(),
+        step_models: Vec::new(),
+        face_path: None,
+        face_model_id: String::new(),
+        native_scale: if skip_upscale { 1 } else { 4 },
+        skip_upscale,
+        interpolation: None,
+        audio_denoise: None,
+    }
+}
+
+fn plain_image(path: &str) -> crate::types::MediaItem {
+    crate::types::MediaItem {
+        id: "media".into(),
+        path: path.into(),
+        name: "photo.png".into(),
+        kind: "image".into(),
+        width: 1920,
+        height: 1080,
+        frame_count: 1,
+        fps: 0.0,
+        image_sequence: false,
+        sequence_fps: None,
+        duration_seconds: 0.0,
+        preview_data_url: String::new(),
+        probe_status: "ready".into(),
+        hdr_format: String::new(),
+        audio_warning: String::new(),
+        has_audio: false,
+        field_order: String::new(),
+        repair_marks: 0,
+        repair_found: 0,
+        repair_rev: 0,
+        remove_marks: 0,
+        remove_rev: 0,
+        error: String::new(),
+        selected: true,
+    }
+}
+
+#[test]
+fn a_target_size_is_sent_as_a_box_instead_of_the_scale_and_named_in_the_file() {
+    let mut photo = target_input(print_size());
+    let message = build_job_message(
+        "job",
+        &plain_image("/in/photo.png"),
+        Path::new("/out/photo_20x30cm.png"),
+        Path::new("/work"),
+        &photo,
+        &image_selection(false),
+    )
+    .unwrap();
+    let data = &message["data"];
+    assert_eq!(
+        data["target_size"],
+        json!({"max_width": 3543, "max_height": 2362, "match_orientation": true})
+    );
+    assert_eq!(data["output_ppi"], 300);
+    assert!(
+        data.get("output_scale").is_none(),
+        "the engine is sent a target or a scale, never both"
+    );
+    assert_eq!(output_ending(&photo).0, "_30x20cm");
+
+    // Only the factor when no target is set: nothing new in the request.
+    photo.target_size = None;
+    let plain = build_job_message(
+        "job",
+        &plain_image("/in/photo.png"),
+        Path::new("/out/photo_upscaled_2x.png"),
+        Path::new("/work"),
+        &photo,
+        &image_selection(false),
+    )
+    .unwrap();
+    assert_eq!(plain["data"]["output_scale"], 2);
+    assert!(plain["data"].get("target_size").is_none());
+    assert!(plain["data"].get("output_ppi").is_none());
+    assert_eq!(output_ending(&photo).0, "_upscaled_2x");
+
+    // A pixel size without a PPI writes none.
+    let long = target_input(long_edge(3000));
+    let message = build_job_message(
+        "job",
+        &plain_image("/in/photo.png"),
+        Path::new("/out/photo_3000px.png"),
+        Path::new("/work"),
+        &long,
+        &image_selection(false),
+    )
+    .unwrap();
+    assert_eq!(
+        message["data"]["target_size"],
+        json!({"max_width": 3000, "max_height": 3000})
+    );
+    assert!(message["data"].get("output_ppi").is_none());
+    assert_eq!(output_ending(&long).0, "_3000px");
+}
+
+#[test]
+fn a_target_size_never_reaches_video_or_restore() {
+    for task in ["denoise", "video"] {
+        let mut other = target_input(long_edge(3000));
+        other.task = task.into();
+        let selection = image_selection(false);
+        let sent = match build_job_message(
+            "job",
+            &plain_image("/in/photo.png"),
+            Path::new("/out/x.png"),
+            Path::new("/work"),
+            &other,
+            &selection,
+        ) {
+            Ok(message) => message,
+            Err(_) => continue,
+        };
+        assert!(sent["data"].get("target_size").is_none(), "{task}");
+        assert!(sent["data"].get("output_ppi").is_none(), "{task}");
+    }
+}
+
+#[test]
+fn a_target_size_needs_an_engine_that_lists_the_feature() {
+    let mut engine: crate::types::EngineInfo = serde_json::from_value(json!({
+        "protocol_version": 1,
+        "minimum_protocol_version": 1,
+        "engine_id": "test",
+        "engine_version": "test",
+        "features": ["image"],
+        "model_formats": [],
+        "video_engines": []
+    }))
+    .unwrap();
+    let photo = target_input(long_edge(3000));
+    assert!(validate_target_size_engine(&photo, Some(&engine)).is_err());
+    assert!(validate_target_size_engine(&photo, None).is_err());
+    // Without a target nothing changes for older engines, and video and Restore are not asked.
+    assert!(validate_target_size_engine(&input("upscale"), Some(&engine)).is_ok());
+    let mut video = photo.clone();
+    video.task = "video".into();
+    assert!(validate_target_size_engine(&video, Some(&engine)).is_ok());
+    engine.features.push(crate::target_size::FEATURE.into());
+    assert!(validate_target_size_engine(&photo, Some(&engine)).is_ok());
+}
+
+#[test]
+fn the_model_is_left_out_only_when_every_photo_is_only_resized() {
+    let directory = tempfile::tempdir().unwrap();
+    // The photo of this state is 100 x 80 pixels.
+    let (state, ids) = trial_state(directory.path(), 1, upscaler);
+    let mut photo = input("upscale");
+    photo.model_id = ids[0].clone();
+    photo.media_ids = vec!["media".into()];
+    photo.target_size = Some(long_edge(50));
+    assert!(target_needs_no_model(&state, &photo).unwrap());
+    // The photo's own size is only a resize too, and so is anything under 5 % more; 5 % more
+    // (105 px of 100) enlarges it.
+    photo.target_size = Some(long_edge(100));
+    assert!(target_needs_no_model(&state, &photo).unwrap());
+    photo.target_size = Some(long_edge(104));
+    assert!(target_needs_no_model(&state, &photo).unwrap());
+    photo.target_size = Some(long_edge(105));
+    assert!(!target_needs_no_model(&state, &photo).unwrap());
+    // Without a target, for another task, or for a photo this app does not know: the model stays.
+    photo.target_size = None;
+    assert!(!target_needs_no_model(&state, &photo).unwrap());
+    photo.target_size = Some(long_edge(50));
+    photo.task = "denoise".into();
+    assert!(!target_needs_no_model(&state, &photo).unwrap());
+    photo.task = "upscale".into();
+    photo.media_ids = vec!["gone".into()];
+    assert!(!target_needs_no_model(&state, &photo).unwrap());
+    // With the model left out, the selection runs no upscaler and the request still carries the
+    // target for the engine to resize to.
+    photo.media_ids = vec!["media".into()];
+    let selection = resolve_model_selection(&state, &photo).unwrap();
+    let ModelSelection::Image {
+        skip_upscale, path, ..
+    } = &selection
+    else {
+        panic!("an image selection");
+    };
+    assert!(*skip_upscale && path.is_empty());
+}
+
+#[test]
+fn a_target_size_of_the_photos_size_or_less_does_not_skip_the_model_by_itself() {
+    // The factor 1 skips the upscaler; a target is resolved per photo by the engine, and the
+    // model is left out only when every photo is only resized (`target_needs_no_model`).
+    let mut photo = input("upscale");
+    photo.output_scale = 1;
+    assert!(upscale_skips_sr(&photo));
+    photo.target_size = Some(long_edge(1000));
+    assert!(!upscale_skips_sr(&photo));
+    assert!(photo_has_work(&photo));
+}
+
+#[test]
+fn settings_with_a_bad_target_size_are_refused_before_they_are_saved() {
+    let mut settings = UiSettings {
+        task: "upscale".into(),
+        target_size: Some(long_edge(3000)),
+        ..UiSettings::default()
+    };
+    assert!(validate_settings(&settings).is_ok());
+    settings.target_size = Some(long_edge(0));
+    let error = validate_settings(&settings).unwrap_err().to_string();
+    assert!(error.contains("Size:"), "{error}");
+    settings.target_size = Some(crate::target_size::TargetSizeSetting {
+        ppi: Some(99_999),
+        ..long_edge(3000)
+    });
+    assert!(validate_settings(&settings).is_err());
+}
+
 #[test]
 fn output_bit_depth_16_requires_image_16bit_feature_and_png_or_tiff() {
     let mut options = input("upscale");
@@ -837,6 +1088,7 @@ fn input(task: &str) -> StartBatchInput {
         output_format: "png".into(),
         output_bit_depth: 8,
         output_scale: 4,
+        target_size: None,
         preserve_metadata: true,
         jpeg_quality: 98,
         device: "cpu".into(),
@@ -2098,6 +2350,7 @@ fn recipe_stage_validation_accepts_legacy_and_rejects_ambiguous_order() {
         video_task: String::new(),
         model_id: "model".into(),
         output_scale: 4,
+        target_size: None,
         tile_size: 256,
         halo: 32,
         precision: "fp32".into(),
@@ -6961,6 +7214,18 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
                 work,
                 &grain_input,
                 &grain_selection,
+            )
+            .unwrap(),
+        ),
+        (
+            "image_target_size_print_with_ppi",
+            build_job_message(
+                "sample-image-target",
+                &image_media("/in/photo.png", "photo.png"),
+                Path::new("/out/photo_30x20cm.png"),
+                work,
+                &target_input(print_size()),
+                &image_selection(false),
             )
             .unwrap(),
         ),
