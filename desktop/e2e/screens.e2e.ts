@@ -210,6 +210,10 @@ test.describe('screens @visual', () => {
       .first()
       .click();
     await library.getByRole('button', { name: 'Use for this job' }).click();
+    // The changed line is a row that pushes the Noise row to the pane's foot; checking Noise
+    // scrolls the pane only when it is clipped, so wait for the line first, or the pane is
+    // scrolled in some runs and not in others.
+    await expect(page.locator('.changed-line')).toContainText('1 changed by you');
     await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
     await expect(page.locator('.changed-line')).toContainText('1 changed by you');
     await page.mouse.move(0, 0);
@@ -663,6 +667,9 @@ test.describe('screens @visual', () => {
       library.getByRole('heading', { name: 'Kandinsky ImageSR 2.0 Q8 — Labs' }),
     ).toBeVisible();
     await library.getByText('Generative · Labs').scrollIntoViewIfNeeded();
+    // The click on "All N models…" leaves the pointer over the example's "About this picture"
+    // link at 1024 px wide; a baseline must not carry its hover.
+    await page.mouse.move(0, 0);
     await shoot(page, 'library-kandinsky');
   });
 
