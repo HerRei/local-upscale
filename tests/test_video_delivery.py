@@ -403,11 +403,15 @@ def test_sequence_manifest_detects_missing_first_frame(tmp_path):
 
 
 def test_sequence_request_and_cli_options_accept_delivery_fields(tmp_path):
-    from localsr.automation import _processing_kwargs, _validate_automation_args, build_parser
+    from localsr.automation import (
+        _processing_kwargs,
+        _validate_automation_args,
+        build_automation_parser,
+    )
     from localsr.protocol.messages import MediaProbeRequest
     from localsr.worker.request_validation import InvalidRequest, validate_probe
 
-    arguments = build_parser().parse_args(
+    arguments = build_automation_parser().parse_args(
         [
             "process",
             str(tmp_path),

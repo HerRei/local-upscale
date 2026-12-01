@@ -245,6 +245,9 @@ export interface MediaItem {
   height: number;
   frame_count: number;
   fps: number;
+  /** A numbered PNG/TIFF sequence opened as one video; sequence_fps overrides its sidecar or 24. */
+  image_sequence?: boolean;
+  sequence_fps?: number | null;
   duration_seconds: number;
   preview_data_url: string;
   probe_status: 'pending' | 'ready' | 'failed';
@@ -358,7 +361,7 @@ export interface Recipe {
   video_hdr_mode?: 'tone_map' | 'preserve';
   video_target_resolution?: number;
   video_low_memory?: boolean;
-  video_container?: 'mp4' | 'mkv' | 'mov';
+  video_container?: 'mp4' | 'mkv' | 'mov' | 'sequence';
   video_codec?: VideoCodec | '';
   video_crf?: number;
   enable_face_model?: boolean;
@@ -388,7 +391,8 @@ export interface Recipe {
 }
 
 /** AV1/VP9/FFV1 are bundled and royalty-free; H.264/HEVC use the user's own FFmpeg. */
-export type VideoCodec = 'auto' | 'av1' | 'vp9' | 'ffv1' | 'h264' | 'hevc' | 'prores';
+export type VideoCodec =
+  'auto' | 'av1' | 'vp9' | 'ffv1' | 'h264' | 'hevc' | 'prores' | 'prores_hq' | 'png16' | 'tiff16';
 
 /** One fix in run order; in Restore the last one is the model itself. */
 export interface FixStageSelection {
@@ -466,8 +470,10 @@ export interface UiSettings {
   video_hdr_mode?: 'tone_map' | 'preserve';
   video_target_resolution?: number;
   video_low_memory?: boolean;
-  video_container: 'mp4' | 'mkv' | 'mov';
+  video_container: 'mp4' | 'mkv' | 'mov' | 'sequence';
   video_codec: VideoCodec;
+  /** SDR video bit depth; 10 needs HEVC, AV1, VP9, FFV1 or ProRes 422 HQ. */
+  video_bit_depth?: 8 | 10;
   /** Set once the old AV1 default moved to 'auto'; kept so it is not repeated. */
   automatic_video_format?: boolean;
   external_ffmpeg_path: string;
@@ -970,6 +976,7 @@ export interface StartBatchInput {
   video_low_memory?: boolean;
   video_container: string;
   video_codec: string;
+  video_bit_depth?: number;
   external_ffmpeg_path: string;
   video_crf: number;
   enable_face_model: boolean;

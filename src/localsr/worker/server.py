@@ -2819,6 +2819,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.hdr",
     "localsr.core.image_edit",
     "localsr.core.image_io",
+    "localsr.core.image_sequence",
     "localsr.core.inference",
     "localsr.core.kandinsky_sr",
     "localsr.core.live_preview",

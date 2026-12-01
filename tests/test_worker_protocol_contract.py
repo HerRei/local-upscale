@@ -342,8 +342,12 @@ def test_job_schemas_carry_heic_images_and_mov_prores_videos():
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     text = json.dumps(schema)
     assert '"output_format": {"enum": ["png", "jpg", "tif", "webp", "heic"]}' in text
-    assert '"container": {"enum": ["mp4", "mkv", "mov"]}' in text
-    assert '"enum": ["auto", "av1", "vp9", "ffv1", "h264", "hevc", "prores"]' in text
+    assert '"container": {"enum": ["mp4", "mkv", "mov", "sequence"]}' in text
+    assert (
+        '"enum": ["auto", "av1", "vp9", "ffv1", "h264", "hevc", "prores", "prores_hq", '
+        '"png16", "tiff16"]'
+    ) in text
+    assert '"video_bit_depth": {"enum": [8, 10], "default": 8}' in text
 
 
 def test_video_job_schema_declares_every_hdr_mode_the_engine_accepts():

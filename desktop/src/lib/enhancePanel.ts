@@ -49,6 +49,9 @@ const VIDEO_CODEC_NAMES: Record<VideoCodec, string> = {
   h264: 'H.264',
   hevc: 'HEVC',
   prores: 'ProRes',
+  prores_hq: 'ProRes 422 HQ',
+  png16: 'PNG 16-bit',
+  tiff16: 'TIFF 16-bit',
 };
 
 function outputFolderName(directory: string): string {

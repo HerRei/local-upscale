@@ -15,7 +15,12 @@ const IMAGE_LABELS: Record<ImageFormat, string> = {
   webp: 'WebP',
   heic: 'HEIC',
 };
-const CONTAINER_LABELS: Record<VideoContainer, string> = { mp4: 'MP4', mkv: 'MKV', mov: 'MOV' };
+const CONTAINER_LABELS: Record<VideoContainer, string> = {
+  mp4: 'MP4',
+  mkv: 'MKV',
+  mov: 'MOV',
+  sequence: 'Image sequence',
+};
 const EVERYWHERE_IMAGE: ImageFormat[] = ['png', 'jpg', 'tif', 'webp'];
 const EVERYWHERE_CONTAINERS: VideoContainer[] = ['mp4', 'mkv'];
 const MOV_CODECS: VideoCodec[] = ['hevc', 'prores'];
