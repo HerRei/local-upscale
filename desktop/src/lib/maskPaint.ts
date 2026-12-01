@@ -49,6 +49,11 @@ export function repairTip(model: boolean, missingSize: string): string {
     : `${REPAIR_TIP_START}. When you start, LocalSR fills the painted places from the picture around them, before the other fixes and the upscale. This works for small marks on even areas such as sky, walls and skin. A large area, or one that crosses fine detail, comes out smeared. ${REPAIR_TIP_END}`;
 }
 
+/** The Remove objects `?` of the bar; while MI-GAN is not downloaded the first start fetches it. */
+export function removeTip(missingSize: string): string {
+  return `Paint over everything that should go, a little beyond its edge and including its shadow. When you start, LocalSR fills each painted place from what is around it, before the other fixes and the upscale. Automatic fills thin things such as cables from the photo itself and thicker ones with a model. A large object in front of a detailed background can come out blurred or invented: look at the result. Zoom in with the wheel; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own paint, and a photo without paint is left as it is.${missingSize ? ` The first start downloads ${missingSize}.` : ''}`;
+}
+
 /** The host's limits for one photo (`MAX_STROKES`, `MAX_NUMBERS` in `repair_mask.rs`). */
 export const MAX_STROKES = 2000;
 export const MAX_NUMBERS = 100_000;

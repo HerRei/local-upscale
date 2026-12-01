@@ -1747,6 +1747,12 @@ input:focus-visible {
   color: var(--secondary);
   font-variant-numeric: tabular-nums;
 }
+.paint-bar .paint-fill {
+  width: auto;
+  min-height: 28px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
 .paint-action {
   min-height: 26px;
   padding: 0 8px;

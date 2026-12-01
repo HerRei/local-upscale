@@ -8,6 +8,7 @@ import {
   MAX_STROKES,
   paintKey,
   paintMarks,
+  removeTip,
   repairTip,
   targetName,
   targetStep,
@@ -139,5 +140,12 @@ describe('paint targets', () => {
     expect(repairTip(true, '28 MB')).toContain('a small model, MI-GAN');
     expect(repairTip(true, '28 MB')).toContain(' The first start downloads 28 MB.');
     expect(repairTip(true, '')).not.toContain('downloads');
+  });
+
+  it('the Remove objects tip is the spec’s and names the download only while MI-GAN is missing', () => {
+    expect(removeTip('')).toBe(
+      'Paint over everything that should go, a little beyond its edge and including its shadow. When you start, LocalSR fills each painted place from what is around it, before the other fixes and the upscale. Automatic fills thin things such as cables from the photo itself and thicker ones with a model. A large object in front of a detailed background can come out blurred or invented: look at the result. Zoom in with the wheel; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own paint, and a photo without paint is left as it is.',
+    );
+    expect(removeTip('28 MB')).toMatch(/ The first start downloads 28 MB\.$/);
   });
 });

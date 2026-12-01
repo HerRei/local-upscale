@@ -6,6 +6,7 @@
   import CropGuide from './CropGuide.svelte';
   import MaskPaint from './MaskPaint.svelte';
   import PaintBar from './PaintBar.svelte';
+  import RemoveFill from './RemoveFill.svelte';
   import FileName from './FileName.svelte';
   import MediaIllustration from './MediaIllustration.svelte';
   import PreviewActivity from './PreviewActivity.svelte';
@@ -26,6 +27,7 @@
     commit,
     emptyHistory,
     redo,
+    removeTip,
     repairTip,
     stepBrush,
     targetName,
@@ -35,6 +37,7 @@
     type RepairStroke,
   } from './lib/maskPaint';
   import { detectPlatform } from './lib/platform';
+  import type { RemoveMethod } from './lib/fixRows';
   import type { StepChip } from './lib/jobSteps';
   import type { ViewerBackground } from './lib/viewerBackground';
   import type { PaneUnfinished } from './lib/unfinished';
@@ -192,6 +195,11 @@
   /** A model fills the wider marks (MI-GAN); its formatted size while it is not downloaded yet, for the bar's tip. */
   export let repairModel = false;
   export let repairModelMissing = '';
+  /** Remove objects: the Fill list in the bar, and the MI-GAN download the first start fetches. */
+  export let removeMethod: RemoveMethod = 'auto';
+  export let removeBlocked: (method: RemoveMethod) => string = () => '';
+  export let onRemoveMethod: (method: RemoveMethod) => void = () => {};
+  export let removeModelMissing = '';
   export let videoEngineBusy = false;
   export let activeTileSize = 0;
   export let addFiles: () => void = () => {};
@@ -2055,8 +2063,16 @@
             onClear={() => onPaint(commit(paintHistory, []))}
             onDone={onPaintDone}
             name={targetName(paintTarget)}
-            tip={paintTarget.kind === 'repair' ? repairTip(repairModel, repairModelMissing) : ''}
-          />
+            tip={paintTarget.kind === 'repair'
+              ? repairTip(repairModel, repairModelMissing)
+              : paintTarget.kind === 'remove'
+                ? removeTip(removeModelMissing)
+                : ''}
+          >
+            {#if paintTarget.kind === 'remove'}
+              <RemoveFill method={removeMethod} blocked={removeBlocked} choose={onRemoveMethod} />
+            {/if}
+          </PaintBar>
         {/if}
         {@render patchView()}
         {#if loading}<div class="pair-loading">

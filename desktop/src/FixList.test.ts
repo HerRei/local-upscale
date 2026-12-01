@@ -366,4 +366,69 @@ describe('FixList', () => {
       ).toBe(false);
     });
   });
+
+  describe('Remove objects', () => {
+    const facts = (marks: number) => ({ marks, marked: marks > 0 ? 1 : 0, photos: 1, open: true });
+
+    it('ticking a photo without paint opens painting for objects, not for Dust & scratches', async () => {
+      const user = userEvent.setup();
+      const start = {
+        ...props('image', {}, ['image_remove_objects', 'image_repair']),
+        removeFacts: facts(0),
+        mediaFacts: facts(0),
+        paintRemove: vi.fn(),
+        paintRepair: vi.fn(),
+      };
+      render(FixList, start);
+      await user.click(screen.getByRole('button', { name: /^More fixes/ }));
+      await user.click(screen.getByRole('checkbox', { name: 'Remove objects' }));
+      expect(start.updateSettings).toHaveBeenLastCalledWith({
+        step_stages: [{ step: 'remove', params: { remove_method: 'auto' } }],
+      });
+      expect(start.paintRemove).toHaveBeenCalledTimes(1);
+      expect(start.paintRepair).not.toHaveBeenCalled();
+    });
+
+    it('a photo with areas is not opened for painting by the tick, and its value presses to paint', async () => {
+      const user = userEvent.setup();
+      const start = {
+        ...props('image', { step_stages: [{ step: 'remove' }] }, ['image_remove_objects']),
+        removeFacts: facts(2),
+        paintRemove: vi.fn(),
+      };
+      render(FixList, start);
+      const value = document.querySelector<HTMLButtonElement>('.fix-value[data-paints="remove"]')!;
+      expect(value.textContent?.trim()).toBe('2 areas');
+      await user.click(value);
+      expect(start.paintRemove).toHaveBeenCalledTimes(1);
+    });
+
+    it('a stored row of an engine without the feature says to update', () => {
+      render(FixList, props('image', { step_stages: [{ step: 'remove' }] }, []));
+      expect(
+        screen
+          .getByRole('checkbox', { name: 'Remove objects' })
+          .closest('.fix-row')
+          ?.getAttribute('title'),
+      ).toBe('This engine cannot remove objects. Update LocalSR.');
+    });
+
+    it('the value is disabled while a job runs, and without a photo', () => {
+      const locked = props('image', { step_stages: [{ step: 'remove' }] }, [
+        'image_remove_objects',
+      ]);
+      render(FixList, { ...locked, settingsLocked: true, removeFacts: facts(1) });
+      const value = document.querySelector<HTMLButtonElement>('.fix-value[data-paints="remove"]')!;
+      expect(value.disabled).toBe(true);
+      expect(value.title).toBe('Available when the job finishes.');
+      cleanup();
+      render(FixList, {
+        ...locked,
+        removeFacts: { marks: 0, marked: 0, photos: 0, open: false },
+      });
+      const none = document.querySelector<HTMLButtonElement>('.fix-value[data-paints="remove"]')!;
+      expect(none.disabled).toBe(true);
+      expect(none.title).toBe('Open a photo first.');
+    });
+  });
 });

@@ -17775,3 +17775,167 @@ describe('Image sequence as a video', () => {
     expect(within(dialog).getByText(/Wait for the current queue to finish/)).toBeTruthy();
   });
 });
+
+describe('Remove objects', () => {
+  const FEATURES = ['image_remove_objects', 'image_repair', 'stage_params_and_masks'];
+  function objectsSnapshot(extra: Partial<MediaItem> = {}, features = FEATURES): AppSnapshot {
+    const snapshot = readySnapshot([{ ...image('photo', true), ...extra }]);
+    snapshot.engine!.features.push(...features);
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 2,
+    });
+    return snapshot;
+  }
+  const tickedRemove = (snapshot: AppSnapshot): AppSnapshot => {
+    snapshot.settings.step_stages = [{ step: 'remove', params: { remove_method: 'auto' } }];
+    return snapshot;
+  };
+  const fixGroup = () => screen.getByRole('group', { name: 'Fix' });
+  const box = () =>
+    screen.queryByRole('checkbox', { name: 'Remove objects' }) as HTMLInputElement | null;
+  const value = () => document.querySelector<HTMLButtonElement>('.fix-value[data-paints="remove"]');
+  const toolbar = () => screen.queryByRole('toolbar', { name: 'Remove objects' });
+  const foot = () => document.querySelector('.panel-foot') as HTMLElement;
+
+  it('the row is offered for a photo with the feature, behind More fixes until ticked', async () => {
+    const user = await mountWith(objectsSnapshot());
+    expect(box()).toBeNull();
+    await user.click(within(fixGroup()).getByRole('button', { name: /^More fixes/ }));
+    expect(box()).toBeTruthy();
+    const names = Array.from(fixGroup().querySelectorAll('.fix-name')).map((el) => el.textContent);
+    expect(names.indexOf('Remove objects')).toBeLessThan(names.indexOf('Dust & scratches'));
+    expect(box()!.closest('.fix-row')!.getAttribute('title')).toBe(
+      'Takes out what you paint over, such as a person, a sign or a cable, and fills the place from its surroundings.',
+    );
+    expect(box()!.closest('.fix-row')!.querySelector('.fix-tag')).toBeNull();
+  });
+
+  it('is not there without the feature, for a video or in Edit', async () => {
+    await mountWith(objectsSnapshot({}, ['image_repair', 'stage_params_and_masks']));
+    expect(box()).toBeNull();
+    cleanup();
+    const clip = objectsSnapshot();
+    clip.media = [video('clip', true)];
+    clip.settings.task = 'video';
+    await mountWith(clip);
+    expect(box()).toBeNull();
+  });
+
+  it('ticking stores remove_method auto and opens painting on a photo without paint', async () => {
+    const user = await mountWith(objectsSnapshot());
+    await user.click(within(fixGroup()).getByRole('button', { name: /^More fixes/ }));
+    await user.click(box()!);
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          step_stages: [{ step: 'remove', params: { remove_method: 'auto' } }],
+        }),
+      ),
+    );
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    expect(api.getStepStrokes).toHaveBeenCalledWith('photo', 'remove');
+    expect(api.getStepStrokes).not.toHaveBeenCalledWith('photo', 'repair');
+    expect(value()!.textContent?.trim()).toBe('Paint…');
+    expect(value()!.title).toBe('Paint over what should go');
+    expect(
+      within(toolbar()!).getByRole('combobox', { name: 'How the place is filled' }),
+    ).toBeTruthy();
+    expect(document.getElementById('help-remove-objects')?.textContent).toContain(
+      'Paint over everything that should go',
+    );
+  });
+
+  it('the value reads Paint…, 1 area and 3 areas from remove_marks', async () => {
+    await mountWith(tickedRemove(objectsSnapshot()));
+    expect(value()!.textContent?.trim()).toBe('Paint…');
+    cleanup();
+    await mountWith(tickedRemove(objectsSnapshot({ remove_marks: 1, remove_rev: 1 })));
+    expect(value()!.textContent?.trim()).toBe('1 area');
+    cleanup();
+    const user = await mountWith(tickedRemove(objectsSnapshot({ remove_marks: 3, remove_rev: 1 })));
+    expect(value()!.textContent?.trim()).toBe('3 areas');
+    expect(value()!.title).toBe('3 areas on this photo. Click to change them.');
+    expect(toolbar()).toBeNull();
+    await user.click(value()!);
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+  });
+
+  it('the Fill list writes the method', async () => {
+    const snapshot = tickedRemove(
+      objectsSnapshot({ remove_marks: 1, remove_rev: 1 }, [
+        ...FEATURES,
+        'image_remove_objects_model',
+      ]),
+    );
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    const list = within(toolbar()!).getByRole('combobox', {
+      name: 'How the place is filled',
+    }) as HTMLSelectElement;
+    expect(list.value).toBe('auto');
+    await user.selectOptions(list, 'Classic');
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          step_stages: [{ step: 'remove', params: { remove_method: 'classic' } }],
+        }),
+      ),
+    );
+  });
+
+  it('Generative is disabled without a fill model and MI-GAN without the engine feature, with their reasons', async () => {
+    const snapshot = tickedRemove(
+      objectsSnapshot({ remove_marks: 1, remove_rev: 1 }, [
+        ...FEATURES,
+        'image_remove_objects_generative',
+      ]),
+    );
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    const list = (await within(
+      await screen.findByRole('toolbar', { name: 'Remove objects' }),
+    ).findByRole('combobox', { name: 'How the place is filled' })) as HTMLSelectElement;
+    const option = (label: string) =>
+      Array.from(list.options).find((entry) => entry.textContent === label)!;
+    expect(option('Generative').disabled).toBe(true);
+    expect(option('Generative').title).toBe('Needs a fill model from the library.');
+    expect(option('MI-GAN').disabled).toBe(true);
+    expect(option('MI-GAN').title).toBe('Not available in this engine.');
+    expect(option('Classic').disabled).toBe(false);
+  });
+
+  it('the plan has the step only for a photo with paint', async () => {
+    await mountWith(tickedRemove(objectsSnapshot()));
+    await waitFor(() => expect(foot().textContent).toContain('Upscale'));
+    expect(foot().textContent).not.toContain('Remove objects');
+    cleanup();
+    await mountWith(tickedRemove(objectsSnapshot({ remove_marks: 1, remove_rev: 1 })));
+    await waitFor(() => expect(foot().textContent).toContain('Remove objects'));
+  });
+
+  it('painting another target keeps the first one’s paint apart and loads its own strokes', async () => {
+    const snapshot = objectsSnapshot({ repair_marks: 1, remove_marks: 2 });
+    snapshot.settings.step_stages = [
+      { step: 'repair' },
+      { step: 'remove', params: { remove_method: 'auto' } },
+    ];
+    const user = await mountWith(snapshot);
+    await user.click(
+      document.querySelector<HTMLButtonElement>('.fix-value[data-paints="repair"]')!,
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('toolbar', { name: 'Dust & scratches' })).toBeTruthy(),
+    );
+    expect(api.getStepStrokes).toHaveBeenCalledWith('photo', 'repair');
+    await user.click(value()!);
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    expect(screen.queryByRole('toolbar', { name: 'Dust & scratches' })).toBeNull();
+    expect(api.getStepStrokes).toHaveBeenCalledWith('photo', 'remove');
+    // One target at a time: nothing of Remove objects went to Dust & scratches.
+    expect(api.setStepStrokes).not.toHaveBeenCalled();
+  });
+});

@@ -282,6 +282,8 @@ export interface EnhancePanelView {
   costCount: number;
   /** The open photo's marks and the queue's, for the Dust & scratches row. */
   repairFacts: MediaFacts;
+  /** The open photo's Remove objects areas and the queue's. */
+  removeFacts: MediaFacts;
 }
 
 export interface EnhancePanelActions {
@@ -319,6 +321,7 @@ export interface EnhancePanelActions {
   /** Opens painting Dust & scratches on the open photo. */
   setSequenceRate: (mediaId: string, fps: number | null) => void;
   paintRepair: () => void;
+  paintRemove: () => void;
   setSize: (scale: 1 | 2 | 3 | 4) => void;
   openLibrary: (
     slot: 'primary' | 'fix' | 'face' | 'browse' | 'edit' | 'try',

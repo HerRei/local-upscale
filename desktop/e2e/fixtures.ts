@@ -190,6 +190,13 @@ export const tape: Scenario = {
   },
 };
 
+/** A ready engine that can remove objects; one photo, no paint. */
+export const objects: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_remove_objects', 'image_repair', 'stage_params_and_masks'],
+  settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+};
+
 /** An interlaced NTSC tape (720 × 480 at 29.97 fps) on an engine that can bring film back. */
 export const ntsc: Scenario = { ...tape, videoFps: 29.97 };
 

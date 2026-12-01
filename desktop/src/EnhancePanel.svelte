@@ -118,6 +118,7 @@
     previewStepParams,
     showCropGuide,
     paintRepair,
+    paintRemove,
     setSequenceRate,
     setSize,
     resetPicks,
@@ -208,6 +209,7 @@
     startSeconds,
     costCount,
     repairFacts,
+    removeFacts,
   } = view);
 
   $: if (!recipesOpen) {
@@ -1008,6 +1010,8 @@
                 mediaFacts={repairFacts}
                 repairDownload={downloads.stages.some((stage) => stage.kind === 'repair')}
                 {paintRepair}
+                {removeFacts}
+                {paintRemove}
                 {radioGroupKeydown}
                 {patchLink}
                 {updateSettings}

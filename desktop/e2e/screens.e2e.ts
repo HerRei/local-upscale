@@ -15,6 +15,7 @@ import {
   kandinskyMid,
   lettered,
   noisyClip,
+  objects,
   patchNine,
   photoTimes,
   qwenMac16,
@@ -190,6 +191,31 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Not now' }).click();
     await expect(page.getByRole('combobox', { name: 'Source rate' })).toBeVisible();
     await shoot(page, 'panel-sequence');
+  });
+
+  test('Remove objects: the row ticked and the paint bar with its Fill list', async ({ page }) => {
+    await openApp(page, objects);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More fixes/ }).click();
+    await page.getByRole('checkbox', { name: 'Remove objects', exact: true }).check();
+    await expect(page.getByRole('toolbar', { name: 'Remove objects' })).toBeVisible();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'paint-remove');
+    // One object painted and Done: the row reads 1 area.
+    const box = (await page.locator('.canvas-well').boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.55, { steps: 6 });
+    await page.mouse.up();
+    await page
+      .getByRole('toolbar', { name: 'Remove objects' })
+      .getByRole('button', { name: 'Done' })
+      .click();
+    await showPane(page, 'enhance');
+    await expect(page.locator('.fix-value[data-paints="remove"]')).toHaveText('1 area');
+    await page.mouse.move(0, 0);
+    await shoot(page, 'panel-remove');
   });
 
   test('plan with Stabilise, the band in the viewer', async ({ page }) => {

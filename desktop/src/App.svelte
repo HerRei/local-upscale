@@ -116,12 +116,21 @@
     photoModelUnavailable,
   } from './lib/photoBundles';
   import {
+    removeFillModel,
     repairModel,
     SEQUENCE_INPUT_FEATURE,
     startRepairStage,
     withStepStage,
   } from './lib/stepRows';
-  import { REPAIR_STEP, type MediaFacts } from './lib/fixRows';
+  import {
+    fillBlock,
+    paintedSteps,
+    REMOVE_STEP,
+    removeMethodOf,
+    REPAIR_STEP,
+    type MediaFacts,
+    type RemoveMethod,
+  } from './lib/fixRows';
   import {
     brushLimits,
     emptyHistory,
@@ -1077,7 +1086,7 @@
       (Boolean(settings.video_clean_audio) && !audioDisabled));
   // Steps a job adds by id are work of their own: Restore with nothing picked runs them alone.
   // A step that needs paint (Dust & scratches) is work only for a photo that has it.
-  $: openMaskedSteps = (selectedImage?.repair_marks ?? 0) > 0 ? [REPAIR_STEP] : [];
+  $: openMaskedSteps = selectedImage ? paintedSteps(selectedImage) : [];
   $: hasStepWork =
     activeStepStages(settings, usingTemporalVideo, undefined, openMaskedSteps).length > 0;
   // The ticked steps that need paint are all there is to run: a photo without paint is not started.
@@ -1087,7 +1096,7 @@
     activeStepStages(settings, usingTemporalVideo, undefined, []).length === 0 &&
     activeStepStages(settings, usingTemporalVideo).length > 0;
   const photoRuns = (media: MediaItem, paintOnly: boolean): boolean =>
-    !paintOnly || (media.repair_marks ?? 0) > 0;
+    !paintOnly || paintedSteps(media).length > 0;
   $: hasNothingToRun = noRestoreModel && !hasVideoOnlyWork && !hasStepWork;
   // A painted photo elsewhere in the queue can still run when the open one has nothing.
   $: queueHasNothingToRun = hasNothingToRun && !(paintOnlyWork && runnableMedia.length > 0);
@@ -4905,6 +4914,33 @@
   $: paintTicked =
     paintTarget !== null &&
     (settings.step_stages ?? []).some((selection) => selection.step === targetStep(paintTarget!));
+  $: removeFacts = {
+    marks: selectedImage?.remove_marks ?? 0,
+    marked: photosInQueue.filter((media) => (media.remove_marks ?? 0) > 0).length,
+    photos: photosInQueue.length,
+    open: repairFacts.open,
+  } as MediaFacts;
+  $: removeEntry = (settings.step_stages ?? []).find((selection) => selection.step === REMOVE_STEP);
+  $: removeMethod = removeMethodOf(removeEntry);
+  $: removeGan = removeFillModel(snapshot.catalog.models, snapshot.engine?.features ?? []);
+  $: removeGenerativeInstalled = (snapshot.edit.step_models ?? []).some(
+    (model) => model.kind === 'step_model' && model.task === 'remove' && model.installed,
+  );
+  function removeFillBlocked(method: RemoveMethod): string {
+    return fillBlock(method, {
+      features: snapshot.engine?.features ?? [],
+      ganModel: removeGan,
+      generativeInstalled: removeGenerativeInstalled,
+    });
+  }
+  function chooseRemoveMethod(method: RemoveMethod): void {
+    updateSettings({
+      step_stages: withStepStage(settings.step_stages, REMOVE_STEP, {
+        step: REMOVE_STEP,
+        params: { ...removeEntry?.params, remove_method: method },
+      }),
+    });
+  }
   $: if (paintTarget && (!paintTicked || settingsLocked || !repairFacts.open)) {
     void endPainting(false);
   }
@@ -4927,6 +4963,10 @@
 
   async function paintRepair(): Promise<void> {
     await paint({ kind: 'repair' });
+  }
+
+  async function paintRemove(): Promise<void> {
+    await paint({ kind: 'remove' });
   }
 
   async function loadPaint(target: PaintTarget, id: string): Promise<void> {
@@ -5003,12 +5043,13 @@
 
   async function endPainting(focusValue: boolean): Promise<void> {
     if (!paintTarget) return;
+    const ended = targetStep(paintTarget);
     paintTarget = null;
     paintingId = '';
     const saved = savePaints();
     if (focusValue) {
       await tick();
-      document.querySelector<HTMLElement>('.fix-value[data-paints]')?.focus();
+      document.querySelector<HTMLElement>(`.fix-value[data-paints="${ended}"]`)?.focus();
     }
     await saved;
   }
@@ -6179,6 +6220,7 @@
     showCropGuide,
     setSequenceRate: (mediaId, fps) => void setSequenceRate(mediaId, fps),
     paintRepair: () => void paintRepair(),
+    paintRemove: () => void paintRemove(),
     setSize,
     openLibrary,
     moveFix,
@@ -6279,6 +6321,7 @@
     startSeconds: settings.task === 'edit' ? $editSeconds : $startSeconds,
     costCount: settings.task === 'edit' ? queueSelection.length : 0,
     repairFacts,
+    removeFacts,
   };
 </script>
 
@@ -6466,6 +6509,12 @@
           onPaint={paintChanged}
           onPaintSize={(size) => (paintBrush = size)}
           onPaintDone={() => void endPainting(true)}
+          {removeMethod}
+          removeBlocked={removeFillBlocked}
+          onRemoveMethod={chooseRemoveMethod}
+          removeModelMissing={removeGan && !removeGan.installed
+            ? formatBytes(removeGan.size_bytes)
+            : ''}
           repairModel={Boolean(repairModelEntry)}
           repairModelMissing={repairModelEntry && !repairModelEntry.installed
             ? formatBytes(repairModelEntry.size_bytes)

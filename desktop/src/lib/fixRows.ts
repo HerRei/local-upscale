@@ -102,6 +102,7 @@ export function choiceShown(
 /** Steps whose Fix row is ticked by an entry in `settings.step_stages`. */
 export const STEP_ROWS = new Set<string>([
   'stabilise',
+  'remove',
   'repair',
   'dereflect',
   'lowlight',
@@ -114,6 +115,8 @@ export const TEMPORAL_DEFAULT = 75;
 
 export const STABILISE_STEP = 'stabilise';
 export const REPAIR_STEP = 'repair';
+export const REMOVE_STEP = 'remove';
+export const REMOVE_FEATURE = 'image_remove_objects';
 export const LOWLIGHT_STEP = 'lowlight';
 export const LOWLIGHT_FEATURE = 'image_lowlight';
 export const LOWLIGHT_PARAM = 'lowlight_strength';
@@ -308,6 +311,92 @@ export function marksTitle(facts: MediaFacts): string {
   return facts.marks > 0 ? `${own} ${queue}` : `${own}. ${queue}`;
 }
 
+/** The value of a ticked Remove objects row: `Paint…`, `1 area`, `3 areas`. */
+export function areasValue(areas: number): string {
+  return areas > 0 ? `${areas} ${areas === 1 ? 'area' : 'areas'}` : 'Paint…';
+}
+
+/** The value's `title`; with several photos it adds how many have areas. */
+export function areasTitle(facts: MediaFacts): string {
+  const own =
+    facts.marks > 0
+      ? `${areasValue(facts.marks)} on this photo. Click to change them.`
+      : 'Paint over what should go';
+  if (facts.photos < 2) return own;
+  const queue = `${facts.marked} of ${facts.photos} photos ${facts.marked === 1 ? 'has' : 'have'} areas.`;
+  return facts.marks > 0 ? `${own} ${queue}` : `${own}. ${queue}`;
+}
+
+/** The steps a photo has paint for, as the plan lists them (`masked_steps`). */
+export function paintedSteps(media: { repair_marks?: number; remove_marks?: number }): string[] {
+  return [
+    ...((media.repair_marks ?? 0) > 0 ? [REPAIR_STEP] : []),
+    ...((media.remove_marks ?? 0) > 0 ? [REMOVE_STEP] : []),
+  ];
+}
+
+export type RemoveMethod = 'auto' | 'classic' | 'gan' | 'generative';
+
+/** How a painted place is filled (the `remove_method` of the step), with the bar's wording. */
+export const REMOVE_METHODS: readonly { value: RemoveMethod; label: string; title: string }[] = [
+  {
+    value: 'auto',
+    label: 'Automatic',
+    title: 'Thin objects from the photo itself, thicker ones with a model',
+  },
+  {
+    value: 'classic',
+    label: 'Classic',
+    title:
+      'From the photo itself, at full resolution. Best for cables and small things on even ground.',
+  },
+  {
+    value: 'gan',
+    label: 'MI-GAN',
+    title: 'A small model continues the surroundings into the gap.',
+  },
+  {
+    value: 'generative',
+    label: 'Generative',
+    title: 'A large model redraws the place. Slow; the result can differ each time.',
+  },
+];
+
+/** The stored method, `auto` when the entry names none or an unknown one. */
+export function removeMethodOf(
+  entry: { params?: Record<string, unknown> } | undefined,
+): RemoveMethod {
+  const value = entry?.params?.remove_method;
+  return REMOVE_METHODS.some((method) => method.value === value) ? (value as RemoveMethod) : 'auto';
+}
+
+export const REMOVE_MODEL_FEATURE = `${REMOVE_FEATURE}_model`;
+export const REMOVE_GENERATIVE_FEATURE = `${REMOVE_FEATURE}_generative`;
+
+/** Why a fill method cannot be chosen, or ''. */
+export function fillBlock(
+  method: RemoveMethod,
+  context: {
+    features: readonly string[];
+    /** The catalog model of the GAN fill (MI-GAN). */
+    ganModel: CatalogModel | undefined;
+    /** A generative fill model of the library is installed. */
+    generativeInstalled: boolean;
+  },
+): string {
+  if (method === 'gan') {
+    return context.features.includes(REMOVE_MODEL_FEATURE) && context.ganModel
+      ? ''
+      : 'Not available in this engine.';
+  }
+  if (method === 'generative') {
+    if (!context.features.includes(REMOVE_GENERATIVE_FEATURE))
+      return 'Not available in this engine.';
+    return context.generativeInstalled ? '' : 'Needs a fill model from the library.';
+  }
+  return '';
+}
+
 export const SETTING_ROWS: Record<string, keyof UiSettings> = {
   deflicker: 'deflicker',
 };
@@ -362,6 +451,12 @@ function copyForRow(step: StepDefinition, media: 'image' | 'video', modelled: bo
         label: 'Stabilise',
         title:
           'Steadies shaky handheld video. The picture is enlarged a little so its moving edges stay out of view.',
+      };
+    case 'remove':
+      return {
+        label: 'Remove objects',
+        title:
+          'Takes out what you paint over, such as a person, a sign or a cable, and fills the place from its surroundings.',
       };
     case 'repair':
       return {
@@ -468,7 +563,7 @@ export function fixRows(
         title: copy.title,
         tag: LABS_ROWS.has(step.id) ? 'Labs' : '',
         common: COMMON_ROWS.has(step.id),
-        ...(step.id === REPAIR_STEP ? { paints: true } : {}),
+        ...(step.id === REPAIR_STEP || step.id === REMOVE_STEP ? { paints: true } : {}),
         ...(step.native_bundle ? { sizes: true as const } : {}),
         ...(step.id === LOWLIGHT_STEP
           ? {

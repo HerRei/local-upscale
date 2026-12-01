@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
-import { ready } from './fixtures';
+import { objects, ready } from './fixtures';
 
 // A four-step photo job (JPEG, Colour, Noise, 4x) as the engine reports it, against the fake host.
 // Between the steps the viewer keeps the sharpest picture it has; after the job the chips show
@@ -306,4 +306,40 @@ test.describe('steps of a job', () => {
     expect((await baseReport(page)).min).toBeGreaterThanOrEqual(1000);
     expect(errors).toEqual([]);
   });
+});
+
+test('painting an object and pressing Done shows 1 area and Remove objects in the plan line', async ({
+  page,
+}) => {
+  await openApp(page, objects);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const fixes = page.getByRole('group', { name: 'Fix' });
+  await fixes.getByRole('button', { name: /^More fixes/ }).click();
+  const row = fixes.getByRole('checkbox', { name: 'Remove objects', exact: true });
+  await row.check();
+  const bar = page.getByRole('toolbar', { name: 'Remove objects' });
+  await expect(bar).toBeVisible();
+  await expect(bar.getByRole('combobox', { name: 'How the place is filled' })).toHaveValue('auto');
+  // Without paint the plan does not list the step.
+  await expect(page.locator('.foot-plan')).not.toContainText('Remove objects');
+  const well = page.locator('.canvas-well');
+  const box = (await well.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.5);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.55, { steps: 6 });
+  await page.mouse.up();
+  await bar.getByRole('button', { name: 'Done' }).click();
+  await expect(bar).toHaveCount(0);
+  // Below 1280 px the panes are pages: painting is in the viewer, the rows are on Enhance.
+  await showPane(page, 'enhance');
+  const value = row.locator('../..').locator('.fix-value');
+  await expect(value).toHaveText('1 area');
+  await expect(page.locator('.foot-plan')).toContainText('Remove objects');
+  // The strokes went to the host under the step's own id, and Dust & scratches kept none.
+  const saved = (await hostCalls(page, 'set_step_strokes')).map(
+    (call) => (call.args as { step: string }).step,
+  );
+  expect(saved).toContain('remove');
+  expect(saved).not.toContain('repair');
 });

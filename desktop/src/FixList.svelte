@@ -43,8 +43,12 @@
     lowLightPercent,
     lowLightStage,
     lowLightStrength,
+    areasTitle,
+    areasValue,
     marksTitle,
     marksValue,
+    REMOVE_FEATURE,
+    REMOVE_STEP,
     REPAIR_STEP,
     SETTING_ROWS,
     smoothingOf,
@@ -106,6 +110,9 @@
   /** The next start downloads the Dust & scratches model (a photo of it has marks): the row's title says so. */
   export let repairDownload = false;
   export let paintRepair: EnhancePanelActions['paintRepair'] = () => {};
+  /** Remove objects: the open photo's areas and the queue's, and the action that paints them. */
+  export let removeFacts: MediaFacts = { marks: 0, marked: 0, photos: 0, open: false };
+  export let paintRemove: EnhancePanelActions['paintRemove'] = () => {};
   export let moreOpen = false;
   /** The video is written in 10-bit: De-flicker and Colour work on 8-bit pictures and are off. */
   export let highDepth = false;
@@ -132,6 +139,7 @@
       (step) =>
         step === STABILISE_STEP ||
         step === REPAIR_STEP ||
+        step === REMOVE_STEP ||
         step === DEREFLECT_STEP ||
         step === LOWLIGHT_STEP ||
         step === TEMPORAL_STEP,
@@ -327,6 +335,9 @@
     if (row.id === STABILISE_STEP && !features.includes(STABILISE_FEATURE)) {
       return 'This engine cannot stabilise. Update LocalSR.';
     }
+    if (row.id === REMOVE_STEP && !features.includes(REMOVE_FEATURE)) {
+      return 'This engine cannot remove objects. Update LocalSR.';
+    }
     if (row.id === REPAIR_STEP && !features.includes(REPAIR_FEATURE)) {
       return 'This engine cannot repair marks. Update LocalSR.';
     }
@@ -336,10 +347,10 @@
     return row.title;
   }
 
-  function paintTitle(facts: MediaFacts, locked: boolean): string {
+  function paintTitle(facts: MediaFacts, locked: boolean, objects = false): string {
     if (locked) return 'Available when the job finishes.';
     if (!facts.open) return 'Open a photo first.';
-    return marksTitle(facts);
+    return objects ? areasTitle(facts) : marksTitle(facts);
   }
 
   function toggleRow(row: FixRow, checked: boolean): void {
@@ -356,17 +367,24 @@
             ? null
             : row.id === TEMPORAL_STEP && row.amount
               ? { step: row.id, params: { [row.amount.param]: row.amount.fallback } }
-              : row.choice
-                ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
-                : row.amount && lowModel
-                  ? lowLightStage(lowModel, row.amount.fallback)
-                  : row.sizes
-                    ? reflectionTick()
-                    : { step: row.id },
+              : row.id === REMOVE_STEP
+                ? { step: row.id, params: { remove_method: 'auto' } }
+                : row.choice
+                  ? { step: row.id, params: { [row.choice.param]: row.choice.fallback } }
+                  : row.amount && lowModel
+                    ? lowLightStage(lowModel, row.amount.fallback)
+                    : row.sizes
+                      ? reflectionTick()
+                      : { step: row.id },
         ),
       });
       // Ticking opens painting on an open photo that has no paint yet.
-      if (row.paints && checked && mediaFacts.open && mediaFacts.marks === 0) paintRepair();
+      if (row.id === REPAIR_STEP && checked && mediaFacts.open && mediaFacts.marks === 0) {
+        paintRepair();
+      }
+      if (row.id === REMOVE_STEP && checked && removeFacts.open && removeFacts.marks === 0) {
+        paintRemove();
+      }
       return;
     }
     const field = SETTING_ROWS[row.id];
@@ -557,15 +575,23 @@
         <span class="fix-tag">{row.tag}</span>
       {/if}
       {#if ticked && row.paints}
+        {@const objects = row.id === REMOVE_STEP}
+        {@const facts = objects ? removeFacts : mediaFacts}
         <button
           type="button"
           class="fix-value"
-          data-paints
-          disabled={settingsLocked || !features.includes(REPAIR_FEATURE) || !mediaFacts.open}
-          title={paintTitle(mediaFacts, settingsLocked)}
-          on:click={paintRepair}
+          data-paints={row.id}
+          disabled={settingsLocked ||
+            !features.includes(objects ? REMOVE_FEATURE : REPAIR_FEATURE) ||
+            !facts.open}
+          title={paintTitle(facts, settingsLocked, objects)}
+          on:click={objects ? paintRemove : paintRepair}
           ><span class="fix-value-text"
-            >{mediaFacts.open ? marksValue(mediaFacts.marks) : 'Paint…'}</span
+            >{facts.open
+              ? objects
+                ? areasValue(facts.marks)
+                : marksValue(facts.marks)
+              : 'Paint…'}</span
           ></button
         >
       {/if}

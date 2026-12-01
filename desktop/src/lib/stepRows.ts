@@ -1,4 +1,4 @@
-import { REPAIR_STEP } from './fixRows';
+import { REMOVE_STEP, REPAIR_STEP } from './fixRows';
 import { optionalStepModel, type PlanStage, servesStep } from './plan';
 import { STEPS } from './steps';
 import type { CatalogModel, StepStageSelection, UiSettings } from './types';
@@ -204,6 +204,15 @@ export function repairModel(
   features: readonly string[],
 ): CatalogModel | undefined {
   const step = STEPS.find((candidate) => candidate.id === REPAIR_STEP);
+  return step ? optionalStepModel(models, step, features) : undefined;
+}
+
+/** The model the GAN fill of Remove objects uses (MI-GAN), when the engine lists it. */
+export function removeFillModel(
+  models: readonly CatalogModel[],
+  features: readonly string[],
+): CatalogModel | undefined {
+  const step = STEPS.find((candidate) => candidate.id === REMOVE_STEP);
   return step ? optionalStepModel(models, step, features) : undefined;
 }
 
