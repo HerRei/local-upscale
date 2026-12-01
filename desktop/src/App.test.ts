@@ -8984,7 +8984,7 @@ describe('video Same size, Fix, and Output resolution', () => {
     expect(sameSizeFixes).toEqual(['Blur', 'JPEG artifacts', 'Noise', 'Colour']);
     await user1.click(screen.getByRole('button', { name: 'About Fix' }));
     expect(screen.getByRole('tooltip').textContent).toBe(
-      'Tick what is wrong with the picture. Each problem gets its own fix at the original size, before the picture is enlarged. Quick picks a fast model for each problem, Best the most careful one. A ticked row names its model; click the name to change it, and LocalSR remembers your choice for that problem. The plan line at the bottom shows the order and lets you change it.',
+      'Tick what is wrong with the picture. Each problem gets its own fix at the original size, before the picture is enlarged. Quick picks a fast model for each problem, Best the most careful one. A ticked row names its model; click the name to choose another one for this job. Pressing Quick or Best again goes back to their models. The plan line at the bottom shows the order and lets you change it.',
     );
 
     // Enlarging uses the same Fix rows.

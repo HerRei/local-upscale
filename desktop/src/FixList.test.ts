@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FixList from './FixList.svelte';
@@ -200,6 +200,20 @@ describe('FixList', () => {
       expect(view.pickFixModel).toHaveBeenCalledTimes(1);
       // Tab goes on to the footer, past the other options.
       expect(items.filter((item) => item.tabIndex === 0)).toHaveLength(1);
+    });
+
+    it('opened by keyboard, the focus starts on the chosen strength above the list', async () => {
+      const user = userEvent.setup();
+      const start = props('image', { fix_stages: [noise], fixes: ['noise'] }, ['fix_strength']);
+      render(FixList, { ...start, presetFixModel: presets, pickFixModel: vi.fn() });
+      screen.getByRole('button', { name: /^RealPLKSR Denoise/ }).focus();
+      await user.keyboard('{Enter}');
+      await waitFor(() => {
+        const focused = document.activeElement as HTMLElement | null;
+        expect(focused?.getAttribute('role')).toBe('radio');
+        expect(focused?.getAttribute('aria-checked')).toBe('true');
+        expect(focused?.closest('.strength-switch')).not.toBeNull();
+      });
     });
 
     it('Colour has no list and reads Open in the library…', async () => {
