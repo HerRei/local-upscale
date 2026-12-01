@@ -1,5 +1,6 @@
 """The video steps and delivery options that were built apart, run together."""
 
+import threading
 from fractions import Fraction
 
 import av
@@ -150,3 +151,49 @@ def test_the_sdr_only_refusal_does_not_depend_on_the_computer_s_ffmpeg(
     with pytest.raises(Exception, match="SDR") as refused:
         run_job(source, tmp_path / f"out.{container}", codec, container)
     assert "not selected" not in str(refused.value)
+
+
+def test_film_grain_is_heavier_in_pq_than_in_sdr_at_the_same_strength():
+    """Why Film grain refuses HDR preservation: the grain is added to the signal, and a signal
+    step is a far bigger step of light in PQ than in the SDR gamma (measured at mid-grey: about
+    twice the relative noise at strength 20, four times at 100), so the same strength would not
+    look the same."""
+    from localsr.core.hdr import hdr_to_linear_nits
+
+    def relative_noise(strength, linear):
+        flat = np.full((128, 128, 3), 0.5, np.float32)
+        grained = add_grain_to_frame(flat, strength=strength, seed=1, frame=0)
+        before, after = linear(flat), linear(grained)
+        return float((after - before).std() / before.mean())
+
+    for strength, at_least in ((20, 1.8), (100, 3.0)):
+        sdr = relative_noise(strength, lambda a: np.clip(a, 0, 1) ** 2.4 * 100)
+        pq = relative_noise(strength, lambda a: hdr_to_linear_nits(a, 16))
+        assert pq > at_least * sdr
+
+
+@pytest.mark.parametrize("transfer", [16, 18])
+def test_a_video_job_refuses_film_grain_with_hdr_preservation(tmp_path, transfer):
+    from test_hdr import make_hdr
+
+    from localsr.core.video_pipeline import VideoFixStage, VideoJobConfig, run_video_job
+
+    config = VideoJobConfig(
+        video_path=str(make_hdr(tmp_path / "hdr.mkv", transfer)),
+        model_path="",
+        output_video_path=str(tmp_path / "out.mkv"),
+        model_info=None,
+        device_str="cpu",
+        precision_str="fp32",
+        tile_size=64,
+        halo=0,
+        safe_memory=False,
+        container="mkv",
+        video_codec="ffv1",
+        output_scale=1,
+        hdr_mode="preserve",
+        postprocess_stages=(VideoFixStage("", None, step_id="grain"),),
+    )
+    with pytest.raises(ValueError, match="Film grain is not yet supported with HDR preservation"):
+        run_video_job(config, object(), threading.Event())  # type: ignore[arg-type]
+    assert not (tmp_path / "out.mkv").exists()

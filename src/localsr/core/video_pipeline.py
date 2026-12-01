@@ -32,7 +32,6 @@ from .frame_interpolation import ORDERS, InterpolationTarget
 from .inference import InferenceEngine
 from .media_codecs import EXTERNAL_OUTPUT_CODECS, validate_output
 from .sdr_to_hdr import SdrToHdr
-from .sharpen_steps import SHARPENING_STEPS
 from .steps import STEPS_BY_ID
 from .tiling import generate_tiles
 from .video_chain import VideoChainContext, build_video_stages, run_video_chain
@@ -404,12 +403,11 @@ def _run_video_job(
             raise ValueError("De-flicker is not yet supported with HDR preservation.")
         if any(stage.step_id == "stabilise" for stage in config.preprocess_stages):
             raise ValueError("Stabilise is not yet supported with HDR preservation.")
-        finishing = [
-            stage for stage in config.postprocess_stages if stage.step_id in SHARPENING_STEPS
-        ]
-        if finishing:
+        # Dehalo, Natural sharpen and Film grain are made for SDR: the grain is added to the
+        # signal, which in PQ is a far larger step of light than in the SDR gamma.
+        if config.postprocess_stages:
             raise ValueError(
-                f"{STEPS_BY_ID[finishing[0].step_id].label} is not yet "
+                f"{STEPS_BY_ID[config.postprocess_stages[0].step_id].label} is not yet "
                 "supported with HDR preservation."
             )
         if any(stage.step_id == "temporal_denoise" for stage in config.preprocess_stages):

@@ -10234,7 +10234,11 @@ fn pq_preservation_refuses_photo_finish_in_video_jobs_and_patches() {
         minimum_protocol_version: 1,
         engine_id: "test".into(),
         engine_version: "1".into(),
-        features: vec!["image_dehalo".into(), "image_sharpen".into()],
+        features: vec![
+            "image_dehalo".into(),
+            "image_sharpen".into(),
+            "film_grain".into(),
+        ],
         model_formats: vec![],
         video_engines: vec![],
     });
@@ -10243,7 +10247,7 @@ fn pq_preservation_refuses_photo_finish_in_video_jobs_and_patches() {
     let mut hdr = video_media();
     hdr.hdr_format = "PQ".into();
     let mut refusals = Vec::new();
-    for step in ["dehalo", "sharpen"] {
+    for step in ["dehalo", "sharpen", "grain"] {
         options.step_stages = vec![crate::types::StepStageSelection {
             step: step.into(),
             ..Default::default()

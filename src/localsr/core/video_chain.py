@@ -815,7 +815,7 @@ def _is_geometry(stage: VideoFixStage) -> bool:
 
 
 def _require_sdr_for_finish(ctx: VideoChainContext) -> VideoStreamStage:
-    """Refuse Dehalo and Natural sharpen on frames that carry preserved PQ/HLG: the decoder
+    """Refuse Dehalo, Natural sharpen and Film grain on frames that carry preserved PQ/HLG: the decoder
     gives SDR frames as RGB8 and preserved PQ/HLG as float. A 10-bit SDR export gives float
     frames too, but they are SDR, and the steps take them."""
 
@@ -824,8 +824,8 @@ def _require_sdr_for_finish(ctx: VideoChainContext) -> VideoStreamStage:
             if ctx.preserve_hdr or (item.frame.rgb.dtype != np.uint8 and not ctx.high_depth_sdr):
                 raise VideoStageError(
                     "decode",
-                    "Dehalo and Natural sharpen are not available with HDR preservation. "
-                    "Choose Convert to SDR or turn off the finish steps.",
+                    "Dehalo, Natural sharpen and Film grain are not available with HDR "
+                    "preservation. Choose Convert to SDR or turn off the finish steps.",
                 )
             yield item
 
@@ -869,7 +869,7 @@ def build_video_stages(ctx: VideoChainContext) -> list[VideoStreamStage]:
     finishing = [
         stage for stage in ctx.config.postprocess_stages if stage.step_id in SHARPENING_STEPS
     ]
-    if finishing:
+    if ctx.config.postprocess_stages:
         stages.append(_require_sdr_for_finish(ctx))
     if ctx.colour_index is None:
         stages.append(lambda s: ctx.prefetch_fn(s, 4))
