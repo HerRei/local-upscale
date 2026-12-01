@@ -99,6 +99,13 @@ export const lettered: Scenario = {
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
 };
 
+/** A ready engine that can restore faces: Faces joins the Finish list, its model still to download. */
+export const faced: Scenario = {
+  ...ready,
+  features: [...FEATURES, 'image_faces', 'stage_params_and_masks', 'patch_preview'],
+  settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
+};
+
 /** A ready engine that can add film grain and preview a part of a photo, at 4×. */
 export const grainy: Scenario = {
   ...ready,

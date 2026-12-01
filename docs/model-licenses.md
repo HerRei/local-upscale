@@ -6,17 +6,36 @@ otherwise it accepts an exact user-supplied file after size and SHA-256 verifica
 
 ## Detector and restoration checkpoints
 
-### YuNet face detector (`yunet_face_detector_2023mar`)
+### Face Landmarker bundle (`face_landmarker_bundle`)
 
-- Exact upstream asset: `face_detection_yunet_2023mar.onnx` from the official
-  [OpenCV Zoo YuNet directory](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet).
-- Size: `232,589` bytes.
-- SHA-256: `8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4`.
-- Code/checkpoint terms: the model directory's
-  [MIT license](https://github.com/opencv/opencv_zoo/blob/main/models/face_detection_yunet/LICENSE)
-  expressly covers every file in that directory. The headless OpenCV runtime is Apache-2.0.
-- Policy: this is a detector, not a selectable restoration model. It is downloaded on first
-  face-aware use through the same HTTPS, size, digest, and atomic-install checks as catalog models.
+Finds and aligns the faces that Faces restores: a BlazeFace short-range detector and the
+478-point face mesh, both inside one zip that is read in place (no extraction, no conversion).
+
+- Exact upstream asset: `face_landmarker.task` from Google's pinned
+  [`float16/1`](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task)
+  path, 3,758,596 bytes, SHA-256 `64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff`.
+  Inside: `face_detector.tflite` (229,746 bytes, SHA-256
+  `b4578f35940bf5a1a655214a1cce5cab13eba73c1297cd78e1a04c2380b0152f`) and
+  `face_landmarks_detector.tflite` (2,553,590 bytes, SHA-256
+  `c7d54204ce0448474c7f3fa9af494787c0965cbdd6f20fc72867e43046bd43d5`); the bundle's blendshape
+  network is not used.
+- Licence: Apache-2.0 on the model cards of the
+  [BlazeFace short-range detector](https://storage.googleapis.com/mediapipe-assets/MediaPipe%20BlazeFace%20Model%20Card%20(Short%20Range).pdf)
+  ("Licensed under Apache License, Version 2.0") and the
+  [Face Mesh V2](https://storage.googleapis.com/mediapipe-assets/Model%20Card%20MediaPipe%20Face%20Mesh%20V2.pdf)
+  mesh, which is the network in the bundle (it lists the 478 points).
+- Training data, as the model cards state it: images captured with smartphone cameras in a
+  mobile AR application, "consented images of people", from a diverse set of front- and back-facing
+  cameras, with 17 geographic subregions evaluated. No third-party face dataset is named.
+- Runtime: OpenCV's `cv2.dnn` reads the two TFLite networks (OpenCV 4.9 and later), which the
+  engine already ships; the pre- and post-processing (anchors, box decoding, the rotated crop, the
+  projection of the mesh) is LocalSR's own implementation of the published contract
+  (`core/faces/landmarks.py`). No MediaPipe wheel is installed.
+- Replaces: the YuNet detector (OpenCV Zoo, MIT) that earlier builds fetched. YuNet's weights are
+  trained on WIDER FACE, whose images are Flickr photographs under non-commercial terms
+  (the dataset card lists CC BY-NC-ND 4.0), so its training-data rights are not clear.
+- Policy: a detector, not a selectable model. It is downloaded on first use through the same
+  HTTPS, size, digest and atomic-install checks as catalog models.
 
 ### PP-OCRv4 text detector (`ppocrv4_text_detector`)
 
@@ -115,13 +134,45 @@ otherwise it accepts an exact user-supplied file after size and SHA-256 verifica
   0.4.2 as `SCUNet` (17.9M parameters), finite 64×64 output at native 1× on CPU. The GAN variant
   was not added: same license and size, but it invents texture and duplicates the slot.
 
+### LocalSR Faces (`localsr_faces_x1`), pilot stand-in
+
+Restores the faces of a photo for the Faces step: each face is aligned to a 512 px square, restored
+and pasted back as the change only. **This entry is the pilot model, not the trained one.** It is
+listed so that the step, its row and its plan ship and can be tested; the release check
+(`scripts/check_beta_readiness.py`, item `hosted-faces-model`) refuses to ship while
+`FACES_MODEL_REVISION` in `src/localsr/core/model_catalog.py` is unset, which it is until the
+trained model is hosted. The file is not hosted anywhere yet.
+
+- File: `faces_a_nafnet32_pilot.safetensors` (pilot A of the training session: NAFNet width 32,
+  17,111,907 parameters, 4,538 training steps), `68,510,412` bytes, SHA-256
+  `d4aa1348f8486cd612095d13a80b4fc14cdcfd6a8522e70ae8257a68123ad711`. The catalog names it
+  `localsr_faces_x1.safetensors`, to be hosted in the folder `faces/` of
+  [`HerRei/localsr-models`](https://huggingface.co/HerRei/localsr-models).
+- Weights: LocalSR's own training run. The licence line is a placeholder, `CC BY 4.0` as for the
+  other LocalSR models; the line for the trained model is set from its card.
+- Training data (pilot): public-domain photographs of long-dead sitters (`pd-v1`) and synthetic
+  faces made with Z-Image-Turbo (Apache-2.0, `synth-v1`); no FFHQ, CelebA or other face dataset
+  with research-only terms, and no face-recognition model. DINOv2 ViT-S/14 (Apache-2.0, trained on
+  LVD-142M) was a training loss only and is not part of the weights.
+- Pilot numbers and pictures: `Notes/070-work/faces/pilot` (metrics, order test, video flicker).
+
+#### Swapping in the trained face model
+
+One commit: host `faces/localsr_faces_x1.safetensors` in `HerRei/localsr-models`; set
+`FACES_MODEL_REVISION` to that commit; in the `localsr_faces_x1` entry of the catalog set
+`size_bytes`, `sha256`, `license_name`, `source_url`, `vram_estimate_mb`, `description` and
+`relative_time`; replace this section with the trained model's card (training data, licence,
+sizes); add the model card and an example picture (`docs/models`, the examples folder); run
+`scripts/export_desktop_catalog.py`; update `THIRD_PARTY_NOTICES.md`; move the window's Faces
+strength default (`ui_default` of the step) to what the blind comparison set.
+
 ### HAT-S Face and HAT-L Face (removed in 0.7.0)
 
 `hat_s_x4_face` and `hat_l_x4_face` were face-tuned HAT checkpoints made by a private fine-tune.
 The HAT code is Apache-2.0, but no independent right to the checkpoints or their training data was
 ever established, so they are no longer in the catalog: not listed, not downloaded, not paired with
 a stock HAT model. A copy a user downloaded earlier stays on disk untouched, and LocalSR ignores
-it. A replacement face model with clear rights is planned; until then the Faces option is absent.
+it. The Faces step uses LocalSR's own face model instead (below); until the trained one is hosted, the catalog lists the pilot as a stand-in that no release ships.
 
 RestoreFormer was considered for this role, but no exact checkpoint with independently verified
 redistribution and training-data terms was established for this release. It is therefore not in the

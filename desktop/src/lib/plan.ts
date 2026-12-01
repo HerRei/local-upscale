@@ -151,7 +151,6 @@ export interface PlanStage {
     | 'deblock'
     | 'restore'
     | 'upscale'
-    | 'face_restore'
     | 'video'
     | 'edit'
     | 'edit_addon'
@@ -332,8 +331,6 @@ export function resolvePlan(
   snapshot: AppSnapshot,
   settings: UiSettings,
   options: {
-    faceModel?: CatalogModel;
-    faceEnabled: boolean;
     usingTemporalVideo: boolean;
     selectedVideoModel?: CatalogVideoModel;
     editModel?: EditModel;
@@ -580,11 +577,6 @@ export function resolvePlan(
     else if (chip) stages.push(missingStage('restore', 'primary', FIX_ROW_LABELS[chip], chip));
   }
 
-  if (options.faceEnabled && options.faceModel && !restoring && !noRestoreModel) {
-    const stage = stageFor('face_restore', 'face', 'Faces', options.faceModel);
-    if (stage) stages.push(stage);
-  }
-
   if (settings.task === 'video' && !options.usingTemporalVideo && settings.deflicker) {
     stages.push({
       kind: 'deflicker',
@@ -779,11 +771,13 @@ export function withKeptBytes(
 }
 
 /**
- * A model that only a step uses (background removal, the Dust & scratches fill, Low light):
+ * A model that only a step uses (background removal, the Dust & scratches fill, Low light, Faces):
  * never an upscaler, a fix or Restore's model. Mirrors `validate_model_for_task` in commands.rs.
  */
 export function isStepModel(model: CatalogModel): boolean {
-  return ['background', 'inpaint', 'lowlight'].some((purpose) => model.purposes.includes(purpose));
+  return ['background', 'inpaint', 'lowlight', 'face_recovery'].some((purpose) =>
+    model.purposes.includes(purpose),
+  );
 }
 
 export function modelsForTask(

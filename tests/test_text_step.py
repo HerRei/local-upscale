@@ -413,6 +413,49 @@ def test_text_alone_after_the_main_model_is_mixed_into_the_output_in_place(
     assert np.all(out[50:70, 60:220] == 10) and np.all(out[170:190, 70:130] == 239)
 
 
+def test_text_keeps_its_in_place_route_when_faces_is_ticked_too(monkeypatch, tmp_path) -> None:
+    """Text (order 1) stays the first step after the main model, Faces (order 2) follows it:
+    the lettering is mixed into the output in place, with no float copy of the picture, and Faces
+    then works on that output."""
+    from localsr.core.steps import STEPS_BY_ID as steps
+    from localsr.worker import image_job
+
+    assert steps["text"].order < steps["faces"].order < steps["dehalo"].order
+    order: list[str] = []
+    real_in_place = image_job.ImageJobRunner._run_text_in_place
+    real_stage = image_job.ImageJobRunner._run_stage
+
+    def in_place(self, pixels, stage, *args, **kwargs):
+        order.append("text in place")
+        return real_in_place(self, pixels, stage, *args, **kwargs)
+
+    def stage_run(self, image, stage, *args, **kwargs):
+        order.append(f"tensor {stage.step_id}")
+        return real_stage(self, image, stage, *args, **kwargs)
+
+    def faces(self, image, stage, *args, **kwargs):
+        order.append("faces model step")
+        return image
+
+    monkeypatch.setattr(image_job.ImageJobRunner, "_run_text_in_place", in_place)
+    monkeypatch.setattr(image_job.ImageJobRunner, "_run_stage", stage_run)
+    monkeypatch.setattr(image_job.ImageJobRunner, "_run_model_step", faces)
+    source = _write(tmp_path, "in.png", _photo())
+    faces_stage = {
+        "kind": "faces",
+        "step": "faces",
+        "model_id": "faces",
+        "model_path": "faces.safetensors",
+        "params": {"strength": 0.7},
+    }
+    # The host sends the stages in registry order (phase, then order): Text, then Faces.
+    done, _ = _run(tmp_path, source, [_stage(), faces_stage], name="both")
+    assert order[0] == "text in place" and "tensor text" not in order
+    assert order.index("faces model step") > order.index("text in place")
+    out = _read(done)
+    assert np.all(out[50:70, 60:220] == 10) and np.all(out[170:190, 70:130] == 239)
+
+
 def test_the_in_place_and_the_tensor_route_give_the_same_picture(monkeypatch, tmp_path) -> None:
     from localsr.worker import image_job
 

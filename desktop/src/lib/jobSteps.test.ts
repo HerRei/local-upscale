@@ -121,7 +121,6 @@ describe('jobSteps', () => {
       selected_model_id: 'span_photo_x4',
     };
     const photoPlan = resolvePlan(snapshot, photoSettings, {
-      faceEnabled: false,
       usingTemporalVideo: false,
     });
     const photoSteps = photoPlan.map((stage) =>
@@ -139,7 +138,6 @@ describe('jobSteps', () => {
       custom_model_path: '/custom/fix.safetensors',
     };
     const restorePlan = resolvePlan(snapshot, restoreSettings, {
-      faceEnabled: false,
       usingTemporalVideo: false,
     });
     const restoreSteps = restorePlan.map((stage) =>

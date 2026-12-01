@@ -370,10 +370,6 @@ pub struct Recipe {
     #[serde(default)]
     pub video_crf: Option<u32>,
     #[serde(default)]
-    pub enable_face_model: Option<bool>,
-    #[serde(default)]
-    pub face_fidelity: Option<u32>,
-    #[serde(default)]
     pub stages: Vec<RecipeStage>,
     // Model-library state captured with the recipe so it re-applies the same
     // Quality/Content/Fix choices, not only the resolved checkpoints.
@@ -601,8 +597,6 @@ pub struct UiSettings {
     pub crash_reports: bool,
     #[serde(default)]
     pub skipped_update_version: String,
-    pub enable_face_model: bool,
-    pub face_fidelity: u32,
     pub enable_live_preview: bool,
     pub low_priority: bool,
     pub allow_unsafe_pickle_model: bool,
@@ -892,8 +886,6 @@ impl Default for UiSettings {
             privacy_choice_made: false,
             crash_reports: true,
             skipped_update_version: String::new(),
-            enable_face_model: false,
-            face_fidelity: steps.param_default_u32("face_restore", "face_fidelity"),
             enable_live_preview: true,
             low_priority: false,
             allow_unsafe_pickle_model: false,
@@ -1701,8 +1693,6 @@ pub struct StartBatchInput {
     pub video_crf: u32,
     #[serde(default = "default_true")]
     pub neural_engine: bool,
-    pub enable_face_model: bool,
-    pub face_fidelity: u32,
     pub enable_live_preview: bool,
     pub allow_unsafe_pickle_model: bool,
     #[serde(default = "default_interpolation")]
@@ -1746,7 +1736,8 @@ mod tests {
             let excluded = model.model_id.contains("dat2")
                 || model.model_id == "birefnet_general"
                 || model.model_id == "migan"
-                || model.model_id == "cidnet_lowlight";
+                || model.model_id == "cidnet_lowlight"
+                || model.model_id == "localsr_faces_x1";
             assert_eq!(model.preset_eligible, !excluded, "{}", model.model_id);
             let mut older = entry.clone();
             older.as_object_mut().unwrap().remove("preset_eligible");

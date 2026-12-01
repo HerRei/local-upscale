@@ -144,8 +144,8 @@ def test_grain_is_a_modelless_step_for_photos_and_video_with_bounded_parameters(
     colour = parameter_for("grain", "colour")
     assert (colour.kind, colour.default) == ("bool", False)
     # grain, temporal denoise, deinterlace, stabilise, remove, repair, reflections, lowlight,
-    # remove_background, dehalo, natural sharpen, sdr_to_hdr and text.
-    assert LIMITS.max_step_stages == 13
+    # remove_background, dehalo, natural sharpen, sdr_to_hdr, text and faces.
+    assert LIMITS.max_step_stages == 14
     # Grain was the one step behind the developer flag until video grain shipped.
     assert not [step.id for step in STEPS_BY_ID.values() if step.dev_only]
 

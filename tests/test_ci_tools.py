@@ -148,7 +148,12 @@ def test_beta_readiness_register_is_valid_and_honest():
     ]
 
 
-def _readiness_root(tmp_path, revision: str, small_revision: str | None = None) -> Path:
+def _readiness_root(
+    tmp_path,
+    revision: str,
+    small_revision: str | None = None,
+    faces_revision: str | None = None,
+) -> Path:
     scripts = tmp_path / "scripts"
     scripts.mkdir(parents=True)
     source = (ROOT / "scripts" / "refresh_edit_catalog.py").read_text(encoding="utf-8")
@@ -160,6 +165,11 @@ def _readiness_root(tmp_path, revision: str, small_revision: str | None = None) 
             line = f'QWEN_SMALL_REVISION = "{small_revision or revision}"'
         lines.append(line)
     (scripts / "refresh_edit_catalog.py").write_text("\n".join(lines), encoding="utf-8")
+    catalog = tmp_path / "src" / "localsr" / "core"
+    catalog.mkdir(parents=True)
+    (catalog / "model_catalog.py").write_text(
+        f'FACES_MODEL_REVISION = "{faces_revision or revision}"\n', encoding="utf-8"
+    )
     return tmp_path
 
 
@@ -169,6 +179,7 @@ def test_release_readiness_blocks_while_the_hosted_files_have_no_revision(tmp_pa
     assert [item.split(":")[0] for item in blockers] == [
         "hosted-windowseat-files",
         "hosted-qwen-small-file",
+        "hosted-faces-model",
     ]
     pinned = _readiness_root(tmp_path / "pinned", "0123456789abcdef0123456789abcdef01234567")
     assert beta_readiness.hosted_file_blockers(pinned) == []
@@ -178,6 +189,24 @@ def test_release_readiness_blocks_while_the_hosted_files_have_no_revision(tmp_pa
     )
     blockers = beta_readiness.hosted_file_blockers(small)
     assert len(blockers) == 1 and blockers[0].startswith("hosted-qwen-small-file:")
+    # So does the Faces model, whose pilot stand-in the catalog lists until the trained one is hosted.
+    faces = _readiness_root(
+        tmp_path / "faces",
+        "0123456789abcdef0123456789abcdef01234567",
+        faces_revision="revision-not-set",
+    )
+    blockers = beta_readiness.hosted_file_blockers(faces)
+    assert len(blockers) == 1 and blockers[0].startswith("hosted-faces-model:")
+
+
+def test_the_real_catalog_lists_the_pilot_face_model_and_the_release_check_refuses_it():
+    from localsr.core.model_catalog import CATALOG_BY_ID, FACES_MODEL_REVISION
+
+    model = CATALOG_BY_ID["localsr_faces_x1"]
+    assert FACES_MODEL_REVISION == "revision-not-set"
+    assert f"/resolve/{FACES_MODEL_REVISION}/" in model.download_url
+    blockers = beta_readiness.hosted_file_blockers(ROOT)
+    assert any(item.startswith("hosted-faces-model:") for item in blockers)
 
 
 def test_optional_labs_do_not_block_an_otherwise_ready_release(tmp_path):

@@ -45,7 +45,7 @@ describe('several fixes in one pass', () => {
       selected_model_id: 'span_photo_x4',
       fix_stages: [blur, { fix: 'jpeg' as const, model_id: 'missing' }, noise],
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     const plan = resolvePlan(snapshot, settings, options);
     expect(plan.map((stage) => [stage.role, stage.fix, stage.kind])).toEqual([
       ['fix', 'blur', 'restore'],
@@ -117,7 +117,7 @@ describe('several fixes in one pass', () => {
         selected_model_id: 'fbcnn_color',
         fix_stages: [jpeg],
       },
-      { faceEnabled: false, usingTemporalVideo: false },
+      { usingTemporalVideo: false },
     );
     expect(pendingDownloads([...plan, ...plan]).bytes).toBe(model.size_bytes);
   });
@@ -158,7 +158,7 @@ describe('several fixes in one pass', () => {
         selected_model_id: 'span_photo_x4',
         fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }],
       },
-      { faceEnabled: false, usingTemporalVideo: false },
+      { usingTemporalVideo: false },
     );
     expect(photoPlan.map((stage) => [stage.role, stage.fix, stage.model?.model_id])).toEqual([
       ['fix', 'colour', 'ddcolor_modelscope'],
@@ -173,7 +173,7 @@ describe('several fixes in one pass', () => {
         selected_model_id: 'span_photo_x4',
         fix_stages: [{ fix: 'colour', model_id: 'ddcolor_modelscope' }],
       },
-      { faceEnabled: false, usingTemporalVideo: false },
+      { usingTemporalVideo: false },
     );
     expect(videoPlan.map((stage) => stage.fix)).toEqual(['colour', undefined]);
   });

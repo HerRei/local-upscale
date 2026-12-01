@@ -51,10 +51,10 @@ infer → encode loop stays unchanged.
 
 ### Detection
 
-YuNet 2023mar runs on each sampled decoded frame **before** inference. The
-detector stays on CPU and therefore does not contend with the inference device. Its exact
-232,589-byte ONNX asset is independently MIT-licensed by the OpenCV Zoo directory and is downloaded
-on first face-aware use with a pinned SHA-256. `opencv-python-headless==4.10.0.84` is isolated in the
+The face detector (first YuNet 2023mar, since 0.7.0 the Apache-2.0 BlazeFace and face mesh of
+Google's Face Landmarker bundle, see `docs/model-licenses.md`) runs on each sampled decoded frame
+**before** inference. The detector stays on CPU and therefore does not contend with the inference
+device. Its pinned asset is downloaded on first face-aware use with a SHA-256. `opencv-python-headless==4.10.0.84` is isolated in the
 `face` dependency extra and packaged in release workers; that version retains macOS 12 and NumPy 1.x
 compatibility for the v0.0.11 cross-build. Video reuses a mask for a bounded number of adjacent
 frames instead of detecting every frame.
@@ -103,4 +103,4 @@ output.
   alongside the face. This will be evaluated empirically once training
   completes.
 - Whether a future detector can improve difficult-angle coverage without a larger or less clearly
-  licensed dependency. YuNet is the deliberately small, verified alpha baseline.
+  licensed dependency. The Face Landmarker bundle is the deliberately small, clearly licensed baseline.

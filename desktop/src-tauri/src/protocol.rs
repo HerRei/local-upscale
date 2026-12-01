@@ -576,7 +576,7 @@ fn default_preview_max_dimension() -> u32 {
     320
 }
 
-fn default_face_fidelity() -> f64 {
+pub(crate) fn default_face_fidelity() -> f64 {
     0.7
 }
 
@@ -646,11 +646,11 @@ mod tests {
         ))
         .unwrap();
 
-        let mut bad_type = samples["image_upscale_fixes_and_face"].clone();
+        let mut bad_type = samples["image_upscale_fixes"].clone();
         bad_type["data"]["tile_size"] = json!("256");
         assert!(!validator.is_valid(&bad_type));
 
-        let mut bad_extra = samples["image_upscale_fixes_and_face"].clone();
+        let mut bad_extra = samples["image_upscale_fixes"].clone();
         bad_extra["data"]["unknown_field"] = json!(true);
         assert!(!validator.is_valid(&bad_extra));
 
@@ -898,7 +898,7 @@ mod tests {
             "../../../tests/fixtures/job_request_samples.json"
         ))
         .unwrap();
-        let mut image_auto = samples["image_upscale_fixes_and_face"].clone();
+        let mut image_auto = samples["image_upscale_fixes"].clone();
         image_auto["data"]["precision"] = json!("auto");
         let parsed: WorkerJobRequest = serde_json::from_value(image_auto).unwrap();
         let wire = serde_json::to_value(&parsed).unwrap();

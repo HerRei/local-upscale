@@ -102,7 +102,6 @@ function stageStepName(
     return INTERPOLATION_BY_LABEL[stage.label] ?? stage.label;
   }
   if (stage.kind === 'audio_denoise') return 'Clean audio';
-  if (stage.kind === 'face_restore') return 'Faces';
   if (stage.kind === 'remove_background') return 'Background';
   if (stage.kind === 'deinterlace') return deinterlaceName(scanChoice(settings), fps);
   if (stage.kind === 'stabilise') return 'Stabilise';

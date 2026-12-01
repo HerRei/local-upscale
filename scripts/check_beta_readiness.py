@@ -32,7 +32,9 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
     """Release blockers that live in the code, not in the register: the Reflections files
     (WindowSeat) are fetched at LOCALSR_MODELS_REVISION and the Qwen Image Edit 2511 Small file at
     QWEN_SMALL_REVISION, each the commit of the upload to HerRei/localsr-models; while one is
-    unset the catalog's URLs for those files point nowhere."""
+    unset the catalog's URLs for those files point nowhere. The same holds for the Faces model
+    (FACES_MODEL_REVISION in src/localsr/core/model_catalog.py): the catalog lists the pilot model
+    as a stand-in until the trained one is hosted, and no release ships with it."""
     path = root / "scripts" / "refresh_edit_catalog.py"
     spec = importlib.util.spec_from_file_location("_readiness_refresh_edit_catalog", path)
     if spec is None or spec.loader is None:
@@ -58,6 +60,16 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
             "hosted-qwen-small-file: QWEN_SMALL_REVISION in scripts/refresh_edit_catalog.py is "
             "unset. Set it to the commit of HerRei/localsr-models that holds "
             "qwen-image-edit-2511/qwen16-M-imat.gguf, then run the script."
+        )
+    catalog = (root / "src" / "localsr" / "core" / "model_catalog.py").read_text(encoding="utf-8")
+    found = re.search(r'^FACES_MODEL_REVISION = (?:"([^"]*)"|(\w+))', catalog, re.MULTILINE)
+    # `FACES_MODEL_REVISION = UNSET_REVISION` (a name, not a commit) is the unset state.
+    if found is None or not re.fullmatch(r"[0-9a-f]{40}", found.group(1) or ""):
+        blockers.append(
+            "hosted-faces-model: FACES_MODEL_REVISION in src/localsr/core/model_catalog.py is "
+            "unset, so the catalog lists the pilot face model as a stand-in. Host the trained "
+            "model as faces/localsr_faces_x1.safetensors in HerRei/localsr-models, set the "
+            "revision to that commit and update the catalog entry (size, SHA-256, licence, card)."
         )
     return blockers
 

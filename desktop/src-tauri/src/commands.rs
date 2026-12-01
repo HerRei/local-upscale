@@ -1778,8 +1778,6 @@ pub(crate) fn delete_recipe_checked(state: &AppState, id: &str) -> AppResult<()>
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct PlanJobOptions {
-    pub face_model_id: Option<String>,
-    pub face_enabled: bool,
     pub using_temporal_video: Option<bool>,
     pub selected_video_model_id: Option<String>,
     pub edit_model_id: Option<String>,
@@ -1821,10 +1819,6 @@ pub(crate) fn plan_job_checked(
         None
     };
 
-    let face_model = options
-        .face_model_id
-        .as_deref()
-        .and_then(|id| catalog.models.iter().find(|model| model.model_id == id));
     let video_id = options
         .selected_video_model_id
         .as_deref()
@@ -1870,8 +1864,6 @@ pub(crate) fn plan_job_checked(
 
     let step_models = crate::editing::step_models_in(&model_root)?;
     let plan_options = crate::job_plan::PlanOptions {
-        face_model,
-        face_enabled: options.face_enabled,
         using_temporal_video,
         selected_video_model,
         edit_model,
@@ -3097,14 +3089,12 @@ fn trial_candidates(
             path,
             preprocess,
             step_models,
-            face_path,
             ..
         } = &selection
         {
             let missing = std::iter::once(path.as_str())
                 .chain(preprocess.iter().map(|stage| stage.path.as_str()))
                 .chain(step_models.iter().map(|model| model.path.as_str()))
-                .chain(face_path.iter().map(String::as_str))
                 .any(|path| !Path::new(path).is_file());
             if missing {
                 return Err(AppError::Validation(format!(
@@ -6018,7 +6008,6 @@ fn validate_settings(settings: &UiSettings) -> AppResult<()> {
         || !steps.param_int_in_range("deflicker", "deflicker_window", settings.deflicker_window)
         || !(0..=51).contains(&settings.video_crf)
         || !(1..=100).contains(&settings.jpeg_quality)
-        || !steps.param_int_in_range("face_restore", "face_fidelity", settings.face_fidelity)
         || !matches!(
             settings.video_target_resolution,
             0 | 256 | 512 | 720 | 1080 | 1440 | 2160
@@ -6432,8 +6421,6 @@ fn validate_start_input(input: &StartBatchInput, external_codecs: bool) -> AppRe
         video_low_memory: input.video_low_memory,
         video_crf: input.video_crf,
         neural_engine: input.neural_engine,
-        enable_face_model: input.enable_face_model,
-        face_fidelity: input.face_fidelity,
         enable_live_preview: input.enable_live_preview,
         allow_unsafe_pickle_model: input.allow_unsafe_pickle_model,
         video_interpolation: input.video_interpolation.clone(),
@@ -6562,8 +6549,6 @@ enum ModelSelection {
         approved_checkpoint_sha256: Option<String>,
         preprocess: Vec<ResolvedImageStage>,
         step_models: Vec<ResolvedStepModel>,
-        face_path: Option<String>,
-        face_model_id: String,
         native_scale: u32,
         skip_upscale: bool,
         interpolation: Option<ResolvedBundle>,
@@ -7035,33 +7020,6 @@ fn resolve_model_selection_with(
         )
     };
 
-    let face_path = if input.enable_face_model && !skip_upscale {
-        let face = selected_model
-            .and_then(|model| {
-                catalog.models.iter().find(|candidate| {
-                    candidate.model_id == model.pair_with
-                        && candidate.purposes.iter().any(|p| p == "face")
-                })
-            })
-            .ok_or_else(|| {
-                AppError::Validation(
-                    "the selected checkpoint has no compatible face companion".into(),
-                )
-            })?;
-        if !face.installed {
-            return Err(AppError::Validation(
-                "import the verified face checkpoint before enabling face-aware processing".into(),
-            ));
-        }
-        if selected_model.is_some_and(|primary| primary.native_scale != face.native_scale) {
-            return Err(AppError::Validation(
-                "the face companion native scale does not match the selected upscaler".into(),
-            ));
-        }
-        face.installed_path.clone()
-    } else {
-        None
-    };
     let steps = crate::steps::registry();
     let mut preprocess = Vec::with_capacity(input.fix_stages.len());
     for selection in &input.fix_stages {
@@ -7162,10 +7120,6 @@ fn resolve_model_selection_with(
         approved_checkpoint_sha256,
         preprocess,
         step_models,
-        face_path,
-        face_model_id: selected_model
-            .map(|model| model.pair_with.clone())
-            .unwrap_or_default(),
         native_scale: if skip_upscale {
             1
         } else {
@@ -7253,6 +7207,15 @@ fn validate_model_for_task(model: &CatalogModel, task: &str) -> AppResult<()> {
             "face checkpoints cannot be used as the primary model".into(),
         ));
     }
+    if model
+        .purposes
+        .iter()
+        .any(|purpose| purpose == "face_recovery")
+    {
+        return Err(AppError::Validation(
+            "the Faces model cannot be used as the primary model".into(),
+        ));
+    }
     match task {
         "upscale" | "video" if model.native_scale <= 1 => Err(AppError::Validation(
             "choose an upscaling model for this task".into(),
@@ -7334,8 +7297,6 @@ fn build_job_request(
             approved_checkpoint_sha256,
             preprocess,
             step_models,
-            face_path,
-            face_model_id,
             native_scale,
             skip_upscale,
             ..
@@ -7383,15 +7344,13 @@ fn build_job_request(
                 .as_ref()
                 .filter(|_| input.task == "upscale")
                 .and_then(crate::target_size::TargetSizeSetting::ppi),
-            face_model_path: face_path.clone(),
-            face_fidelity: f64::from(input.face_fidelity) / 100.0,
+            face_model_path: None,
+            face_fidelity: crate::protocol::default_face_fidelity(),
             stages: Some(image_pipeline_stages(
                 preprocess,
                 step_models,
                 model_id,
                 path,
-                face_path.as_deref(),
-                face_model_id,
                 *skip_upscale,
                 input,
             )),
@@ -7404,8 +7363,6 @@ fn build_job_request(
             approved_checkpoint_sha256,
             preprocess,
             step_models,
-            face_path,
-            face_model_id,
             native_scale,
             skip_upscale,
             interpolation,
@@ -7459,8 +7416,8 @@ fn build_job_request(
                 keyframe_interval: None,
                 start_frame: section_frames(input.video_range).0,
                 end_frame: section_frames(input.video_range).1,
-                face_model_path: face_path.clone(),
-                face_fidelity: Some(f64::from(input.face_fidelity) / 100.0),
+                face_model_path: None,
+                face_fidelity: None,
                 deflicker: if temporal_at_1x {
                     false
                 } else {
@@ -7480,8 +7437,6 @@ fn build_job_request(
                     step_models,
                     model_id,
                     path,
-                    face_path.as_deref(),
-                    face_model_id,
                     *skip_upscale,
                     input,
                 )),
@@ -7595,12 +7550,10 @@ fn image_pipeline_stages(
     step_models: &[ResolvedStepModel],
     model_id: &str,
     model_path: &str,
-    face_path: Option<&str>,
-    face_model_id: &str,
     skip_upscale: bool,
     input: &StartBatchInput,
 ) -> Vec<crate::protocol::PipelineStageRequest> {
-    use crate::protocol::{PipelineStageRequest, StageExecution};
+    use crate::protocol::PipelineStageRequest;
     use crate::steps::StepPlacement;
 
     let steps = crate::steps::registry();
@@ -7678,16 +7631,6 @@ fn image_pipeline_stages(
         mask_path: primary_selection.and_then(|stage| stage.mask_path.clone()),
         ..Default::default()
     });
-    if let Some(path) = face_path {
-        stages.push(PipelineStageRequest {
-            kind: Some("face_restore".to_owned()),
-            model_id: Some(face_model_id.to_owned()),
-            model_path: Some(path.to_owned()),
-            fidelity: Some(f64::from(input.face_fidelity) / 100.0),
-            execution: Some(StageExecution::FusedWithUpscale),
-            ..Default::default()
-        });
-    }
     stages.extend(step_stages(StepPlacement::AfterPrimary));
     stages
 }
@@ -7704,7 +7647,7 @@ pub(crate) struct PatchPlan {
 
 /// The plan of a preview patch: validated as Start validates it, without the output
 /// checks, and resolved to the same stages `build_job_request` sends for `media`.
-/// Dehalo, Natural sharpen and Film grain work on SDR pictures: an HDR clip whose HDR is to be
+/// Faces, Dehalo, Natural sharpen and Film grain work on SDR pictures: an HDR clip whose HDR is to be
 /// kept is refused for them, whatever the size (a Same size job without a model would otherwise be
 /// rewritten to tone mapping and save an SDR file the user did not ask for). Job and patch
 /// share this check.
@@ -7712,13 +7655,15 @@ fn refuse_finish_steps_on_preserved_hdr(
     input: &StartBatchInput,
     media: &crate::types::MediaItem,
 ) -> AppResult<()> {
-    let finishing = input
-        .step_stages
-        .iter()
-        .any(|selection| matches!(selection.step.as_str(), "dehalo" | "sharpen" | "grain"));
+    let finishing = input.step_stages.iter().any(|selection| {
+        matches!(
+            selection.step.as_str(),
+            "faces" | "dehalo" | "sharpen" | "grain"
+        )
+    });
     if finishing && input.video_hdr_mode == "preserve" && !media.hdr_format.is_empty() {
         return Err(AppError::Validation(format!(
-            "Dehalo, Natural sharpen and Film grain are not available with HDR preservation. Choose Convert to SDR for {}, or turn off the finish steps.",
+            "Faces, Dehalo, Natural sharpen and Film grain are not available with HDR preservation. Choose Convert to SDR for {}, or turn off the finish steps.",
             media.name
         )));
     }
@@ -7777,8 +7722,6 @@ pub(crate) fn patch_plan(
         path,
         preprocess,
         step_models,
-        face_path,
-        face_model_id,
         native_scale,
         skip_upscale,
         ..
@@ -7803,8 +7746,6 @@ pub(crate) fn patch_plan(
             step_models,
             model_id,
             path,
-            face_path.as_deref(),
-            face_model_id,
             *skip_upscale,
             &input,
         ),

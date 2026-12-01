@@ -56,6 +56,18 @@
   from the command line.
 - **RAW photos keep their date and author.** A CR3, ARW, RAF, ORF or RW2 photo now keeps its
   date, author and copyright in every output format, as a DNG always did; they were lost before.
+- **A clearly licensed face detector.** The face detector earlier builds downloaded on first use
+  (YuNet) was trained on a dataset with non-commercial terms. It is replaced by Google's
+  BlazeFace detector and 478-point face mesh (Apache-2.0, trained on consented smartphone images,
+  3.8 MB), read with the OpenCV that LocalSR already ships. It finds faces down to about 40 px
+  across, follows them from frame to frame in a video, and gives the five points a face is
+  aligned by. The Faces step that uses it (a photo or video step after the main model, with a
+  strength) runs with LocalSR's own face model. Until the trained model is hosted the catalog
+  lists the pilot model as a stand-in, and the release check refuses to ship it.
+- **The old Faces option is gone.** The face companion of an upscaler (a switch and a fidelity
+  stored in the settings and in recipes) is no longer offered: settings and recipes saved with it
+  load and run without it. Faces is now a row of the Finish list, with a strength, a Labs tag and
+  the face model named in its popover (3.8 MB face detector with the first job, not for HDR video).
 - **Preview on your photo.** Under the viewer's header, Preview shows what the ticked
   fixes and the upscale will do on a square of the open photo, before you start. The
   square sits over the photo with a tab above it: one chip for Original and one for each

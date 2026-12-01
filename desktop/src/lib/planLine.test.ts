@@ -100,14 +100,13 @@ describe('planLine', () => {
     ).toEqual(['Fix']);
   });
 
-  it('formats edit, deflicker, interpolate targets, audio_denoise, face_restore, and unknown kinds', () => {
+  it('formats edit, deflicker, interpolate targets, audio_denoise, and unknown kinds', () => {
     expect(
       planLine(
         [
           stage({ kind: 'audio_denoise', role: 'audio_denoise', label: 'Clean up audio' }),
           stage({ kind: 'edit', role: 'primary', label: 'Edit' }),
           stage({ kind: 'deflicker', role: 'step', label: 'De-flicker' }),
-          stage({ kind: 'face_restore', role: 'face', label: 'Faces' }),
           stage({
             kind: 'future_step' as PlanStage['kind'],
             role: 'step',
@@ -117,7 +116,7 @@ describe('planLine', () => {
         baseSettings,
         video,
       ),
-    ).toEqual(['Clean audio', 'Edit', 'De-flicker', 'Faces', 'Future step']);
+    ).toEqual(['Clean audio', 'Edit', 'De-flicker', 'Future step']);
 
     for (const [target, expected] of [
       ['x2', '2× frames'],

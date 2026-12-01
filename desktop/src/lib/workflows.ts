@@ -59,7 +59,6 @@ export function workflowSettings(
     content,
     fix_stages,
     fixes: workflow.fixes,
-    enable_face_model: false,
   };
   if (workflow.output_scale === 1) {
     // Same size is Restore, and its model is the last fix (`setSize` makes the same task).
@@ -98,7 +97,6 @@ export function workflowMatches(
     (settings.quality || 'custom') === patch.quality &&
     settings.selected_model_id === patch.selected_model_id &&
     settings.output_scale === patch.output_scale &&
-    !settings.enable_face_model &&
     sameFixStages(settings.fix_stages, patch.fix_stages ?? [])
   );
 }
@@ -109,7 +107,7 @@ function workflowStages(
   settings: UiSettings,
 ): { stages: PlanStage[]; ui: UiSettings } {
   const ui = { ...settings, ...workflowSettings(workflow, snapshot, settings) } as UiSettings;
-  const stages = resolvePlan(snapshot, ui, { faceEnabled: false, usingTemporalVideo: false });
+  const stages = resolvePlan(snapshot, ui, { usingTemporalVideo: false });
   return { stages, ui };
 }
 
@@ -172,8 +170,6 @@ export function workflowRecipe(
     output_bit_depth: merged.output_bit_depth ?? 8,
     preserve_metadata: merged.preserve_metadata,
     jpeg_quality: merged.jpeg_quality,
-    enable_face_model: false,
-    face_fidelity: merged.face_fidelity,
     quality: workflow.quality,
     content: workflow.content,
     fixes: [...workflow.fixes],

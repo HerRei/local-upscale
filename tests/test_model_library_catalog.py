@@ -30,6 +30,9 @@ def test_every_catalog_model_has_a_role_and_a_stage() -> None:
         if ModelPurpose.LOWLIGHT in model.purposes:
             assert model.stage_kind == "lowlight" and not model.fixes and not model.content
             continue
+        if ModelPurpose.FACE_RECOVERY in model.purposes:
+            assert model.stage_kind == "face_recovery" and not model.fixes and not model.content
+            continue
         assert model.stage_kind in {"upscale", "deblock", "restore", "face_restore"}, model.model_id
         if model.native_scale > 1:
             assert model.stage_kind in {"upscale", "face_restore"}
@@ -80,6 +83,7 @@ def test_rights_status_is_separate_from_support_tier() -> None:
             "background",
             "inpaint",
             "lowlight",
+            "face_recovery",
         }
         assert set(entry["fixes"]) <= {"noise", "jpeg", "blur", "colour"}
         assert set(entry["content"]) <= {"photo", "illustration", "face"}

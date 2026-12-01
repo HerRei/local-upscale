@@ -77,8 +77,6 @@ export function demoSnapshot(): AppSnapshot {
       check_updates_at_launch: true,
       privacy_choice_made: true,
       crash_reports: false,
-      enable_face_model: false,
-      face_fidelity: 70,
       enable_live_preview: true,
       low_priority: false,
       allow_unsafe_pickle_model: false,

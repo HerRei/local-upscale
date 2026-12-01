@@ -15,6 +15,7 @@ import {
   grainy,
   kandinsky,
   dusty,
+  faced,
   kandinskyMid,
   lettered,
   noisyClip,
@@ -150,6 +151,21 @@ test.describe('screens @visual', () => {
     await page.getByRole('checkbox', { name: 'Natural sharpen', exact: true }).check();
     await expect(page.locator('.foot-plan')).toContainText('Natural sharpen');
     await shoot(page, 'panel-finish');
+  });
+
+  test('the Finish list with Faces ticked and its popover open', async ({ page }) => {
+    await openApp(page, faced);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More \(/ }).click();
+    await page.getByRole('checkbox', { name: 'Faces', exact: true }).check();
+    // The model's 69 MB is still to download (the plan's size); the detector comes with the first job.
+    await expect(page.getByRole('button', { name: /^Faces options/ })).toContainText('70% · 69 MB');
+    await shoot(page, 'panel-finish-faces');
+    await page.getByRole('button', { name: /^Faces options/ }).click();
+    await expect(page.getByRole('slider', { name: 'Strength' })).toBeVisible();
+    await expect(page.getByText('LocalSR Faces')).toBeVisible();
+    await shoot(page, 'panel-finish-faces-popover');
   });
 
   test('the Film grain popover open', async ({ page }) => {
@@ -947,6 +963,55 @@ test.describe('screens @visual', () => {
     await page.getByRole('button', { name: 'Browse recipes…' }).click();
     await page.getByRole('dialog', { name: 'Recipes' }).locator('.row').first().click();
     await shoot(page, 'recipes-library');
+  });
+
+  test('Recipes library with a recipe saved with the old Faces step', async ({ page }) => {
+    await openApp(page, {
+      ...ready,
+      recipes: [
+        {
+          ...recipeFixture,
+          id: 'p',
+          name: 'Portraits',
+          fixes: ['noise', 'faces'],
+          enable_face_model: true,
+          face_fidelity: 70,
+          stages: [
+            { kind: 'restore', model_id: 'scunet_color_real_psnr', fix: 'noise' },
+            { kind: 'upscale', model_id: 'span_photo_x4' },
+            { kind: 'face_restore', model_id: 'a_face_model', fidelity: 0.7 },
+          ],
+        },
+      ],
+      installed: [...(ready.installed ?? []), 'span_photo_x4'],
+      settings: { ...ready.settings, recipe_pins: ['p'] },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Recipes', exact: true }).click();
+    await page.getByRole('button', { name: 'Browse recipes…' }).click();
+    const sheet = page.getByRole('dialog', { name: 'Recipes' });
+    await sheet.locator('.row').first().click();
+    // The recipe runs without the old Faces step: nothing in its plan names it.
+    await expect(sheet).toContainText('Portraits');
+    await expect(sheet.getByText('Faces', { exact: true })).toHaveCount(0);
+    await shoot(page, 'recipes-old-faces');
+  });
+
+  test('stored settings with the old Faces chip load without it', async ({ page }) => {
+    await openApp(page, {
+      ...ready,
+      settings: {
+        ...ready.settings,
+        fixes: ['noise', 'faces'],
+        enable_face_model: true,
+        face_fidelity: 70,
+      },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await expect(page.getByRole('checkbox', { name: 'Faces', exact: true })).toHaveCount(0);
+    await expect(page.locator('.foot-plan')).not.toContainText('Faces');
+    await shoot(page, 'panel-old-faces-settings');
   });
 
   test('Recipes library with a workflow card', async ({ page }) => {

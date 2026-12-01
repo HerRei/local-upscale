@@ -319,8 +319,6 @@ const planFetch = vi.hoisted(() => ({
         snapshot: AppSnapshot,
         settings: UiSettings,
         options?: {
-          face_model_id?: string | null;
-          face_enabled?: boolean;
           using_temporal_video?: boolean | null;
           selected_video_model_id?: string | null;
           edit_model_id?: string | null;
@@ -340,9 +338,6 @@ vi.mock('./lib/jobPlanClient', async (importOriginal) => {
     settings,
     options = {},
   ) => {
-    const faceModel = options.face_model_id
-      ? snapshot.catalog.models.find((model) => model.model_id === options.face_model_id)
-      : undefined;
     const videoId = options.selected_video_model_id ?? settings.selected_video_model_id;
     const selectedVideoModel = snapshot.catalog.video_models.find(
       (model) => model.model_id === videoId,
@@ -363,8 +358,6 @@ vi.mock('./lib/jobPlanClient', async (importOriginal) => {
         !isRestoreTask(settings) &&
         settings.selected_video_model_id !== 'frame_by_frame');
     return resolvePlan(snapshot, settings, {
-      faceModel,
-      faceEnabled: Boolean(options.face_enabled),
       usingTemporalVideo,
       selectedVideoModel,
       editModel,
@@ -2875,7 +2868,6 @@ describe('LocalSR desktop interface', () => {
         fixes: [],
         deflicker,
         video_interpolation: 'x2',
-        enable_face_model: false,
       });
       const user = await mountWith(snapshot);
       await pickUpscalerInLibrary(user, /^SeedVR2-3B — Labs/);
@@ -2889,7 +2881,6 @@ describe('LocalSR desktop interface', () => {
           selected_video_model_id: 'frame_by_frame',
           deflicker,
           video_interpolation: 'x2',
-          enable_face_model: false,
         }),
       );
       await user.click(screen.getByRole('button', { name: /^Quick/ }));
@@ -5816,7 +5807,7 @@ describe('LocalSR desktop interface', () => {
     await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
-        expect.objectContaining({ selected_model_id: 'hat_s_x4', enable_face_model: false }),
+        expect.objectContaining({ selected_model_id: 'hat_s_x4' }),
       ),
     );
     expect(screen.queryByRole('button', { name: 'Faces' })).toBeNull();
@@ -6737,21 +6728,17 @@ describe('Several fixes in one pass', () => {
       selected_model_id: 'hat_l_x4_imagenet',
       preset_pins: { 'upscale/photo/best': 'hat_l_x4_imagenet' },
       fixes: ['faces'],
-      enable_face_model: true,
     });
     const user = await mountWith(snapshot);
-    await waitFor(() => expect(lastSaved()).toMatchObject({ enable_face_model: false, fixes: [] }));
+    await waitFor(() => expect(lastSaved()).toMatchObject({ fixes: [] }));
     expect(screen.queryByRole('checkbox', { name: 'Faces' })).toBeNull();
     await user.click(screen.getByRole('radio', { name: 'Same size' }));
     await user.click(screen.getByRole('checkbox', { name: 'Noise' }));
-    await waitFor(() =>
-      expect(lastSaved()).toMatchObject({ enable_face_model: false, fixes: ['noise'] }),
-    );
+    await waitFor(() => expect(lastSaved()).toMatchObject({ fixes: ['noise'] }));
     await user.click(screen.getByRole('radio', { name: '4×' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         task: 'upscale',
-        enable_face_model: false,
         fixes: ['noise'],
       }),
     );
@@ -9057,7 +9044,6 @@ describe('video Same size, Fix, and Output resolution', () => {
       selected_model_id: 'span_photo_x4',
       fixes: ['blur', 'faces'],
       fix_stages: [{ fix: 'blur', model_id: 'nafnet_gopro_deblur' }],
-      enable_face_model: true,
     });
     const user1 = await mountWith(photo1x);
     await waitFor(() =>
@@ -9066,7 +9052,6 @@ describe('video Same size, Fix, and Output resolution', () => {
         output_scale: 1,
         selected_model_id: 'nafnet_gopro_deblur',
         fixes: ['blur'],
-        enable_face_model: false,
       }),
     );
     expect(screen.getByRole('radio', { name: 'Same size' }).getAttribute('aria-checked')).toBe(
@@ -11206,7 +11191,7 @@ describe('host job plan client in App', () => {
     const nextStages = await baseImpl(
       snapshot,
       { ...snapshot.settings, output_scale: 2 },
-      { face_enabled: false, has_audio: false },
+      { has_audio: false },
     );
     resolveNext(nextStages);
 
@@ -11758,7 +11743,6 @@ describe('Enhance panel foot', () => {
     expect(within(foot).getByText('Working out the plan…')).toBeTruthy();
 
     const firstStages = await baseImpl(snapshot, snapshot.settings, {
-      face_enabled: false,
       has_audio: false,
     });
     resolveFirst(firstStages);
@@ -11793,7 +11777,7 @@ describe('Enhance panel foot', () => {
         fixes: ['noise'],
         fix_stages: [{ fix: 'noise', model_id: 'nafnet_sidd_width64' }],
       },
-      { face_enabled: false, has_audio: false },
+      { has_audio: false },
     );
     resolveSecond(secondStages);
     await waitFor(() => expect(within(foot).getByText('Noise → Upscale 4×')).toBeTruthy());

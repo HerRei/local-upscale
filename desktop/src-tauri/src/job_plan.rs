@@ -76,8 +76,6 @@ pub struct PlanStage {
 
 #[derive(Clone, Debug, Default)]
 pub struct PlanOptions<'a> {
-    pub face_model: Option<&'a CatalogModel>,
-    pub face_enabled: bool,
     pub using_temporal_video: bool,
     pub selected_video_model: Option<&'a CatalogVideoModel>,
     pub edit_model: Option<&'a EditModel>,
@@ -855,20 +853,6 @@ pub fn resolve_plan(
         }
     }
 
-    if options.face_enabled && options.face_model.is_some() && !restoring && !no_restore_model {
-        if let Some(stage) = stage_for(
-            catalog,
-            settings,
-            "face_restore",
-            "face",
-            "Faces",
-            options.face_model,
-            None,
-        ) {
-            stages.push(stage);
-        }
-    }
-
     if settings.task == "video" && !options.using_temporal_video && settings.deflicker {
         stages.push(PlanStage {
             kind: "deflicker".into(),
@@ -1079,8 +1063,6 @@ pub fn build_start_input(
         video_target_resolution: settings.video_target_resolution,
         video_low_memory: settings.video_low_memory,
         video_crf: settings.video_crf,
-        enable_face_model: false,
-        face_fidelity: settings.face_fidelity,
         enable_live_preview: settings.enable_live_preview,
         allow_unsafe_pickle_model: settings.allow_unsafe_pickle_model,
         video_interpolation: if settings.task == "video" && !using_temporal_video {
@@ -1146,8 +1128,6 @@ mod tests {
 
     #[derive(Deserialize)]
     struct ParityCaseOptions {
-        face_model_id: Option<String>,
-        face_enabled: bool,
         using_temporal_video: bool,
         selected_video_model_id: Option<String>,
         edit_model_id: Option<String>,
@@ -1226,11 +1206,6 @@ mod tests {
                 .into_iter()
                 .partition(|model| model.kind.is_some());
 
-            let face_model = case
-                .options
-                .face_model_id
-                .as_deref()
-                .and_then(|id| catalog.models.iter().find(|m| m.model_id == id));
             let selected_video_model = case
                 .options
                 .selected_video_model_id
@@ -1248,8 +1223,6 @@ mod tests {
                 .and_then(|id| edit_addons.iter().find(|m| m.model_id == id));
 
             let options = PlanOptions {
-                face_model,
-                face_enabled: case.options.face_enabled,
                 using_temporal_video: case.options.using_temporal_video,
                 selected_video_model,
                 edit_model,
@@ -1966,19 +1939,6 @@ mod tests {
             step: "tool_from_a_newer_version".into(),
             ..StepStageSelection::default()
         };
-        // The bundled catalog lists no face checkpoint, so a stand-in carries the Faces stage.
-        let face = &{
-            let mut face = catalog
-                .models
-                .iter()
-                .find(|model| model.model_id == "span_photo_x4")
-                .unwrap()
-                .clone();
-            face.model_id = "test_face_l_x4".into();
-            face.purposes = vec!["face".into(), "photo".into()];
-            face.automated_download_allowed = false;
-            face
-        };
         let photo = UiSettings {
             task: "upscale".into(),
             selected_model_id: "span_photo_x4".into(),
@@ -1997,18 +1957,12 @@ mod tests {
             batch_mode: false,
             recipe_name: "",
         };
-        let with_face = PlanOptions {
-            face_model: Some(face),
-            face_enabled: true,
-            ..PlanOptions::default()
-        };
-
         let plan = plan_job(
             &catalog,
             steps,
             &capabilities,
             &photo,
-            &with_face,
+            &PlanOptions::default(),
             &request("upscale"),
         );
         assert_eq!(
@@ -2016,10 +1970,10 @@ mod tests {
                 .iter()
                 .map(|stage| stage.kind.as_str())
                 .collect::<Vec<_>>(),
-            vec!["restore", "upscale", "face_restore", "grain"]
+            vec!["restore", "upscale", "grain"]
         );
         assert_eq!(
-            plan.stages[3],
+            plan.stages[2],
             PlanStage {
                 kind: "grain".into(),
                 role: "step".into(),

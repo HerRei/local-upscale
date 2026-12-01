@@ -1757,7 +1757,6 @@
   let planErrorRecorded = false;
   $: if (!booting) {
     planClient.request(snapshot, settings, {
-      face_enabled: false,
       has_audio: audioHasSource,
       masked_steps: openMaskedSteps,
       // Only a target size is worked out from the photos: the plan is not asked again for another photo.
@@ -2600,10 +2599,6 @@
       patch.fixes = cleanFixes;
       changed = true;
     }
-    if (current.enable_face_model) {
-      patch.enable_face_model = false;
-      changed = true;
-    }
 
     const videoUpscale1x =
       current.task === 'video' &&
@@ -2620,7 +2615,6 @@
     if (photoUpscale1x) {
       patch.task = 'denoise';
       patch.output_scale = 1;
-      patch.enable_face_model = false;
       const stages = current.fix_stages.map((selection) => {
         const own = byId(selection.model_id);
         if (own && fitsFix(own, selection.fix)) return selection;
@@ -2658,7 +2652,6 @@
       patch.video_task = 'denoise';
       patch.selected_video_model_id = 'frame_by_frame';
       patch.output_scale = 1;
-      patch.enable_face_model = false;
       const stages = current.fix_stages.map((selection) => {
         const own = byId(selection.model_id);
         if (own && fitsFix(own, selection.fix)) return selection;
@@ -2815,7 +2808,6 @@
       }
       if (task === 'video') patchSettings.selected_video_model_id = 'frame_by_frame';
       patchSettings.output_scale = 1;
-      patchSettings.enable_face_model = false;
     } else {
       const primary = keepPrimary
         ? undefined
@@ -2836,7 +2828,6 @@
         patchSettings.halo = primary.recommended_halo;
         patchSettings.safe_memory = quality === 'best' ? current.safe_memory : false;
       }
-      patchSettings.enable_face_model = false;
     }
     updateSettings(patchSettings);
     termsAccepted = {};
@@ -3503,7 +3494,7 @@
     if (task !== 'video') lastImageTask = task;
     if (task === 'edit') {
       // Editing leaves the upscale and restore setup untouched for when you switch back.
-      updateSettings({ task, enable_face_model: false });
+      updateSettings({ task });
       termsAccepted = {};
       ensureEditModel();
       return;
@@ -3561,7 +3552,6 @@
         : keptBundle
           ? Math.min(4, Math.max(1, settings.output_scale))
           : Math.min(kept?.native_scale ?? 4, Math.max(2, targetScale)),
-      enable_face_model: false,
     });
     termsAccepted = {};
     if (!keptId) {
@@ -4138,7 +4128,6 @@
       custom_model_path: path,
       custom_models: models,
       allow_unsafe_pickle_model: false,
-      enable_face_model: false,
       quality: 'custom',
       ...(restoring ? { fix_stages: [], fixes: [] } : {}),
     });
@@ -4171,7 +4160,6 @@
       selected_video_model_id: model.model_id,
       quality: 'custom',
       output_scale: Math.min(4, Math.max(2, settings.output_scale)),
-      enable_face_model: false,
     });
     termsAccepted = {};
     libraryOpen = false;
@@ -4184,7 +4172,6 @@
       selected_model_id: model.model_id,
       task: 'upscale',
       quality: 'custom',
-      enable_face_model: false,
       allow_unsafe_pickle_model: false,
       output_scale: restoring ? 1 : Math.min(4, Math.max(1, settings.output_scale)),
     });
@@ -4210,7 +4197,6 @@
           halo: model.recommended_halo,
           output_scale: 1,
           allow_unsafe_pickle_model: false,
-          enable_face_model: false,
           quality: 'custom',
         });
         termsAccepted = {};
@@ -4230,7 +4216,6 @@
       // As the presets do: some models need a wider overlap between tiles.
       halo: model ? model.recommended_halo : settings.halo,
       allow_unsafe_pickle_model: false,
-      enable_face_model: false,
       quality: 'custom',
     });
     termsAccepted = {};
@@ -5761,8 +5746,6 @@
       video_target_resolution: settings.video_target_resolution ?? 0,
       video_low_memory: settings.video_low_memory ?? true,
       video_crf: settings.video_crf,
-      enable_face_model: false,
-      face_fidelity: settings.face_fidelity,
       video_interpolation: settings.video_interpolation ?? 'off',
       video_interpolation_order: settings.video_interpolation_order ?? 'after_upscale',
       video_slow_motion: slowMotionApplies(settings, usingTemporalVideo),

@@ -94,9 +94,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Noise \u00b7 RealPLKSR Denoise",
-      "notes": [
-        "reduced to 2736 \u00d7 1824 px by us"
-      ],
+      "notes": ["reduced to 2736 \u00d7 1824 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 55.2
     }
@@ -128,9 +126,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Noise \u00b7 NAFNet SIDD Width64",
-      "notes": [
-        "reduced to 2736 \u00d7 1824 px by us"
-      ],
+      "notes": ["reduced to 2736 \u00d7 1824 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 14.2
     }
@@ -400,10 +396,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 JPEG artifacts \u00b7 FBCNN Color",
-      "notes": [
-        "reduced to 1000 \u00d7 750 px by us",
-        "saved at JPEG quality 20 by us"
-      ],
+      "notes": ["reduced to 1000 \u00d7 750 px by us", "saved at JPEG quality 20 by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 32.1
     }
@@ -435,10 +428,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Blur \u00b7 NAFNet GoPro Deblur",
-      "notes": [
-        "reduced to 1300 \u00d7 975 px by us",
-        "the camera shake is in the source photo"
-      ],
+      "notes": ["reduced to 1300 \u00d7 975 px by us", "the camera shake is in the source photo"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 87.4
     }
@@ -572,9 +562,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Noise \u00b7 SCUNet Color",
-      "notes": [
-        "reduced to 2736 \u00d7 1824 px by us"
-      ],
+      "notes": ["reduced to 2736 \u00d7 1824 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 41.9
     }
@@ -682,9 +670,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Colour \u00b7 DDColor",
-      "notes": [
-        "reduced to 1300 \u00d7 860 px by us"
-      ],
+      "notes": ["reduced to 1300 \u00d7 860 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 14.3
     }
@@ -722,9 +708,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Remove background \u00b7 BiRefNet",
-      "notes": [
-        "reduced to 1264 \u00d7 833 px by us"
-      ],
+      "notes": ["reduced to 1264 \u00d7 833 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 25.3
     }
@@ -756,10 +740,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Dust & scratches \u00b7 MI-GAN",
-      "notes": [
-        "reduced to 1147 \u00d7 860 px by us",
-        "marks drawn and painted over by us"
-      ],
+      "notes": ["reduced to 1147 \u00d7 860 px by us", "marks drawn and painted over by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 2.2
     }
@@ -797,9 +778,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Low light \u00b7 HVI-CIDNet \u00b7 strength 50 %",
-      "notes": [
-        "reduced to 1224 \u00d7 816 px by us"
-      ],
+      "notes": ["reduced to 1224 \u00d7 816 px by us"],
       "device": "Apple M1 Pro (mps)",
       "seconds": 6.8
     }
@@ -1039,9 +1018,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q2_K \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "qwen_edit_2511_q2_k",
@@ -1075,9 +1052,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q3_K_S \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "qwen_edit_2511_q3_k_s",
@@ -1111,9 +1086,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Q4_K_M \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 40 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "qwen_edit_2511_q4_k_m",
@@ -1147,9 +1120,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 FLUX.2 klein 4B \u00b7 Q4_0 \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "flux2_klein_4b_q4_0",
@@ -1183,9 +1154,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 FLUX.2 klein 4B \u00b7 Q8_0 \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "flux2_klein_4b_q8_0",
@@ -1219,9 +1188,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 Mage-Flow-Edit-Turbo \u00b7 Q6_K \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "mage_flow_edit_turbo_q6_k",
@@ -1255,9 +1222,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Edit \u00b7 Qwen Image Edit 2511 \u00b7 Lightning 4-step with Qwen Image Edit 2511 \u00b7 Q4_K_M \u00b7 \u201cColour\u201d prompt \u00b7 768 px \u00b7 4 steps \u00b7 seed 42",
-      "notes": [
-        "reduced to 1024 \u00d7 640 px by us"
-      ],
+      "notes": ["reduced to 1024 \u00d7 640 px by us"],
       "prompt_title": "Colour",
       "prompt": "Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.",
       "base_model_id": "qwen_edit_2511_q4_k_m",
@@ -1298,9 +1263,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q4",
-      "notes": [
-        "reduced to 1224 \u00d7 963 px by us"
-      ],
+      "notes": ["reduced to 1224 \u00d7 963 px by us"],
       "device": "AMD Radeon Graphics (cuda:0)",
       "seconds": 57.5
     }
@@ -1338,9 +1301,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q3",
-      "notes": [
-        "reduced to 1224 \u00d7 963 px by us"
-      ],
+      "notes": ["reduced to 1224 \u00d7 963 px by us"],
       "device": "AMD Radeon Graphics (cuda:0)",
       "seconds": 52.2
     }
@@ -1378,9 +1339,7 @@
     "made": {
       "app": "0.7.0",
       "settings": "Same size \u00b7 Reflections \u00b7 WindowSeat \u00b7 Q2",
-      "notes": [
-        "reduced to 1224 \u00d7 963 px by us"
-      ],
+      "notes": ["reduced to 1224 \u00d7 963 px by us"],
       "device": "AMD Radeon Graphics (cuda:0)",
       "seconds": 43.0
     }

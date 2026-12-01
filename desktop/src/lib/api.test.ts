@@ -323,7 +323,7 @@ it('forwards plan_job with settings and options', async () => {
     },
   ];
   invoke.mockResolvedValueOnce(expected);
-  const options = { face_enabled: false, has_audio: true };
+  const options = { has_audio: true };
   expect(await planJob(settings, options)).toEqual(expected);
   expect(invoke).toHaveBeenCalledWith('plan_job', { settings, options });
 });

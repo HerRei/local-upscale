@@ -411,7 +411,6 @@
     if (stage.kind === 'edit') return 'Edit';
     if (stage.kind === 'interpolate') return 'Frames';
     if (stage.kind === 'audio_denoise') return 'Clean audio';
-    if (stage.kind === 'face_restore') return 'Faces';
     return stage.label;
   }
 
@@ -1357,6 +1356,9 @@
                 areas={areaFacts}
                 {paintArea}
                 {clearArea}
+                models={snapshot.catalog.models}
+                {downloadMap}
+                {activeDevice}
                 bind:moreOpen={moreFinishOpen}
               />{/if}
             {#if usingTemporalVideo}

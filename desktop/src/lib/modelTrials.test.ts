@@ -27,14 +27,10 @@ describe('model trials', () => {
     const settings = { ...snapshot.settings, task: 'upscale' as const, output_scale: 4 };
     const two = models.find((m) => m.native_scale === 2 && !m.purposes.includes('face'));
     const four = models.find((m) => m.native_scale === 4 && !m.purposes.includes('face'));
-    expect(two && trialIncompatibility(two, settings, models)).toBe('Cannot keep 4×');
-    expect(four && trialIncompatibility(four, settings, models)).toBe('');
-    expect(four && trialIncompatibility({ ...four, installed: false }, settings, models)).toBe(
+    expect(two && trialIncompatibility(two, settings)).toBe('Cannot keep 4×');
+    expect(four && trialIncompatibility(four, settings)).toBe('');
+    expect(four && trialIncompatibility({ ...four, installed: false }, settings)).toBe(
       'Not installed',
-    );
-    const faces = { ...settings, enable_face_model: true };
-    expect(four && trialIncompatibility({ ...four, pair_with: '' }, faces, models)).toBe(
-      'Cannot keep Faces',
     );
     const restore = {
       ...settings,
@@ -47,7 +43,7 @@ describe('model trials', () => {
         m.native_scale === 1 && m.purposes.includes('denoise') && !m.purposes.includes('deblur'),
     );
     if (denoiser && !denoiser.fixes?.includes('blur'))
-      expect(trialIncompatibility(denoiser, restore, models)).toBe('Does not fix Blur');
+      expect(trialIncompatibility(denoiser, restore)).toBe('Does not fix Blur');
     // With several fixes the last one is Restore's own: a candidate must fix that one.
     const several = {
       ...restore,
@@ -58,9 +54,10 @@ describe('model trials', () => {
       ],
     };
     if (denoiser && !denoiser.fixes?.includes('blur'))
-      expect(trialIncompatibility(denoiser, several, models)).toBe('Does not fix Blur');
-    expect(keptTrialSettings({ ...settings, fixes: ['jpeg', 'faces'] }, true)).toBe(
-      '4×, JPEG artifacts fix, Faces, ' + settings.output_format.toUpperCase(),
+      expect(trialIncompatibility(denoiser, several)).toBe('Does not fix Blur');
+    // The old Faces chip of a stored setting is not a fix of the job any more.
+    expect(keptTrialSettings({ ...settings, fixes: ['jpeg', 'faces'] })).toBe(
+      '4×, JPEG artifacts fix, ' + settings.output_format.toUpperCase(),
     );
   });
 });

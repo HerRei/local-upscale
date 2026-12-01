@@ -138,8 +138,6 @@ export function buildStartInput(
     video_target_resolution: settings.video_target_resolution ?? 0,
     video_low_memory: settings.video_low_memory ?? true,
     video_crf: settings.video_crf,
-    enable_face_model: false,
-    face_fidelity: settings.face_fidelity,
     enable_live_preview: settings.enable_live_preview,
     allow_unsafe_pickle_model: settings.allow_unsafe_pickle_model,
     // Frame interpolation is a frame-by-frame video stage.

@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { demoSnapshot } from './demo';
-import { FACE_TEST_MODEL_ID, withFaceTestModel } from './faceTestModel';
 import type { Recipe, UiSettings } from './types';
 import { applyWorkerEnvelope } from './workerEvents';
 import { chooseFixModel } from './fixStages';
@@ -89,7 +88,7 @@ describe('Low light in the plan', () => {
     fix_stages: [],
     step_stages: steps,
   });
-  const options = { faceEnabled: false, usingTemporalVideo: false, maskedSteps: ['repair'] };
+  const options = { usingTemporalVideo: false, maskedSteps: ['repair'] };
 
   it('is a step model: in no choice and no Restore candidate list', () => {
     const snapshot = lowSnapshot(true);
@@ -102,6 +101,14 @@ describe('Low light in the plan', () => {
         'cidnet_lowlight',
       );
     }
+  });
+
+  it('treats the Faces model as a step model too', () => {
+    const snapshot = lowSnapshot(true);
+    const model = snapshot.catalog.models.find((entry) => entry.model_id === 'cidnet_lowlight')!;
+    const faces = { ...model, model_id: 'face_stand_in', purposes: ['face_recovery'] };
+    expect(isStepModel(faces)).toBe(true);
+    expect(isStepModel({ ...faces, purposes: ['face'] })).toBe(false);
   });
 
   it('puts the stage after repair and before the background, with the model and its bytes', () => {
@@ -160,7 +167,6 @@ describe('Reflections in the plan', () => {
     ...patch,
   });
   const optionsFor = (snapshot: ReturnType<typeof demoSnapshot>) => ({
-    faceEnabled: false,
     usingTemporalVideo: false,
     maskedSteps: ['repair'],
     features: ['image_repair', 'image_lowlight', 'image_dereflect'],
@@ -243,7 +249,7 @@ describe('Kandinsky ImageSR in the plan', () => {
     fix_stages: [],
     ...patch,
   });
-  const options = { faceEnabled: false, usingTemporalVideo: false };
+  const options = { usingTemporalVideo: false };
 
   it('lists both variants as photo bundles that run at the same size too', () => {
     const snapshot = kandinskySnapshot(false);
@@ -444,7 +450,7 @@ describe('model library resolution', () => {
       fix_stages: [{ fix: 'noise' as const, model_id: 'scunet_color_real_psnr' }],
       preset_pins: {},
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     let [fix, upscale] = resolvePlan(snapshot, settings, options);
     expect([fix.role, fix.fix, fix.label, fix.remembered]).toEqual([
       'fix',
@@ -533,7 +539,7 @@ describe('model library resolution', () => {
 
   it('labels Same size plan rows by fix, Fix for own file, Colour for colour, and omits a catalog primary without fixes', () => {
     const snapshot = demoSnapshot();
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     const twoFixes = resolvePlan(
       snapshot,
       {
@@ -626,23 +632,17 @@ describe('model library resolution', () => {
   });
 
   it('lists the stages a job will run and what still needs downloading', () => {
-    const snapshot = withFaceTestModel(demoSnapshot());
+    const snapshot = demoSnapshot();
     snapshot.settings.task = 'upscale';
     snapshot.settings.fix_stages = [{ fix: 'jpeg' as const, model_id: 'fbcnn_color' }];
     snapshot.settings.selected_model_id = 'realplksr_nomoswebphoto_x4';
     snapshot.catalog.models.find(
       (model) => model.model_id === 'realplksr_nomoswebphoto_x4',
     )!.installed = true;
-    const face = snapshot.catalog.models.find((model) => model.model_id === FACE_TEST_MODEL_ID);
-    const plan = resolvePlan(snapshot, snapshot.settings, {
-      faceModel: face,
-      faceEnabled: true,
-      usingTemporalVideo: false,
-    });
-    expect(plan.map((stage) => stage.kind)).toEqual(['deblock', 'upscale', 'face_restore']);
+    const plan = resolvePlan(snapshot, snapshot.settings, { usingTemporalVideo: false });
+    expect(plan.map((stage) => stage.kind)).toEqual(['deblock', 'upscale']);
     expect(plan[0].canDownload).toBe(true);
     expect(plan[1].installed).toBe(true);
-    expect(plan[2].needsFile).toBe(true);
     const pending = pendingDownloads(plan);
     expect(pending.stages.map((stage) => stage.model?.model_id)).toEqual(['fbcnn_color']);
     expect(pending.bytes).toBe(plan[0].model!.size_bytes);
@@ -657,7 +657,7 @@ describe('model library resolution', () => {
       video_interpolation: 'fps60' as const,
       video_interpolation_order: 'after_upscale' as const,
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     let plan = resolvePlan(snapshot, settings, options);
     expect(plan.map((stage) => stage.kind)).toEqual(['upscale', 'interpolate']);
     const interpolate = plan[1];
@@ -713,7 +713,7 @@ describe('model library resolution', () => {
       video_slow_motion: true,
       video_clean_audio: true,
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false, hasAudio: true };
+    const options = { usingTemporalVideo: false, hasAudio: true };
     const start = { mediaIds: ['m'], task: 'video' as const, batchMode: false };
     expect(resolvePlan(snapshot, settings, options).map((stage) => stage.kind)).toEqual([
       'upscale',
@@ -751,7 +751,7 @@ describe('model library resolution', () => {
       selected_video_model_id: 'frame_by_frame',
       video_clean_audio: true,
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false, hasAudio: true };
+    const options = { usingTemporalVideo: false, hasAudio: true };
 
     const plan = resolvePlan(snapshot, settings, options);
     expect(plan.map((stage) => stage.kind)).toEqual(['audio_denoise', 'upscale']);
@@ -828,7 +828,7 @@ describe('model library resolution', () => {
       fix_stages: [{ fix: 'colour' as const, model_id: 'ddcolor_modelscope' }],
       fixes: ['colour' as const],
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     const recipe: Recipe = {
       id: 'colour-video',
       name: 'Colour video',
@@ -874,7 +874,7 @@ describe('model library resolution', () => {
       ],
       fixes: ['jpeg' as const, 'noise' as const],
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     const plan = resolvePlan(snapshot, restoreSettings, options);
     expect(plan.map((s) => [s.kind, s.role, s.model?.model_id])).toEqual([
       ['deblock', 'fix', 'fbcnn_color'],
@@ -910,7 +910,6 @@ describe('model library resolution', () => {
       fixes: ['blur' as const],
     };
     const temporalPlan = resolvePlan(snapshot, temporalSettings, {
-      faceEnabled: false,
       usingTemporalVideo: true,
       selectedVideoModel: videoModel,
     });
@@ -921,7 +920,7 @@ describe('model library resolution', () => {
       resolvePlan(
         snapshot,
         { ...temporalSettings, video_target_resolution: 720 },
-        { faceEnabled: false, usingTemporalVideo: true, selectedVideoModel: videoModel },
+        { usingTemporalVideo: true, selectedVideoModel: videoModel },
       ).map((s) => [s.kind, s.role, s.label]),
     ).toEqual([['video', 'primary', 'Upscale']]);
 
@@ -938,7 +937,6 @@ describe('model library resolution', () => {
       halo: 16,
       precision: 'fp32' as const,
       safe_memory: true,
-      enable_face_model: false,
       fixes: ['jpeg' as const, 'noise' as const],
       stages: [
         { kind: 'deblock', model_id: 'fbcnn_color', fix: 'jpeg' as const },
@@ -962,7 +960,8 @@ describe('model library resolution', () => {
         snapshot.catalog,
       ),
     ).toBe(false);
-    // Recipes with Faces in fixes/stages still match when applied without Faces.
+    // A recipe saved with the old Faces step (fixes, stage and its fields) still matches when
+    // applied without it.
     expect(
       recipeMatches(
         {
@@ -977,12 +976,13 @@ describe('model library resolution', () => {
           precision: 'fp32',
           safe_memory: true,
           enable_face_model: true,
+          face_fidelity: 70,
           fixes: ['faces'],
           stages: [
             { kind: 'upscale', model_id: 'hat_s_x4' },
-            { kind: 'face_restore', model_id: FACE_TEST_MODEL_ID, fidelity: 0.7 },
+            { kind: 'face_restore', model_id: 'a_face_model', fidelity: 0.7 },
           ],
-        },
+        } as unknown as Recipe,
         {
           ...snapshot.settings,
           task: 'upscale',
@@ -993,7 +993,6 @@ describe('model library resolution', () => {
           halo: 32,
           precision: 'fp32',
           safe_memory: true,
-          enable_face_model: false,
           fixes: [],
           fix_stages: [],
         },
@@ -1031,7 +1030,6 @@ describe('model library resolution', () => {
     expect(choosePresetModel(snapshot, 'denoise', 'quick', 'photo')).toBeTruthy();
 
     const plan = resolvePlan(snapshot, noChipVideoRestore, {
-      faceEnabled: false,
       usingTemporalVideo: false,
       hasAudio: true,
     });
@@ -1051,7 +1049,7 @@ describe('model library resolution', () => {
       video_interpolation: 'x2',
       video_interpolation_order: 'after_upscale',
     };
-    const options = { faceEnabled: false, usingTemporalVideo: false };
+    const options = { usingTemporalVideo: false };
     const afterPlan = resolvePlan(snapshot, baseVideo, options);
     expect(afterPlan.map((stage) => stage.kind)).toEqual(['upscale', 'deflicker', 'interpolate']);
     expect(afterPlan[1]).toEqual({
@@ -1078,7 +1076,7 @@ describe('model library resolution', () => {
     const temporalPlan = resolvePlan(
       snapshot,
       { ...baseVideo, selected_video_model_id: 'seedvr2_3b' },
-      { faceEnabled: false, usingTemporalVideo: true, selectedVideoModel: seedvr2 },
+      { usingTemporalVideo: true, selectedVideoModel: seedvr2 },
     );
     expect(temporalPlan.some((stage) => stage.kind === 'deflicker')).toBe(false);
 
@@ -1103,7 +1101,6 @@ describe('the Quick add-on stage of an Edit', () => {
       model,
       addon,
       stages: resolvePlan(snapshot, settings, {
-        faceEnabled: false,
         usingTemporalVideo: false,
         editModel: model,
         editAddon: addon,

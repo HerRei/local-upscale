@@ -108,7 +108,7 @@ describe('workflows', () => {
       expect(patch.content, row.id).toBe(row.content);
       expect(patch.quality, row.id).toBe(row.quality);
       expect(patch.output_scale, row.id).toBe(row.scale);
-      const stages = resolvePlan(snapshot, ui, { faceEnabled: false, usingTemporalVideo: false });
+      const stages = resolvePlan(snapshot, ui, { usingTemporalVideo: false });
       expect(planLine(stages, ui), row.id).toEqual(row.line);
       expect(
         stages.map((stage) => stage.model?.model_id),

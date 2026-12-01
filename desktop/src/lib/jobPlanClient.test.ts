@@ -83,7 +83,7 @@ describe('jobPlanClient', () => {
       fix_stages: [],
       step_stages: [{ step: 'dereflect', model_id: 'windowseat_q3' }],
     };
-    const stages = planLocally(snapshot, settings, { face_enabled: false });
+    const stages = planLocally(snapshot, settings, {});
     expect(stages[0]).toMatchObject({
       kind: 'dereflect',
       role: 'step',
@@ -333,7 +333,7 @@ describe('jobPlanClient', () => {
   it('computes planKey ignoring runtime progress and varying on install, setting, or has_audio changes', () => {
     const base = demoSnapshot();
     const settings: UiSettings = { ...base.settings, task: 'video', video_clean_audio: true };
-    const options = { face_enabled: false, has_audio: true };
+    const options = { has_audio: true };
     const keyBase = planKey(base, settings, options);
 
     const progressChanged = demoSnapshot();
@@ -345,7 +345,7 @@ describe('jobPlanClient', () => {
     expect(planKey(modelInstalled, settings, options)).not.toBe(keyBase);
 
     expect(planKey(base, { ...settings, output_scale: 2 }, options)).not.toBe(keyBase);
-    expect(planKey(base, settings, { face_enabled: false, has_audio: false })).not.toBe(keyBase);
+    expect(planKey(base, settings, { has_audio: false })).not.toBe(keyBase);
   });
 
   it('computes a new planKey when the Quick add-on or its engine feature appears', () => {
@@ -375,7 +375,7 @@ describe('jobPlanClient', () => {
       task: 'upscale',
       selected_model_id: 'span_photo_x4',
     };
-    const hostStages = planLocally(snapshot, settings, { face_enabled: false, has_audio: false });
+    const hostStages = planLocally(snapshot, settings, { has_audio: false });
     const pending = deferred<HostPlanStage[]>();
     api.planJob.mockReturnValueOnce(pending.promise);
     const resolveSpy = vi.spyOn(planModule, 'resolvePlan');
@@ -384,13 +384,12 @@ describe('jobPlanClient', () => {
     const seen: PlanState[] = [];
     const unsubscribe = client.state.subscribe((value) => seen.push(value));
 
-    client.request(snapshot, settings, { face_enabled: false, has_audio: false });
+    client.request(snapshot, settings, { has_audio: false });
     expect(get(client.state)).toEqual({ status: 'loading', stages: [], first: true });
 
     await Promise.resolve();
     expect(api.planJob).toHaveBeenCalledTimes(1);
     expect(api.planJob).toHaveBeenCalledWith(settings, {
-      face_enabled: false,
       has_audio: false,
     });
     expect(resolveSpy).not.toHaveBeenCalled();
@@ -568,10 +567,10 @@ describe('jobPlanClient', () => {
       task: 'upscale',
       selected_model_id: 'span_photo_x4',
     };
-    const expected = await fetchPlan(snapshot, settings, { face_enabled: false });
+    const expected = await fetchPlan(snapshot, settings, {});
 
     const client = createPlanClient();
-    client.request(snapshot, settings, { face_enabled: false });
+    client.request(snapshot, settings, {});
     const final = await client.settled();
 
     expect(api.planJob).not.toHaveBeenCalled();

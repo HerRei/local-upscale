@@ -195,8 +195,6 @@ fn image_selection(skip_upscale: bool) -> ModelSelection {
         approved_checkpoint_sha256: None,
         preprocess: Vec::new(),
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: if skip_upscale { 1 } else { 4 },
         skip_upscale,
         interpolation: None,
@@ -478,20 +476,18 @@ fn multi_fix_serialization_preserves_five_stages_and_restore_primary_role() {
         &[],
         "main",
         "/models/main",
-        Some("/models/face"),
-        "face",
         false,
         &options,
     ))
     .unwrap();
     let stages = stages.as_array().unwrap();
-    assert_eq!(stages.len(), 5);
+    assert_eq!(stages.len(), 4);
     assert_eq!(
         stages
             .iter()
             .map(|stage| stage["model_id"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["blur", "jpeg", "noise", "main", "face"]
+        ["blur", "jpeg", "noise", "main"]
     );
     assert_eq!(stages[3]["role"], "primary");
     options.task = "denoise".into();
@@ -502,8 +498,6 @@ fn multi_fix_serialization_preserves_five_stages_and_restore_primary_role() {
         &[],
         "noise",
         "/models/noise",
-        None,
-        "",
         false,
         &options,
     ))
@@ -956,87 +950,6 @@ fn setup_choices_validate_and_preserve_notification_and_tray_preferences() {
 }
 
 #[test]
-fn face_companions_require_the_matching_installed_model_and_explicit_selection() {
-    let directory = tempfile::tempdir().unwrap();
-    let paths = crate::paths::AppPaths::under(directory.path());
-    fs::create_dir_all(&paths.next_root).unwrap();
-    fs::create_dir_all(&paths.model_root).unwrap();
-    let state = AppState::from_paths(paths).unwrap();
-    // The bundled catalog lists no face checkpoint until one with clear rights ships, so the
-    // pairing is exercised with a stand-in companion.
-    for (primary_id, face_id) in [
-        ("hat_s_x4", "test_face_s_x4"),
-        ("hat_l_x4_imagenet", "test_face_l_x4"),
-    ] {
-        {
-            let mut catalog = lock(&state.catalog).unwrap();
-            if !catalog.models.iter().any(|model| model.model_id == face_id) {
-                let mut face = catalog
-                    .models
-                    .iter()
-                    .find(|model| model.model_id == primary_id)
-                    .unwrap()
-                    .clone();
-                face.model_id = face_id.into();
-                face.filename = format!("{face_id}.pth");
-                face.purposes = vec!["face".into(), "photo".into()];
-                face.pair_with = primary_id.into();
-                catalog.models.push(face);
-                let primary = catalog
-                    .models
-                    .iter_mut()
-                    .find(|model| model.model_id == primary_id)
-                    .unwrap();
-                primary.pair_with = face_id.into();
-            }
-            for model in &mut catalog.models {
-                model.installed = model.model_id == primary_id || model.model_id == face_id;
-                model.installed_path = model
-                    .installed
-                    .then(|| format!("/models/{}", model.filename));
-            }
-        }
-        let mut options = input("upscale");
-        options.model_id = primary_id.into();
-        options.enable_face_model = false;
-        assert!(matches!(
-            resolve_model_selection(&state, &options).unwrap(),
-            ModelSelection::Image {
-                face_path: None,
-                ..
-            }
-        ));
-        options.enable_face_model = true;
-        match resolve_model_selection(&state, &options).unwrap() {
-            ModelSelection::Image {
-                face_path,
-                face_model_id,
-                ..
-            } => {
-                assert_eq!(face_model_id, face_id);
-                assert!(face_path.unwrap().starts_with("/models/"));
-            }
-            _ => panic!("expected an image model"),
-        }
-        {
-            let mut catalog = lock(&state.catalog).unwrap();
-            catalog
-                .models
-                .iter_mut()
-                .find(|model| model.model_id == face_id)
-                .unwrap()
-                .installed = false;
-        }
-        let missing = resolve_model_selection(&state, &options).err().unwrap();
-        assert!(missing
-            .to_string()
-            .contains("import the verified face checkpoint"));
-        options.model_id = face_id.into();
-        assert!(resolve_model_selection(&state, &options).is_err());
-    }
-}
-
-#[test]
 fn revisiting_video_comparisons_keeps_only_explicit_files_authorized() {
     let app = tauri::test::mock_app();
     let scope = tauri::scope::fs::Scope::new(
@@ -1108,8 +1021,6 @@ fn input(task: &str) -> StartBatchInput {
         video_low_memory: true,
         video_crf: 18,
         neural_engine: true,
-        enable_face_model: false,
-        face_fidelity: 70,
         enable_live_preview: true,
         allow_unsafe_pickle_model: false,
         video_interpolation: "off".into(),
@@ -1213,9 +1124,7 @@ fn model_trials_validate_every_candidate_before_admitting_any() {
     video.task = "video".into();
     let mut other_media = base.clone();
     other_media.media_ids = vec!["elsewhere".into()];
-    // Faces, a fix stage and a scale no candidate can keep.
-    let mut faces = base.clone();
-    faces.enable_face_model = true;
+    // A fix stage and a scale no candidate can keep.
     let mut fix = base.clone();
     fix.fix_stages = vec![crate::types::FixStageSelection {
         fix: "blur".into(),
@@ -1224,7 +1133,7 @@ fn model_trials_validate_every_candidate_before_admitting_any() {
     }];
     let mut scale = base.clone();
     scale.output_scale = 8;
-    for refused in [batch, video, other_media, faces, fix, scale] {
+    for refused in [batch, video, other_media, fix, scale] {
         assert!(admit_model_trials(&state, "media", &ids, &refused).is_err());
         assert!(no_jobs(&state));
     }
@@ -2003,8 +1912,6 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         path: "/models/upscaler.safetensors".into(),
         preprocess: Vec::new(),
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
@@ -2140,7 +2047,7 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
 }
 
 #[test]
-fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
+fn image_recipe_serializes_restore_and_upscale_in_order_and_sends_no_face_stage() {
     let media = crate::types::MediaItem {
         id: "media".into(),
         path: "/input/photo.png".into(),
@@ -2181,16 +2088,12 @@ fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
             mask_path: None,
         }],
         step_models: Vec::new(),
-        face_path: Some("/models/face.pth".into()),
-        face_model_id: "test_face_l_x4".into(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
         audio_denoise: None,
     };
-    let mut options = input("upscale");
-    options.enable_face_model = true;
-    options.face_fidelity = 65;
+    let options = input("upscale");
     let message = build_job_message(
         "job",
         &media,
@@ -2207,12 +2110,10 @@ fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
             .iter()
             .map(|stage| stage["kind"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        vec!["deblock", "upscale", "face_restore"]
+        vec!["deblock", "upscale"]
     );
-    assert_eq!(stages[2]["model_id"], "test_face_l_x4");
-    assert_eq!(stages[2]["model_path"], "/models/face.pth");
-    assert_eq!(stages[2]["execution"], "fused-with-upscale");
-    assert_eq!(stages[2]["fidelity"], 0.65);
+    // The old fused Faces stage is never sent: the job names no face model.
+    assert!(message["data"]["face_model_path"].is_null());
 }
 
 #[test]
@@ -2373,8 +2274,6 @@ fn recipe_stage_validation_accepts_legacy_and_rejects_ambiguous_order() {
         video_target_resolution: 0,
         video_low_memory: true,
         video_crf: None,
-        enable_face_model: None,
-        face_fidelity: None,
         stages: Vec::new(),
         quality: String::new(),
         content: String::new(),
@@ -2508,8 +2407,6 @@ fn double_rate_reaches_the_worker_as_a_deinterlace_stage_with_no_upscale() {
         approved_checkpoint_sha256: None,
         preprocess: Vec::new(),
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 1,
         skip_upscale: true,
         interpolation: None,
@@ -2553,8 +2450,6 @@ fn stabilise_reaches_the_worker_after_deinterlace_whatever_order_they_were_ticke
         approved_checkpoint_sha256: None,
         preprocess: Vec::new(),
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 1,
         skip_upscale: true,
         interpolation: None,
@@ -2838,8 +2733,6 @@ fn hdr_preservation_refuses_interpolation_only_for_hdr_sources() {
         path: "/models/span.pth".into(),
         preprocess: Vec::new(),
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: Some(ResolvedBundle {
@@ -3318,8 +3211,6 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         path: "/models/m.pth".into(),
         preprocess: Vec::new(),
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
@@ -5573,8 +5464,6 @@ fn remembered_pickle_consent_requires_an_engine_that_checks_the_digest() {
         approved_checkpoint_sha256: Some("a".repeat(64)),
         preprocess: vec![],
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
@@ -6131,8 +6020,6 @@ fn stage_params_and_masks_are_forwarded_and_gated_by_engine_feature() {
         &[],
         "main",
         "/models/main.pth",
-        None,
-        "",
         false,
         &input("upscale"),
     ))
@@ -6236,8 +6123,6 @@ fn the_request_carries_the_strength() {
             &[],
             "main",
             "/models/main.pth",
-            None,
-            "",
             false,
             &upscale,
         ))
@@ -6247,8 +6132,6 @@ fn the_request_carries_the_strength() {
             &[],
             "scunet_color_real_psnr",
             "/models/scunet.pth",
-            None,
-            "",
             false,
             &denoise,
         ))
@@ -6814,16 +6697,11 @@ fn image_pipeline_stages_place_step_stages_by_their_phase() {
         &[],
         "span_photo_x4",
         "/models/span.pth",
-        Some("/models/face.pth"),
-        "test_face_l_x4",
         false,
         &photo,
     );
-    assert_eq!(
-        kinds(&stages),
-        vec!["restore", "upscale", "face_restore", "grain"]
-    );
-    let grain = serde_json::to_value(&stages[3]).unwrap();
+    assert_eq!(kinds(&stages), vec!["restore", "upscale", "grain"]);
+    let grain = serde_json::to_value(&stages[2]).unwrap();
     assert_eq!(
         grain,
         json!({
@@ -6833,7 +6711,7 @@ fn image_pipeline_stages_place_step_stages_by_their_phase() {
             "mask_path": "/in/mask.png"
         })
     );
-    let one_times = image_pipeline_stages(&fix, &[], "", "", None, "", true, &photo);
+    let one_times = image_pipeline_stages(&fix, &[], "", "", true, &photo);
     assert_eq!(kinds(&one_times), vec!["restore", "grain"]);
 }
 
@@ -6879,8 +6757,6 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
 
     let mut upscale_input = input("upscale");
     upscale_input.model_id = "span_photo_x4".into();
-    upscale_input.enable_face_model = true;
-    upscale_input.face_fidelity = 65;
     let upscale_selection = ModelSelection::Image {
         model_id: "span_photo_x4".into(),
         path: "/models/span.safetensors".into(),
@@ -6904,8 +6780,6 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
             },
         ],
         step_models: Vec::new(),
-        face_path: Some("/models/face.pth".into()),
-        face_model_id: "test_face_l_x4".into(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
@@ -6940,8 +6814,6 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
             mask_path: None,
         }],
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 1,
         skip_upscale: false,
         interpolation: None,
@@ -6967,8 +6839,6 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
             mask_path: Some("/in/mask.png".into()),
         }],
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
@@ -6995,8 +6865,6 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
             mask_path: None,
         }],
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
@@ -7020,8 +6888,6 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
             model_id: "test_cutout_model".into(),
             path: "/models/test-cutout.safetensors".into(),
         }],
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 1,
         skip_upscale: true,
         interpolation: None,
@@ -7053,8 +6919,6 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         approved_checkpoint_sha256: None,
         preprocess: Vec::new(),
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: Some(ResolvedBundle {
@@ -7077,8 +6941,6 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         approved_checkpoint_sha256: None,
         preprocess: Vec::new(),
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: Some(ResolvedBundle {
@@ -7181,7 +7043,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
 
     let generated = [
         (
-            "image_upscale_fixes_and_face",
+            "image_upscale_fixes",
             build_job_message(
                 "sample-image-upscale",
                 &image_media("/in/photo.png", "photo.png"),
@@ -7480,8 +7342,6 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         approved_checkpoint_sha256: None,
         preprocess: vec![],
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,
@@ -8103,8 +7963,6 @@ fn the_video_request_carries_slow_motion() {
         approved_checkpoint_sha256: None,
         preprocess: Vec::new(),
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: Some(ResolvedBundle {
@@ -9091,7 +8949,7 @@ mod repair {
                 ..StepStageSelection::default()
             },
         ];
-        let stages = image_pipeline_stages(&[], &[], "span", "/m/span", None, "", false, &ticked);
+        let stages = image_pipeline_stages(&[], &[], "span", "/m/span", false, &ticked);
         let sent: Vec<_> = stages
             .iter()
             .map(|stage| stage.step.clone().or_else(|| stage.kind.clone()).unwrap())
@@ -9178,6 +9036,28 @@ mod lowlight {
                 .to_string();
             assert!(
                 refusal.contains("the Low light model cannot be used as the primary model"),
+                "{task}: {refusal}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_faces_model_is_no_primary_model() {
+        let catalog = crate::catalog::bundled_catalog().unwrap();
+        // The bundled catalog has no face model yet; a stand-in carries the purpose.
+        let mut model = catalog
+            .models
+            .iter()
+            .find(|model| model.model_id == "cidnet_lowlight")
+            .unwrap()
+            .clone();
+        model.purposes = vec!["face_recovery".into()];
+        for task in ["denoise", "upscale", "video"] {
+            let refusal = validate_model_for_task(&model, task)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                refusal.contains("the Faces model cannot be used as the primary model"),
                 "{task}: {refusal}"
             );
         }
@@ -10155,7 +10035,6 @@ pub(crate) mod edit_batches {
                     _ => json!("after_upscale"),
                 },
             ),
-            ("face_fidelity", either("face_fidelity", false)),
             (
                 "quality",
                 match recipe["quality"].as_str() {
@@ -10207,7 +10086,6 @@ pub(crate) mod edit_batches {
             || !(1..=9).contains(&number("deflicker_window"))
             || number("video_crf") > 51
             || !(1..=100).contains(&number("jpeg_quality"))
-            || number("face_fidelity") > 100
             || !matches!(
                 number("video_target_resolution"),
                 0 | 256 | 512 | 720 | 1080 | 1440 | 2160
@@ -10444,11 +10322,8 @@ mod kandinsky {
     }
 
     #[test]
-    fn faces_video_restore_and_scales_above_four_are_refused() {
+    fn video_restore_and_scales_above_four_are_refused() {
         let (_directory, state, _bundle) = kandinsky_state(true);
-        let mut faces = photo(4, None);
-        faces.enable_face_model = true;
-        assert!(resolve_model_selection(&state, &faces).is_err());
         let mut video = photo(2, None);
         video.task = "video".into();
         let error = resolve_model_selection(&state, &video)
@@ -10691,6 +10566,25 @@ fn pq_preservation_refuses_photo_finish_in_video_jobs_and_patches() {
 }
 
 #[test]
+fn faces_is_refused_on_a_clip_whose_hdr_is_preserved_like_the_other_finish_steps() {
+    let mut options = input("video");
+    options.step_stages = vec![crate::types::StepStageSelection {
+        step: "faces".into(),
+        model_id: Some("localsr_faces_x1".into()),
+        ..Default::default()
+    }];
+    let mut hdr = video_media();
+    hdr.hdr_format = "PQ".into();
+    options.video_hdr_mode = "preserve".into();
+    let refused = refuse_finish_steps_on_preserved_hdr(&options, &hdr).unwrap_err();
+    assert!(refused.to_string().contains("Faces"), "{refused}");
+    // A clip without HDR, or HDR converted to SDR, is not refused.
+    assert!(refuse_finish_steps_on_preserved_hdr(&options, &video_media()).is_ok());
+    options.video_hdr_mode = "tone_map".into();
+    assert!(refuse_finish_steps_on_preserved_hdr(&options, &hdr).is_ok());
+}
+
+#[test]
 fn image_sequence_is_one_video_row_with_a_rate_override_in_the_worker_job() {
     let directory = tempfile::tempdir().unwrap();
     let (state, _) = trial_state(directory.path(), 0, |_| false);
@@ -10760,8 +10654,6 @@ fn image_sequence_is_one_video_row_with_a_rate_override_in_the_worker_job() {
         path: "/models/upscaler.safetensors".into(),
         preprocess: Vec::new(),
         step_models: Vec::new(),
-        face_path: None,
-        face_model_id: String::new(),
         native_scale: 4,
         skip_upscale: false,
         interpolation: None,

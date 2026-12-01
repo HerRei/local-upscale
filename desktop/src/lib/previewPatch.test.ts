@@ -299,7 +299,6 @@ describe('Patch, Dust & scratches model', () => {
       step_stages: [{ step: 'repair' }],
     };
     const plan = resolvePlan(snapshot, settings, {
-      faceEnabled: false,
       usingTemporalVideo: false,
       maskedSteps: ['repair'],
       features: ['image_repair', 'image_repair_model'],
@@ -331,7 +330,6 @@ describe('Patch, Reflections', () => {
   };
   const entries = patchPlanEntries(
     resolvePlan(snapshot, settings, {
-      faceEnabled: false,
       usingTemporalVideo: false,
       stepModels: snapshot.edit.step_models,
     }),
@@ -372,7 +370,7 @@ describe('Patch, Low light', () => {
     ],
   };
   const entries = patchPlanEntries(
-    resolvePlan(snapshot, settings, { faceEnabled: false, usingTemporalVideo: false }),
+    resolvePlan(snapshot, settings, { usingTemporalVideo: false }),
     settings,
   );
 

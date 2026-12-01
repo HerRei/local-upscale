@@ -14,7 +14,7 @@ import { choosePresetModel, resolvePlan } from './plan';
 import type { UiSettings } from './types';
 
 const snapshot = demoSnapshot();
-const options = { faceEnabled: false, usingTemporalVideo: false };
+const options = { usingTemporalVideo: false };
 
 function settingsWith(patch: Partial<UiSettings>): UiSettings {
   return {

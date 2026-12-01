@@ -341,7 +341,7 @@ def test_rust_job_request_samples_are_accepted_and_bad_types_rejected(monkeypatc
             assert worker_server._accepts(data, validators[req_type]), name
 
     # Reject a field with the wrong/unknown type and an unknown field name.
-    bad_image = {**SAMPLES["image_upscale_fixes_and_face"]["data"], "tile_size": "256"}
+    bad_image = {**SAMPLES["image_upscale_fixes"]["data"], "tile_size": "256"}
     assert not worker_server._accepts(bad_image, validate_image_job)
     assert "tile_size" in accepted[-1]
 
@@ -353,7 +353,7 @@ def test_rust_job_request_samples_are_accepted_and_bad_types_rejected(monkeypatc
         validate_edit_job({**SAMPLES["edit_catalog_model"]["data"], "steps": "40"})
 
     with pytest.raises(InvalidRequest, match="unknown_field"):
-        validate_image_job({**SAMPLES["image_upscale_fixes_and_face"]["data"], "unknown_field": 1})
+        validate_image_job({**SAMPLES["image_upscale_fixes"]["data"], "unknown_field": 1})
 
     assert not worker_server._accepts(
         {**SAMPLES["video_interpolation_deflicker_audio"]["data"], "unknown_field": 1},
