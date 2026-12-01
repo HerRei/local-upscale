@@ -235,3 +235,41 @@ export function startRepairStage(o: {
     sizeBytes: model.size_bytes,
   };
 }
+
+/** The engine lists image sequences as video input (`video_sequence_input`). */
+export const SEQUENCE_INPUT_FEATURE = 'video_sequence_input';
+
+const SEQUENCE_RATES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+
+export interface SequenceRateOption {
+  /** The rate to set, or null for the sequence's own. */
+  value: number | null;
+  label: string;
+}
+
+/**
+ * The Source rate list of an image sequence: its own rate (the probe's `fps`), the usual rates,
+ * and a stored rate that is not one of them, listed as itself in its place.
+ */
+export function sequenceRateOptions(
+  fps: number,
+  override: number | null | undefined,
+): SequenceRateOption[] {
+  const stored = override != null && override > 0 ? override : null;
+  const near = (rate: number, other: number) => Math.abs(rate - other) < 0.0005;
+  const rates = [...SEQUENCE_RATES];
+  if (stored !== null && !rates.some((rate) => near(rate, stored))) {
+    rates.push(stored);
+    rates.sort((left, right) => left - right);
+  }
+  return [
+    {
+      value: null,
+      label:
+        stored === null && fps > 0
+          ? `From the sequence · ${formatRate(fps)} fps`
+          : 'From the sequence',
+    },
+    ...rates.map((rate) => ({ value: rate, label: `${formatRate(rate)} fps` })),
+  ];
+}

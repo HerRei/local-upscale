@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { hostCalls } from './fake-host';
-import { noisyClip, ntsc, tape } from './fixtures';
+import { noisyClip, ntsc, sequence, tape } from './fixtures';
 
 const fix = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Fix' }).getByRole('checkbox', { name, exact: true });
@@ -249,4 +249,37 @@ test('Scan: a PAL tape at 25 fps has no Film', async ({ page }) => {
   await expect(
     scan(page).locator('option').filter({ hasText: 'Find out when it starts' }),
   ).toHaveCount(1);
+});
+
+test('Image sequence: Source rate sits in Your video and sets the rate', async ({ page }) => {
+  await openApp(page, sequence);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const section = page.getByRole('region', { name: 'Your video' });
+  const rate = section.getByRole('combobox', { name: 'Source rate' });
+  await expect(rate).toBeVisible();
+  await expect(rate.locator('option:checked')).toHaveText('From the sequence · 24 fps');
+  // It sits under the head, above Content.
+  const rateBox = (await rate.boundingBox())!;
+  const contentBox = (await section.getByRole('radiogroup', { name: 'Content' }).boundingBox())!;
+  expect(rateBox.y).toBeLessThan(contentBox.y);
+  await rate.selectOption({ label: '25 fps' });
+  await expect
+    .poll(async () => (await hostCalls(page, 'set_image_sequence_fps')).at(-1)?.args)
+    .toEqual({ mediaId: 'video-1', fps: 25 });
+  await expect(rate.locator('option:checked')).toHaveText('25 fps');
+  await rate.selectOption('');
+  await expect
+    .poll(async () => (await hostCalls(page, 'set_image_sequence_fps')).at(-1)?.args)
+    .toEqual({ mediaId: 'video-1', fps: null });
+  const column = (await page.locator('.inspector-scroll').boundingBox())!;
+  const box = (await rate.boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(column.x + column.width + 0.5);
+});
+
+test('a video file has no Source rate', async ({ page }) => {
+  await openApp(page, tape);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(page.getByRole('combobox', { name: 'Source rate' })).toHaveCount(0);
 });

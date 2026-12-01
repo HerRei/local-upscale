@@ -13,6 +13,8 @@ import {
   scanRowShown,
   scanStage,
   deinterlaceName,
+  sequenceRateOptions,
+  SEQUENCE_INPUT_FEATURE,
   SCAN_FILM_FEATURE,
   withStepStage,
   type ScanChoice,
@@ -259,6 +261,64 @@ describe('stepRows, scan: Film and Find out when it starts', () => {
     expect(deinterlaceName('detect:auto', 29.97)).toBe('Deinterlace');
     expect(deinterlaceName('frame:auto', 25)).toBe('Deinterlace');
     expect(deinterlaceName('field:auto', 25)).toBe('Deinterlace to 50 fps');
+  });
+});
+
+describe('stepRows, the source rate of an image sequence', () => {
+  const labels = (fps: number, override: number | null = null) =>
+    sequenceRateOptions(fps, override).map((option) => option.label);
+
+  it('the feature of the engine is one constant', () => {
+    expect(SEQUENCE_INPUT_FEATURE).toBe('video_sequence_input');
+  });
+
+  it('lists From the sequence with its own rate, then the usual rates', () => {
+    expect(labels(24)).toEqual([
+      'From the sequence · 24 fps',
+      '23.976 fps',
+      '24 fps',
+      '25 fps',
+      '29.97 fps',
+      '30 fps',
+      '50 fps',
+      '59.94 fps',
+      '60 fps',
+    ]);
+    expect(labels(29.97)[0]).toBe('From the sequence · 29.97 fps');
+  });
+
+  it('From the sequence sends null and 25 sends 25', () => {
+    const options = sequenceRateOptions(24, null);
+    expect(options[0].value).toBeNull();
+    expect(options.find((option) => option.label === '25 fps')?.value).toBe(25);
+    expect(options.find((option) => option.label === '23.976 fps')?.value).toBe(23.976);
+  });
+
+  it('a stored 18 fps is listed as itself, in order', () => {
+    const options = sequenceRateOptions(18, 18);
+    expect(options.map((option) => option.label)).toEqual([
+      'From the sequence',
+      '18 fps',
+      '23.976 fps',
+      '24 fps',
+      '25 fps',
+      '29.97 fps',
+      '30 fps',
+      '50 fps',
+      '59.94 fps',
+      '60 fps',
+    ]);
+    expect(options[1].value).toBe(18);
+  });
+
+  it('a stored rate from the list is not listed twice, and its first option names no rate', () => {
+    const options = sequenceRateOptions(25, 25);
+    expect(options.filter((option) => option.label === '25 fps')).toHaveLength(1);
+    expect(options[0].label).toBe('From the sequence');
+  });
+
+  it('with no rate known the first option names none', () => {
+    expect(labels(0)[0]).toBe('From the sequence');
   });
 });
 

@@ -317,6 +317,7 @@ export interface EnhancePanelActions {
   /** The viewer dims this fraction of each edge while Stabilise's popover is open; null clears it. */
   showCropGuide: (fraction: number | null) => void;
   /** Opens painting Dust & scratches on the open photo. */
+  setSequenceRate: (mediaId: string, fps: number | null) => void;
   paintRepair: () => void;
   setSize: (scale: 1 | 2 | 3 | 4) => void;
   openLibrary: (

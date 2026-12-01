@@ -188,6 +188,17 @@ fn menu_layout(recipes: &[Recipe], pins: &[String]) -> Vec<SubmenuLayout> {
     let mut file_items = vec![
         entry("file.add-media", "Add Media…", Some("CmdOrCtrl+O")),
         entry("file.add-folder", "Add Folder…", Some("CmdOrCtrl+Shift+O")),
+        // A numbered PNG or TIFF sequence is one video: both open the host's own dialog.
+        entry(
+            "file.open-sequence-folder",
+            "Open Image Sequence Folder…",
+            None,
+        ),
+        entry(
+            "file.open-sequence-frame",
+            "Open Image Sequence from First Frame…",
+            None,
+        ),
         entry(
             "file.open-output",
             "Open Output Folder",
@@ -495,6 +506,44 @@ mod tests {
                 ]
             );
         }
+    }
+
+    #[test]
+    fn the_file_menu_opens_an_image_sequence_from_a_folder_or_its_first_frame() {
+        let submenus = menu_layout(&[], &[]);
+        let file_menu = submenus.iter().find(|s| s.title == "File").unwrap();
+        let at = |id: &str| {
+            file_menu
+                .items
+                .iter()
+                .position(|item| matches!(item, LayoutEntry::Item { id: found, .. } if found == id))
+                .unwrap_or_else(|| panic!("the File menu has no {id}"))
+        };
+        let folder = at("file.open-sequence-folder");
+        let frame = at("file.open-sequence-frame");
+        // Straight after Add Folder…, in that order, without shortcuts of their own.
+        assert_eq!(folder, at("file.add-folder") + 1);
+        assert_eq!(frame, folder + 1);
+        assert_eq!(
+            file_menu.items[folder],
+            entry(
+                "file.open-sequence-folder",
+                "Open Image Sequence Folder…",
+                None
+            )
+        );
+        assert_eq!(
+            file_menu.items[frame],
+            entry(
+                "file.open-sequence-frame",
+                "Open Image Sequence from First Frame…",
+                None
+            )
+        );
+        // The ids are the window's: it calls import_image_sequence with false and true.
+        let ids = collect_menu_ids(&submenus);
+        let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
+        assert_eq!(unique.len(), ids.len(), "a menu id is used twice");
     }
 
     #[test]

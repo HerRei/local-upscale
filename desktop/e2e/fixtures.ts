@@ -193,6 +193,15 @@ export const tape: Scenario = {
 /** An interlaced NTSC tape (720 × 480 at 29.97 fps) on an engine that can bring film back. */
 export const ntsc: Scenario = { ...tape, videoFps: 29.97 };
 
+/** A numbered PNG sequence opened as one video (24 fps), on an engine that lists sequences. */
+export const sequence: Scenario = {
+  ...video,
+  worker: 'ready',
+  imageSequence: true,
+  features: [...FEATURES, 'video_sequence_input'],
+  settings: { ...video.settings, video_interpolation: 'off' },
+};
+
 /** A shaky 1080p clip on a ready engine that can stabilise. */
 export const shaky: Scenario = {
   ...video,

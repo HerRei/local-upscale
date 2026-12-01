@@ -33,6 +33,8 @@ export interface Scenario {
   videoFieldOrder?: 'progressive' | 'tff' | 'bff' | 'unknown';
   /** The fake video's frame rate when it is not the usual one (29.97 for an NTSC tape). */
   videoFps?: number;
+  /** The fake video is a numbered image sequence (a folder of PNG frames) at 24 fps. */
+  imageSequence?: boolean;
   /** Completed 15/60 fps outputs with tiny real playback sources. */
   videoCompare?: boolean;
   /** The unprocessed clip plays alone from a tiny real 16:9 source. */
@@ -738,6 +740,14 @@ function hostScript(scenario: Scenario): void {
           scenario.videoFps ??
           (scenario.videoSyncCompare ? 30 : scenario.videoFieldOrder ? 25 : 24),
         ...(scenario.videoFieldOrder ? { field_order: scenario.videoFieldOrder } : {}),
+        ...(scenario.imageSequence
+          ? {
+              path: '/fixture/Alpine frames',
+              name: 'Alpine frames',
+              image_sequence: true,
+              sequence_fps: null,
+            }
+          : {}),
         frame_count: scenario.videoSyncCompare ? 90 : 288,
         has_audio: scenario.videoHasAudio ?? true,
         duration_seconds: scenario.videoSyncCompare ? 3 : scenario.videoCompare ? 4 : 12,
@@ -1960,6 +1970,17 @@ function hostScript(scenario: Scenario): void {
         return Math.floor(Math.random() * 1e9);
       case 'plugin:path|join':
         return (args.paths as string[]).join('/');
+      case 'import_image_sequence':
+        return null;
+      case 'set_image_sequence_fps': {
+        // The host stores the override and probes the sequence again: its rate follows it.
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (media) {
+          media.sequence_fps = args.fps ?? null;
+          media.fps = args.fps ?? 24;
+        }
+        return null;
+      }
       default:
         return null;
     }

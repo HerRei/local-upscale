@@ -25,6 +25,8 @@ import {
   dismissLinuxMenuPrompt,
   exportBenchmark,
   importEngine,
+  importImageSequence,
+  setImageSequenceFps,
   installEngine,
   installLinuxMenu,
   listenForEngineStatus,
@@ -315,4 +317,26 @@ it('forwards plan_job with settings and options', async () => {
   const options = { face_enabled: false, has_audio: true };
   expect(await planJob(settings, options)).toEqual(expected);
   expect(invoke).toHaveBeenCalledWith('plan_job', { settings, options });
+});
+
+it('opens an image sequence from a folder or from its first frame, in the host’s own dialog', async () => {
+  invoke.mockResolvedValue(undefined);
+  await importImageSequence(false);
+  expect(invoke).toHaveBeenLastCalledWith('import_image_sequence', { firstFrame: false });
+  await importImageSequence(true);
+  expect(invoke).toHaveBeenLastCalledWith('import_image_sequence', { firstFrame: true });
+});
+
+it('sets the rate of an image sequence, or takes the override off with null', async () => {
+  invoke.mockResolvedValue(undefined);
+  await setImageSequenceFps('media-1', 25);
+  expect(invoke).toHaveBeenLastCalledWith('set_image_sequence_fps', {
+    mediaId: 'media-1',
+    fps: 25,
+  });
+  await setImageSequenceFps('media-1', null);
+  expect(invoke).toHaveBeenLastCalledWith('set_image_sequence_fps', {
+    mediaId: 'media-1',
+    fps: null,
+  });
 });

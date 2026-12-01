@@ -22,6 +22,7 @@ import {
   ready,
   scratched,
   scratchedModel,
+  sequence,
   shaky,
   slow,
   strength,
@@ -181,6 +182,14 @@ test.describe('screens @visual', () => {
     await row.locator('../..').locator('.fix-value').click();
     await expect(page.getByRole('slider', { name: 'Strength' })).toBeVisible();
     await shoot(page, 'panel-temporal');
+  });
+
+  test('Your video with the Source rate of an image sequence', async ({ page }) => {
+    await openApp(page, sequence);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await expect(page.getByRole('combobox', { name: 'Source rate' })).toBeVisible();
+    await shoot(page, 'panel-sequence');
   });
 
   test('plan with Stabilise, the band in the viewer', async ({ page }) => {

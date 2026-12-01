@@ -70,6 +70,7 @@
     scanRate,
     scanRowShown,
     scanStage,
+    sequenceRateOptions,
     withStepStage,
     type ScanChoice,
   } from './lib/stepRows';
@@ -117,6 +118,7 @@
     previewStepParams,
     showCropGuide,
     paintRepair,
+    setSequenceRate,
     setSize,
     resetPicks,
     pickFixModel,
@@ -884,6 +886,29 @@
               >
               {#if facts}<span class="panel-head-value">{facts}</span>{/if}
             </div>
+            {#if settings.task === 'video' && selectedMedia?.image_sequence}<div class="panel-row">
+                <div class="panel-key">
+                  <label class="panel-label" for="source-rate">Source rate</label><HelpTip
+                    label="Source rate"
+                    text="How fast the numbered pictures follow each other. LocalSR takes the rate from the sequence’s own sequence.json, or 24 fps without one. Choose another when you know the rate the pictures were made at."
+                  />
+                </div>
+                <select
+                  id="source-rate"
+                  value={selectedMedia.sequence_fps == null
+                    ? ''
+                    : String(selectedMedia.sequence_fps)}
+                  on:change={(event) =>
+                    setSequenceRate(
+                      selectedMedia.id,
+                      event.currentTarget.value === '' ? null : Number(event.currentTarget.value),
+                    )}
+                  >{#each sequenceRateOptions(selectedMedia.fps, selectedMedia.sequence_fps) as option (option.value)}<option
+                      value={option.value === null ? '' : String(option.value)}
+                      >{option.label}</option
+                    >{/each}</select
+                >
+              </div>{/if}
             {#if !usingTemporalVideo}<div
                 class="panel-row"
                 title={restoring

@@ -494,6 +494,15 @@ export const importCatalogModel = (
 ): Promise<void> => invoke('import_catalog_model', { modelId, sourcePath, acceptedTerms });
 export const saveRecipe = (recipe: Recipe): Promise<void> => invoke('save_recipe', { recipe });
 export const deleteRecipe = (id: string): Promise<void> => invoke('delete_recipe', { id });
+/**
+ * Opens a numbered PNG or TIFF sequence as one video, in the host's own dialog: a folder, or
+ * (with `firstFrame`) its first frame.
+ */
+export const importImageSequence = (firstFrame: boolean): Promise<void> =>
+  invoke('import_image_sequence', { firstFrame });
+/** Sets the rate of an image sequence; `null` takes the override off, back to the sequence's own. */
+export const setImageSequenceFps = (mediaId: string, fps: number | null): Promise<void> =>
+  invoke('set_image_sequence_fps', { mediaId, fps });
 export const openResult = (path: string): Promise<void> => invoke('open_result', { path });
 export const revealResult = (path: string): Promise<void> => invoke('reveal_result', { path });
 /** Adds a finished result as an input and selects it; the host checks the path like Reveal does. */

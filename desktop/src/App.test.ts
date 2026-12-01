@@ -258,6 +258,8 @@ const api = vi.hoisted(() => ({
     async () => ({ speeds: [], runs: [] }) as import('./lib/modelTime').ModelSpeedsAnswer,
   ),
   openResult: vi.fn(async () => undefined),
+  importImageSequence: vi.fn(async (_firstFrame: boolean) => undefined),
+  setImageSequenceFps: vi.fn(async (_mediaId: string, _fps: number | null) => undefined),
   openUserGuide: vi.fn(async () => undefined),
   useResultAsInput: vi.fn(async (): Promise<string> => 'new-input'),
   revealResult: vi.fn(async () => undefined),
@@ -1419,6 +1421,8 @@ beforeEach(() => {
   api.listenForFileDrops.mockResolvedValue(() => undefined);
   api.takeLaunchIntents.mockResolvedValue([]);
   api.chooseMediaFolder.mockReset().mockResolvedValue(null);
+  api.importImageSequence.mockReset().mockResolvedValue(undefined);
+  api.setImageSequenceFps.mockReset().mockResolvedValue(undefined);
   api.requestImageComparison.mockReset().mockResolvedValue(undefined);
   api.listMediaResults.mockReset().mockImplementation(async (id: string) => historyOf(id, []));
   api.listAllMediaResults.mockReset().mockResolvedValue([]);
@@ -17684,5 +17688,90 @@ describe('SDR to HDR', () => {
     ).map((option) => option.textContent);
     expect(options[1]).toBe('Convert to SDR · 8-bit H.264');
     expect(options).toHaveLength(2);
+  });
+});
+
+describe('Image sequence as a video', () => {
+  const SEQUENCE_FEATURE = 'video_sequence_input';
+  function sequenceSnapshot(extra: Partial<MediaItem> = {}, features = true): AppSnapshot {
+    const snapshot = readySnapshot([
+      { ...video('seq', true), name: 'frames', fps: 24, image_sequence: true, ...extra },
+    ]);
+    if (features) snapshot.engine!.features.push(SEQUENCE_FEATURE);
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      video_task: 'upscale',
+      selected_video_model_id: 'frame_by_frame',
+      selected_model_id: 'hat_s_x4',
+      output_scale: 2,
+    });
+    return snapshot;
+  }
+  const rate = () =>
+    screen.queryByRole('combobox', { name: 'Source rate' }) as HTMLSelectElement | null;
+
+  it('the row is shown only for an image sequence, in Your video', async () => {
+    await mountWith(sequenceSnapshot());
+    const row = rate()!;
+    expect(row).toBeTruthy();
+    expect(row.closest('section')?.getAttribute('aria-label')).toBe('Your video');
+    expect(row.selectedOptions[0].textContent).toBe('From the sequence · 24 fps');
+    expect(document.getElementById('help-source-rate')?.textContent).toBe(
+      'How fast the numbered pictures follow each other. LocalSR takes the rate from the sequence’s own sequence.json, or 24 fps without one. Choose another when you know the rate the pictures were made at.',
+    );
+    cleanup();
+    await mountWith(readySnapshot([video('clip', true)]));
+    expect(rate()).toBeNull();
+  });
+
+  it('From the sequence sends null, and 25 sends 25', async () => {
+    const user = await mountWith(sequenceSnapshot({ sequence_fps: 30 }));
+    expect(rate()!.selectedOptions[0].textContent).toBe('30 fps');
+    await user.selectOptions(rate()!, 'From the sequence');
+    await waitFor(() => expect(api.setImageSequenceFps).toHaveBeenLastCalledWith('seq', null));
+    await user.selectOptions(rate()!, '25 fps');
+    await waitFor(() => expect(api.setImageSequenceFps).toHaveBeenLastCalledWith('seq', 25));
+  });
+
+  it('a stored 18 fps is listed', async () => {
+    await mountWith(sequenceSnapshot({ sequence_fps: 18, fps: 18 }));
+    expect(rate()!.selectedOptions[0].textContent).toBe('18 fps');
+  });
+
+  it('is locked while a job runs', async () => {
+    const snapshot = sequenceSnapshot();
+    snapshot.runtime.active_job_id = 'running';
+    await mountWith(snapshot);
+    expect(rate()!.closest('fieldset')?.disabled).toBe(true);
+  });
+
+  it('the menu entries call the command with false and true', async () => {
+    await mountWith(sequenceSnapshot());
+    await chooseMenuItem('file.open-sequence-folder');
+    await waitFor(() => expect(api.importImageSequence).toHaveBeenLastCalledWith(false));
+    await chooseMenuItem('file.open-sequence-frame');
+    await waitFor(() => expect(api.importImageSequence).toHaveBeenLastCalledWith(true));
+    expect(api.importImageSequence).toHaveBeenCalledTimes(2);
+  });
+
+  it('an engine that cannot open a sequence says so and calls nothing', async () => {
+    await mountWith(sequenceSnapshot({}, false));
+    await chooseMenuItem('file.open-sequence-folder');
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText(/This engine cannot open image sequences\. Update LocalSR\./),
+    ).toBeTruthy();
+    expect(api.importImageSequence).not.toHaveBeenCalled();
+  });
+
+  it('a refusal of the host is shown as it comes', async () => {
+    api.importImageSequence.mockRejectedValueOnce(
+      'Wait for the current queue to finish or cancel it before changing media.',
+    );
+    await mountWith(sequenceSnapshot());
+    await chooseMenuItem('file.open-sequence-frame');
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Could not open the image sequence')).toBeTruthy();
+    expect(within(dialog).getByText(/Wait for the current queue to finish/)).toBeTruthy();
   });
 });

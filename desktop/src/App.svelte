@@ -115,7 +115,12 @@
     enhancesAtSameSize,
     photoModelUnavailable,
   } from './lib/photoBundles';
-  import { repairModel, startRepairStage, withStepStage } from './lib/stepRows';
+  import {
+    repairModel,
+    SEQUENCE_INPUT_FEATURE,
+    startRepairStage,
+    withStepStage,
+  } from './lib/stepRows';
   import { REPAIR_STEP, type MediaFacts } from './lib/fixRows';
   import { brushLimits, emptyHistory, type PaintHistory } from './lib/maskPaint';
   import { createPlanClient, fetchPlan } from './lib/jobPlanClient';
@@ -3714,6 +3719,36 @@
     ensureTaskMatchesSelection();
   }
 
+  /** Opens a numbered PNG or TIFF sequence as one video: the host asks for the folder or frame. */
+  async function openImageSequence(firstFrame: boolean): Promise<void> {
+    if (!snapshot.engine?.features.includes(SEQUENCE_INPUT_FEATURE)) {
+      showModal(
+        'Could not open the image sequence',
+        'This engine cannot open image sequences. Update LocalSR.',
+      );
+      return;
+    }
+    try {
+      await api.importImageSequence(firstFrame);
+    } catch (error) {
+      showModal('Could not open the image sequence', String(error));
+      return;
+    }
+    page = 'preview';
+    await refresh();
+    ensureTaskMatchesSelection();
+  }
+
+  /** Sets the rate an image sequence is read at; the host probes it again. */
+  async function setSequenceRate(mediaId: string, fps: number | null): Promise<void> {
+    try {
+      await api.setImageSequenceFps(mediaId, fps);
+    } catch (error) {
+      showModal('Could not set the rate', String(error));
+    }
+    await refresh();
+  }
+
   async function chooseOutput(): Promise<void> {
     try {
       const path = await api.chooseOutputDirectory(settings.output_directory);
@@ -5675,6 +5710,12 @@
         case 'file.add-folder':
           await addFolder();
           break;
+        case 'file.open-sequence-folder':
+          await openImageSequence(false);
+          break;
+        case 'file.open-sequence-frame':
+          await openImageSequence(true);
+          break;
         case 'file.open-output':
           await api.openOutputDirectory();
           break;
@@ -6094,6 +6135,7 @@
     seeFixOnPhoto,
     previewStepParams,
     showCropGuide,
+    setSequenceRate: (mediaId, fps) => void setSequenceRate(mediaId, fps),
     paintRepair: () => void paintRepair(),
     setSize,
     openLibrary,
