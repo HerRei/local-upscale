@@ -4717,7 +4717,12 @@ describe('LocalSR desktop interface', () => {
         const id = path.split('/').at(-1)!.replace('.png', '');
         current.media.push(image(id, current.media.length === 0));
       }
-      return paths.map((path) => path.split('/').at(-1)!.replace(/\.(png|mp4)$/, ''));
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -4758,7 +4763,12 @@ describe('LocalSR desktop interface', () => {
         const id = path.split('/').at(-1)!.replace('.png', '');
         current.media.push(image(id, current.media.length === 0));
       }
-      return paths.map((path) => path.split('/').at(-1)!.replace(/\.(png|mp4)$/, ''));
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -4768,8 +4778,20 @@ describe('LocalSR desktop interface', () => {
     });
     api.takeLaunchIntents
       .mockResolvedValueOnce([
-        { files: ['/private/first.png'], preset: null, recipe: null, auto_start: true, launch_id: 'L1' },
-        { files: ['/private/second.png'], preset: null, recipe: null, auto_start: true, launch_id: 'L2' },
+        {
+          files: ['/private/first.png'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L1',
+        },
+        {
+          files: ['/private/second.png'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L2',
+        },
       ])
       .mockResolvedValueOnce([]);
 
@@ -4817,8 +4839,20 @@ describe('LocalSR desktop interface', () => {
     upscaleHost();
     api.takeLaunchIntents
       .mockResolvedValueOnce([
-        { files: ['/private/first.png'], preset: 'quick', recipe: null, auto_start: true, launch_id: 'L1' },
-        { files: ['/private/second.png'], preset: 'best', recipe: null, auto_start: true, launch_id: 'L2' },
+        {
+          files: ['/private/first.png'],
+          preset: 'quick',
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L1',
+        },
+        {
+          files: ['/private/second.png'],
+          preset: 'best',
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L2',
+        },
       ])
       .mockResolvedValueOnce([]);
 
@@ -4837,8 +4871,20 @@ describe('LocalSR desktop interface', () => {
     api.addMedia.mockRejectedValueOnce('unsupported media file type');
     api.takeLaunchIntents
       .mockResolvedValueOnce([
-        { files: ['/private/broken.xyz'], preset: null, recipe: null, auto_start: true, launch_id: 'L1' },
-        { files: ['/private/fine.png'], preset: null, recipe: null, auto_start: true, launch_id: 'L2' },
+        {
+          files: ['/private/broken.xyz'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L1',
+        },
+        {
+          files: ['/private/fine.png'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L2',
+        },
       ])
       .mockResolvedValueOnce([]);
 
@@ -4855,8 +4901,20 @@ describe('LocalSR desktop interface', () => {
     upscaleHost();
     api.takeLaunchIntents
       .mockResolvedValueOnce([
-        { files: ['/private/first.png'], preset: null, recipe: null, auto_start: true, launch_id: 'L1' },
-        { files: ['/private/second.png'], preset: null, recipe: 'Gone', auto_start: true, launch_id: 'L2' },
+        {
+          files: ['/private/first.png'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L1',
+        },
+        {
+          files: ['/private/second.png'],
+          preset: null,
+          recipe: 'Gone',
+          auto_start: true,
+          launch_id: 'L2',
+        },
       ])
       .mockResolvedValueOnce([]);
 
@@ -4872,13 +4930,21 @@ describe('LocalSR desktop interface', () => {
     upscaleHost();
     api.takeLaunchIntents
       .mockResolvedValueOnce([
-        { files: ['/private/from-plugin.png'], preset: null, recipe: null, auto_start: false, from_request_file: true },
+        {
+          files: ['/private/from-plugin.png'],
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          from_request_file: true,
+        },
       ])
       .mockResolvedValueOnce([]);
 
     render(App);
 
-    await waitFor(() => expect(api.addRequestMedia).toHaveBeenCalledWith(['/private/from-plugin.png']));
+    await waitFor(() =>
+      expect(api.addRequestMedia).toHaveBeenCalledWith(['/private/from-plugin.png']),
+    );
     expect(api.addMedia).not.toHaveBeenCalled();
   });
 
@@ -4887,7 +4953,14 @@ describe('LocalSR desktop interface', () => {
     api.selectMedia.mockRejectedValue('the item is gone');
     api.takeLaunchIntents
       .mockResolvedValueOnce([
-        { files: ['/private/downloaded.png'], preset: null, recipe: null, auto_start: false, untrusted_run_file: true, from_request_file: true },
+        {
+          files: ['/private/downloaded.png'],
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          untrusted_run_file: true,
+          from_request_file: true,
+        },
       ])
       .mockResolvedValueOnce([]);
 
@@ -5013,7 +5086,12 @@ describe('LocalSR desktop interface', () => {
         const id = path.split('/').at(-1)!.replace('.png', '');
         current.media.push(image(id, current.media.length === 0));
       }
-      return paths.map((path) => path.split('/').at(-1)!.replace(/\.(png|mp4)$/, ''));
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
     });
     api.takeLaunchIntents
       .mockResolvedValueOnce([
@@ -5052,7 +5130,12 @@ describe('LocalSR desktop interface', () => {
             : image(id, current.media.length === 0),
         );
       }
-      return paths.map((path) => path.split('/').at(-1)!.replace(/\.(png|mp4)$/, ''));
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -8218,7 +8301,12 @@ describe('automatic starts and comparison labels', () => {
         if (id === 'slow') item.probe_status = 'pending';
         current.media.push(item);
       }
-      return paths.map((path) => path.split('/').at(-1)!.replace(/\.(png|mp4)$/, ''));
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -8307,7 +8395,12 @@ describe('automatic starts and comparison labels', () => {
         const id = path.split('/').at(-1)!.replace('.mp4', '');
         current.media.push(video(id, current.media.length === 0));
       }
-      return paths.map((path) => path.split('/').at(-1)!.replace(/\.(png|mp4)$/, ''));
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
