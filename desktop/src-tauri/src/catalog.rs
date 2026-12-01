@@ -96,9 +96,12 @@ pub fn refresh_install_state(catalog: &mut CatalogManifest, paths: &AppPaths) {
     refresh_install_state_in(catalog, &paths.model_root);
 }
 
-pub fn refresh_install_state_in(catalog: &mut CatalogManifest, model_root: &Path) {
-    let root_present = model_root.is_dir();
-    for model in &mut catalog.models {
+fn refresh_single_file_models(
+    models: &mut [crate::types::CatalogModel],
+    model_root: &Path,
+    root_present: bool,
+) {
+    for model in models {
         let path = model_root.join(&model.filename);
         // Discovery must stay metadata-only. Download installation performs
         // the full SHA-256 check and the isolated worker re-verifies risky
@@ -108,6 +111,12 @@ pub fn refresh_install_state_in(catalog: &mut CatalogManifest, model_root: &Path
         model.installed = root_present && installed_file(&path, model.size_bytes);
         model.installed_path = model.installed.then(|| path.to_string_lossy().into_owned());
     }
+}
+
+pub fn refresh_install_state_in(catalog: &mut CatalogManifest, model_root: &Path) {
+    let root_present = model_root.is_dir();
+    refresh_single_file_models(&mut catalog.models, model_root, root_present);
+    refresh_single_file_models(&mut catalog.step_downloads, model_root, root_present);
     for model in bundles_mut(catalog) {
         model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
         let bundle = model_root.join(&model.family);

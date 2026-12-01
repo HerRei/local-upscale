@@ -305,44 +305,12 @@ STEPS: tuple[StepDefinition, ...] = (
         ),
     ),
     StepDefinition(
-        id="face_restore",
-        media=("image", "video"),
-        phase="face",
-        order=10,
-        needs_model=True,
-        stage_kind="face_restore",
-        role="face",
-        fix_kind="faces",
-        fix_chip_order=5,
-        in_image_pipeline=True,
-        in_recipe_stages=True,
-        label="Faces",
-        stage_label="Restoring faces",
-        parameters=(
-            StepParameter(
-                name="fidelity",
-                kind="number",
-                default=0.7,
-                minimum=0.0,
-                maximum=1.0,
-            ),
-            StepParameter(
-                name="face_fidelity",
-                kind="int",
-                default=70,
-                minimum=0,
-                maximum=100,
-            ),
-        ),
-    ),
-    StepDefinition(
         # Faces (0.7.0): after the main model, each face is found, aligned to a 512 px square,
         # restored by LocalSR's own face model and pasted back as the change only (core/faces).
-        # It takes the `grade` phase, since a step of phase `face` is not one a job adds by id
-        # (Faces' older fused stage, `face_restore` above, is kept for saved recipes), so a job adds it
-        # by id like Low light and the host places it after the primary. Order 2 puts it after Text
-        # (1), which stays the first step after the main model, and before Dehalo and Natural
-        # sharpen. On a video it runs on every frame, SDR only (core/faces/video.py).
+        # It takes the `grade` phase so a job adds it by id like Low light and the host places
+        # it after the primary. Order 2 puts it after Text (1), which stays the first step after
+        # the main model, and before Dehalo and Natural sharpen. On a video it runs on every
+        # frame, SDR only (core/faces/video.py).
         id="faces",
         media=("image", "video"),
         phase="grade",
@@ -736,10 +704,6 @@ IMAGE_PRIMARY_STAGE_KINDS: frozenset[str] = frozenset(
     and (step.role == "primary" or step.is_fix_stage)
 )
 
-FACE_STAGE_KIND: str = next(
-    step.stage_kind for step in STEPS if step.phase == "face" and step.stage_kind is not None
-)
-
 # A step whose models run in the native editing runtime (`native_bundle`) is left out: the
 # engine lists its feature only when its own runtime can run it (core/dereflect.py).
 REQUIRED_STEP_FEATURES: tuple[str, ...] = tuple(
@@ -781,10 +745,10 @@ STEP_STAGE_IDS: tuple[str, ...] = tuple(step.id for step in STEPS if is_step_sta
 LIMITS = StepLimits(
     max_fix_stages=len(_FIX_STAGE_STEPS),
     max_fix_chips=len(ALL_FIX_CHIPS),
-    max_face_stages=1,
-    # Fix stages + primary + optional face stage.
-    max_recipe_stages=len(_FIX_STAGE_STEPS) + 2,
-    max_image_pipeline_stages=len(_FIX_STAGE_STEPS) + 2,
+    max_face_stages=0,
+    # Fix stages + primary.
+    max_recipe_stages=len(_FIX_STAGE_STEPS) + 1,
+    max_image_pipeline_stages=len(_FIX_STAGE_STEPS) + 1,
     max_upscale_prefix_stages=len(_FIX_STAGE_STEPS),
     # Restore runs its own final fix as the primary stage, leaving N-1 prefix slots.
     max_denoise_prefix_stages=len(_FIX_STAGE_STEPS) - 1,

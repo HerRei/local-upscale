@@ -125,7 +125,10 @@ function makeCase(
   const installedIds = [...new Set(spec.installedIds ?? [])].sort();
   const installedSet = new Set(installedIds);
 
-  for (const model of snapshot.catalog.models) {
+  for (const model of [
+    ...snapshot.catalog.models,
+    ...(snapshot.catalog.step_downloads ?? []),
+  ]) {
     model.installed = installedSet.has(model.model_id);
   }
   for (const model of [
@@ -1408,6 +1411,68 @@ function buildCorpus(): ParityCase[] {
     });
   }
 
+  const sharedDetectorStep: StepDefinition = {
+    ...STEPS.find((step) => step.id === 'dehalo')!,
+    id: 'test_shared_detector',
+    label: 'Shared detector',
+    required_feature: null,
+    downloads: STEPS.find((step) => step.id === 'faces')!.downloads,
+  };
+  const detectorCases: Array<{
+    tag: string;
+    stepStages: UiSettings['step_stages'];
+    installedIds: string[];
+    extraSteps?: StepDefinition[];
+  }> = [
+    {
+      tag: 'text-missing',
+      stepStages: [{ step: 'text' }],
+      installedIds: ['span_photo_x4'],
+    },
+    {
+      tag: 'text-installed',
+      stepStages: [{ step: 'text' }],
+      installedIds: ['span_photo_x4', 'ppocrv4_text_detector'],
+    },
+    {
+      tag: 'faces-both-missing',
+      stepStages: [{ step: 'faces', model_id: 'localsr_faces_x1', params: { strength: 0.7 } }],
+      installedIds: ['span_photo_x4'],
+    },
+    {
+      tag: 'faces-detector-missing',
+      stepStages: [{ step: 'faces', model_id: 'localsr_faces_x1', params: { strength: 0.7 } }],
+      installedIds: ['span_photo_x4', 'localsr_faces_x1'],
+    },
+    {
+      tag: 'faces-both-installed',
+      stepStages: [{ step: 'faces', model_id: 'localsr_faces_x1', params: { strength: 0.7 } }],
+      installedIds: ['span_photo_x4', 'localsr_faces_x1', 'face_landmarker_bundle'],
+    },
+    {
+      tag: 'shared-detector-dedup',
+      stepStages: [
+        { step: 'faces', model_id: 'localsr_faces_x1', params: { strength: 0.7 } },
+        { step: 'test_shared_detector' },
+      ],
+      installedIds: ['span_photo_x4', 'localsr_faces_x1'],
+      extraSteps: [sharedDetectorStep],
+    },
+  ];
+  for (const item of detectorCases) {
+    push(`detector-${item.tag}`, {
+      settingsPatch: {
+        task: 'upscale',
+        selected_model_id: 'span_photo_x4',
+        output_scale: 4,
+        step_stages: item.stepStages,
+      },
+      installedIds: item.installedIds,
+      features: ['image_text', 'image_faces'],
+      extraSteps: item.extraSteps,
+    });
+  }
+
   return cases;
 }
 
@@ -1442,6 +1507,9 @@ describe('job_plan parity corpus', () => {
         'test_cutout',
         'test_tone',
         'test_key',
+        'text',
+        'faces',
+        'test_shared_detector',
       ]),
     );
     expect(cases.some((c) => (c.expected_start_input.step_stages ?? []).length > 0)).toBe(true);
@@ -1724,6 +1792,35 @@ describe('job_plan parity corpus', () => {
     expect(classicRow.can_download).toBe(false);
     expect(removal('gan').expected_plan.find((row) => row.kind === 'remove')!.model_id).toBe(
       'migan',
+    );
+
+    const detectorCase = (tag: string) =>
+      cases.find((c) => c.id.endsWith(`detector-${tag}`))!.expected_plan;
+    expect(detectorCase('text-missing').find((row) => row.kind === 'text')).toEqual(
+      expect.objectContaining({
+        installed: false,
+        can_download: true,
+        size_bytes: 4_745_517,
+        download_ids: ['ppocrv4_text_detector'],
+      }),
+    );
+    expect(detectorCase('text-installed').find((row) => row.kind === 'text')).toEqual(
+      expect.objectContaining({ installed: true, can_download: false, size_bytes: 0 }),
+    );
+    expect(detectorCase('faces-both-missing').find((row) => row.kind === 'faces')).toEqual(
+      expect.objectContaining({
+        installed: false,
+        can_download: true,
+        size_bytes: 68_510_412 + 3_758_596,
+        download_ids: ['face_landmarker_bundle'],
+      }),
+    );
+    const sharedRows = detectorCase('shared-detector-dedup').filter(
+      (row) => row.kind === 'faces' || String(row.kind) === 'test_shared_detector',
+    );
+    expect(sharedRows.reduce((sum, row) => sum + row.size_bytes, 0)).toBe(3_758_596);
+    expect(sharedRows.find((row) => String(row.kind) === 'test_shared_detector')!.installed).toBe(
+      true,
     );
 
     const serialized = `{\n  "schema_version": 1,\n  "cases": [\n${cases.map((c) => `    ${JSON.stringify(c)}`).join(',\n')}\n  ]\n}\n`;

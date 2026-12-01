@@ -305,54 +305,6 @@ def test_the_job_without_a_backend_label_uses_the_requested_device(tmp_path):
     assert {entry["precision"] for entry in entries} == {""}
 
 
-def test_a_face_stage_is_measured_together_with_its_primary(tmp_path):
-    from localsr.core.steps import FACE_STAGE_KIND
-
-    table = table_at(tmp_path)
-    stages = (
-        PipelineStage("upscale", "span_photo_x4"),
-        PipelineStage(FACE_STAGE_KIND, "face_model"),
-    )
-    pipeline = ImagePipeline(stages, 0)
-    assert pipeline.face is stages[1]
-    now = [0.0]
-    messages: list = []
-
-    def make() -> ImageJobProgress:
-        progress = ImageJobProgress(
-            "job",
-            pipeline,
-            "cuda",
-            messages.append,
-            Mock(),
-            clock=lambda: now[0],
-            speed_table=table,
-        )
-        progress.configure_work(1000, 1000, 4)
-        return progress
-
-    first = make()
-    assert not first.weights_in_seconds
-    first.start(0, stages[0], span=2)
-    for number in range(1, 5):
-        tile = SimpleNamespace(out_x=0, out_y=0, out_w=4000, out_h=1000)
-        first.tile("started", tile, None, number - 1, 4, 4000, 4000, 1000)
-        now[0] += 2.0
-        first.tile("completed", tile, None, number, 4, 4000, 4000, 1000)
-        first.update(number, 4, 1000)
-    first.complete(0, stages[0])
-    first.complete(1, stages[1])
-    (entry,) = table._load().values()
-    assert entry["subject"] == "span_photo_x4+face_model"
-    # 3 tiles after the warm-up tile took 6 s over 12 MP.
-    assert entry["seconds"] == pytest.approx(0.5)
-
-    second = make()
-    assert second.weights_in_seconds
-    # 16 MP at 0.5 s/MP is the primary's share; the face stage rides inside it.
-    assert second.weights == pytest.approx([8.0, 0.0])
-
-
 # ----- steps that report no tiles ---------------------------------------------------------------
 
 

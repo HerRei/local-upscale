@@ -1719,12 +1719,6 @@ class WorkerServer:
             self.model_adapter.release()
             self.model_adapter.allow_unverified_checkpoints = previous_checkpoint_policy
             self.model_adapter.approved_checkpoint = previous_approved_checkpoint
-            # Release the face model from the engine cache if it
-            # was loaded for this job. The general model stays
-            # cached for the next image.
-            face_path = data.get("face_model_path")
-            if face_path:
-                self.engine.release_model(face_path)
 
     def _run_image_batch(self, jobs) -> None:
         """Photos of one recipe: lanes first, then each photo they hand back on its own.
@@ -2622,8 +2616,6 @@ class WorkerServer:
             raw_stages=data.get("stages"),
             model_path=str(data["model_path"]),
             output_scale=data.get("output_scale"),
-            face_model_path=data.get("face_model_path"),
-            face_fidelity=float(data.get("face_fidelity", 0.7)),
             media="video",
         )
         from localsr.core.kandinsky_sr import photo_model, shown_name

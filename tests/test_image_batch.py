@@ -487,7 +487,6 @@ def test_a_corrupt_first_photo_fails_and_the_next_one_supplies_the_gate_tile(tmp
     [
         {"device": "cpu"},
         {"neural_engine": False},
-        {"face_model_path": "face.pth"},
         # Each photo resolves its own size from its own pixels: the normal runner does that.
         {"target_size": {"max_width": 40}, "output_scale": None},
         {
@@ -498,7 +497,7 @@ def test_a_corrupt_first_photo_fails_and_the_next_one_supplies_the_gate_tile(tmp
         },
     ],
 )
-def test_fixes_faces_and_other_routes_keep_the_normal_runner(tmp_path, change):
+def test_fixes_and_other_routes_keep_the_normal_runner(tmp_path, change):
     data = job(tmp_path, 0)
     assert batch_settings(data) is not None
     data.update(change)

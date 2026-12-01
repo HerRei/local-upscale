@@ -48,6 +48,8 @@
   import {
     choosePresetModel,
     displayName,
+    stagePrimaryTarget,
+    stageTargets,
     fitFor,
     FIT_LABELS,
     libraryModelsForTask,
@@ -375,17 +377,6 @@
   }
   onDestroy(() => clearTimeout(planDimTimer));
 
-  function stageTarget(stage: PlanStage) {
-    return (
-      stage.model ??
-      stage.videoModel ??
-      stage.interpolationModel ??
-      stage.audioModel ??
-      stage.photoModel ??
-      stage.editModel
-    );
-  }
-
   function stageName(stage: PlanStage): string {
     if (stage.model) return displayName(stage.model);
     if (stage.videoModel) return videoModelShortName(stage.videoModel);
@@ -423,8 +414,9 @@
 
   function stageNeedsUser(stage: PlanStage): boolean {
     if (stage.custom !== undefined) return true;
-    const target = stageTarget(stage);
-    if (target && downloadMap.has(target.model_id)) return false;
+    const targets = stageTargets(stage);
+    const target = stagePrimaryTarget(stage);
+    if (targets.some((entry) => downloadMap.has(entry.model_id))) return false;
     if (stage.model && licenseReviewModel?.model_id === stage.model.model_id && !stage.installed) {
       return true;
     }
@@ -450,13 +442,21 @@
     void editModel,
     void settings,
     plan.filter((stage) => stageNeedsUser(stage)));
-  $: costBytes = downloads.stages.reduce((total, stage) => {
-    const target = stageTarget(stage);
-    if (target && downloadMap.has(target.model_id)) return total;
-    return (
-      total + (target ? (downloads.left[target.model_id] ?? stage.sizeBytes) : stage.sizeBytes)
-    );
-  }, 0);
+  $: costBytes = (() => {
+    const counted = new Set<string>();
+    return downloads.stages.reduce((total, stage) => {
+      const targets = stageTargets(stage);
+      if (!targets.length) return total + stage.sizeBytes;
+      let sum = 0;
+      for (const target of targets) {
+        if (counted.has(target.model_id)) continue;
+        counted.add(target.model_id);
+        if (downloadMap.has(target.model_id)) continue;
+        sum += downloads.left[target.model_id] ?? 0;
+      }
+      return total + sum;
+    }, 0);
+  })();
 
   const qualityTipPhoto =
     "Quick and Best are starting points. They choose the upscaler, and the model of each ticked fix that has more than one; a fix with a single model uses it either way. Quick takes faster models, Best slower and more careful ones. You can change one step's model in its row: that holds for this job until you press Quick or Best again, and the row is marked. For a video, Quick and Best go back to a frame-by-frame model.";
@@ -1538,7 +1538,7 @@
   {#if settings.task}
     <div class="panel-foot">
       {#each needsYouStages as stage (`${stage.role}:${stage.fix ?? stage.kind}`)}
-        {@const target = stageTarget(stage)}
+        {@const target = stagePrimaryTarget(stage)}
         {@const name = stageName(stage)}
         {@const head = name ? `${needsYouStep(stage)} · ${name}` : needsYouStep(stage)}
         <div class="needs-you">

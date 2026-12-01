@@ -1,6 +1,6 @@
 //! Pure job-planning and `StartBatchInput` construction matching `plan.ts` and `startInput.ts`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +66,8 @@ pub struct PlanStage {
     /// The main model when it is a photo bundle (Kandinsky ImageSR).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo_model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub download_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom: Option<String>,
     pub installed: bool,
@@ -380,19 +382,57 @@ pub fn step_bundle<'a>(
     )
 }
 
+fn attach_step_downloads(
+    stage: &mut PlanStage,
+    catalog: &CatalogManifest,
+    step: &StepDefinition,
+    seen_downloads: &mut HashSet<String>,
+) {
+    for download in &step.downloads {
+        if !seen_downloads.insert(download.id.clone()) {
+            continue;
+        }
+        let catalog_entry = catalog
+            .step_downloads
+            .iter()
+            .find(|entry| entry.model_id == download.id);
+        let installed = catalog_entry.is_some_and(|entry| entry.installed);
+        if installed {
+            continue;
+        }
+        let size_bytes = catalog_entry
+            .map(|entry| entry.size_bytes)
+            .unwrap_or(download.size_bytes);
+        let automated = catalog_entry
+            .map(|entry| entry.automated_download_allowed)
+            .unwrap_or(true);
+        stage.download_ids.push(download.id.clone());
+        stage.installed = false;
+        stage.size_bytes = stage.size_bytes.saturating_add(size_bytes);
+        if automated {
+            stage.can_download = true;
+        } else {
+            stage.needs_file = true;
+        }
+    }
+}
+
 fn step_stage_row(
     catalog: &CatalogManifest,
     settings: &UiSettings,
     selection: &StepStageSelection,
     step: &StepDefinition,
     options: &PlanOptions<'_>,
+    seen_downloads: &mut HashSet<String>,
 ) -> PlanStage {
-    if step.native_bundle {
+    let mut stage = if step.native_bundle {
         // A bundle of several files that downloads with the start, as Quick's add-on does.
         let Some(bundle) = step_bundle(options.step_models, step, selection) else {
-            return missing_stage(&step.id, "step", &step.label, None);
+            let mut missing = missing_stage(&step.id, "step", &step.label, None);
+            attach_step_downloads(&mut missing, catalog, step, seen_downloads);
+            return missing;
         };
-        return PlanStage {
+        PlanStage {
             kind: step.id.clone(),
             role: "step".into(),
             fix: None,
@@ -405,6 +445,7 @@ fn step_stage_row(
             audio_model_id: None,
             edit_model_id: Some(bundle.model_id.clone()),
             photo_model_id: None,
+            download_ids: Vec::new(),
             custom: None,
             installed: bundle.installed,
             can_download: !bundle.installed && bundle.automated_download_allowed,
@@ -414,64 +455,68 @@ fn step_stage_row(
             } else {
                 bundle.total_size_bytes
             },
-        };
-    }
-    // Classic removal fills from the photo itself and carries no model, as Start queues it.
-    let carries_no_model = step.id == "remove"
-        && selection
-            .params
-            .as_ref()
-            .and_then(|params| params.get("remove_method"))
-            .and_then(serde_json::Value::as_str)
-            == Some("classic");
-    if let Some(model) =
-        optional_step_model(catalog, step, &options.features).filter(|_| !carries_no_model)
-    {
-        // Runs without it, uses it when named: the row waits for the download like a fix.
-        return stage_for(
-            catalog,
-            settings,
-            &step.id,
-            "step",
-            &step.label,
-            Some(model),
-            None,
-        )
-        .unwrap_or_else(|| missing_stage(&step.id, "step", &step.label, None));
-    }
-    if step.needs_model {
-        // Like a fix: the chosen model's row, or a row that waits for one.
-        let model = step_stage_model(catalog, step, selection);
-        return stage_for(
-            catalog,
-            settings,
-            &step.id,
-            "step",
-            &step.label,
-            model,
-            None,
-        )
-        .unwrap_or_else(|| missing_stage(&step.id, "step", &step.label, None));
-    }
-    PlanStage {
-        kind: step.id.clone(),
-        role: "step".into(),
-        fix: None,
-        remembered: None,
-        missing: None,
-        label: step.label.clone(),
-        model_id: None,
-        video_model_id: None,
-        interpolation_model_id: None,
-        audio_model_id: None,
-        edit_model_id: None,
-        photo_model_id: None,
-        custom: None,
-        installed: true,
-        can_download: false,
-        needs_file: false,
-        size_bytes: 0,
-    }
+        }
+    } else {
+        // Classic removal fills from the photo itself and carries no model, as Start queues it.
+        let carries_no_model = step.id == "remove"
+            && selection
+                .params
+                .as_ref()
+                .and_then(|params| params.get("remove_method"))
+                .and_then(serde_json::Value::as_str)
+                == Some("classic");
+        if let Some(model) =
+            optional_step_model(catalog, step, &options.features).filter(|_| !carries_no_model)
+        {
+            // Runs without it, uses it when named: the row waits for the download like a fix.
+            stage_for(
+                catalog,
+                settings,
+                &step.id,
+                "step",
+                &step.label,
+                Some(model),
+                None,
+            )
+            .unwrap_or_else(|| missing_stage(&step.id, "step", &step.label, None))
+        } else if step.needs_model {
+            // Like a fix: the chosen model's row, or a row that waits for one.
+            let model = step_stage_model(catalog, step, selection);
+            stage_for(
+                catalog,
+                settings,
+                &step.id,
+                "step",
+                &step.label,
+                model,
+                None,
+            )
+            .unwrap_or_else(|| missing_stage(&step.id, "step", &step.label, None))
+        } else {
+            PlanStage {
+                kind: step.id.clone(),
+                role: "step".into(),
+                fix: None,
+                remembered: None,
+                missing: None,
+                label: step.label.clone(),
+                model_id: None,
+                video_model_id: None,
+                interpolation_model_id: None,
+                audio_model_id: None,
+                edit_model_id: None,
+                photo_model_id: None,
+                download_ids: Vec::new(),
+                custom: None,
+                installed: true,
+                can_download: false,
+                needs_file: false,
+                size_bytes: 0,
+            }
+        }
+    };
+    attach_step_downloads(&mut stage, catalog, step, seen_downloads);
+    stage
 }
 
 fn missing_stage(kind: &str, role: &str, label: &str, fix: Option<&str>) -> PlanStage {
@@ -488,6 +533,7 @@ fn missing_stage(kind: &str, role: &str, label: &str, fix: Option<&str>) -> Plan
         audio_model_id: None,
         edit_model_id: None,
         photo_model_id: None,
+        download_ids: Vec::new(),
         custom: None,
         installed: false,
         can_download: false,
@@ -576,6 +622,7 @@ fn stage_for(
         audio_model_id: None,
         edit_model_id: None,
         photo_model_id: None,
+        download_ids: Vec::new(),
         custom: None,
         installed: model.installed,
         can_download: !model.installed && model.automated_download_allowed,
@@ -592,6 +639,7 @@ pub fn resolve_plan(
     options: &PlanOptions<'_>,
 ) -> Vec<PlanStage> {
     let mut stages = Vec::new();
+    let mut seen_downloads = HashSet::new();
     if settings.task == "edit" {
         if let Some(model) = options.edit_model {
             stages.push(PlanStage {
@@ -607,6 +655,7 @@ pub fn resolve_plan(
                 audio_model_id: None,
                 edit_model_id: Some(model.model_id.clone()),
                 photo_model_id: None,
+                download_ids: Vec::new(),
                 custom: None,
                 installed: model.installed,
                 can_download: !model.installed && model.automated_download_allowed,
@@ -636,6 +685,7 @@ pub fn resolve_plan(
                     audio_model_id: None,
                     edit_model_id: Some(addon.model_id.clone()),
                     photo_model_id: None,
+                    download_ids: Vec::new(),
                     custom: None,
                     installed: addon.installed,
                     can_download: !addon.installed && addon.automated_download_allowed,
@@ -661,7 +711,14 @@ pub fn resolve_plan(
     );
     for (selection, step, placement) in &step_stages {
         if *placement == StepPlacement::BeforeFixes {
-            stages.push(step_stage_row(catalog, settings, selection, step, options));
+            stages.push(step_stage_row(
+                catalog,
+                settings,
+                selection,
+                step,
+                options,
+                &mut seen_downloads,
+            ));
         }
     }
     // Steps ahead of the fixes (Scan) also run ahead of frames added before upscaling.
@@ -727,6 +784,7 @@ pub fn resolve_plan(
             audio_model_id: None,
             edit_model_id: None,
             photo_model_id: None,
+            download_ids: Vec::new(),
             custom: None,
             installed: video.installed,
             can_download: !video.installed && video.automated_download_allowed,
@@ -752,6 +810,7 @@ pub fn resolve_plan(
             audio_model_id: None,
             edit_model_id: None,
             photo_model_id: None,
+            download_ids: Vec::new(),
             custom: None,
             installed: true,
             can_download: false,
@@ -777,6 +836,7 @@ pub fn resolve_plan(
             audio_model_id: None,
             edit_model_id: None,
             photo_model_id: None,
+            download_ids: Vec::new(),
             custom: Some(settings.custom_model_path.clone()),
             installed: custom_set,
             can_download: false,
@@ -801,6 +861,7 @@ pub fn resolve_plan(
             audio_model_id: None,
             edit_model_id: None,
             photo_model_id: Some(bundle.model_id.clone()),
+            download_ids: Vec::new(),
             custom: None,
             installed: bundle.installed,
             can_download: !bundle.installed && bundle.automated_download_allowed,
@@ -867,6 +928,7 @@ pub fn resolve_plan(
             audio_model_id: None,
             edit_model_id: None,
             photo_model_id: None,
+            download_ids: Vec::new(),
             custom: None,
             installed: true,
             can_download: false,
@@ -898,6 +960,7 @@ pub fn resolve_plan(
                 audio_model_id: None,
                 edit_model_id: None,
                 photo_model_id: None,
+                download_ids: Vec::new(),
                 custom: None,
                 installed: interpolation.installed,
                 can_download: !interpolation.installed && interpolation.automated_download_allowed,
@@ -918,7 +981,14 @@ pub fn resolve_plan(
 
     for (selection, step, placement) in &step_stages {
         if *placement == StepPlacement::AfterPrimary {
-            stages.push(step_stage_row(catalog, settings, selection, step, options));
+            stages.push(step_stage_row(
+                catalog,
+                settings,
+                selection,
+                step,
+                options,
+                &mut seen_downloads,
+            ));
         }
     }
 
@@ -944,6 +1014,7 @@ pub fn resolve_plan(
                     audio_model_id: Some(audio.model_id.clone()),
                     edit_model_id: None,
                     photo_model_id: None,
+                    download_ids: Vec::new(),
                     custom: None,
                     installed: audio.installed,
                     can_download: !audio.installed && audio.automated_download_allowed,
@@ -1190,6 +1261,9 @@ mod tests {
             for model in &mut catalog.models {
                 model.installed = installed.contains(model.model_id.as_str());
             }
+            for model in &mut catalog.step_downloads {
+                model.installed = installed.contains(model.model_id.as_str());
+            }
             for model in crate::catalog::bundles_mut(&mut catalog) {
                 model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
                 model.installed = installed.contains(model.model_id.as_str());
@@ -1329,6 +1403,7 @@ mod tests {
                 audio_model_id: None,
                 edit_model_id: None,
                 photo_model_id: None,
+                download_ids: Vec::new(),
                 custom: None,
                 installed: true,
                 can_download: false,
@@ -1987,6 +2062,7 @@ mod tests {
                 audio_model_id: None,
                 edit_model_id: None,
                 photo_model_id: None,
+                download_ids: Vec::new(),
                 custom: None,
                 installed: true,
                 can_download: false,
@@ -2064,5 +2140,109 @@ mod tests {
                 .step_stages
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn step_detectors_are_counted_in_job_plan_when_missing() {
+        let mut catalog = crate::catalog::bundled_catalog().unwrap();
+        let steps = crate::steps::registry();
+        for model in &mut catalog.models {
+            model.installed = true;
+        }
+        let settings = UiSettings {
+            task: "upscale".into(),
+            selected_model_id: "span_photo_x4".into(),
+            output_scale: 4,
+            step_stages: vec![StepStageSelection {
+                step: "text".into(),
+                params: None,
+                model_id: None,
+                mask_path: None,
+            }],
+            ..UiSettings::default()
+        };
+        let options = PlanOptions {
+            features: vec!["image_text".into(), "image_faces".into()],
+            ..PlanOptions::default()
+        };
+        let text_plan = resolve_plan(&catalog, steps, &settings, &options);
+        let text_stage = text_plan.iter().find(|s| s.kind == "text").unwrap();
+        assert!(!text_stage.installed);
+        assert!(text_stage.can_download);
+        assert_eq!(text_stage.size_bytes, 4_745_517);
+        assert_eq!(text_stage.download_ids, vec!["ppocrv4_text_detector"]);
+
+        let faces_settings = UiSettings {
+            step_stages: vec![StepStageSelection {
+                step: "faces".into(),
+                params: serde_json::json!({"strength": 0.7}).as_object().cloned(),
+                model_id: Some("localsr_faces_x1".into()),
+                mask_path: None,
+            }],
+            ..settings.clone()
+        };
+        let faces_plan = resolve_plan(&catalog, steps, &faces_settings, &options);
+        let faces_stage = faces_plan.iter().find(|s| s.kind == "faces").unwrap();
+        assert!(!faces_stage.installed);
+        assert!(faces_stage.can_download);
+        assert_eq!(faces_stage.size_bytes, 3_758_596);
+        assert_eq!(faces_stage.download_ids, vec!["face_landmarker_bundle"]);
+
+        catalog
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == "localsr_faces_x1")
+            .unwrap()
+            .installed = false;
+        let both_plan = resolve_plan(&catalog, steps, &faces_settings, &options);
+        let both_stage = both_plan.iter().find(|s| s.kind == "faces").unwrap();
+        assert_eq!(both_stage.size_bytes, 68_510_412 + 3_758_596);
+        catalog
+            .models
+            .iter_mut()
+            .find(|m| m.model_id == "localsr_faces_x1")
+            .unwrap()
+            .installed = true;
+
+        // Two steps naming the same detector count it once.
+        let mut shared = steps.step("dehalo").unwrap().clone();
+        shared.id = "shared_face_probe".into();
+        shared.required_feature = None;
+        shared.downloads = steps.step("faces").unwrap().downloads.clone();
+        let with_shared = steps.with_steps(vec![shared]);
+        let shared_settings = UiSettings {
+            step_stages: vec![
+                faces_settings.step_stages[0].clone(),
+                StepStageSelection {
+                    step: "shared_face_probe".into(),
+                    params: None,
+                    model_id: None,
+                    mask_path: None,
+                },
+            ],
+            ..settings.clone()
+        };
+        let shared_plan = resolve_plan(&catalog, &with_shared, &shared_settings, &options);
+        let detector_total: u64 = shared_plan
+            .iter()
+            .filter(|s| s.kind == "faces" || s.kind == "shared_face_probe")
+            .map(|s| s.size_bytes)
+            .sum();
+        assert_eq!(detector_total, 3_758_596);
+
+        // Once the detector files exist in model_root, catalog refresh marks them installed and 0 bytes.
+        let model_root = tempfile::tempdir().unwrap();
+        for model in &catalog.step_downloads {
+            let file = std::fs::File::create(model_root.path().join(&model.filename)).unwrap();
+            file.set_len(model.size_bytes).unwrap();
+        }
+        crate::catalog::refresh_install_state_in(&mut catalog, model_root.path());
+        assert!(catalog.step_downloads.iter().all(|m| m.installed));
+        let clean_text = resolve_plan(&catalog, steps, &settings, &options);
+        let clean_stage = clean_text.iter().find(|s| s.kind == "text").unwrap();
+        assert!(clean_stage.installed);
+        assert!(!clean_stage.can_download);
+        assert_eq!(clean_stage.size_bytes, 0);
+        assert!(clean_stage.download_ids.is_empty());
     }
 }

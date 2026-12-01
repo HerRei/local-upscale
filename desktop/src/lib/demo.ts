@@ -3,7 +3,7 @@ import rawEditModels from '../../../src/localsr/core/edit_catalog.json';
 import type { AppSnapshot, CatalogManifest, EditModel } from './types';
 
 const catalog = structuredClone(rawCatalog) as unknown as CatalogManifest;
-for (const model of catalog.models) {
+for (const model of [...catalog.models, ...(catalog.step_downloads ?? [])]) {
   model.installed = false;
 }
 for (const model of [

@@ -73,6 +73,7 @@ pub struct StepRegistry {
 pub struct StepLimits {
     pub max_fix_stages: usize,
     pub max_fix_chips: usize,
+    #[allow(dead_code)]
     pub max_face_stages: usize,
     pub max_recipe_stages: usize,
     pub max_upscale_prefix_stages: usize,
@@ -115,6 +116,13 @@ pub struct StepParameter {
     pub nullable: bool,
     #[serde(default)]
     pub required: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct StepDownload {
+    pub id: String,
+    pub name: String,
+    pub size_bytes: u64,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -164,6 +172,8 @@ pub struct StepDefinition {
     /// `model_task`) that the native editing runtime runs; a stage sends the bundle's folder.
     #[serde(default)]
     pub native_bundle: bool,
+    #[serde(default)]
+    pub downloads: Vec<StepDownload>,
     #[serde(default)]
     pub parameters: Vec<StepParameter>,
 }
@@ -307,14 +317,6 @@ impl StepRegistry {
         })
     }
 
-    pub fn face_stage_kind(&self) -> &str {
-        self.steps
-            .iter()
-            .find(|step| step.phase == "face")
-            .and_then(|step| step.stage_kind.as_deref())
-            .expect("step registry must define a face stage")
-    }
-
     pub fn fix_stage_kind(&self, model_stage: &str, fix: &str) -> &str {
         if model_stage == "deblock" {
             return "deblock";
@@ -364,15 +366,6 @@ impl StepRegistry {
         let min = param.ui_minimum.or(param.minimum);
         let max = param.ui_maximum.or(param.maximum);
         min.is_none_or(|m| v >= m) && max.is_none_or(|m| v <= m)
-    }
-
-    pub fn param_float_in_range(&self, step_id: &str, param_name: &str, value: f64) -> bool {
-        let Some(param) = self.parameter(step_id, param_name) else {
-            return false;
-        };
-        value.is_finite()
-            && param.minimum.is_none_or(|min| value >= min)
-            && param.maximum.is_none_or(|max| value <= max)
     }
 
     pub fn param_has_choice(&self, step_id: &str, param_name: &str, value: &str) -> bool {
@@ -590,9 +583,9 @@ mod tests {
             );
         }
         assert_eq!(reg.limits().max_fix_stages, 4);
-        assert_eq!(reg.limits().max_fix_chips, 5);
-        assert_eq!(reg.limits().max_recipe_stages, 6);
-        assert!(reg.is_valid_fix_chip("faces"));
+        assert_eq!(reg.limits().max_fix_chips, 4);
+        assert_eq!(reg.limits().max_recipe_stages, 5);
+        assert!(!reg.is_valid_fix_chip("faces"));
         assert!(!reg.is_valid_fix_stage("faces"));
         assert_eq!(reg.fix_stage_kind("", "jpeg"), "deblock");
         assert_eq!(reg.fix_stage_kind("", "blur"), "restore");

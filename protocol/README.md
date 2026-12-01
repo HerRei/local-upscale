@@ -10,7 +10,7 @@ Compatibility rules:
 - New hosts send `handshake_request` and refuse incompatible engine versions.
 - Job IDs are host-generated UUIDs. Only one worker job runs at a time; queueing
   and crash recovery belong to the host.
-- The worker holds job and probe requests to the schema's types and bounds. A request
+- The worker holds job and probe requests to the schema's types and bounds (including refusing removed stage kinds/steps such as `face_restore`). A request
   outside them ends with `job_failed` (`media_probe_failed` for a probe) that names the
   field, before any file is opened. A line that is not a JSON object, or a request whose
   `data` is not an object or that has no text `job_id`, is answered with a `log` message

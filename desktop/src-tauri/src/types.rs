@@ -22,6 +22,9 @@ pub struct CatalogManifest {
     // code (Kandinsky ImageSR 2.0, Labs). A photo job's main model, installed like a bundle.
     #[serde(default)]
     pub photo_models: Vec<CatalogVideoModel>,
+    // Files that pipeline steps fetch for themselves (detectors listed under StepDefinition.downloads).
+    #[serde(default)]
+    pub step_downloads: Vec<CatalogModel>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

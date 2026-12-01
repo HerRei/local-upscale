@@ -437,23 +437,6 @@ def test_more_paint_runs_the_repair_and_the_steps_after_it_again(harness, tmp_pa
     assert not list((tmp_path / "work").glob("patch-mask-*"))
 
 
-def test_a_face_stage_is_a_skipped_chip_after_the_upscaler(harness):
-    face = {
-        "kind": "face_restore",
-        "model_id": "test-face",
-        "model_path": harness.up2,
-        "fidelity": 0.5,
-        "execution": "fused-with-upscale",
-    }
-    messages = harness.run([_upscale(harness.up2), face], output_scale=2)
-    stages = [m["data"] for m in messages if m["type"] == "patch_stage"]
-    assert [(s["stage_index"], s["state"]) for s in stages if s["state"] != "running"] == [
-        (0, "done"),
-        (1, "skipped"),
-    ]
-    assert stages[-1]["stage_count"] == 2
-
-
 def test_an_invalid_request_fails_with_its_patch_id(harness):
     data = harness.data([_fix(harness.noise)])
     data["slot"] = "c"

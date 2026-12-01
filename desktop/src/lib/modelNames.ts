@@ -8,7 +8,9 @@ export function modelDisplayName(
   modelId: string,
   withVariant = false,
 ): string {
-  const image = snapshot.catalog.models.find((item) => item.model_id === modelId);
+  const image = [...snapshot.catalog.models, ...(snapshot.catalog.step_downloads ?? [])].find(
+    (item) => item.model_id === modelId,
+  );
   if (image) return displayName(image);
 
   const video = [...snapshot.catalog.video_models, ...(snapshot.catalog.photo_models ?? [])].find(
@@ -42,7 +44,9 @@ export function modelDownloadSize(
   snapshot: Pick<AppSnapshot, 'catalog' | 'edit'>,
   modelId: string,
 ): number {
-  const image = snapshot.catalog.models.find((item) => item.model_id === modelId);
+  const image = [...snapshot.catalog.models, ...(snapshot.catalog.step_downloads ?? [])].find(
+    (item) => item.model_id === modelId,
+  );
   if (image) return image.size_bytes;
 
   const multi = [

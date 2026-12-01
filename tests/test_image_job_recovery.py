@@ -145,21 +145,14 @@ def test_failed_or_cancelled_job_cleans_up_and_next_job_completes(tmp_path, monk
         assert decoded == [str(second)]
 
 
-def test_progress_accounts_for_fused_stages_and_excludes_initial_model_loading(monkeypatch):
+def test_progress_excludes_initial_model_loading(monkeypatch):
     monkeypatch.setattr("localsr.worker.job_progress.get_memory_snapshot", lambda _: {})
     pipeline = resolve_image_pipeline(
         raw_stages=[
             {"kind": "restore", "model_id": "clean", "model_path": "clean.pth"},
             {"kind": "upscale", "model_id": "up", "model_path": "up.pth"},
-            {
-                "kind": "face_restore",
-                "model_id": "face",
-                "model_path": "face.pth",
-                "execution": "fused-with-upscale",
-            },
         ],
         model_path="up.pth",
-        face_model_path="face.pth",
     )
     now = [100.0]
     emitted = []
@@ -172,7 +165,7 @@ def test_progress_accounts_for_fused_stages_and_excludes_initial_model_loading(m
     progress.tile("started", None, None, 0, 2, 16, 16, 64)
     now[0] = 202.0
     progress.update(2, 2, 64)
-    progress.start(1, pipeline.primary, span=2)
+    progress.start(1, pipeline.primary)
     now[0] = 204.0
     progress.update(1, 2, 64)
     now[0] = 206.0
@@ -180,15 +173,13 @@ def test_progress_accounts_for_fused_stages_and_excludes_initial_model_loading(m
 
     envelopes = [json.loads(message.to_json()) for message in emitted]
     updates = [message["data"] for message in envelopes if message["type"] == "progress"]
-    assert [item["percentage"] for item in updates] == pytest.approx([0, 100 / 3, 200 / 3, 100])
+    assert [item["percentage"] for item in updates] == pytest.approx([0, 50, 75, 100])
     assert [item["elapsed_seconds"] for item in updates] == [0, 2, 4, 6]
     # Two tiles per stage are too little to measure a speed; the job says nothing.
     assert [item["estimated_remaining_seconds"] for item in updates] == [0, 0, 0, 0]
     stages = [message["data"] for message in envelopes if message["type"] == "stage_progress"]
-    assert [(item["stage_kind"], item["percentage"]) for item in stages[-2:]] == [
-        ("upscale", 100),
-        ("face_restore", 100),
-    ]
+    assert stages[-1]["stage_kind"] == "upscale"
+    assert stages[-1]["percentage"] == 100
 
 
 def test_a_lost_device_exits_before_the_native_cleanup(tmp_path, monkeypatch):

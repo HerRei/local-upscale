@@ -12,7 +12,6 @@ from .model_catalog import PHOTO_CATALOG_BY_ID
 from .steps import (
     DEFAULT_FIX_ORDER,
     DEV_STEPS_ENV,
-    FACE_STAGE_KIND,
     FIX_KINDS,
     FIX_STAGE_KINDS,
     IMAGE_PIPELINE_ROLES,
@@ -24,7 +23,6 @@ from .steps import (
     StepDefinition,
     dev_steps_enabled,
     is_step_stage,
-    parameter_for,
     resolve_step,
     resolved_step_params,
     validate_step_params,
@@ -36,8 +34,6 @@ class PipelineStage:
     kind: str
     model_id: str = ""
     model_path: str = ""
-    fidelity: float | None = None
-    execution: str = "sequential"
     role: str = ""
     fix: str | None = None
     step_id: str = ""
@@ -52,14 +48,10 @@ class PipelineStage:
 
 _PHASE_INDEX: dict[str, int] = {phase: index for index, phase in enumerate(PHASES)}
 _PRIMARY_PHASE = _PHASE_INDEX["primary"]
-_FACE_PHASE = _PHASE_INDEX["face"]
 
 
 # Up to one fix per kind runs before the main model.
 MAX_FIX_STAGES = LIMITS.max_fix_stages
-_FACE_FIDELITY = parameter_for("face_restore", "fidelity")
-_FACE_FIDELITY_MIN = 0.0 if _FACE_FIDELITY.minimum is None else float(_FACE_FIDELITY.minimum)
-_FACE_FIDELITY_MAX = 1.0 if _FACE_FIDELITY.maximum is None else float(_FACE_FIDELITY.maximum)
 _FIX_LIST_TEXT = (
     ", ".join(DEFAULT_FIX_ORDER[:-1]) + f" or {DEFAULT_FIX_ORDER[-1]}"
     if len(DEFAULT_FIX_ORDER) > 1
@@ -96,20 +88,10 @@ class ImagePipeline:
         return self.stages if self.primary_index is None else self.stages[: self.primary_index]
 
     @property
-    def face(self) -> PipelineStage | None:
-        if self.primary_index is None:
-            return None
-        nxt = self.primary_index + 1
-        if nxt < len(self.stages) and self.stages[nxt].kind == FACE_STAGE_KIND:
-            return self.stages[nxt]
-        return None
-
-    @property
     def postprocess_stages(self) -> tuple[PipelineStage, ...]:
         if self.primary_index is None:
             return ()
-        start = self.primary_index + 1 + (1 if self.face is not None else 0)
-        return self.stages[start:]
+        return self.stages[self.primary_index + 1 :]
 
 
 def resolve_image_pipeline(
@@ -117,8 +99,6 @@ def resolve_image_pipeline(
     raw_stages: object,
     model_path: str,
     output_scale: int | None = None,
-    face_model_path: str | None = None,
-    face_fidelity: float = 0.7,
     media: str = "image",
     resample_only: bool = False,
 ) -> ImagePipeline:
@@ -142,16 +122,6 @@ def resolve_image_pipeline(
                 model_path=model_path,
             ),
         )
-        if face_model_path:
-            stages += (
-                PipelineStage(
-                    kind="face_restore",
-                    model_id="legacy-face",
-                    model_path=face_model_path,
-                    fidelity=face_fidelity,
-                    execution="fused-with-upscale",
-                ),
-            )
     primary_index = _primary_index(stages)
     pipeline = ImagePipeline(stages, primary_index)
     assert pipeline.primary is not None
@@ -160,15 +130,13 @@ def resolve_image_pipeline(
         and pipeline.primary.kind == "upscale"
         and (resample_only or not runs_at_1x(pipeline.primary))
     ):
-        # At 1× in Upscale, drop the upscaling stage (and any fused face pass)
-        # so the engine never loads or runs an SR model only to resize back.
+        # At 1× in Upscale, drop the upscaling stage so the engine never loads or runs an SR model
+        # only to resize back.
         return ImagePipeline(
             pipeline.preprocess_stages + pipeline.postprocess_stages, primary_index=None
         )
     if Path(pipeline.primary.model_path) != Path(model_path):
         raise ValueError("The primary pipeline stage does not match the authenticated job model.")
-    if pipeline.face is not None and (face_model_path or "") != pipeline.face.model_path:
-        raise ValueError("The face pipeline stage does not match the authenticated face model.")
     return pipeline
 
 
@@ -270,13 +238,6 @@ def _parse_stage_item(item: object, media: str) -> tuple[PipelineStage, StepDefi
     model_path = str(item.get("model_path") or "")
     if step.needs_model and (not model_id or not model_path):
         raise ValueError(f"The {kind} stage requires a model ID and model path.")
-    fidelity = item.get("fidelity")
-    parsed_fidelity = None if fidelity is None else float(fidelity)
-    if (
-        parsed_fidelity is not None
-        and not _FACE_FIDELITY_MIN <= parsed_fidelity <= _FACE_FIDELITY_MAX
-    ):
-        raise ValueError("Face restoration fidelity must be between 0 and 1.")
     params = validate_step_params(step, item.get("params"))
     if step.id == "sharpen":
         params = resolved_step_params(step.id, params)
@@ -299,8 +260,6 @@ def _parse_stage_item(item: object, media: str) -> tuple[PipelineStage, StepDefi
         kind=kind,
         model_id=model_id,
         model_path=model_path,
-        fidelity=parsed_fidelity,
-        execution=str(item.get("execution") or "sequential"),
         role=role,
         fix=fix,
         step_id=step.id,
@@ -317,14 +276,13 @@ def parse_pipeline_stages(raw: object, *, media: str = "image") -> tuple[Pipelin
     parsed = [_parse_stage_item(item, media) for item in raw]
     stages: list[PipelineStage] = [stage for stage, _ in parsed]
     steps_list: list[StepDefinition] = [step for _, step in parsed]
-    # Fixes, the primary and Faces; a step stage with a model counts with the added steps.
+    # Fixes and the primary; a step stage with a model counts with the added steps.
     model_stages = [step.needs_model and not is_step_stage(step) for step in steps_list]
     if sum(model_stages) > LIMITS.max_image_pipeline_stages:
         raise ValueError(
             f"Image recipes support at most {LIMITS.max_image_pipeline_stages} bounded stages."
         )
 
-    kinds = [stage.kind for stage in stages]
     primary_index = _primary_index(stages)
     fix_before = sum(model_stages[:primary_index])
     if fix_before > MAX_FIX_STAGES:
@@ -350,23 +308,13 @@ def parse_pipeline_stages(raw: object, *, media: str = "image") -> tuple[Pipelin
     _check_each_runs_once(stages, steps_list)
     if stages[primary_index].role not in {"", "primary"}:
         raise ValueError("The primary stage must have the primary role.")
-    trailing_start = primary_index + 1
-    if trailing_start < len(stages) and kinds[trailing_start] == FACE_STAGE_KIND:
-        face_stage = stages[trailing_start]
-        if kinds[primary_index] != "upscale" or face_stage.execution != "fused-with-upscale":
-            raise ValueError(
-                "The current face checkpoint must be fused with its paired upscale stage."
-            )
-        if face_stage.role not in {"", "face"}:
-            raise ValueError("The trailing stage must have the face role.")
-        trailing_start += 1
-    for stage, step in zip(stages[trailing_start:], steps_list[trailing_start:], strict=True):
+    for stage, step in zip(stages[primary_index + 1 :], steps_list[primary_index + 1 :], strict=True):
         if (
-            _PHASE_INDEX[step.phase] <= _FACE_PHASE
+            _PHASE_INDEX[step.phase] <= _PRIMARY_PHASE
             or not is_step_stage(step)
             or stage.role == "primary"
         ):
-            raise ValueError("Face restoration is the only optional stage after the primary stage.")
+            raise ValueError("Only added steps may follow the primary stage.")
     if media == "image":
         _order_finish_stages(stages)
     return tuple(stages)

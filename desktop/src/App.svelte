@@ -101,6 +101,7 @@
     pendingDownloads,
     slowMotionApplies,
     isSlowMotionResult,
+    stageTargets,
     stepStagesReady,
     withKeptBytes,
     presetSlot,
@@ -1831,15 +1832,6 @@
     startRepairDownload ? [...plan, startRepairDownload] : plan,
     keptDownloadBytes,
   );
-  const stageModelId = (stage: (typeof plan)[number]): string =>
-    (
-      stage.model ??
-      stage.videoModel ??
-      stage.interpolationModel ??
-      stage.audioModel ??
-      stage.photoModel ??
-      stage.editModel
-    )?.model_id ?? '';
   $: anyDownloadBlockingStart = Boolean(activeDownload) && downloads.stages.length > 0;
   $: downloadFailureLine = (() => {
     const failures = rememberedFailureIds
@@ -1857,7 +1849,9 @@
         .map((entry) => entry.message)
         .filter(Boolean)
         .join('\n'),
-      inPlan: downloads.stages.some((stage) => stageModelId(stage) === first.modelId),
+      inPlan: downloads.stages.some((stage) =>
+        stageTargets(stage).some((target) => target.model_id === first.modelId),
+      ),
     };
   })();
   $: planNeedsFile = plan.some((stage) => stage.needsFile);
@@ -1876,8 +1870,12 @@
     !planNeedsFile &&
     !planMissing &&
     fixPlanSupported &&
-    downloads.stages.every(
-      (stage) => !stage.model?.terms_acceptance_required || termsAccepted[stage.model.model_id],
+    downloads.stages.every((stage) =>
+      stageTargets(stage).every(
+        (target) =>
+          !('terms_acceptance_required' in target && target.terms_acceptance_required) ||
+          termsAccepted[target.model_id],
+      ),
     ) &&
     snapshot.runtime.worker === 'ready' &&
     Boolean(settings.task) &&
@@ -3246,15 +3244,7 @@
     if (settled.status === 'error') return;
     await tick();
     if (!canPrepare) return;
-    const targets = downloads.stages.map(
-      (stage) =>
-        stage.model ??
-        stage.videoModel ??
-        stage.photoModel ??
-        stage.editModel ??
-        stage.interpolationModel ??
-        stage.audioModel,
-    );
+    const targets = downloads.stages.flatMap((stage) => stageTargets(stage));
     const label = thenText ?? (scopeChoice && settings.batch_mode ? allPhrase : startVerb);
     // What the click was for. The panel stays open during the download (another model may be
     // chosen), so the start afterwards runs only if the task, the scope and the pictures are

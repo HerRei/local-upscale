@@ -621,7 +621,7 @@ fn multi_fix_recipe_validation_accepts_bounded_orders_for_both_image_tasks() {
         if task == "upscale" {
             recipe.stages.extend(
                 serde_json::from_value::<Vec<RecipeStage>>(serde_json::json!([
-                    {"kind":"upscale","model_id":"main"}, {"kind":"face_restore","model_id":"face"}
+                    {"kind":"upscale","model_id":"main"}
                 ]))
                 .unwrap(),
             );
