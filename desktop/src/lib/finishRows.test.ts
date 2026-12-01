@@ -4,6 +4,7 @@ import {
   finishBlock,
   finishDefault,
   finishRows,
+  finishTip,
   finishValue,
   sharpenLabel,
   splitFinishRows,
@@ -141,6 +142,27 @@ describe('finishRows', () => {
       'This engine cannot do this. Update LocalSR.',
     );
     expect(finishBlock({ id: 'dehalo' }, context({ listed: true }))).toBe('');
+  });
+});
+
+describe('finishTip', () => {
+  it('names only the rows that are offered', () => {
+    const photo = finishTip('image', ['text', 'dehalo', 'sharpen', 'grain']);
+    expect(photo.startsWith('What is done to the finished picture, after the fixes')).toBe(true);
+    expect(photo).toContain('Text keeps lettering readable');
+    expect(photo).toContain('Natural sharpen makes edges crisper without rims');
+    expect(photo).not.toContain('Faces restores');
+    expect(photo.endsWith('None of them is saved in a recipe.')).toBe(true);
+    expect(finishTip('image', ['dehalo'])).not.toContain('Film grain');
+  });
+
+  it('says video, the file size of grain and the HDR limit for a video', () => {
+    const video = finishTip('video', ['dehalo', 'sharpen', 'grain']);
+    expect(video).toContain('the finished video');
+    expect(video).not.toContain('Text keeps');
+    expect(video).toContain('Grain makes the file larger: at strength 30 about four times.');
+    expect(video).toContain('They are not available while HDR is preserved.');
+    expect(finishTip('video', ['dehalo'])).not.toContain('Grain makes the file larger');
   });
 });
 

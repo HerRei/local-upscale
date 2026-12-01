@@ -164,6 +164,18 @@ export function outputTitle(
     : `${summary} · ${ALPHA_FORMAT_NOTE}`;
 }
 
+/** What the preview on the photo can be asked to show: a fix, or a step by its id. */
+export type PatchStepId =
+  | FixKind
+  | 'lowlight'
+  | 'dereflect'
+  | 'upscale'
+  | 'dehalo'
+  | 'sharpen'
+  | 'grain'
+  | 'faces'
+  | 'text';
+
 export interface EnhancePanelView {
   page: 'media' | 'preview' | 'enhance';
   snapshot: AppSnapshot;
@@ -265,7 +277,7 @@ export interface EnhancePanelActions {
   /** Forgets every pick and goes back to the pressed preset's models. */
   resetPicks: () => void;
   /** Turns the preview patch on with this fix's (or step's) chip pressed. */
-  seeFixOnPhoto: (fix: FixKind | 'lowlight' | 'dereflect' | 'upscale') => void;
+  seeFixOnPhoto: (fix: PatchStepId) => void;
   /**
    * A step's parameters while a slider moves, or null when it is let go. A state of the
    * window, not a setting: the patch follows it and nothing is saved.

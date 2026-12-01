@@ -89,6 +89,17 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-popover');
   });
 
+  test('the Finish list opened with Dehalo and Natural sharpen ticked', async ({ page }) => {
+    await openApp(page, ready);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'More (2)' }).click();
+    await page.getByRole('checkbox', { name: 'Dehalo', exact: true }).check();
+    await page.getByRole('checkbox', { name: 'Natural sharpen', exact: true }).check();
+    await expect(page.locator('.foot-plan')).toContainText('Natural sharpen');
+    await shoot(page, 'panel-finish');
+  });
+
   test('plan with the background removed', async ({ page }) => {
     await openApp(page, cutout);
     await showPane(page, 'enhance');
@@ -837,7 +848,7 @@ test.describe('screens @visual', () => {
   // taken then differs by a few pixels from one taken a moment later.
   const patchSettled = async (page: Page) => {
     await expect(page.locator('.patch-frame')).not.toHaveClass(/dashed/);
-    await expect(page.locator('.patch-tab .patch-state[role="status"]')).toHaveText(/^\s*$/);
+    await expect(page.locator('.patch-bar .patch-bar-state[role="status"]')).toHaveText(/^\s*$/);
   };
 
   test('the preview patch with its bar, finished', async ({ page }) => {

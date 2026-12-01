@@ -17092,3 +17092,94 @@ describe('Kandinsky ImageSR', () => {
     );
   });
 });
+
+describe('Finish list', () => {
+  const FINISH_FEATURES = ['image_dehalo', 'image_sharpen'];
+  const finish = () => screen.queryByRole('group', { name: 'Finish' });
+  const finishHead = () => document.getElementById('finish-label');
+
+  it('sits in the Result block under Size and carries the rows of the engine', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.engine!.features.push(...FINISH_FEATURES);
+    const user = await mountWith(snapshot);
+    const result = screen.getByRole('region', { name: 'Result' });
+    expect(within(result).getByText('Finish')).toBeTruthy();
+    const size = within(result).getByRole('radiogroup', { name: 'Size' });
+    expect(
+      size.compareDocumentPosition(finishHead()!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(finish()).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'More (2)' }));
+    await user.click(within(finish()!).getByRole('checkbox', { name: 'Natural sharpen' }));
+    await waitFor(() =>
+      expect(api.saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ step_stages: [{ step: 'sharpen', params: { strength: 0.5 } }] }),
+      ),
+    );
+    expect(
+      (
+        await within(finish()!).findByRole('button', { name: /^Natural sharpen options/ })
+      ).textContent?.trim(),
+    ).toBe('Medium');
+  });
+
+  it('is absent without the features, in Edit and with a temporal video model', async () => {
+    const none = readySnapshot([image('photo', true)]);
+    await mountWith(none);
+    expect(finishHead()).toBeNull();
+    cleanup();
+
+    const edit = editSnapshot(36);
+    edit.engine!.features.push(...FINISH_FEATURES);
+    edit.settings.task = 'edit';
+    await mountWith(edit);
+    expect(finishHead()).toBeNull();
+    cleanup();
+
+    const temporal = readySnapshot([video('clip', true)]);
+    temporal.engine!.features.push(...FINISH_FEATURES);
+    await mountWith(temporal);
+    expect(finishHead()).toBeTruthy();
+    cleanup();
+    const seedvr = readySnapshot([video('clip', true)]);
+    seedvr.engine!.features.push(...FINISH_FEATURES);
+    seedvr.settings.selected_video_model_id = 'seedvr2_3b';
+    seedvr.settings.quality = 'custom';
+    await mountWith(seedvr);
+    expect(finishHead()).toBeNull();
+  });
+
+  it('is off for Dehalo and Natural sharpen while HDR is preserved, with the reason', async () => {
+    const snapshot = readySnapshot([{ ...video('hdr', true), hdr_format: 'HLG' as const }]);
+    snapshot.engine!.features.push(...FINISH_FEATURES);
+    Object.assign(snapshot.settings, {
+      task: 'video',
+      selected_model_id: 'hat_s_x4',
+      selected_video_model_id: 'frame_by_frame',
+      video_hdr_mode: 'preserve',
+      step_stages: [{ step: 'dehalo', params: { strength: 1 } }],
+    });
+    const user = await mountWith(snapshot);
+    await user.click(screen.getByRole('button', { name: /^More/ }));
+    const box = within(finish()!).getByRole('checkbox', { name: 'Dehalo' }) as HTMLInputElement;
+    expect(box.disabled).toBe(true);
+    expect(box.checked).toBe(false);
+    expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
+      'Not available while HDR is preserved.',
+    );
+  });
+
+  it('the arrow keys move between the stops of a ticked row', async () => {
+    const snapshot = readySnapshot([image('photo', true)]);
+    snapshot.engine!.features.push(...FINISH_FEATURES);
+    snapshot.settings.step_stages = [{ step: 'sharpen', params: { strength: 0.5 } }];
+    const user = await mountWith(snapshot);
+    await user.click(await screen.findByRole('button', { name: /^Natural sharpen options/ }));
+    const medium = screen.getByRole('radio', { name: 'Medium' });
+    medium.focus();
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Full' }));
+    await user.keyboard('{ArrowLeft}{ArrowLeft}');
+    expect(document.activeElement).toBe(screen.getByRole('radio', { name: 'Light' }));
+  });
+});

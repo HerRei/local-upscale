@@ -2341,6 +2341,14 @@ input:focus-visible {
   min-height: 24px;
   margin-top: 2px;
 }
+.finish-head {
+  margin-top: 8px;
+}
+.finish-head .finish-more {
+  align-self: center;
+  justify-self: end;
+  margin-top: 0;
+}
 .field-label {
   display: block;
   margin: 12px 0 6px;

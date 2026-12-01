@@ -51,7 +51,7 @@
   import { mediaInRun, queueRunSince } from './lib/queueRun';
   import { isSaving } from './lib/rowRun';
   import EnhancePanel from './EnhancePanel.svelte';
-  import type { EnhancePanelActions, EnhancePanelView } from './lib/enhancePanel';
+  import type { EnhancePanelActions, EnhancePanelView, PatchStepId } from './lib/enhancePanel';
   import FileName from './FileName.svelte';
   import FFmpegNotice from './FFmpegNotice.svelte';
   import { exportNeedsExternalFFmpeg, probeNeedsExternalFFmpeg, systemCodecs } from './lib/ffmpeg';
@@ -4526,6 +4526,11 @@
     lowlight: 'Low light',
     dereflect: 'Reflections',
     upscale: 'Upscaler',
+    dehalo: 'Dehalo',
+    sharpen: 'Natural sharpen',
+    grain: 'Film grain',
+    faces: 'Faces',
+    text: 'Text',
   };
   function patchRowLabel(key: string): string {
     return PATCH_ROW_LABELS[key] ?? FIX_LABELS[key as FixKind] ?? '';
@@ -4916,7 +4921,7 @@
     cropGuide = fraction;
   }
 
-  function seeFixOnPhoto(fix: FixKind | 'lowlight' | 'dereflect' | 'upscale'): void {
+  function seeFixOnPhoto(fix: PatchStepId): void {
     page = 'preview';
     previewPane?.showPatchStep(fix);
     // Only a preview that opened remembers the row (a refused one leaves nothing behind).

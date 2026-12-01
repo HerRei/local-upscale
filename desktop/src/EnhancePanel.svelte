@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import AdvancedSettings from './AdvancedSettings.svelte';
   import CreativityRow from './CreativityRow.svelte';
+  import FinishList from './FinishList.svelte';
   import FixList from './FixList.svelte';
   import HelpTip from './HelpTip.svelte';
   import ModelCredit from './ModelCredit.svelte';
@@ -64,6 +65,7 @@
     type ScanChoice,
   } from './lib/stepRows';
   import { examplesFor } from './lib/promptExamples';
+  import { targetOnlyResizes } from './lib/targetSize';
   import type { InterpolationOrder, InterpolationTarget, TaskKind } from './lib/types';
   import { videoModelShortName } from './lib/videoEngines';
   import { WORKFLOWS as workflows, workflowMatches, workflowPlan } from './lib/workflows';
@@ -85,6 +87,7 @@
   let planOpen = false;
   let outputOpen = false;
   let moreFixesOpen = false;
+  let moreFinishOpen = false;
 
   const {
     setTask,
@@ -226,6 +229,17 @@
       ),
     });
   }
+  // Text redraws lettering only when the photo is enlarged: a target that only resizes is not.
+  $: enlarges =
+    !restoring &&
+    (settings.target_size
+      ? !targetOnlyResizes(
+          settings.target_size,
+          selectedMedia && selectedMedia.width > 0 && selectedMedia.height > 0
+            ? [[selectedMedia.width, selectedMedia.height]]
+            : [],
+        )
+      : settings.output_scale > 1);
   $: fieldOrder = selectedMedia?.field_order;
   $: scanSelected = scanChoice(settings);
   $: scanShown = scanRowShown({
@@ -1191,6 +1205,20 @@
                   >
                 </div>
               </div>{/if}
+            {#if !usingTemporalVideo}<FinishList
+                {settings}
+                mediaKind={settings.task === 'video' ? 'video' : 'image'}
+                features={engineFeatures}
+                {settingsLocked}
+                {preservingHdr}
+                {enlarges}
+                hdrSource={Boolean(selectedMedia?.kind === 'video' && selectedMedia.hdr_format)}
+                {seeFixOnPhoto}
+                {patchLink}
+                {updateSettings}
+                {radioGroupKeydown}
+                bind:moreOpen={moreFinishOpen}
+              />{/if}
             {#if usingTemporalVideo}
               {#if !(flashVideo && temporalUnavailableReason)}<VideoMemory
                   model={selectedVideoModel}

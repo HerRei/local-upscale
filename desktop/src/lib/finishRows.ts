@@ -291,3 +291,38 @@ export function splitFinishRows<T extends Pick<FinishRow, 'id'>>(
   if (hiddenCount < 2) return { shown: [...rows], hiddenCount: 0 };
   return { shown: expanded ? [...rows] : rows.filter(isTicked), hiddenCount };
 }
+
+const TIP_SENTENCES: Record<FinishStep, (thing: string) => string> = {
+  faces: () =>
+    'Faces restores small or soft faces; a restored face can look different from the person, so check it.',
+  text: () =>
+    'Text keeps lettering readable: it finds the lines of text and makes them again from the photo instead of letting the upscaler redraw them. It does nothing at Same size, and the first use downloads 4.7 MB.',
+  dehalo: () =>
+    'Dehalo removes the bright and dark rims beside edges that over-sharpened photos and some upscalers leave.',
+  sharpen: () =>
+    'Natural sharpen makes edges crisper without rims and leaves noise alone; an upscaler already sharpens, so use less after one.',
+  grain: () => 'Film grain adds grain, which hides the smooth look of a strong noise fix.',
+};
+
+/** The Finish `?`: one sentence for each row that is offered, so it never names a missing step. */
+export function finishTip(media: 'image' | 'video', offered: readonly FinishStep[]): string {
+  const thing = media === 'video' ? 'video' : 'picture';
+  const lines = FINISH_STEPS.filter((step) => offered.includes(step)).map((step) =>
+    TIP_SENTENCES[step](thing),
+  );
+  const extra =
+    media === 'video'
+      ? [
+          ...(offered.includes('grain')
+            ? ['Grain makes the file larger: at strength 30 about four times.']
+            : []),
+          'They are not available while HDR is preserved.',
+        ]
+      : [];
+  return [
+    `What is done to the finished ${thing}, after the fixes and the enlargement, at its final size.`,
+    ...lines,
+    ...extra,
+    'None of them is saved in a recipe.',
+  ].join(' ');
+}
