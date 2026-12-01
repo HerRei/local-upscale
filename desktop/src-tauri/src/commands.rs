@@ -721,6 +721,10 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
         id,
         None,
     );
+    crate::found_marks::remove_found_of(
+        &crate::found_marks::found_root(&state.paths.next_root),
+        id,
+    );
     Ok(())
 }
 
@@ -768,6 +772,7 @@ pub(crate) fn clear_media_checked(state: &AppState) -> AppResult<()> {
     clear_all_media_and_previews(state)?;
     state.grants.clear_media();
     crate::repair_mask::remove_all_masks(&crate::repair_mask::masks_root(&state.paths.next_root));
+    crate::found_marks::remove_all_found(&crate::found_marks::found_root(&state.paths.next_root));
     Ok(())
 }
 
@@ -926,12 +931,15 @@ pub(crate) fn step_mask_path(
         let stored = database.step_strokes(media_id, step)?.unwrap_or_default();
         (media, stored)
     };
-    let (marks, revision) = if step == "remove" {
-        (media.remove_marks, media.remove_rev)
+    // The marks the engine found belong to Dust & scratches only (found_marks.rs); Remove
+    // objects has strokes alone.
+    let (marks, revision, found_marks) = if step == "remove" {
+        (media.remove_marks, media.remove_rev, 0)
     } else {
-        (media.repair_marks, media.repair_rev)
+        (media.repair_marks, media.repair_rev, media.repair_found)
     };
-    if marks == 0 || stored.is_empty() {
+    // Strokes and found marks both make a mask; a photo with neither has none.
+    if marks == 0 || (stored.is_empty() && found_marks == 0) {
         return Ok(None);
     }
     let root = crate::repair_mask::masks_root(&state.paths.next_root);
@@ -941,8 +949,22 @@ pub(crate) fn step_mask_path(
         return Ok(Some(path));
     }
     if !path.is_file() {
-        let strokes: Vec<crate::repair_mask::RepairStroke> = serde_json::from_str(&stored)?;
-        crate::repair_mask::write_mask(&path, &strokes, media.width, media.height)?;
+        let strokes: Vec<crate::repair_mask::RepairStroke> = if stored.is_empty() {
+            Vec::new()
+        } else {
+            serde_json::from_str(&stored)?
+        };
+        // Marks the photo counts but whose file is gone (the folder was cleaned, the photo was
+        // replaced) must not become a step that fills nothing without a word.
+        let found = if found_marks > 0 {
+            Some(
+                crate::found_marks::found_base(state, media_id, media.width, media.height)
+                    .ok_or_else(|| AppError::Validation(crate::found_marks::FOUND_LOST.into()))?,
+            )
+        } else {
+            None
+        };
+        crate::repair_mask::write_mask_over(&path, found, &strokes, media.width, media.height)?;
     }
     // A failed job can be retried on CPU from its stored request, which names the mask it
     // was started with; that file stays until the job is gone.

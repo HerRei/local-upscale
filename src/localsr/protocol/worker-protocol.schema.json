@@ -19,6 +19,7 @@
     { "$ref": "#/$defs/setLowPriorityRequest" },
     { "$ref": "#/$defs/modelSpeedsRequest" },
     { "$ref": "#/$defs/scanCheckRequest" },
+    { "$ref": "#/$defs/dustFindRequest" },
     { "$ref": "#/$defs/workerReady" },
     { "$ref": "#/$defs/engineInfo" },
     { "$ref": "#/$defs/workerResponse" }
@@ -181,6 +182,27 @@
                 "request_id": { "type": "integer", "minimum": 1 },
                 "media_path": { "type": "string", "minLength": 1 },
                 "external_ffmpeg": { "type": "string" }
+              },
+              "additionalProperties": false
+            }
+          }
+        }
+      ]
+    },
+    "dustFindRequest": {
+      "allOf": [
+        { "$ref": "#/$defs/envelope" },
+        {
+          "properties": {
+            "type": { "const": "dust_find_request" },
+            "data": {
+              "type": "object",
+              "required": ["request_id", "image_path", "output_path", "sensitivity"],
+              "properties": {
+                "request_id": { "type": "integer", "minimum": 1 },
+                "image_path": { "type": "string", "minLength": 1 },
+                "output_path": { "type": "string", "minLength": 1 },
+                "sensitivity": { "type": "number", "minimum": 0, "maximum": 1 }
               },
               "additionalProperties": false
             }
@@ -566,6 +588,8 @@
                 "preview_failed",
                 "model_speeds",
                 "scan_check",
+                "dust_found",
+                "dust_find_failed",
                 "region_ready",
                 "region_failed",
                 "patch_started",

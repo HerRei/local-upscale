@@ -85,6 +85,17 @@
   preview patch shows the repair on its region, and Start shows how long it will take.
   A mark across a face, lettering or other fine detail can still come out wrong. Marks
   are not saved in recipes.
+- **Dust & scratches can find the marks itself.** The engine and the host can now look for
+  dust, hairs, fibres and scratches on a photo (`find_marks`, engine feature `dust_find`) and
+  keep what they find apart from your own strokes; the step fills the found marks with your
+  strokes drawn over them, so you can paint what was missed and erase what should stay.
+  Searching again replaces the found marks and keeps your strokes. There is no model to
+  download: the search is classical image processing that takes seconds on a 24 megapixel scan.
+  Its sensitivity runs from 0 to 1 (0.15, 0.35 and 0.6 are the stops; the default is 0.35). On
+  ten photos with composited marks the default found 0.54 of the marks that change the picture
+  by 25 grey levels or more on smooth photos with about 16 false marks per megapixel, and 0.10 on
+  fine texture, where it stays quiet on purpose; a star looks like dust to it. The window has no
+  control for it yet.
 - **Remove reflections (Labs).** A photo gets a Reflections row in the Fix list, after
   Dust & scratches. Tick it for a photo taken through glass (a shop window, a car window,
   a museum case, a picture frame): what the glass reflects is removed before Low light,

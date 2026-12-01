@@ -54,6 +54,7 @@ from localsr.protocol.messages import (
     BenchmarkStarted,
     BenchmarkTile,
     CapabilitiesInfo,
+    DustFindFailed,
     EngineInfo,
     EngineStatus,
     JobCancelled,
@@ -85,6 +86,7 @@ from localsr.worker.request_validation import (
     InvalidRequest,
     usable_job_id,
     validate_benchmark_request,
+    validate_dust_find_request,
     validate_edit_job,
     validate_image_job,
     validate_model_speeds_request,
@@ -269,6 +271,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
     features.append("preview_regions")
     features.append("patch_preview")
     features.append("model_speeds")
+    features.append("dust_find")
     features.append("video_slow_motion")
     # Film and detect on the Deinterlace step, and scan_check_request: FFmpeg's fieldmatch,
     # decimate and idet, in media runtimes built since 0.7.0.
@@ -456,6 +459,9 @@ class WorkerServer:
         from localsr.worker.compare_regions import RegionService
 
         self.compare_regions = RegionService(send_message)
+        from localsr.worker.dust_find import DustSearches
+
+        self.dust_searches = DustSearches(send_message, self.shutdown_event)
         # Built with the first preview patch: a worker that never previews keeps nothing.
         self.patch_cache: Any = None
         # Set when a job lost its GPU device: only a new process gets a working one.
@@ -713,6 +719,15 @@ class WorkerServer:
                 return
             self.compare_regions.submit(data)
             return
+        if request_type == "dust_find_request":
+            self._answer_dust_find(data)
+            return
+        if (
+            request_type == "cancel_request"
+            and isinstance(data, dict)
+            and self.dust_searches.cancel(str(data.get("job_id") or ""))
+        ):
+            return
         if request_type == "region_clear":
             self.compare_regions.clear()
             return
@@ -829,6 +844,23 @@ class WorkerServer:
         finally:
             timer.cancel()
         send_message(ScanCheckInfo(request_id, media_path, **found.as_dict()))
+
+    def _answer_dust_find(self, data: Any) -> None:
+        """Look for the dust and scratches of one photo (engine feature dust_find) and answer
+        with where they are; the mask is written where the request says. Runs on the reader
+        thread, which only checks the request: the search runs on its own thread, so it never
+        holds up another request and a `cancel_request` can stop it."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = request_id if isinstance(request_id, int) and request_id > 0 else 0
+        try:
+            validate_dust_find_request(data)
+        except InvalidRequest as error:
+            if request_id:
+                send_message(DustFindFailed(request_id=request_id, error_message=str(error)))
+            else:
+                send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            return
+        self.dust_searches.start(data)
 
     def _run_patch(self, data: dict) -> None:
         """One preview patch, run like a job: after the one before it, stopped by its own id."""
@@ -2897,6 +2929,7 @@ DEFERRED_IMPORTS = (
     "localsr.core.video_pipeline",
     "localsr.video_models.rife.engine",
     "localsr.worker.compare_regions",
+    "localsr.worker.dust_find",
     "localsr.worker.image_batch",
     "localsr.worker.image_job",
     "localsr.worker.model_speeds",

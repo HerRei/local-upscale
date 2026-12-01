@@ -1738,6 +1738,7 @@ fn image_jobs_request_a_bounded_nonblocking_progressive_preview() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        repair_found: 0,
         error: String::new(),
         selected: true,
     };
@@ -1907,6 +1908,7 @@ fn image_recipe_serializes_restore_upscale_and_fused_face_in_order() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        repair_found: 0,
         error: String::new(),
         selected: true,
     };
@@ -2222,6 +2224,7 @@ fn video_media() -> crate::types::MediaItem {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        repair_found: 0,
         error: String::new(),
         selected: true,
     }
@@ -3086,6 +3089,7 @@ fn a_start_that_cannot_be_written_is_refused_before_anything_is_queued() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        repair_found: 0,
         error: String::new(),
         selected: true,
     };
@@ -3457,6 +3461,7 @@ fn video_restore_and_fix_first_build_stages_names_and_reject_temporal() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        repair_found: 0,
         audio_warning: String::new(),
         error: String::new(),
         selected: true,
@@ -6115,6 +6120,7 @@ fn photo_media() -> crate::types::MediaItem {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        repair_found: 0,
         error: String::new(),
         selected: true,
     }
@@ -6508,6 +6514,7 @@ fn typed_job_requests_match_fixtures_and_validate_against_schema() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        repair_found: 0,
         error: String::new(),
         selected: true,
     };
@@ -7130,6 +7137,7 @@ fn precision_auto_validates_and_falls_back_to_fp32_without_engine_feature() {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        repair_found: 0,
         error: String::new(),
         selected: true,
     };

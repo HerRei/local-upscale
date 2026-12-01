@@ -230,6 +230,7 @@ _VIDEO_JOB_SPEC = _compile_request_spec(_SCHEMA, "videoJobRequest")
 _EDIT_JOB_SPEC = _compile_request_spec(_SCHEMA, "editJobRequest")
 _MODEL_SPEEDS_SPEC = _compile_request_spec(_SCHEMA, "modelSpeedsRequest")
 _SCAN_CHECK_SPEC = _compile_request_spec(_SCHEMA, "scanCheckRequest")
+_DUST_FIND_SPEC = _compile_request_spec(_SCHEMA, "dustFindRequest")
 _PATCH_SPEC = _compile_request_spec(_SCHEMA, "patchRequest")
 _REGION_SPEC = _compile_request_spec(_SCHEMA, "regionRequest")
 _BENCHMARK_SPEC = _compile_request_spec(_SCHEMA, "benchmarkRequest")
@@ -438,6 +439,16 @@ def validate_scan_check_request(data: Any) -> None:
         require_ordinary_source(data["media_path"])
     except ValueError as error:
         raise InvalidRequest(str(error)) from None
+
+
+def validate_dust_find_request(data: Any) -> None:
+    _validate_object(data, _DUST_FIND_SPEC, "dust find request")
+    try:
+        require_ordinary_source(data["image_path"])
+    except ValueError as error:
+        raise InvalidRequest(str(error)) from None
+    if "\0" in data["output_path"] or "\0" in data["image_path"]:
+        raise InvalidRequest("A path holds a NUL character.")
 
 
 def validate_patch_request(data: Any) -> None:

@@ -826,6 +826,52 @@ class ScanCheckInfo:
 
 
 @dataclass
+class DustFindRequest:
+    """Asks the engine to look for dust, hairs and scratches in one photo (engine feature
+    dust_find). The engine writes the marks it found as a packed mask to `output_path`
+    (core/dust_detect.py: "LSRD", width and height as 32-bit little-endian numbers, then the
+    mask's bits, row by row, most significant bit first) and answers with `dust_found`."""
+
+    request_id: int
+    image_path: str
+    output_path: str
+    sensitivity: float
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "dust_find_request", "data": asdict(self)})
+
+
+@dataclass
+class DustFound:
+    """The answer to a `dust_find_request`: how many marks, the picture's size (the mask's),
+    the marks' boxes ([left, top, right, bottom, kind, area]; at most 5000, top to bottom), how
+    long the search took, how many marks there are per megapixel and whether that is a lot (stars,
+    glints, sand and text are marked like dust: the window should show the marks before the
+    step fills them)."""
+
+    request_id: int
+    count: int
+    width: int
+    height: int
+    marks: list[list[object]]
+    seconds: float
+    marks_per_megapixel: float = 0.0
+    many: bool = False
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "dust_found", "data": asdict(self)})
+
+
+@dataclass
+class DustFindFailed:
+    request_id: int
+    error_message: str
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "dust_find_failed", "data": asdict(self)})
+
+
+@dataclass
 class RegionRequest:
     image_path: str
     slot: str

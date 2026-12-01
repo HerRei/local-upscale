@@ -281,6 +281,14 @@ they take about ten times as long as Best. A model pinned to Best by the user is
   Barnes et al. (2009) (`src/localsr/core/exemplar_fill.py`); no code of another
   implementation is used.
 
+### Dust and scratch search (no model)
+
+- `core/dust_detect.py` is LocalSR's own classical image processing (median residual, size and shape
+  rules); it has no weights, no training data and no download. Published learned scratch detectors
+  were checked and not used: "Bringing Old Photos Back to Life" lists MIT for its code and
+  pretrained model, but its scratch detector's training data is unreleased and a mirror of the
+  weights says academic use only, so its rights cannot be established. See docs/dust-detection.md.
+
 ### HVI-CIDNet (`cidnet_lowlight`)
 
 - Source: [Fediory/HVI-CIDNet](https://github.com/Fediory/HVI-CIDNet), code under the MIT License

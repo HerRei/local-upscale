@@ -210,3 +210,9 @@ relative_time
 # tile_statistics.TileStatistics swaps a model's nn.GroupNorm layers to its shared-statistics
 # subclass in place by assigning the instance's class.
 __class__
+
+# Dust and scratch search (engine feature dust_find): the request message the Rust host sends,
+# parsed through the schema by request_validation.validate_dust_find_request; and the reader of
+# the packed mask the engine writes (the host reads it in Rust, the tests read it here).
+DustFindRequest
+read_found

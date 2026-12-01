@@ -207,9 +207,13 @@ pub struct MediaItem {
     /// a photo and for a file probed by an older build.
     #[serde(default)]
     pub field_order: String,
-    /// How many strokes of Dust & scratches paint on this photo; the strokes stay in the host.
+    /// How many marks Dust & scratches will fill on this photo: the strokes that paint, which
+    /// stay in the host, and the marks the engine found (`repair_found`).
     #[serde(default)]
     pub repair_marks: u32,
+    /// How many of those the engine found itself (found_marks.rs).
+    #[serde(default)]
+    pub repair_found: u32,
     /// Counts each save of the paint, so a view can tell when it changed.
     #[serde(default)]
     pub repair_rev: u32,

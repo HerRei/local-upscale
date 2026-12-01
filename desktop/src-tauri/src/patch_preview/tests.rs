@@ -1168,6 +1168,7 @@ fn sample_media() -> crate::types::MediaItem {
         repair_rev: 0,
         remove_marks: 0,
         remove_rev: 0,
+        repair_found: 0,
         error: String::new(),
         selected: false,
     }
