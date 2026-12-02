@@ -892,3 +892,35 @@ def test_linear_rec2020_equal_luminance_colours_have_no_sharpening_edge(tmp_path
         assert output.info["icc_profile"] == profile
     bgr = cv2.imread(data["output_path"], cv2.IMREAD_UNCHANGED)
     np.testing.assert_array_equal(bgr[..., ::-1], rgb)
+
+
+def test_run_on_tensor_skip_mask_leaves_protected_pixels_untouched():
+    haloed = unsharp(scene(80, 112), 2.0, 1.2)
+    tensor = hwc_to_chw(haloed)
+    unmasked = run_on_tensor("dehalo", tensor, 2.0)
+
+    # All-zero mask matches unmasked output.
+    zeros = np.zeros((40, 56), dtype=np.float32)
+    assert torch.equal(run_on_tensor("dehalo", tensor, 2.0, skip_mask=zeros), unmasked)
+
+    # Half-size mask (as from Text detection at source resolution) is resized and feathered cleanly.
+    mask = np.zeros((40, 56), dtype=np.float32)
+    mask[10:25, 12:35] = 1.0
+    mask = cv2.GaussianBlur(mask, (0, 0), sigmaX=1.5)
+    mask[12:23, 14:33] = 1.0
+    masked = run_on_tensor("dehalo", tensor, 2.0, skip_mask=mask)
+
+    # Inside mask == 1: identical to input.
+    inside = (slice(None), slice(26, 44), slice(30, 64))
+    assert torch.equal(masked[inside], tensor[inside])
+    assert not torch.equal(unmasked[inside], tensor[inside])
+
+    # Outside mask == 0: identical to unmasked dehalo.
+    outside = (slice(None), slice(0, 8), slice(0, 8))
+    assert torch.equal(masked[outside], unmasked[outside])
+
+    # Grayscale single-channel tensor also works with skip_mask.
+    grey = tensor[:1]
+    masked_grey = run_on_tensor("dehalo", grey, 2.0, skip_mask=mask)
+    assert masked_grey.shape == grey.shape
+    assert torch.equal(masked_grey[inside], grey[inside])

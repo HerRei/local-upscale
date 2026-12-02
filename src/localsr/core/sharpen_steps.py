@@ -105,6 +105,25 @@ def photo_noise(
     return noise_sigma(luma(rgb, weights))
 
 
+def _apply_skip_mask(result: np.ndarray, original: np.ndarray, skip_mask: np.ndarray) -> np.ndarray:
+    """Leave pixels where ``skip_mask`` (height x width, 0..1) is 1 at ``original``, blended
+    linearly across its soft edge."""
+    keep = np.asarray(skip_mask, dtype=np.float32)
+    if keep.ndim != 2:
+        raise ValueError("skip_mask must be a 2D array.")
+    if keep.size == 0 or not keep.any():
+        return result
+    height, width = original.shape[:2]
+    if keep.shape != (height, width):
+        keep = cv2.resize(keep, (width, height), interpolation=cv2.INTER_LINEAR)
+    keep = np.clip(keep, 0.0, 1.0)[..., None]
+    diff = original - result
+    diff *= keep
+    result += diff
+    np.copyto(result, original, where=keep >= 1.0)
+    return result
+
+
 def run_on_tensor(
     step_id: str,
     tensor: torch.Tensor,
@@ -114,9 +133,11 @@ def run_on_tensor(
     noise: float | None = None,
     alpha: np.ndarray | None = None,
     weights: tuple[float, float, float] = LUMA_WEIGHTS,
+    skip_mask: np.ndarray | None = None,
 ) -> torch.Tensor:
     """The whole effect of the step on a channel-first picture (0..1, one or three channels);
-    ``scale`` is how many times the job enlarged the picture."""
+    ``scale`` is how many times the job enlarged the picture. Pixels where ``skip_mask`` (2D,
+    0..1) is 1 stay untouched, fading into the step's result across its soft edge."""
     original = chw_to_hwc(tensor)
     rgb, hidden = _extend_visible(original, alpha)
     if step_id == "dehalo":
@@ -127,6 +148,8 @@ def run_on_tensor(
         raise ValueError(f"{step_id!r} is not a sharpening step.")
     if hidden is not None:
         np.copyto(result, original, where=hidden[..., None])
+    if skip_mask is not None:
+        result = _apply_skip_mask(result, original, skip_mask)
     picture = hwc_to_chw(result)
     return picture[:1] if tensor.shape[0] == 1 else picture
 

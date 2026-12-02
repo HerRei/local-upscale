@@ -521,3 +521,113 @@ def test_text_then_a_finish_step_at_a_smaller_output_scale(tmp_path) -> None:
     assert out.shape[:2] == (HEIGHT, WIDTH)
     assert np.all(out[25:35, 30:110] == 10)  # inside the bar: the photo's own level
     assert abs(float(out[105:, 80:].mean()) - 149) <= 1  # flat grey, within one level of the model
+
+
+def _haloed_text_photo() -> np.ndarray:
+    """A photo with halos inside a text bar, on a bright non-text patch, and along an edge
+    crossing the text mask's soft feather."""
+    photo = np.full((140, 180, 3), 150, dtype=np.uint8)
+    # Dark bar (detected as text) with a thin lighter stroke inside that Dehalo would pull down.
+    photo[20:40, 20:110] = 10
+    photo[29:31, 30:100] = 62
+    # Bright patch (not text) with overshoot rims around it.
+    photo[95:115, 30:110] = 200
+    photo[93:95, 28:112] = 255
+    photo[115:117, 28:112] = 255
+    photo[93:117, 28:30] = 255
+    photo[93:117, 110:112] = 255
+    # Vertical step with an overshoot rim crossing the text mask's feather on the right.
+    photo[10:125, 130:155] = 210
+    photo[10:125, 128:130] = 255
+    return photo
+
+
+def test_dehalo_leaves_text_windows_untouched_and_dehaloes_the_rest(tmp_path) -> None:
+    dehalo = {"kind": "dehalo", "step": "dehalo", "params": {"strength": 1.0}}
+    source = _write(tmp_path, "in.png", _haloed_text_photo())
+    text_only = _read(_run(tmp_path, source, [_stage()], name="text-only")[0])
+    dehalo_only = _read(_run(tmp_path, source, [dehalo], name="dehalo-only")[0])
+    both = _read(_run(tmp_path, source, [_stage(), dehalo], name="both")[0])
+
+    # Inside the protected text window, Dehalo left the Text result untouched.
+    text_box = (slice(40, 80), slice(40, 220))
+    assert not np.array_equal(dehalo_only[text_box], text_only[text_box])
+    assert np.array_equal(both[text_box], text_only[text_box])
+
+    # Outside the text mask, the rest is dehaloed identically to Dehalo alone.
+    non_text = (slice(186, 234), slice(56, 224))
+    assert not np.array_equal(dehalo_only[non_text], text_only[non_text])
+    assert np.array_equal(both[non_text], dehalo_only[non_text])
+
+    # Along the rim crossing the mask's feather (x=256..260 at 2x), the transition is smooth:
+    # intermediate between Text-only and Dehalo-only, with no sudden jump between adjacent rows.
+    rim_col = both[60:230, 257, 0]
+    assert rim_col[0] > rim_col[len(rim_col) // 2] > rim_col[-1]
+    assert rim_col[-1] == dehalo_only[229, 257, 0]
+    assert abs(int(rim_col[0]) - int(text_only[60, 257, 0])) <= 2
+    assert np.all(rim_col >= dehalo_only[60:230, 257, 0])
+    assert np.all(rim_col <= text_only[60:230, 257, 0])
+    assert int(np.abs(np.diff(rim_col)).max()) <= 3
+
+
+def test_dehalo_follows_the_text_edit_mask_and_ignores_strength_zero_text(tmp_path) -> None:
+    photo = _haloed_text_photo()
+    source = _write(tmp_path, "in.png", photo)
+    dehalo = {"kind": "dehalo", "step": "dehalo", "params": {"strength": 1.0}}
+
+    # Text strength 0 does not run Text, so Dehalo works on the whole picture.
+    dehalo_only = _read(_run(tmp_path, source, [dehalo], name="dehalo-only")[0])
+    zero_text = _read(_run(tmp_path, source, [_stage(text_strength=0.0), dehalo], name="zero")[0])
+    assert np.array_equal(zero_text, dehalo_only)
+
+    # An edit mask taking out the dark bar and adding the bright patch reverses which one Dehalo skips.
+    edit = np.full(photo.shape[:2], 128, dtype=np.uint8)
+    edit[0:60, :] = 0
+    edit[88:124, 22:120] = 255
+    text_edited = {**_stage(), "mask_path": str(_write(tmp_path, "edit.png", edit))}
+    text_only = _read(_run(tmp_path, source, [text_edited], name="text-edited")[0])
+    both = _read(_run(tmp_path, source, [text_edited, dehalo], name="both-edited")[0])
+    text_box = (slice(40, 80), slice(40, 220))
+    non_text = (slice(186, 234), slice(56, 224))
+    assert np.array_equal(both[text_box], dehalo_only[text_box])
+    assert np.array_equal(both[non_text], text_only[non_text])
+
+
+def test_dehalo_skips_text_when_text_takes_the_tensor_route(monkeypatch, tmp_path) -> None:
+    real_writer = _Writer
+
+    class Frozen(real_writer):
+        def __init__(self, array):
+            array.flags.writeable = False
+            super().__init__(array)
+
+    monkeypatch.setattr(sys.modules[__name__], "_Writer", Frozen)
+    dehalo = {"kind": "dehalo", "step": "dehalo", "params": {"strength": 1.0}}
+    source = _write(tmp_path, "in.png", _haloed_text_photo())
+    text_only = _read(_run(tmp_path, source, [_stage()], name="text-only")[0])
+    dehalo_only = _read(_run(tmp_path, source, [dehalo], name="dehalo-only")[0])
+    both = _read(_run(tmp_path, source, [_stage(), dehalo], name="both")[0])
+    assert np.array_equal(both[40:80, 40:220], text_only[40:80, 40:220])
+    assert np.array_equal(both[186:234, 56:224], dehalo_only[186:234, 56:224])
+
+
+def test_text_then_dehalo_then_sharpen_skips_text_only_in_dehalo(tmp_path) -> None:
+    dehalo = {"kind": "dehalo", "step": "dehalo", "params": {"strength": 1.0}}
+    dehalo_half = {"kind": "dehalo", "step": "dehalo", "params": {"strength": 0.5}}
+    sharpen = {"kind": "sharpen", "step": "sharpen", "params": {"strength": 0.5}}
+    source = _write(tmp_path, "in.png", _haloed_text_photo())
+
+    text_only = _read(_run(tmp_path, source, [_stage()], name="text")[0])
+    text_sharpen = _read(_run(tmp_path, source, [_stage(), sharpen], name="text-sharpen")[0])
+    dehalo_sharpen = _read(_run(tmp_path, source, [dehalo, sharpen], name="dehalo-sharpen")[0])
+    all_three = _read(_run(tmp_path, source, [_stage(), dehalo, sharpen], name="all-three")[0])
+    half_dehalo = _read(_run(tmp_path, source, [_stage(), dehalo_half], name="half-dehalo")[0])
+
+    # Half-strength Dehalo still leaves the protected text window untouched.
+    assert np.array_equal(half_dehalo[40:80, 40:220], text_only[40:80, 40:220])
+    # With Text + Dehalo + Natural sharpen, Dehalo skipped the text window while Natural sharpen
+    # still ran on the whole picture (its global noise figure moves by at most 1 level).
+    text_box = (slice(40, 80), slice(40, 220))
+    assert not np.array_equal(dehalo_sharpen[text_box], text_sharpen[text_box])
+    assert int(np.abs(all_three[text_box] - text_sharpen[text_box]).max()) <= 1
+    assert np.array_equal(all_three[186:234, 56:224], dehalo_sharpen[186:234, 56:224])

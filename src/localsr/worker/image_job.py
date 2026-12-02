@@ -652,7 +652,7 @@ def _run_grain_stage(
 
 
 def _run_sharpening_stage(
-    _runner: ImageJobRunner,
+    runner: ImageJobRunner,
     image: dict[str, Any],
     stage: PipelineStage,
     _index: int,
@@ -661,7 +661,9 @@ def _run_sharpening_stage(
     _notes: list[str],
 ) -> dict[str, Any]:
     """Dehalo and Natural sharpen (core/sharpen_steps.py): the whole effect on the picture.
-    The runner blends it with the input by the stage's strength, as it does for a fix."""
+    The runner blends it with the input by the stage's strength, as it does for a fix. When Text
+    ran in the same job, Dehalo leaves its protected windows untouched (soft-edged by the text
+    mask) so lettering keeps its clarity."""
     if stage_strength(stage) <= 0:
         return image
     scale = float(data.get("output_scale") or 1)
@@ -670,6 +672,11 @@ def _run_sharpening_stage(
     radius = sharpen_radius(*dimensions) if dimensions is not None else None
     alpha = image.get("finish_alpha") if "finish_alpha" in image else finish_alpha(image)
     weights = finish_weights(image, int(data.get("output_bit_depth") or 8))
+    skip_mask = (
+        runner._text_found[0]
+        if stage.step_id == "dehalo" and runner._text_found is not None
+        else None
+    )
     return {
         **image,
         "tensor": run_sharpening_step(
@@ -680,6 +687,7 @@ def _run_sharpening_stage(
             noise=image.get("finish_noise"),
             alpha=alpha,
             weights=weights,
+            **({"skip_mask": skip_mask} if skip_mask is not None else {}),
         ),
     }
 

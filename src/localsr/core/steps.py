@@ -622,9 +622,10 @@ STEPS: tuple[StepDefinition, ...] = (
         # the mask must map onto the finished picture; a job without a main model (Same size)
         # has nothing to protect the text from, so the step does nothing there. A stage's
         # `mask_path` is the user's edit of the detected mask, not a compositing mask. Order 1
-        # puts it before Faces (2), Dehalo (3) and Natural sharpen (5), which then work on the
-        # picture with its lettering already protected, and keeps it the first step after the
-        # main model, which its in-place route (image_job.py `_run_text_in_place`) needs.
+        # puts it before Faces (2), Dehalo (3) and Natural sharpen (5): Dehalo leaves the Text
+        # mask untouched while Natural sharpen works on the whole picture, and order 1 keeps it
+        # the first step after the main model, which its in-place route (image_job.py
+        # `_run_text_in_place`) needs.
         id="text",
         media=("image",),
         phase="grade",
