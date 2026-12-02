@@ -731,8 +731,10 @@ def test_open_verified_source_bytes_rejects_replaced_file_and_symlink(tmp_path):
     assert open_verified_source_bytes(photo, identity) == b"original-photo"
 
     # Replace in place (different inode): must refuse.
-    photo.unlink()
-    photo.write_bytes(b"replaced-photo")
+    # Atomic rename from a newly allocated file guarantees a distinct inode even on ext4.
+    replacement = real_root / "replacement.png"
+    replacement.write_bytes(b"replaced-photo")
+    replacement.replace(photo)
     with pytest.raises(OSError):
         open_verified_source_bytes(photo, identity)
 
@@ -747,7 +749,11 @@ def test_open_verified_source_bytes_rejects_replaced_file_and_symlink(tmp_path):
 
 
 def test_verified_scratch_helpers_reject_replaced_directory(tmp_path):
-    from localsr.core.output_publish import open_owned_temporary_verified, verified_temp_subdir
+    from localsr.core.output_publish import (
+        file_identity_of_open_file,
+        open_owned_temporary_verified,
+        unlink_verified_child,
+    )
 
     if os.name != "posix":
         pytest.skip("POSIX scratch identity check")
@@ -760,16 +766,32 @@ def test_verified_scratch_helpers_reject_replaced_directory(tmp_path):
     temp_path, handle = open_owned_temporary_verified(
         scratch, "image", expected_dir_identity=identity
     )
+    staged_id = file_identity_of_open_file(handle)
+    assert isinstance(staged_id, dict) and "dev" in staged_id and "ino" in staged_id
     with handle:
         handle.write(b"staged")
     assert temp_path.read_bytes() == b"staged"
 
-    with verified_temp_subdir(scratch, prefix="edit-", expected_dir_identity=identity) as (
-        sub,
-        sub_id,
-    ):
-        assert sub.is_dir()
-        assert isinstance(sub_id, dict) and "dev" in sub_id and "ino" in sub_id
+    # Replacing the staging file before publish_output or unlink_verified_child must be refused.
+    swapped = scratch / "swapped.tmp"
+    swapped.write_bytes(b"swapped-staging")
+    swapped.replace(temp_path)
+    with pytest.raises(PermissionError):
+        publish_output(
+            temp_path,
+            scratch / "final.png",
+            expected_dir_identity=identity,
+            expected_scratch_dir_identity=identity,
+            expected_staged_file_identity=staged_id,
+        )
+    assert not (scratch / "final.png").exists()
+    unlink_verified_child(
+        scratch,
+        temp_path.name,
+        expected_dir_identity=identity,
+        expected_file_identity=staged_id,
+    )
+    assert temp_path.read_bytes() == b"swapped-staging"
 
     # Replace scratch with a brand-new directory at the same pathname: must refuse.
     moved = real_root / "scratch-old"
@@ -777,9 +799,107 @@ def test_verified_scratch_helpers_reject_replaced_directory(tmp_path):
     scratch.mkdir()
     with pytest.raises(OSError):
         open_owned_temporary_verified(scratch, "image", expected_dir_identity=identity)
-    with pytest.raises(OSError):
-        with verified_temp_subdir(scratch, prefix="edit-", expected_dir_identity=identity):
-            pass
+
+
+def test_pack_win_file_rename_info_matches_windows_abi_without_nul_truncation():
+    import struct
+
+    from localsr.core.output_publish import _pack_win_file_rename_info
+
+    name = "Holiday_4x.png"
+    expected_utf16 = name.encode("utf-16-le")
+    # 64-bit Windows: ReplaceIfExists(1) + 7 pad + RootDirectory(8) + FileNameLength(4) + FileName@20.
+    buf64 = _pack_win_file_rename_info(0x123456789ABCDEF0, name, ptr_size=8)
+    assert len(buf64) == 20 + len(expected_utf16)
+    replace_flag, root_handle, name_len = struct.unpack_from("<B7xQI", buf64, 0)
+    assert replace_flag == 0
+    assert root_handle == 0x123456789ABCDEF0
+    assert name_len == len(expected_utf16)
+    assert bytes(buf64[20:]) == expected_utf16
+    assert b"\x00" in bytes(buf64[20:])  # ASCII UTF-16LE contains NUL high bytes
+
+    # 32-bit Windows: ReplaceIfExists(1) + 3 pad + RootDirectory(4) + FileNameLength(4) + FileName@12.
+    buf32 = _pack_win_file_rename_info(0x12345678, name, ptr_size=4)
+    assert len(buf32) == 12 + len(expected_utf16)
+    replace_flag32, root_handle32, name_len32 = struct.unpack_from("<B3xII", buf32, 0)
+    assert replace_flag32 == 0
+    assert root_handle32 == 0x12345678
+    assert name_len32 == len(expected_utf16)
+    assert bytes(buf32[12:]) == expected_utf16
+
+
+def test_verified_output_writer_maps_open_fd_and_rejects_replaced_scratch(tmp_path):
+    import numpy as np
+
+    from localsr.core.output_writer import OutputWriter
+
+    if os.name != "posix":
+        pytest.skip("POSIX scratch identity check")
+    real_root = tmp_path.resolve()
+    scratch = real_root / "scratch"
+    scratch.mkdir()
+    st = os.stat(scratch)
+    identity = {"dev": st.st_dev, "ino": st.st_ino}
+
+    with OutputWriter(
+        (3, 4, 4), dtype=np.uint8, temporary_directory=scratch, expected_dir_identity=identity
+    ) as writer:
+        writer.mmap[:] = 77
+        writer.mmap.flush()
+        temp_file = Path(writer.temp_path)
+        assert temp_file.is_file()
+        assert int(writer.get_array()[0, 0, 0]) == 77
+    assert not temp_file.exists()
+
+    # Replace scratch before OutputWriter creation: must refuse without writing there.
+    moved = real_root / "scratch-moved"
+    scratch.rename(moved)
+    scratch.mkdir()
+    with pytest.raises(PermissionError):
+        OutputWriter(
+            (3, 4, 4), dtype=np.uint8, temporary_directory=scratch, expected_dir_identity=identity
+        )
+    assert list(scratch.iterdir()) == []
+
+
+def test_load_preview_and_16bit_decode_enforce_source_identity(tmp_path):
+    import numpy as np
+    from PIL import Image
+
+    from localsr.core.image_io import ImageManager, load_preview
+    from localsr.core.image_io_16bit import write_png_16, write_tiff_16
+
+    if os.name != "posix":
+        pytest.skip("POSIX file identity check")
+    real_root = tmp_path.resolve()
+
+    # 8-bit preview with verified identity
+    jpg = real_root / "photo.png"
+    Image.new("RGB", (8, 6), color=(10, 20, 30)).save(jpg)
+    st = os.stat(jpg)
+    jpg_id = {"dev": st.st_dev, "ino": st.st_ino}
+    pixels, width, height = load_preview(str(jpg), 64, expected_source_file_identity=jpg_id)
+    assert (width, height) == (8, 6)
+    assert pixels.shape[:2] == (6, 8)
+    other = real_root / "other.png"
+    Image.new("RGB", (4, 4), color=(255, 0, 0)).save(other)
+    other.replace(jpg)
+    with pytest.raises(PermissionError):
+        load_preview(str(jpg), 64, expected_source_file_identity=jpg_id)
+
+    # 16-bit PNG & TIFF load strictly from verified bytes
+    arr16 = np.full((4, 4, 3), 40000, dtype=np.uint16)
+    for ext, writer_fn in (("png", write_png_16), ("tiff", write_tiff_16)):
+        p = real_root / f"wide.{ext}"
+        writer_fn(p, arr16)
+        st16 = os.stat(p)
+        loaded = ImageManager().load(
+            str(p),
+            bit_depth=16,
+            expected_source_file_identity={"dev": st16.st_dev, "ino": st16.st_ino},
+        )
+        assert loaded["tensor"].shape == (3, 4, 4)
+        assert float(loaded["tensor"].mean()) > 0.5
 
 
 def test_posix_anchored_publish_fallback_never_replaces_existing_file(tmp_path, monkeypatch):

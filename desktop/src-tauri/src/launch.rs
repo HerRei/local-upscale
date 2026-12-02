@@ -654,11 +654,19 @@ fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
         return LaunchIntent::default();
     }
     // A file is a path, or an object with the path and the folder its result goes to.
+    let mut has_malformed_output_dir = false;
     let entries: Vec<(Option<&str>, Option<&str>)> = entries
         .iter()
         .map(|entry| match entry {
             serde_json::Value::String(path) => (Some(path.as_str()), None),
-            other => (other["path"].as_str(), other["output_dir"].as_str()),
+            other => {
+                if let Some(dir_val) = other.get("output_dir").filter(|v| !v.is_null()) {
+                    if !dir_val.is_string() {
+                        has_malformed_output_dir = true;
+                    }
+                }
+                (other["path"].as_str(), other["output_dir"].as_str())
+            }
         })
         .collect();
     // Relative paths in the file are relative to the file, not to the working directory.
@@ -679,6 +687,12 @@ fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
             intent.untrusted_request_id = Some(uuid::Uuid::new_v4().to_string());
         }
         return intent;
+    }
+    if has_malformed_output_dir {
+        return LaunchIntent::refusal(
+            "LocalSR refused a malformed output folder. Nothing from this request was added."
+                .into(),
+        );
     }
     let folders: HashSet<&str> = entries
         .iter()
@@ -716,7 +730,13 @@ fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
     if let Some(session_id) = run["session_id"].as_str() {
         set_session_id(&mut intent, session_id);
     }
-    if let Some(result_file) = run["result_file"].as_str() {
+    if let Some(result_value) = run.get("result_file").filter(|value| !value.is_null()) {
+        let Some(result_file) = result_value.as_str() else {
+            return LaunchIntent::refusal(
+                "LocalSR refused a malformed progress report location. Nothing from this request was added."
+                    .into(),
+            );
+        };
         if !result_file.trim().is_empty() {
             set_result_file(&mut intent, result_file, base, policy);
             if intent.result_file.is_none() {
@@ -726,11 +746,16 @@ fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
             }
         }
     }
-    if let Some(folder) = run["output_dir"]
-        .as_str()
-        .and_then(|folder| output_folder(folder, base, policy))
-    {
-        intent.output_dir = Some(folder);
+    if let Some(folder_value) = run.get("output_dir").filter(|value| !value.is_null()) {
+        let Some(folder) = folder_value.as_str() else {
+            return LaunchIntent::refusal(
+                "LocalSR refused a malformed output folder. Nothing from this request was added."
+                    .into(),
+            );
+        };
+        if let Some(folder) = output_folder(folder, base, policy) {
+            intent.output_dir = Some(folder);
+        }
     }
     intent.auto_start = run["auto_start"].as_bool().unwrap_or(false);
     intent
@@ -1747,6 +1772,36 @@ mod tests {
             assert_eq!(intents[1].files, vec!["/p/a.png"]);
             assert!(intents[1].auto_start);
             assert!(intents[2].untrusted_run_file && !intents[2].auto_start);
+        }
+
+        #[test]
+        fn signed_request_with_non_string_result_file_or_output_dir_is_refused() {
+            let folder = tempfile::tempdir().unwrap();
+            let photo_path = photo(folder.path(), "a.tif");
+            for bad in [
+                format!(
+                    r#"{{"version":1,"plugin_token":"{TOKEN}","files":[{}],"result_file":{{}},"auto_start":true}}"#,
+                    serde_json::json!(photo_path)
+                ),
+                format!(
+                    r#"{{"version":1,"plugin_token":"{TOKEN}","files":[{}],"result_file":123,"auto_start":true}}"#,
+                    serde_json::json!(photo_path)
+                ),
+                format!(
+                    r#"{{"version":1,"plugin_token":"{TOKEN}","files":[{}],"output_dir":123,"auto_start":true}}"#,
+                    serde_json::json!(photo_path)
+                ),
+                format!(
+                    r#"{{"version":1,"plugin_token":"{TOKEN}","files":[{{"path":{},"output_dir":[]}}],"auto_start":true}}"#,
+                    serde_json::json!(photo_path)
+                ),
+            ] {
+                let run = write_run_file(folder.path(), "bad.localsr-run", &bad);
+                let intent = request_of(&run);
+                assert!(intent.refused.is_some(), "expected refusal for {bad}");
+                assert!(intent.files.is_empty(), "expected no files for {bad}");
+                assert!(!intent.auto_start, "expected no auto_start for {bad}");
+            }
         }
     }
 

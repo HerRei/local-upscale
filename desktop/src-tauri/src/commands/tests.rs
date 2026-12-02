@@ -10313,10 +10313,16 @@ fn untrusted_launch_request_grants_nothing_until_explicitly_approved() {
     // Before approval, the file is NOT granted.
     assert!(state.grants.check_media_input(&photo).is_err());
 
-    // Approving grants and imports the photo.
-    let (_, ids) = approve_untrusted_launch_request_checked(&state, "req-1").unwrap();
+    // Approving grants, imports, and pins the photo's filesystem identity for media probing.
+    let (to_probe, ids) = approve_untrusted_launch_request_checked(&state, "req-1").unwrap();
     assert_eq!(ids.len(), 1);
+    assert_eq!(to_probe.len(), 1);
     assert!(state.grants.check_media_input(&photo).is_ok());
+    let probe = crate::worker::media_probe_request(&state, &to_probe[0]);
+    assert!(
+        probe["data"]["expected_source_file_identity"].is_object(),
+        "approved unsigned photo probe must carry pinned expected_source_file_identity"
+    );
 
     // Reusing the same approval ID fails cleanly.
     assert!(approve_untrusted_launch_request_checked(&state, "req-1").is_err());

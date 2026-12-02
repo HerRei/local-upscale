@@ -38,6 +38,11 @@ function exceedsJsonDepth(text, maxDepth) {
   return false;
 }
 
+function progressBasisPoints(value) {
+  const num = typeof value === 'number' && Number.isFinite(value) ? value : 0;
+  return Math.round(Math.max(0, Math.min(100, num)) * 100);
+}
+
 /** Canonical length-prefixed payload authenticated by LocalSR's `Report.auth`. */
 function canonicalReportPayload(report) {
   const field = (value) => {
@@ -53,7 +58,7 @@ function canonicalReportPayload(report) {
   ];
   for (const item of report.items) {
     lines.push(
-      `${field(item.source)}|${field(item.status)}|${field(item.output || '')}|${field(item.error || '')}|${item.partial ? '1' : '0'}`,
+      `${field(item.source)}|${field(item.status)}|${progressBasisPoints(item.progress)}|${field(item.output || '')}|${field(item.error || '')}|${item.partial ? '1' : '0'}`,
     );
   }
   return `${lines.join('\n')}\n`;
@@ -100,6 +105,9 @@ function parseReport(text) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) {
     return { ok: false, error: 'The result file is empty.' };
   }
+  if (typeof report.version !== 'number' || !Number.isInteger(report.version) || report.version < 1) {
+    return { ok: false, error: 'The result file has an unexpected shape.' };
+  }
   if (report.version !== 1) {
     return {
       ok: false,
@@ -120,7 +128,13 @@ function parseReport(text) {
     return { ok: false, error: 'The result file has an unexpected shape.' };
   }
   for (const item of report.items) {
-    if (!item || typeof item !== 'object' || typeof item.source !== 'string' || !ITEM_STATUSES.includes(item.status)) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof item.source !== 'string' ||
+      !ITEM_STATUSES.includes(item.status) ||
+      (item.progress !== undefined && (typeof item.progress !== 'number' || !Number.isFinite(item.progress)))
+    ) {
       return { ok: false, error: 'The result file has an unexpected shape.' };
     }
   }

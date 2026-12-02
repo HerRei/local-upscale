@@ -125,9 +125,21 @@ test('HMAC-SHA256 report authentication matches the Rust reference vector and bl
   };
   const mac = signReport(token, ref);
   // Must match Rust `run_report::tests::compose_signed_attaches_deterministic_hmac_sha256_auth`.
-  assert.equal(mac, '154a1387169b34100d0e3eaff525afc742fddb5430116131af8538114d7eeef4');
+  assert.equal(mac, '6946a4f15f49cb44493dd4a907c27193f4391fcf734d931fcef52daa5931803c');
   assert.equal(verifyReportAuth({ ...ref, auth: mac }, token), true);
   assert.equal(verifyReportAuth({ ...ref, auth: '0'.repeat(64) }, token), false);
+  // Tampering with progress invalidates the HMAC.
+  const tamperedProgress = {
+    ...ref,
+    items: [{ ...ref.items[0], progress: 50 }],
+    auth: mac,
+  };
+  assert.equal(verifyReportAuth(tamperedProgress, token), false);
+
+  // Non-integer or object `version` returns a plain shape error without throwing or terminating the watcher.
+  const badVersion = parseReport('{"version":{"toString":null},"state":"running","items":[]}');
+  assert.equal(badVersion.ok, false);
+  assert.equal(badVersion.unsupported, undefined);
 
   // Forged report reusing genuine session_id without valid auth is ignored until timeout.
   const { now, sleep } = clock();

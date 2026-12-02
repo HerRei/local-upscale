@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import deque
@@ -34,7 +35,7 @@ from localsr.core.edit_memory import (
     runs_on_cpu,
     with_addon,
 )
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_raw_input
+from localsr.core.image_formats import PILLOW_INPUT_FORMATS
 from localsr.core.image_io import open_photo
 from localsr.core.memory_errors import (
     EDIT_OUT_OF_MEMORY_MESSAGE,
@@ -44,12 +45,12 @@ from localsr.core.memory_errors import (
 )
 from localsr.core.model_catalog import verify_file_checksum
 from localsr.core.output_publish import (
+    file_identity_of_open_file,
     open_owned_temporary_verified,
-    open_verified_source_bytes,
+    owned_temporary,
     publish_output,
     require_output_name,
-    verified_temp_subdir,
-    verify_source_file_identity,
+    unlink_verified_child,
 )
 from localsr.protocol.messages import JobCompleted, LogMessage, ProgressUpdate, StageStarted
 
@@ -884,38 +885,22 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         expected_scratch_identity if scratch is not None else expected_dir_identity
     )
     require_room([(stage_parent, edit_bytes(plan.max_dimension))])
-    with verified_temp_subdir(
-        stage_parent, "localsr-edit-", expected_dir_identity=stage_parent_identity
-    ) as (work, work_identity):
+    # Run the native runtime and its `guard.json` inside a private 0700 OS temp directory
+    # (never inside a replaceable scratch folder), then stream the verified result bytes into
+    # a handle-anchored staging file inside `stage_parent` for atomic publication.
+    with tempfile.TemporaryDirectory(prefix="localsr-edit-") as work_dir:
+        work = Path(work_dir)
         reference, result = work / "reference.png", work / "result.png"
-        if expected_source_identity is not None:
-            verify_source_file_identity(data["image_path"], expected_source_identity)
-        if expected_source_identity is not None and not is_raw_input(data["image_path"]):
-            source_bytes = open_verified_source_bytes(data["image_path"], expected_source_identity)
-            source_ctx = Image.open(io.BytesIO(source_bytes), formats=PILLOW_INPUT_FORMATS)
-        else:
-            source_ctx = open_photo(data["image_path"])
+        source_ctx = open_photo(
+            data["image_path"], expected_source_file_identity=expected_source_identity
+        )
         with source_ctx as source:
             if source.width * source.height > 100_000_000:
                 raise ValueError("The source image is too large for a safe edit.")
             image = ImageOps.exif_transpose(source)
             dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
             small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
-            if work_identity is not None:
-                ref_tmp, ref_handle = open_owned_temporary_verified(
-                    work, "ref", expected_dir_identity=work_identity
-                )
-                with ref_handle:
-                    small.save(ref_handle, format="PNG")
-                    ref_handle.flush()
-                publish_output(
-                    ref_tmp,
-                    reference,
-                    expected_dir_identity=work_identity,
-                    expected_scratch_dir_identity=work_identity,
-                )
-            else:
-                small.save(reference)
+            small.save(reference)
             small.close()
             image.close()
         metadata = runtime.parent / "runtime.json"
@@ -953,15 +938,45 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         )
         if not result.is_file():
             raise RuntimeError("The editing runtime returned no image.")
-        with Image.open(result, formats=PILLOW_INPUT_FORMATS) as image:
+        result_bytes = result.read_bytes()
+        with Image.open(io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS) as image:
             image.verify()
         # Publish without overwriting an existing result, even in a filename race.
         publish_kw: dict[str, Any] = {}
         if expected_dir_identity is not None:
             publish_kw["expected_dir_identity"] = expected_dir_identity
-        if work_identity is not None:
-            publish_kw["expected_scratch_dir_identity"] = work_identity
-        publish_output(result, output, cancel, **publish_kw)
+        if stage_parent_identity is not None:
+            publish_kw["expected_scratch_dir_identity"] = stage_parent_identity
+            staged_path, staged_handle = open_owned_temporary_verified(
+                stage_parent, "edit", expected_dir_identity=stage_parent_identity
+            )
+            staged_id = file_identity_of_open_file(staged_handle)
+            if staged_id is not None:
+                publish_kw["expected_staged_file_identity"] = staged_id
+            try:
+                with staged_handle:
+                    staged_handle.write(result_bytes)
+                    staged_handle.flush()
+                publish_output(staged_path, output, cancel, **publish_kw)
+            except BaseException:
+                unlink_verified_child(
+                    stage_parent,
+                    staged_path.name,
+                    expected_dir_identity=stage_parent_identity,
+                    expected_file_identity=staged_id,
+                )
+                raise
+        else:
+            staged_path = owned_temporary(stage_parent, "edit")
+            try:
+                staged_path.write_bytes(result_bytes)
+                publish_output(staged_path, output, cancel, **publish_kw)
+            except BaseException:
+                try:
+                    staged_path.unlink()
+                except OSError:
+                    pass
+                raise
         emit(
             JobCompleted(
                 job_id,

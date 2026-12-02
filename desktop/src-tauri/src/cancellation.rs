@@ -30,6 +30,11 @@ pub fn sweep_scratch(
     }
     for record in records {
         if provably_ours(record) {
+            // Crash recovery only deletes a scratch directory whose recorded directory identity
+            // still matches the live directory handle — never an unverified replacement.
+            let Some(expected_id) = record.scratch_identity else {
+                continue;
+            };
             let removed = record
                 .scratch
                 .parent()
@@ -40,7 +45,7 @@ pub fn sweep_scratch(
                 .and_then(|(parent, name)| {
                     let parent_handle =
                         crate::verified_dir::VerifiedDirHandle::open_existing(parent)?;
-                    parent_handle.remove_child_dir_tree(name, None)
+                    parent_handle.remove_child_dir_tree(name, Some(expected_id))
                 });
             match removed {
                 Ok(()) => swept.push(record.id.clone()),
@@ -221,12 +226,19 @@ impl Cancellation {
                     } else {
                         let scratch = parent.join(&scratch_name);
                         fs::create_dir(&scratch)?;
-                        (scratch, None, None)
+                        let id_val =
+                            crate::verified_dir::VerifiedDirHandle::open_existing(&scratch)
+                                .ok()
+                                .map(|handle| handle.identity());
+                        (scratch, None, id_val)
                     }
                 } else {
                     let scratch = parent.join(&scratch_name);
                     fs::create_dir(&scratch)?;
-                    (scratch, None, None)
+                    let id_val = crate::verified_dir::VerifiedDirHandle::open_existing(&scratch)
+                        .ok()
+                        .map(|handle| handle.identity());
+                    (scratch, None, id_val)
                 };
                 if let Some(id_val) = scratch_id {
                     data["expected_scratch_dir_identity"] = serde_json::to_value(id_val)?;
@@ -250,11 +262,13 @@ impl Cancellation {
         Ok(())
     }
 
-    /// The scratch folder made for each job of the dispatch under way.
-    pub fn scratch_folders(&self) -> Vec<(String, PathBuf)> {
+    /// The scratch folder and its verified directory identity made for each job of the dispatch.
+    pub fn scratch_folders(
+        &self,
+    ) -> Vec<(String, PathBuf, Option<crate::verified_dir::FileIdentity>)> {
         self.scratch
             .iter()
-            .map(|entry| (entry.job_id.clone(), entry.path.clone()))
+            .map(|entry| (entry.job_id.clone(), entry.path.clone(), entry.expected_id))
             .collect()
     }
 
@@ -552,11 +566,40 @@ mod tests {
     }
 
     fn record(id: &str, output: &std::path::Path, scratch: &std::path::Path) -> ScratchRecord {
+        let scratch_identity = crate::verified_dir::VerifiedDirHandle::open_existing(scratch)
+            .ok()
+            .map(|handle| handle.identity());
         ScratchRecord {
             id: id.into(),
             output: output.into(),
             scratch: scratch.into(),
+            scratch_identity,
         }
+    }
+
+    #[test]
+    fn a_replaced_scratch_folder_with_mismatched_identity_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("clip.mp4");
+        let ours = directory.path().join(scratch_name());
+        fs::create_dir(&ours).unwrap();
+        let original = record("job", &output, &ours);
+        assert!(original.scratch_identity.is_some());
+        // Replace the directory at the same path with a brand-new directory holding user data.
+        // Moving the original aside keeps its inode/file-index live so the replacement gets a fresh one.
+        let moved_aside = directory.path().join("moved-aside-scratch");
+        fs::rename(&ours, &moved_aside).unwrap();
+        fs::create_dir(&ours).unwrap();
+        fs::write(ours.join("keep.txt"), b"important").unwrap();
+        // Also verify a record missing any identity is refused while the folder exists.
+        let unverified = ScratchRecord {
+            scratch_identity: None,
+            ..original.clone()
+        };
+        let worker = crate::state::WorkerControl::default();
+        assert!(sweep_scratch(&[original], &worker).is_empty());
+        assert!(sweep_scratch(&[unverified], &worker).is_empty());
+        assert_eq!(fs::read(ours.join("keep.txt")).unwrap(), b"important");
     }
 
     fn scratch_name() -> String {

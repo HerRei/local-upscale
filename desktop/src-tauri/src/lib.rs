@@ -610,8 +610,12 @@ fn report_second_copy(app: &tauri::AppHandle, other: &Path) {
 }
 
 fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str, policy: &LaunchPolicy) -> ParsedLaunch {
-    // Reject forwarded arguments containing U+FFFD (which single-instance IPC produces via
-    // lossy conversion of invalid UTF-8 OS strings) so they cannot alias a sibling filename.
+    // Reject forwarded invocations when either `cwd` or an argument contains U+FFFD (which
+    // single-instance IPC produces via lossy conversion of invalid UTF-8 OS strings) so relative
+    // arguments cannot resolve beneath a replacement-character sibling directory.
+    if cwd.contains('\u{FFFD}') {
+        return ParsedLaunch::default();
+    }
     let arguments = argv
         .into_iter()
         .skip(1)
@@ -848,6 +852,17 @@ mod tests {
                 .to_string_lossy()
                 .into_owned()]
         );
+    }
+
+    #[test]
+    fn forwarded_single_instance_arguments_reject_lossy_utf8_cwd() {
+        let parsed = parse_forwarded_arguments(
+            vec!["/Applications/LocalSR".into(), "image.png".into()],
+            "/incoming/\u{FFFD}dir",
+            &LaunchPolicy::default(),
+        );
+        assert!(parsed.intent.is_empty());
+        assert!(parsed.requests.is_empty());
     }
 
     #[test]

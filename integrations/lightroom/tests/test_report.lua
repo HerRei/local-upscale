@@ -136,11 +136,19 @@ test('HMAC-SHA256 report auth matches Rust reference vector and blocks forged re
   }
   local mac = Report.sign(token, ref)
   -- Must match Rust `run_report::tests::compose_signed_attaches_deterministic_hmac_sha256_auth` and Photoshop JS.
-  eq(mac, '154a1387169b34100d0e3eaff525afc742fddb5430116131af8538114d7eeef4')
+  eq(mac, '6946a4f15f49cb44493dd4a907c27193f4391fcf734d931fcef52daa5931803c')
   ref.auth = mac
   eq(Report.verifyAuth(ref, token), true)
+  -- Tampering with progress invalidates the HMAC.
+  ref.items[1].progress = 50
+  eq(Report.verifyAuth(ref, token), false)
+  ref.items[1].progress = 100
   ref.auth = string.rep('0', 64)
   eq(Report.verifyAuth(ref, token), false)
+  -- Non-integer or object version is rejected as shape error, not unsupported.
+  local badVer, _, badFlag = Report.parse('{"version":{},"state":"running","items":[]}')
+  eq(badVer, nil)
+  eq(badFlag, nil)
 
   -- Forged report reusing genuine session_id without valid auth is ignored until ackTimeout.
   local now, sleep = clock()

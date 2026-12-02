@@ -1388,8 +1388,8 @@ fn cancelled_reason(state: &AppState) -> &'static str {
 fn record_scratch_folders(state: &AppState) -> AppResult<()> {
     let folders = lock(&state.worker.cancellation)?.scratch_folders();
     let database = lock(&state.database)?;
-    for (id, folder) in folders {
-        database.record_scratch(&id, &folder)?;
+    for (id, folder, identity) in folders {
+        database.record_scratch_with_identity(&id, &folder, identity)?;
     }
     Ok(())
 }
@@ -3101,16 +3101,34 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
     }
 }
 
-/// A media probe carries the user's optional FFmpeg for formats LocalSR omits.
+/// A media probe carries the user's optional FFmpeg for formats LocalSR omits, plus any verified
+/// source file identity pinned when a launch or approved unsigned request admitted `path`.
 pub(crate) fn media_probe_request(state: &AppState, path: &str) -> serde_json::Value {
     let external = state
         .settings
         .lock()
         .map(|settings| settings.external_ffmpeg_path.clone())
         .unwrap_or_default();
+    let expected_identity = state
+        .verified_media_identities
+        .lock()
+        .ok()
+        .and_then(|identities| identities.get(path).copied());
+    let mut data = serde_json::Map::new();
+    data.insert("media_path".into(), serde_json::Value::String(path.into()));
+    data.insert("max_dimension".into(), serde_json::Value::from(2048));
+    data.insert(
+        "external_ffmpeg".into(),
+        serde_json::Value::String(external),
+    );
+    if let Some(identity) = expected_identity {
+        if let Ok(value) = serde_json::to_value(identity) {
+            data.insert("expected_source_file_identity".into(), value);
+        }
+    }
     json!({
         "type": "media_probe_request",
-        "data": {"media_path": path, "max_dimension": 2048, "external_ffmpeg": external}
+        "data": data
     })
 }
 

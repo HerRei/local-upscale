@@ -1249,6 +1249,7 @@ class InferenceEngine:
         tile_callback: Callable[..., None] | None = None,
         temporary_directory: str | None = None,
         bit_depth: int = 8,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
     ) -> OutputWriter:
         from localsr.image_models.ddcolor import colorize_tensor
 
@@ -1259,6 +1260,7 @@ class InferenceEngine:
             (model_info.out_channels, h, w),
             dtype=np.uint16 if bit_depth == 16 else np.uint8,
             temporary_directory=temporary_directory,
+            expected_dir_identity=expected_scratch_dir_identity,
         )
         try:
             if tile_callback is not None:
@@ -1353,6 +1355,7 @@ class InferenceEngine:
         temporary_directory: str | None = None,
         keep_partial: Callable[[], bool] | None = None,
         output_bit_depth: int = 8,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
     ) -> OutputWriter:
         """Run the model over the image in tiles.
 
@@ -1380,6 +1383,7 @@ class InferenceEngine:
                 tile_callback=tile_callback,
                 temporary_directory=temporary_directory,
                 bit_depth=output_bit_depth,
+                expected_scratch_dir_identity=expected_scratch_dir_identity,
             )
         scale = model_info.scale
         out_dtype = np.uint16 if output_bit_depth == 16 else np.uint8
@@ -1391,6 +1395,7 @@ class InferenceEngine:
             (model_info.out_channels, h * scale, w * scale),
             dtype=out_dtype,
             temporary_directory=temporary_directory,
+            expected_dir_identity=expected_scratch_dir_identity,
         )
         statistics = self._group_statistics(model, model_info)
         try:
@@ -1505,6 +1510,7 @@ class InferenceEngine:
                             (model_info.out_channels, h * scale, w * scale),
                             dtype=out_dtype,
                             temporary_directory=temporary_directory,
+                            expected_dir_identity=expected_scratch_dir_identity,
                         )
                         continue
                     else:

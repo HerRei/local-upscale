@@ -962,7 +962,13 @@ class WorkerServer:
                             from localsr.core.image_io import load_preview
 
                             report_probe("decoding_image")
-                            pixels, width, height = load_preview(media_path, maximum)
+                            pixels, width, height = load_preview(
+                                media_path,
+                                maximum,
+                                expected_source_file_identity=data.get(
+                                    "expected_source_file_identity"
+                                ),
+                            )
                             report_probe("preparing_preview")
                             send_message(
                                 MediaInfo(

@@ -270,6 +270,10 @@
                 "generation": { "type": "integer", "minimum": 0 },
                 "target_id": { "type": "string" },
                 "max_dimension": { "type": "integer", "minimum": 64, "maximum": 2048 },
+                "expected_source_file_identity": {
+                  "type": ["object", "null"],
+                  "additionalProperties": { "type": "integer", "minimum": 0 }
+                },
                 "external_ffmpeg": { "type": "string" }
               },
               "minProperties": 1,

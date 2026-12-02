@@ -687,6 +687,7 @@
   let pendingRequests: PendingRequest[] = [];
   let startingRequest = false;
   let handlingLaunchIntents = false;
+  let queuedLaunchIntake = false;
   let lastImageTask: Exclude<TaskKind, 'video'> = 'upscale';
   let upscalerBeforeSameSize = '';
   let livePreviewWarning = '';
@@ -5165,10 +5166,15 @@
   }
 
   async function consumeLaunchIntents(): Promise<void> {
-    if (!api.isTauri() || handlingLaunchIntents || startingRequest) return;
+    if (!api.isTauri()) return;
+    if (handlingLaunchIntents || startingRequest) {
+      queuedLaunchIntake = true;
+      return;
+    }
     handlingLaunchIntents = true;
     try {
       while (!startingRequest) {
+        queuedLaunchIntake = false;
         const intents = await api.takeLaunchIntents();
         if (!intents.length) break;
         // Each request on its own: one that fails does not drop the others.
@@ -5184,7 +5190,10 @@
       showModal('Could not open requested media', String(error));
     } finally {
       handlingLaunchIntents = false;
-      if (pendingRequests.length || pendingAutoStartIds.length) {
+      if (queuedLaunchIntake && !startingRequest) {
+        queuedLaunchIntake = false;
+        void consumeLaunchIntents();
+      } else if (pendingRequests.length || pendingAutoStartIds.length) {
         void maybeAutoStart();
       }
     }
@@ -5387,7 +5396,7 @@
 
   async function maybeAutoStart(): Promise<void> {
     await tick();
-    if (movingModels || handlingLaunchIntents) return;
+    if (movingModels || handlingLaunchIntents || startingRequest) return;
     if (pendingAutoStartIds.length) {
       const verdict = autoStartVerdict(pendingAutoStartIds);
       if (verdict === 'drop') pendingAutoStartIds = [];
@@ -5397,7 +5406,7 @@
       await start(mediaIds);
       return;
     }
-    if (!pendingRequests.length || startingRequest) return;
+    if (!pendingRequests.length) return;
     // Lock settings and incoming launch intake for the entire restore -> verdict -> start
     // transition so no concurrent launch or UI edit can swap settings mid-start.
     const request = pendingRequests[0];
@@ -5413,6 +5422,7 @@
       return;
     }
     startingRequest = true;
+    let shouldReenterAutoStart = false;
     try {
       let restored = false;
       if (JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings)) {
@@ -5427,6 +5437,7 @@
       const verdict = autoStartVerdict(request.mediaIds);
       if (verdict === 'wait') return;
       pendingRequests = pendingRequests.slice(1);
+      shouldReenterAutoStart = true;
       if (verdict === 'ready') {
         await start(
           request.mediaIds,
@@ -5437,9 +5448,14 @@
       }
     } finally {
       startingRequest = false;
+      if (queuedLaunchIntake) {
+        queuedLaunchIntake = false;
+        void consumeLaunchIntents();
+      } else if (shouldReenterAutoStart) {
+        void maybeAutoStart();
+        void consumeLaunchIntents();
+      }
     }
-    void maybeAutoStart();
-    void consumeLaunchIntents();
   }
 
   function continueWithoutAutoStart(): void {

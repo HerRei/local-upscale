@@ -6,11 +6,10 @@ const nodeOs = require('node:os');
 const nodePath = require('node:path');
 const { createAdapter, fromFileUrl } = require('../lib/ps_adapter');
 
-/** UXP-7-compatible `require('fs')` shim backed by real Node `fs` on disk. */
+/** UXP-7-compatible `require('fs')` shim backed by real Node `fs` on disk (no undocumented `realpath`). */
 function realUxpFs() {
   return {
     lstat: async (url) => nodeFs.promises.lstat(fromFileUrl(url)),
-    realpath: async (url) => nodeFs.promises.realpath(fromFileUrl(url)),
     unlink: async (url) => nodeFs.promises.unlink(fromFileUrl(url)),
     open: async (url, flags, mode) =>
       new Promise((resolve, reject) => {
@@ -244,6 +243,11 @@ test('verifyOutputFile rejects symlinks (even without Entry.isSymbolicLink), har
     assert.equal(await adapter.verifyOutputFile(nodePath.join(outDir, 'script.sh'), outDir), false);
     assert.equal(await adapter.verifyOutputFile(outside, outDir), false);
 
+    // Symlinked ancestor in the ORIGINAL directory path is rejected (walking original components).
+    const aliasDir = nodePath.join(root, 'alias-out');
+    nodeFs.symlinkSync(outDir, aliasDir);
+    assert.equal(await adapter.verifyOutputFile(nodePath.join(aliasDir, 'good.png'), aliasDir), false);
+
     // Directory replacement after `createSessionFolder()` is detected via captured directory identity.
     const session = await adapter.createSessionFolder();
     const resultInSession = nodePath.join(session.outputDir, 'ok.png');
@@ -255,6 +259,91 @@ test('verifyOutputFile rejects symlinks (even without Entry.isSymbolicLink), har
     nodeFs.mkdirSync(session.outputDir);
     nodeFs.writeFileSync(resultInSession, 'spoofed');
     assert.equal(await adapter.verifyOutputFile(resultInSession, session.outputDir), false);
+
+    // openResult re-verifies INSIDE executeAsModal and rejects a file replaced right before modal entry.
+    const session2 = await adapter.createSessionFolder();
+    const result2 = nodePath.join(session2.outputDir, 'ok2.png');
+    nodeFs.writeFileSync(result2, 'ok2');
+    assert.equal(await adapter.verifyOutputFile(result2, session2.outputDir), true);
+    let modalEntered = false;
+    photoshop.core.executeAsModal = async (work) => {
+      modalEntered = true;
+      const alt = nodePath.join(session2.outputDir, 'alt.png');
+      nodeFs.writeFileSync(alt, 'swapped-right-before-modal');
+      nodeFs.renameSync(alt, result2);
+      return work();
+    };
+    await assert.rejects(() => adapter.openResult(result2), /replaced|verification/);
+    assert.equal(modalEntered, true);
+  } finally {
+    nodeFs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('ps_adapter fails closed when lstat omits dev/ino, nlink, or Unix mode', async () => {
+  const root = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'localsr-ps-meta-')));
+  try {
+    const outDir = nodePath.join(root, 'out');
+    nodeFs.mkdirSync(outDir);
+    const photo = nodePath.join(outDir, 'good.png');
+    nodeFs.writeFileSync(photo, 'png');
+    const makeEntry = (p) => ({ nativePath: p, isFile: true, isFolder: false });
+    const base = {
+      photoshop: { app: {}, core: { executeAsModal: async (w) => w() }, action: {} },
+      uxp: { shell: {}, storage: { localFileSystem: { getEntryWithUrl: async (u) => makeEntry(fromFileUrl(u)) } } },
+      os: { platform: () => 'darwin', homedir: () => root },
+    };
+
+    // Missing/zero dev+ino on output file -> rejected.
+    const zeroIdAdapter = createAdapter({
+      ...base,
+      fs: {
+        lstat: async (url) => {
+          const st = await nodeFs.promises.lstat(fromFileUrl(url));
+          if (fromFileUrl(url) === photo) {
+            return { isSymbolicLink: () => false, isFile: () => true, isDirectory: () => false, dev: 0, ino: 0, nlink: 1 };
+          }
+          return st;
+        },
+      },
+    });
+    assert.equal(await zeroIdAdapter.verifyOutputFile(photo, outDir), false);
+
+    // Missing nlink on output file -> rejected.
+    const noNlinkAdapter = createAdapter({
+      ...base,
+      fs: {
+        lstat: async (url) => {
+          const st = await nodeFs.promises.lstat(fromFileUrl(url));
+          if (fromFileUrl(url) === photo) {
+            return { isSymbolicLink: () => false, isFile: () => true, isDirectory: () => false, dev: st.dev, ino: st.ino };
+          }
+          return st;
+        },
+      },
+    });
+    assert.equal(await noNlinkAdapter.verifyOutputFile(photo, outDir), false);
+
+    // Missing Unix `mode` on plugin-requests dir -> rejected.
+    const reqDir = nodePath.join(root, 'Library', 'Application Support', 'LocalSR', 'next', 'plugin-requests');
+    nodeFs.mkdirSync(reqDir, { recursive: true, mode: 0o700 });
+    const noModeAdapter = createAdapter({
+      ...base,
+      fs: {
+        ...realUxpFs(),
+        lstat: async (url) => {
+          const st = await nodeFs.promises.lstat(fromFileUrl(url));
+          if (fromFileUrl(url) === reqDir) {
+            return { isSymbolicLink: () => false, isDirectory: () => true, isFile: () => false, dev: st.dev, ino: st.ino };
+          }
+          return st;
+        },
+      },
+    });
+    await assert.rejects(
+      () => noModeAdapter.writePrivateRequest('0123456789abcdef0123456789abcdef', '{"version":1}'),
+      /not private/,
+    );
   } finally {
     nodeFs.rmSync(root, { recursive: true, force: true });
   }

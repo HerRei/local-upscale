@@ -34,7 +34,7 @@ function randomHex(length) {
     .slice(0, length);
 }
 
-/** Normalize a native path or `file:` URL returned by UXP `fs.realpath` back to a native path. */
+/** Normalize a native path or `file:` URL back to a native path. */
 function fromFileUrl(raw) {
   if (typeof raw !== 'string') return '';
   if (!raw.startsWith('file:')) return plainPath(raw);
@@ -48,6 +48,27 @@ function fromFileUrl(raw) {
   }
   if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1);
   return plainPath(rest);
+}
+
+/**
+ * On macOS, `/var`, `/tmp`, and `/etc` are SIP-protected root symlinks to `/private/...`.
+ * Mapping only those OS-managed root aliases lets `verifyCleanDirChain` walk the ORIGINAL
+ * path's ancestor chain with `fs.lstat` (no undocumented `fs.realpath`) and reject every
+ * user-controlled symlink component.
+ */
+function normalizeOsRootAlias(path, platform) {
+  const plain = plainPath(String(path || ''));
+  if (platform !== 'darwin') return plain;
+  for (const [alias, real] of [
+    ['/var', '/private/var'],
+    ['/tmp', '/private/tmp'],
+    ['/etc', '/private/etc'],
+  ]) {
+    if (plain === alias || plain.startsWith(`${alias}/`)) {
+      return `${real}${plain.slice(alias.length)}`;
+    }
+  }
+  return plain;
 }
 
 /** Exact-case directory lookup key (normalizing only `\\?\`, separators, and drive letter). */
@@ -68,9 +89,9 @@ function leafNameOf(path) {
   return index >= 0 ? slashed.slice(index + 1) : slashed;
 }
 
-/** Every ancestor prefix of a canonical path from its root down to the path itself. */
-function ancestorPrefixes(realPath) {
-  const plain = plainPath(realPath);
+/** Every ancestor prefix of an absolute path from its root down to the path itself. */
+function ancestorPrefixes(targetPath) {
+  const plain = plainPath(targetPath);
   const winDrive = /^([A-Za-z]:)[\\/](.*)$/.exec(plain);
   if (winDrive) {
     const root = `${winDrive[1]}\\`;
@@ -78,6 +99,9 @@ function ancestorPrefixes(realPath) {
     const out = [root];
     let current = winDrive[1];
     for (const part of parts) {
+      if (part === '.' || part === '..') {
+        throw new Error(`Invalid path component rejected in ${plain}`);
+      }
       current = `${current}\\${part}`;
       out.push(current);
     }
@@ -88,20 +112,25 @@ function ancestorPrefixes(realPath) {
     const out = ['/'];
     let current = '';
     for (const part of parts) {
+      if (part === '.' || part === '..') {
+        throw new Error(`Invalid path component rejected in ${plain}`);
+      }
       current = `${current}/${part}`;
       out.push(current);
     }
     return out;
   }
-  return [plain];
+  throw new Error(`Non-absolute path rejected: ${plain}`);
 }
 
 function isNonZeroIdentity(stat) {
-  return (
+  return Boolean(
     stat &&
-    typeof stat.dev === 'number' &&
-    typeof stat.ino === 'number' &&
-    (stat.dev !== 0 || stat.ino !== 0)
+      typeof stat.dev === 'number' &&
+      typeof stat.ino === 'number' &&
+      Number.isFinite(stat.dev) &&
+      Number.isFinite(stat.ino) &&
+      (stat.dev !== 0 || stat.ino !== 0),
   );
 }
 
@@ -131,15 +160,14 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
     return fsApi.lstat(toFileUrl(path));
   }
 
-  async function realpathPath(path) {
-    const fsApi = requireUxpFs();
-    const resolved = await fsApi.realpath(toFileUrl(path));
-    return fromFileUrl(resolved);
-  }
-
-  /** Verify every ancestor prefix of a real path is a non-symlink directory; return leaf stat. */
-  async function verifyCleanDirChain(realDirPath) {
-    const prefixes = ancestorPrefixes(realDirPath);
+  /**
+   * Walk every ancestor prefix of the ORIGINAL path (modulo macOS SIP root aliases) with
+   * `fs.lstat`, rejecting any symlink/reparse point or non-directory component without relying on
+   * undocumented `fs.realpath`.
+   */
+  async function verifyCleanDirChain(rawDirPath) {
+    const normalizedPath = normalizeOsRootAlias(rawDirPath, os.platform());
+    const prefixes = ancestorPrefixes(normalizedPath);
     let leafStat = null;
     for (let i = 0; i < prefixes.length; i += 1) {
       const prefix = prefixes[i];
@@ -153,37 +181,38 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
       }
       leafStat = stat;
     }
-    return leafStat;
+    return { normalizedPath, stat: leafStat };
   }
 
   async function captureOutputDirIdentity(dirPath, folderEntry) {
-    if (!uxpFs || typeof uxpFs.lstat !== 'function' || typeof uxpFs.realpath !== 'function') {
+    if (!uxpFs || typeof uxpFs.lstat !== 'function') {
       return null;
     }
-    const realPath = await realpathPath(dirPath);
-    const stat = await verifyCleanDirChain(realPath);
+    const { normalizedPath, stat } = await verifyCleanDirChain(dirPath);
+    if (!isNonZeroIdentity(stat)) {
+      throw new Error('Could not read a valid filesystem identity for the LocalSR output folder.');
+    }
     const record = {
-      realPath,
+      normalizedPath,
       dev: stat.dev,
       ino: stat.ino,
-      hasIdentity: isNonZeroIdentity(stat),
       folderEntry,
     };
     sessionOutputDirs.set(dirKey(dirPath), record);
-    sessionOutputDirs.set(dirKey(realPath), record);
+    sessionOutputDirs.set(dirKey(normalizedPath), record);
     return record;
   }
 
   /**
    * Verify LocalSR's private `plugin-requests` directory exists and is private.
    * On Unix we NEVER create it with UXP's default umask: LocalSR creates it as `0700` on first
-   * launch, and we verify `!isSymbolicLink() && isDirectory() && (mode & 0o077) === 0`.
+   * launch, and we fail closed unless `typeof stat.mode === 'number' && (stat.mode & 0o077) === 0`.
    */
   async function ensurePrivateRequestsDir() {
     const dirPath = requestsDir(os.platform(), os.homedir(), localAppData);
     if (!dirPath) throw new Error('LocalSR’s profile folder is not available on this platform.');
     const isWin = os.platform() === 'win32';
-    const fsApi = requireUxpFs();
+    requireUxpFs();
 
     let stat = null;
     try {
@@ -205,13 +234,10 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
     if (!stat || typeof stat.isSymbolicLink !== 'function' || stat.isSymbolicLink() || !stat.isDirectory()) {
       throw new Error('LocalSR’s private request folder is not a plain local directory.');
     }
-    if (!isWin && typeof stat.mode === 'number' && (stat.mode & 0o077) !== 0) {
+    if (!isWin && (typeof stat.mode !== 'number' || (stat.mode & 0o077) !== 0)) {
       throw new Error('LocalSR’s private request folder is not private to your account.');
     }
-    if (typeof fsApi.realpath === 'function') {
-      const realDir = await realpathPath(dirPath);
-      await verifyCleanDirChain(realDir);
-    }
+    await verifyCleanDirChain(dirPath);
     return dirPath;
   }
 
@@ -286,21 +312,23 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
 
   async function verifyOutputEntry(path, expectedDir) {
     if (!isDirectChild(expectedDir, path) || !isAllowedOutputImage(path)) return null;
-    if (!uxpFs || typeof uxpFs.lstat !== 'function' || typeof uxpFs.realpath !== 'function') {
+    if (!uxpFs || typeof uxpFs.lstat !== 'function') {
       return null;
     }
     try {
       const captured = sessionOutputDirs.get(dirKey(expectedDir)) || null;
-      const liveDirReal = await realpathPath(expectedDir);
-      const liveDirStat = await verifyCleanDirChain(liveDirReal);
+      const { normalizedPath: liveDirPath, stat: liveDirStat } = await verifyCleanDirChain(expectedDir);
+      if (!isNonZeroIdentity(liveDirStat)) {
+        return null;
+      }
       if (captured) {
-        if (!samePath(liveDirReal, captured.realPath)) return null;
-        if (captured.hasIdentity && (liveDirStat.dev !== captured.dev || liveDirStat.ino !== captured.ino)) {
+        if (!samePath(liveDirPath, captured.normalizedPath)) return null;
+        if (liveDirStat.dev !== captured.dev || liveDirStat.ino !== captured.ino) {
           return null;
         }
       }
       const leaf = leafNameOf(path);
-      const candidatePath = joinPath(liveDirReal, leaf);
+      const candidatePath = joinPath(liveDirPath, leaf);
       const fileStat = await lstatPath(candidatePath);
       if (
         !fileStat ||
@@ -311,29 +339,30 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
       ) {
         return null;
       }
-      if (typeof fileStat.nlink === 'number' && fileStat.nlink > 0 && fileStat.nlink !== 1) {
-        return null;
-      }
-      const fileReal = await realpathPath(candidatePath);
-      if (!isDirectChild(liveDirReal, fileReal) || leafNameOf(fileReal) !== leaf) {
+      // Fail closed when identity or link-count metadata is absent, zero, or multi-linked.
+      if (!isNonZeroIdentity(fileStat) || typeof fileStat.nlink !== 'number' || fileStat.nlink !== 1) {
         return null;
       }
       let entry;
       if (captured && captured.folderEntry && typeof captured.folderEntry.getEntry === 'function') {
         entry = await captured.folderEntry.getEntry(leaf);
       } else {
-        entry = await entryAt(path);
+        entry = await entryAt(candidatePath);
       }
       if (!entry || !entry.isFile || entry.isFolder || entry.isSymbolicLink === true) return null;
-      if (typeof entry.nativePath === 'string' && !isDirectChild(expectedDir, entry.nativePath)) {
-        return null;
+      if (typeof entry.nativePath === 'string') {
+        const entryNormalized = normalizeOsRootAlias(entry.nativePath, os.platform());
+        if (!isDirectChild(liveDirPath, entryNormalized) || leafNameOf(entryNormalized) !== leaf) {
+          return null;
+        }
       }
       const verified = {
         entry,
         expectedDir,
+        dirDev: liveDirStat.dev,
+        dirIno: liveDirStat.ino,
         dev: fileStat.dev,
         ino: fileStat.ino,
-        hasIdentity: isNonZeroIdentity(fileStat),
       };
       verifiedOutputs.set(dirKey(path), verified);
       return verified;
@@ -345,13 +374,21 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
   async function resolveResultForOpen(path) {
     const previous = verifiedOutputs.get(dirKey(path));
     if (!previous) {
+      if (uxpFs && typeof uxpFs.lstat === 'function') {
+        throw new Error('The LocalSR output file was not verified before opening.');
+      }
       return entryAt(path);
     }
     const fresh = await verifyOutputEntry(path, previous.expectedDir);
     if (!fresh) {
       throw new Error('The LocalSR output file changed or failed verification before opening.');
     }
-    if (previous.hasIdentity && (fresh.dev !== previous.dev || fresh.ino !== previous.ino)) {
+    if (
+      fresh.dirDev !== previous.dirDev ||
+      fresh.dirIno !== previous.dirIno ||
+      fresh.dev !== previous.dev ||
+      fresh.ino !== previous.ino
+    ) {
       throw new Error('The LocalSR output file was replaced before opening.');
     }
     return fresh.entry;
@@ -475,17 +512,17 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
     launch: (runFilePath) => launchRunFile(uxp.shell, runFilePath),
 
     async openResult(path) {
-      const entry = await resolveResultForOpen(path);
       await modal('Open the LocalSR result', async () => {
+        const entry = await resolveResultForOpen(path);
         await app.open(entry);
       });
     },
 
     /** The result as a smart-object layer in the active document, scaled to fit its canvas. */
     async placeResult(path) {
-      const entry = await resolveResultForOpen(path);
       const doc = app.activeDocument;
       await modal('Place the LocalSR result', async () => {
+        const entry = await resolveResultForOpen(path);
         const token = localFs.createSessionToken(entry);
         await action.batchPlay([placeDescriptor(token)], {});
         const layer = doc.activeLayers[0];

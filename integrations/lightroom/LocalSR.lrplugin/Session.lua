@@ -160,7 +160,13 @@ function Session.run(deps, options)
         elseif deps.verifyOutputFile and not deps.verifyOutputFile(Paths.plain(item.output), input.expectedOutputDir, input.expectedOutputDirIdentity) then
           problems[#problems + 1] = { source = item.source, message = 'LocalSR reported a result that is not a plain local file inside the approved folder.' }
         else
-          local ok, message = deps.importResult(input.photo, Paths.plain(item.output), stack)
+          local ok, message = deps.importResult(
+            input.photo,
+            Paths.plain(item.output),
+            stack,
+            input.expectedOutputDir,
+            input.expectedOutputDirIdentity
+          )
           if ok then
             importedCount = importedCount + 1
           else

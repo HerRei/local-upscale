@@ -236,9 +236,13 @@ class BenchmarkRequest:
 class MediaProbeRequest:
     media_path: str
     max_dimension: int = 1600
+    expected_source_file_identity: dict[str, int] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "media_probe_request", "data": asdict(self)})
+        data = asdict(self)
+        if data["expected_source_file_identity"] is None:
+            del data["expected_source_file_identity"]
+        return json.dumps({"type": "media_probe_request", "data": data})
 
 
 @dataclass

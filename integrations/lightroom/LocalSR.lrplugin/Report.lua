@@ -15,6 +15,19 @@ local ITEM_STATUSES = {
 }
 local ENDED = { completed = true, failed = true, cancelled = true, interrupted = true }
 
+local function progressBasisPoints(value)
+  local num = 0
+  if type(value) == 'number' and value == value and value < math.huge and value > -math.huge then
+    num = value
+  end
+  if num < 0 then
+    num = 0
+  elseif num > 100 then
+    num = 100
+  end
+  return math.floor(num * 100 + 0.5)
+end
+
 --- Canonical length-prefixed payload authenticated by LocalSR's `Report.auth`.
 function Report.canonicalPayload(report)
   local function field(value)
@@ -31,6 +44,7 @@ function Report.canonicalPayload(report)
   for _, item in ipairs(report.items) do
     lines[#lines + 1] = field(item.source)
       .. '|' .. field(item.status)
+      .. '|' .. tostring(progressBasisPoints(item.progress))
       .. '|' .. field(item.output or '')
       .. '|' .. field(item.error or '')
       .. '|' .. (item.partial and '1' or '0')
@@ -71,6 +85,9 @@ function Report.parse(text)
   if type(report) ~= 'table' then
     return nil, message or 'The result file is empty.'
   end
+  if type(report.version) ~= 'number' or report.version < 1 or report.version ~= math.floor(report.version) then
+    return nil, 'The result file has an unexpected shape.'
+  end
   if report.version ~= 1 then
     local sessionId = type(report.session_id) == 'string' and report.session_id or nil
     local versionAuth = type(report.version_auth) == 'string' and report.version_auth or nil
@@ -92,6 +109,9 @@ function Report.parse(text)
   end
   for _, item in ipairs(report.items) do
     if type(item) ~= 'table' or type(item.source) ~= 'string' or not ITEM_STATUSES[item.status] then
+      return nil, 'The result file has an unexpected shape.'
+    end
+    if item.progress ~= nil and (type(item.progress) ~= 'number' or item.progress ~= item.progress) then
       return nil, 'The result file has an unexpected shape.'
     end
   end

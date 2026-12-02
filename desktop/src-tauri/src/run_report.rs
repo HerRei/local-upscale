@@ -133,6 +133,22 @@ pub fn compose(sources: &[Source], jobs: &HashMap<String, RunJob>) -> Report {
     compose_with_session(sources, jobs, None)
 }
 
+fn normalize_progress(value: f64) -> f64 {
+    if value.is_finite() {
+        (value.clamp(0.0, 100.0) * 100.0).round() / 100.0
+    } else {
+        0.0
+    }
+}
+
+fn progress_basis_points(value: f64) -> u32 {
+    if value.is_finite() {
+        (value.clamp(0.0, 100.0) * 100.0).round() as u32
+    } else {
+        0
+    }
+}
+
 /// Canonical length-prefixed payload authenticated by `Report.auth` (shared across Rust,
 /// Photoshop JS, and Lightroom Lua).
 pub fn canonical_report_payload(report: &Report) -> Vec<u8> {
@@ -155,6 +171,8 @@ pub fn canonical_report_payload(report: &Report) -> Vec<u8> {
         push_field(&mut out, &item.source);
         out.push('|');
         push_field(&mut out, item.status);
+        out.push('|');
+        let _ = write!(&mut out, "{}", progress_basis_points(item.progress));
         out.push('|');
         push_field(&mut out, &item.output);
         out.push('|');
@@ -199,7 +217,7 @@ pub fn compose_signed(
                 Some(job) => ReportItem {
                     source: source.given.clone(),
                     status: item_status(&job.status),
-                    progress: job.progress.clamp(0.0, 100.0),
+                    progress: normalize_progress(job.progress),
                     output: if job.status == "completed" {
                         job.output_path.clone()
                     } else {
@@ -332,8 +350,7 @@ impl ReportWriter {
                     .and_then(|()| file.sync_all())
                     .and_then(|()| crate::verified_dir::verify_open_file_single_link(&file));
                 if let Err(error) = written {
-                    drop(file);
-                    let _ = self.parent.unlink_file(&self.file_name);
+                    let _ = self.parent.delete_open_file(&self.file_name, file, id);
                     return Err(error);
                 }
                 self.owned_file = Some(file);
@@ -372,22 +389,26 @@ pub struct ApprovedFolder {
     pub intake_identity: Option<FileIdentity>,
     pub ancestor_path: PathBuf,
     pub ancestor_identity: FileIdentity,
+    pub missing_components: Vec<std::ffi::OsString>,
 }
 
 impl ApprovedFolder {
     pub fn capture_from_path(resolved: PathBuf) -> Option<Self> {
-        let (ancestor, missing) = VerifiedDirHandle::deepest_existing_ancestor(&resolved).ok()?;
-        let intake_identity = missing.is_empty().then_some(ancestor.identity());
+        let (ancestor, missing_components) =
+            VerifiedDirHandle::deepest_existing_ancestor(&resolved).ok()?;
+        let intake_identity = missing_components.is_empty().then_some(ancestor.identity());
         Some(Self {
             path: resolved,
             intake_identity,
             ancestor_path: ancestor.path().to_path_buf(),
             ancestor_identity: ancestor.identity(),
+            missing_components,
         })
     }
 
-    /// Re-verify the pinned deepest ancestor and (if present at intake) exact target directory
-    /// identity before creating or opening the launch output directory.
+    /// Re-verify the pinned deepest ancestor and create or open any missing suffix strictly
+    /// relative to that pinned ancestor handle (never re-walking from the filesystem root),
+    /// then verify the intake directory identity when it already existed at intake.
     pub fn open_verified(&self) -> Result<VerifiedDirHandle, String> {
         let live_ancestor = VerifiedDirHandle::open_existing(&self.ancestor_path).map_err(|_| {
             format!(
@@ -401,12 +422,14 @@ impl ApprovedFolder {
                 self.path.display()
             ));
         }
-        let handle = VerifiedDirHandle::open_or_create(&self.path).map_err(|_| {
-            format!(
-                "The output folder {} that the plugin asked for is no longer a plain local folder. Start the photos again from the plugin.",
-                self.path.display()
-            )
-        })?;
+        let handle = live_ancestor
+            .into_descendants(&self.missing_components, 0o755)
+            .map_err(|_| {
+                format!(
+                    "The output folder {} that the plugin asked for is no longer a plain local folder. Start the photos again from the plugin.",
+                    self.path.display()
+                )
+            })?;
         if let Some(expected_intake_id) = self.intake_identity {
             if handle.identity() != expected_intake_id {
                 return Err(format!(
@@ -1671,7 +1694,7 @@ mod tests {
                     "session_id=32:11111111111111111111111111111111\n",
                     "state=8:finished\n",
                     "items=1\n",
-                    "18:/tmp/s/Holiday.tif|9:completed|38:/tmp/s/results/Holiday_upscaled_4x.png|0:|0\n",
+                    "18:/tmp/s/Holiday.tif|9:completed|10000|38:/tmp/s/results/Holiday_upscaled_4x.png|0:|0\n",
                 )
             );
             let mac = token.sign_hmac_sha256_hex(&payload);
@@ -1679,7 +1702,7 @@ mod tests {
             // Cross-language reference vector verified identically in Python, Photoshop JS, and Lightroom Lua.
             assert_eq!(
                 mac,
-                "154a1387169b34100d0e3eaff525afc742fddb5430116131af8538114d7eeef4"
+                "6946a4f15f49cb44493dd4a907c27193f4391fcf734d931fcef52daa5931803c"
             );
             // Also verify `compose_signed` populates `auth` when token + session_id are present.
             let source = Source {

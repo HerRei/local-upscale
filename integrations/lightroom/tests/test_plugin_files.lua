@@ -58,3 +58,19 @@ test('the plug-in does not use features Lightroom lacks (goto, integer division,
     end
   end
 end)
+
+test('WinFsHelper.ps1 is bundled and RunLocalSR.lua never uses -EncodedCommand', function()
+  local helper = io.open(plugin .. '/WinFsHelper.ps1', 'r')
+  H.truthy(helper, 'WinFsHelper.ps1 is missing from LocalSR.lrplugin')
+  local helperText = helper:read('*a')
+  helper:close()
+  H.truthy(helperText:find('VerifyCleanChain', 1, true), 'WinFsHelper.ps1 must define VerifyCleanChain')
+  H.truthy(helperText:find('CreateExclusivePlainFile', 1, true), 'WinFsHelper.ps1 must define CreateExclusivePlainFile')
+
+  local runFile = assert(io.open(plugin .. '/RunLocalSR.lua', 'r'))
+  local runSource = runFile:read('*a')
+  runFile:close()
+  H.truthy(not runSource:find('-EncodedCommand', 1, true), 'RunLocalSR.lua must not pass Base64 -EncodedCommand through cmd.exe')
+  H.truthy(runSource:find('WinFsHelper.ps1', 1, true), 'RunLocalSR.lua must invoke bundled WinFsHelper.ps1')
+  H.truthy(not runSource:find('handle:read(maxBytes + 1) or handle:read', 1, true), 'bounded read must not fall through to unbounded read on EOF')
+end)

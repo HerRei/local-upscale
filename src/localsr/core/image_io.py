@@ -1,6 +1,7 @@
 import io
 import math
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -9,7 +10,7 @@ import threading
 import warnings
 import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import numpy as np
 import torch
@@ -29,11 +30,12 @@ from localsr.core.image_io_16bit import (
     write_tiff_16,
 )
 from localsr.core.output_publish import (
+    file_identity_of_open_file,
     open_owned_temporary_verified,
     open_verified_source_bytes,
     owned_temporary,
     publish_output,
-    verify_source_file_identity,
+    unlink_verified_child,
 )
 from localsr.core.pixel_budget import MAX_INPUT_PIXELS as MAX_INPUT_PIXELS
 from localsr.core.pixel_budget import TOO_LARGE_MESSAGE, require_pixel_budget
@@ -56,7 +58,9 @@ def _is_decode_failure(error: BaseException) -> bool:
     errno and keeps its own message; the libraries' decode failures carry none.
     """
     if isinstance(error, OSError):
-        return error.errno is None and not isinstance(error, UnreadableImageError)
+        return error.errno is None and not isinstance(
+            error, (UnreadableImageError, PermissionError)
+        )
     return isinstance(error, (SyntaxError, EOFError, zlib.error, struct.error))
 
 
@@ -111,7 +115,7 @@ _ADAM7 = (
 )
 
 
-def _png_scanline_bytes(path: str | Path) -> tuple[int, int] | None:
+def _png_scanline_bytes(source: str | Path | bytes) -> tuple[int, int] | None:
     """The bytes of scanline data a PNG's header promises, and what its IDAT chunks hold.
 
     Pillow reads a PNG whose compressed data ends after too few rows without an error and
@@ -119,7 +123,8 @@ def _png_scanline_bytes(path: str | Path) -> tuple[int, int] | None:
     the decoder then reports its own problem.
     """
     try:
-        with open(path, "rb") as file:
+        cm = io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb")
+        with cm as file:
             if file.read(8) != b"\x89PNG\r\n\x1a\n":
                 return None
             length, kind = struct.unpack(">I4s", file.read(8))
@@ -137,7 +142,7 @@ def _png_scanline_bytes(path: str | Path) -> tuple[int, int] | None:
                 columns, rows = -(-(width - x0) // dx), -(-(height - y0) // dy)
                 if columns > 0 and rows > 0:
                     expected += rows * (1 + -(-columns * bits // 8))
-            size = os.fstat(file.fileno()).st_size
+            size = len(source) if isinstance(source, bytes) else os.fstat(file.fileno()).st_size
             inflated, decoder = 0, zlib.decompressobj()
             while inflated < expected:
                 header = file.read(8)
@@ -201,10 +206,11 @@ def _float_grey_to_16_bit(
     return wide, scale
 
 
-def _is_float_tiff(path: str | Path) -> bool:
+def _is_float_tiff(source: str | Path | bytes) -> bool:
     """Whether a file Pillow cannot identify is a TIFF with floating-point samples."""
     try:
-        with open(path, "rb") as file:
+        cm = io.BytesIO(source) if isinstance(source, bytes) else open(source, "rb")
+        with cm as file:
             header = file.read(8)
             if header[:4] not in (b"II*\x00", b"MM\x00*"):
                 return False
@@ -242,15 +248,26 @@ def _to_srgb(
     return converted
 
 
-def _decode_with_macos(path: str, *, bit_depth: int = 8) -> Image.Image:
+def _decode_with_macos(
+    path: str, *, bit_depth: int = 8, source_bytes: bytes | None = None
+) -> Image.Image:
     """Decode HEIC/HEIF or JPEG XL with macOS (ImageIO, through /usr/bin/sips).
 
     LocalSR ships no HEVC decoder: Apple licenses its own for apps that use the
     system API. sips applies the orientation to the pixels and keeps the colour
     profile and the descriptive EXIF tags; a 10-bit photo arrives as a 16-bit
     TIFF that Pillow reads as 8-bit RGBA unless bit_depth=16 reads it via tifffile.
+    When ``source_bytes`` is supplied, those already-verified bytes are staged into
+    our private temporary directory so ``sips`` never reopens the caller's pathname.
     """
     with tempfile.TemporaryDirectory(prefix="localsr-decode-") as work:
+        if source_bytes is not None:
+            suffix = Path(path).suffix or ".heic"
+            source_input = Path(work) / f"input{suffix}"
+            source_input.write_bytes(source_bytes)
+            sips_input = str(source_input)
+        else:
+            sips_input = str(Path(path).resolve())
         target = Path(work) / "decoded.tiff"
         try:
             result = subprocess.run(
@@ -259,7 +276,7 @@ def _decode_with_macos(path: str, *, bit_depth: int = 8) -> Image.Image:
                     "-s",
                     "format",
                     "tiff",
-                    str(Path(path).resolve()),
+                    sips_input,
                     "--out",
                     str(target),
                 ],
@@ -332,12 +349,21 @@ def _preview_size(width: int, height: int, maximum: int) -> tuple[int, int]:
     )
 
 
-def load_preview(path: str, max_dimension: int) -> tuple[np.ndarray, int, int]:
+def load_preview(
+    path: str,
+    max_dimension: int,
+    *,
+    expected_source_file_identity: dict[str, int] | None = None,
+) -> tuple[np.ndarray, int, int]:
     """Decode a bounded RGB preview and return the oriented source dimensions."""
     maximum = max(64, min(2048, int(max_dimension)))
     manager = ImageManager()
     try:
-        result = manager._load(path, preview_dimension=maximum)
+        result = manager._load(
+            path,
+            preview_dimension=maximum,
+            expected_source_file_identity=expected_source_file_identity,
+        )
     except Exception as error:
         if _is_decode_failure(error):
             raise _unreadable(path) from error
@@ -359,16 +385,20 @@ def require_output_format(format: str, output_bit_depth: int = 8) -> None:
         raise ValueError("HEIC output needs macOS, which provides the HEIC encoder.")
 
 
-def _encode_with_macos(image: Image.Image, destination: Path, quality: int, **kwargs: Any) -> None:
+def _encode_with_macos(
+    image: Image.Image, destination: Path | BinaryIO, quality: int, **kwargs: Any
+) -> None:
     """Write HEIC with macOS (ImageIO, through /usr/bin/sips), the mirror of the decoder.
 
     LocalSR ships no HEVC encoder: Apple licenses its own for apps that use the system
-    API. Pillow writes a lossless TIFF that carries the colour profile, the allow-listed
-    EXIF tags and any transparency; sips turns it into HEIC at the chosen quality.
+    API. Pillow writes a lossless TIFF inside a private temporary directory, sips turns it
+    into HEIC there, and the encoded bytes are streamed straight into ``destination`` so
+    sips never writes through a replaceable scratch pathname.
     """
     require_output_format("heic")
-    with tempfile.TemporaryDirectory(prefix="localsr-encode-", dir=destination.parent) as work:
+    with tempfile.TemporaryDirectory(prefix="localsr-encode-") as work:
         source = Path(work) / "source.tiff"
+        encoded = Path(work) / "encoded.heic"
         # Uncompressed: the file lives only until sips has read it, and deflate took
         # about 1.1 of 1.6 s for a 24 MP photo (sips also reads it twice as fast).
         image.save(source, format="TIFF", compression="raw", **kwargs)
@@ -384,7 +414,7 @@ def _encode_with_macos(image: Image.Image, destination: Path, quality: int, **kw
                     str(max(1, min(100, int(quality)))),
                     str(source),
                     "--out",
-                    str(destination),
+                    str(encoded),
                 ],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -393,34 +423,72 @@ def _encode_with_macos(image: Image.Image, destination: Path, quality: int, **kw
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise OSError(f"macOS could not write the HEIC image: {error}") from error
-    if result.returncode != 0 or not destination.is_file() or destination.stat().st_size == 0:
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        raise OSError(
-            "macOS could not write the HEIC image" + (f": {detail[-1][:200]}" if detail else ".")
-        )
+        if result.returncode != 0 or not encoded.is_file() or encoded.stat().st_size == 0:
+            detail = (result.stderr or result.stdout).strip().splitlines()
+            raise OSError(
+                "macOS could not write the HEIC image"
+                + (f": {detail[-1][:200]}" if detail else ".")
+            )
+        with open(encoded, "rb") as src_f:
+            if hasattr(destination, "write"):
+                shutil.copyfileobj(src_f, destination, length=1 << 20)
+            else:
+                with open(destination, "wb") as dst_f:
+                    shutil.copyfileobj(src_f, dst_f, length=1 << 20)
 
 
-def open_image(path: str | Path, *, bit_depth: int = 8) -> Image.Image:
+def open_image(
+    path: str | Path,
+    *,
+    bit_depth: int = 8,
+    expected_source_file_identity: dict[str, int] | None = None,
+) -> Image.Image:
     """Open a still image: through macOS for HEIC/HEIF and JPEG XL, else Pillow."""
+    verified_bytes = (
+        open_verified_source_bytes(path, expected_source_file_identity)
+        if expected_source_file_identity is not None
+        else None
+    )
     if is_system_decoded(path):
-        return _decode_with_macos(str(path), **({"bit_depth": 16} if bit_depth == 16 else {}))
+        kw: dict[str, Any] = {}
+        if bit_depth == 16:
+            kw["bit_depth"] = 16
+        if verified_bytes is not None:
+            kw["source_bytes"] = verified_bytes
+        return _decode_with_macos(str(path), **kw)
+    if verified_bytes is not None:
+        return Image.open(io.BytesIO(verified_bytes), formats=PILLOW_INPUT_FORMATS)
     return Image.open(path, formats=PILLOW_INPUT_FORMATS)
 
 
-def open_photo(path: str | Path) -> Image.Image:
+def open_photo(
+    path: str | Path, *, expected_source_file_identity: dict[str, int] | None = None
+) -> Image.Image:
     """Open any supported still image as pixels: camera RAW is developed by LibRaw."""
     if is_raw_input(path):
-        return Image.fromarray(_develop_raw(str(path)))
-    return open_image(path)
+        verified_bytes = (
+            open_verified_source_bytes(path, expected_source_file_identity)
+            if expected_source_file_identity is not None
+            else None
+        )
+        return Image.fromarray(_develop_raw(str(path), source_bytes=verified_bytes))
+    return open_image(path, expected_source_file_identity=expected_source_file_identity)
 
 
-def _develop_raw(path: str, output_bps: int = 8, *, preview_dimension: int | None = None) -> Any:
+def _develop_raw(
+    path: str,
+    output_bps: int = 8,
+    *,
+    preview_dimension: int | None = None,
+    source_bytes: bytes | None = None,
+) -> Any:
     # Keep LibRaw out of the GUI process. ImageManager is instantiated by the
     # isolated worker for real jobs, and the import occurs only for RAW input.
     import rawpy
 
+    raw_input: str | io.BytesIO = io.BytesIO(source_bytes) if source_bytes is not None else path
     try:
-        with rawpy.imread(path) as raw:
+        with rawpy.imread(raw_input) as raw:
             require_pixel_budget(raw.sizes.width, raw.sizes.height)
             require_pixel_budget(raw.sizes.raw_width, raw.sizes.raw_height)
             options = {}
@@ -518,12 +586,11 @@ class ImageManager:
         self.alpha_channel = None
         self.grayscale = False
         is_raw = is_raw_input(path)
-        verified_bytes: bytes | None = None
-        if expected_source_file_identity is not None:
-            if not is_raw and not is_system_decoded(path):
-                verified_bytes = open_verified_source_bytes(path, expected_source_file_identity)
-            else:
-                verify_source_file_identity(path, expected_source_file_identity)
+        verified_bytes: bytes | None = (
+            open_verified_source_bytes(path, expected_source_file_identity)
+            if expected_source_file_identity is not None
+            else None
+        )
 
         # Pillow can read metadata from many DNG containers even though it cannot
         # reliably develop their sensor data. Metadata extraction therefore stays
@@ -533,9 +600,16 @@ class ImageManager:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", Image.DecompressionBombWarning)
                 if verified_bytes is not None:
-                    metadata_img = Image.open(
-                        io.BytesIO(verified_bytes), formats=PILLOW_INPUT_FORMATS
-                    )
+                    if is_system_decoded(path):
+                        metadata_img = _decode_with_macos(
+                            path,
+                            bit_depth=16 if bit_depth == 16 else 8,
+                            source_bytes=verified_bytes,
+                        )
+                    else:
+                        metadata_img = Image.open(
+                            io.BytesIO(verified_bytes), formats=PILLOW_INPUT_FORMATS
+                        )
                 else:
                     metadata_img = (
                         open_image(path, bit_depth=16)
@@ -549,7 +623,8 @@ class ImageManager:
             raise ValueError(TOO_LARGE_MESSAGE) from error
         except (OSError, SyntaxError, ValueError) as error:
             if not is_raw:
-                if isinstance(error, UnidentifiedImageError) and _is_float_tiff(path):
+                float_source: str | bytes = verified_bytes if verified_bytes is not None else path
+                if isinstance(error, UnidentifiedImageError) and _is_float_tiff(float_source):
                     raise UnreadableImageError(
                         f"{Path(path).name} is a floating-point colour TIFF, which LocalSR cannot "
                         "read. Save an 8-bit or 16-bit copy and add that instead."
@@ -564,7 +639,8 @@ class ImageManager:
             )
 
         if metadata_img is not None and metadata_img.format == "PNG":
-            counted = _png_scanline_bytes(path)
+            png_source: str | bytes = verified_bytes if verified_bytes is not None else path
+            counted = _png_scanline_bytes(png_source)
             if counted is not None and counted[1] < counted[0]:
                 raise _unreadable(path)
 
@@ -614,6 +690,7 @@ class ImageManager:
                 raw_bits=raw_bits,
                 sample_bits=sample_bits,
                 safe_exif=safe_exif,
+                verified_bytes=verified_bytes,
             )
             if loaded_16 is not None:
                 return loaded_16
@@ -622,10 +699,10 @@ class ImageManager:
             try:
                 if preview_dimension is not None:
                     rgb, full_width, full_height = _develop_raw(
-                        path, preview_dimension=preview_dimension
+                        path, preview_dimension=preview_dimension, source_bytes=verified_bytes
                     )
                 else:
-                    rgb = _develop_raw(path)
+                    rgb = _develop_raw(path, source_bytes=verified_bytes)
                 img = Image.fromarray(rgb)
                 converted_icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
             finally:
@@ -735,11 +812,12 @@ class ImageManager:
         raw_bits: Any,
         sample_bits: int,
         safe_exif: dict,
+        verified_bytes: bytes | None = None,
     ) -> dict | None:
         """Load 16-bit RAW, PNG, TIFF, or float/wide grey without 8-bit truncation."""
         if is_raw:
             try:
-                rgb = _develop_raw(path, output_bps=16)
+                rgb = _develop_raw(path, output_bps=16, source_bytes=verified_bytes)
                 converted_icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
             finally:
                 if metadata_img is not None:
@@ -768,7 +846,7 @@ class ImageManager:
             self.original_mode = metadata_img.mode
             arr_float = pixels16.astype(np.float32) / 65535.0
         elif metadata_img.format == "PNG":
-            png16 = read_png_16(path)
+            png16 = read_png_16(verified_bytes if verified_bytes is not None else path)
             if png16 is not None:
                 pixels16, colour = png16
                 pixels16 = apply_exif_orientation(pixels16, orientation)
@@ -786,7 +864,11 @@ class ImageManager:
             )
             if has_wide_samples:
                 pixels16 = apply_exif_orientation(
-                    read_tiff_16(path, sample_bits=sample_bits), orientation
+                    read_tiff_16(
+                        verified_bytes if verified_bytes is not None else path,
+                        sample_bits=sample_bits,
+                    ),
+                    orientation,
                 )
                 channels = 1 if pixels16.ndim == 2 else pixels16.shape[2]
                 self.original_mode = {1: "I;16", 2: "LA", 3: "RGB", 4: "RGBA"}[channels]
@@ -1020,20 +1102,17 @@ class ImageManager:
             publish_kw["expected_dir_identity"] = expected_dir_identity
         if expected_scratch_dir_identity is not None and temporary_directory is not None:
             publish_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
-        if stage_identity is not None and fmt != "heic":
+        staged_identity: dict[str, int] | None = None
+        if stage_identity is not None:
             tmp_path, tmp_handle = open_owned_temporary_verified(
                 stage_dir, "image", expected_dir_identity=stage_identity
             )
+            staged_identity = file_identity_of_open_file(tmp_handle)
+            if staged_identity is not None:
+                publish_kw["expected_staged_file_identity"] = staged_identity
         else:
-            if stage_identity is not None:
-                tmp_path, tmp_handle = open_owned_temporary_verified(
-                    stage_dir, "image", expected_dir_identity=stage_identity
-                )
-                tmp_handle.close()
-                tmp_handle = None
-            else:
-                tmp_path = owned_temporary(stage_dir, "image")
-                tmp_handle = None
+            tmp_path = owned_temporary(stage_dir, "image")
+            tmp_handle = None
         try:
             if tmp_handle is not None:
                 with tmp_handle:
@@ -1049,6 +1128,8 @@ class ImageManager:
                         )
                     elif fmt == "webp":
                         out_img.save(tmp_handle, format="WEBP", quality=quality, method=6, **kwargs)
+                    elif fmt == "heic":
+                        _encode_with_macos(out_img, tmp_handle, quality, **kwargs)
                     else:
                         out_img.save(tmp_handle, format=fmt, **kwargs)
                     tmp_handle.flush()
@@ -1070,12 +1151,12 @@ class ImageManager:
                 raise InterruptedError("Cancelled during image export.")
             publish_output(tmp_path, destination, **publish_kw)
         except Exception:
-            try:
-                tmp_path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                pass
+            unlink_verified_child(
+                stage_dir,
+                tmp_path.name,
+                expected_dir_identity=stage_identity,
+                expected_file_identity=staged_identity,
+            )
             raise
 
     def _save_16bit_from_writer(
@@ -1157,27 +1238,39 @@ class ImageManager:
             publish_kw["expected_dir_identity"] = expected_dir_identity
         if expected_scratch_dir_identity is not None and temporary_directory is not None:
             publish_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
+        staged_identity: dict[str, int] | None = None
         if stage_identity is not None:
             tmp_path, tmp_handle = open_owned_temporary_verified(
                 stage_dir, "image", expected_dir_identity=stage_identity
             )
-            tmp_handle.close()
+            staged_identity = file_identity_of_open_file(tmp_handle)
+            if staged_identity is not None:
+                publish_kw["expected_staged_file_identity"] = staged_identity
         else:
             tmp_path = owned_temporary(stage_dir, "image")
+            tmp_handle = None
         try:
-            if fmt == "png":
-                write_png_16(tmp_path, out_pixels, icc_profile=icc, exif_bytes=exif_bytes)
+            if tmp_handle is not None:
+                with tmp_handle:
+                    if fmt == "png":
+                        write_png_16(tmp_handle, out_pixels, icc_profile=icc, exif_bytes=exif_bytes)
+                    else:
+                        write_tiff_16(tmp_handle, out_pixels, icc_profile=icc, exif_dict=exif_dict)
+                    tmp_handle.flush()
             else:
-                write_tiff_16(tmp_path, out_pixels, icc_profile=icc, exif_dict=exif_dict)
+                if fmt == "png":
+                    write_png_16(tmp_path, out_pixels, icc_profile=icc, exif_bytes=exif_bytes)
+                else:
+                    write_tiff_16(tmp_path, out_pixels, icc_profile=icc, exif_dict=exif_dict)
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
             publish_output(tmp_path, destination, **publish_kw)
         except Exception:
-            try:
-                tmp_path.unlink()
-            except FileNotFoundError:
-                pass
-            except OSError:
-                pass
+            unlink_verified_child(
+                stage_dir,
+                tmp_path.name,
+                expected_dir_identity=stage_identity,
+                expected_file_identity=staged_identity,
+            )
             raise

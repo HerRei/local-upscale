@@ -270,6 +270,7 @@ class _Photo:
             (info.out_channels, self.height, self.width),
             dtype=np.uint16 if self.bit_depth == 16 else np.uint8,
             temporary_directory=data.get("scratch_directory"),
+            expected_dir_identity=data.get("expected_scratch_dir_identity"),
         )
 
     def start(self) -> None:
@@ -525,13 +526,16 @@ class ImageBatchRunner:
             data = remaining[0]
             manager = ImageManager()
             bit_depth = int(data.get("output_bit_depth") or 8)
+            load_kw: dict[str, Any] = {}
+            if bit_depth == 16:
+                load_kw["bit_depth"] = 16
+            if data.get("expected_source_file_identity") is not None:
+                load_kw["expected_source_file_identity"] = data["expected_source_file_identity"]
             try:
                 return {
                     "first": (
                         data,
-                        manager.load(
-                            data["image_path"], **({"bit_depth": 16} if bit_depth == 16 else {})
-                        ),
+                        manager.load(data["image_path"], **load_kw),
                         manager,
                     )
                 }
@@ -578,9 +582,12 @@ class ImageBatchRunner:
             else:
                 manager = ImageManager()
                 bit_depth = int(item.get("output_bit_depth") or 8)
-                image = manager.load(
-                    item["image_path"], **({"bit_depth": 16} if bit_depth == 16 else {})
-                )
+                load_kw: dict[str, Any] = {}
+                if bit_depth == 16:
+                    load_kw["bit_depth"] = 16
+                if item.get("expected_source_file_identity") is not None:
+                    load_kw["expected_source_file_identity"] = item["expected_source_file_identity"]
+                image = manager.load(item["image_path"], **load_kw)
             return _Photo(self, item, manager, image, info, shape, preview)
 
         last = [self.clock()]

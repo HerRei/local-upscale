@@ -110,6 +110,18 @@ impl GrantRegistry {
         }
     }
 
+    /// Grant an already-canonicalized local file path obtained directly from an open verified
+    /// handle (without re-resolving the pathname on disk).
+    pub fn grant_verified_media_file(&self, canonical: &Path) {
+        if !canonical.is_absolute() || !is_local_volume(canonical) {
+            return;
+        }
+        if let Ok(mut state) = self.inner.lock() {
+            state.revoked_media.remove(canonical);
+            state.media_files.insert(canonical.to_path_buf());
+        }
+    }
+
     pub fn grant_media_files<P: AsRef<Path>>(&self, paths: &[P]) {
         for path in paths {
             self.grant_media_file(path.as_ref());

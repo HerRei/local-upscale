@@ -5322,6 +5322,90 @@ describe('LocalSR desktop interface', () => {
     );
   });
 
+  it('drains a launch intent received during startingRequest even when the first request waits', async () => {
+    api.isTauri.mockReturnValue(true);
+    const current = readySnapshot();
+    current.settings.task = 'upscale';
+    current.settings.quality = 'best';
+    const upscaleModel = current.catalog.models.find(
+      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+    )!.model_id;
+    current.settings.selected_model_id = upscaleModel;
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.saveSettings.mockImplementation(async (next: UiSettings) => {
+      current.settings = structuredClone(next);
+    });
+    api.addRequestMedia.mockImplementation(async (paths: string[]) => {
+      const ids: string[] = [];
+      for (const path of paths) {
+        const id = path
+          .split('/')
+          .at(-1)!
+          .replace(/\.png$/, '');
+        const item = image(id, current.media.length === 0);
+        // Keep the first photo pending probe so `autoStartVerdict` returns 'wait' while
+        // `startingRequest` is held across `await tick()`.
+        if (id === 'waiting-first') {
+          item.probe_status = 'pending';
+        }
+        current.media.push(item);
+        ids.push(id);
+      }
+      return ids;
+    });
+
+    let emitLaunch: (() => void) | null = null;
+    api.listenForLaunchIntent.mockImplementation(async (cb: () => void) => {
+      emitLaunch = cb;
+      return () => undefined;
+    });
+
+    let secondTaken = false;
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/tmp/waiting-first.png'],
+          preset: 'quick',
+          recipe: null,
+          auto_start: true,
+          launch_id: 'launch-wait',
+          from_request_file: true,
+        },
+      ])
+      .mockImplementationOnce(async () => {
+        secondTaken = true;
+        return [
+          {
+            files: ['/tmp/arrived-second.png'],
+            preset: 'best',
+            recipe: null,
+            auto_start: false,
+            launch_id: null,
+            from_request_file: true,
+          },
+        ];
+      })
+      .mockResolvedValue([]);
+
+    // Emit the second launch as soon as `saveSettings` runs for the first request's restore.
+    let emitted = false;
+    api.saveSettings.mockImplementation(async (next: UiSettings) => {
+      current.settings = structuredClone(next);
+      if (!emitted && next.quality === 'quick' && emitLaunch) {
+        emitted = true;
+        emitLaunch();
+      }
+    });
+
+    render(App);
+
+    await waitFor(() => expect(secondTaken).toBe(true));
+    await waitFor(() =>
+      expect(api.addRequestMedia).toHaveBeenCalledWith(['/tmp/arrived-second.png'], undefined),
+    );
+  });
+
   it('keeps separately forwarded mixed media but cancels automatic processing', async () => {
     const current = readySnapshot();
     current.settings.task = 'upscale';

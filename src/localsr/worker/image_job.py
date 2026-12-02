@@ -922,7 +922,7 @@ class ImageJobRunner:
             | ({face_path} if face_path else set())
         )
         scratch = data.get("scratch_directory")
-        if scratch:
+        if scratch and data.get("expected_scratch_dir_identity") is None:
             cleanup_stale_work_files(scratch)
 
         step_files: StepFiles | None = None
@@ -1354,7 +1354,10 @@ class ImageJobRunner:
             )
             out_dtype = np.uint8
         out_writer = OutputWriter(
-            final_pixels.shape, dtype=out_dtype, temporary_directory=data.get("scratch_directory")
+            final_pixels.shape,
+            dtype=out_dtype,
+            temporary_directory=data.get("scratch_directory"),
+            expected_dir_identity=data.get("expected_scratch_dir_identity"),
         )
         self._register_writer(resources, out_writer, kept_writer)
         out_writer.mmap[:] = final_pixels
@@ -1529,6 +1532,7 @@ class ImageJobRunner:
             (3, output_height, output_width),
             dtype=np.uint16 if bit_depth == 16 else np.uint8,
             temporary_directory=data.get("scratch_directory"),
+            expected_dir_identity=data.get("expected_scratch_dir_identity"),
         )
 
         def started(index: int, total: int) -> None:
@@ -1621,6 +1625,11 @@ class ImageJobRunner:
             safe_memory=data["safe_memory"],
             tile_callback=progress.tile,
             temporary_directory=data.get("scratch_directory"),
+            **(
+                {"expected_scratch_dir_identity": data["expected_scratch_dir_identity"]}
+                if data.get("expected_scratch_dir_identity") is not None
+                else {}
+            ),
             **({"keep_partial": keep_partial} if keep_partial is not None else {}),
             **({"output_bit_depth": 16} if bit_depth == 16 else {}),
         )
@@ -1706,6 +1715,7 @@ class ImageJobRunner:
             result.shape,
             dtype=result.dtype,
             temporary_directory=data.get("scratch_directory"),
+            expected_dir_identity=data.get("expected_scratch_dir_identity"),
         )
         self._register_writer(resources, writer, kept_writer)
         writer.mmap[:] = result
@@ -1741,7 +1751,10 @@ class ImageJobRunner:
             pixels = image["tensor"].clamp(0, 1).mul(255).round().byte().numpy()
             out_dtype = np.uint8
         writer = OutputWriter(
-            pixels.shape, dtype=out_dtype, temporary_directory=data.get("scratch_directory")
+            pixels.shape,
+            dtype=out_dtype,
+            temporary_directory=data.get("scratch_directory"),
+            expected_dir_identity=data.get("expected_scratch_dir_identity"),
         )
         self._register_writer(resources, writer, kept_writer)
         writer.mmap[:] = pixels

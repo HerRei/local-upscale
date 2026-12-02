@@ -2,13 +2,12 @@
 
 from __future__ import annotations
 
-import contextlib
 import ctypes
 import errno
 import os
 import secrets
-import shutil
 import stat
+import struct
 import sys
 import tempfile
 import threading
@@ -90,7 +89,16 @@ def _check_posix_identity(fd: int, expected: dict[str, int], label: str) -> os.s
     return st
 
 
+_WIN_NT_HELPERS_CACHE = None
+
+
 def _win_nt_helpers():
+    """Lazily initialize and cache Win32/NT ctypes types and signatures once per process so
+    nested calls never redefine Structure classes or overwrite global `argtypes`."""
+    global _WIN_NT_HELPERS_CACHE
+    if _WIN_NT_HELPERS_CACHE is not None:
+        return _WIN_NT_HELPERS_CACHE
+
     import ctypes.wintypes as wintypes
 
     class FILETIME(ctypes.Structure):
@@ -143,6 +151,13 @@ def _win_nt_helpers():
         ctypes.POINTER(BY_HANDLE_FILE_INFORMATION),
     ]
     kernel32.GetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.SetFileInformationByHandle.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
     ntdll.NtCreateFile.argtypes = [
         ctypes.POINTER(wintypes.HANDLE),
         wintypes.ULONG,
@@ -165,7 +180,7 @@ def _win_nt_helpers():
         wintypes.ULONG,
     ]
     ntdll.NtSetInformationFile.restype = ctypes.c_long
-    return (
+    _WIN_NT_HELPERS_CACHE = (
         wintypes,
         kernel32,
         ntdll,
@@ -174,6 +189,41 @@ def _win_nt_helpers():
         OBJECT_ATTRIBUTES,
         IO_STATUS_BLOCK,
     )
+    return _WIN_NT_HELPERS_CACHE
+
+
+def _pack_win_file_rename_info(
+    dst_dir_handle_val: int, dst_name: str, *, ptr_size: int | None = None
+) -> bytearray:
+    """Serialize `FILE_RENAME_INFORMATION` (`ReplaceIfExists=0`) at exact Windows ABI offsets
+    (inline `FileName` starting at byte 20 on 64-bit, byte 12 on 32-bit, with raw UTF-16LE bytes
+    that are never truncated at NUL)."""
+    width = ctypes.sizeof(ctypes.c_void_p) if ptr_size is None else int(ptr_size)
+    encoded = dst_name.encode("utf-16-le")
+    if width == 8:
+        name_offset = 20
+        min_size = 24
+        buf = bytearray(max(min_size, name_offset + len(encoded)))
+        struct.pack_into("<B7xQI", buf, 0, 0, int(dst_dir_handle_val), len(encoded))
+    elif width == 4:
+        name_offset = 12
+        min_size = 16
+        buf = bytearray(max(min_size, name_offset + len(encoded)))
+        struct.pack_into("<B3xII", buf, 0, 0, int(dst_dir_handle_val), len(encoded))
+    else:
+        raise RuntimeError(f"Unsupported pointer width: {width}")
+    buf[name_offset : name_offset + len(encoded)] = encoded
+    return buf
+
+
+def _win_set_delete_on_close(handle) -> None:
+    _, kernel32, _, _, _, _, _ = _win_nt_helpers()
+    FILE_DISPOSITION_INFO = 4
+    flag = ctypes.c_ubyte(1)
+    if not kernel32.SetFileInformationByHandle(
+        handle, FILE_DISPOSITION_INFO, ctypes.byref(flag), 1
+    ):
+        raise OSError("Could not mark Windows handle for deletion.")
 
 
 def _win_file_info(handle, kernel32, info_cls):
@@ -410,39 +460,97 @@ def open_verified_source_bytes(path: str | os.PathLike, expected_identity: dict[
     return source.read_bytes()
 
 
-def verify_source_file_identity(path: str | os.PathLike, expected_identity: dict[str, int]) -> None:
-    """Verify `path` without following symlinks/junctions still matches `expected_identity`."""
-    source = Path(path)
-    name = source.name
-    if not name or "/" in name or "\\" in name or name in (".", ".."):
-        raise PermissionError("Invalid source photo filename.")
+def file_identity_of_open_file(file_obj) -> dict[str, int] | None:
+    """Return the stable filesystem identity of an already-open file object without touching any
+    pathname on disk."""
+    fd = file_obj.fileno()
     if os.name == "posix":
-        parent_fd = _open_verified_posix_dir(source.parent)
-        fd: int | None = None
+        st = os.fstat(fd)
+        return {"dev": int(st.st_dev), "ino": int(st.st_ino)}
+    if sys.platform == "win32":
+        import msvcrt
+
+        _, kernel32, _, BY_HANDLE_FILE_INFORMATION, _, _, _ = _win_nt_helpers()
+        handle = msvcrt.get_osfhandle(fd)
+        info = _win_file_info(handle, kernel32, BY_HANDLE_FILE_INFORMATION)
+        return _win_identity_from_info(info)
+    return None
+
+
+def delete_open_verified_file(
+    directory: str | os.PathLike,
+    name: str,
+    file_obj,
+    *,
+    expected_dir_identity: dict[str, int] | None,
+    expected_file_identity: dict[str, int] | None,
+) -> None:
+    """Safely delete a temporary file we still hold open without unlinking a replacement entry."""
+    if sys.platform == "win32":
+        import msvcrt
+
         try:
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-            fd = os.open(name, flags, dir_fd=parent_fd)
-            st = _check_posix_identity(fd, expected_identity, "Source photo")
-            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
-                raise PermissionError("Source photo is not a plain single-link regular file.")
+            handle = msvcrt.get_osfhandle(file_obj.fileno())
+            _win_set_delete_on_close(handle)
         finally:
-            if fd is not None:
-                os.close(fd)
-            os.close(parent_fd)
+            file_obj.close()
+        return
+    try:
+        unlink_verified_child(
+            directory,
+            name,
+            expected_dir_identity=expected_dir_identity,
+            expected_file_identity=expected_file_identity,
+        )
+    finally:
+        file_obj.close()
+
+
+def unlink_verified_child(
+    directory: str | os.PathLike,
+    name: str,
+    *,
+    expected_dir_identity: dict[str, int] | None,
+    expected_file_identity: dict[str, int] | None,
+) -> None:
+    """Unlink direct child `name` inside `directory` ONLY if `directory` still matches
+    `expected_dir_identity` and `name` is still a plain single-link regular file matching
+    `expected_file_identity`."""
+    folder = Path(directory)
+    if not name or "/" in name or "\\" in name or name in (".", ".."):
+        return
+    if expected_dir_identity is None:
+        try:
+            (folder / name).unlink()
+        except OSError:
+            pass
+        return
+    if os.name == "posix":
+        dir_fd: int | None = None
+        try:
+            dir_fd = _open_verified_posix_dir(folder)
+            _check_posix_identity(dir_fd, expected_dir_identity, "Scratch directory")
+            st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                return
+            if expected_file_identity is not None and (
+                st.st_dev != int(expected_file_identity["dev"])
+                or st.st_ino != int(expected_file_identity["ino"])
+            ):
+                return
+            os.unlink(name, dir_fd=dir_fd)
+        except OSError:
+            pass
+        finally:
+            if dir_fd is not None:
+                os.close(dir_fd)
         return
     if sys.platform == "win32":
-        (
-            _wintypes,
-            kernel32,
-            _ntdll,
-            BY_HANDLE_FILE_INFORMATION,
-            _u,
-            _o,
-            _io,
-        ) = _win_nt_helpers()
+        _, kernel32, _, BY_HANDLE_FILE_INFORMATION, _, _, _ = _win_nt_helpers()
         FILE_ATTRIBUTE_DIRECTORY = 0x10
         FILE_ATTRIBUTE_NORMAL = 0x80
         FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+        DELETE = 0x0001_0000
         FILE_READ_ATTRIBUTES = 0x0080
         SYNCHRONIZE = 0x0010_0000
         FILE_SHARE_ALL = 0x7
@@ -450,13 +558,16 @@ def verify_source_file_identity(path: str | os.PathLike, expected_identity: dict
         FILE_SYNCHRONOUS_IO_NONALERT = 0x20
         FILE_NON_DIRECTORY_FILE = 0x40
         FILE_OPEN_REPARSE_POINT_OPT = 0x0020_0000
-        parent_handle, _ = _open_verified_windows_dir(source.parent, label="Source photo folder")
+        dir_handle = None
         file_handle = None
         try:
+            dir_handle, _ = _open_verified_windows_dir(
+                folder, expected=expected_dir_identity, label="Scratch directory"
+            )
             status, file_handle = _win_nt_create_relative(
-                parent_handle,
+                dir_handle,
                 name,
-                FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                 FILE_ATTRIBUTE_NORMAL,
                 FILE_SHARE_ALL,
                 FILE_OPEN,
@@ -465,21 +576,24 @@ def verify_source_file_identity(path: str | os.PathLike, expected_identity: dict
                 | FILE_SYNCHRONOUS_IO_NONALERT,
             )
             if status < 0:
-                raise PermissionError(
-                    f"Could not inspect source photo relative to handle (NTSTATUS 0x{status & 0xFFFFFFFF:08x})."
-                )
+                return
             info = _win_file_info(file_handle, kernel32, BY_HANDLE_FILE_INFORMATION)
             if (
                 (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
                 or (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0
                 or info.nNumberOfLinks != 1
             ):
-                raise PermissionError("Source photo is not a plain single-link regular file.")
-            _win_check_identity(info, expected_identity, "Source photo")
+                return
+            if expected_file_identity is not None:
+                _win_check_identity(info, expected_file_identity, "Temporary file")
+            _win_set_delete_on_close(file_handle)
+        except OSError:
+            pass
         finally:
             if file_handle is not None:
                 kernel32.CloseHandle(file_handle)
-            kernel32.CloseHandle(parent_handle)
+            if dir_handle is not None:
+                kernel32.CloseHandle(dir_handle)
 
 
 def open_owned_temporary_verified(
@@ -487,6 +601,7 @@ def open_owned_temporary_verified(
     phase: str,
     *,
     expected_dir_identity: dict[str, int] | None = None,
+    mode: str = "wb",
 ):
     """Exclusively create a temporary file inside `directory` strictly relative to a verified
     directory handle (checking `expected_dir_identity` when provided), returning `(Path, file_obj)`
@@ -494,7 +609,7 @@ def open_owned_temporary_verified(
     folder = Path(directory)
     if expected_dir_identity is None:
         tmp_path = owned_temporary(folder, phase)
-        return tmp_path, open(tmp_path, "wb")
+        return tmp_path, open(tmp_path, mode)
     name = f".localsr-{phase}-{secrets.token_hex(8)}.tmp"
     if os.name == "posix":
         dir_fd = _open_verified_posix_dir(folder)
@@ -509,7 +624,7 @@ def open_owned_temporary_verified(
                 | getattr(os, "O_CLOEXEC", 0)
             )
             fd = os.open(name, flags, 0o600, dir_fd=dir_fd)
-            handle = os.fdopen(fd, "wb")
+            handle = os.fdopen(fd, mode)
             fd = None
             return folder / name, handle
         finally:
@@ -531,6 +646,7 @@ def open_owned_temporary_verified(
         FILE_ATTRIBUTE_NORMAL = 0x80
         FILE_GENERIC_READ = 0x0012_0089
         FILE_GENERIC_WRITE = 0x0012_0116
+        DELETE = 0x0001_0000
         FILE_SHARE_ALL = 0x7
         FILE_CREATE = 0x2
         FILE_SYNCHRONOUS_IO_NONALERT = 0x20
@@ -544,7 +660,7 @@ def open_owned_temporary_verified(
             status, file_handle = _win_nt_create_relative(
                 dir_handle,
                 name,
-                FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+                FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
                 FILE_ATTRIBUTE_NORMAL,
                 FILE_SHARE_ALL,
                 FILE_CREATE,
@@ -558,148 +674,48 @@ def open_owned_temporary_verified(
                 )
             crt_fd = msvcrt.open_osfhandle(int(file_handle.value), os.O_RDWR | os.O_BINARY)
             file_handle = None
-            return folder / name, os.fdopen(crt_fd, "wb")
+            return folder / name, os.fdopen(crt_fd, mode)
         finally:
             if file_handle is not None:
                 kernel32.CloseHandle(file_handle)
             kernel32.CloseHandle(dir_handle)
     tmp_path = owned_temporary(folder, phase)
-    return tmp_path, open(tmp_path, "wb")
+    return tmp_path, open(tmp_path, mode)
 
 
-@contextlib.contextmanager
-def verified_temp_subdir(
-    directory: str | os.PathLike,
-    prefix: str,
-    *,
-    expected_dir_identity: dict[str, int] | None = None,
-):
-    """Create a private working subdirectory inside `directory`, verifying `expected_dir_identity`
-    and creating relative to the verified parent directory handle when provided. Yields
-    `(work_path, work_dir_identity)` and removes the subdir without following links on exit."""
-    folder = Path(directory)
-    if expected_dir_identity is None:
-        with tempfile.TemporaryDirectory(prefix=prefix, dir=folder) as work:
-            yield Path(work), None
-        return
-    name = f"{prefix}{secrets.token_hex(8)}"
-    if os.name == "posix":
-        parent_fd = _open_verified_posix_dir(folder)
-        work_fd: int | None = None
-        try:
-            _check_posix_identity(parent_fd, expected_dir_identity, "Scratch directory")
-            os.mkdir(name, 0o700, dir_fd=parent_fd)
-            dir_flags = (
-                os.O_RDONLY
-                | getattr(os, "O_DIRECTORY", 0)
-                | getattr(os, "O_NOFOLLOW", 0)
-                | getattr(os, "O_CLOEXEC", 0)
-            )
-            work_fd = os.open(name, dir_flags, dir_fd=parent_fd)
-            st = os.fstat(work_fd)
-            work_id = {"dev": int(st.st_dev), "ino": int(st.st_ino)}
-            work_path = folder / name
-            try:
-                yield work_path, work_id
-            finally:
-                _posix_empty_dir_fd(work_fd)
-                try:
-                    os.rmdir(name, dir_fd=parent_fd)
-                except OSError:
-                    pass
-        finally:
-            if work_fd is not None:
-                os.close(work_fd)
-            os.close(parent_fd)
-        return
-    if sys.platform == "win32":
-        (
-            _wintypes,
-            kernel32,
-            _ntdll,
-            BY_HANDLE_FILE_INFORMATION,
-            _u,
-            _o,
-            _io,
-        ) = _win_nt_helpers()
-        FILE_ATTRIBUTE_DIRECTORY = 0x10
-        FILE_READ_ATTRIBUTES = 0x0080
-        FILE_TRAVERSE = 0x0020
-        SYNCHRONIZE = 0x0010_0000
-        FILE_SHARE_ALL = 0x7
-        FILE_CREATE = 0x2
-        FILE_DIRECTORY_FILE = 0x1
-        FILE_SYNCHRONOUS_IO_NONALERT = 0x20
-        FILE_OPEN_REPARSE_POINT_OPT = 0x0020_0000
-        parent_handle, _ = _open_verified_windows_dir(
-            folder, expected=expected_dir_identity, label="Scratch directory"
+def _posix_try_rename_noreplace(
+    src_dir_fd: int, src_name: str, dst_dir_fd: int, dst_name: str, destination: Path
+) -> bool:
+    if sys.platform.startswith("linux"):
+        library = ctypes.CDLL(None, use_errno=True)
+        ctypes.set_errno(0)
+        rc = library.renameat2(
+            src_dir_fd, os.fsencode(src_name), dst_dir_fd, os.fsencode(dst_name), 1
         )
-        work_handle = None
-        try:
-            status, work_handle = _win_nt_create_relative(
-                parent_handle,
-                name,
-                FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE,
-                FILE_ATTRIBUTE_DIRECTORY,
-                FILE_SHARE_ALL,
-                FILE_CREATE,
-                FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
-            )
-            if status < 0:
-                raise PermissionError(
-                    f"Could not create verified work directory (NTSTATUS 0x{status & 0xFFFFFFFF:08x})."
-                )
-            info = _win_file_info(work_handle, kernel32, BY_HANDLE_FILE_INFORMATION)
-            work_id = _win_identity_from_info(info)
-            work_path = folder / name
-            try:
-                yield work_path, work_id
-            finally:
-                kernel32.CloseHandle(work_handle)
-                work_handle = None
-                try:
-                    # Verify identity before removing the work directory on Windows.
-                    check_h, _ = _open_verified_windows_dir(
-                        work_path, expected=work_id, label="Edit work directory"
-                    )
-                    kernel32.CloseHandle(check_h)
-                    shutil.rmtree(work_path, ignore_errors=True)
-                except OSError:
-                    pass
-        finally:
-            if work_handle is not None:
-                kernel32.CloseHandle(work_handle)
-            kernel32.CloseHandle(parent_handle)
-        return
-    with tempfile.TemporaryDirectory(prefix=prefix, dir=folder) as work:
-        yield Path(work), None
+        if rc == 0:
+            return True
+        if ctypes.get_errno() == errno.EEXIST:
+            raise OutputExistsError(destination) from None
+    elif sys.platform == "darwin":
+        library = ctypes.CDLL(None, use_errno=True)
+        ctypes.set_errno(0)
+        rc = library.renameatx_np(
+            src_dir_fd, os.fsencode(src_name), dst_dir_fd, os.fsencode(dst_name), 0x4
+        )
+        if rc == 0:
+            return True
+        if ctypes.get_errno() == errno.EEXIST:
+            raise OutputExistsError(destination) from None
+    return False
 
 
-def _posix_empty_dir_fd(dir_fd: int) -> None:
+def _posix_unlink_if_identity(dir_fd: int, name: str, expected_dev: int, expected_ino: int) -> None:
     try:
-        entries = os.listdir(dir_fd)
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if st.st_dev == expected_dev and st.st_ino == expected_ino:
+            os.unlink(name, dir_fd=dir_fd)
     except OSError:
-        return
-    dir_flags = (
-        os.O_RDONLY
-        | getattr(os, "O_DIRECTORY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_CLOEXEC", 0)
-    )
-    for entry in entries:
-        try:
-            st = os.stat(entry, dir_fd=dir_fd, follow_symlinks=False)
-            if stat.S_ISDIR(st.st_mode):
-                sub_fd = os.open(entry, dir_flags, dir_fd=dir_fd)
-                try:
-                    _posix_empty_dir_fd(sub_fd)
-                finally:
-                    os.close(sub_fd)
-                os.rmdir(entry, dir_fd=dir_fd)
-            else:
-                os.unlink(entry, dir_fd=dir_fd)
-        except OSError:
-            pass
+        pass
 
 
 def _publish_posix_anchored(
@@ -707,11 +723,14 @@ def _publish_posix_anchored(
     destination: Path,
     expected_dir_identity: dict[str, int],
     expected_scratch_dir_identity: dict[str, int] | None = None,
+    expected_staged_file_identity: dict[str, int] | None = None,
 ) -> None:
     """Publish `temporary` into `destination.parent` using verified `dir_fd` handles only,
-    never replacing an existing or racing entry at `destination.name`."""
+    verifying the staging file identity and setting its mode via `fchmod` on the open fd before
+    linking/renaming, and never replacing or unlinking a foreign entry at `destination.name`."""
     dst_dir_fd = _open_verified_posix_dir(destination.parent)
     src_dir_fd: int | None = None
+    src_fd: int | None = None
     try:
         _check_posix_identity(dst_dir_fd, expected_dir_identity, "Output directory")
         src_dir_fd = _open_verified_posix_dir(temporary.parent)
@@ -722,38 +741,75 @@ def _publish_posix_anchored(
         dst_name = destination.name
         if not src_name or not dst_name or "/" in dst_name or dst_name in (".", ".."):
             raise ValueError("Invalid output filename.")
+
+        # Open and pin the staged source file relative to `src_dir_fd` before any mode change or
+        # publication; keeping `src_fd` open guarantees its (dev, ino) cannot be recycled.
+        src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        src_fd = os.open(src_name, src_flags, dir_fd=src_dir_fd)
+        src_st = os.fstat(src_fd)
+        if not stat.S_ISREG(src_st.st_mode) or src_st.st_nlink != 1:
+            raise PermissionError("Temporary output file is not a plain single-link regular file.")
+        if expected_staged_file_identity is not None:
+            _check_posix_identity(src_fd, expected_staged_file_identity, "Temporary output file")
+        _fchmod_new_file_mode(src_fd)
+
         try:
             os.link(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
         except FileExistsError:
             raise OutputExistsError(destination) from None
         except OSError:
-            # Fallback 1 for filesystems without hard links (e.g. exFAT): handle-relative
-            # atomic no-replace rename (`renameat2` on Linux, `renameatx_np` on macOS).
-            if sys.platform.startswith("linux"):
-                library = ctypes.CDLL(None, use_errno=True)
-                ctypes.set_errno(0)
-                rc = library.renameat2(
-                    src_dir_fd, os.fsencode(src_name), dst_dir_fd, os.fsencode(dst_name), 1
-                )
-                if rc == 0:
-                    return
-                code = ctypes.get_errno()
-                if code == errno.EEXIST:
+            # Fallback 1: handle-relative atomic no-replace rename (`renameat2` / `renameatx_np`).
+            if _posix_try_rename_noreplace(src_dir_fd, src_name, dst_dir_fd, dst_name, destination):
+                return
+            # Fallback 2a (cross-device / EXDEV): stage into a hidden sibling inside `dst_dir_fd`
+            # strictly from the already-open verified `src_fd`, then link or no-replace rename
+            # inside `dst_dir_fd` so partial bytes are never exposed at `dst_name`.
+            stage_name = f".localsr-stage-{secrets.token_hex(8)}.tmp"
+            stage_flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
+            stage_fd = os.open(stage_name, stage_flags, 0o600, dir_fd=dst_dir_fd)
+            stage_st = os.fstat(stage_fd)
+            staged_published = False
+            try:
+                os.lseek(src_fd, 0, os.SEEK_SET)
+                while chunk := os.read(src_fd, 1 << 20):
+                    view = memoryview(chunk)
+                    while view:
+                        written = os.write(stage_fd, view)
+                        view = view[written:]
+                os.fsync(stage_fd)
+                _fchmod_new_file_mode(stage_fd)
+                try:
+                    os.link(stage_name, dst_name, src_dir_fd=dst_dir_fd, dst_dir_fd=dst_dir_fd)
+                    staged_published = True
+                except FileExistsError:
                     raise OutputExistsError(destination) from None
-            elif sys.platform == "darwin":
-                library = ctypes.CDLL(None, use_errno=True)
-                ctypes.set_errno(0)
-                rc = library.renameatx_np(
-                    src_dir_fd, os.fsencode(src_name), dst_dir_fd, os.fsencode(dst_name), 0x4
-                )
-                if rc == 0:
-                    return
-                code = ctypes.get_errno()
-                if code == errno.EEXIST:
-                    raise OutputExistsError(destination) from None
-            # Fallback 2: create `dst_name` exclusively (`O_CREAT|O_EXCL|O_NOFOLLOW`) inside
-            # `dst_dir_fd` and stream bytes directly into the exclusive descriptor — NEVER calling
-            # `os.replace`, so a racing file at `dst_name` can never be overwritten.
+                except OSError:
+                    if _posix_try_rename_noreplace(
+                        dst_dir_fd, stage_name, dst_dir_fd, dst_name, destination
+                    ):
+                        staged_published = True
+            finally:
+                if not staged_published:
+                    _posix_unlink_if_identity(
+                        dst_dir_fd, stage_name, stage_st.st_dev, stage_st.st_ino
+                    )
+                else:
+                    _posix_unlink_if_identity(
+                        dst_dir_fd, stage_name, stage_st.st_dev, stage_st.st_ino
+                    )
+                os.close(stage_fd)
+            if staged_published:
+                _posix_unlink_if_identity(src_dir_fd, src_name, src_st.st_dev, src_st.st_ino)
+                return
+            # Fallback 2b (filesystem supporting neither link nor RENAME_NOREPLACE inside
+            # `dst_dir_fd`): create `dst_name` exclusively and copy strictly from verified `src_fd`,
+            # only unlinking `dst_name` on error if its identity still matches our exclusive claim.
             claim_flags = (
                 os.O_WRONLY
                 | os.O_CREAT
@@ -765,32 +821,29 @@ def _publish_posix_anchored(
                 claim_fd = os.open(dst_name, claim_flags, 0o666, dir_fd=dst_dir_fd)
             except FileExistsError:
                 raise OutputExistsError(destination) from None
-            src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            claim_st = os.fstat(claim_fd)
             try:
-                src_fd = os.open(src_name, src_flags, dir_fd=src_dir_fd)
-                with os.fdopen(src_fd, "rb") as src_f, os.fdopen(claim_fd, "wb") as dst_f:
-                    claim_fd = -1
-                    shutil.copyfileobj(src_f, dst_f, length=1 << 20)
-                    dst_f.flush()
-                    os.fsync(dst_f.fileno())
+                os.lseek(src_fd, 0, os.SEEK_SET)
+                while chunk := os.read(src_fd, 1 << 20):
+                    view = memoryview(chunk)
+                    while view:
+                        written = os.write(claim_fd, view)
+                        view = view[written:]
+                os.fsync(claim_fd)
             except BaseException:
-                if claim_fd >= 0:
-                    os.close(claim_fd)
-                try:
-                    os.unlink(dst_name, dir_fd=dst_dir_fd)
-                except OSError:
-                    pass
+                _posix_unlink_if_identity(dst_dir_fd, dst_name, claim_st.st_dev, claim_st.st_ino)
+                os.close(claim_fd)
                 raise
-            try:
-                os.unlink(src_name, dir_fd=src_dir_fd)
-            except OSError:
-                pass
+            os.close(claim_fd)
+            _posix_unlink_if_identity(src_dir_fd, src_name, src_st.st_dev, src_st.st_ino)
             return
-        try:
-            os.unlink(src_name, dir_fd=src_dir_fd)
-        except OSError:
-            pass
+        dst_st = os.stat(dst_name, dir_fd=dst_dir_fd, follow_symlinks=False)
+        if dst_st.st_dev != src_st.st_dev or dst_st.st_ino != src_st.st_ino:
+            raise PermissionError("Temporary output file was replaced during publication.")
+        _posix_unlink_if_identity(src_dir_fd, src_name, src_st.st_dev, src_st.st_ino)
     finally:
+        if src_fd is not None:
+            os.close(src_fd)
         if src_dir_fd is not None:
             os.close(src_dir_fd)
         os.close(dst_dir_fd)
@@ -801,11 +854,12 @@ def _publish_windows_anchored(
     destination: Path,
     expected_dir_identity: dict[str, int],
     expected_scratch_dir_identity: dict[str, int] | None = None,
+    expected_staged_file_identity: dict[str, int] | None = None,
 ) -> None:
     """Publish `temporary` into `destination.parent` strictly through OPEN verified Windows
     directory handles via `NtSetInformationFile(FileRenameInformation, ReplaceIfExists=False)`."""
     (
-        wintypes,
+        _wintypes,
         kernel32,
         ntdll,
         BY_HANDLE_FILE_INFORMATION,
@@ -869,28 +923,20 @@ def _publish_windows_anchored(
             or info.nNumberOfLinks != 1
         ):
             raise PermissionError("Temporary output file is not a plain single-link regular file.")
+        if expected_staged_file_identity is not None:
+            _win_check_identity(info, expected_staged_file_identity, "Temporary output file")
 
-        encoded_name = dst_name.encode("utf-16-le")
-
-        class FILE_RENAME_INFO(ctypes.Structure):
-            _fields_ = [
-                ("ReplaceIfExists", wintypes.BOOLEAN),
-                ("RootDirectory", wintypes.HANDLE),
-                ("FileNameLength", wintypes.ULONG),
-                ("FileName", ctypes.c_char * len(encoded_name)),
-            ]
-
-        rename_info = FILE_RENAME_INFO()
-        rename_info.ReplaceIfExists = False
-        rename_info.RootDirectory = dst_dir_handle
-        rename_info.FileNameLength = len(encoded_name)
-        rename_info.FileName = encoded_name
+        dst_handle_val = (
+            dst_dir_handle.value if hasattr(dst_dir_handle, "value") else int(dst_dir_handle)
+        )
+        rename_bytes = _pack_win_file_rename_info(dst_handle_val, dst_name)
+        rename_buf = (ctypes.c_char * len(rename_bytes)).from_buffer(rename_bytes)
         io_status = IO_STATUS_BLOCK(0, 0)
         rename_status = ntdll.NtSetInformationFile(
             src_file_handle,
             ctypes.byref(io_status),
-            ctypes.byref(rename_info),
-            ctypes.sizeof(rename_info),
+            ctypes.byref(rename_buf),
+            len(rename_bytes),
             FILE_RENAME_INFORMATION,
         )
         if rename_status == STATUS_OBJECT_NAME_COLLISION:
@@ -914,18 +960,18 @@ def publish_output(
     *,
     expected_dir_identity: dict[str, int] | None = None,
     expected_scratch_dir_identity: dict[str, int] | None = None,
+    expected_staged_file_identity: dict[str, int] | None = None,
 ) -> None:
     """Give a finished temporary file its final name, failing if that name is taken.
 
     When ``expected_dir_identity`` is provided (plugin launch outputs), verifies the
-    destination (and optional scratch) folders component-by-component without following links
-    against those identities and publishes strictly through OPEN verified directory handles on
-    both POSIX and Windows so an ancestor swap cannot redirect or overwrite anything.
+    destination, scratch, and staged file identities without following links and publishes
+    strictly through OPEN verified directory handles on both POSIX and Windows so an ancestor
+    or staging swap cannot redirect or overwrite anything.
     """
     temporary, destination = Path(temporary), Path(destination)
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Cancelled before the output was saved.")
-    _give_new_file_mode(temporary)
     if expected_dir_identity is not None:
         if os.name == "posix":
             _publish_posix_anchored(
@@ -933,6 +979,7 @@ def publish_output(
                 destination,
                 expected_dir_identity,
                 expected_scratch_dir_identity=expected_scratch_dir_identity,
+                expected_staged_file_identity=expected_staged_file_identity,
             )
             return
         if sys.platform == "win32":
@@ -941,8 +988,10 @@ def publish_output(
                 destination,
                 expected_dir_identity,
                 expected_scratch_dir_identity=expected_scratch_dir_identity,
+                expected_staged_file_identity=expected_staged_file_identity,
             )
             return
+    _give_new_file_mode(temporary)
     try:
         os.link(temporary, destination)
     except FileExistsError:
@@ -960,6 +1009,19 @@ def publish_output(
 
 # os.umask is read by setting it; one read at a time, so two never undo each other.
 _UMASK_READ = threading.Lock()
+
+
+def _fchmod_new_file_mode(fd: int) -> None:
+    """Apply `0o666 & ~umask` strictly to an already-open verified file descriptor."""
+    if os.name != "posix":
+        return
+    with _UMASK_READ:
+        umask = os.umask(0o077)
+        os.umask(umask)
+    try:
+        os.fchmod(fd, 0o666 & ~umask)
+    except OSError:
+        pass
 
 
 def _give_new_file_mode(temporary: Path) -> None:

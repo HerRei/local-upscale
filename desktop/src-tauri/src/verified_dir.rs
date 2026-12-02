@@ -51,6 +51,7 @@ impl VerifiedDirHandle {
     /// Open or create a local directory component-by-component without following symlinks or
     /// reparse points. If any existing ancestor is a symlink/junction, fails BEFORE creating
     /// any missing descendants.
+    #[cfg(test)]
     pub fn open_or_create(path: &Path) -> io::Result<Self> {
         walk_dir(path, true, 0o755)
     }
@@ -131,6 +132,167 @@ impl VerifiedDirHandle {
             cursor = parent_handle.path;
         }
         Ok(false)
+    }
+
+    /// Open or create each relative `Normal` path component strictly inside `self`'s pinned
+    /// directory handle (never re-walking from the filesystem root, so an ancestor swap cannot
+    /// redirect creation of missing subdirectories).
+    pub fn into_descendants(self, components: &[OsString], mode: u32) -> io::Result<Self> {
+        if components.is_empty() {
+            return Ok(self);
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use std::ffi::CString;
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+            let mut cur_fd = self.dir_fd;
+            let mut built = self.path;
+            for part in components {
+                let Some(part_str) = part.to_str() else {
+                    return Err(Error::new(
+                        ErrorKind::InvalidInput,
+                        "non-UTF-8 directory component",
+                    ));
+                };
+                check_single_component(part_str)?;
+                let c_part = CString::new(part_str)
+                    .map_err(|_| Error::new(ErrorKind::InvalidInput, "NUL in path"))?;
+                let mut next = unsafe {
+                    libc::openat(
+                        cur_fd.as_raw_fd(),
+                        c_part.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if next < 0 {
+                    let err = Error::last_os_error();
+                    if err.kind() == ErrorKind::NotFound {
+                        let mk = unsafe {
+                            libc::mkdirat(cur_fd.as_raw_fd(), c_part.as_ptr(), mode as libc::mode_t)
+                        };
+                        if mk != 0 {
+                            let mk_err = Error::last_os_error();
+                            if mk_err.kind() != ErrorKind::AlreadyExists {
+                                return Err(mk_err);
+                            }
+                        }
+                        next = unsafe {
+                            libc::openat(
+                                cur_fd.as_raw_fd(),
+                                c_part.as_ptr(),
+                                libc::O_RDONLY
+                                    | libc::O_DIRECTORY
+                                    | libc::O_NOFOLLOW
+                                    | libc::O_CLOEXEC,
+                            )
+                        };
+                        if next < 0 {
+                            return Err(Error::last_os_error());
+                        }
+                    } else {
+                        return Err(err);
+                    }
+                }
+                cur_fd = unsafe { OwnedFd::from_raw_fd(next) };
+                built.push(part);
+            }
+            let identity = unix_identity_of_fd(cur_fd.as_raw_fd())?;
+            Ok(Self {
+                dir_fd: cur_fd,
+                path: built,
+                identity,
+            })
+        }
+        #[cfg(windows)]
+        {
+            let _ = mode;
+            win::open_or_create_relative_descendants(self, components)
+        }
+        #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
+        {
+            let _ = mode;
+            let mut built = self.path;
+            for part in components {
+                let part_str = part
+                    .to_str()
+                    .ok_or_else(|| Error::new(ErrorKind::InvalidInput, "invalid component"))?;
+                check_single_component(part_str)?;
+                built.push(part);
+                if !built.is_dir() {
+                    fs::create_dir(&built)?;
+                }
+            }
+            Self::open_existing(&built)
+        }
+    }
+
+    /// Return the canonical local path of an already-open child file without re-resolving its
+    /// pathname on disk (via `F_GETPATH` on macOS, `GetFinalPathNameByHandleW` on Windows, or
+    /// the verified symlink-free ancestor path on Linux).
+    pub fn canonical_path_of_open_file(&self, name: &str, file: &File) -> io::Result<PathBuf> {
+        check_single_component(name)?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::fd::AsRawFd;
+            let mut buf = [0u8; libc::PATH_MAX as usize];
+            if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETPATH, buf.as_mut_ptr()) } == 0 {
+                let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                if let Ok(text) = std::str::from_utf8(&buf[..nul]) {
+                    if !text.is_empty() {
+                        return Ok(PathBuf::from(text));
+                    }
+                }
+            }
+            Ok(self.path.join(name))
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = file;
+            Ok(self.path.join(name))
+        }
+        #[cfg(windows)]
+        {
+            let _ = name;
+            win::final_path_of_handle(file)
+        }
+        #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
+        {
+            let _ = file;
+            Ok(self.path.join(name))
+        }
+    }
+
+    /// Delete an already-open direct child file created inside `self` without risking unlinking a
+    /// replacement entry. On Windows marks the open handle directly for deletion (`FileDispositionInfo`);
+    /// on Unix keeps `file` open (preventing inode reuse) while verifying `name` still resolves
+    /// to `expected_id` (`nlink == 1`) before calling `unlinkat`.
+    pub fn delete_open_file(
+        &self,
+        name: &str,
+        file: File,
+        expected_id: FileIdentity,
+    ) -> io::Result<()> {
+        check_single_component(name)?;
+        #[cfg(windows)]
+        {
+            let _ = expected_id;
+            let result = win::delete_open_handle(&file);
+            drop(file);
+            result
+        }
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            self.verify_child_regular_file(name, expected_id)?;
+            let result = self.unlink_file(name);
+            drop(file);
+            result
+        }
+        #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
+        {
+            let _ = expected_id;
+            drop(file);
+            self.unlink_file(name)
+        }
     }
 
     /// Create a brand-new direct child directory inside `self` (failing if it already exists)
@@ -972,14 +1134,15 @@ mod win {
     }
 
     #[repr(C)]
-    struct FileRenameInfoHeader {
+    pub(super) struct FileRenameInfoHeader {
         replace_if_exists: u8,
         root_directory: *mut core::ffi::c_void,
         file_name_length: u32,
+        pub(super) file_name: [u16; 1],
     }
 
     #[repr(C)]
-    struct FileNamesInfoHeader {
+    pub(super) struct FileNamesInfoHeader {
         next_entry_offset: u32,
         file_index: u32,
         file_name_length: u32,
@@ -997,6 +1160,12 @@ mod win {
             lp_file_information: *mut core::ffi::c_void,
             dw_buffer_size: u32,
         ) -> i32;
+        fn GetFinalPathNameByHandleW(
+            h_file: *mut core::ffi::c_void,
+            lpsz_file_path: *mut u16,
+            cch_file_path: u32,
+            dw_flags: u32,
+        ) -> u32;
     }
 
     #[link(name = "ntdll")]
@@ -1193,6 +1362,77 @@ mod win {
         Ok(())
     }
 
+    pub(super) fn delete_open_handle(file: &File) -> io::Result<()> {
+        set_delete_on_close(file)
+    }
+
+    pub(super) fn final_path_of_handle(file: &File) -> io::Result<PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        let mut buf = vec![0u16; 260];
+        loop {
+            let len = unsafe {
+                GetFinalPathNameByHandleW(
+                    file.as_raw_handle(),
+                    buf.as_mut_ptr(),
+                    buf.len() as u32,
+                    0,
+                )
+            };
+            if len == 0 {
+                return Err(Error::last_os_error());
+            }
+            if (len as usize) >= buf.len() {
+                buf.resize(len as usize + 1, 0);
+                continue;
+            }
+            return Ok(PathBuf::from(OsString::from_wide(&buf[..len as usize])));
+        }
+    }
+
+    pub(super) fn open_or_create_relative_descendants(
+        base: VerifiedDirHandle,
+        components: &[OsString],
+    ) -> io::Result<VerifiedDirHandle> {
+        let mut cur_handle = base.dir_handle;
+        let mut built = base.path;
+        let mut identity = base.identity;
+        let access = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
+        for part in components {
+            let Some(part_str) = part.to_str() else {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "non-UTF-8 directory component",
+                ));
+            };
+            check_single_component(part_str)?;
+            let wide: Vec<u16> = part.encode_wide().collect();
+            let child = match nt_open_relative_dir_wide(&cur_handle, &wide, access, FILE_OPEN) {
+                Ok(dir) => dir,
+                Err(STATUS_OBJECT_NAME_NOT_FOUND) => {
+                    nt_open_relative_dir_wide(&cur_handle, &wide, access, FILE_OPEN_IF).map_err(
+                        |s| {
+                            ntstatus_to_io_error(s, "could not create relative directory component")
+                        },
+                    )?
+                }
+                Err(s) => {
+                    return Err(ntstatus_to_io_error(
+                        s,
+                        "could not open relative directory component",
+                    ));
+                }
+            };
+            identity = verify_dir_handle(&child)?;
+            built.push(part);
+            cur_handle = child;
+        }
+        Ok(VerifiedDirHandle {
+            dir_handle: cur_handle,
+            path: built,
+            identity,
+        })
+    }
+
     fn rename_relative_no_replace(
         file: &File,
         dst_dir_handle: &File,
@@ -1200,22 +1440,27 @@ mod win {
     ) -> io::Result<()> {
         let wide: Vec<u16> = OsStr::new(new_name).encode_wide().collect();
         let name_bytes = wide.len() * 2;
-        let header_size = std::mem::size_of::<FileRenameInfoHeader>();
-        let mut buf = vec![0u8; header_size + name_bytes];
+        let name_offset = std::mem::offset_of!(FileRenameInfoHeader, file_name);
+        let total_len = std::cmp::max(
+            std::mem::size_of::<FileRenameInfoHeader>(),
+            name_offset + name_bytes,
+        );
+        let mut buf = vec![0u8; total_len];
         let header = FileRenameInfoHeader {
             replace_if_exists: 0,
             root_directory: dst_dir_handle.as_raw_handle(),
             file_name_length: name_bytes as u32,
+            file_name: [0],
         };
         unsafe {
             std::ptr::copy_nonoverlapping(
                 (&header as *const FileRenameInfoHeader).cast::<u8>(),
                 buf.as_mut_ptr(),
-                header_size,
+                name_offset,
             );
             std::ptr::copy_nonoverlapping(
                 wide.as_ptr().cast::<u8>(),
-                buf.as_mut_ptr().add(header_size),
+                buf.as_mut_ptr().add(name_offset),
                 name_bytes,
             );
         }
@@ -1651,5 +1896,69 @@ mod tests {
         let sub_h = VerifiedDirHandle::open_existing(&sub).unwrap();
         assert!(sub_h.is_same_or_descendant_of(&root_h).unwrap());
         assert!(VerifiedDirHandle::open_existing(&link).is_err());
+    }
+
+    #[test]
+    fn into_descendants_creates_missing_children_strictly_inside_pinned_handle() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("base");
+        fs::create_dir(&base).unwrap();
+        let pinned = VerifiedDirHandle::open_existing(&base).unwrap();
+        #[cfg(unix)]
+        {
+            // Rename `base` away and put a different directory at `base` after opening `pinned`.
+            let moved = root.path().join("moved_base");
+            fs::rename(&base, &moved).unwrap();
+            fs::create_dir(&base).unwrap();
+            let created = pinned
+                .into_descendants(&[OsString::from("sub"), OsString::from("out")], 0o755)
+                .unwrap();
+            assert!(moved.join("sub").join("out").is_dir());
+            assert!(
+                !base.join("sub").exists(),
+                "descendants must be created in the pinned handle, never in a replacement"
+            );
+            let _ = created;
+        }
+        #[cfg(not(unix))]
+        {
+            let created = pinned
+                .into_descendants(&[OsString::from("sub"), OsString::from("out")], 0o755)
+                .unwrap();
+            assert!(base.join("sub").join("out").is_dir());
+            assert_eq!(created.path(), base.join("sub").join("out"));
+        }
+    }
+
+    #[test]
+    fn delete_open_file_removes_original_and_refuses_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = VerifiedDirHandle::open_existing(root.path()).unwrap();
+        let (file, id) = dir.create_new_rw_file("mine.tmp").unwrap();
+        dir.delete_open_file("mine.tmp", file, id).unwrap();
+        assert!(!root.path().join("mine.tmp").exists());
+
+        #[cfg(unix)]
+        {
+            let (file2, id2) = dir.create_new_rw_file("raced.tmp").unwrap();
+            fs::remove_file(root.path().join("raced.tmp")).unwrap();
+            fs::write(root.path().join("raced.tmp"), b"replacement").unwrap();
+            assert!(dir.delete_open_file("raced.tmp", file2, id2).is_err());
+            assert_eq!(
+                fs::read(root.path().join("raced.tmp")).unwrap(),
+                b"replacement"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_file_rename_info_header_matches_abi_offset() {
+        let expected_offset = if usize::BITS == 64 { 20 } else { 12 };
+        assert_eq!(
+            std::mem::offset_of!(win::FileRenameInfoHeader, file_name),
+            expected_offset
+        );
+        assert_eq!(std::mem::size_of::<win::FileNamesInfoHeader>(), 12);
     }
 }

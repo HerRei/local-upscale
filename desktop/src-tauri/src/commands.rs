@@ -220,8 +220,15 @@ pub(crate) fn start_edit_checked(
                 if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
                     edit.expected_output_dir_identity =
                         launch_folder.map(|verified| verified.identity);
-                    edit.expected_source_file_identity =
-                        launch_binding.and_then(|binding| binding.source_file_id);
+                    edit.expected_source_file_identity = launch_binding
+                        .and_then(|binding| binding.source_file_id)
+                        .or_else(|| {
+                            state
+                                .verified_media_identities
+                                .lock()
+                                .ok()
+                                .and_then(|map| map.get(&media.path).copied())
+                        });
                 }
                 Ok(NewJob {
                     id,
@@ -610,8 +617,10 @@ pub(crate) fn add_request_media_checked(
     paths: Vec<String>,
     launch_id: Option<&str>,
 ) -> AppResult<(Vec<String>, Vec<String>)> {
-    let checked_paths = if let Some(lid) = launch_id {
-        let mut verified = Vec::with_capacity(paths.len());
+    let (to_probe, ids) = if let Some(lid) = launch_id {
+        let mut verified_with_id: Vec<(PathBuf, crate::verified_dir::FileIdentity)> =
+            Vec::with_capacity(paths.len());
+        let mut fallback_paths: Vec<String> = Vec::new();
         for raw in paths {
             let Some((approved_canonical, expected_id)) =
                 state.run_outputs.approved_source(lid, &raw)
@@ -622,28 +631,74 @@ pub(crate) fn add_request_media_checked(
                 ));
             };
             if let Some(expected_id) = expected_id {
-                let live_id =
-                    crate::verified_dir::regular_file_identity(Path::new(&approved_canonical))
-                        .map_err(|_| {
-                            AppError::Validation(
-                                "The photo approved for this plugin launch is no longer available as a plain local file."
-                                    .into(),
-                            )
-                        })?;
+                let approved_path = Path::new(&approved_canonical);
+                let Some(parent) = approved_path.parent() else {
+                    return Err(AppError::Validation(
+                        "The photo approved for this plugin launch is no longer available as a plain local file."
+                            .into(),
+                    ));
+                };
+                let Some(file_name) = approved_path.file_name().and_then(|name| name.to_str())
+                else {
+                    return Err(AppError::Validation(
+                        "The photo approved for this plugin launch is no longer available as a plain local file."
+                            .into(),
+                    ));
+                };
+                let parent_dir = crate::verified_dir::VerifiedDirHandle::open_existing(parent)
+                    .map_err(|_| {
+                        AppError::Validation(
+                            "The photo approved for this plugin launch is no longer available as a plain local file."
+                                .into(),
+                        )
+                    })?;
+                let (file, live_id, _meta) = parent_dir
+                    .open_regular_file_ro(file_name, false)
+                    .map_err(|_| {
+                        AppError::Validation(
+                            "The photo approved for this plugin launch is no longer available as a plain local file."
+                                .into(),
+                        )
+                    })?;
                 if live_id != expected_id {
                     return Err(AppError::Validation(
                         "The photo changed after this plugin launch arrived; start it again from the plugin."
                             .into(),
                     ));
                 }
+                let canonical = parent_dir
+                    .canonical_path_of_open_file(file_name, &file)
+                    .map_err(|_| {
+                        AppError::Validation(
+                            "The photo approved for this plugin launch is no longer available as a plain local file."
+                                .into(),
+                        )
+                    })?;
+                if !crate::grants::is_local_volume(&canonical)
+                    || media_kind(&canonical) != Some("image")
+                {
+                    return Err(AppError::Validation(format!(
+                        "A request file can only add photos: {raw} is not one."
+                    )));
+                }
+                verified_with_id.push((canonical, live_id));
+            } else {
+                fallback_paths.push(approved_canonical);
             }
-            verified.push(approved_canonical);
         }
-        verified
+        if fallback_paths.is_empty() {
+            insert_verified_request_media(state, verified_with_id)?
+        } else {
+            let mut combined = verified_with_id
+                .into_iter()
+                .map(|(path, _)| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            combined.extend(fallback_paths);
+            add_media_with_ids(state, combined, false, true)?
+        }
     } else {
-        paths
+        add_media_with_ids(state, paths, false, true)?
     };
-    let (to_probe, ids) = add_media_with_ids(state, checked_paths, false, true)?;
     if let Some(lid) = launch_id {
         let database = lock(&state.database)?;
         for id in &ids {
@@ -656,8 +711,9 @@ pub(crate) fn add_request_media_checked(
 }
 
 /// Explicitly approve an unsigned `.localsr-run` request after user confirmation: validates
-/// volume locality and plain regular photo files, grants ONLY those verified files, and queues
-/// media probing.
+/// volume locality and plain regular photo files through open verified handles, pins each
+/// file's identity for media probing and job execution without re-resolving pathnames, and
+/// grants ONLY those verified files.
 #[tauri::command]
 pub fn approve_untrusted_launch_request(
     state: State<'_, Arc<AppState>>,
@@ -685,7 +741,7 @@ pub(crate) fn approve_untrusted_launch_request_checked(
     .ok_or_else(|| {
         AppError::Validation("This unsigned request has already been handled or expired.".into())
     })?;
-    let mut verified_paths = Vec::new();
+    let mut verified_files: Vec<(PathBuf, crate::verified_dir::FileIdentity)> = Vec::new();
     for raw in candidates {
         if crate::launch::has_parent_traversal(&raw) || !crate::launch::plain_path(&raw) {
             continue;
@@ -701,30 +757,79 @@ pub(crate) fn approve_untrusted_launch_request_checked(
             continue;
         };
         // Pin the verified non-symlink parent directory handle and open the candidate file
-        // strictly relative to it (never reopening by pathname or following a swapped parent).
+        // strictly relative to it, deriving its canonical path and identity from the open handle
+        // so neither granting nor admission re-resolves the pathname on disk.
         let Ok(parent_dir) = crate::verified_dir::VerifiedDirHandle::open_existing(parent) else {
             continue;
         };
-        let Ok((_file, _file_id, _meta)) = parent_dir.open_regular_file_ro(file_name, false) else {
+        let Ok((file, file_id, _meta)) = parent_dir.open_regular_file_ro(file_name, false) else {
             continue;
         };
-        let verified_path = parent_dir.path().join(file_name);
+        let Ok(verified_path) = parent_dir.canonical_path_of_open_file(file_name, &file) else {
+            continue;
+        };
         if !crate::grants::is_local_volume(&verified_path)
             || media_kind(&verified_path) != Some("image")
         {
             continue;
         }
-        if let Some(text) = verified_path.to_str() {
-            verified_paths.push(text.to_owned());
+        if verified_path.to_str().is_some() {
+            verified_files.push((verified_path, file_id));
         }
     }
-    if verified_paths.is_empty() {
+    if verified_files.is_empty() {
         return Err(AppError::Validation(
             "None of the local photos named in this request file could be opened.".into(),
         ));
     }
-    state.grants.grant_media_files(&verified_paths);
-    add_media_with_ids(state, verified_paths, false, true)
+    insert_verified_request_media(state, verified_files)
+}
+
+/// Admit already-opened, identity-verified request photos directly into grants, the verified
+/// identity map (consumed by `media_probe_request` and job dispatch), and the queue database
+/// without calling `fs::canonicalize` or `grants::resolve_path` on pathnames again.
+fn insert_verified_request_media(
+    state: &AppState,
+    verified: Vec<(PathBuf, crate::verified_dir::FileIdentity)>,
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    crate::updates::ensure_not_installing(state)?;
+    if verified.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation(
+            "too many media files were selected".into(),
+        ));
+    }
+    if lock(&state.database)?.has_inflight_jobs()? {
+        return Err(AppError::Validation(
+            "wait for the current queue to finish or cancel it before changing media".into(),
+        ));
+    }
+    let mut seen = HashSet::new();
+    let mut to_probe = Vec::new();
+    let mut ids = Vec::with_capacity(verified.len());
+    for (canonical_path, file_id) in verified {
+        if !seen.insert(canonical_path.clone()) {
+            continue;
+        }
+        let encoded = canonical_path.to_string_lossy().into_owned();
+        let name = canonical_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("Media")
+            .to_owned();
+        state.grants.grant_verified_media_file(&canonical_path);
+        if let Ok(mut identities) = state.verified_media_identities.lock() {
+            identities.insert(encoded.clone(), file_id);
+        }
+        let id = Uuid::new_v4().to_string();
+        let database = lock(&state.database)?;
+        if database.insert_media(&id, &encoded, &name, "image")? {
+            to_probe.push(encoded);
+            ids.push(id);
+        } else if let Some(existing) = database.get_media_by_path(&encoded)? {
+            ids.push(existing.id);
+        }
+    }
+    Ok((to_probe, ids))
 }
 
 /// Dismiss an unsigned `.localsr-run` request without touching or granting any of its paths.
@@ -921,6 +1026,9 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
     if let Some(media) = existing {
         state.grants.revoke_media_file(Path::new(&media.path));
         state.run_outputs.forget(&media.path);
+        if let Ok(mut identities) = state.verified_media_identities.lock() {
+            identities.remove(&media.path);
+        }
     }
     crate::repair_mask::remove_masks_of(
         &crate::repair_mask::masks_root(&state.paths.next_root),
@@ -1079,6 +1187,9 @@ pub(crate) fn repair_mask_path(
 fn clear_all_media_and_previews(state: &AppState) -> AppResult<()> {
     let database = lock(&state.database)?;
     database.clear_media()?;
+    if let Ok(mut identities) = state.verified_media_identities.lock() {
+        identities.clear();
+    }
     let mut runtime = lock(&state.runtime)?;
     runtime.comparison_media_id.clear();
     runtime.comparison_output_path.clear();
@@ -2160,8 +2271,15 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                     if let crate::protocol::WorkerJobRequest::Job(ref mut job) = request {
                         job.expected_output_dir_identity =
                             launch_folder.map(|verified| verified.identity);
-                        job.expected_source_file_identity =
-                            launch_binding.and_then(|binding| binding.source_file_id);
+                        job.expected_source_file_identity = launch_binding
+                            .and_then(|binding| binding.source_file_id)
+                            .or_else(|| {
+                                state
+                                    .verified_media_identities
+                                    .lock()
+                                    .ok()
+                                    .and_then(|map| map.get(&item.path).copied())
+                            });
                     }
                     Ok(NewJob {
                         id: job_id,
