@@ -853,6 +853,169 @@ def test_a_model_with_other_outputs_is_refused(tmp_path):
     assert caught.value.reason == "model"
 
 
+def test_the_network_check_is_hybrid_network_noise_and_rules_jpeg(tmp_path):
+    """When a network is passed, noise comes from the network and JPEG comes from the rules."""
+    path, sha256 = write_model(tmp_path / "hybrid.onnx", tiny_onnx(WEIGHTS, log_variance=0.0))
+    # Clean very-blue PNG: tiny_model reads blue as high JPEG (~0.9), while rules read JPEG ~0.
+    blue_png = save(tmp_path / "blue.png", coloured(26, 230))
+    # Blocky high-red low-blue JPEG: tiny_model reads low JPEG (~0.04) and high noise (~0.8),
+    # while rules read JPEG as strong and sure.
+    red_blocky = noisy(scene(), 10).copy()
+    red_blocky[..., 0] = np.clip(red_blocky[..., 0].astype(int) + 95, 0, 255).astype(np.uint8)
+    red_blocky[..., 2] = 10
+    blocky_jpg = save(tmp_path / "blocky.jpg", red_blocky, quality=25)
+
+    document = json.loads(diagnosis.CALIBRATION_PATH.read_text(encoding="utf-8"))
+    document["network"] = {
+        sha256: {
+            "noise": {"knots": [[0.0, 0.0], [1.0, 1.0]]},
+            "jpeg": {"knots": [[0.0, 0.0], [1.0, 1.0]]},
+            # Force low JPEG variance_max to prove rules JPEG ignores network JPEG variance.
+            "variance_max": {"noise": 2.0, "jpeg": 0.0001},
+        }
+    }
+    calibration = diagnosis.calibration_from(document)
+    saved = diagnosis.load_calibration
+    diagnosis.load_calibration = lambda _path=None: calibration
+    try:
+        for photo, expected_noise_level in ((blue_png, "none"), (blocky_jpg, "strong")):
+            rules = diagnosis.check_photo(photo)
+            hybrid = diagnosis.check_photo(photo, model_path=path, model_sha256=sha256)
+            assert hybrid["defects"]["noise"]["level"] == expected_noise_level
+            assert hybrid["defects"]["jpeg"] == rules["defects"]["jpeg"]
+            assert [r["jpeg"] for r in hybrid["regions"]] == [r["jpeg"] for r in rules["regions"]]
+        # Verify the blocky JPEG was clear/strong and sure under rules despite tiny variance_max.
+        blocky_hybrid = diagnosis.check_photo(blocky_jpg, model_path=path, model_sha256=sha256)
+        assert blocky_hybrid["defects"]["jpeg"]["level"] in ("clear", "strong")
+        assert blocky_hybrid["defects"]["jpeg"]["sure"] is True
+    finally:
+        diagnosis.load_calibration = saved
+
+
+def test_v7_model_tests_skip_when_the_model_file_is_missing(tmp_path, monkeypatch):
+    from localsr.core import model_catalog
+
+    monkeypatch.setenv("LOCALSR_DIAGNOSIS_MODEL_PATH", str(tmp_path / "missing.onnx"))
+    monkeypatch.setattr(model_catalog, "default_model_directory", lambda: tmp_path)
+    orig_is_file = Path.is_file
+    monkeypatch.setattr(
+        Path,
+        "is_file",
+        lambda self: False if self.name == "localsr_diagnosis_v1.onnx" else orig_is_file(self),
+    )
+    with pytest.raises(pytest.skip.Exception, match="hosted on release day"):
+        _local_v7_files()
+
+
+def _local_v7_files() -> tuple[Path, Path | None]:
+    from localsr.core.model_catalog import PENDING_DIAGNOSIS_MODEL, default_model_directory
+
+    override = os.environ.get("LOCALSR_DIAGNOSIS_MODEL_PATH", "").strip()
+    candidates = [Path(override)] if override else []
+    candidates += [
+        default_model_directory() / PENDING_DIAGNOSIS_MODEL.filename,
+        Path(__file__).resolve().parents[2]
+        / "Notes"
+        / "autopilot"
+        / "ap-diag"
+        / "n-v7"
+        / PENDING_DIAGNOSIS_MODEL.filename,
+    ]
+    for model_path in candidates:
+        if model_path.is_file():
+            parity_path = model_path.with_name("localsr_diagnosis_v1.parity.npz")
+            return model_path, parity_path if parity_path.is_file() else None
+    pytest.skip(
+        "local localsr_diagnosis_v1.onnx is not present (hosted on release day); "
+        "set LOCALSR_DIAGNOSIS_MODEL_PATH to run model tests"
+    )
+
+
+def test_v7_model_matches_parity_crops():
+    from localsr.core.model_catalog import PENDING_DIAGNOSIS_MODEL
+
+    model_path, parity_path = _local_v7_files()
+    if parity_path is None:
+        pytest.skip("local localsr_diagnosis_v1.parity.npz is not present")
+    parity = np.load(parity_path)
+    session = diagnosis._session(str(model_path), PENDING_DIAGNOSIS_MODEL.sha256, 2)
+    for case in ("random9", "random1", "photo9"):
+        severity, log_variance = session.run(
+            ["severity", "log_variance"], {"crops": parity[f"{case}/crops"]}
+        )
+        assert np.abs(severity - parity[f"{case}/severity"]).max() <= 1e-4
+        assert np.abs(log_variance - parity[f"{case}/log_variance"]).max() <= 1e-4
+
+
+def test_v7_hybrid_reading_on_fixed_crops_and_photos(tmp_path):
+    from localsr.core.model_catalog import PENDING_DIAGNOSIS_MODEL
+
+    model_path, parity_path = _local_v7_files()
+    sha256 = PENDING_DIAGNOSIS_MODEL.sha256
+    calibration = diagnosis.load_calibration()
+
+    clean = save(tmp_path / "clean.png", scene())
+    noisy_photo = save(tmp_path / "noisy.png", noisy(scene(), 18))
+    blocky = save(tmp_path / "blocky.jpg", scene(), quality=12)
+
+    for photo in (clean, noisy_photo, blocky):
+        rules = diagnosis.check_photo(photo)
+        hybrid = diagnosis.check_photo(photo, model_path=model_path, model_sha256=sha256)
+        assert hybrid["defects"]["jpeg"] == rules["defects"]["jpeg"]
+        assert [r["jpeg"] for r in hybrid["regions"]] == [r["jpeg"] for r in rules["regions"]]
+        assert hybrid["model_id"] == "localsr_diagnosis_v1"
+
+    clean_hybrid = diagnosis.check_photo(clean, model_path=model_path, model_sha256=sha256)
+    noisy_hybrid = diagnosis.check_photo(noisy_photo, model_path=model_path, model_sha256=sha256)
+    blocky_hybrid = diagnosis.check_photo(blocky, model_path=model_path, model_sha256=sha256)
+    assert clean_hybrid["defects"]["noise"]["sure"] is False or (
+        clean_hybrid["defects"]["noise"]["level"] == "none"
+    )
+    assert (
+        noisy_hybrid["defects"]["noise"]["severity"] > clean_hybrid["defects"]["noise"]["severity"]
+    )
+    assert blocky_hybrid["defects"]["jpeg"]["level"] in ("clear", "strong")
+
+    if parity_path is not None:
+        parity = np.load(parity_path)
+        crops_f32 = parity["photo9/crops"]
+        crops_u8 = [
+            np.clip(np.rint(np.transpose(crop, (1, 2, 0)) * 255.0), 0, 255).astype(np.uint8)
+            for crop in crops_f32
+        ]
+        places = [measures.Crop(0, 0, diagnosis.CROP_SIZE) for _ in crops_u8]
+        net = diagnosis._network(crops_u8, str(model_path), sha256, 2)
+        _, rules_jpeg = diagnosis._grid_steps(crops_u8, places)
+        hybrid_reading = diagnosis._Reading(
+            noise=net.noise, jpeg=net.jpeg, variance=net.variance, rules_jpeg=rules_jpeg
+        )
+        measurement = diagnosis.Measurement(
+            media_path="parity:photo9",
+            identity={"size": 0, "modified": 0, "inode": 0, "device": 0},
+            iso=None,
+            quality=None,
+            places=places,
+            reading=hybrid_reading,
+            model_sha256=sha256,
+            model_id="localsr_diagnosis_v1",
+        )
+        hybrid_payload = diagnosis.assess(measurement, calibration)
+        rules_measurement = diagnosis.Measurement(
+            media_path="parity:photo9",
+            identity={"size": 0, "modified": 0, "inode": 0, "device": 0},
+            iso=None,
+            quality=None,
+            places=places,
+            reading=diagnosis._Reading(noise=[0.0] * len(crops_u8), jpeg=rules_jpeg),
+        )
+        rules_payload = diagnosis.assess(rules_measurement, calibration)
+        assert hybrid_payload["defects"]["jpeg"] == rules_payload["defects"]["jpeg"]
+        assert [r["jpeg"] for r in hybrid_payload["regions"]] == [
+            r["jpeg"] for r in rules_payload["regions"]
+        ]
+        assert np.abs(np.array(net.noise) - parity["photo9/severity"][:, 0]).max() < 2e-3
+
+
 # The calibration file -----------------------------------------------------------------------
 
 
@@ -869,6 +1032,44 @@ def test_the_shipped_calibration_is_c1_and_records_what_fitted_it():
     for name in ("noise", "jpeg", "table"):
         knots = calibration.curves[name]
         assert [k[1] for k in knots] == sorted(k[1] for k in knots)
+
+
+def test_the_shipped_calibration_includes_v7_and_gives_the_measured_boundaries():
+    from localsr.core.model_catalog import PENDING_DIAGNOSIS_MODEL
+
+    calibration = diagnosis.load_calibration()
+    sha256 = PENDING_DIAGNOSIS_MODEL.sha256
+    assert sha256 in calibration.network
+    assert calibration.boundaries == {"slight": 0.2, "clear": 0.45, "strong": 0.7}
+    noise_knots = calibration.network[sha256]["curves"]["noise"]
+    assert noise_knots == [
+        (0.0, 0.0),
+        (0.0717, 0.2),
+        (0.1841, 0.45),
+        (0.2701, 0.7),
+        (0.3733, 1.0),
+    ]
+    assert calibration.network[sha256]["variance_max"]["noise"] == 1e30
+    for raw, expected_sev, expected_level in (
+        (0.0, 0.0, "none"),
+        (0.0717, 0.2, "slight"),
+        (0.1841, 0.45, "clear"),
+        (0.2701, 0.7, "strong"),
+        (0.3733, 1.0, "strong"),
+    ):
+        sev = float(np.interp(raw, [k[0] for k in noise_knots], [k[1] for k in noise_knots]))
+        assert sev == pytest.approx(expected_sev, abs=1e-9)
+        assert calibration.level(sev) == expected_level
+    for raw, expected_sev, expected_level in (
+        (0.0, 0.0, "none"),
+        (0.4947, 0.2, "slight"),
+        (1.3959, 0.45, "clear"),
+        (2.563, 0.7, "strong"),
+        (3.9636, 1.0, "strong"),
+    ):
+        sev = calibration.severity("jpeg", raw)
+        assert sev == pytest.approx(expected_sev, abs=1e-9)
+        assert calibration.level(sev) == expected_level
 
 
 @pytest.mark.parametrize(

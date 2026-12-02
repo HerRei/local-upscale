@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
 import json
 import re
@@ -28,13 +29,35 @@ def blocks_release(gate: dict) -> bool:
     return gate["blocking"] and gate["status"] in UNRESOLVED_STATUSES
 
 
+def _pending_diagnosis_download_url(catalog: str) -> str | None:
+    """Return PENDING_DIAGNOSIS_MODEL's download_url literal if defined in ``catalog``."""
+    tree = ast.parse(catalog)
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "PENDING_DIAGNOSIS_MODEL"
+            for target in node.targets
+        ):
+            if isinstance(node.value, ast.Call):
+                for kw in node.value.keywords:
+                    if kw.arg == "download_url":
+                        if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                            return kw.value.value
+                        return ""
+            return ""
+    return None
+
+
 def hosted_file_blockers(root: Path = ROOT) -> list[str]:
     """Release blockers that live in the code, not in the register: the Reflections files
     (WindowSeat) are fetched at LOCALSR_MODELS_REVISION and the Qwen Image Edit 2511 Small file at
     QWEN_SMALL_REVISION, each the commit of the upload to HerRei/localsr-models; while one is
     unset the catalog's URLs for those files point nowhere. The same holds for the Faces model
     (FACES_MODEL_REVISION in src/localsr/core/model_catalog.py): the catalog lists the pilot model
-    as a stand-in until the trained one is hosted, and no release ships with it."""
+    as a stand-in until the trained one is hosted, and no release ships with it. Likewise, the
+    v7 diagnosis model (PENDING_DIAGNOSIS_MODEL in src/localsr/core/model_catalog.py, hybrid:
+    network noise + rules JPEG; shipped against the real gates with gate 7.1 staying a target for
+    the next model and noise suggestions gated on calibration's `sure` confidence) keeps
+    download_url empty until it is uploaded on release day."""
     path = root / "scripts" / "refresh_edit_catalog.py"
     spec = importlib.util.spec_from_file_location("_readiness_refresh_edit_catalog", path)
     if spec is None or spec.loader is None:
@@ -70,6 +93,20 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
             "unset, so the catalog lists the pilot face model as a stand-in. Host the trained "
             "model as faces/localsr_faces_x1.safetensors in HerRei/localsr-models, set the "
             "revision to that commit and update the catalog entry (size, SHA-256, licence, card)."
+        )
+    # Autopilot v1 ships with diagnosis model v7 (hybrid: network noise + rules JPEG), judged by
+    # the real gates (PolyU AUROC 0.94, clean 45/45, JPEG Spearman 0.92); gate 7.1 (synthetic
+    # noise 0.81 vs 0.9) stays a target for the next model, and noise suggestions are only offered
+    # at calibration's `sure` confidence (53.7% fit / 58% held-out found, 1.2% / 0% clean false,
+    # 0/8 PolyU noisy clear/strong sure). download_url stays empty until uploaded on release day.
+    diagnosis_url = _pending_diagnosis_download_url(catalog)
+    if diagnosis_url is not None and (
+        not diagnosis_url.startswith("https://") or "revision-not-set" in diagnosis_url
+    ):
+        blockers.append(
+            "hosted-diagnosis-model: PENDING_DIAGNOSIS_MODEL in src/localsr/core/model_catalog.py "
+            "has no hosted download_url yet. Upload localsr_diagnosis_v1 (onnx + card + "
+            "calibration) to HerRei/localsr-models and fill its download_url."
         )
     # The autopilot's suggestion table ships with the app; the pilot prior says "measured": false
     # until the plan search has run (scripts/export_autopilot.py, which the Mac release script

@@ -233,6 +233,29 @@ def test_an_unmeasured_autopilot_table_blocks_a_release_and_a_measured_one_does_
     )
 
 
+def test_an_unhosted_diagnosis_model_blocks_release_until_its_url_is_filled(tmp_path):
+    root = _readiness_root(tmp_path / "diag", "0123456789abcdef0123456789abcdef01234567")
+    catalog = root / "src" / "localsr" / "core" / "model_catalog.py"
+    base = catalog.read_text(encoding="utf-8")
+    catalog.write_text(
+        base
+        + 'PENDING_DIAGNOSIS_MODEL = CatalogModel(model_id="localsr_diagnosis_v1", download_url="")\n',
+        encoding="utf-8",
+    )
+    blockers = beta_readiness.hosted_file_blockers(root)
+    assert len(blockers) == 1 and blockers[0].startswith("hosted-diagnosis-model:")
+    catalog.write_text(
+        base + 'PENDING_DIAGNOSIS_MODEL = CatalogModel(model_id="localsr_diagnosis_v1", '
+        'download_url="https://huggingface.co/HerRei/localsr-models/resolve/0123/x.onnx")\n',
+        encoding="utf-8",
+    )
+    assert beta_readiness.hosted_file_blockers(root) == []
+    assert any(
+        item.startswith("hosted-diagnosis-model:")
+        for item in beta_readiness.hosted_file_blockers(ROOT)
+    )
+
+
 def test_optional_labs_do_not_block_an_otherwise_ready_release(tmp_path):
     data = json.loads((ROOT / "ci/public-beta-readiness.json").read_text())
     for gate in data["gates"]:

@@ -343,6 +343,18 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   the photo's own luminance. SeedVR2 (video only) and Edit (a task of its own that rewrites the
   whole picture) cannot carry a text mask. The preview patch skips the step, because it sees too
   little of the photo to find the text.
+- **Suggestions** (Labs, photo check with `localsr_diagnosis_v1`, hybrid: the neural network reads
+  noise and the pixel/table rules read JPEG blocking) is released against the real gates rather than
+  the synthetic noise gate 7.1 (0.9 Spearman), which stays a target for the next model: on PolyU
+  real camera noise pairs v7 reached AUROC 0.94 (0.943 overall; Canon 600D 0.88 lowest, others 0.93
+  to 1.00), clean synthetic pictures never received a sure finding (45/45), and the JPEG rules
+  reached Spearman 0.92 against leave-one-out SSIM-Y (0.93 against recipe quality, 63/63 monotone
+  steps), while held-out synthetic noise reached Spearman 0.81 (0.74 on texture scenes, 0.87 on
+  other scenes). Noise suggestions are only offered when the calibrated finding is `sure` (margin
+  0.02, crop IQR spread ≤ 0.05): on the fit split 53.7 % of clear or strong noise pictures are
+  `sure` (1.2 % clean false, 0.6 % wrong) and on held-out synthetic 58 % (0 % clean false), while on
+  the 100 real PolyU noisy shots 8 read clear or strong and 0 of 8 are `sure` (53 none, 39 slight),
+  so real camera noise rarely receives a noise suggestion yet.
 - **SeedVR2 Light** (SeedVR2-3B Q4, Labs) is the smallest of the three SeedVR2 sizes and is for
   video only. It is a 2.0 GB download, against 3.4 GB for Compact (FP8). The catalog asks for 8 GB
   of graphics memory or a Mac with 16 GB; Compact asks for 12 GB or a Mac with 24 GB, and Full

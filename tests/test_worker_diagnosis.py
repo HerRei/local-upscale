@@ -467,7 +467,13 @@ def test_candidate_n_stays_out_of_the_catalog_until_its_file_is_published():
         released_diagnosis_models,
     )
 
-    assert PENDING_DIAGNOSIS_MODEL.sha256 == "" and PENDING_DIAGNOSIS_MODEL.size_bytes == 0
+    assert PENDING_DIAGNOSIS_MODEL.size_bytes == 5_686_948
+    assert (
+        PENDING_DIAGNOSIS_MODEL.sha256
+        == "bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8"
+    )
+    assert PENDING_DIAGNOSIS_MODEL.download_url == ""
+    assert PENDING_DIAGNOSIS_MODEL.license_name == "CC BY 4.0"
     assert PENDING_DIAGNOSIS_MODEL.model_id not in model_catalog.CATALOG_BY_ID
     assert not any(ModelPurpose.DIAGNOSIS in model.purposes for model in MODEL_CATALOG)
     assert released_diagnosis_models() == ()
