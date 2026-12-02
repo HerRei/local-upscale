@@ -614,10 +614,12 @@
   let modalTitle = '';
   let modalMessage = '';
   let modalElement: HTMLElement | undefined;
-  /** Set for a yes/no question: the modal then offers Cancel and the destructive action. */
+  /** Set for a yes/no question: the modal then offers Cancel and the confirm action. */
   let modalConfirm: {
     label: string;
     run: () => Promise<void>;
+    cancel?: () => void;
+    primary?: boolean;
     /** Words the question for the list as it is now. */
     titleFor?: (count: number) => string;
     /** What the question counts; the Inputs by default. */
@@ -673,9 +675,14 @@
   let pendingAutoStartIds: string[] = [];
   let stagedAutoStartIds: string[] = [];
   // Requests from request files (`LaunchIntent.launch_id`) start one by one, each with its own
-  // media and the settings it asked for, so one request never runs with another's choices and
-  // only its own start uses the output folders it asked for.
-  type PendingRequest = { mediaIds: string[]; launchId: string; settings: UiSettings };
+  // media, settings, and edit prompt so one request never runs with another's choices and only
+  // its own start uses the output folders it asked for.
+  type PendingRequest = {
+    mediaIds: string[];
+    launchId: string;
+    settings: UiSettings;
+    editPrompt: string;
+  };
   let pendingRequests: PendingRequest[] = [];
   let startingRequest = false;
   let handlingLaunchIntents = false;
@@ -4594,7 +4601,11 @@
     previewPane?.showPatchStep(fix);
   }
 
-  async function start(mediaIds?: string[], launchIds: string[] = []): Promise<void> {
+  async function start(
+    mediaIds?: string[],
+    launchIds: string[] = [],
+    editPromptOverride?: string,
+  ): Promise<void> {
     const settled = await planClient.settled();
     if (settled.status === 'error') return;
     await tick();
@@ -4603,7 +4614,7 @@
     if (!ids.length) return;
     downloadedNote = '';
     if (settings.task === 'edit') {
-      await startEdit(ids, false, launchIds);
+      await startEdit(ids, false, launchIds, editPromptOverride);
       return;
     }
     if (exportNeedsExternalFFmpeg(settings, snapshot.capabilities)) {
@@ -4633,11 +4644,17 @@
   }
 
   /** What Start sends for an edit, and what the time estimate asks about. */
-  function makeEditInput(mediaId: string, model: EditModel, deviceId: string): StartEditInput {
+  function makeEditInput(
+    mediaId: string,
+    model: EditModel,
+    deviceId: string,
+    promptOverride?: string,
+  ): StartEditInput {
+    const promptText = promptOverride !== undefined ? promptOverride : editPrompt;
     return {
       media_id: mediaId,
       model_id: model.model_id,
-      prompt: editPrompt.trim(),
+      prompt: promptText.trim(),
       runtime_path: editRuntime,
       device: deviceId,
       max_dimension: editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState),
@@ -4657,14 +4674,19 @@
    * One edit per photo, in list order. The worker rechecks memory before each one loads the
    * bundle. `rest` continues the last batch (`Edit the other 3`), which keeps its record.
    */
-  async function startEdit(ids: string[], rest = false, launchIds: string[] = []): Promise<void> {
+  async function startEdit(
+    ids: string[],
+    rest = false,
+    launchIds: string[] = [],
+    promptOverride?: string,
+  ): Promise<void> {
     if (!editModel || !editingDevice || !ids.length) return;
     rememberedFailureIds = [];
     startingJob = true;
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
       await api.startEdit({
-        ...makeEditInput(ids[0], editModel, editingDevice.id),
+        ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
         media_ids: ids,
         ...(launchIds.length ? { launch_ids: launchIds } : {}),
       });
@@ -5161,49 +5183,68 @@
       showModal('Request not taken', intent.refused);
       return;
     }
+    if (intent.untrusted_run_file) {
+      const requestId = intent.untrusted_request_id;
+      if (!requestId || !intent.files.length) {
+        showModal(
+          'Request file opened',
+          'This request file does not carry LocalSR’s plugin token, and lists no eligible local photos. Nothing was added or started.',
+        );
+        return;
+      }
+      const listed = intent.files.slice(0, 5).join('\n');
+      const more = intent.files.length > 5 ? `\n… and ${intent.files.length - 5} more.` : '';
+      showModal(
+        'Add photos from external request file?',
+        `This request file does not carry LocalSR’s plugin token. Nothing has been opened or started, and any output folder or progress file in it was ignored.\n\nOnly approve if you expect LocalSR to read:\n${listed}${more}`,
+      );
+      modalConfirm = {
+        label: intent.files.length === 1 ? 'Add photo' : 'Add photos',
+        primary: true,
+        cancel: () => {
+          void api.dismissUntrustedLaunchRequest(requestId).catch(() => {});
+        },
+        run: async () => {
+          try {
+            const approvedIds = await api.approveUntrustedLaunchRequest(requestId);
+            page = 'preview';
+            await refresh();
+            if (approvedIds.length) {
+              try {
+                await api.selectMedia(approvedIds[0]);
+                await refresh();
+              } catch {
+                // The photos were added; the list shows them.
+              }
+            } else {
+              showModal(
+                'No photos were added',
+                'None of the paths in this request file were eligible local photo files.',
+              );
+            }
+          } catch (error) {
+            showModal('Could not add photos from request file', String(error));
+          }
+        },
+      };
+      return;
+    }
     const previousIds = new Set(snapshot.media.map((media) => media.id));
     // The host names the items it added or found for the request's files: their paths in the
     // list are canonical and need not be spelled as the request spelled them.
     let addedIds: string[] = [];
-    let addError: unknown = null;
     if (intent.files.length) {
-      try {
-        // A request file's files go through the host's photos-only path.
-        addedIds = intent.from_request_file
-          ? await api.addRequestMedia(intent.files)
-          : await api.addMedia(intent.files, false);
-      } catch (error) {
-        addError = error;
-      }
+      // A signed request file's files go through the host's photos-only, launch-bound path.
+      addedIds = intent.from_request_file
+        ? await api.addRequestMedia(intent.files, intent.launch_id ?? undefined)
+        : await api.addMedia(intent.files, false);
       page = 'preview';
       await refresh();
     }
-    if (intent.untrusted_run_file && (addError !== null || !addedIds.length)) {
-      showModal(
-        'Request file opened',
-        `This request file does not carry LocalSR’s plugin token, so nothing was started. Its files could not be added${addError === null ? '.' : `: ${String(addError)}`}`,
-      );
-      return;
-    }
-    if (addError !== null) throw addError;
     const added = snapshot.media.filter((media) => !previousIds.has(media.id));
     const requested = intent.files.length
       ? snapshot.media.filter((media) => addedIds.includes(media.id))
       : added;
-    if (intent.untrusted_run_file) {
-      showModal(
-        'Request file opened',
-        'This request file does not carry LocalSR’s plugin token, so only its files were added. Nothing was started, and no output folder or progress file from it is used.',
-      );
-      // Selecting is a convenience here: the notice stands whatever happens to it.
-      try {
-        if (requested.length) await api.selectMedia(requested[0].id);
-        await refresh();
-      } catch {
-        // The files were added; the list shows them.
-      }
-      return;
-    }
     if (requested.length) {
       await api.selectMedia(requested[0].id);
       await refresh();
@@ -5261,6 +5302,7 @@
           mediaIds: candidates.map((media) => media.id),
           launchId: intent.launch_id,
           settings: structuredClone(snapshot.settings),
+          editPrompt,
         },
       ];
       void maybeAutoStart();
@@ -5345,20 +5387,30 @@
       return;
     }
     if (!pendingRequests.length || startingRequest) return;
-    // The first request runs with the settings it asked for, whatever a later one applied.
+    // The first request runs with the settings and edit prompt it asked for, whatever a later one applied.
     const request = pendingRequests[0];
+    let restored = false;
     if (JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings)) {
       if (settingsLocked) return;
       updateSettings(request.settings);
-      await tick();
+      restored = true;
     }
+    if (request.settings.task === 'edit' && editPrompt !== request.editPrompt) {
+      editPrompt = request.editPrompt;
+      restored = true;
+    }
+    if (restored) await tick();
     const verdict = autoStartVerdict(request.mediaIds);
     if (verdict === 'wait') return;
     pendingRequests = pendingRequests.slice(1);
     if (verdict === 'ready') {
       startingRequest = true;
       try {
-        await start(request.mediaIds, [request.launchId]);
+        await start(
+          request.mediaIds,
+          [request.launchId],
+          request.settings.task === 'edit' ? request.editPrompt : undefined,
+        );
       } finally {
         startingRequest = false;
       }
@@ -5606,11 +5658,13 @@
     message: string,
     kind: 'message' | 'performance' | 'integrations' = 'message',
   ): void {
+    const replacedCancel = modalConfirm?.cancel;
     modalTitle = title;
     modalMessage = message;
     modalKind = kind;
     // A new dialog replaces a question that was open, answers included.
     modalConfirm = null;
+    replacedCancel?.();
     // The button that had the keyboard may go with the dialog it replaces.
     void tick().then(() => {
       if (modalElement && !modalElement.contains(document.activeElement))
@@ -5652,12 +5706,18 @@
   }
 
   function closeModal(): void {
+    resetModal(true);
+  }
+
+  function resetModal(cancelled: boolean): void {
+    const onCancel = cancelled ? modalConfirm?.cancel : undefined;
     modalTitle = '';
     modalMessage = '';
     modalConfirm = null;
     modalKind = 'message';
     diagnostics = '';
     integration = null;
+    onCancel?.();
   }
 
   /** Clear removes the list entries only, so it asks first and says what stays. */
@@ -5706,7 +5766,7 @@
 
   async function confirmModal(): Promise<void> {
     const confirm = modalConfirm;
-    closeModal();
+    resetModal(false);
     await confirm?.run();
   }
 
@@ -7450,8 +7510,13 @@
             >{integration.installed ? 'Remove integrations' : 'Install integrations'}</button
           >{/if}
         {#if modalConfirm}
-          <button class="button" data-autofocus on:click={closeModal}>Cancel</button>
-          <button class="button danger" on:click={confirmModal}>{modalConfirm.label}</button>
+          <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
+          <button
+            class="button"
+            class:primary={Boolean(modalConfirm.primary)}
+            class:danger={!modalConfirm.primary}
+            on:click={confirmModal}>{modalConfirm.label}</button
+          >
         {:else}
           <button
             class="button primary"

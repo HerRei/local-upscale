@@ -3,14 +3,22 @@ local Json = require 'Json'
 local Session = require 'Session'
 local test, eq = H.test, H.eq
 
+local SESSION_ID = '11111111111111111111111111111111'
+local REQUEST_ID = '22222222222222222222222222222222'
+
 -- A stand-in for Lightroom, the file system and LocalSR, with a log of what was asked.
 local function world(options)
   options = options or {}
-  local files, log, time = {}, {}, 0
-  local w = { files = files, log = log, imported = {} }
+  local files, privateRequests, log, time = {}, {}, {}, 0
+  local w = { files = files, privateRequests = privateRequests, log = log, imported = {} }
   local host_step = 0
+  local hexCalls = 0
   local deps = {
     platform = options.platform or 'mac',
+    randomHex = function()
+      hexCalls = hexCalls + 1
+      return hexCalls == 1 and SESSION_ID or REQUEST_ID
+    end,
     createSessionFolder = function() log[#log + 1] = 'folder'; return '/tmp/LocalSR-1' end,
     prepareInputs = function(photos, source, folder)
       log[#log + 1] = 'prepare ' .. source
@@ -21,6 +29,19 @@ local function world(options)
         inputs[#inputs + 1] = { photo = photo, path = path, originalFolder = photo.folder, temporary = source ~= 'original' }
       end
       return inputs, options.prepareProblems
+    end,
+    writePrivateRequest = function(requestId, text)
+      log[#log + 1] = 'write-private ' .. requestId
+      privateRequests[requestId] = text
+      return true
+    end,
+    deletePrivateRequest = function(requestId)
+      log[#log + 1] = 'delete-private ' .. requestId
+      privateRequests[requestId] = nil
+      return true
+    end,
+    verifyOutputFile = function()
+      return options.verifyOutput ~= false
     end,
     writeText = function(path, text) log[#log + 1] = 'write ' .. path; files[path] = text; return true end,
     readText = function(path) return files[path] end,
@@ -39,7 +60,11 @@ local function world(options)
       if options.exit ~= nil then return options.exit end
       if options.host ~= 'silent' then
         for path, text in pairs(files) do
-          if path:find('%.localsr%-run$') then w.request = Json.decode(text) end
+          if path:find('%.localsr%-run$') then
+            w.stub = Json.decode(text)
+            local raw = w.stub and w.stub.request_ref and privateRequests[w.stub.request_ref] or text
+            w.request = Json.decode(raw)
+          end
         end
       end
       return 0
@@ -54,12 +79,16 @@ local function world(options)
       time = time + seconds
       if not w.request then return end
       host_step = host_step + 1
+      if options.reportOverride then
+        files[w.request.result_file] = Json.encode(options.reportOverride(host_step, w.request))
+        return
+      end
       local function entries(final)
         local items = {}
         for index, file in ipairs(w.request.files) do
           local source = type(file) == 'table' and file.path or file
           local dir = type(file) == 'table' and file.output_dir or w.request.output_dir
-          local name = source:match('([^/]*)%.%w+$')
+          local name = source:match('([^/\\]*)%.%w+$')
           if final then
             if options.failSecond and index == 2 then
               items[#items + 1] = { source = source, status = 'failed', progress = 0, output = '', error = 'Out of memory', partial = false }
@@ -75,7 +104,7 @@ local function world(options)
         return items
       end
       local state = host_step == 1 and 'waiting' or (host_step == 2 and 'running' or 'finished')
-      files[w.request.result_file] = Json.encode({ version = 1, state = state, items = entries(host_step >= 3) })
+      files[w.request.result_file] = Json.encode({ version = 1, session_id = w.request.session_id, state = state, items = entries(host_step >= 3) })
     end,
     now = function() return time end,
     progress = {
@@ -296,8 +325,60 @@ test('the request, which carries the token, is deleted as soon as LocalSR has an
 end)
 
 test('a result in the extended Windows form is imported by its plain path', function()
+  local winPhotos = {
+    { name = 'IMG_0001', path = 'C:\\Photos\\IMG_0001.dng', folder = 'C:\\Photos' },
+    { name = 'IMG_0002', path = 'C:\\Photos\\IMG_0002.dng', folder = 'C:\\Photos' },
+  }
   local w = world({ verbatim = true })
-  local result = run(w)
+  local result = run(w, { photos = winPhotos })
   eq(result.imported, 2)
   eq(w.imported[1].path, 'C:\\Photos\\IMG_0001_upscaled_4x.png')
+end)
+
+test('associated run file carries only request_ref (never plugin_token) and substituted reports are refused', function()
+  -- 1. Associated .localsr-run contains ONLY request_ref; private request deleted on answer.
+  local okWorld = world()
+  local okRes = run(okWorld)
+  eq(okRes.outcome, 'finished')
+  eq(okWorld.stub, { version = 1, request_ref = REQUEST_ID })
+  eq(okWorld.stub.plugin_token, nil)
+  eq(okWorld.privateRequests[REQUEST_ID], nil)
+
+  -- 2. Wrong session_id is ignored (times out without importing).
+  local wrongSess = world({
+    reportOverride = function(_, req)
+      return {
+        version = 1,
+        session_id = 'ffffffffffffffffffffffffffffffff',
+        state = 'finished',
+        items = { { source = req.files[1].path, status = 'completed', progress = 100, output = '/Users/me/2026/IMG_0001_upscaled_4x.png', error = '', partial = false } },
+      }
+    end,
+  })
+  local resWrong = run(wrongSess)
+  eq(resWrong.outcome, 'no-answer')
+  eq(#wrongSess.imported, 0)
+
+  -- 3. Output outside approved output folder or failing verifyOutputFile is refused.
+  local escaped = world({
+    reportOverride = function(_, req)
+      return {
+        version = 1,
+        session_id = req.session_id,
+        state = 'finished',
+        items = {
+          { source = req.files[1].path, status = 'completed', progress = 100, output = '/Users/victim/secret.png', error = '', partial = false },
+          { source = req.files[2].path, status = 'completed', progress = 100, output = '/Users/me/2027/sub/IMG_0002.png', error = '', partial = false },
+        },
+      }
+    end,
+  })
+  local resEscaped = run(escaped)
+  eq(resEscaped.imported, 0)
+  eq(#escaped.imported, 0)
+
+  local badFile = world({ verifyOutput = false })
+  local resBad = run(badFile)
+  eq(resBad.imported, 0)
+  eq(#badFile.imported, 0)
 end)

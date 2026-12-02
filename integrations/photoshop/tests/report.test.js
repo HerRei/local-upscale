@@ -89,3 +89,17 @@ test('the user can stop waiting, and a newer file version ends the wait', async 
   const newer = await watchReport({ readReport: async () => JSON.stringify({ version: 9, state: 'running', items: [] }), sleep, now, isCancelled: () => false });
   assert.equal(newer.outcome, 'unsupported');
 });
+
+test('oversized, deeply nested, or >1000-item reports are rejected cleanly', () => {
+  const { parseReport, MAX_REPORT_BYTES, MAX_REPORT_DEPTH, MAX_REPORT_ITEMS } = require('../lib/report');
+  const deep = `${'['.repeat(MAX_REPORT_DEPTH + 2)}${']'.repeat(MAX_REPORT_DEPTH + 2)}`;
+  assert.equal(parseReport(deep).ok, false);
+  const big = ' '.repeat(MAX_REPORT_BYTES + 10);
+  assert.equal(parseReport(big).ok, false);
+  const tooMany = JSON.stringify({
+    version: 1,
+    state: 'running',
+    items: Array.from({ length: MAX_REPORT_ITEMS + 1 }, () => ({ source: '/a.tif', status: 'waiting' })),
+  });
+  assert.equal(parseReport(tooMany).ok, false);
+});

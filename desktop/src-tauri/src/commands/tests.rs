@@ -4565,6 +4565,7 @@ fn edit_placement_overrides_are_gated_by_engine_feature() {
         &crate::run_report::Source {
             given: photo.to_string_lossy().into_owned(),
             canonical: Some(photo.to_string_lossy().into_owned()),
+            file_id: None,
         },
         &folder,
     );
@@ -10059,7 +10060,7 @@ fn files_a_launch_gave_a_folder_are_saved_there_once_by_its_own_start_and_the_ot
     assert!(!results.exists());
     let first = launch_output_directories(&state, &input.media_ids, &input.launch_ids).unwrap();
     assert_eq!(first.len(), 1);
-    assert_eq!(first["m"], fs::canonicalize(&results).unwrap());
+    assert_eq!(first["m"].path, fs::canonicalize(&results).unwrap());
     // No grant for the session: nothing else may write there.
     assert!(state.grants.check_output_folder(&results).is_err());
     // Used once.
@@ -10180,6 +10181,7 @@ fn a_launch_start_whose_photos_all_have_their_folder_never_touches_the_saved_out
         &crate::run_report::Source {
             given: photo.clone(),
             canonical: Some(photo),
+            file_id: None,
         },
         &folder,
     );
@@ -10254,4 +10256,103 @@ fn a_request_file_adds_only_photos_that_are_regular_files() {
     )
     .unwrap();
     assert_eq!(ids.len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn ancestor_symlink_swap_blocks_deep_launch_folder_creation_without_touching_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&root.join("app"))).unwrap();
+    let photo = root.join("photo.tif");
+    fs::write(&photo, b"x").unwrap();
+    let canonical = fs::canonicalize(&photo)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    lock(&state.database)
+        .unwrap()
+        .insert_media("m", &canonical, "photo.tif", "image")
+        .unwrap();
+    let parent = root.join("session");
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir(&parent).unwrap();
+    fs::create_dir(&elsewhere).unwrap();
+    let deep = parent.join("nested").join("results");
+    state.run_outputs.register_for_test(
+        "launch-deep",
+        &crate::run_report::Source::new(&photo.to_string_lossy()),
+        &deep,
+    );
+    // Replace the approved ancestor with a symlink before Start creates `nested/results`.
+    fs::remove_dir(&parent).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &parent).unwrap();
+    let err =
+        launch_output_directories(&state, &["m".into()], &["launch-deep".into()]).unwrap_err();
+    assert!(err.to_string().contains("plain local folder"), "{err}");
+    assert!(
+        !elsewhere.join("nested").exists(),
+        "must not create missing descendants inside the swapped target"
+    );
+}
+
+#[test]
+fn untrusted_launch_request_grants_nothing_until_explicitly_approved() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&root.join("app"))).unwrap();
+    let photo = root.join("a.png");
+    fs::write(&photo, b"x").unwrap();
+    let photo_str = photo.to_string_lossy().into_owned();
+    lock(&state.pending_untrusted_requests).unwrap().insert(
+        "req-1".into(),
+        (vec![photo_str.clone()], std::time::Instant::now()),
+    );
+    // Before approval, the file is NOT granted.
+    assert!(state.grants.check_media_input(&photo).is_err());
+
+    // Approving grants and imports the photo.
+    let (_, ids) = approve_untrusted_launch_request_checked(&state, "req-1").unwrap();
+    assert_eq!(ids.len(), 1);
+    assert!(state.grants.check_media_input(&photo).is_ok());
+
+    // Reusing the same approval ID fails cleanly.
+    assert!(approve_untrusted_launch_request_checked(&state, "req-1").is_err());
+}
+
+#[test]
+fn add_request_media_rejects_unapproved_photo_for_signed_launch() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(directory.path()).unwrap();
+    let state = AppState::from_paths(AppPaths::under(&root.join("app"))).unwrap();
+    let photo_a = root.join("a.png");
+    let photo_b = root.join("b.png");
+    fs::write(&photo_a, b"a").unwrap();
+    fs::write(&photo_b, b"b").unwrap();
+    let canon_a = fs::canonicalize(&photo_a)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let canon_b = fs::canonicalize(&photo_b)
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    state.grants.grant_media_files(&[&photo_a, &photo_b]);
+    state.run_outputs.register_for_test(
+        "launch-a",
+        &crate::run_report::Source::new(&canon_a),
+        &root.join("out"),
+    );
+    // Attempting to admit photo B under launch-a is rejected even though B is granted.
+    let err = add_request_media_checked(&state, vec![canon_b], Some("launch-a")).unwrap_err();
+    assert!(err.to_string().contains("does not match"), "{err}");
+
+    // Admitting photo A succeeds and binds its media_id to launch-a.
+    let (_, ids) = add_request_media_checked(&state, vec![canon_a], Some("launch-a")).unwrap();
+    assert_eq!(ids.len(), 1);
+    let folders = launch_output_directories(&state, &ids, &["launch-a".into()]).unwrap();
+    assert_eq!(
+        folders[&ids[0]].path,
+        fs::canonicalize(root.join("out")).unwrap()
+    );
 }

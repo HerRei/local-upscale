@@ -678,3 +678,40 @@ def test_an_output_path_that_is_the_source_leaves_the_source_unchanged(tmp_path)
         _save_image(source)
     assert source.read_bytes() == before
     assert _no_temporaries(tmp_path)
+
+
+def test_publish_output_verifies_expected_dir_identity_and_refuses_swapped_symlink(tmp_path):
+    import os
+
+    from localsr.core.output_publish import publish_output
+
+    if os.name != "posix":
+        pytest.skip("POSIX directory identity check")
+    real_root = tmp_path.resolve()
+    approved = real_root / "approved"
+    elsewhere = real_root / "elsewhere"
+    approved.mkdir()
+    elsewhere.mkdir()
+    stat_approved = os.stat(approved)
+    identity = {"dev": stat_approved.st_dev, "ino": stat_approved.st_ino}
+
+    # Matching directory identity succeeds via dir_fd-anchored hardlink publication.
+    stage_ok = approved / ".stage-ok.png"
+    stage_ok.write_bytes(b"ok-bytes")
+    publish_output(stage_ok, approved / "ok.png", expected_dir_identity=identity)
+    assert (approved / "ok.png").read_bytes() == b"ok-bytes"
+    assert not stage_ok.exists()
+
+    # Swapping the approved folder for a symlink to `elsewhere` is refused cleanly.
+    other_stage = real_root / ".stage-bad.png"
+    other_stage.write_bytes(b"bad-bytes")
+    link_dir = real_root / "swapped"
+    os.symlink(elsewhere, link_dir)
+    with pytest.raises(OSError):
+        publish_output(other_stage, link_dir / "escape.png", expected_dir_identity=identity)
+    assert not (elsewhere / "escape.png").exists()
+
+    # Replacing with a different plain directory (different inode) is also refused.
+    with pytest.raises(OSError):
+        publish_output(other_stage, elsewhere / "wrong.png", expected_dir_identity=identity)
+    assert not (elsewhere / "wrong.png").exists()

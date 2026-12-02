@@ -38,34 +38,221 @@ class DiscardOnStop:
         return not keep
 
 
+def _normalize_macos_root_alias(path: Path) -> Path:
+    if sys.platform != "darwin":
+        return path
+    text = str(path)
+    for alias, real in (
+        ("/var", "/private/var"),
+        ("/tmp", "/private/tmp"),
+        ("/etc", "/private/etc"),
+    ):
+        if text == alias or text.startswith(alias + "/"):
+            return Path(real + text[len(alias) :])
+    return path
+
+
+def _open_verified_posix_dir(directory: Path) -> int:
+    """Walk `directory` component-by-component from `/` with O_DIRECTORY | O_NOFOLLOW."""
+    normalized = _normalize_macos_root_alias(directory)
+    if not normalized.is_absolute():
+        raise PermissionError("Destination folder must be absolute.")
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_DIRECTORY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+    )
+    cur_fd = os.open("/", flags)
+    try:
+        for part in normalized.parts[1:]:
+            if part in ("", "."):
+                continue
+            if part == "..":
+                raise PermissionError("Destination folder contains parent traversal.")
+            next_fd = os.open(part, flags, dir_fd=cur_fd)
+            os.close(cur_fd)
+            cur_fd = next_fd
+        return cur_fd
+    except BaseException:
+        os.close(cur_fd)
+        raise
+
+
+def _verify_windows_dir_identity(directory: Path, expected: dict[str, int]) -> None:
+    """Verify every existing ancestor and `directory` itself is a non-reparse directory matching
+    the expected `(volume_serial, file_index)` identity captured at launch start."""
+    import ctypes.wintypes as wintypes
+
+    class FILETIME(ctypes.Structure):
+        _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+    class BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("dwFileAttributes", wintypes.DWORD),
+            ("ftCreationTime", FILETIME),
+            ("ftLastAccessTime", FILETIME),
+            ("ftLastWriteTime", FILETIME),
+            ("dwVolumeSerialNumber", wintypes.DWORD),
+            ("nFileSizeHigh", wintypes.DWORD),
+            ("nFileSizeLow", wintypes.DWORD),
+            ("nNumberOfLinks", wintypes.DWORD),
+            ("nFileIndexHigh", wintypes.DWORD),
+            ("nFileIndexLow", wintypes.DWORD),
+        ]
+
+    FILE_ATTRIBUTE_DIRECTORY = 0x10
+    FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+    FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+    OPEN_EXISTING = 3
+    FILE_SHARE_ALL = 0x7
+    INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+
+    parts = directory.parts
+    if not parts:
+        raise PermissionError("Destination folder is empty.")
+    cur = Path(parts[0])
+    last_info: BY_HANDLE_FILE_INFORMATION | None = None
+    for idx, part in enumerate(parts):
+        if idx > 0:
+            if part == "..":
+                raise PermissionError("Destination folder contains parent traversal.")
+            cur = cur / part
+        handle = kernel32.CreateFileW(
+            str(cur),
+            0,
+            FILE_SHARE_ALL,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+        if handle is None or handle == INVALID_HANDLE_VALUE:
+            raise PermissionError(f"Could not verify output directory {cur}.")
+        try:
+            info = BY_HANDLE_FILE_INFORMATION()
+            if not kernel32.GetFileInformationByHandle(handle, ctypes.byref(info)):
+                raise PermissionError(f"Could not inspect output directory {cur}.")
+            if (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 or (
+                info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY
+            ) == 0:
+                raise PermissionError(
+                    f"Output directory component {cur} is a link or not a directory."
+                )
+            last_info = info
+        finally:
+            kernel32.CloseHandle(handle)
+
+    assert last_info is not None
+    actual_vol = int(last_info.dwVolumeSerialNumber)
+    actual_idx = (int(last_info.nFileIndexHigh) << 32) | int(last_info.nFileIndexLow)
+    if actual_vol != int(expected["volume_serial"]) or actual_idx != int(expected["file_index"]):
+        raise PermissionError("Output directory changed after the plugin launch was approved.")
+
+
+def _publish_posix_anchored(
+    temporary: Path,
+    destination: Path,
+    expected_dir_identity: dict[str, int],
+) -> None:
+    """Publish `temporary` into `destination.parent` using verified `dir_fd` handles only."""
+    dst_dir_fd = _open_verified_posix_dir(destination.parent)
+    src_dir_fd: int | None = None
+    try:
+        dst_stat = os.fstat(dst_dir_fd)
+        if dst_stat.st_dev != int(expected_dir_identity["dev"]) or dst_stat.st_ino != int(
+            expected_dir_identity["ino"]
+        ):
+            raise PermissionError("Output directory changed after the plugin launch was approved.")
+
+        src_dir_fd = _open_verified_posix_dir(temporary.parent)
+        src_name = temporary.name
+        dst_name = destination.name
+        if not src_name or not dst_name or "/" in dst_name or dst_name in (".", ".."):
+            raise ValueError("Invalid output filename.")
+        try:
+            os.link(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+        except FileExistsError:
+            raise OutputExistsError(destination) from None
+        except OSError:
+            # Fallback for filesystems without hard links (e.g. exFAT): use renameat2 on Linux,
+            # or exclusive O_CREAT|O_EXCL claim on dst_dir_fd + os.replace via dir_fd verification.
+            if sys.platform.startswith("linux"):
+                library = ctypes.CDLL(None, use_errno=True)
+                ctypes.set_errno(0)
+                rc = library.renameat2(
+                    src_dir_fd, os.fsencode(src_name), dst_dir_fd, os.fsencode(dst_name), 1
+                )
+                if rc == 0:
+                    return
+                code = ctypes.get_errno()
+                if code == errno.EEXIST:
+                    raise OutputExistsError(destination) from None
+            # Claim exclusively inside dst_dir_fd, then re-verify live parent before replace.
+            claim_flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+            )
+            try:
+                claim_fd = os.open(dst_name, claim_flags, 0o600, dir_fd=dst_dir_fd)
+            except FileExistsError:
+                raise OutputExistsError(destination) from None
+            try:
+                made = os.fstat(claim_fd)
+            finally:
+                os.close(claim_fd)
+            try:
+                os.replace(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+            except BaseException:
+                try:
+                    now = os.stat(dst_name, dir_fd=dst_dir_fd, follow_symlinks=False)
+                    if (now.st_ino, now.st_dev) == (made.st_ino, made.st_dev) and now.st_size == 0:
+                        os.unlink(dst_name, dir_fd=dst_dir_fd)
+                except OSError:
+                    pass
+                raise
+            return
+        try:
+            os.unlink(src_name, dir_fd=src_dir_fd)
+        except OSError:
+            pass
+    finally:
+        if src_dir_fd is not None:
+            os.close(src_dir_fd)
+        os.close(dst_dir_fd)
+
+
 def publish_output(
     temporary: str | os.PathLike,
     destination: str | os.PathLike,
     cancel_event: threading.Event | None = None,
+    *,
+    expected_dir_identity: dict[str, int] | None = None,
 ) -> None:
     """Give a finished temporary file its final name, failing if that name is taken.
 
-    The temporary lies in the destination's own folder, so no step copies bytes.
-    Each step refuses an existing name and leaves that file untouched:
-
-    1. A hard link (APFS, NTFS, ext4) is atomic; the temporary is removed afterwards.
-    2. Where the file system has no hard links (exFAT/FAT sticks, some network
-       shares), an atomic rename that refuses to replace: ``os.rename`` on
-       Windows, ``renameat2`` on Linux, ``renamex_np`` on macOS. The final name
-       is either absent or complete.
-    3. Where that is not available either, the name is claimed with an empty
-       file and the temporary is renamed over it. The final name never holds
-       partial content, but if the process dies between the two operations it
-       holds an empty file while the complete result stays in the temporary.
-
-    Raises ``OutputExistsError`` when the name is taken. The temporary stays in
-    place for the caller to remove on any failure. On POSIX the result gets the mode
-    a new file gets (``_give_new_file_mode``), not the temporary's private one.
+    When ``expected_dir_identity`` is provided (plugin launch outputs), verifies the
+    destination folder component-by-component without following links against that identity and
+    publishes through verified directory handles on POSIX so an ancestor swap cannot redirect
+    the result.
     """
     temporary, destination = Path(temporary), Path(destination)
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Cancelled before the output was saved.")
     _give_new_file_mode(temporary)
+    if expected_dir_identity is not None:
+        if os.name == "posix":
+            _publish_posix_anchored(temporary, destination, expected_dir_identity)
+            return
+        if sys.platform == "win32":
+            _verify_windows_dir_identity(destination.parent, expected_dir_identity)
     try:
         os.link(temporary, destination)
     except FileExistsError:

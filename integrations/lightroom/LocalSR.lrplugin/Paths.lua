@@ -85,17 +85,45 @@ function Paths.requestPathProblem(path)
 end
 
 --- Windows paths compare without regard to case or slash style; others compare exactly
---- (apart from doubled slashes).
+--- (apart from doubled or trailing slashes).
 function Paths.same(a, b)
   local function normalise(path)
     path = Paths.plain(path)
     local slashed = path:gsub('\\', '/'):gsub('/+', '/')
+    if #slashed > 1 and not slashed:match('^%a:/$') then
+      slashed = slashed:gsub('/+$', '')
+    end
     if Paths.isWindowsPath(path) then
       return slashed:lower()
     end
     return slashed
   end
   return normalise(a) == normalise(b)
+end
+
+--- True when `filePath` is a direct plain child (single filename, no `..`, no subfolder) of `folder`.
+function Paths.isDirectChild(folder, filePath)
+  if not Paths.isAbsolute(folder) or not Paths.isAbsolute(filePath) then
+    return false
+  end
+  if Paths.requestPathProblem(filePath) ~= nil then
+    return false
+  end
+  local plain = Paths.plain(filePath):gsub('\\', '/')
+  if plain:sub(-1) == '/' then
+    return false
+  end
+  for segment in plain:gmatch('[^/]+') do
+    if segment == '.' or segment == '..' then
+      return false
+    end
+  end
+  local parent = Paths.folderOf(plain)
+  local leaf = Paths.leafName(plain)
+  if not parent or parent == '' or not leaf or leaf == '' then
+    return false
+  end
+  return Paths.same(parent, folder)
 end
 
 --- A name that is safe on both systems.
@@ -132,6 +160,9 @@ function Paths.quote(path, platform)
     end
     if path:find('%', 1, true) then
       return nil, 'The path contains a percent sign, which Windows would expand.'
+    end
+    if path:find('!', 1, true) then
+      return nil, 'The path contains an exclamation mark, which Windows would expand.'
     end
     return '"' .. path .. '"'
   end

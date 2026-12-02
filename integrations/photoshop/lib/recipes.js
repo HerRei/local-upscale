@@ -29,11 +29,16 @@ function settingsPath(platform, home, localAppData) {
 }
 
 /**
- * Where LocalSR keeps the token that the plugin copies into its run files (LocalSR makes it
+ * Where LocalSR keeps the token that the plugin copies into its private requests (LocalSR makes it
  * the first time it starts; docs/design/adobe-plugins.md, "Security").
  */
 function tokenPath(platform, home, localAppData) {
   return inProfile(platform, home, localAppData, 'plugin-token');
+}
+
+/** Private directory in LocalSR's profile holding one-use authenticated plugin requests. */
+function requestsDir(platform, home, localAppData) {
+  return inProfile(platform, home, localAppData, 'plugin-requests');
 }
 
 /** The names of the saved recipes, in LocalSR's order. Anything unreadable gives none. */
@@ -64,4 +69,4 @@ function choiceList(names) {
   ];
 }
 
-module.exports = { settingsPath, tokenPath, recipeNames, choiceList };
+module.exports = { profileFolder, settingsPath, tokenPath, requestsDir, recipeNames, choiceList };

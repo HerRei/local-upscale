@@ -55,6 +55,7 @@ mod tray;
 mod types;
 mod update_storage;
 mod updates;
+mod verified_dir;
 mod video_preview;
 mod worker;
 
@@ -430,6 +431,8 @@ fn build_application(
             model_speeds::model_speeds,
             commands::take_launch_intents,
             commands::add_request_media,
+            commands::approve_untrusted_launch_request,
+            commands::dismiss_untrusted_launch_request,
             commands::scan_media_folder,
             commands::add_media,
             commands::choose_media_files,
@@ -607,19 +610,50 @@ fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str, policy: &LaunchPolicy
     launch::parse_os_arguments(arguments, Path::new(cwd), policy)
 }
 
-/// Grant a launch's files and set up its output folders and result file. A run file's files
-/// are granted one by one, never as a folder, even if one has become a folder since.
+/// Grant a launch's files and set up its output folders and result file.
+///
+/// - Unsigned `.localsr-run` files (`intent.untrusted_run_file`) grant NOTHING and perform ZERO
+///   filesystem I/O here; their candidate paths wait under `untrusted_request_id` until the user
+///   explicitly approves them via `approve_untrusted_launch_request`.
+/// - Trusted run files resolve sources once inside `run_report::handle_launch` (freezing
+///   canonical paths into `intent.files`) BEFORE granting those exact files one by one (never as
+///   a folder, and granting nothing if the request was refused).
 fn accept_launch_intent(
     state: &Arc<AppState>,
     mut intent: LaunchIntent,
     policy: &LaunchPolicy,
 ) -> LaunchIntent {
+    if intent.untrusted_run_file {
+        if let Some(request_id) = intent.untrusted_request_id.clone() {
+            if let Ok(mut pending) = state.pending_untrusted_requests.lock() {
+                let limit = std::time::Duration::from_secs(30 * 60);
+                pending.retain(|_, (_, at)| at.elapsed() < limit);
+                if pending.len() >= 64 {
+                    if let Some(oldest) = pending
+                        .iter()
+                        .min_by_key(|(_, (_, at))| *at)
+                        .map(|(k, _)| k.clone())
+                    {
+                        pending.remove(&oldest);
+                    }
+                }
+                pending.insert(
+                    request_id,
+                    (intent.files.clone(), std::time::Instant::now()),
+                );
+            }
+        }
+        return intent;
+    }
     if intent.from_request_file {
-        state.grants.grant_media_files(&intent.files);
+        run_report::handle_launch(state, &mut intent, policy);
+        if intent.refused.is_none() {
+            state.grants.grant_media_files(&intent.files);
+        }
     } else {
         state.grants.grant_launch_files(&intent.files);
+        run_report::handle_launch(state, &mut intent, policy);
     }
-    run_report::handle_launch(state, &mut intent, policy);
     intent
 }
 

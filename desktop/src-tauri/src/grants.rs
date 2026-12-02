@@ -569,6 +569,70 @@ pub fn is_local(text: &str) -> bool {
     remote_prefix(text).is_none()
 }
 
+/// True for a local path on a non-network volume, checked without touching the target path:
+/// rejects UNC shares, device prefixes, and (on Windows) mapped network drives (`DRIVE_REMOTE`),
+/// unknown drives (`DRIVE_UNKNOWN`), or missing drive roots (`DRIVE_NO_ROOT_DIR`).
+pub fn is_local_volume(path: &Path) -> bool {
+    let Some(text) = path.to_str() else {
+        return false;
+    };
+    if !is_local(text) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        windows_drive_kind(text).is_some_and(|kind| matches!(kind, 2 | 3 | 5 | 6))
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// True unless the path text names a UNC share, device, or (on Windows) a mapped network drive
+/// (`DRIVE_REMOTE`). Suitable for text-level policy checks where an unmounted local drive letter
+/// need not exist yet.
+pub fn is_not_remote_drive(path: &Path) -> bool {
+    let Some(text) = path.to_str() else {
+        return false;
+    };
+    if !is_local(text) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        const DRIVE_REMOTE: u32 = 4;
+        windows_drive_kind(text) != Some(DRIVE_REMOTE)
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+#[cfg(windows)]
+fn windows_drive_kind(text: &str) -> Option<u32> {
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(lp_root_path_name: *const u16) -> u32;
+    }
+
+    let rest = text.strip_prefix(r"\\?\").unwrap_or(text);
+    let bytes = rest.as_bytes();
+    if bytes.len() < 2 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' {
+        return None;
+    }
+    let root = format!("{}:\\", (bytes[0] as char).to_ascii_uppercase());
+    let wide: Vec<u16> = std::ffi::OsStr::new(&root)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: `wide` is a NUL-terminated UTF-16 drive root string.
+    Some(unsafe { GetDriveTypeW(wide.as_ptr()) })
+}
+
 /// True for a local path, or one on the same share as one of `roots`; never for a
 /// device path. Read from the text alone, so nothing reaches the filesystem.
 pub fn local_or_on_share_of<I: IntoIterator<Item = String>>(text: &str, roots: I) -> bool {

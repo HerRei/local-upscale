@@ -830,6 +830,7 @@ class ImageManager:
         temporary_directory: str | os.PathLike | None = None,
         cancel_event: threading.Event | None = None,
         output_bit_depth: int = 8,
+        expected_dir_identity: dict[str, int] | None = None,
     ):
         """
         Saves the memory-mapped numpy array to the final destination.
@@ -853,6 +854,7 @@ class ImageManager:
             output_scale=output_scale,
             temporary_directory=temporary_directory,
             cancel_event=cancel_event,
+            expected_dir_identity=expected_dir_identity,
             **({"output_bit_depth": output_bit_depth} if output_bit_depth != 8 else {}),
         )
 
@@ -888,6 +890,7 @@ class ImageManager:
         temporary_directory: str | os.PathLike | None = None,
         cancel_event: threading.Event | None = None,
         output_bit_depth: int = 8,
+        expected_dir_identity: dict[str, int] | None = None,
     ):
         require_output_bit_depth(format, output_bit_depth)
         final_scale = scale if output_scale is None else int(output_scale)
@@ -907,6 +910,7 @@ class ImageManager:
                 final_scale=final_scale,
                 temporary_directory=temporary_directory,
                 cancel_event=cancel_event,
+                expected_dir_identity=expected_dir_identity,
             )
             return
 
@@ -980,7 +984,11 @@ class ImageManager:
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
-            publish_output(tmp_path, destination)
+            publish_output(
+                tmp_path,
+                destination,
+                expected_dir_identity=expected_dir_identity,
+            )
         except Exception:
             try:
                 tmp_path.unlink()
@@ -1003,6 +1011,7 @@ class ImageManager:
         final_scale: int,
         temporary_directory: str | os.PathLike | None,
         cancel_event: threading.Event | None,
+        expected_dir_identity: dict[str, int] | None = None,
     ) -> None:
         _, height, width = writer_mmap.shape
         target_w, target_h = (
@@ -1065,7 +1074,11 @@ class ImageManager:
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
-            publish_output(tmp_path, destination)
+            publish_output(
+                tmp_path,
+                destination,
+                expected_dir_identity=expected_dir_identity,
+            )
         except Exception:
             try:
                 tmp_path.unlink()

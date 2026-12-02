@@ -3,24 +3,72 @@
 
 const STATES = ['waiting', 'running', 'finished'];
 const ITEM_STATUSES = ['waiting', 'queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'];
+const MAX_REPORT_BYTES = 4 * 1024 * 1024;
+const MAX_REPORT_ITEMS = 1000;
+const MAX_REPORT_DEPTH = 32;
 
-/** `{ok: true, report}` or `{ok: false, error}`; an unfinished write reads as not ok. */
+/** Fast pre-parse nesting scan so deeply nested JSON never overflows the parser stack. */
+function exceedsJsonDepth(text, maxDepth) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text.charCodeAt(index);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === 92 /* \ */) {
+        escaped = true;
+      } else if (ch === 34 /* " */) {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === 34 /* " */) {
+      inString = true;
+    } else if (ch === 123 /* { */ || ch === 91 /* [ */) {
+      depth += 1;
+      if (depth > maxDepth) return true;
+    } else if (ch === 125 /* } */ || ch === 93 /* ] */) {
+      if (depth > 0) depth -= 1;
+    }
+  }
+  return false;
+}
+
+/** `{ok: true, report}` or `{ok: false, error}`; an unfinished or oversized write reads as not ok. */
 function parseReport(text) {
+  if (typeof text !== 'string') return { ok: false, error: 'The result file is empty.' };
+  const byteLength =
+    typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function'
+      ? Buffer.byteLength(text, 'utf8')
+      : text.length * 3;
+  if (byteLength > MAX_REPORT_BYTES) {
+    return { ok: false, error: 'The result file is too large.' };
+  }
+  if (exceedsJsonDepth(text, MAX_REPORT_DEPTH)) {
+    return { ok: false, error: 'The result file is nested too deeply.' };
+  }
   let report;
   try {
     report = JSON.parse(text);
   } catch {
     return { ok: false, error: 'The result file is not complete JSON yet.' };
   }
-  if (!report || typeof report !== 'object') return { ok: false, error: 'The result file is empty.' };
+  if (!report || typeof report !== 'object' || Array.isArray(report)) {
+    return { ok: false, error: 'The result file is empty.' };
+  }
   if (report.version !== 1) {
     return { ok: false, error: `The result file has version ${report.version}; this plugin reads version 1.`, unsupported: true };
   }
-  if (!STATES.includes(report.state) || !Array.isArray(report.items)) {
+  if (report.session_id !== undefined && typeof report.session_id !== 'string') {
+    return { ok: false, error: 'The result file has an unexpected shape.' };
+  }
+  if (!STATES.includes(report.state) || !Array.isArray(report.items) || report.items.length > MAX_REPORT_ITEMS) {
     return { ok: false, error: 'The result file has an unexpected shape.' };
   }
   for (const item of report.items) {
-    if (!item || typeof item.source !== 'string' || !ITEM_STATUSES.includes(item.status)) {
+    if (!item || typeof item !== 'object' || typeof item.source !== 'string' || !ITEM_STATUSES.includes(item.status)) {
       return { ok: false, error: 'The result file has an unexpected shape.' };
     }
   }
@@ -73,7 +121,16 @@ function problems(report) {
  * goes on); `no-answer` (no file within `ackTimeoutMs`: LocalSR did not start or did not
  * accept the request); `unsupported` (a newer file version).
  */
-async function watchReport({ readReport, sleep, now, isCancelled, onUpdate, ackTimeoutMs = 180000, pollMs = 1000 }) {
+async function watchReport({
+  readReport,
+  sleep,
+  now,
+  isCancelled,
+  onUpdate,
+  expectedSessionId,
+  ackTimeoutMs = 180000,
+  pollMs = 1000,
+}) {
   const started = now();
   let last = null;
   for (;;) {
@@ -82,9 +139,11 @@ async function watchReport({ readReport, sleep, now, isCancelled, onUpdate, ackT
     if (text !== null && text !== undefined) {
       const parsed = parseReport(text);
       if (parsed.ok) {
-        last = parsed.report;
-        if (onUpdate) onUpdate(parsed.report);
-        if (parsed.report.state === 'finished') return { outcome: 'finished', report: parsed.report };
+        if (!expectedSessionId || parsed.report.session_id === expectedSessionId) {
+          last = parsed.report;
+          if (onUpdate) onUpdate(parsed.report);
+          if (parsed.report.state === 'finished') return { outcome: 'finished', report: parsed.report };
+        }
       } else if (parsed.unsupported) {
         return { outcome: 'unsupported', report: null, error: parsed.error };
       }
@@ -94,4 +153,13 @@ async function watchReport({ readReport, sleep, now, isCancelled, onUpdate, ackT
   }
 }
 
-module.exports = { parseReport, summarize, usableResults, problems, watchReport };
+module.exports = {
+  parseReport,
+  summarize,
+  usableResults,
+  problems,
+  watchReport,
+  MAX_REPORT_BYTES,
+  MAX_REPORT_ITEMS,
+  MAX_REPORT_DEPTH,
+};

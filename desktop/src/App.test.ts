@@ -105,7 +105,9 @@ const api = vi.hoisted(() => ({
   chooseCustomModel: vi.fn(async () => null),
   checkpointConsent: vi.fn(async (_path: string, _allow?: boolean) => false),
   addMedia: vi.fn(async (_paths: string[], _replace: boolean): Promise<string[]> => []),
-  addRequestMedia: vi.fn(async (_paths: string[]): Promise<string[]> => []),
+  addRequestMedia: vi.fn(async (_paths: string[], _launchId?: string): Promise<string[]> => []),
+  approveUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<string[]> => []),
+  dismissUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<void> => undefined),
   selectMedia: vi.fn(async (_id: string): Promise<void> => undefined),
   getRepairStrokes: vi.fn(async (_id: string): Promise<RepairStroke[]> => []),
   setRepairStrokes: vi.fn(
@@ -1329,6 +1331,8 @@ beforeEach(() => {
   api.isTauri.mockReturnValue(true);
   api.addMedia.mockResolvedValue([]);
   api.addRequestMedia.mockReset().mockResolvedValue([]);
+  api.approveUntrustedLaunchRequest.mockReset().mockResolvedValue([]);
+  api.dismissUntrustedLaunchRequest.mockReset().mockResolvedValue(undefined);
   api.selectMedia.mockResolvedValue(undefined);
   api.saveSettings.mockResolvedValue(undefined);
   api.checkpointConsent.mockReset().mockResolvedValue(false);
@@ -2630,6 +2634,72 @@ describe('LocalSR desktop interface', () => {
       await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1), { timeout: 3_000 });
       expect(api.startEdit).toHaveBeenCalledWith(
         expect.objectContaining({ media_ids: ['plugin-photo'], launch_ids: ['L-edit'] }),
+      );
+    });
+
+    it('keeps each staged Edit recipe prompt isolated when two launches arrive back-to-back', async () => {
+      const firstRecipe = colourise();
+      const secondRecipe: Recipe = {
+        ...colourise(),
+        id: 'recipe-brighten',
+        name: 'Brighten daylight',
+        edit_prompt: 'Brighten shadows gently in warm daylight',
+      };
+      const current = editHost([firstRecipe, secondRecipe]);
+      api.bootstrap.mockResolvedValue(structuredClone(current));
+      api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+      api.addRequestMedia.mockImplementation(async (paths: string[]) =>
+        paths.map((path) => {
+          const id = path.split('/').at(-1)!.replace('.tif', '');
+          current.media.push(image(id));
+          return id;
+        }),
+      );
+      api.selectMedia.mockImplementation(async (id: string) => {
+        current.media.forEach((item) => (item.selected = item.id === id));
+      });
+      api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+        current.settings = structuredClone(settings);
+      });
+      api.takeLaunchIntents
+        .mockResolvedValueOnce([
+          {
+            files: ['/tmp/first.tif'],
+            preset: null,
+            recipe: 'Colourise prints',
+            auto_start: true,
+            from_request_file: true,
+            launch_id: 'L-edit-1',
+          },
+          {
+            files: ['/tmp/second.tif'],
+            preset: null,
+            recipe: 'Brighten daylight',
+            auto_start: true,
+            from_request_file: true,
+            launch_id: 'L-edit-2',
+          },
+        ])
+        .mockResolvedValueOnce([]);
+
+      render(App);
+
+      await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+      expect(api.startEdit).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          media_ids: ['first'],
+          launch_ids: ['L-edit-1'],
+          prompt: firstRecipe.edit_prompt,
+        }),
+      );
+      expect(api.startEdit).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          media_ids: ['second'],
+          launch_ids: ['L-edit-2'],
+          prompt: secondRecipe.edit_prompt,
+        }),
       );
     });
 
@@ -4943,14 +5013,14 @@ describe('LocalSR desktop interface', () => {
     render(App);
 
     await waitFor(() =>
-      expect(api.addRequestMedia).toHaveBeenCalledWith(['/private/from-plugin.png']),
+      expect(api.addRequestMedia).toHaveBeenCalledWith(['/private/from-plugin.png'], undefined),
     );
     expect(api.addMedia).not.toHaveBeenCalled();
   });
 
-  it('shows the unsigned notice even when selecting the added file fails', async () => {
+  it('asks for explicit approval before adding files from an unsigned request file, and dismisses on cancel', async () => {
+    const user = userEvent.setup();
     upscaleHost();
-    api.selectMedia.mockRejectedValue('the item is gone');
     api.takeLaunchIntents
       .mockResolvedValueOnce([
         {
@@ -4959,6 +5029,7 @@ describe('LocalSR desktop interface', () => {
           recipe: null,
           auto_start: false,
           untrusted_run_file: true,
+          untrusted_request_id: 'untrusted-1',
           from_request_file: true,
         },
       ])
@@ -4966,8 +5037,20 @@ describe('LocalSR desktop interface', () => {
 
     render(App);
 
-    expect(await screen.findByText(/so only its files were added/)).toBeTruthy();
-    expect(screen.queryByText('Could not open requested media')).toBeNull();
+    expect(await screen.findByText('Add photos from external request file?')).toBeTruthy();
+    expect(screen.getByText(/\/private\/downloaded\.png/)).toBeTruthy();
+    // Nothing was granted, added, probed, or selected before explicit consent.
+    expect(api.addRequestMedia).not.toHaveBeenCalled();
+    expect(api.addMedia).not.toHaveBeenCalled();
+    expect(api.approveUntrustedLaunchRequest).not.toHaveBeenCalled();
+    expect(api.selectMedia).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() =>
+      expect(api.dismissUntrustedLaunchRequest).toHaveBeenCalledWith('untrusted-1'),
+    );
+    expect(api.approveUntrustedLaunchRequest).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
   });
 
   it('says why a plugin request was refused, and adds nothing', async () => {
@@ -5049,19 +5132,20 @@ describe('LocalSR desktop interface', () => {
     expect(api.startJobs).not.toHaveBeenCalled();
   });
 
-  it('says a request file had no plugin token even when its files could not be added', async () => {
+  it('explains when an unsigned request file has no eligible photos without probing disk', async () => {
     const current = readySnapshot();
     api.bootstrap.mockResolvedValue(structuredClone(current));
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
-    api.addMedia.mockRejectedValue('wait for the current queue to finish');
     api.takeLaunchIntents
       .mockResolvedValueOnce([
         {
-          files: ['/private/downloaded.png'],
+          files: [],
           preset: null,
           recipe: null,
           auto_start: false,
           untrusted_run_file: true,
+          untrusted_request_id: null,
+          from_request_file: true,
         },
       ])
       .mockResolvedValueOnce([]);
@@ -5070,28 +5154,23 @@ describe('LocalSR desktop interface', () => {
 
     expect(
       await screen.findByText(
-        /does not carry LocalSR’s plugin token, so nothing was started\. Its files could not be added: wait for the current queue/,
+        /does not carry LocalSR’s plugin token, and lists no eligible local photos/,
       ),
     ).toBeTruthy();
-    expect(screen.queryByText('Could not open requested media')).toBeNull();
+    expect(api.addMedia).not.toHaveBeenCalled();
+    expect(api.addRequestMedia).not.toHaveBeenCalled();
+    expect(api.approveUntrustedLaunchRequest).not.toHaveBeenCalled();
   });
 
-  it('says so when a request file without the plugin token only added its files', async () => {
+  it('adds unsigned request files only after the user explicitly clicks Add photo', async () => {
+    const user = userEvent.setup();
     const current = readySnapshot();
     current.settings.task = 'upscale';
     api.bootstrap.mockResolvedValue(structuredClone(current));
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
-    api.addMedia.mockImplementation(async (paths: string[]) => {
-      for (const path of paths) {
-        const id = path.split('/').at(-1)!.replace('.png', '');
-        current.media.push(image(id, current.media.length === 0));
-      }
-      return paths.map((path) =>
-        path
-          .split('/')
-          .at(-1)!
-          .replace(/\.(png|mp4)$/, ''),
-      );
+    api.approveUntrustedLaunchRequest.mockImplementation(async () => {
+      current.media.push(image('downloaded', true));
+      return ['downloaded'];
     });
     api.takeLaunchIntents
       .mockResolvedValueOnce([
@@ -5101,6 +5180,8 @@ describe('LocalSR desktop interface', () => {
           recipe: null,
           auto_start: false,
           untrusted_run_file: true,
+          untrusted_request_id: 'untrusted-2',
+          from_request_file: true,
         },
       ])
       .mockResolvedValueOnce([]);
@@ -5108,7 +5189,14 @@ describe('LocalSR desktop interface', () => {
     render(App);
 
     expect(await screen.findByText(/does not carry LocalSR’s plugin token/)).toBeTruthy();
-    expect(api.addMedia).toHaveBeenCalledWith(['/private/downloaded.png'], false);
+    expect(api.approveUntrustedLaunchRequest).not.toHaveBeenCalled();
+    expect(api.addMedia).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Add photo' }));
+    await waitFor(() =>
+      expect(api.approveUntrustedLaunchRequest).toHaveBeenCalledWith('untrusted-2'),
+    );
+    expect(api.selectMedia).toHaveBeenCalledWith('downloaded');
     expect(api.startJobs).not.toHaveBeenCalled();
   });
 

@@ -146,8 +146,45 @@ impl Cancellation {
         {
             let output = PathBuf::from(output);
             if let Some(parent) = output.parent() {
-                let scratch = parent.join(format!(".localsr-job-{}", Uuid::new_v4()));
-                fs::create_dir(&scratch)?;
+                let scratch_name = format!(".localsr-job-{}", Uuid::new_v4());
+                let scratch = if let Some(expected_val) = data.get("expected_output_dir_identity") {
+                    if !expected_val.is_null() {
+                        let expected_id: crate::verified_dir::FileIdentity =
+                            serde_json::from_value(expected_val.clone()).map_err(|_| {
+                                crate::error::AppError::Validation(
+                                    "Invalid expected output folder identity.".into(),
+                                )
+                            })?;
+                        // Walk `parent` without following symlinks/junctions, verify its live
+                        // filesystem identity matches the approved launch folder, and create the
+                        // scratch child directly inside that verified handle.
+                        let parent_handle = crate::verified_dir::VerifiedDirHandle::open_existing(
+                            parent,
+                        )
+                        .map_err(|_| {
+                            crate::error::AppError::Validation(format!(
+                                "The output folder {} is no longer a plain local directory.",
+                                parent.display()
+                            ))
+                        })?;
+                        if parent_handle.identity() != expected_id {
+                            return Err(crate::error::AppError::Validation(format!(
+                                "The output folder {} changed after this plugin launch was accepted.",
+                                parent.display()
+                            )));
+                        }
+                        let created = parent_handle.create_subdir(&scratch_name, 0o700)?;
+                        created.path().to_path_buf()
+                    } else {
+                        let scratch = parent.join(&scratch_name);
+                        fs::create_dir(&scratch)?;
+                        scratch
+                    }
+                } else {
+                    let scratch = parent.join(&scratch_name);
+                    fs::create_dir(&scratch)?;
+                    scratch
+                };
                 if video {
                     data["temporary_directory"] = scratch.to_string_lossy().into_owned().into();
                 } else {

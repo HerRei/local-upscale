@@ -33,10 +33,15 @@ function Recipes.settingsPath(platform, home, localAppData)
   return inProfile(platform, home, localAppData, 'settings.json')
 end
 
---- Where LocalSR keeps the token that the plug-in copies into its run files (LocalSR makes
+--- Where LocalSR keeps the token that the plug-in copies into its private requests (LocalSR makes
 --- it the first time it starts; docs/design/adobe-plugins.md, "Security").
 function Recipes.tokenPath(platform, home, localAppData)
   return inProfile(platform, home, localAppData, 'plugin-token')
+end
+
+--- Private directory in LocalSR's profile holding one-use authenticated plug-in requests.
+function Recipes.requestsDir(platform, home, localAppData)
+  return inProfile(platform, home, localAppData, 'plugin-requests')
 end
 
 --- The names of the saved recipes, in LocalSR's order, once each; only names LocalSR can

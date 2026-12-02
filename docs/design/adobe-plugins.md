@@ -182,9 +182,11 @@ job; `partial` marks a stopped job that kept only what it had finished. The host
 file's job by the file's canonical path and ignores jobs queued before the launch
 (`Database::newest_jobs_since`). A directory in the file list is not tracked.
 
-The file is replaced whole: a new file with a random name beside it (created only if nothing is
-there, never through a link, readable only by the user on macOS and Linux) is renamed over it.
-A result file name that is a link, a folder or anything but a plain file is refused. A caller
+The file is first published exclusively inside a verified non-symlink parent directory handle
+(refusing to overwrite any pre-existing file at the target path or follow a temp-dir symlink),
+and subsequent updates verify the live file still matches the launch's owned `FileIdentity`
+before replacing it atomically. When the request carries a `session_id`, every report echoes it
+so Adobe plugins ignore substituted reports. A result file name that is a link, a folder or anything but a plain file is refused. A caller
 that finds no file within three minutes treats LocalSR as not having taken the request. After the file exists
 there is no deadline; the user stops waiting, and LocalSR keeps working. A launch whose files
 never start (an error dialog in LocalSR, a busy file) leaves the state at `waiting`; the host
@@ -214,25 +216,37 @@ and copy it into each run file as `plugin_token`. The host compares it in consta
 makes a token (its data folder can be prepared by someone else, and the plugins do not look
 there); it accepts the account's token when an installed LocalSR made one.
 
-The plugins write the run file into a session folder of their own in the user's temporary
-folder (Lightroom sets it to 0700 on macOS; UXP's temporary folder is the plugin's own) and
-delete it as soon as LocalSR's progress file appears, and on every other way out of the wait
-(LocalSR could not be opened, no answer, stopped, a newer file version), so the token does not
-stay on disk in a request.
+The plugins do not place `plugin_token` in the `.localsr-run` file handed to the OS file
+association (so another application registered as the default handler never receives the
+credential). Instead, each plugin writes the full authenticated request — including
+`plugin_token` and a random per-session `session_id` — into private profile storage
+(`LocalSR/next/plugin-requests/<32-hex>.json`, `0700`/`0600` on macOS and Linux) and passes
+only a one-use reference stub (`{"version": 1, "request_ref": "<32-hex>"}`) in a CSPRNG,
+exclusively created session folder (`mkdir -m 700` on macOS, `cmd /V:OFF /C mkdir` on Windows).
+The host reads and immediately unlinks the private request on first consumption through a
+verified directory handle; the plugins also remove both files on launch failure, acknowledgement,
+or stale cleanup (>10 minutes). An unsigned `.localsr-run` performs zero target filesystem I/O,
+grants nothing, and asks the user for explicit approval before adding any local photo paths.
+Both plugins verify `session_id`, match `source` against exported inputs, enforce direct-child
+regular non-symlink outputs inside the approved destination folder, and cap report size (4 MiB),
+items (1000), and JSON nesting depth (32).
 
 **One request per file.** Each run file is a request of its own: it is never merged with the
 other files of a command line or of a macOS open event, or with another run file. Its caps
-apply to it alone. Its output folders are kept by launch and photo (`RunOutputs`), so two
-requests that name the same photo keep their own folders, and its progress file reports only
-the jobs its own start admitted (by job id, `RunJobs`), never a later job for the same photo.
-The window handles each request on its own: one that fails (a file that cannot be added, a
-recipe that is gone) does not drop or stop another. Requests start one after the other, each
-with its own photos and the settings it asked for, restored before its start if a later
-request changed them; a request waits until the work before it has ended. The window starts a
-request's photos by the media ids the host returns for them, never by comparing the paths it
-sent with the canonical paths the list keeps (on Windows `\\?\C:\…`), and a request none of
-whose files could be added starts nothing (never what is selected). An Edit start goes through
-the same launch-id check as any other.
+apply to it alone. At intake the host freezes each signed request's canonical source paths and
+`FileIdentity`, binds admitted `media_id`s directly to their approved source and destination in
+`RunOutputs` (rejecting any source swap or lost explicit override instead of falling back to the
+user's saved destination), creates launch output folders and job scratch directories through
+non-symlink `VerifiedDirHandle` walks, and passes the verified directory identity to the worker
+for output publication. Its progress file reports only the jobs its own start admitted (by job id,
+`RunJobs`), never a later job for the same photo. The window handles each request on its own: one
+that fails (a file that cannot be added, a recipe that is gone) does not drop or stop another.
+Requests start one after the other, each with its own photos, settings, and captured `editPrompt`
+restored and passed through Start so concurrent Edit recipes never cross prompts; a request waits
+until the work before it has ended. The window starts a request's photos by the media ids the host
+returns for them, never by comparing the paths it sent with the canonical paths the list keeps
+(on Windows `\\?\C:\…`), and a request none of whose files could be added starts nothing (never
+what is selected). An Edit start goes through the same launch-id check as any other.
 
 - **With the token** a run file is a request from a program running as the user: it may set
   `auto_start`, a preset or recipe, output folders and a result file, within the limits below.

@@ -248,6 +248,8 @@ pub struct ImageJobRequest {
     pub scratch_directory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_temporary_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_output_dir_identity: Option<crate::verified_dir::FileIdentity>,
     pub output_format: OutputFormat,
     #[serde(
         default = "default_output_bit_depth",
@@ -474,6 +476,8 @@ pub struct EditJobRequest {
     pub scratch_directory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_temporary_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_output_dir_identity: Option<crate::verified_dir::FileIdentity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

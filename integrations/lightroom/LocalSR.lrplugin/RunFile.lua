@@ -11,6 +11,14 @@ RunFile.MAX_RECIPE_NAME = 60
 RunFile.MAX_FILES = 1000
 RunFile.MAX_FOLDERS = 100
 
+--- True for a 32-character lowercase hex identifier (session_id or request_ref).
+function RunFile.isValidId(value)
+  if type(value) ~= 'string' or #value ~= 32 then
+    return false
+  end
+  return value:match('^[0-9a-f]+$') ~= nil
+end
+
 --- The token in the text of LocalSR's token file, or nil when it is not one.
 function RunFile.parseToken(text)
   if type(text) ~= 'string' then
@@ -53,6 +61,9 @@ function RunFile.build(options)
   if RunFile.parseToken(options.token) == nil then
     error('LocalSR\'s plug-in token is missing.', 0)
   end
+  if options.sessionId ~= nil and not RunFile.isValidId(options.sessionId) then
+    error('The session identifier is invalid.', 0)
+  end
   local files = options.files
   if type(files) ~= 'table' or #files == 0 then
     error('There is nothing to process.', 0)
@@ -75,6 +86,9 @@ function RunFile.build(options)
     error('LocalSR saves results in up to ' .. RunFile.MAX_FOLDERS .. ' folders at a time. Select photos from fewer folders.', 0)
   end
   local result = { version = 1, plugin_token = options.token, auto_start = options.autoStart ~= false, files = {} }
+  if options.sessionId ~= nil then
+    result.session_id = options.sessionId
+  end
   for index, file in ipairs(files) do
     if not Paths.isAbsolute(file.path) then
       error('Not an absolute path: ' .. tostring(file.path), 0)
@@ -116,6 +130,15 @@ function RunFile.build(options)
   result.preset = preset
   result.recipe = recipe
   return result
+end
+
+--- The table of the `.localsr-run` file handed to the OS file association: carries ONLY a
+--- one-use private reference id, never `plugin_token`.
+function RunFile.buildReferenceStub(requestId)
+  if not RunFile.isValidId(requestId) then
+    error('The request reference identifier is invalid.', 0)
+  end
+  return { version = 1, request_ref = requestId }
 end
 
 function RunFile.serialize(request)

@@ -332,6 +332,7 @@ def save_output(
         output_scale=int(data.get("output_scale") or info.scale),
         temporary_directory=data.get("output_temporary_directory"),
         cancel_event=cancel_event,
+        expected_dir_identity=data.get("expected_output_dir_identity"),
         **({"output_bit_depth": 16} if bit_depth == 16 else {}),
     )
     return list(manager.notes)

@@ -832,6 +832,7 @@ fn image_batch_key(message: &Value, policy: BatchPolicy) -> Option<Value> {
         "output_path",
         "scratch_directory",
         "output_temporary_directory",
+        "expected_output_dir_identity",
     ] {
         key.remove(field);
     }

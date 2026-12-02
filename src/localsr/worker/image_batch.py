@@ -67,7 +67,14 @@ ENCODERS = {"SPAN": 6, "PULSE": 6}
 DEFAULT_ENCODERS = 4
 # What differs between the photos of one batch; everything else must be equal.
 _PHOTO_FIELDS = frozenset(
-    {"job_id", "image_path", "output_path", "scratch_directory", "output_temporary_directory"}
+    {
+        "job_id",
+        "image_path",
+        "output_path",
+        "scratch_directory",
+        "output_temporary_directory",
+        "expected_output_dir_identity",
+    }
 )
 
 

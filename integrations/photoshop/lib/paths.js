@@ -81,14 +81,52 @@ function toFileUrl(path) {
   return encoded.startsWith('/') ? `file:${encoded}` : `file:/${encoded}`;
 }
 
+const ALLOWED_OUTPUT_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.tif',
+  '.tiff',
+  '.webp',
+  '.bmp',
+  '.exr',
+  '.avif',
+  '.heic',
+  '.heif',
+]);
+
 /** The same path as the host writes it, compared the way the file system compares. */
 function samePath(a, b) {
   const normalise = (original) => {
     const path = plainPath(original);
-    const slashed = path.replace(/\\/g, '/').replace(/\/+/g, '/');
+    const slashed = path.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '') || '/';
     return isWindowsPath(path) ? slashed.toLowerCase() : slashed;
   };
   return normalise(a) === normalise(b);
+}
+
+/** True when `filePath` is a direct plain child (single filename, no `..`, no subfolder) of `parentFolder`. */
+function isDirectChild(parentFolder, filePath) {
+  if (!isAbsolutePath(parentFolder) || !isAbsolutePath(filePath)) return false;
+  if (requestPathProblem(filePath) !== null) return false;
+  const plainFile = plainPath(filePath);
+  const slashed = plainFile.replace(/\\/g, '/');
+  if (slashed.endsWith('/')) return false;
+  const parts = slashed.split('/');
+  if (parts.some((part) => part === '..' || part === '.')) return false;
+  const slash = slashed.lastIndexOf('/');
+  if (slash <= 0) return false;
+  const leaf = slashed.slice(slash + 1);
+  if (!leaf) return false;
+  const parent = slashed.slice(0, slash);
+  return samePath(parent, parentFolder);
+}
+
+/** True when `filePath` ends with an image extension LocalSR can produce for Photoshop. */
+function isAllowedOutputImage(filePath) {
+  if (typeof filePath !== 'string') return false;
+  const match = /\.[A-Za-z0-9]+$/.exec(filePath);
+  return match !== null && ALLOWED_OUTPUT_EXTENSIONS.has(match[0].toLowerCase());
 }
 
 module.exports = {
@@ -101,4 +139,6 @@ module.exports = {
   samePath,
   plainPath,
   requestPathProblem,
+  isDirectChild,
+  isAllowedOutputImage,
 };

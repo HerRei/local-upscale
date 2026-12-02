@@ -147,3 +147,17 @@ test('old requests in earlier session folders are removed, new ones and other fo
   await adapter.removeStaleRequests(10 * 60000);
   assert.deepEqual(deleted, ['request.localsr-run']);
 });
+
+test('verifyOutputFile rejects symlinks, folders, non-images, and escaped native paths', async () => {
+  const { entries, adapter } = stubs();
+  entries.set('file:/tmp/out/good.png', { isFile: true, isFolder: false, nativePath: '/tmp/out/good.png' });
+  entries.set('file:/tmp/out/link.png', { isFile: true, isFolder: false, isSymbolicLink: true, nativePath: '/tmp/out/link.png' });
+  entries.set('file:/tmp/out/escaped.png', { isFile: true, isFolder: false, nativePath: '/etc/shadow' });
+  entries.set('file:/tmp/out/dir.png', { isFile: false, isFolder: true, nativePath: '/tmp/out/dir.png' });
+  assert.equal(await adapter.verifyOutputFile('/tmp/out/good.png', '/tmp/out'), true);
+  assert.equal(await adapter.verifyOutputFile('/tmp/out/link.png', '/tmp/out'), false);
+  assert.equal(await adapter.verifyOutputFile('/tmp/out/escaped.png', '/tmp/out'), false);
+  assert.equal(await adapter.verifyOutputFile('/tmp/out/dir.png', '/tmp/out'), false);
+  assert.equal(await adapter.verifyOutputFile('/tmp/out/script.sh', '/tmp/out'), false);
+  assert.equal(await adapter.verifyOutputFile('/tmp/other/good.png', '/tmp/out'), false);
+});

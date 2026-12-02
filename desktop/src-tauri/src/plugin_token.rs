@@ -18,6 +18,13 @@ use std::{
 /// The file in the profile folder (`AppPaths::next_root`) that holds the token.
 pub const TOKEN_FILE: &str = "plugin-token";
 
+/// Private subfolder in the profile folder where authenticated plugin requests wait to be
+/// consumed once by a one-use `request_ref` in a `.localsr-run` stub.
+pub const REQUESTS_DIR: &str = "plugin-requests";
+
+/// Stale unconsumed private requests older than this are swept on startup.
+const STALE_REQUEST_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 /// The lock file beside it that making the token holds (`ensure`).
 const LOCK_FILE: &str = "plugin-token.lock";
 
@@ -60,6 +67,96 @@ impl PluginToken {
 /// token is kept and the plugins look for it.
 pub fn account_folder() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join("LocalSR").join("next"))
+}
+
+/// Private directory inside `next_root` holding one-use authenticated plugin request payloads.
+pub fn requests_dir(next_root: &Path) -> PathBuf {
+    next_root.join(REQUESTS_DIR)
+}
+
+/// Whether `reference` is a valid unpredictable lowercase hex request reference (32–64 hex chars).
+pub fn is_valid_request_ref(reference: &str) -> bool {
+    (32..=64).contains(&reference.len())
+        && reference
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Ensure `<next_root>/plugin-requests` exists as a private user-owned directory (`0o700` on
+/// Unix, never a symlink) and remove stale unconsumed request files older than 10 minutes.
+pub fn ensure_requests_dir(next_root: &Path) -> Result<PathBuf, String> {
+    let dir_path = requests_dir(next_root);
+    if let Ok(meta) = fs::symlink_metadata(&dir_path) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            fs::remove_file(&dir_path).map_err(|error| error.to_string())?;
+        }
+    }
+    let handle = crate::verified_dir::VerifiedDirHandle::open_or_create_private(&dir_path)
+        .map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if handle.verify_private_owner().is_err() {
+            fs::set_permissions(handle.path(), fs::Permissions::from_mode(0o700))
+                .map_err(|error| error.to_string())?;
+            handle
+                .verify_private_owner()
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    sweep_stale_requests(&handle);
+    Ok(handle.path().to_path_buf())
+}
+
+fn sweep_stale_requests(dir: &crate::verified_dir::VerifiedDirHandle) {
+    let Ok(entries) = fs::read_dir(dir.path()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let expired = meta
+            .modified()
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age > STALE_REQUEST_AGE);
+        if expired {
+            let _ = dir.unlink_file(&name);
+        }
+    }
+}
+
+/// Read and atomically consume (unlink) a one-use private request payload referenced by
+/// `request_ref` from `requests_dir`. Returns `None` if the reference is malformed, missing,
+/// already consumed, not private/user-owned, a symlink/hardlink/FIFO, or larger than `max_bytes`.
+pub fn consume_private_request(
+    requests_dir: &Path,
+    request_ref: &str,
+    max_bytes: u64,
+) -> Option<Vec<u8>> {
+    use std::io::Read;
+    if !is_valid_request_ref(request_ref) {
+        return None;
+    }
+    let dir = crate::verified_dir::VerifiedDirHandle::open_existing(requests_dir).ok()?;
+    dir.verify_private_owner().ok()?;
+    let file_name = format!("{request_ref}.json");
+    let (file, _, meta) = dir.open_regular_file_ro(&file_name, true).ok()?;
+    // Consume the reference immediately so a second launch cannot replay it.
+    let _ = dir.unlink_file(&file_name);
+    if meta.len() > max_bytes {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= max_bytes).then_some(bytes)
 }
 
 /// Open without following a link at the name: a link is refused (macOS, Linux) or opened as
@@ -116,6 +213,7 @@ pub fn load(next_root: &Path) -> Option<PluginToken> {
 /// removed, and a new one is created (only if nothing is there), written and synced. Nothing
 /// else removes it. The error says why there is none.
 pub fn ensure(next_root: &Path) -> Result<PluginToken, String> {
+    let _ = ensure_requests_dir(next_root);
     if let Some(token) = load(next_root) {
         return Ok(token);
     }
@@ -258,7 +356,7 @@ mod tests {
             .collect();
         names.sort();
         assert!(
-            names == [TOKEN_FILE] || names == [TOKEN_FILE, LOCK_FILE],
+            names == [REQUESTS_DIR, TOKEN_FILE] || names == [REQUESTS_DIR, TOKEN_FILE, LOCK_FILE],
             "{names:?}"
         );
     }

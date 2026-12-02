@@ -74,6 +74,7 @@ class JobRequest:
     preview_max_dimension: int = 320
     scratch_directory: str | None = None
     output_temporary_directory: str | None = None
+    expected_output_dir_identity: dict[str, int] | None = None
     stages: list[dict[str, object]] | None = None
     # Apple silicon: run supported models through Core ML on the Neural Engine.
     neural_engine: bool = True
@@ -113,6 +114,7 @@ class EditJobRequest:
     accepted_terms: bool = False
     scratch_directory: str | None = None
     output_temporary_directory: str | None = None
+    expected_output_dir_identity: dict[str, int] | None = None
     family: str = ""
     custom_files: dict[str, str] | None = None
     edit_text_encoder: str = "auto"
@@ -174,6 +176,7 @@ class VideoJobRequest:
     external_ffmpeg: str | None = None
     scratch_directory: str | None = None
     output_temporary_directory: str | None = None
+    expected_output_dir_identity: dict[str, int] | None = None
     # Frame-by-frame engines run at the checkpoint's native scale, then
     # downsample each restored frame when a smaller 2×/3× output is requested.
     output_scale: int | None = None

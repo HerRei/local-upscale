@@ -3,6 +3,9 @@
 
 local Json = {}
 
+Json.MAX_BYTES = 4 * 1024 * 1024
+Json.MAX_DEPTH = 32
+
 local ESCAPES = {
   ['"'] = '"', ['\\'] = '\\', ['/'] = '/', b = '\b', f = '\f', n = '\n', r = '\r', t = '\t',
 }
@@ -78,7 +81,10 @@ local function parse_string(text, position)
   end
 end
 
-local function parse_array(text, position)
+local function parse_array(text, position, depth)
+  if depth > Json.MAX_DEPTH then
+    error('nesting too deep', 0)
+  end
   local result = {}
   local index = skip_space(text, position + 1)
   if text:sub(index, index) == ']' then
@@ -86,7 +92,7 @@ local function parse_array(text, position)
   end
   while true do
     local value
-    value, index = parse_value(text, index)
+    value, index = parse_value(text, index, depth)
     result[#result + 1] = value
     index = skip_space(text, index)
     local character = text:sub(index, index)
@@ -100,7 +106,10 @@ local function parse_array(text, position)
   end
 end
 
-local function parse_object(text, position)
+local function parse_object(text, position, depth)
+  if depth > Json.MAX_DEPTH then
+    error('nesting too deep', 0)
+  end
   local result = {}
   local index = skip_space(text, position + 1)
   if text:sub(index, index) == '}' then
@@ -117,7 +126,7 @@ local function parse_object(text, position)
       error('expected : after key', 0)
     end
     local value
-    value, index = parse_value(text, skip_space(text, index + 1))
+    value, index = parse_value(text, skip_space(text, index + 1), depth)
     result[key] = value
     index = skip_space(text, index)
     local character = text:sub(index, index)
@@ -131,14 +140,15 @@ local function parse_object(text, position)
   end
 end
 
-parse_value = function(text, position)
+parse_value = function(text, position, depth)
+  depth = depth or 0
   local character = text:sub(position, position)
   if character == '"' then
     return parse_string(text, position)
   elseif character == '{' then
-    return parse_object(text, position)
+    return parse_object(text, position, depth + 1)
   elseif character == '[' then
-    return parse_array(text, position)
+    return parse_array(text, position, depth + 1)
   elseif text:sub(position, position + 3) == 'true' then
     return true, position + 4
   elseif text:sub(position, position + 4) == 'false' then
@@ -159,9 +169,12 @@ function Json.decode(text)
   if type(text) ~= 'string' then
     return nil, 'not a string'
   end
+  if #text > Json.MAX_BYTES then
+    return nil, 'document too large'
+  end
   local ok, value, position = pcall(function()
     local start = skip_space(text, 1)
-    local decoded, after = parse_value(text, start)
+    local decoded, after = parse_value(text, start, 0)
     if skip_space(text, after) <= #text then
       error('trailing characters', 0)
     end

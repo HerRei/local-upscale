@@ -35,12 +35,20 @@ function selectionFor(choice) {
   throw new Error(`Unknown choice: ${choice.kind}`);
 }
 
+/** True for a 32-character lowercase hex identifier (session_id or request_ref). */
+function isValidId(value) {
+  return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
+}
+
 /**
- * The JSON object of a run file (version 1). `token` is LocalSR's plugin token. Throws on
- * anything LocalSR would drop.
+ * The JSON object of an authenticated request (version 1) stored privately under
+ * `<profile>/plugin-requests/<request_ref>.json`. Throws on anything LocalSR would drop.
  */
-function buildRunRequest({ token, files, choice, resultFile, outputDir, autoStart = true }) {
+function buildRunRequest({ token, sessionId, files, choice, resultFile, outputDir, autoStart = true }) {
   if (parseToken(token) === null) throw new Error('LocalSR’s plugin token is missing.');
+  if (sessionId !== undefined && !isValidId(sessionId)) {
+    throw new Error('The session identifier is invalid.');
+  }
   if (!Array.isArray(files) || files.length === 0) throw new Error('There is nothing to process.');
   if (files.length > MAX_FILES) throw new Error(`LocalSR takes up to ${MAX_FILES} files at a time.`);
   for (const file of files) {
@@ -60,6 +68,7 @@ function buildRunRequest({ token, files, choice, resultFile, outputDir, autoStar
   if (requestPathProblem(resultFile)) throw new Error(`The result file: ${requestPathProblem(resultFile)}`);
   const { preset, recipe } = selectionFor(choice);
   const request = { version: 1, plugin_token: token, files: [...files], auto_start: Boolean(autoStart) };
+  if (sessionId !== undefined) request.session_id = sessionId;
   if (preset) request.preset = preset;
   if (recipe) request.recipe = recipe;
   request.result_file = resultFile;
@@ -67,8 +76,26 @@ function buildRunRequest({ token, files, choice, resultFile, outputDir, autoStar
   return request;
 }
 
+/**
+ * The JSON object written to the `.localsr-run` file handed to the OS file association.
+ * Contains ONLY a one-use reference id — never `plugin_token`.
+ */
+function buildReferenceStub(requestId) {
+  if (!isValidId(requestId)) throw new Error('The request reference identifier is invalid.');
+  return { version: 1, request_ref: requestId };
+}
+
 function serializeRunFile(request) {
   return `${JSON.stringify(request, null, 2)}\n`;
 }
 
-module.exports = { buildRunRequest, serializeRunFile, selectionFor, parseToken, MAX_RECIPE_NAME, MAX_FILES };
+module.exports = {
+  buildRunRequest,
+  buildReferenceStub,
+  serializeRunFile,
+  selectionFor,
+  parseToken,
+  isValidId,
+  MAX_RECIPE_NAME,
+  MAX_FILES,
+};

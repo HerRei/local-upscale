@@ -13,6 +13,7 @@ local LrPathUtils = import 'LrPathUtils'
 local LrPrefs = import 'LrPrefs'
 local LrProgressScope = import 'LrProgressScope'
 local LrTasks = import 'LrTasks'
+local LrUUID = import 'LrUUID'
 local LrView = import 'LrView'
 
 local Paths = require 'Paths'
@@ -23,20 +24,33 @@ local Session = require 'Session'
 local platform = WIN_ENV and 'win' or 'mac'
 local bind = LrView.bind
 
-local function readText(path)
+local function readText(path, maxBytes)
   if not LrFileUtils.exists(path) then
     return nil
   end
-  if LrFileUtils.readFile then
-    return LrFileUtils.readFile(path)
+  if maxBytes ~= nil then
+    local attributes = LrFileUtils.fileAttributes(path)
+    if attributes and attributes.fileSize and attributes.fileSize > maxBytes then
+      return nil
+    end
   end
   local handle = io.open(path, 'rb')
-  if not handle then
-    return nil
+  if handle then
+    local text = maxBytes ~= nil and handle:read(maxBytes + 1) or handle:read('*a')
+    handle:close()
+    if text == nil or (maxBytes ~= nil and #text > maxBytes) then
+      return nil
+    end
+    return text
   end
-  local text = handle:read('*a')
-  handle:close()
-  return text
+  if LrFileUtils.readFile then
+    local text = LrFileUtils.readFile(path)
+    if text == nil or (maxBytes ~= nil and #text > maxBytes) then
+      return nil
+    end
+    return text
+  end
+  return nil
 end
 
 local function writeText(path, text)
@@ -49,6 +63,32 @@ local function writeText(path, text)
   return true
 end
 
+-- CSPRNG lowercase hex identifier: /dev/urandom on macOS, LrUUID on Windows.
+local function randomHex(length)
+  if not WIN_ENV then
+    local handle = io.open('/dev/urandom', 'rb')
+    if handle then
+      local raw = handle:read(math.ceil(length / 2))
+      handle:close()
+      if raw and #raw >= math.ceil(length / 2) then
+        local out = {}
+        for index = 1, #raw do
+          out[index] = string.format('%02x', raw:byte(index))
+        end
+        return table.concat(out):sub(1, length)
+      end
+    end
+  end
+  local pieces = {}
+  local total = 0
+  while total < length do
+    local chunk = tostring(LrUUID.generateUUID()):gsub('%-', ''):lower()
+    pieces[#pieces + 1] = chunk
+    total = total + #chunk
+  end
+  return table.concat(pieces):sub(1, length)
+end
+
 -- Windows names the Local AppData folder in the environment; it may not be under the home.
 -- Read only where Lightroom's Lua offers the call (its SDK does not promise getenv).
 local getenv = rawget(os, 'getenv')
@@ -57,7 +97,7 @@ local localAppData = WIN_ENV and type(getenv) == 'function' and getenv('LOCALAPP
 local function savedRecipeNames()
   local home = LrPathUtils.getStandardFilePath('home')
   local path = Recipes.settingsPath(platform, home, localAppData)
-  local text = path and readText(path)
+  local text = path and readText(path, 4 * 1024 * 1024)
   return text and Recipes.names(text) or {}
 end
 
@@ -65,24 +105,28 @@ end
 local function pluginToken()
   local home = LrPathUtils.getStandardFilePath('home')
   local path = Recipes.tokenPath(platform, home, localAppData)
-  local text = path and readText(path)
+  local text = path and readText(path, 1024)
   return text and RunFile.parseToken(text) or nil
 end
 
 local function newSessionFolder()
-  local name = 'LocalSR-' .. tostring(os.time()) .. '-' .. tostring(math.random(1000, 9999))
-  local folder = LrPathUtils.child(LrPathUtils.getStandardFilePath('temp'), name)
-  LrFileUtils.createAllDirectories(folder)
-  -- The request written here carries LocalSR's token: only the user may read the folder.
-  -- (On Windows the temporary folder is the user's own.) No run without that.
-  if not WIN_ENV then
-    local quoted = Paths.quote(folder, 'mac')
-    if not quoted or LrTasks.execute('chmod 700 ' .. quoted) ~= 0 then
-      LrFileUtils.delete(folder)
-      return nil, 'LocalSR\'s session folder could not be made private (chmod 700 ' .. folder .. ' failed).'
+  local temp = LrPathUtils.getStandardFilePath('temp')
+  for _ = 1, 8 do
+    local name = 'LocalSR-' .. randomHex(32)
+    local folder = LrPathUtils.child(temp, name)
+    if not WIN_ENV then
+      local quoted = Paths.quote(folder, 'mac')
+      if quoted and LrTasks.execute('mkdir -m 700 ' .. quoted) == 0 then
+        return folder
+      end
+    else
+      local quoted = Paths.quote(folder, 'win')
+      if quoted and LrTasks.execute('cmd /V:OFF /C "mkdir ' .. quoted .. '"') == 0 then
+        return folder
+      end
     end
   end
-  return folder
+  return nil, 'LocalSR\'s session folder could not be created exclusively.'
 end
 
 -- Deletes a file; true when it is gone.
@@ -93,8 +137,94 @@ local function deleteFile(path)
   return not LrFileUtils.exists(path)
 end
 
--- Requests that earlier runs had to leave in their session folders, once they are old.
+local function privateRequestPath(requestId)
+  local home = LrPathUtils.getStandardFilePath('home')
+  local dir = Recipes.requestsDir(platform, home, localAppData)
+  if not dir then
+    return nil, nil
+  end
+  return dir, Paths.join(dir, requestId .. '.json')
+end
+
+local function writePrivateRequest(requestId, text)
+  if not RunFile.isValidId(requestId) then
+    return false, 'Invalid request reference identifier.'
+  end
+  local dir, path = privateRequestPath(requestId)
+  if not dir or not path then
+    return false, 'LocalSR\'s profile folder could not be resolved.'
+  end
+  if not WIN_ENV then
+    local quotedDir = Paths.quote(dir, 'mac')
+    if not quotedDir or LrTasks.execute('mkdir -p -m 700 ' .. quotedDir .. ' && chmod 700 ' .. quotedDir) ~= 0 then
+      return false, 'LocalSR\'s private request directory could not be prepared.'
+    end
+  else
+    LrFileUtils.createAllDirectories(dir)
+  end
+  if LrFileUtils.exists(path) then
+    return false, 'A private request with this identifier already exists.'
+  end
+  local ok, message = writeText(path, text)
+  if not ok then
+    return false, message
+  end
+  if not WIN_ENV then
+    local quotedPath = Paths.quote(path, 'mac')
+    if not quotedPath or LrTasks.execute('chmod 600 ' .. quotedPath) ~= 0 then
+      deleteFile(path)
+      return false, 'LocalSR\'s private request file could not be made private.'
+    end
+  end
+  return true
+end
+
+local function deletePrivateRequest(requestId)
+  if not RunFile.isValidId(requestId) then
+    return true
+  end
+  local _, path = privateRequestPath(requestId)
+  if not path then
+    return true
+  end
+  return deleteFile(path)
+end
+
+local function verifyOutputFile(path, expectedDir)
+  if not Paths.isDirectChild(expectedDir, path) then
+    return false
+  end
+  if LrFileUtils.exists(path) ~= 'file' then
+    return false
+  end
+  if not WIN_ENV then
+    local quoted = Paths.quote(path, 'mac')
+    return quoted ~= nil and LrTasks.execute('test ! -L ' .. quoted .. ' && test -f ' .. quoted) == 0
+  end
+  local quoted = Paths.quote(path, 'win')
+  if not quoted then
+    return false
+  end
+  local isReparse = LrTasks.execute('cmd /V:OFF /C "dir /A:L ' .. quoted .. ' >NUL 2>&1"') == 0
+  return not isReparse
+end
+
+-- Requests that earlier runs had to leave in private storage or session folders, once old.
 local function removeStaleRequests(seconds)
+  local home = LrPathUtils.getStandardFilePath('home')
+  local requestsDir = Recipes.requestsDir(platform, home, localAppData)
+  if requestsDir and LrFileUtils.exists(requestsDir) == 'directory' then
+    for entry in LrFileUtils.directoryEntries(requestsDir) do
+      local leaf = LrPathUtils.leafName(entry)
+      if leaf:match('^[0-9a-f]+%.json$') and #leaf == 37 then
+        local attributes = LrFileUtils.fileAttributes(entry)
+        local modified = attributes and attributes.fileModificationDate
+        if modified and LrDate.currentTime() - modified > seconds then
+          deleteFile(entry)
+        end
+      end
+    end
+  end
   local temp = LrPathUtils.getStandardFilePath('temp')
   for folder in LrFileUtils.directoryEntries(temp) do
     if LrPathUtils.leafName(folder):sub(1, 8) == 'LocalSR-' then
@@ -285,8 +415,12 @@ LrTasks.startAsyncTask(function()
     scope:setCancelable(true)
     local result = Session.run({
       platform = platform,
+      randomHex = randomHex,
       createSessionFolder = newSessionFolder,
       prepareInputs = prepareInputs,
+      writePrivateRequest = writePrivateRequest,
+      deletePrivateRequest = deletePrivateRequest,
+      verifyOutputFile = verifyOutputFile,
       writeText = writeText,
       readText = readText,
       deleteFile = deleteFile,

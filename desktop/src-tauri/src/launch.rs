@@ -81,16 +81,25 @@ pub struct LaunchIntent {
     /// Where the host reports how this launch's files are doing (`run_report.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_file: Option<String>,
+    /// The verified folder (`base`) that authorized a relative/beside `result_file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_file_base: Option<String>,
+    /// Optional per-session nonce echoed in progress reports so Adobe plugins reject forged reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     /// The folder the results of this launch's files go to, instead of the output folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_dir: Option<String>,
     /// The same for single files (by the path in `files`); these win over `output_dir`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub output_dirs: BTreeMap<String, String>,
-    /// A run file without the plugin token was opened: only its files were added, and the
-    /// window says so.
+    /// A run file without the plugin token was opened: nothing is granted, probed, or added
+    /// until the user explicitly approves `untrusted_request_id`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted_run_file: bool,
+    /// Host-issued one-shot handle for an awaiting unsigned run file (`approve_untrusted_launch_request`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untrusted_request_id: Option<String>,
     /// Set by the host when the launch's output folders wait for its own automatic start,
     /// which names this id (`StartBatchInput::launch_ids`); no other start uses them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -133,12 +142,14 @@ impl LaunchIntent {
 /// (`docs/design/adobe-plugins.md`, "Security").
 #[derive(Clone, Debug, Default)]
 pub struct LaunchPolicy {
-    /// This profile's plugin token. A run file without it only adds its files.
+    /// This profile's plugin token. A run file without it requires explicit user approval.
     pub token: Option<PluginToken>,
     /// The home folder, as named and as resolved.
     pub home: Vec<PathBuf>,
     /// The system's temporary folder, as named and as resolved.
     pub temp: Vec<PathBuf>,
+    /// Private directory storing one-use authenticated plugin requests referenced by `request_ref`.
+    pub plugin_requests_dir: Option<PathBuf>,
 }
 
 impl LaunchPolicy {
@@ -162,6 +173,8 @@ impl LaunchPolicy {
                 directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
             ),
             temp: named_and_resolved(Some(std::env::temp_dir())),
+            plugin_requests_dir: crate::plugin_token::account_folder()
+                .map(|root| crate::plugin_token::requests_dir(&root)),
         }
     }
 
@@ -201,7 +214,10 @@ fn is_inside(path: &[String], root: &Path) -> bool {
 /// when no folder below the home is hidden (a name starting with `.`, or `$` on Windows);
 /// elsewhere when no folder is hidden and the first is not a system folder (`SYSTEM_FOLDERS`).
 pub fn usable_output_folder(path: &Path, policy: &LaunchPolicy) -> bool {
-    if !path.is_absolute() || !grants::is_local(&path.to_string_lossy()) {
+    if !path.is_absolute()
+        || !grants::is_local(&path.to_string_lossy())
+        || !grants::is_not_remote_drive(path)
+    {
         return false;
     }
     let Some(key) = path_key(path) else {
@@ -275,31 +291,26 @@ impl ParsedLaunch {
     }
 }
 
+/// Parse native OS launch arguments without lossily mangling invalid UTF-8 filenames into
+/// U+FFFD (``): any argument that cannot be faithfully represented as UTF-8 is rejected
+/// instead of silently aliasing a sibling file.
 pub fn parse_os_arguments<I>(arguments: I, cwd: &Path, policy: &LaunchPolicy) -> ParsedLaunch
 where
     I: IntoIterator<Item = OsString>,
 {
-    let values: Vec<String> = arguments
-        .into_iter()
-        .map(|value| value.to_string_lossy().into_owned())
-        .collect();
-    parse_arguments(&values, cwd, policy)
-}
-
-/// The request in a command line. The flags are trusted as the command line is (whoever
-/// can start a program can do more than this) and apply to its own files only. Each run file
-/// among the arguments is a request of its own (`ParsedLaunch::requests`), trusted only with
-/// the plugin token in `policy`.
-pub fn parse_arguments(arguments: &[String], cwd: &Path, policy: &LaunchPolicy) -> ParsedLaunch {
+    let raw: Vec<OsString> = arguments.into_iter().collect();
     let mut parsed = ParsedLaunch::default();
     let mut index = 0;
     let mut positional_only = false;
-    while index < arguments.len() {
-        let value = &arguments[index];
+    while index < raw.len() {
+        let Some(value) = raw[index].to_str() else {
+            index += 1;
+            continue;
+        };
         if positional_only {
             push_file(&mut parsed, value, cwd, policy);
         } else {
-            match value.as_str() {
+            match value {
                 "--" => positional_only = true,
                 "--auto-start" => parsed.intent.auto_start = true,
                 "--install-integrations" => parsed.action = ImmediateAction::InstallIntegrations,
@@ -308,31 +319,48 @@ pub fn parse_arguments(arguments: &[String], cwd: &Path, policy: &LaunchPolicy) 
                 }
                 "--smoke-test" => parsed.smoke_test = true,
                 "--headless-smoke-test" => parsed.headless_smoke_test = true,
-                "--preset" if index + 1 < arguments.len() => {
+                "--preset" if index + 1 < raw.len() => {
                     index += 1;
-                    set_preset(&mut parsed.intent, &arguments[index]);
-                }
-                "--recipe" if index + 1 < arguments.len() => {
-                    index += 1;
-                    set_recipe(&mut parsed.intent, &arguments[index]);
-                }
-                "--result-file" if index + 1 < arguments.len() => {
-                    index += 1;
-                    set_result_file(&mut parsed.intent, &arguments[index], cwd, policy);
-                }
-                "--output-dir" if index + 1 < arguments.len() => {
-                    index += 1;
-                    if let Some(folder) = output_folder(&arguments[index], cwd, policy) {
-                        parsed.intent.output_dir = Some(folder);
+                    if let Some(arg) = raw[index].to_str() {
+                        set_preset(&mut parsed.intent, arg);
                     }
                 }
-                value if value.starts_with('-') => {}
-                value => push_file(&mut parsed, value, cwd, policy),
+                "--recipe" if index + 1 < raw.len() => {
+                    index += 1;
+                    if let Some(arg) = raw[index].to_str() {
+                        set_recipe(&mut parsed.intent, arg);
+                    }
+                }
+                "--result-file" if index + 1 < raw.len() => {
+                    index += 1;
+                    if let Some(arg) = raw[index].to_str() {
+                        set_result_file(&mut parsed.intent, arg, cwd, policy);
+                    }
+                }
+                "--output-dir" if index + 1 < raw.len() => {
+                    index += 1;
+                    if let Some(arg) = raw[index].to_str() {
+                        if let Some(folder) = output_folder(arg, cwd, policy) {
+                            parsed.intent.output_dir = Some(folder);
+                        }
+                    }
+                }
+                flag if flag.starts_with('-') => {}
+                file => push_file(&mut parsed, file, cwd, policy),
             }
         }
         index += 1;
     }
     parsed
+}
+
+/// The request in a command line. The flags are trusted as the command line is (whoever
+/// can start a program can do more than this) and apply to its own files only. Each run file
+/// among the arguments is a request of its own (`ParsedLaunch::requests`), trusted only with
+/// the plugin token in `policy`.
+#[cfg(test)]
+pub fn parse_arguments(arguments: &[String], cwd: &Path, policy: &LaunchPolicy) -> ParsedLaunch {
+    parse_os_arguments(arguments.iter().map(OsString::from), cwd, policy)
 }
 
 fn set_preset(intent: &mut LaunchIntent, value: &str) {
@@ -349,14 +377,86 @@ fn set_recipe(intent: &mut LaunchIntent, value: &str) {
     }
 }
 
+fn set_session_id(intent: &mut LaunchIntent, value: &str) {
+    let trimmed = value.trim();
+    if !trimmed.is_empty()
+        && trimmed.len() <= 128
+        && trimmed
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        intent.session_id = Some(trimmed.to_owned());
+    }
+}
+
+/// Whether `value` contains any `..` parent traversal segment in either slash style.
+pub(crate) fn has_parent_traversal(value: &str) -> bool {
+    value.split(['/', '\\']).any(|segment| segment == "..")
+        || Path::new(value)
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+}
+
+/// Exact-case path components without `.` or `..` (never folds case on case-sensitive siblings).
+fn exact_path_components(path: &Path) -> Option<Vec<String>> {
+    path.components()
+        .map(|component| match component {
+            Component::CurDir | Component::ParentDir => None,
+            other => other.as_os_str().to_str().map(str::to_owned),
+        })
+        .collect()
+}
+
+/// Verify that `parent` is either the exact `base` directory or inside `policy.temp`.
+/// When `parent` exists on disk, verifies by real non-symlink directory handle identity
+/// (`VerifiedDirHandle`) so temp-directory symlinks and case-sensitive Windows siblings cannot
+/// alias an allowed location.
+pub(crate) fn verify_result_parent_dir(
+    parent: &Path,
+    base: Option<&Path>,
+    policy: &LaunchPolicy,
+) -> Option<crate::verified_dir::VerifiedDirHandle> {
+    let parent_handle = crate::verified_dir::VerifiedDirHandle::open_existing(parent).ok()?;
+    if let Some(base) = base {
+        if let Ok(base_handle) = crate::verified_dir::VerifiedDirHandle::open_existing(base) {
+            if parent_handle.identity() == base_handle.identity() {
+                return Some(parent_handle);
+            }
+        }
+    }
+    for temp in &policy.temp {
+        if let Ok(temp_handle) = crate::verified_dir::VerifiedDirHandle::open_existing(temp) {
+            if parent_handle
+                .is_same_or_descendant_of(&temp_handle)
+                .unwrap_or(false)
+            {
+                return Some(parent_handle);
+            }
+        }
+    }
+    None
+}
+
 /// A result file: a local file named for it (`RESULT_FILE_SUFFIX`), in `base` itself (the
 /// run file's folder, or the working folder of a command line) or in the temporary folder.
 fn set_result_file(intent: &mut LaunchIntent, value: &str, base: &Path, policy: &LaunchPolicy) {
-    if value.trim().is_empty() || !grants::is_local(value) {
+    if value.trim().is_empty()
+        || has_parent_traversal(value)
+        || !grants::is_local(value)
+        || !grants::is_not_remote_drive(Path::new(value))
+    {
         return;
     }
-    let path = absolute(value, base);
-    if !plain_path(&path.to_string_lossy()) {
+    let Some(path) = absolute_utf8(value, base) else {
+        return;
+    };
+    let Some(path_text) = path.to_str() else {
+        return;
+    };
+    if !plain_path(path_text)
+        || has_parent_traversal(path_text)
+        || !grants::is_not_remote_drive(&path)
+    {
         return;
     }
     let named_for_it = path
@@ -366,32 +466,57 @@ fn set_result_file(intent: &mut LaunchIntent, value: &str, base: &Path, policy: 
             name.len() > RESULT_FILE_SUFFIX.len()
                 && name.to_ascii_lowercase().ends_with(RESULT_FILE_SUFFIX)
         });
-    let Some(folder) = path.parent().and_then(path_key) else {
+    let Some(parent) = path.parent() else {
         return;
     };
-    let placed = path_key(base).is_some_and(|base| base == folder)
-        || policy.temp.iter().any(|temp| is_inside(&folder, temp));
-    if named_for_it && placed {
-        intent.result_file = Some(path.to_string_lossy().into_owned());
+    if !named_for_it {
+        return;
+    }
+    // If the parent directory already exists on disk, verify by real non-symlink directory
+    // identity immediately (refusing symlinked temp-dir parents and case-sensitive aliases).
+    let placed = if std::fs::symlink_metadata(parent).is_ok() {
+        verify_result_parent_dir(parent, Some(base), policy).is_some()
+    } else {
+        let Some(folder) = exact_path_components(parent) else {
+            return;
+        };
+        exact_path_components(base).is_some_and(|base_parts| base_parts == folder)
+            || policy.temp.iter().any(|temp| {
+                exact_path_components(temp).is_some_and(|temp_parts| {
+                    folder.len() >= temp_parts.len() && folder[..temp_parts.len()] == temp_parts[..]
+                })
+            })
+    };
+    if placed {
+        intent.result_file = Some(path_text.to_owned());
+        intent.result_file_base = base.to_str().map(str::to_owned);
     }
 }
 
 /// An output folder that passes `usable_output_folder`, made absolute against `base`.
 fn output_folder(value: &str, base: &Path, policy: &LaunchPolicy) -> Option<String> {
-    if value.trim().is_empty() || !grants::is_local(value) {
+    if value.trim().is_empty()
+        || has_parent_traversal(value)
+        || !grants::is_local(value)
+        || !grants::is_not_remote_drive(Path::new(value))
+    {
         return None;
     }
-    let path = absolute(value, base);
-    (plain_path(&path.to_string_lossy()) && usable_output_folder(&path, policy))
-        .then(|| path.to_string_lossy().into_owned())
+    let path = absolute_utf8(value, base)?;
+    let path_text = path.to_str()?;
+    (plain_path(path_text)
+        && !has_parent_traversal(path_text)
+        && usable_output_folder(&path, policy))
+    .then(|| path_text.to_owned())
 }
 
-fn absolute(value: &str, base: &Path) -> PathBuf {
+fn absolute_utf8(value: &str, base: &Path) -> Option<PathBuf> {
     let path = PathBuf::from(value);
     if path.is_absolute() {
-        path
+        Some(path)
     } else {
-        base.join(path)
+        base.to_str()?;
+        Some(base.join(path))
     }
 }
 
@@ -484,18 +609,48 @@ fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
         from_request_file: true,
         ..LaunchIntent::default()
     };
-    if !plain_path(&path.to_string_lossy()) {
+    let Some(path_text) = path.to_str() else {
+        return LaunchIntent::default();
+    };
+    if !plain_path(path_text) || !grants::is_local_volume(path) {
         return LaunchIntent::default();
     }
-    let Some(run) = read_run_file(path)
+    let Some(stub) = read_run_file(path)
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
     else {
         return LaunchIntent::default();
     };
+    if stub["version"].as_u64() != Some(1) {
+        return LaunchIntent::default();
+    }
+    // One-use private reference stub: the OS file association only ever sees `request_ref`
+    // (never `plugin_token`), while the authenticated request waits in private storage and is
+    // atomically unlinked on first read.
+    let (run, from_private_ref) = if let Some(reference) = stub["request_ref"].as_str() {
+        let Some(requests_dir) = policy.plugin_requests_dir.as_deref() else {
+            return LaunchIntent::default();
+        };
+        let Some(private_bytes) = crate::plugin_token::consume_private_request(
+            requests_dir,
+            reference,
+            MAX_RUN_FILE_BYTES,
+        ) else {
+            return LaunchIntent::default();
+        };
+        let Ok(private_run) = serde_json::from_slice::<serde_json::Value>(&private_bytes) else {
+            return LaunchIntent::default();
+        };
+        if private_run["version"].as_u64() != Some(1) {
+            return LaunchIntent::default();
+        }
+        (private_run, true)
+    } else {
+        (stub, false)
+    };
     let Some(entries) = run["files"].as_array() else {
         return LaunchIntent::default();
     };
-    if run["version"].as_u64() != Some(1) || entries.len() > MAX_RUN_FILE_ENTRIES {
+    if entries.len() > MAX_RUN_FILE_ENTRIES {
         return LaunchIntent::default();
     }
     // A file is a path, or an object with the path and the folder its result goes to.
@@ -509,11 +664,19 @@ fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
     // Relative paths in the file are relative to the file, not to the working directory.
     let base = path.parent().unwrap_or_else(|| Path::new("."));
     if !policy.trusts(run["plugin_token"].as_str()) {
+        if from_private_ref {
+            return LaunchIntent::default();
+        }
+        // Unsigned run file: collect validated candidate photo paths with ZERO filesystem I/O
+        // (no metadata, no grants, no probing) until the user explicitly approves them.
         intent.untrusted_run_file = true;
         for (file, _) in &entries {
             if let Some(file) = file {
                 push_request_entry(&mut intent, file, base);
             }
+        }
+        if !intent.files.is_empty() {
+            intent.untrusted_request_id = Some(uuid::Uuid::new_v4().to_string());
         }
         return intent;
     }
@@ -550,6 +713,9 @@ fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
     if let Some(recipe) = run["recipe"].as_str() {
         set_recipe(&mut intent, recipe);
     }
+    if let Some(session_id) = run["session_id"].as_str() {
+        set_session_id(&mut intent, session_id);
+    }
     if let Some(result_file) = run["result_file"].as_str() {
         set_result_file(&mut intent, result_file, base, policy);
     }
@@ -572,21 +738,52 @@ pub fn refused_folder(folder: &str) -> String {
     )
 }
 
-/// A file named in a run file: a plain local path (`plain_path`) to a photo (by its
-/// extension), never a folder. A request without the token may name only files that exist; one
-/// with the token may also name a file that is not there (the result file then reports it as
-/// not found).
+/// A file named in a run file: a plain local path (`plain_path`, no `..`, non-remote drive) to a
+/// photo (by its extension), never a folder.
+///
+/// For unsigned requests (`intent.untrusted_run_file`), NO filesystem I/O occurs here at all:
+/// candidate paths are held for explicit user approval before any stat, grant, or probe.
+/// For trusted requests, parent locality is checked without following symlinks onto remote
+/// volumes before verifying the entry is not a directory.
 fn push_request_entry(intent: &mut LaunchIntent, value: &str, base: &Path) -> Option<String> {
-    let path = absolute(value, base);
-    if !plain_path(value) || !plain_path(&path.to_string_lossy()) {
+    if has_parent_traversal(value) || !plain_path(value) {
+        return None;
+    }
+    let path = absolute_utf8(value, base)?;
+    let path_text = path.to_str()?;
+    if has_parent_traversal(path_text)
+        || !plain_path(path_text)
+        || !grants::is_not_remote_drive(&path)
+    {
         return None;
     }
     if crate::commands::media_kind(&path) != Some("image") {
         return None;
     }
-    let usable = match std::fs::metadata(&path) {
-        Ok(metadata) => metadata.is_file(),
-        Err(_) => !intent.untrusted_run_file,
+    if intent.untrusted_run_file {
+        // Zero target filesystem I/O before user consent.
+        return push_plain_file(intent, value, base);
+    }
+    // Check volume locality and non-linked parent before touching the target entry.
+    if !grants::is_local_volume(&path) {
+        return None;
+    }
+    if let Some(parent) = path.parent() {
+        if std::fs::symlink_metadata(parent).is_ok()
+            && crate::verified_dir::VerifiedDirHandle::open_existing(parent).is_err()
+        {
+            // A linked parent is only accepted if its canonical target stays on a local volume.
+            let resolved_parent = std::fs::canonicalize(parent).ok()?;
+            if !grants::is_local_volume(&resolved_parent) {
+                return None;
+            }
+        }
+    }
+    let usable = match std::fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(&path)
+            .is_ok_and(|resolved| grants::is_local_volume(&resolved) && resolved.is_file()),
+        Ok(meta) => meta.is_file(),
+        Err(_) => true,
     };
     if !usable {
         return None;
@@ -595,18 +792,24 @@ fn push_request_entry(intent: &mut LaunchIntent, value: &str, base: &Path) -> Op
 }
 
 /// The requests for files the system opened with LocalSR (macOS hands them over as events,
-/// without arguments): the plain files together, each run file on its own.
+/// without arguments): the plain files together, each run file on its own. Non-UTF-8 paths are
+/// rejected rather than mangled with replacement characters.
 #[cfg(any(target_os = "macos", all(test, unix)))]
 pub fn intents_for_opened_paths(paths: &[PathBuf], policy: &LaunchPolicy) -> Vec<LaunchIntent> {
     let mut parsed = ParsedLaunch::default();
     for path in paths {
-        push_file(&mut parsed, &path.to_string_lossy(), Path::new("/"), policy);
+        let Some(text) = path.to_str() else {
+            continue;
+        };
+        push_file(&mut parsed, text, Path::new("/"), policy);
     }
     parsed.intents()
 }
 
 fn push_file(parsed: &mut ParsedLaunch, value: &str, cwd: &Path, policy: &LaunchPolicy) {
-    let path = absolute(value, cwd);
+    let Some(path) = absolute_utf8(value, cwd) else {
+        return;
+    };
     if is_run_file(&path) {
         parsed.requests.push(request_of_run_file(&path, policy));
     } else {
@@ -619,7 +822,8 @@ fn push_plain_file(intent: &mut LaunchIntent, value: &str, cwd: &Path) -> Option
     if intent.files.len() >= 10_000 || value.trim().is_empty() {
         return None;
     }
-    let file = absolute(value, cwd).to_string_lossy().into_owned();
+    let path = absolute_utf8(value, cwd)?;
+    let file = path.to_str()?.to_owned();
     intent.files.push(file.clone());
     Some(file)
 }
@@ -833,13 +1037,15 @@ mod tests {
                             .to_string_lossy()
                             .into_owned()
                     ),
+                    result_file_base: Some(base.to_string_lossy().into_owned()),
                     output_dir: Some(base.join("results").to_string_lossy().into_owned()),
                     ..trusted_intent(&[])
                 }
             );
         }
 
-        /// A downloaded run file names the user's own folders relative to Downloads.
+        /// A downloaded run file cannot traverse parents or probe disk before user consent;
+        /// privileged fields are stripped and a pending approval id is issued.
         #[test]
         fn a_run_file_without_the_token_only_adds_its_files() {
             let home = tempfile::tempdir().unwrap();
@@ -873,20 +1079,21 @@ mod tests {
                 write_run_file(
                     &downloads,
                     "typed.localsr-run",
-                    r#"{"version":1,"plugin_token":7,"files":["../Pictures/a.tif",{"path":"b.tif","output_dir":3}],
+                    r#"{"version":1,"plugin_token":7,"files":["../Pictures/a.tif",{"path":"b.tif","output_dir":3},"missing.tif"],
                     "auto_start":"yes","preset":["best"],"result_file":{}}"#,
                 ),
             ];
             for run in cases {
+                let mut got = request_of(&run);
+                assert!(got.untrusted_request_id.take().is_some(), "{run}");
                 assert_eq!(
-                    request_of(&run),
+                    got,
                     LaunchIntent {
+                        // `../Pictures/a.tif` is refused before any filesystem access;
+                        // `missing.tif` is kept unprobed until the user explicitly approves.
                         files: vec![
-                            downloads
-                                .join("../Pictures/a.tif")
-                                .to_string_lossy()
-                                .into_owned(),
                             downloads.join("b.tif").to_string_lossy().into_owned(),
+                            downloads.join("missing.tif").to_string_lossy().into_owned(),
                         ],
                         untrusted_run_file: true,
                         ..trusted_intent(&[])
@@ -902,12 +1109,73 @@ mod tests {
             let run = write_run_file(
                 folder.path(),
                 "x.localsr-run",
-                r#"{"version":1,"files":["missing.tif"],"auto_start":true}"#,
+                r#"{"version":1,"files":["../escape.tif","document.pdf"],"auto_start":true}"#,
             );
             let intent = request_of(&run);
             assert!(intent.files.is_empty());
             assert!(intent.untrusted_run_file);
+            assert!(intent.untrusted_request_id.is_none());
             assert!(!intent.is_empty());
+        }
+
+        #[test]
+        fn private_request_ref_consumes_once_and_keeps_token_out_of_associated_file() {
+            let folder = tempfile::tempdir().unwrap();
+            let requests_dir = folder.path().join("plugin-requests");
+            crate::plugin_token::ensure_requests_dir(&requests_dir).unwrap();
+            let req_id = "0123456789abcdef0123456789abcdef";
+            let private_path = requests_dir.join(format!("{req_id}.json"));
+            let result_file = folder.path().join("progress.localsr-result.json");
+            let out_dir = folder.path().join("results");
+            let private_body = format!(
+                r#"{{"version":1,"plugin_token":"{TOKEN}","session_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","files":["/photos/a.tif"],"auto_start":true,"preset":"best","result_file":{},"output_dir":{}}}"#,
+                serde_json::to_string(&result_file.to_string_lossy().into_owned()).unwrap(),
+                serde_json::to_string(&out_dir.to_string_lossy().into_owned()).unwrap(),
+            );
+            std::fs::write(&private_path, private_body).unwrap();
+            let stub = write_run_file(
+                folder.path(),
+                "stub.localsr-run",
+                &format!(r#"{{"version":1,"request_ref":"{req_id}"}}"#),
+            );
+            let mut policy = trusted();
+            policy.plugin_requests_dir = Some(requests_dir.clone());
+            policy.home = vec![folder.path().to_path_buf()];
+            policy.temp = vec![folder.path().to_path_buf()];
+
+            let first = request(parse_arguments(
+                std::slice::from_ref(&stub),
+                Path::new("/"),
+                &policy,
+            ));
+            assert!(!first.untrusted_run_file);
+            assert!(first.auto_start);
+            assert_eq!(
+                first.session_id.as_deref(),
+                Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            );
+            assert_eq!(first.files, vec!["/photos/a.tif"]);
+            assert!(
+                !private_path.exists(),
+                "private request must be unlinked on first read"
+            );
+
+            // Replaying the associated stub file yields nothing because the private request is gone.
+            let replay = request(parse_arguments(&[stub], Path::new("/"), &policy));
+            assert!(replay.is_empty());
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn invalid_utf8_os_arguments_are_rejected_without_lossy_replacement() {
+            use std::ffi::OsString;
+            use std::os::unix::ffi::OsStringExt;
+            let bad = OsString::from_vec(vec![
+                b'/', b't', b'm', b'p', b'/', 0xff, b'.', b'p', b'n', b'g',
+            ]);
+            let parsed = parse_os_arguments([bad.clone()], Path::new("/"), &trusted());
+            assert!(parsed.intent.files.is_empty());
+            assert!(intents_for_opened_paths(&[bad.into()], &trusted()).is_empty());
         }
 
         #[test]
@@ -1409,6 +1677,9 @@ mod tests {
                     recipe: None,
                     auto_start: true,
                     result_file: Some("/tmp/LocalSR-1/progress.localsr-result.json".into()),
+                    result_file_base: example
+                        .parent()
+                        .map(|parent| parent.to_string_lossy().into_owned()),
                     output_dir: Some("/Users/me/Pictures/LocalSR Results".into()),
                     output_dirs: BTreeMap::from([(
                         "/tmp/LocalSR-1/IMG_0002.tif".to_owned(),
@@ -1466,6 +1737,7 @@ mod tests {
                 PathBuf::from(r"\\?\C:\Users\me"),
             ],
             temp: vec![PathBuf::from(r"C:\Users\me\AppData\Local\Temp")],
+            plugin_requests_dir: None,
         };
         for refused in [
             r"C:\",

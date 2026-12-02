@@ -63,6 +63,10 @@
               "accepted_terms": { "type": "boolean" },
               "scratch_directory": { "type": ["string", "null"] },
               "output_temporary_directory": { "type": ["string", "null"] },
+              "expected_output_dir_identity": {
+                "type": ["object", "null"],
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              },
               "family": { "type": "string" },
               "custom_files": {
                 "type": ["object", "null"],
@@ -304,6 +308,10 @@
         "safe_memory": { "type": "boolean" },
         "scratch_directory": { "type": ["string", "null"], "minLength": 1 },
         "output_temporary_directory": { "type": ["string", "null"], "minLength": 1 },
+        "expected_output_dir_identity": {
+          "type": ["object", "null"],
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
         "face_model_path": { "type": ["string", "null"] },
         "face_fidelity": { "type": "number", "minimum": 0, "maximum": 1 },
         "allow_unverified_checkpoint": { "type": ["boolean", "null"] },

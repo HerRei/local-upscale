@@ -4,6 +4,9 @@ local Json = require 'Json'
 
 local Report = {}
 
+Report.MAX_BYTES = Json.MAX_BYTES
+Report.MAX_ITEMS = 1000
+
 local STATES = { waiting = true, running = true, finished = true }
 local ITEM_STATUSES = {
   waiting = true, queued = true, running = true, completed = true,
@@ -20,7 +23,10 @@ function Report.parse(text)
   if report.version ~= 1 then
     return nil, 'The result file has version ' .. tostring(report.version) .. '; this plug-in reads version 1.', true
   end
-  if not STATES[report.state] or type(report.items) ~= 'table' then
+  if not STATES[report.state] or type(report.items) ~= 'table' or #report.items > Report.MAX_ITEMS then
+    return nil, 'The result file has an unexpected shape.'
+  end
+  if report.session_id ~= nil and type(report.session_id) ~= 'string' then
     return nil, 'The result file has an unexpected shape.'
   end
   for _, item in ipairs(report.items) do
@@ -112,12 +118,14 @@ function Report.watch(deps, options)
     if text ~= nil then
       local report, message, unsupported = Report.parse(text)
       if report then
-        last = report
-        if deps.onUpdate then
-          deps.onUpdate(report)
-        end
-        if report.state == 'finished' then
-          return 'finished', report
+        if not options.expectedSessionId or report.session_id == options.expectedSessionId then
+          last = report
+          if deps.onUpdate then
+            deps.onUpdate(report)
+          end
+          if report.state == 'finished' then
+            return 'finished', report
+          end
         end
       elseif unsupported then
         return 'unsupported', nil, message

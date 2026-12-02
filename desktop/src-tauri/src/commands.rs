@@ -174,7 +174,10 @@ pub(crate) fn start_edit_checked(
     } else {
         None
     };
-    for folder in directory.iter().chain(launch_folders.values()) {
+    for folder in directory
+        .iter()
+        .chain(launch_folders.values().map(|verified| &verified.path))
+    {
         check_room_for_ending(folder, EDIT_NAME_ENDING.len() + 8, platform_path_limit())?;
     }
     let mut admitted = Vec::with_capacity(photos.len());
@@ -187,14 +190,15 @@ pub(crate) fn start_edit_checked(
             .map(|media| -> AppResult<NewJob> {
                 let id = Uuid::new_v4().to_string();
                 admitted.push((media.path.clone(), id.clone()));
-                let folder = launch_folders
-                    .get(&media.id)
+                let launch_folder = launch_folders.get(&media.id);
+                let folder = launch_folder
+                    .map(|verified| &verified.path)
                     .or(directory.as_ref())
                     .ok_or_else(|| {
                         AppError::Validation("This photo has no output folder.".into())
                     })?;
                 let output = edit_output_path(folder, &media.path, &id, platform_path_limit());
-                let request = build_edit_request(
+                let mut request = build_edit_request(
                     &id,
                     &media.path,
                     &output,
@@ -207,6 +211,10 @@ pub(crate) fn start_edit_checked(
                     edit_allow_any_size,
                     lightning_lora.as_deref(),
                 );
+                if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
+                    edit.expected_output_dir_identity =
+                        launch_folder.map(|verified| verified.identity);
+                }
                 Ok(NewJob {
                     id,
                     media_id: media.id.clone(),
@@ -383,6 +391,7 @@ fn build_edit_request(
         accepted_terms: input.accepted_terms,
         scratch_directory: None,
         output_temporary_directory: None,
+        expected_output_dir_identity: None,
         family: custom_files.as_ref().map(|_| model.family.clone()),
         custom_files,
         edit_text_encoder: input.edit_text_encoder.parse().unwrap_or_default(),
@@ -561,22 +570,156 @@ pub fn add_media(
     Ok(ids)
 }
 
-/// Adds the files of a request file: photos that are regular files, nothing else (no video, no
-/// folder). Returns their ids as `add_media` does.
+/// Adds the files of a trusted request file: photos that are regular files, nothing else (no
+/// video, no folder). When `launch_id` is supplied, verifies every path against the pre-resolved
+/// source approved at launch intake (never re-resolving a retargeted symlink) and binds the
+/// admitted media IDs directly to the launch's approved output destinations.
 #[tauri::command]
 pub fn add_request_media(
     state: State<'_, Arc<AppState>>,
     app: AppHandle,
     paths: Vec<String>,
+    launch_id: Option<String>,
 ) -> AppResult<Vec<String>> {
     crate::updates::ensure_not_installing(&state)?;
     let _scheduler = lock(&state.scheduler)?;
-    let (to_probe, ids) = add_media_with_ids(&state, paths, false, true)?;
+    let (to_probe, ids) = add_request_media_checked(&state, paths, launch_id.as_deref())?;
     for encoded in to_probe {
         let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
     }
     emit_state_changed(&app);
     Ok(ids)
+}
+
+pub(crate) fn add_request_media_checked(
+    state: &AppState,
+    paths: Vec<String>,
+    launch_id: Option<&str>,
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    let checked_paths = if let Some(lid) = launch_id {
+        let mut verified = Vec::with_capacity(paths.len());
+        for raw in paths {
+            let Some((approved_canonical, expected_id)) =
+                state.run_outputs.approved_source(lid, &raw)
+            else {
+                return Err(AppError::Validation(
+                    "The requested photo does not match the file approved for this plugin launch."
+                        .into(),
+                ));
+            };
+            if let Some(expected_id) = expected_id {
+                let live_id =
+                    crate::verified_dir::regular_file_identity(Path::new(&approved_canonical))
+                        .map_err(|_| {
+                            AppError::Validation(
+                                "The photo approved for this plugin launch is no longer available as a plain local file."
+                                    .into(),
+                            )
+                        })?;
+                if live_id != expected_id {
+                    return Err(AppError::Validation(
+                        "The photo changed after this plugin launch arrived; start it again from the plugin."
+                            .into(),
+                    ));
+                }
+            }
+            verified.push(approved_canonical);
+        }
+        verified
+    } else {
+        paths
+    };
+    let (to_probe, ids) = add_media_with_ids(state, checked_paths, false, true)?;
+    if let Some(lid) = launch_id {
+        let database = lock(&state.database)?;
+        for id in &ids {
+            if let Some(media) = database.get_media(id)? {
+                state.run_outputs.bind_media(lid, id, &media.path);
+            }
+        }
+    }
+    Ok((to_probe, ids))
+}
+
+/// Explicitly approve an unsigned `.localsr-run` request after user confirmation: validates
+/// volume locality and plain regular photo files, grants ONLY those verified files, and queues
+/// media probing.
+#[tauri::command]
+pub fn approve_untrusted_launch_request(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    request_id: String,
+) -> AppResult<Vec<String>> {
+    crate::updates::ensure_not_installing(&state)?;
+    let _scheduler = lock(&state.scheduler)?;
+    let (to_probe, ids) = approve_untrusted_launch_request_checked(&state, &request_id)?;
+    for encoded in to_probe {
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
+    }
+    emit_state_changed(&app);
+    Ok(ids)
+}
+
+pub(crate) fn approve_untrusted_launch_request_checked(
+    state: &AppState,
+    request_id: &str,
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    let candidates = {
+        let mut pending = lock(&state.pending_untrusted_requests)?;
+        pending.remove(request_id).map(|(files, _)| files)
+    }
+    .ok_or_else(|| {
+        AppError::Validation("This unsigned request has already been handled or expired.".into())
+    })?;
+    let mut verified_paths = Vec::new();
+    for raw in candidates {
+        if crate::launch::has_parent_traversal(&raw) || !crate::launch::plain_path(&raw) {
+            continue;
+        }
+        let path = Path::new(&raw);
+        if !crate::grants::is_local_volume(path) {
+            continue;
+        }
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        // Reject symlinked parents that escape a local volume before touching the target entry.
+        if crate::verified_dir::VerifiedDirHandle::open_existing(parent).is_err() {
+            continue;
+        }
+        if crate::regular_file::open(path).is_err() {
+            continue;
+        }
+        let Ok(canonical) = fs::canonicalize(path) else {
+            continue;
+        };
+        if !crate::grants::is_local_volume(&canonical)
+            || !canonical.is_file()
+            || media_kind(&canonical) != Some("image")
+        {
+            continue;
+        }
+        if let Some(text) = canonical.to_str() {
+            verified_paths.push(text.to_owned());
+        }
+    }
+    if verified_paths.is_empty() {
+        return Err(AppError::Validation(
+            "None of the local photos named in this request file could be opened.".into(),
+        ));
+    }
+    state.grants.grant_media_files(&verified_paths);
+    add_media_with_ids(state, verified_paths, false, true)
+}
+
+/// Dismiss an unsigned `.localsr-run` request without touching or granting any of its paths.
+#[tauri::command]
+pub fn dismiss_untrusted_launch_request(
+    state: State<'_, Arc<AppState>>,
+    request_id: String,
+) -> AppResult<()> {
+    lock(&state.pending_untrusted_requests)?.remove(&request_id);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1832,7 +1975,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     // Files that a launch (a plugin) asked to be saved in a folder of their own go there.
     let launch_folders = launch_output_directories(state, &input.media_ids, &input.launch_ids)?;
     for folder in launch_folders.values() {
-        check_output_room(folder, &input, platform_path_limit())?;
+        check_output_room(&folder.path, &input, platform_path_limit())?;
     }
     let selection = resolve_model_selection(state, &input)?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
@@ -1953,6 +2096,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     let destination = |id: &str| -> AppResult<&PathBuf> {
         launch_folders
             .get(id)
+            .map(|verified| &verified.path)
             .or(output_directory.as_ref())
             .ok_or_else(|| AppError::Validation("This photo has no output folder.".into()))
     };
@@ -1981,7 +2125,7 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                     let launch_folder = launch_folders.get(&item.id);
                     let directory = destination(&item.id)?;
                     let output = unique_output_path(directory, &item.path, photo_input, reserved);
-                    let message = build_job_message_for_engine(
+                    let mut request = build_job_request(
                         &job_id,
                         item,
                         &output,
@@ -1990,10 +2134,14 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                         photo_selection,
                         engine.as_ref(),
                     )?;
+                    if let crate::protocol::WorkerJobRequest::Job(ref mut job) = request {
+                        job.expected_output_dir_identity =
+                            launch_folder.map(|verified| verified.identity);
+                    }
                     Ok(NewJob {
                         id: job_id,
                         media_id: item.id.clone(),
-                        request_json: serde_json::to_string(&message)?,
+                        request_json: serde_json::to_string(&request)?,
                         ui_json: if launch_folder.is_some() {
                             launch_ui_json.clone()
                         } else {
@@ -6832,6 +6980,7 @@ fn build_job_request(
             output_path: output,
             scratch_directory: Some(scratch_directory.to_string_lossy().into_owned()),
             output_temporary_directory: None,
+            expected_output_dir_identity: None,
             output_format: input.output_format.parse::<OutputFormat>()?,
             output_bit_depth: input.output_bit_depth,
             device: input.device.clone(),
@@ -7247,15 +7396,23 @@ pub(crate) fn patch_plan(
     })
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedLaunchFolder {
+    path: PathBuf,
+    identity: crate::verified_dir::FileIdentity,
+}
+
 /// The folders that a launch asked for the files of this start, by media id: only in the
 /// launch's own automatic start (`input.launch_ids`). Any start forgets the folders asked for
-/// its files (`RunOutputs::take`). The folder was checked when the launch arrived and is made
-/// now; it must still resolve to the same place, so a link put there since is refused.
+/// its files (`RunOutputs::take_for_media`). Rejects immediately if a launch requested explicit
+/// output folders and any selected item lost its bound folder (never falling back to the user's
+/// saved destination). Walks and creates missing directories strictly through verified non-symlink
+/// directory handles and retains the resulting directory identity through scratch and publication.
 fn launch_output_directories(
     state: &AppState,
     media_ids: &[String],
     launch_ids: &[String],
-) -> AppResult<std::collections::HashMap<String, PathBuf>> {
+) -> AppResult<std::collections::HashMap<String, VerifiedLaunchFolder>> {
     let paths = {
         let database = lock(&state.database)?;
         let mut paths = Vec::with_capacity(media_ids.len());
@@ -7266,32 +7423,38 @@ fn launch_output_directories(
         }
         paths
     };
-    let asked = state.run_outputs.take(
-        launch_ids,
-        &paths
-            .iter()
-            .map(|(_, path)| path.clone())
-            .collect::<Vec<_>>(),
-    );
+    let asked = state
+        .run_outputs
+        .take_for_media(launch_ids, &paths)
+        .map_err(AppError::Validation)?;
     let mut folders = std::collections::HashMap::new();
-    for (id, path) in paths {
-        if let Some(folder) = asked.get(&path) {
+    for (id, _) in paths {
+        if let Some(folder) = asked.get(&id) {
             folders.insert(id, prepare_launch_folder(folder)?);
         }
     }
     Ok(folders)
 }
 
-fn prepare_launch_folder(folder: &Path) -> AppResult<PathBuf> {
-    fs::create_dir_all(folder)?;
-    let canonical = fs::canonicalize(folder)?;
-    if canonical != folder || !canonical.is_dir() {
+fn prepare_launch_folder(folder: &Path) -> AppResult<VerifiedLaunchFolder> {
+    let handle = crate::verified_dir::VerifiedDirHandle::open_or_create(folder).map_err(|_| {
+        AppError::Validation(format!(
+            "The output folder {} that the plugin asked for is no longer a plain local folder. Start the photos again from the plugin.",
+            folder.display()
+        ))
+    })?;
+    let canonical = fs::canonicalize(handle.path())?;
+    let expected = fs::canonicalize(folder)?;
+    if canonical != expected || !canonical.is_dir() {
         return Err(AppError::Validation(format!(
             "The output folder {} that the plugin asked for has changed since. Start the photos again from the plugin.",
             folder.display()
         )));
     }
-    Ok(canonical)
+    Ok(VerifiedLaunchFolder {
+        path: canonical,
+        identity: handle.identity(),
+    })
 }
 
 fn prepare_output_directory(state: &AppState, requested: &str) -> AppResult<PathBuf> {

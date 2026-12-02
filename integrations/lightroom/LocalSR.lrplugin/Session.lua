@@ -67,30 +67,47 @@ function Session.run(deps, options)
   local files = {}
   for index, input in ipairs(inputs) do
     local outputDir = options.placement == 'folder' and options.resultsFolder or input.originalFolder
+    input.expectedOutputDir = outputDir
     files[index] = { path = input.path, outputDir = outputDir }
   end
+  local sessionId = deps.randomHex(32)
+  local requestId = deps.randomHex(32)
   local resultFile = Paths.join(folder, 'progress' .. RunFile.RESULT_SUFFIX)
   local runFile = Paths.join(folder, 'request.' .. RunFile.EXTENSION)
 
   local built, request = pcall(RunFile.build, {
-    token = options.token, files = files, choice = options.choice, resultFile = resultFile,
+    token = options.token, sessionId = sessionId, files = files, choice = options.choice, resultFile = resultFile,
   })
   if not built then
     return { outcome = 'invalid', imported = 0, problems = problems, message = tostring(request) }
   end
-  -- The request carries LocalSR's token. It is deleted once LocalSR has answered (its
-  -- progress file is there), when it was never delivered, and when writing it failed. One
-  -- LocalSR has not confirmed stays in this private folder, as LocalSR may still read it, and a
-  -- later run removes it (deps.removeStaleRequests). A deletion that fails is tried once more.
+  local stubOk, stub = pcall(RunFile.buildReferenceStub, requestId)
+  if not stubOk then
+    return { outcome = 'invalid', imported = 0, problems = problems, message = tostring(stub) }
+  end
+  -- The authenticated request (with `plugin_token`) stays exclusively in private storage under
+  -- LocalSR's profile (`plugin-requests/<requestId>.json`). The `.localsr-run` file passed to the
+  -- OS launcher / file association holds ONLY `request_ref`. Both are removed once LocalSR
+  -- answers or on failure, and stale leftovers are swept by `deps.removeStaleRequests`.
   local requestDeleted = false
   local function deleteRequest()
     if not requestDeleted then
-      requestDeleted = deps.deleteFile(runFile) or deps.deleteFile(runFile) or false
+      local privateDone = true
+      if deps.deletePrivateRequest then
+        privateDone = deps.deletePrivateRequest(requestId) or deps.deletePrivateRequest(requestId) or false
+      end
+      local stubDone = deps.deleteFile(runFile) or deps.deleteFile(runFile) or false
+      requestDeleted = privateDone and stubDone
     end
   end
   local answered = false
 
-  local written, writeMessage = deps.writeText(runFile, RunFile.serialize(request))
+  local privOk, privMessage = deps.writePrivateRequest(requestId, RunFile.serialize(request))
+  if not privOk then
+    deleteRequest()
+    return { outcome = 'invalid', imported = 0, problems = problems, message = privMessage or 'The private request file could not be written.' }
+  end
+  local written, writeMessage = deps.writeText(runFile, RunFile.serialize(stub))
   if not written then
     deleteRequest()
     return { outcome = 'invalid', imported = 0, problems = problems, message = writeMessage or 'The request file could not be written.' }
@@ -114,13 +131,18 @@ function Session.run(deps, options)
 
   local function importUsable(report)
     for _, item in ipairs(Report.usableResults(report)) do
-      if not imported[item.source] then
-        imported[item.source] = true
-        local input = Results.inputFor(inputs, item.source)
+      local input = Results.inputFor(inputs, item.source)
+      local dedupKey = input and Paths.plain(input.path) or item.source
+      if not imported[dedupKey] then
+        imported[dedupKey] = true
         if input == nil then
           problems[#problems + 1] = { source = item.source, message = 'LocalSR reported a file that was not sent.' }
         elseif not Results.isImportable(item.output) then
           problems[#problems + 1] = { source = item.source, message = Results.unsupportedMessage(item.output) }
+        elseif not Paths.isDirectChild(input.expectedOutputDir, item.output) then
+          problems[#problems + 1] = { source = item.source, message = 'LocalSR reported a result outside this photo\'s approved output folder.' }
+        elseif deps.verifyOutputFile and not deps.verifyOutputFile(Paths.plain(item.output), input.expectedOutputDir) then
+          problems[#problems + 1] = { source = item.source, message = 'LocalSR reported a result that is not a plain local file inside the approved folder.' }
         else
           local ok, message = deps.importResult(input.photo, Paths.plain(item.output), stack)
           if ok then
@@ -135,7 +157,7 @@ function Session.run(deps, options)
 
   progress.setCaption('Waiting for LocalSR\226\128\166')
   local waited, outcome, report, watchMessage = pcall(Report.watch, {
-    readReport = function() return deps.readText(resultFile) end,
+    readReport = function() return deps.readText(resultFile, Report.MAX_BYTES) end,
     sleep = deps.sleep,
     now = deps.now,
     isCancelled = function() return progress.isCanceled() end,
@@ -151,7 +173,7 @@ function Session.run(deps, options)
       end
       importUsable(current)
     end,
-  }, { ackTimeout = options.ackTimeout, poll = options.poll })
+  }, { ackTimeout = options.ackTimeout, poll = options.poll, expectedSessionId = sessionId })
   if not waited then
     if answered then
       deleteRequest()

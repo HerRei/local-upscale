@@ -5,13 +5,29 @@ const { enhanceDocument } = require('../lib/session');
 
 /** A stand-in for Photoshop, the file system and LocalSR, with a log of what was asked. */
 const TOKEN = '0123456789abcdef'.repeat(4);
+const SESSION_ID = '11111111111111111111111111111111';
+const REQUEST_ID = '22222222222222222222222222222222';
 
-function world({ launch = { ok: true }, host = 'works', token = TOKEN, removeFails = 0, writeFails = false } = {}) {
+function world({
+  launch = { ok: true },
+  host = 'works',
+  token = TOKEN,
+  removeFails = 0,
+  writeFails = false,
+  reportOverride = null,
+  verifyOutput = true,
+} = {}) {
   const files = new Map();
+  const privateRequests = new Map();
   const log = [];
   let time = 0;
   let hostStep = 0;
+  let hexCalls = 0;
   const deps = {
+    randomHex() {
+      hexCalls += 1;
+      return hexCalls === 1 ? SESSION_ID : REQUEST_ID;
+    },
     async readToken() {
       log.push('token');
       return token;
@@ -26,6 +42,18 @@ function world({ launch = { ok: true }, host = 'works', token = TOKEN, removeFai
       files.set(path, 'tiff');
       return { path, width: 100, height: 50 };
     },
+    async writePrivateRequest(requestId, text) {
+      log.push(`write-private ${requestId}`);
+      privateRequests.set(requestId, text);
+    },
+    async removePrivateRequest(requestId) {
+      log.push(`remove-private ${requestId}`);
+      privateRequests.delete(requestId);
+      return true;
+    },
+    async verifyOutputFile() {
+      return verifyOutput;
+    },
     async writeText(path, text) {
       log.push(`write ${path}`);
       files.set(path, text);
@@ -37,8 +65,11 @@ function world({ launch = { ok: true }, host = 'works', token = TOKEN, removeFai
     async launch(path) {
       log.push(`launch ${path}`);
       if (launch.ok && host !== 'silent') {
-        // LocalSR reads the run file and answers in the result file.
-        const request = JSON.parse(files.get(path));
+        const stub = JSON.parse(files.get(path));
+        deps.stub = stub;
+        // LocalSR reads the private request by one-use request_ref and answers in the result file.
+        const raw = stub.request_ref ? privateRequests.get(stub.request_ref) : files.get(path);
+        const request = JSON.parse(raw);
         deps.request = request;
         deps.hostRequest = request;
       }
@@ -74,7 +105,12 @@ function world({ launch = { ok: true }, host = 'works', token = TOKEN, removeFai
       if (!deps.request) return;
       hostStep += 1;
       const item = (status, extra = {}) => ({ source: deps.request.files[0], status, progress: 0, output: '', error: '', partial: false, ...extra });
-      const write = (state, items) => files.set(deps.request.result_file, JSON.stringify({ version: 1, state, items }));
+      const write = (state, items, sessionId = deps.request.session_id) =>
+        files.set(deps.request.result_file, JSON.stringify({ version: 1, session_id: sessionId, state, items }));
+      if (reportOverride) {
+        files.set(deps.request.result_file, JSON.stringify(reportOverride(hostStep, deps.request)));
+        return;
+      }
       if (hostStep === 1) write('waiting', [item('waiting')]);
       if (hostStep === 2) write('running', [item('running', { progress: 50 })]);
       if (hostStep === 3) {
@@ -84,15 +120,18 @@ function world({ launch = { ok: true }, host = 'works', token = TOKEN, removeFai
     },
     now: () => time,
   };
-  return { deps, files, log };
+  return { deps, files, privateRequests, log };
 }
 
 const REQUEST = 'remove /tmp/session/request.localsr-run';
 const cleanups = (log) => log.filter((line) => line.startsWith('remove '));
 
-test('the request, which carries the token, is deleted as soon as LocalSR has answered', async () => {
-  const { deps, log } = world();
+test('the associated run file carries only a one-use reference (never plugin_token) and private request is removed on answer', async () => {
+  const { deps, log, privateRequests } = world();
   await enhanceDocument(deps, { choice: { kind: 'app' }, placement: 'document' });
+  assert.deepEqual(deps.stub, { version: 1, request_ref: REQUEST_ID });
+  assert.equal('plugin_token' in deps.stub, false);
+  assert.equal(privateRequests.size, 0);
   const deleted = log.indexOf(REQUEST);
   assert.ok(deleted > -1 && deleted < log.findIndex((line) => line.startsWith('open ')));
 });
@@ -107,6 +146,7 @@ test('the open document goes out, comes back as a new document, and the temporar
   assert.deepEqual(deps.request, {
     version: 1,
     plugin_token: TOKEN,
+    session_id: SESSION_ID,
     files: ['/tmp/session/Holiday.tif'],
     auto_start: true,
     preset: 'best',
@@ -117,6 +157,50 @@ test('the open document goes out, comes back as a new document, and the temporar
   assert.equal(log.at(-1), 'cleanup /tmp/session/Holiday.tif /tmp/session/progress.localsr-result.json');
   assert.equal(files.has('/tmp/session/Holiday.tif'), false);
   assert.ok(statuses.some((text) => text.includes('50%')));
+});
+
+test('substituted reports with wrong session_id, unknown source, or output outside the approved folder are rejected', async () => {
+  // 1. Wrong session_id is ignored until ack timeout (never opened or acknowledged).
+  const forgedSession = world({
+    reportOverride: (_step, req) => ({
+      version: 1,
+      session_id: 'ffffffffffffffffffffffffffffffff',
+      state: 'finished',
+      items: [{ source: req.files[0], status: 'completed', progress: 100, output: `${req.output_dir}/Holiday_upscaled_4x.png`, error: '', partial: false }],
+    }),
+  });
+  const res1 = await enhanceDocument(forgedSession.deps, {
+    choice: { kind: 'app' },
+    placement: 'document',
+    ackTimeoutMs: 3000,
+    pollMs: 1000,
+  });
+  assert.equal(res1.outcome, 'no-answer');
+  assert.equal(forgedSession.log.some((line) => line.startsWith('open ')), false);
+
+  // 2. Output outside approved output_dir or unrelated source is refused.
+  const forgedOutput = world({
+    reportOverride: (_step, req) => ({
+      version: 1,
+      session_id: req.session_id,
+      state: 'finished',
+      items: [
+        { source: '/etc/passwd', status: 'completed', progress: 100, output: `${req.output_dir}/evil.png`, error: '', partial: false },
+        { source: req.files[0], status: 'completed', progress: 100, output: '/Users/victim/secret.png', error: '', partial: false },
+      ],
+    }),
+  });
+  const res2 = await enhanceDocument(forgedOutput.deps, { choice: { kind: 'app' }, placement: 'document' });
+  assert.equal(res2.outcome, 'finished');
+  assert.deepEqual(res2.opened, []);
+  assert.equal(res2.problems.length, 2);
+  assert.equal(forgedOutput.log.some((line) => line.startsWith('open ')), false);
+
+  // 3. Output failing verifyOutputFile (e.g. symlink) is refused.
+  const badFile = world({ verifyOutput: false });
+  const res3 = await enhanceDocument(badFile.deps, { choice: { kind: 'app' }, placement: 'document' });
+  assert.deepEqual(res3.opened, []);
+  assert.equal(badFile.log.some((line) => line.startsWith('open ')), false);
 });
 
 test('placement as a layer asks for a layer, not a document', async () => {

@@ -1110,8 +1110,10 @@ export interface LaunchIntent {
   // Host-side only: where the results go and where the progress file is written.
   result_file?: string | null;
   output_dir?: string | null;
-  /** A request file without LocalSR's plugin token was opened: only its files were added. */
+  /** A request file without LocalSR's plugin token was opened: files await user consent. */
   untrusted_run_file?: boolean;
+  /** Host-issued token for approving or dismissing an untrusted request file's candidates. */
+  untrusted_request_id?: string | null;
   /** Names the launch whose own automatic start may use the folders it asked for. */
   launch_id?: string | null;
   /** The request came from a request file: its files go through the photos-only path. */

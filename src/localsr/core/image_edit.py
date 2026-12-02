@@ -865,7 +865,9 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     output = Path(data["output_path"])
     if output.exists():
         raise FileExistsError("The edit result already exists; choose a new output filename.")
-    output.parent.mkdir(parents=True, exist_ok=True)
+    expected_dir_identity = data.get("expected_output_dir_identity")
+    if expected_dir_identity is None:
+        output.parent.mkdir(parents=True, exist_ok=True)
     scratch = data.get("output_temporary_directory") or data.get("scratch_directory")
     require_room([(scratch or output.parent, edit_bytes(plan.max_dimension))])
     with tempfile.TemporaryDirectory(prefix="localsr-edit-", dir=scratch or output.parent) as work:
@@ -918,7 +920,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         with Image.open(result, formats=PILLOW_INPUT_FORMATS) as image:
             image.verify()
         # Publish without overwriting an existing result, even in a filename race.
-        publish_output(result, output, cancel)
+        publish_output(result, output, cancel, expected_dir_identity=expected_dir_identity)
         emit(
             JobCompleted(
                 job_id,
