@@ -455,7 +455,7 @@
   $: marks = (
     [
       ['reference', referenceIsResult && shownView !== 'enhanced' ? referenceUnfinished : null],
-      ['showing', shownView !== 'original' ? showingUnfinished : null],
+      ['showing', !sectionClipShown && shownView !== 'original' ? showingUnfinished : null],
     ] as [MarkSide, PaneUnfinished | null][]
   ).flatMap(([side, mark]) => (mark && resultShown && !holdingOriginal ? [{ side, mark }] : []));
   let tilesPinned: Record<MarkSide, string> = { reference: '', showing: '' };
@@ -2235,9 +2235,13 @@
             sourceHeight={selectedMedia.height}
             enhancedSrc={videoComparison.enhanced_url}
             cropGuide={processing ? null : cropGuide}
-            fps={videoFps}
-            keptFrames={videoComparison.enhanced_url ? (showingUnfinished?.frames ?? 0) : 0}
-            keptSeconds={videoComparison.enhanced_url ? (showingUnfinished?.seconds ?? 0) : 0}
+            fps={sectionClipShown ? selectedMedia.fps : videoFps}
+            keptFrames={videoComparison.enhanced_url && !sectionClipShown
+              ? (showingUnfinished?.frames ?? 0)
+              : 0}
+            keptSeconds={videoComparison.enhanced_url && !sectionClipShown
+              ? (showingUnfinished?.seconds ?? 0)
+              : 0}
             bind:compare
             section={sectionPressed && !sectionClipShown ? sectionRange : null}
             sectionFps={selectedMedia.fps}
@@ -2246,7 +2250,7 @@
             startRate={returnTo?.rate ?? 1}
             originalOffset={sectionClipShown ? (sectionClip?.offset ?? 0) : 0}
             loops={sectionClipShown}
-            view={sectionClipShown ? sectionView : shownView}
+            view={sectionClipShown ? (holdingOriginal ? 'original' : sectionView) : shownView}
             {viewerBackground}
             {setViewerBackground}
             on:compatibilityneeded={compatiblePlayback}

@@ -555,5 +555,486 @@ describe('video comparison slider', () => {
       expect(times.get(enhanced)).toBe(3.5);
       expect(screen.getByRole('button', { name: 'Playback speed' }).textContent).toBe('1.5×');
     });
+
+    it('seeks both original and enhanced to startTime regardless of metadata load order', async () => {
+      const rendered = render(VideoComparison, {
+        originalSrc: 'asset://localhost/clip.mp4',
+        enhancedSrc: 'asset://localhost/result.mp4',
+        startTime: 3.5,
+        startRate: 1.5,
+      });
+      const [original, enhanced] = Array.from(
+        rendered.container.querySelectorAll('video'),
+      ) as HTMLVideoElement[];
+      const times = new Map<HTMLVideoElement, number>([
+        [original, 0],
+        [enhanced, 0],
+      ]);
+      for (const [video, length] of [
+        [original, 20],
+        [enhanced, 10],
+      ] as const) {
+        Object.defineProperty(video, 'duration', { configurable: true, value: length });
+        Object.defineProperty(video, 'currentTime', {
+          configurable: true,
+          get: () => times.get(video) ?? 0,
+          set: (value: number) => times.set(video, value),
+        });
+      }
+      // Enhanced loads metadata first while original still has duration NaN -> 0.
+      Object.defineProperty(original, 'duration', { configurable: true, value: Number.NaN });
+      await fireEvent.loadedMetadata(enhanced);
+      Object.defineProperty(original, 'duration', { configurable: true, value: 20 });
+      await fireEvent.loadedMetadata(original);
+      expect(times.get(enhanced)).toBe(3.5);
+      expect(times.get(original)).toBe(3.5);
+      expect(original.playbackRate).toBe(1.5);
+      expect(enhanced.playbackRate).toBe(1.5);
+    });
+
+    it('applies playbackRate to enhanced when startLoop runs', async () => {
+      const { enhanced } = await clip({ loops: true, startRate: 2 });
+      expect(enhanced.playbackRate).toBe(2);
+    });
+  });
+
+  it('does not start playback when ended fires while paused with a section', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/clip.mp4',
+      enhancedSrc: '',
+      section: { start: 8, end: 10 },
+      sectionFps: 30,
+    });
+    const video = rendered.container.querySelector('video') as HTMLVideoElement;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 10 });
+    Object.defineProperty(video, 'paused', { configurable: true, value: true });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+    vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+
+    video.currentTime = 10;
+    await fireEvent.ended(video);
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Play video' })).toBeTruthy();
+  });
+
+  it('does not re-seek on every animation frame while a section loop seek is still in flight', async () => {
+    const callbacks: FrameRequestCallback[] = [];
+    const raf = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => callbacks.push(cb));
+    const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      const rendered = render(VideoComparison, {
+        originalSrc: 'asset://localhost/clip.mp4',
+        enhancedSrc: '',
+        section: { start: 2, end: 4 },
+        sectionFps: 25,
+      });
+      const video = rendered.container.querySelector('video') as HTMLVideoElement;
+      let time = 2.5;
+      let paused = true;
+      let seeking = false;
+      let seekCount = 0;
+      Object.defineProperty(video, 'duration', { configurable: true, value: 10 });
+      Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+      Object.defineProperty(video, 'seeking', { configurable: true, get: () => seeking });
+      Object.defineProperty(video, 'currentTime', {
+        configurable: true,
+        get: () => time,
+        set: (value: number) => {
+          seekCount += 1;
+          time = value;
+        },
+      });
+      await fireEvent.loadedMetadata(video);
+      await fireEvent.loadedData(video);
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Play video' }));
+      paused = false;
+      seekCount = 0;
+      // Simulate reaching section.end while seek is asynchronous (time lags until seeked).
+      time = 4.02;
+      Object.defineProperty(video, 'currentTime', {
+        configurable: true,
+        get: () => 4.02,
+        set: () => {
+          seekCount += 1;
+          seeking = true;
+        },
+      });
+      callbacks.shift()?.(16);
+      expect(seekCount).toBe(1);
+      callbacks.shift()?.(32);
+      expect(seekCount).toBe(1);
+    } finally {
+      raf.mockRestore();
+      caf.mockRestore();
+    }
+  });
+
+  it('stops both streams at shared duration when enhanced is longer than original', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/short.mp4',
+      enhancedSrc: 'asset://localhost/long.mp4',
+      fps: 30,
+    });
+    const [original, enhanced] = Array.from(
+      rendered.container.querySelectorAll('video'),
+    ) as HTMLVideoElement[];
+    let origTime = 0;
+    let enhTime = 0;
+    let paused = true;
+    Object.defineProperty(original, 'duration', { configurable: true, value: 10 });
+    Object.defineProperty(enhanced, 'duration', { configurable: true, value: 12 });
+    Object.defineProperty(original, 'paused', { configurable: true, get: () => paused });
+    Object.defineProperty(enhanced, 'paused', { configurable: true, get: () => paused });
+    Object.defineProperty(original, 'currentTime', {
+      configurable: true,
+      get: () => origTime,
+      set: (v: number) => (origTime = v),
+    });
+    Object.defineProperty(enhanced, 'currentTime', {
+      configurable: true,
+      get: () => enhTime,
+      set: (v: number) => (enhTime = v),
+    });
+    await fireEvent.loadedMetadata(original);
+    await fireEvent.loadedMetadata(enhanced);
+    await fireEvent.click(screen.getByRole('button', { name: 'Play comparison' }));
+    paused = false;
+
+    enhTime = 10.05;
+    origTime = 10;
+    await fireEvent.timeUpdate(enhanced);
+    expect(HTMLMediaElement.prototype.pause).toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Play comparison' })).toBeTruthy();
+    expect(enhTime).toBe(10);
+  });
+
+  it('does not interrupt an in-flight original seek during timeupdate', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/o.mp4',
+      enhancedSrc: 'asset://localhost/e.mp4',
+    });
+    const [original, enhanced] = Array.from(
+      rendered.container.querySelectorAll('video'),
+    ) as HTMLVideoElement[];
+    let origSets = 0;
+    Object.defineProperty(original, 'duration', { configurable: true, value: 10 });
+    Object.defineProperty(enhanced, 'duration', { configurable: true, value: 10 });
+    Object.defineProperty(enhanced, 'paused', { configurable: true, value: false });
+    Object.defineProperty(original, 'seeking', { configurable: true, value: true });
+    Object.defineProperty(original, 'currentTime', {
+      configurable: true,
+      get: () => 1,
+      set: () => {
+        origSets += 1;
+      },
+    });
+    enhanced.currentTime = 5;
+    await fireEvent.loadedMetadata(original);
+    await fireEvent.loadedMetadata(enhanced);
+    origSets = 0;
+    await fireEvent.timeUpdate(enhanced);
+    expect(origSets).toBe(0);
+  });
+
+  it('does not engage split divider drag on a single video', async () => {
+    canvasRect(800, 450);
+    const { container } = render(VideoComparison, {
+      originalSrc: 'asset://localhost/clip.mp4',
+      enhancedSrc: '',
+      sourceWidth: 1600,
+      sourceHeight: 900,
+    });
+    const viewport = container.querySelector('.video-viewport') as HTMLDivElement;
+    await fireEvent.pointerDown(viewport, { button: 0, clientX: 400, clientY: 225, pointerId: 1 });
+    expect(viewport.classList.contains('comparing')).toBe(false);
+  });
+
+  it('ignores Space when hidden inside a compact-hidden pane', async () => {
+    const wrapper = document.createElement('section');
+    wrapper.className = 'preview-pane compact-hidden';
+    wrapper.style.display = 'none';
+    document.body.append(wrapper);
+    try {
+      render(VideoComparison, {
+        target: wrapper,
+        props: {
+          originalSrc: 'asset://localhost/clip.mp4',
+          enhancedSrc: '',
+        },
+      });
+      await fireEvent.keyDown(document.body, { key: ' ' });
+      expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+    } finally {
+      wrapper.remove();
+    }
+  });
+
+  it('ignores timeupdate while enhanced is seeking so stale time does not overwrite target', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/clip.mp4',
+      enhancedSrc: '',
+      section: { start: 8, end: 10 },
+      sectionFps: 30,
+    });
+    const video = rendered.container.querySelector('video') as HTMLVideoElement;
+    let time = 10;
+    let seeking = false;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 10 });
+    Object.defineProperty(video, 'seeking', { configurable: true, get: () => seeking });
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: (value: number) => {
+        time = value;
+      },
+    });
+    await fireEvent.loadedMetadata(video);
+    const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+    await fireEvent.input(scrubber, { target: { value: '8' } });
+    // Simulate async seek in WebKit where currentTime still reports old 10 while seeking=true.
+    seeking = true;
+    time = 10;
+    await fireEvent.timeUpdate(video);
+    expect(Number(scrubber.value)).toBeCloseTo(8, 2);
+  });
+
+  it('waits for an in-flight seek to finish before calling play()', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/o.mp4',
+      enhancedSrc: 'asset://localhost/e.mp4',
+      section: { start: 8, end: 10 },
+      sectionFps: 30,
+    });
+    const [original, enhanced] = Array.from(
+      rendered.container.querySelectorAll('video'),
+    ) as HTMLVideoElement[];
+    let seeking = false;
+    const times = new Map<HTMLVideoElement, number>([
+      [original, 0],
+      [enhanced, 0],
+    ]);
+    for (const video of [original, enhanced]) {
+      Object.defineProperty(video, 'duration', { configurable: true, value: 10 });
+      Object.defineProperty(video, 'seeking', { configurable: true, get: () => seeking });
+      Object.defineProperty(video, 'currentTime', {
+        configurable: true,
+        get: () => times.get(video) ?? 0,
+        set: (value: number) => {
+          seeking = true;
+          times.set(video, value);
+        },
+      });
+    }
+    await fireEvent.loadedMetadata(original);
+    await fireEvent.loadedMetadata(enhanced);
+    const scrubber = screen.getByRole('slider', { name: 'Video position' });
+    await fireEvent.input(scrubber, { target: { value: '10' } });
+    vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Play comparison' }));
+    // Should wait for seek to finish instead of calling play() at the old t=10 position.
+    expect(HTMLMediaElement.prototype.play).not.toHaveBeenCalled();
+
+    seeking = false;
+    await fireEvent(enhanced, new Event('seeked'));
+    await vi.waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2));
+  });
+
+  it('does not snap an external video seek back to an earlier settled goTo target', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/source.mp4',
+      enhancedSrc: '',
+      fps: 30,
+    });
+    const video = rendered.container.querySelector('video') as HTMLVideoElement;
+    let time = 0;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 4 });
+    Object.defineProperty(video, 'seeking', { configurable: true, value: false });
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: (value: number) => {
+        time = value;
+      },
+    });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+
+    rendered.component.goTo(0);
+    time = 1.5;
+    await fireEvent(video, new Event('seeked'));
+
+    expect(time).toBe(1.5);
+  });
+
+  it('continues section loop when pause fires before ended at the end of the video', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/clip.mp4',
+      enhancedSrc: '',
+      section: { start: 8, end: 10 },
+      sectionFps: 30,
+    });
+    const video = rendered.container.querySelector('video') as HTMLVideoElement;
+    let time = 8.5;
+    let paused = true;
+    let ended = false;
+    let seeking = false;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 10 });
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+    Object.defineProperty(video, 'ended', { configurable: true, get: () => ended });
+    Object.defineProperty(video, 'seeking', { configurable: true, get: () => seeking });
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: (value: number) => {
+        time = value;
+        if (value < 10) ended = false;
+      },
+    });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Play video' }));
+    paused = false;
+    vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+
+    // Reach end of video: browser sets ended=true, paused=true, and fires pause before ended.
+    time = 10;
+    ended = true;
+    paused = true;
+    await fireEvent.pause(video);
+    await fireEvent.ended(video);
+
+    expect(time).toBe(8);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let watchSection clear ended before pause and ended loop the section', async () => {
+    const callbacks: FrameRequestCallback[] = [];
+    const raf = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => callbacks.push(cb));
+    const caf = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+    try {
+      const rendered = render(VideoComparison, {
+        originalSrc: 'asset://localhost/clip.mp4',
+        enhancedSrc: '',
+        section: { start: 8, end: 10 },
+        sectionFps: 30,
+      });
+      const video = rendered.container.querySelector('video') as HTMLVideoElement;
+      let time = 8.5;
+      let paused = true;
+      let ended = false;
+      let seeking = false;
+      Object.defineProperty(video, 'duration', { configurable: true, value: 10 });
+      Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+      Object.defineProperty(video, 'ended', { configurable: true, get: () => ended });
+      Object.defineProperty(video, 'seeking', { configurable: true, get: () => seeking });
+      Object.defineProperty(video, 'currentTime', {
+        configurable: true,
+        get: () => time,
+        set: (value: number) => {
+          time = value;
+          if (value < 10) ended = false;
+        },
+      });
+      await fireEvent.loadedMetadata(video);
+      await fireEvent.loadedData(video);
+
+      await fireEvent.click(screen.getByRole('button', { name: 'Play video' }));
+      paused = false;
+      vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+
+      // End-of-stream reached between frames before DOM pause/ended events are dispatched.
+      time = 10;
+      ended = true;
+      paused = true;
+      callbacks.shift()?.(16);
+
+      await fireEvent.pause(video);
+      await fireEvent.ended(video);
+
+      expect(time).toBe(8);
+      expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+    } finally {
+      raf.mockRestore();
+      caf.mockRestore();
+    }
+  });
+
+  it('does not let timeupdate clear ended before pause and ended loop the section', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/clip.mp4',
+      enhancedSrc: '',
+      section: { start: 8, end: 10 },
+      sectionFps: 30,
+    });
+    const video = rendered.container.querySelector('video') as HTMLVideoElement;
+    let time = 8.5;
+    let paused = true;
+    let ended = false;
+    Object.defineProperty(video, 'duration', { configurable: true, value: 10 });
+    Object.defineProperty(video, 'paused', { configurable: true, get: () => paused });
+    Object.defineProperty(video, 'ended', { configurable: true, get: () => ended });
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: (value: number) => {
+        time = value;
+        if (value < 10) ended = false;
+      },
+    });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Play video' }));
+    paused = false;
+    vi.mocked(HTMLMediaElement.prototype.play).mockClear();
+
+    // Chromium-like ended state: ended=true while paused=false, timeupdate fires before ended.
+    time = 10;
+    ended = true;
+    await fireEvent.timeUpdate(video);
+    expect(ended).toBe(true);
+    await fireEvent.ended(video);
+
+    expect(time).toBe(8);
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('seeks directly to section start without seeking to 0 first when starting at video end', async () => {
+    const rendered = render(VideoComparison, {
+      originalSrc: 'asset://localhost/clip.mp4',
+      enhancedSrc: '',
+      section: { start: 8, end: 10 },
+      sectionFps: 30,
+    });
+    const video = rendered.container.querySelector('video') as HTMLVideoElement;
+    let time = 0;
+    const seeks: number[] = [];
+    Object.defineProperty(video, 'duration', { configurable: true, value: 10 });
+    Object.defineProperty(video, 'paused', { configurable: true, value: true });
+    Object.defineProperty(video, 'currentTime', {
+      configurable: true,
+      get: () => time,
+      set: (value: number) => {
+        time = value;
+        seeks.push(value);
+      },
+    });
+    await fireEvent.loadedMetadata(video);
+    await fireEvent.loadedData(video);
+
+    const scrubber = screen.getByRole('slider', { name: 'Video position' });
+    await fireEvent.input(scrubber, { target: { value: '10' } });
+    seeks.length = 0;
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Play video' }));
+    expect(seeks).toEqual([8]);
   });
 });

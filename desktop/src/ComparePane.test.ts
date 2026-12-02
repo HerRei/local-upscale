@@ -875,3 +875,57 @@ it('renders comparison images from file-backed asset URLs', () => {
   expect(container.querySelector('.source-image')?.getAttribute('src')).toBe(urlA);
   expect(container.querySelector('.result-image')?.getAttribute('src')).toBe(urlB);
 });
+
+it('ignores keyboard shortcuts when compactHidden is true', async () => {
+  const restore = mockPlayers();
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+  const close = vi.fn();
+  try {
+    const entries = [clip('one'), clip('two')];
+    const view = render(ComparePane, {
+      ...props,
+      close,
+      compactHidden: true,
+      items: entries,
+      generation: 1,
+      prepareVideo: async () => makeCombinedDescriptor(2, { durations: [3, 3], fps: [30, 30] }),
+      cancelVideo: async () => {},
+    });
+    await fireEvent.keyDown(document.body, { key: ' ' });
+    await fireEvent.keyDown(document.body, { key: 'ArrowRight' });
+    await fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(play).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+    view.unmount();
+  } finally {
+    play.mockRestore();
+    restore();
+  }
+});
+
+it('preserves playback position when slots of the same video are swapped', async () => {
+  const restore = mockPlayers();
+  try {
+    const entries = [clip('one'), clip('two')];
+    const { view, video } = await loadedVideos(entries, [4, 4]);
+    const timeline = screen.getByRole('slider', { name: 'Video position' });
+    await fireEvent.input(timeline, { target: { value: '1.5' } });
+    expect(video.currentTime).toBeCloseTo(45.5 / 30);
+
+    await view.rerender({
+      ...props,
+      items: [entries[1], entries[0]],
+      generation: 2,
+      prepareVideo: async () => makeCombinedDescriptor(2, { durations: [4, 4], fps: [30, 30] }),
+      cancelVideo: async () => {},
+    });
+    await vi.waitFor(() => expect(view.container.querySelector('video[src]')).toBeTruthy());
+    const swappedVideo = view.container.querySelector('video')!;
+    Object.defineProperties(swappedVideo, { duration: { value: 4 }, readyState: { value: 4 } });
+    await fireEvent.loadedData(swappedVideo);
+    expect(swappedVideo.currentTime).toBeCloseTo(45.5 / 30);
+    view.unmount();
+  } finally {
+    restore();
+  }
+});

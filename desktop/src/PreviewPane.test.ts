@@ -3792,3 +3792,88 @@ describe('stepping through the found marks with N', () => {
     );
   });
 });
+
+describe('section clip with prior unfinished video result', () => {
+  it('does not truncate the section clip or show the unfinished badge, and supports M peek', async () => {
+    const api = await import('./lib/api');
+    vi.spyOn(api, 'isTauri').mockReturnValue(true);
+    vi.spyOn(api, 'listenVideoComparisonProgress').mockResolvedValue(() => {});
+    vi.spyOn(api, 'cancelVideoComparison').mockResolvedValue();
+    vi.spyOn(api, 'prepareVideoComparison').mockResolvedValue({
+      original_url: 'asset://localhost/clip.mp4',
+      enhanced_url: 'asset://localhost/section.mp4',
+      playback_note: '',
+    });
+    vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
+    const clip: MediaItem = {
+      id: 'v1',
+      path: '/fixture/clip.mp4',
+      name: 'clip.mp4',
+      kind: 'video',
+      width: 1920,
+      height: 1080,
+      fps: 24,
+      frame_count: 480,
+      duration_seconds: 20,
+      preview_data_url: 'data:image/jpeg;base64,first',
+      probe_status: 'ready',
+      error: '',
+      selected: true,
+    };
+    const view = render(PreviewPane, {
+      selectedMedia: clip,
+      resultPreview: '',
+      completedVideoOutput: '/fixture/unfinished.mp4',
+      videoFps: 24,
+      showingUnfinished: {
+        id: 'old',
+        label: 'Unfinished · 2 of 480 frames',
+        frames: 2,
+        seconds: 2 / 24,
+      },
+      sectionOffered: true,
+      setSectionShown: (shown: boolean) => void view.rerender({ sectionShown: shown }),
+    });
+    const firstVideo = await waitFor(() => {
+      const videos = view.container.querySelectorAll('video');
+      expect(videos).toHaveLength(2);
+      return videos[1] as HTMLVideoElement;
+    });
+    Object.defineProperty(firstVideo, 'duration', { configurable: true, value: 20 });
+    await fireEvent.loadedMetadata(firstVideo);
+    await fireEvent.loadedData(firstVideo);
+    await fireEvent.click(screen.getByRole('button', { name: 'Preview section' }));
+    await view.rerender({
+      sectionClip: { mediaId: 'v1', jobId: 'sec-1', offset: 2 },
+      sectionState: { kind: 'done', stale: false, seconds: null },
+    });
+    const [original, enhanced] = await waitFor(() => {
+      const videos = Array.from(view.container.querySelectorAll('video')) as HTMLVideoElement[];
+      expect(videos).toHaveLength(2);
+      expect(videos[1].getAttribute('src')).toBe('asset://localhost/section.mp4');
+      return videos;
+    });
+    Object.defineProperty(original, 'duration', { configurable: true, value: 20 });
+    Object.defineProperty(enhanced, 'duration', { configurable: true, value: 5 });
+    await fireEvent.loadedMetadata(original);
+    await fireEvent.loadedMetadata(enhanced);
+    await fireEvent.loadedData(original);
+    await fireEvent.loadedData(enhanced);
+
+    const scrubber = screen.getByRole('slider', { name: 'Video position' }) as HTMLInputElement;
+    expect(scrubber.max).toBe('5');
+    expect(view.container.querySelector('.unfinished-chip')).toBeNull();
+
+    // Holding M peeks at the original even while viewing a section clip.
+    await fireEvent.keyDown(window, { key: 'm' });
+    expect(view.container.querySelector('.enhanced-clip')?.getAttribute('style')).toContain(
+      'inset(0 0 0 100%)',
+    );
+    await fireEvent.keyUp(window, { key: 'm' });
+    expect(view.container.querySelector('.enhanced-clip')?.getAttribute('style')).toContain(
+      'inset(0 0 0 50%)',
+    );
+  });
+});
