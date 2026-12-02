@@ -191,3 +191,12 @@ def test_nafnet_sidd_has_both_devices_measured_and_the_catalog_carries_their_mea
     assert entry["rocm"] == pytest.approx(6.39, abs=0.01)
     by_id = {model.model_id: model for model in MODEL_CATALOG}
     assert by_id["nafnet_sidd_width64"].relative_time == 6.6 == entry["relative_time"]
+
+
+def test_denoise_realplksr_relative_time_reflects_shared_tile_statistics() -> None:
+    """Measured after enabling shared_tile_statistics on a 16 GB M1 Pro (5 MP, halo=32)."""
+    entry = shipped()["denoise_realplksr_1x"]
+    assert entry["mps"] == pytest.approx(14.6, abs=0.1)
+    assert entry["mps_runs"] == 3 and entry["reason"] == ""
+    by_id = {model.model_id: model for model in MODEL_CATALOG}
+    assert by_id["denoise_realplksr_1x"].relative_time == 14.0 == entry["relative_time"]

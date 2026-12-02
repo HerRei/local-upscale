@@ -11416,3 +11416,191 @@ mod step_areas {
         assert!(!features(&state).contains(&"step_areas".to_owned()));
     }
 }
+
+mod ram_gated_tile_size {
+    use super::*;
+
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    fn tile_state(free_memory: u64) -> (tempfile::TempDir, Arc<AppState>) {
+        let models = [
+            "localsr_quick_x4_v1",
+            "hat_s_x4",
+            "realesrgan_x4plus",
+            "denoise_realplksr_1x",
+        ];
+        let (directory, state) = estimate_state();
+        let checkpoint = directory.path().join("model.pth");
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if models.contains(&model.model_id.as_str()) {
+                model.installed = true;
+                model.installed_path = Some(checkpoint.to_string_lossy().into_owned());
+            }
+        }
+        let mut caps = lock(&state.capabilities).unwrap();
+        caps.system_ram_total = 16 * GIB;
+        caps.system_ram_available = free_memory;
+        caps.devices = vec![
+            crate::types::DeviceInfo {
+                id: "mps".into(),
+                device_type: "mps".into(),
+                name: "Apple GPU".into(),
+                total_memory: 12 * GIB,
+                free_memory,
+                supports_fp16: true,
+                is_integrated: true,
+                neural_engine: true,
+                ..Default::default()
+            },
+            crate::types::DeviceInfo {
+                id: "cpu".into(),
+                device_type: "cpu".into(),
+                name: "CPU".into(),
+                total_memory: 16 * GIB,
+                free_memory,
+                supports_fp16: false,
+                is_integrated: false,
+                ..Default::default()
+            },
+        ];
+        drop(caps);
+        (directory, state)
+    }
+
+    fn queued_tile_size(state: &AppState, settings: StartBatchInput) -> u64 {
+        start_jobs_checked(state, settings).unwrap();
+        let job = lock(&state.database)
+            .unwrap()
+            .next_queued_job()
+            .unwrap()
+            .unwrap();
+        lock(&state.database)
+            .unwrap()
+            .finish_job(&job.id, "completed", "out.png", "")
+            .unwrap();
+        let request: Value = serde_json::from_str(&job.request_json).unwrap();
+        request["data"]["tile_size"].as_u64().unwrap()
+    }
+
+    fn job_input(model_id: &str, device: &str) -> StartBatchInput {
+        StartBatchInput {
+            media_ids: vec!["a".into()],
+            model_id: model_id.into(),
+            device: device.into(),
+            ..input("upscale")
+        }
+    }
+
+    #[test]
+    fn uses_512_tiles_when_free_memory_and_model_size_clear_the_gate() {
+        // 5.12 GiB free (16 GiB Apple M1 Pro) clears PULSE-64x8 (500 MB -> 4 GiB floor)
+        // but keeps HAT-S (2000 MB -> 7.81 GiB needed) at 256 px.
+        let five_point_one_gib = 5 * GIB + (120 * 1024 * 1024);
+        let (_dir, state) = tile_state(five_point_one_gib);
+        assert_eq!(
+            queued_tile_size(&state, job_input("localsr_quick_x4_v1", "mps")),
+            512
+        );
+        assert_eq!(queued_tile_size(&state, job_input("hat_s_x4", "mps")), 256);
+
+        // At 8 GiB free, HAT-S (7.81 GiB requirement) also clears the gate.
+        lock(&state.capabilities).unwrap().devices[0].free_memory = 8 * GIB;
+        assert_eq!(queued_tile_size(&state, job_input("hat_s_x4", "mps")), 512);
+    }
+
+    #[test]
+    fn keeps_256_tiles_on_small_or_unmeasured_memory_and_safe_memory() {
+        let (_dir, state) = tile_state(2 * GIB + 512 * 1024 * 1024);
+        assert_eq!(
+            queued_tile_size(&state, job_input("localsr_quick_x4_v1", "mps")),
+            256
+        );
+
+        lock(&state.capabilities).unwrap().devices[0].free_memory = 0;
+        assert_eq!(
+            queued_tile_size(&state, job_input("localsr_quick_x4_v1", "mps")),
+            256
+        );
+
+        lock(&state.capabilities).unwrap().devices[0].free_memory = 10 * GIB;
+        let safe = StartBatchInput {
+            safe_memory: true,
+            ..job_input("localsr_quick_x4_v1", "mps")
+        };
+        assert_eq!(queued_tile_size(&state, safe), 256);
+    }
+
+    #[test]
+    fn keeps_256_tiles_for_shared_tile_statistics_and_high_halo_coreml_esrgan() {
+        let (_dir, state) = tile_state(10 * GIB);
+        let standalone_denoise = StartBatchInput {
+            task: "denoise".into(),
+            output_scale: 1,
+            halo: 8,
+            ..job_input("denoise_realplksr_1x", "mps")
+        };
+        assert_eq!(queued_tile_size(&state, standalone_denoise), 256);
+
+        let quick_plus_noise = StartBatchInput {
+            fix_stages: vec![crate::types::FixStageSelection {
+                fix: "noise".into(),
+                model_id: "denoise_realplksr_1x".into(),
+                ..Default::default()
+            }],
+            ..job_input("localsr_quick_x4_v1", "mps")
+        };
+        assert_eq!(queued_tile_size(&state, quick_plus_noise), 256);
+
+        // Core ML ESRGAN caps input tiles at 544 px (512 + 2*16); halo 32 (576) stays at 256.
+        assert_eq!(
+            queued_tile_size(&state, job_input("realesrgan_x4plus", "mps")),
+            256
+        );
+        let esrgan_halo_16 = StartBatchInput {
+            halo: 16,
+            ..job_input("realesrgan_x4plus", "mps")
+        };
+        assert_eq!(queued_tile_size(&state, esrgan_halo_16), 512);
+        let esrgan_pytorch = StartBatchInput {
+            neural_engine: false,
+            ..job_input("realesrgan_x4plus", "mps")
+        };
+        assert_eq!(queued_tile_size(&state, esrgan_pytorch), 512);
+    }
+
+    #[test]
+    fn preserves_explicit_tile_size_and_matches_start_estimate() {
+        let (_dir, state) = tile_state(10 * GIB);
+        let small_explicit = StartBatchInput {
+            tile_size: 128,
+            ..job_input("localsr_quick_x4_v1", "mps")
+        };
+        assert_eq!(queued_tile_size(&state, small_explicit), 128);
+
+        for media in ["a", "b"] {
+            start_jobs_checked(
+                &state,
+                StartBatchInput {
+                    media_ids: vec![media.into()],
+                    ..job_input("localsr_quick_x4_v1", "mps")
+                },
+            )
+            .unwrap();
+            let job = lock(&state.database)
+                .unwrap()
+                .next_queued_job()
+                .unwrap()
+                .unwrap();
+            let db = lock(&state.database).unwrap();
+            db.finish_job(&job.id, "completed", "out.png", "").unwrap();
+            db.record_job_duration(&job.id, 3.0).unwrap();
+        }
+        let estimate = estimate_start_checked(
+            &state,
+            vec!["c".into()],
+            job_input("localsr_quick_x4_v1", "mps"),
+        )
+        .unwrap();
+        assert_eq!(estimate, Some(3.0));
+    }
+}

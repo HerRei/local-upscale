@@ -39,6 +39,8 @@ pub struct CatalogModel {
     pub quality_tier: u32,
     pub speed_tier: u32,
     pub recommended_halo: u32,
+    #[serde(default)]
+    pub shared_tile_statistics: bool,
     pub source_url: String,
     pub license_name: String,
     pub license_url: String,

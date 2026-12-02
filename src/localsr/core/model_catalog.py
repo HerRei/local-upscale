@@ -359,7 +359,8 @@ MODEL_CATALOG = (
         memory_factor=0.38,
         time_factor=0.25,
         speed_factor=0.85,
-        relative_time=9.4,
+        # Calibrated from PyTorch MPS wall time with shared_tile_statistics enabled (5 MP, halo=32).
+        relative_time=14.0,
         vram_estimate_mb=1000,
     ),
     CatalogModel(

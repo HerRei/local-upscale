@@ -13,12 +13,13 @@
       "reason": ""
     },
     "denoise_realplksr_1x": {
-      "mps": 11.6,
+      "mps": 14.6,
       "mps_runs": 3,
       "rocm": 7.7,
       "rocm_runs": 3,
-      "relative_time": 9.4,
-      "reason": ""
+      "relative_time": 14.0,
+      "reason": "",
+      "note": "Mac PyTorch MPS updated to 14.6 (10.776 s/MP wall at 5 MP halo=32 calibrated via localsr_quick_x4_v1 0.04168 s/MP) with shared_tile_statistics enabled; rocm 7.7 predates shared_tile_statistics."
     },
     "esrgan_hfa2k_x4": {
       "mps": 3.06,
