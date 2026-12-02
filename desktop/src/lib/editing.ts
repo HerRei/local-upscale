@@ -265,6 +265,136 @@ export function editRunsQuick(
   return editSpeed(settings, model, editSpeedAddon(model, addons, features)) === 'lightning';
 }
 
+export type EditPromptKind = 'removal' | 'whole_picture' | 'light_mood';
+export type EditPreferredFamily = 'flux2-klein-4b' | 'qwen-image-edit-2511';
+
+export interface EditPromptHint {
+  kind: EditPromptKind;
+  family: EditPreferredFamily;
+}
+
+const UNCHANGED_CLAUSE_RE = /\bkeep\b[^.!?]*\bunchanged\b/gi;
+
+const REMOVAL_PATTERNS: readonly RegExp[] = [
+  /\b(?:remove|removes|removed|removing|removal)\b/gi,
+  /\b(?:erase|erases|erased|erasing)\b/gi,
+  /\b(?:delete|deletes|deleted|deleting)\b/gi,
+  /\bget\s+rid\s+of\b/gi,
+];
+
+const WHOLE_PICTURE_PATTERNS: readonly RegExp[] = [
+  /\bblack[\s-]+and[\s-]+white\b/gi,
+  /\bb\s*&\s*w\b/gi,
+  /\b(?:monochrome|gr[ae]yscale|sepia)\b/gi,
+  /\bcolou?ri[sz](?:e|es|ed|ing)\b/gi,
+  /\brecolou?r(?:s|ed|ing)?\b/gi,
+  /\badd\s+(?:natural\s+)?colou?rs?\b/gi,
+  /\bsnow(?:y|ing|ed|fall|storm)?\b/gi,
+  /\bwinter\b/gi,
+  /\breplac(?:e|es|ed|ing)\b/gi,
+  /\bswap(?:s|ped|ping)?\b/gi,
+  /\b(?:watercolou?r|oil\s+painting|sketch|cartoon|anime)\b/gi,
+];
+
+const LIGHT_MOOD_PATTERNS: readonly RegExp[] = [
+  // Avoid "lightweight", "lighter", and colour modifiers such as "light grey" or "light blue".
+  /\blight(?!(?:er|est|ly|weight)\b)(?!\s+(?:grey|gray|blue|green|red|pink|yellow|brown|purple|orange|beige|tan)\b)(?:s|ed|ing)?\b/gi,
+  /\b(?:lamp|sun|moon|day|candle)light\b/gi,
+  /\blamps?\b/gi,
+  /\blit(?:\s+up)?\b/gi,
+  /\bsun(?:ny|rise|set|shine)?\b/gi,
+  /\bmoon\b/gi,
+  /\bgolden\s+hour\b/gi,
+  /\btwi\s*light\b/gi,
+  /\b(?:dusk|dawn|evening)\b/gi,
+  /\bshadows?\b/gi,
+  /\billuminat(?:e|es|ed|ing)\b/gi,
+  /\bglow(?:s|ing)?\b/gi,
+  /\bbrighten(?:s|ed|ing)?\b/gi,
+  /\bdarken(?:s|ed|ing)?\b/gi,
+  /\bsk(?:y|ies)\b/gi,
+  /\bclouds?\b/gi,
+  /\b(?:cloudy|overcast)\b/gi,
+  /\bstorm(?:y|s)?\b/gi,
+  /\brain(?:y|ing|fall)?\b/gi,
+  /\b(?:fog|foggy|mist|misty)\b/gi,
+  /\bmood(?:y)?\b/gi,
+  /\batmospher(?:e|ic)\b/gi,
+  /\bnight(?:\s*time)?\b/gi,
+  /\bnighttime\b/gi,
+  /\b(?:wet|damp)\b/gi,
+  /\bpuddles?\b/gi,
+];
+
+function countPatternMatches(text: string, patterns: readonly RegExp[]): number {
+  let count = 0;
+  for (const pattern of patterns) {
+    count += text.match(pattern)?.length ?? 0;
+  }
+  return count;
+}
+
+/**
+ * Classifies an editing prompt into the edit type that favoured either FLUX.2 klein 4B
+ * (removals, whole-picture changes and object replacements) or Qwen Image Edit 2511
+ * (light, sky and mood) in blind testing. Returns undefined when the prompt gives no clear hint.
+ */
+export function classifyEditPrompt(prompt: string): EditPromptHint | undefined {
+  const active = prompt.replace(UNCHANGED_CLAUSE_RE, ' ').trim();
+  if (!active) return undefined;
+  if (countPatternMatches(active, REMOVAL_PATTERNS) > 0) {
+    return { kind: 'removal', family: 'flux2-klein-4b' };
+  }
+  const wholePicture = countPatternMatches(active, WHOLE_PICTURE_PATTERNS);
+  const lightMood = countPatternMatches(active, LIGHT_MOOD_PATTERNS);
+  if (wholePicture > lightMood) {
+    return { kind: 'whole_picture', family: 'flux2-klein-4b' };
+  }
+  if (lightMood > wholePicture) {
+    return { kind: 'light_mood', family: 'qwen-image-edit-2511' };
+  }
+  return undefined;
+}
+
+function pickEditModel(
+  pool: EditModel[],
+  capabilities: CapabilityInfo,
+  device: DeviceInfo | undefined,
+  quickFor: (model: EditModel) => boolean,
+  preferredFamily?: EditPreferredFamily,
+): EditModel | undefined {
+  const pickFrom = (candidates: EditModel[]): EditModel | undefined => {
+    if (!candidates.length) return undefined;
+    const families =
+      preferredFamily &&
+      candidates.some((model) => model.family === 'qwen-image-edit-2511') &&
+      candidates.some((model) => model.family === 'flux2-klein-4b')
+        ? [
+            ...EDIT_FAMILIES.filter((family) => family.id === preferredFamily),
+            ...EDIT_FAMILIES.filter((family) => family.id !== preferredFamily),
+          ]
+        : EDIT_FAMILIES;
+    for (const family of families) {
+      const match = candidates.filter((model) => model.family === family.id).at(-1);
+      if (match) return match;
+    }
+    return undefined;
+  };
+  if (device?.id === 'mps') {
+    const budget = capabilities.system_ram_total * MAC_DEFAULT_EDIT_SHARE;
+    const comfortable = pool.filter(
+      (model) =>
+        model.quantization !== 'Q2_K' &&
+        editModelFits(model, capabilities, device) &&
+        editPeakEstimate(model, quickFor(model)) <= budget,
+    );
+    const match = pickFrom(comfortable);
+    if (match) return match;
+  }
+  const fitting = pool.filter((model) => editModelFits(model, capabilities, device));
+  return pickFrom(fitting);
+}
+
 /**
  * The bundle a computer starts with. On a Mac: the preferred family's largest
  * bundle whose engine peak stays within 35% of unified memory, leaving the rest to macOS and
@@ -272,6 +402,8 @@ export function editRunsQuick(
  * (with Quick, 16 GB → FLUX.2 klein Q4_0, 24–36 GB → FLUX.2 klein Q8_0, 48 GB → Qwen Q3_K_S,
  * 64 GB → Q6_K, 96 GB → Q8_0; with Best, 36 GB → Qwen Q3_K_S and 48 GB → Q4_K_M). Qwen at 2 bits
  * is left to an explicit choice: FLUX.2 klein Q8_0 is the faster default there.
+ * When `prompt` matches an edit type and both FLUX.2 klein and Qwen Image Edit fit and are
+ * installed or downloadable, the preferred family is tried first.
  * A dedicated GPU, and a Mac where nothing fits the share, take the preferred
  * family's largest bundle that fits; otherwise the smallest bundle of all.
  */
@@ -280,32 +412,18 @@ export function recommendAnyEditModel(
   capabilities: CapabilityInfo,
   device?: DeviceInfo,
   quickFor: (model: EditModel) => boolean = () => false,
+  prompt = '',
 ): EditModel | undefined {
   // A speed add-on shares the catalog file but is never a model to edit with: as "the
   // smallest bundle of all" it would win the last fallback below. A size that is an alternative
   // to another (Qwen Small beside Q2_K) is offered in its place, never started with.
   const models = listed.filter((model) => !model.kind && !model.alternative_to);
-  if (device?.id === 'mps') {
-    const budget = capabilities.system_ram_total * MAC_DEFAULT_EDIT_SHARE;
-    for (const family of EDIT_FAMILIES) {
-      const comfortable = models
-        .filter(
-          (model) =>
-            model.family === family.id &&
-            model.quantization !== 'Q2_K' &&
-            editModelFits(model, capabilities, device) &&
-            editPeakEstimate(model, quickFor(model)) <= budget,
-        )
-        .at(-1);
-      if (comfortable) return comfortable;
-    }
-  }
-  for (const family of EDIT_FAMILIES) {
-    const fit = models
-      .filter((model) => model.family === family.id && editModelFits(model, capabilities, device))
-      .at(-1);
-    if (fit) return fit;
-  }
+  const preferredFamily = classifyEditPrompt(prompt)?.family;
+  const usable = models.filter((model) => model.installed || model.automated_download_allowed);
+  const match =
+    pickEditModel(usable, capabilities, device, quickFor, preferredFamily) ??
+    pickEditModel(models, capabilities, device, quickFor);
+  if (match) return match;
   const size = (model: EditModel): number =>
     model.total_size_bytes || model.files.reduce((total, file) => total + file.size_bytes, 0);
   return [...models].sort((left, right) => size(left) - size(right))[0];

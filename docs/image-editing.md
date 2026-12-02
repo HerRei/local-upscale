@@ -38,9 +38,16 @@ time, a Mac starts with the best bundle whose estimated peak stays within 35% of
 its unified memory, so macOS and open apps keep the rest: FLUX.2 klein Q4_0 on
 16 GB, Q8_0 on 24–32 GB, then Qwen Q3_K_S (36 GB), Q4_K_M (48 GB), Q6_K (64 GB)
 and Q8_0 (96 GB). Qwen at 2 bits is never the automatic choice. A dedicated GPU
-starts with the largest Qwen bundle its memory holds. A saved choice is kept as
-long as it fits; if nothing fits, the smallest bundle is shown with the reason it
-cannot start.
+starts with the largest Qwen bundle its memory holds. While no model has been
+chosen manually (`edit_model_auto`), LocalSR classifies the instruction by simple
+keyword rules (`classifyEditPrompt` in `desktop/src/lib/editing.ts`) and, when both
+families fit this computer (staying within the 35% share on a Mac) and are
+installed or downloadable, recommends FLUX.2 klein 4B for removals and whole-picture
+changes (black-and-white, colorize, snow, replacing an object) and Qwen Image Edit
+2511 for light and mood changes (sky, night, lamp light, sunset, wet surfaces).
+A model chosen in the library, an Edit recipe or a custom edit model is kept as
+long as it fits and is never overridden by the prompt; if nothing fits, the smallest
+bundle is shown with the reason it cannot start.
 
 While an edit runs, the canvas and the status bar name its phase (checking the
 model files, loading, reading the photo, reading your instruction, the sampling

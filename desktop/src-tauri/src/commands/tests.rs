@@ -4527,10 +4527,12 @@ fn custom_edit_model_requires_grants_checks_sd_cli_and_persists_paths_in_place()
     state.grants.grant_model_file(&diff);
     state.grants.grant_model_file(&te);
     state.grants.grant_model_file(&vae);
+    lock(&state.settings).unwrap().edit_model_auto = true;
     save_custom_edit_model_checked(&state, custom.clone(), "").unwrap();
 
     let snap = state.snapshot().unwrap();
     assert_eq!(snap.settings.edit_model_id, "__custom__");
+    assert!(!snap.settings.edit_model_auto);
     assert_eq!(snap.settings.custom_edit_model, custom);
     assert_eq!(
         snap.edit.custom_model.as_ref().unwrap().family,

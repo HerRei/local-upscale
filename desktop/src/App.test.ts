@@ -910,6 +910,112 @@ describe('Edit task', () => {
     expect(screen.queryByRole('dialog', { name: 'Model library' })).toBeNull();
   });
 
+  it('suggests the edit-type preferred model from the prompt and never overrides a user choice', async () => {
+    // 36 GB Mac starts on Qwen Q3_K_S before any prompt is typed.
+    const user = await mountWith(editSnapshot(36));
+    await chooseTask(user, /^Edit$/);
+    const stages = screen.getByRole('list', { name: 'Stages' });
+    expect(within(stages).getByText('Qwen Image Edit 2511')).toBeTruthy();
+
+    const promptField = screen.getByLabelText('What to change');
+    await user.type(promptField, 'Remove the white car from the street.');
+    await waitFor(() => expect(within(stages).getByText('FLUX.2 klein 4B')).toBeTruthy());
+
+    // Changing the prompt to light/mood switches back while the model is still recommended.
+    await user.clear(promptField);
+    await user.type(promptField, 'Make the sky blue and sunny.');
+    await waitFor(() => expect(within(stages).getByText('Qwen Image Edit 2511')).toBeTruthy());
+
+    // Picking a model explicitly in the library locks it against later prompt changes.
+    await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
+    const dialog = screen.getByRole('dialog', { name: 'Model library' });
+    await user.click(
+      within(dialog).getByRole('button', { name: /^Compact\s*Q3_K_S\s*Needs 24 GB of memory/ }),
+    );
+    await user.click(within(dialog).getByRole('button', { name: 'Use for this job' }));
+
+    await user.clear(promptField);
+    await user.type(promptField, 'Cover the grass with snow.');
+    expect(within(stages).getByText('Qwen Image Edit 2511')).toBeTruthy();
+
+    // Explicitly picking FLUX.2 klein also stays locked when typing a light/mood prompt.
+    await user.click(screen.getByRole('button', { name: 'Change the edit model' }));
+    const library = screen.getByRole('dialog', { name: 'Model library' });
+    await user.click(
+      within(library).getByRole('button', { name: /^Full detail\s*Q8_0\s*Needs 16 GB of memory/ }),
+    );
+    await user.click(within(library).getByRole('button', { name: 'Use for this job' }));
+
+    await user.clear(promptField);
+    await user.type(promptField, 'Light the room with warm lamp light.');
+    expect(within(stages).getByText('FLUX.2 klein 4B')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Edit selected' }));
+    expect(api.startEdit).toHaveBeenCalledWith(
+      expect.objectContaining({ model_id: 'flux2_klein_4b_q8_0' }),
+    );
+  });
+
+  it('respects a saved model unless edit_model_auto is set, and locks on recipe apply', async () => {
+    // Saved model without edit_model_auto: never overridden by the prompt.
+    const saved = editSnapshot(36);
+    saved.settings.task = 'edit';
+    saved.settings.edit_model_id = 'qwen_edit_2511_q3_k_s';
+    const user1 = await mountWith(saved);
+    await user1.type(screen.getByLabelText('What to change'), 'Remove the white car.');
+    expect(
+      within(screen.getByRole('list', { name: 'Stages' })).getByText('Qwen Image Edit 2511'),
+    ).toBeTruthy();
+
+    cleanup();
+
+    // Persisted automatic recommendation: follows prompt hints across sessions.
+    const auto = editSnapshot(36);
+    auto.settings.task = 'edit';
+    auto.settings.edit_model_id = 'qwen_edit_2511_q3_k_s';
+    auto.settings.edit_model_auto = true;
+    auto.recipes = [
+      {
+        id: 'sky',
+        name: 'Warm sunset',
+        task: 'edit',
+        model_id: '',
+        output_scale: 4,
+        tile_size: 256,
+        halo: 32,
+        precision: 'fp32',
+        safe_memory: false,
+        edit_prompt: 'Make the sky blue and sunny.',
+        edit_model_id: 'qwen_edit_2511_q3_k_s',
+        edit_steps: 0,
+        edit_max_dimension: 512,
+        edit_seed: 42,
+      },
+    ];
+    const user2 = await mountWith(auto);
+    await user2.type(screen.getByLabelText('What to change'), 'Remove the white car.');
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole('list', { name: 'Stages' })).getByText('FLUX.2 klein 4B'),
+      ).toBeTruthy(),
+    );
+
+    // Applying an Edit recipe clears edit_model_auto so the recipe's model stays fixed.
+    await user2.click(screen.getByRole('button', { name: 'Recipes' }));
+    await user2.click(screen.getByRole('button', { name: /^Warm sunset/ }));
+    expect(api.saveSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        edit_model_id: 'qwen_edit_2511_q3_k_s',
+        edit_model_auto: false,
+      }),
+    );
+    const promptField = screen.getByLabelText('What to change');
+    await user2.clear(promptField);
+    await user2.type(promptField, 'Remove the bus.');
+    expect(
+      within(screen.getByRole('list', { name: 'Stages' })).getByText('Qwen Image Edit 2511'),
+    ).toBeTruthy();
+  });
+
   it('offers no Faces group in the model library', async () => {
     await mountWith(readySnapshot([image('photo', true)]));
     await chooseMenuItem('view.models');

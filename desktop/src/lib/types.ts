@@ -559,6 +559,8 @@ export interface UiSettings {
   // Image editing: the chosen Qwen bundle, the longest output edge in pixels
   // and the sampler settings. The prompt is kept in memory only.
   edit_model_id: string;
+  /** True while `edit_model_id` is an automatic recommendation rather than a user choice. */
+  edit_model_auto?: boolean;
   edit_max_dimension: number;
   edit_steps: number;
   edit_seed: number;

@@ -611,6 +611,9 @@ pub struct UiSettings {
     // sampler settings. The prompt itself is never persisted.
     #[serde(default)]
     pub edit_model_id: String,
+    /// True while `edit_model_id` holds an automatic recommendation rather than a user choice.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edit_model_auto: bool,
     #[serde(default = "default_edit_dimension")]
     pub edit_max_dimension: u32,
     #[serde(default = "default_edit_steps")]
@@ -898,6 +901,7 @@ impl Default for UiSettings {
             fixes: Vec::new(),
             preset_pins: BTreeMap::new(),
             edit_model_id: String::new(),
+            edit_model_auto: false,
             edit_max_dimension: default_edit_dimension(),
             edit_steps: default_edit_steps(),
             edit_seed: default_edit_seed(),

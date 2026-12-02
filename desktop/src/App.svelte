@@ -2541,7 +2541,7 @@
     pendingRuntimePulse = undefined;
   }
 
-  /** Keep a valid bundle chosen: the saved one, or the largest that fits this computer. */
+  /** Keep a valid bundle chosen: the saved choice, or the recommended one that fits this computer. */
   function ensureEditModel(): void {
     if (snapshot.settings.edit_model_id === '__custom__' && snapshot.edit.custom_model) return;
     const device = editDevice(snapshot.capabilities, snapshot.settings);
@@ -2551,14 +2551,32 @@
     const anyFits = snapshot.edit.models.some((model) =>
       editModelFits(model, snapshot.capabilities, device),
     );
-    // Keep the saved choice unless it cannot start here while another bundle can.
-    if (current && (editModelFits(current, snapshot.capabilities, device) || !anyFits)) return;
+    // Keep a user-chosen bundle unless it cannot start here while another bundle can.
+    const keepUserChoice =
+      !snapshot.settings.edit_model_auto &&
+      Boolean(current && (editModelFits(current, snapshot.capabilities, device) || !anyFits));
+    if (keepUserChoice) return;
     const features = snapshot.engine?.features ?? [];
-    const model = recommendAnyEditModel(snapshot.edit.models, snapshot.capabilities, device, (m) =>
-      editRunsQuick(snapshot.settings, m, snapshot.edit.addons, features),
+    const model = recommendAnyEditModel(
+      snapshot.edit.models,
+      snapshot.capabilities,
+      device,
+      (m) => editRunsQuick(snapshot.settings, m, snapshot.edit.addons, features),
+      editPrompt,
     );
-    if (model && model.model_id !== current?.model_id)
-      updateSettings({ edit_model_id: model.model_id, edit_steps: 0 });
+    if (model && model.model_id !== current?.model_id) {
+      updateSettings({ edit_model_id: model.model_id, edit_steps: 0, edit_model_auto: true });
+    }
+  }
+
+  $: if (
+    !booting &&
+    !settingsLocked &&
+    settings.task === 'edit' &&
+    snapshot.settings.edit_model_auto
+  ) {
+    void editPrompt;
+    ensureEditModel();
   }
 
   /**
@@ -5523,7 +5541,7 @@
 
   function useEditModel(model: EditModel): void {
     // A new model brings its own step count; a chosen override is reset with it.
-    updateSettings({ edit_model_id: model.model_id, edit_steps: 0 });
+    updateSettings({ edit_model_id: model.model_id, edit_steps: 0, edit_model_auto: false });
     termsAccepted = {};
     libraryOpen = false;
   }
@@ -5892,6 +5910,7 @@
     sessionPicks = picksOfRecipe({ ...settings, ...patch });
     updateSettings({
       ...patch,
+      ...(patch.edit_model_id ? { edit_model_auto: false } : {}),
       recipe_recent: recordUse(snapshot.settings.recipe_recent, recipe.id),
     });
     termsAccepted = {};

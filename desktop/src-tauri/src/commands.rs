@@ -5152,6 +5152,7 @@ pub(crate) fn save_custom_edit_model_checked(
     let mut updated = lock(&state.settings)?.clone();
     updated.custom_edit_model = custom;
     updated.edit_model_id = crate::editing::CUSTOM_EDIT_MODEL_ID.into();
+    updated.edit_model_auto = false;
     updated.edit_steps = 0;
     replace_settings(state, updated)
 }

@@ -7,6 +7,7 @@ import {
   EDIT_FAMILIES,
   EDIT_FIT_LABELS,
   EDIT_GIB,
+  classifyEditPrompt,
   customEditFamilySpec,
   editDevice,
   editDimensions,
@@ -604,5 +605,175 @@ describe('Quick quality and the Lightning add-on', () => {
     expect(editStepsFor({ edit_steps: 25 }, qwen, 'full', lightning)).toBe(25);
     expect(editStepsFor({ edit_steps: 0 }, qwen, 'full', lightning)).toBe(40);
     expect(editStepsFor({ edit_steps: 0 }, flux, null, undefined)).toBe(4);
+  });
+});
+
+describe('Edit-type prompt hint', () => {
+  it.each([
+    ['Remove the white car from the street.', 'removal', 'flux2-klein-4b'],
+    ['Erase the power lines in the sky.', 'removal', 'flux2-klein-4b'],
+    ['Delete the street lamp on the left.', 'removal', 'flux2-klein-4b'],
+    ['Get rid of the shadows on the wall.', 'removal', 'flux2-klein-4b'],
+    ['Turn the photo into a black and white photo.', 'whole_picture', 'flux2-klein-4b'],
+    ['Make it black-and-white with crisp contrast.', 'whole_picture', 'flux2-klein-4b'],
+    ['Convert to monochrome B&W.', 'whole_picture', 'flux2-klein-4b'],
+    ['Colorize this black and white photo.', 'whole_picture', 'flux2-klein-4b'],
+    [
+      'Add natural colour to this black-and-white photo. Keep the faces, the lighting and every detail unchanged.',
+      'whole_picture',
+      'flux2-klein-4b',
+    ],
+    ['Cover the grass with snow.', 'whole_picture', 'flux2-klein-4b'],
+    ['Replace the tree stump with a small green potted plant.', 'whole_picture', 'flux2-klein-4b'],
+    [
+      'Replace the background with a plain light grey wall. Keep the person, their clothing and the light on them unchanged.',
+      'whole_picture',
+      'flux2-klein-4b',
+    ],
+    ['Make the sky blue and sunny.', 'light_mood', 'qwen-image-edit-2511'],
+    [
+      'Change the scene to night time with the building lit up.',
+      'light_mood',
+      'qwen-image-edit-2511',
+    ],
+    ['Light the room with warm lamp light.', 'light_mood', 'qwen-image-edit-2511'],
+    ['Make the stones look wet from rain.', 'light_mood', 'qwen-image-edit-2511'],
+    [
+      'Make it look like sunset, with warm orange light and long shadows.',
+      'light_mood',
+      'qwen-image-edit-2511',
+    ],
+    [
+      'Change the sky into a dark stormy sky with heavy clouds.',
+      'light_mood',
+      'qwen-image-edit-2511',
+    ],
+    ['Replace the overcast sky with a sunset glow.', 'light_mood', 'qwen-image-edit-2511'],
+  ] as const)('classifies "%s" as %s (%s)', (prompt, kind, family) => {
+    expect(classifyEditPrompt(prompt)).toEqual({ kind, family });
+  });
+
+  it.each([
+    '',
+    '   ',
+    'Make the plaque red with white lettering.',
+    'Paint the door light blue.',
+    'Add a lightweight frame around the photo.',
+  ])('leaves neutral or ambiguous prompt "%s" without a preference', (prompt) => {
+    expect(classifyEditPrompt(prompt)).toBeUndefined();
+  });
+
+  it('picks the preferred family when both models fit and are installed or downloadable', () => {
+    const capabilities = demoSnapshot().capabilities;
+    // 36 GB Mac in Best, 48 GB Mac in Quick & Best: both families fit comfortably.
+    for (const [gb, qwenId, quick] of [
+      [36, 'qwen_edit_2511_q3_k_s', false],
+      [48, 'qwen_edit_2511_q4_k_m', false],
+      [48, 'qwen_edit_2511_q3_k_s', true],
+      [64, 'qwen_edit_2511_q6_k', false],
+    ] as const) {
+      capabilities.system_ram_total = gb * EDIT_GIB;
+      const mac = gpu('mps', gb);
+      const isQuick = (model: EditModel) => quick && model.family === 'qwen-image-edit-2511';
+      expect(
+        recommendAnyEditModel(models, capabilities, mac, isQuick, 'Remove the white car')?.model_id,
+      ).toBe('flux2_klein_4b_q8_0');
+      expect(
+        recommendAnyEditModel(models, capabilities, mac, isQuick, 'Cover the grass with snow')
+          ?.model_id,
+      ).toBe('flux2_klein_4b_q8_0');
+      expect(
+        recommendAnyEditModel(models, capabilities, mac, isQuick, 'Make the sky blue and sunny')
+          ?.model_id,
+      ).toBe(qwenId);
+      expect(recommendAnyEditModel(models, capabilities, mac, isQuick, '')?.model_id).toBe(qwenId);
+    }
+
+    // Dedicated GPUs (8 GB and 16 GB): both families fit.
+    for (const [vram, qwenId] of [
+      [8, 'qwen_edit_2511_q2_k'],
+      [16, 'qwen_edit_2511_q4_k_m'],
+    ] as const) {
+      const card = gpu('cuda:0', vram);
+      expect(
+        recommendAnyEditModel(models, capabilities, card, () => false, 'Remove the bus')?.model_id,
+      ).toBe('flux2_klein_4b_q8_0');
+      expect(
+        recommendAnyEditModel(
+          models,
+          capabilities,
+          card,
+          () => false,
+          'Light the room with warm lamp light',
+        )?.model_id,
+      ).toBe(qwenId);
+    }
+  });
+
+  it('keeps Mac memory limits and non-fitting fallbacks regardless of the prompt', () => {
+    const capabilities = demoSnapshot().capabilities;
+    for (const [gb, expected] of [
+      [16, 'flux2_klein_4b_q4_0'],
+      [24, 'flux2_klein_4b_q8_0'],
+      [32, 'flux2_klein_4b_q8_0'],
+    ] as const) {
+      capabilities.system_ram_total = gb * EDIT_GIB;
+      expect(
+        recommendAnyEditModel(
+          models,
+          capabilities,
+          gpu('mps', gb),
+          () => false,
+          'Make the sky blue and sunny',
+        )?.model_id,
+      ).toBe(expected);
+    }
+    // 4 GB GPU + 16 GB RAM PC: only Mage-Flow fits.
+    capabilities.system_ram_total = 16 * EDIT_GIB;
+    expect(
+      recommendAnyEditModel(models, capabilities, gpu('cuda:0', 4), () => false, 'Remove the car')
+        ?.model_id,
+    ).toBe('mage_flow_edit_turbo_q6_k');
+  });
+
+  it('requires the preferred family to be installed or downloadable', () => {
+    const capabilities = demoSnapshot().capabilities;
+    capabilities.system_ram_total = 48 * EDIT_GIB;
+    const mac = gpu('mps', 48);
+    const noFluxDownload = models.map((model) =>
+      model.family === 'flux2-klein-4b'
+        ? { ...model, installed: false, automated_download_allowed: false }
+        : model,
+    );
+    expect(
+      recommendAnyEditModel(noFluxDownload, capabilities, mac, () => false, 'Remove the car')
+        ?.model_id,
+    ).toBe('qwen_edit_2511_q4_k_m');
+
+    const noQwenDownload = models.map((model) =>
+      model.family === 'qwen-image-edit-2511'
+        ? { ...model, installed: false, automated_download_allowed: false }
+        : model,
+    );
+    expect(
+      recommendAnyEditModel(
+        noQwenDownload,
+        capabilities,
+        mac,
+        () => false,
+        'Make the sky blue and sunny',
+      )?.model_id,
+    ).toBe('flux2_klein_4b_q8_0');
+
+    // Installed without automated download still counts as available.
+    const installedOnlyFlux = models.map((model) =>
+      model.family === 'flux2-klein-4b'
+        ? { ...model, installed: true, automated_download_allowed: false }
+        : model,
+    );
+    expect(
+      recommendAnyEditModel(installedOnlyFlux, capabilities, mac, () => false, 'Remove the car')
+        ?.model_id,
+    ).toBe('flux2_klein_4b_q8_0');
   });
 });
