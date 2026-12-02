@@ -408,3 +408,262 @@ def test_the_hybrid_takes_the_networks_noise_and_the_rules_jpeg(monkeypatch, tmp
     assert result == {"noise": {"from": "network"}, "jpeg": {"from": "rules"}}
     assert calls == ["/m.onnx", None]
     assert diagnoser.model_sha256 == "ab" * 32
+
+
+# Two-fix plans (6.1) ----------------------------------------------------------------------
+
+
+def test_two_fix_fraction_selects_one_quarter_of_crops():
+    assert [search.should_run_two_fix(i, 0.25) for i in range(8)] == [
+        False,
+        False,
+        False,
+        True,
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert sum(search.should_run_two_fix(i, 0.25) for i in range(100)) == 25
+    assert sum(search.should_run_two_fix(i, 0.25) for i in range(3)) == 0
+    assert all(search.should_run_two_fix(i, 1.0) for i in range(4))
+    assert not any(search.should_run_two_fix(i, 0.0) for i in range(4))
+
+
+def test_two_fix_plans_run_on_a_quarter_of_crops_and_report_outside_the_user_menu(
+    tmp_path, monkeypatch
+):
+    out = _small_run(
+        tmp_path,
+        monkeypatch,
+        recipes="camera-22,q25",
+        seeds="2",
+        sizes="1,2",
+    )
+    runs = search.read_log(out / search.LOG_NAME)
+    two_fix_rows = [r for r in runs if "+" in r["plan"]]
+    single_fix_rows = [r for r in runs if "+" not in r["plan"] and r["plan"] != search.BASELINE]
+    # 2 recipes * 2 seeds * 1 crop = 4 crops; 1/4 = 1 crop gets all 3*3 = 9 two-fix plans at 2 sizes.
+    two_fix_crops = {(r["picture"], r["crop"]["x"], r["crop"]["y"]) for r in two_fix_rows}
+    all_crops = {(r["picture"], r["crop"]["x"], r["crop"]["y"]) for r in runs}
+    assert len(all_crops) == 4 and len(two_fix_crops) == 1
+    assert len(two_fix_rows) == 9 * 2
+    assert len({r["plan"] for r in single_fix_rows}) == 6
+    for row in two_fix_rows:
+        assert row["fix"] == "jpeg+noise"
+        assert [s["fix"] for s in row["steps"]] == ["jpeg", "noise"]
+
+    assert search.main(["table", "--out", str(out)]) == 0
+    table = json.loads((out / search.TABLE_NAME).read_text(encoding="utf-8"))
+    assert len(table["two_fix_cells"]) == 9 * 2
+    assert all("+" not in c["fix"] for c in table["cells"])
+    monkeypatch.setattr(export, "MIN_COUNT", 1)
+    built = export.build_table(table)
+    assert all("+" not in p["id"] for p in built["plans"])
+
+
+# Whole-photo subset check (6.4) -----------------------------------------------------------
+
+
+def test_whole_photo_subset_check_runs_real_jobs_and_gates_disagreeing_plans(tmp_path, monkeypatch):
+    out = _small_run(tmp_path, monkeypatch, recipes="camera-22,q25", sizes="1,2")
+    report = tmp_path / "whole-report.json"
+    monkeypatch.setenv("LOCALSR_WORK_DIR", str(tmp_path / "work"))
+    code = search.main(
+        [
+            "whole",
+            "--out",
+            str(out),
+            "--stand-in",
+            "--judges",
+            "smoke",
+            "--max-models",
+            "1",
+            "--max-pictures",
+            "1",
+            "--max-plans",
+            "2",
+            "--qualities",
+            "quick",
+            "--sizes",
+            "1,2",
+            "--min-spearman",
+            "-1.0",
+            "--tolerance",
+            "2.0",
+            "--report",
+            str(report),
+        ]
+    )
+    assert code == 0
+    whole_runs = search.read_log(out / search.WHOLE_LOG_NAME)
+    assert whole_runs
+    summary = json.loads(report.read_text(encoding="utf-8"))
+    assert summary["pass"] is True
+    assert summary["compared_pictures"] == 1
+
+    # A ranking flip beyond tie_margin flags the disagreeing plans and excludes them from table.
+    crop_runs = [
+        _run("p1", search.BASELINE, 30.0, 0.8),
+        _run("p1", "noise/nafnet_sidd_width64/0.4", 31.0, 0.85),  # +0.75 on crops
+        _run("p1", "noise/nafnet_sidd_width64/0.7", 30.2, 0.81),  # +0.15 on crops
+        _run("p1", "noise/nafnet_sidd_width64/1", 30.0, 0.80),  # 0.00 on crops
+    ]
+    bad_whole = [
+        _run("p1", search.BASELINE, 30.0, 0.8),
+        _run("p1", "noise/nafnet_sidd_width64/0.4", 30.0, 0.80),  # 0.00 on whole
+        _run("p1", "noise/nafnet_sidd_width64/0.7", 30.2, 0.81),  # +0.15 on whole
+        _run("p1", "noise/nafnet_sidd_width64/1", 31.0, 0.85),  # +0.75 on whole (flipped!)
+    ]
+    check = search.check_whole_photo_agreement(
+        crop_runs, bad_whole, tie_margin=0.02, min_spearman=0.8
+    )
+    assert check["pass"] is False
+    assert check["flips"]
+    assert "noise/nafnet_sidd_width64/0.4" in check["excluded_plans"]
+    assert "noise/nafnet_sidd_width64/1" in check["excluded_plans"]
+
+    # table --whole-report omits excluded plans' crop labels.
+    bad_report = tmp_path / "bad-whole.json"
+    bad_report.write_text(json.dumps(check), encoding="utf-8")
+    (out / search.LOG_NAME).write_text(
+        "\n".join(json.dumps(r) for r in crop_runs) + "\n", encoding="utf-8"
+    )
+    (out / search.PICTURES_NAME).write_text(
+        json.dumps(_pictures({"p1": ("strong", "none")})["p1"]) + "\n", encoding="utf-8"
+    )
+    assert search.main(["table", "--out", str(out), "--whole-report", str(bad_report)]) == 0
+    filtered = json.loads((out / search.TABLE_NAME).read_text(encoding="utf-8"))
+    kept_plans = {export.plan_id(c["fix"], c["model_id"], c["strength"]) for c in filtered["cells"]}
+    assert kept_plans == {"noise/nafnet_sidd_width64/0.7"}
+
+
+# Blind-pair 2AFC score check (6.4, 7.3-7.4) -----------------------------------------------
+
+
+def test_blind_score_check_reads_2afc_picks_fixture_and_beats_psnr_baseline(tmp_path):
+    blind = _load("autopilot_blind_score")
+    fixture = ROOT / "tests" / "fixtures" / "autopilot_2afc_picks.json"
+    report = tmp_path / "blind-report.json"
+    code = blind.main(["--picks", str(fixture), "--report", str(report)])
+    assert code == 0
+    summary = json.loads(report.read_text(encoding="utf-8"))
+    assert summary["pass"] is True
+    assert summary["decisive_pairs"] == 16
+    assert summary["score_agreement"] == pytest.approx(1.0)
+    assert summary["psnr_agreement"] < 0.3
+    assert summary["diff_ci95"][0] > 0.0
+    assert set(summary["by_category"]) == {"colour_shift", "smoothed_texture", "text", "faces"}
+
+    # Also works via autopilot_search.py blind-check against a search table's gains.
+    table = export.pilot_search()
+    # Set clear table gains matching the fixture's picks.
+    for cell in table["cells"]:
+        cell["gain"] = 0.4 if cell["strength"] == 0.7 else 0.2
+    table_path = tmp_path / "search-table.json"
+    table_path.write_text(json.dumps(table), encoding="utf-8")
+    table_report = tmp_path / "blind-table.json"
+    assert (
+        search.main(
+            [
+                "blind-check",
+                "--picks",
+                str(fixture),
+                "--table",
+                str(table_path),
+                "--use-table-gains",
+                "--report",
+                str(table_report),
+            ]
+        )
+        == 0
+    )
+    table_summary = json.loads(table_report.read_text(encoding="utf-8"))
+    assert table_summary["decisive_pairs"] == 16
+    assert table_summary["score_agreement"] >= 0.7
+
+    # Inverted picks fail the gate.
+    raw = json.loads(fixture.read_text(encoding="utf-8"))
+    for pair in raw["pairs"]:
+        pair["pick"] = "a" if pair["pick"] == "b" else "b"
+    bad_picks = tmp_path / "bad-picks.json"
+    bad_picks.write_text(json.dumps(raw), encoding="utf-8")
+    assert blind.main(["--picks", str(bad_picks)]) == 1
+
+
+# ROCm / CUDA ranking-agreement gate (6.4) -------------------------------------------------
+
+
+def test_backend_gate_passes_agreeing_tables_and_fails_below_rank_correlation_or_on_flip(
+    tmp_path,
+):
+    base = export.pilot_search()
+    # Keep a compact subset of 6 cells across 2 bins so ranks and flips are unambiguous.
+    cells = [
+        c
+        for c in base["cells"]
+        if c["quality"] == "best"
+        and c["size"] == 4
+        and c["fix"] == "noise"
+        and c["noise"] == "strong"
+        and c["jpeg"] == "none"
+    ][:6]
+    for idx, c in enumerate(cells):
+        c["gain"] = round(0.1 + 0.1 * idx, 4)
+    base["cells"] = cells
+
+    rocm = tmp_path / "rocm.json"
+    cuda = tmp_path / "cuda.json"
+    rocm.write_text(json.dumps(base), encoding="utf-8")
+
+    # Small numerical jitter preserves ranking -> passes.
+    cuda_ok = json.loads(json.dumps(base))
+    for idx, c in enumerate(cuda_ok["cells"]):
+        c["gain"] = round(c["gain"] + (0.002 if idx % 2 else -0.002), 4)
+    cuda.write_text(json.dumps(cuda_ok), encoding="utf-8")
+    report = tmp_path / "gate.json"
+    assert (
+        search.main(
+            [
+                "backend-gate",
+                str(rocm),
+                str(cuda),
+                "--min-spearman",
+                "0.95",
+                "--report",
+                str(report),
+            ]
+        )
+        == 0
+    )
+    assert json.loads(report.read_text(encoding="utf-8"))["pass"] is True
+
+    # Reversed / degraded ranks fail rank correlation and flip beyond tie_margin.
+    cuda_bad = json.loads(json.dumps(base))
+    for idx, c in enumerate(cuda_bad["cells"]):
+        c["gain"] = round(0.6 - 0.1 * idx, 4)
+    cuda.write_text(json.dumps(cuda_bad), encoding="utf-8")
+    assert (
+        search.main(
+            [
+                "backend-gate",
+                str(rocm),
+                str(cuda),
+                "--min-spearman",
+                "0.95",
+                "--report",
+                str(report),
+            ]
+        )
+        == 1
+    )
+    bad_summary = json.loads(report.read_text(encoding="utf-8"))
+    assert bad_summary["pass"] is False
+    assert bad_summary["spearman"] < 0
+    assert bad_summary["flips"]
+
+    # Fewer than 3 overlapping cells fails.
+    cuda_tiny = json.loads(json.dumps(base))
+    cuda_tiny["cells"] = cuda_tiny["cells"][:2]
+    cuda.write_text(json.dumps(cuda_tiny), encoding="utf-8")
+    assert search.main(["backend-gate", str(rocm), str(cuda)]) == 1
