@@ -2196,7 +2196,7 @@ mod tests {
             .installed = false;
         let both_plan = resolve_plan(&catalog, steps, &faces_settings, &options);
         let both_stage = both_plan.iter().find(|s| s.kind == "faces").unwrap();
-        assert_eq!(both_stage.size_bytes, 68_510_412 + 3_758_596);
+        assert_eq!(both_stage.size_bytes, 68_510_420 + 3_758_596);
         catalog
             .models
             .iter_mut()

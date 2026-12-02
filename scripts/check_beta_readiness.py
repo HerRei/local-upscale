@@ -52,7 +52,6 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
     (WindowSeat) are fetched at LOCALSR_MODELS_REVISION and the Qwen Image Edit 2511 Small file at
     QWEN_SMALL_REVISION, each the commit of the upload to HerRei/localsr-models; while one is
     unset the catalog's URLs for those files point nowhere. The same holds for the Faces model
-<<<<<<< HEAD
     (FACES_MODEL_REVISION in src/localsr/core/model_catalog.py): until the model is hosted, no
     release ships with an unset download revision. Likewise, the v7 diagnosis model
     (PENDING_DIAGNOSIS_MODEL in src/localsr/core/model_catalog.py, hybrid: network noise + rules

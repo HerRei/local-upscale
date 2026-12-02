@@ -523,7 +523,6 @@ def test_text_then_a_finish_step_at_a_smaller_output_scale(tmp_path) -> None:
     assert abs(float(out[105:, 80:].mean()) - 149) <= 1  # flat grey, within one level of the model
 
 
-<<<<<<< HEAD
 def _haloed_text_photo() -> np.ndarray:
     """A photo with halos inside a text bar, on a bright non-text patch, and along an edge
     crossing the text mask's soft feather."""

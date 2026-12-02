@@ -856,45 +856,45 @@ function hostScript(scenario: Scenario): void {
           (scenario.videoSyncCompare ? 3 : scenario.videoCompare ? 4 : 12),
         ...(scenario.videoCompare ? { selected: false, width: 32, height: 18, fps: 15 } : {}),
         ...(scenario.videoResults
-        ? [
-            {
-              media_id: 'video-1',
-              results: scenario.videoResults.map((entry, idx) => ({
-                job_id: entry.id,
-                completed_at: 10 + idx,
-                status: 'completed',
-                kind: 'video',
-                output_path: `/fixture/${entry.id}.mp4`,
-                output_name: `${entry.id}.mp4`,
-                available: true,
-                model_id: entry.id,
-                model_label: entry.label,
-                scale: entry.scale ?? 1,
-                prompt: '',
-                max_dimension: 0,
-                stages: [],
-                notes: '',
-                elapsed_seconds: 1,
-                output_fps: entry.fps,
-                output_duration_seconds: entry.duration,
-                ...(entry.keptFrames
-                  ? {
-                      partial: true,
-                      kept_frames: entry.keptFrames,
-                      kept_seconds: entry.keptSeconds ?? entry.duration,
-                    }
-                  : {}),
-                ui: null,
-              })),
-              total_count: scenario.videoResults.length,
-              completed_count: scenario.videoResults.length,
-              available_count: scenario.videoResults.length,
-              default_result_id: scenario.videoResults[0]?.id ?? null,
-              next_before: null,
-            },
-          ]
-        : []),
-      ...(scenario.videoSyncCompare ? { selected: false } : {}),
+          ? [
+              {
+                media_id: 'video-1',
+                results: scenario.videoResults.map((entry, idx) => ({
+                  job_id: entry.id,
+                  completed_at: 10 + idx,
+                  status: 'completed',
+                  kind: 'video',
+                  output_path: `/fixture/${entry.id}.mp4`,
+                  output_name: `${entry.id}.mp4`,
+                  available: true,
+                  model_id: entry.id,
+                  model_label: entry.label,
+                  scale: entry.scale ?? 1,
+                  prompt: '',
+                  max_dimension: 0,
+                  stages: [],
+                  notes: '',
+                  elapsed_seconds: 1,
+                  output_fps: entry.fps,
+                  output_duration_seconds: entry.duration,
+                  ...(entry.keptFrames
+                    ? {
+                        partial: true,
+                        kept_frames: entry.keptFrames,
+                        kept_seconds: entry.keptSeconds ?? entry.duration,
+                      }
+                    : {}),
+                  ui: null,
+                })),
+                total_count: scenario.videoResults.length,
+                completed_count: scenario.videoResults.length,
+                available_count: scenario.videoResults.length,
+                default_result_id: scenario.videoResults[0]?.id ?? null,
+                next_before: null,
+              },
+            ]
+          : []),
+        ...(scenario.videoSyncCompare ? { selected: false } : {}),
         ...(scenario.videoSelected !== undefined ? { selected: scenario.videoSelected } : {}),
       });
     }
@@ -1881,13 +1881,12 @@ function hostScript(scenario: Scenario): void {
           scenario.compareFixtures?.[keys.join('__')] ??
           scenario.compareFixtures?.['default'];
         if (!entry) throw new Error(`No combined Compare fixture for ${lookup}`);
-        const audioMap: Record<string, string> =
-          scenario.playbackFixtureMap ?? {
-            original: scenario.playbackFixtures?.[0] ?? '',
-            'video-15': scenario.playbackFixtures?.[0] ?? '',
-            'video-60': scenario.playbackFixtures?.[1] ?? '',
-            'video-part': scenario.playbackFixtures?.[2] ?? '',
-          };
+        const audioMap: Record<string, string> = scenario.playbackFixtureMap ?? {
+          original: scenario.playbackFixtures?.[0] ?? '',
+          'video-15': scenario.playbackFixtures?.[0] ?? '',
+          'video-60': scenario.playbackFixtures?.[1] ?? '',
+          'video-part': scenario.playbackFixtures?.[2] ?? '',
+        };
         return {
           playback_note: scenario.playbackNote ?? '',
           video_path: '',
@@ -1916,8 +1915,7 @@ function hostScript(scenario: Scenario): void {
         if (scenario.sectionRun && String(args.resultId ?? '').startsWith('job-section')) {
           return {
             original_url: scenario.playbackFixtureMap?.original ?? scenario.playbackFixtures![0],
-            enhanced_url:
-              scenario.playbackFixtureMap?.section ?? scenario.playbackFixtures![1],
+            enhanced_url: scenario.playbackFixtureMap?.section ?? scenario.playbackFixtures![1],
             playback_note: scenario.playbackNote ?? '',
           };
         }
@@ -2050,13 +2048,7 @@ function hostScript(scenario: Scenario): void {
         const scale = Math.max(1, effectiveInput.output_scale ?? 1);
         const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
         const hasPatchRemove = Boolean(snapshot.engine?.features?.includes('patch_remove'));
-        const plan = patchSteps(
-          effectiveInput,
-          args.replace ?? null,
-          slot,
-          args.stageLimit,
-          media,
-        );
+        const plan = patchSteps(effectiveInput, args.replace ?? null, slot, args.stageLimit, media);
         const methods = plan.map((item) => item.method as string | undefined);
         const miganInstalled = Boolean(
           snapshot.catalog?.models?.some(

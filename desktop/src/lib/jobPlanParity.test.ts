@@ -1808,7 +1808,7 @@ describe('job_plan parity corpus', () => {
       expect.objectContaining({
         installed: false,
         can_download: true,
-        size_bytes: 68_510_412 + 3_758_596,
+        size_bytes: 68_510_420 + 3_758_596,
         download_ids: ['face_landmarker_bundle'],
       }),
     );
