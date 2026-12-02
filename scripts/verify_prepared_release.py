@@ -754,10 +754,39 @@ def verify_feed(
                     raise ValueError(f"{key} chunk pack {index} must be {expected_pack}")
                 _https_under(pack.get("url"), base, expected_pack, f"{key} chunk pack {index}")
             chunk_packs = raw_packs
+        has_app_chunks = "app_chunks" in contract and contract["app_chunks"] is not None
+        has_app_packs = "app_packs" in contract and contract["app_packs"] is not None
+        if has_app_chunks != has_app_packs:
+            raise ValueError(f"{key}: app_chunks and app_packs must appear together")
+        app_chunk_packs: list[dict] = []
+        if has_app_chunks:
+            if target["platform"] != "macos":
+                raise ValueError(f"{key}: app_chunks is only valid for macOS targets")
+            _download(
+                contract["app_chunks"],
+                base,
+                files["app_chunks"],
+                f"{key} macOS app chunk index",
+            )
+            raw_app_packs = contract["app_packs"]
+            if not isinstance(raw_app_packs, list) or not 0 < len(raw_app_packs) <= 64:
+                raise ValueError(f"{key} must list between 1 and 64 macOS app chunk packs")
+            for index, pack in enumerate(raw_app_packs, start=1):
+                expected_pack = f"{files['app_chunks_pack_prefix']}{index:04d}"
+                if not isinstance(pack, dict) or pack.get("name") != expected_pack:
+                    raise ValueError(f"{key} macOS app chunk pack {index} must be {expected_pack}")
+                _https_under(
+                    pack.get("url"), base, expected_pack, f"{key} macOS app chunk pack {index}"
+                )
+            app_chunk_packs = raw_app_packs
+        elif target["platform"] == "macos" and os.environ.get("LOCALSR_REQUIRE_APP_CHUNKS") == "1":
+            raise ValueError(f"{key}: macOS feed entry is missing required app_chunks/app_packs")
         # Reject filesystem-equivalent download names within one feed entry (case/NFD).
         download_names = [
             name,
             *(part["name"] for part in (parts or [])),
+            *([contract["app_chunks"]["name"]] if has_app_chunks else []),
+            *(pack["name"] for pack in app_chunk_packs),
             engine["manifest"]["name"],
             *(part["name"] for part in engine_parts),
             engine["files"]["name"],
@@ -801,8 +830,34 @@ def verify_feed(
         signed_items = [*(parts or []), engine["manifest"], *engine_parts, engine["files"]]
         if has_chunks:
             signed_items.append(engine["chunks"])
+        if has_app_chunks:
+            signed_items.append(contract["app_chunks"])
         for item in signed_items:
             _signed_file(item, [local(item["name"])], public_key, f"{key}: {item['name']}")
+        if has_app_chunks:
+            app_pack_paths = [local(pack["name"]) for pack in app_chunk_packs]
+            for pack_path in app_pack_paths:
+                pack_size = pack_path.stat().st_size
+                if pack_size <= 0 or pack_size >= MAX_PUBLIC_ASSET_BYTES:
+                    raise ValueError(
+                        f"{key}: macOS app chunk pack {pack_path.name} exceeds GitHub's 2 GiB file limit"
+                    )
+            if len({pack_path.parent for pack_path in app_pack_paths}) != 1:
+                raise ValueError(f"{key}: macOS app chunk packs must reside in one folder")
+            _run_engine_chunks_cli(
+                [
+                    "verify-app",
+                    "--index",
+                    str(local(contract["app_chunks"]["name"])),
+                    "--archive",
+                    str(local(name)),
+                    "--engine-files",
+                    str(local(files["engine_files"])),
+                    "--packs-dir",
+                    str(app_pack_paths[0].parent),
+                ],
+                f"{key} macOS app chunks",
+            )
         if has_chunks:
             pack_paths = [local(pack["name"]) for pack in chunk_packs]
             for pack_path in pack_paths:

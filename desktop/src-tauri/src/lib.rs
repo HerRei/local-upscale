@@ -26,6 +26,7 @@ mod headless_smoke;
 mod integrations;
 mod job_plan;
 mod launch;
+pub mod macos_bundle_installer;
 #[cfg(any(target_os = "linux", test))]
 mod media_server;
 mod model_speeds;

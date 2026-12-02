@@ -44,6 +44,7 @@ REPORT_SUFFIXES = (
     ".engine-update.json",
     ".engine-files.json",
     ".engine-chunks.report.json",
+    ".app-chunks.report.json",
     ".sha256",
     ".json",
 )

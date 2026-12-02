@@ -321,6 +321,8 @@ fn release_contract_separates_channels_backends_and_engine_versions() {
         statement_v2: String::new(),
         statement_v2_signature: String::new(),
         engine: None,
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     validate_contract(&config, "beta", "0.0.13-beta.1", &contract).unwrap();
     assert!(validate_contract(&config, "stable", "0.0.13-beta.1", &contract).is_err());
@@ -485,6 +487,8 @@ fn a_split_package_must_add_up_and_keep_every_part_below_the_file_limit() {
         statement_v2: String::new(),
         statement_v2_signature: String::new(),
         engine: None,
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     validate_contract(&config, "beta", "0.3.7-beta", &contract).unwrap();
     contract.parts[1].size -= 1;
@@ -1475,6 +1479,8 @@ fn statement_contract() -> (UpdateConfig, ReleaseContract) {
         statement_v2: value["statement_v2"].as_str().unwrap().into(),
         statement_v2_signature: value["statement_v2_signature"].as_str().unwrap().into(),
         engine: Some(engine),
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     (config, contract)
 }
@@ -1927,6 +1933,8 @@ fn round3_engine_file_names_are_safe_distinct_and_never_the_application_file() {
             chunks: None,
             packs: Vec::new(),
         }),
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     let valid = |manifest: &str, parts: &[&str]| {
         validate_contract(&config, "beta", "0.0.13-beta.1", &contract(manifest, parts)).is_ok()
@@ -3751,6 +3759,8 @@ mod engine_from_app_archive {
             statement_v2: String::new(),
             statement_v2_signature: String::new(),
             engine: Some(engine),
+            app_chunks: None,
+            app_packs: Vec::new(),
         };
         let config = mac_config("https://localsr.com/updates");
         validate_contract(

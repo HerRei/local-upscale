@@ -257,7 +257,7 @@ pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
 
 /// One swap per folder at a time, across processes and sessions: an advisory lock on
 /// the folder itself, released when the returned handle drops.
-fn lock_folder(directory: &Path) -> AppResult<fs::File> {
+pub(crate) fn lock_folder(directory: &Path) -> AppResult<fs::File> {
     #[cfg(unix)]
     {
         use fs2::FileExt;

@@ -148,9 +148,11 @@ macOS build, from the workflow runs at the same commit:
    chunk store (`*.engine-chunks.json.zst` and `*.engine-chunks.pack-*`), and every
    statement and signature verified against the public key over the local files.
    When the compiled `engine-chunks` binary is present (always built by `release_macos_beta.sh`
-   and CI; set `LOCALSR_REQUIRE_ENGINE_CHUNKS=1` to require it), the gate also runs the app's
-   own Rust reader (`engine-chunks verify-app-archive` and `engine-chunks verify`) automatically
-   on both the Mac app archive and every engine chunk store.
+   and CI; set `LOCALSR_REQUIRE_ENGINE_CHUNKS=1` to require it and `LOCALSR_REQUIRE_APP_CHUNKS=1`
+   to require macOS `.app` bundle chunks), the gate also runs the app's own Rust reader
+   (`engine-chunks verify-app-archive`, `engine-chunks verify`, and `engine-chunks verify-app`)
+   automatically on the Mac app archive, the Mac `.app` bundle chunk store, and every engine
+   chunk store.
 5. Attach the packages, their parts and engine packages from the same runs
    (`release_tag`, or `attach-release-assets.yml`; the engine file lists are among
    them), and upload the printed `.sig` files from the Mac to the release. The signatures cover the exact files of those

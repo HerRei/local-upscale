@@ -232,6 +232,21 @@ pub struct ReleaseContract {
     pub statement_v2_signature: String,
     #[serde(default)]
     pub engine: Option<EngineUpdate>,
+    /// Optional signed, zstd-compressed FastCDC chunk index for the macOS `.app` bundle
+    /// (step 2 of `docs/design/delta-updates.md`). Outside `ReleaseStatement` so older updaters
+    /// keep downloading `.app.tar.gz`; bound by its own minisign signature and by
+    /// `archive_sha256 == contract.sha256`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_chunks: Option<DownloadFile>,
+    /// Pack file URLs matching `AppBundleChunkIndex.packs` by filename for HTTP Range downloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_packs: Vec<crate::engine_chunks::PackUrl>,
+}
+
+impl ReleaseContract {
+    pub(crate) fn has_app_delta_store(&self) -> bool {
+        self.app_chunks.is_some() && !self.app_packs.is_empty()
+    }
 }
 
 /// Name, size and digest of a file, as the signed statement lists it.
@@ -318,6 +333,9 @@ pub struct UpdateControl {
     /// Engine ids whose delta chunk store failed in this session: their updates fall back to
     /// the full engine parts without looping.
     delta_refused: std::sync::Mutex<HashSet<String>>,
+    /// Release versions whose macOS `.app` delta chunk store failed or was ineligible in this
+    /// session: fall back cleanly to step 0 (`.app.tar.gz`) without looping.
+    app_delta_refused: std::sync::Mutex<HashSet<String>>,
 }
 pub(crate) struct Busy<'a>(&'a AtomicBool);
 impl Drop for Busy<'_> {
@@ -416,27 +434,51 @@ pub(crate) fn validate_contract_for_backend(
             return Err(invalid("Invalid split application package"));
         }
     }
+    // Every downloaded file lands in one folder: compare names by filesystem-equivalent
+    // key (case + Unicode NFD) so no feed name can overwrite `application.update` or
+    // collide with reserved staging folders/suffixes on case-insensitive volumes.
+    let mut names: std::collections::HashSet<String> = contract
+        .parts
+        .iter()
+        .map(|part| crate::engine_chunks::filesystem_component_key(&part.name))
+        .chain(
+            [
+                APPLICATION_FILE,
+                "application.verified",
+                "unpacked",
+                "engine-cache",
+                "delta-cache",
+                "delta-build",
+                "app-delta-cache",
+                "app-delta-build",
+            ]
+            .into_iter()
+            .map(crate::engine_chunks::filesystem_component_key),
+        )
+        .collect();
+    if contract.app_chunks.is_some() != !contract.app_packs.is_empty() {
+        return Err(invalid("Invalid macOS app chunk store entry"));
+    }
+    if let Some(app_chunks) = &contract.app_chunks {
+        let mut app_pack_names = std::collections::HashSet::new();
+        let invalid_app_packs = contract.app_packs.len() > crate::engine_chunks::MAX_PACKS
+            || contract.app_packs.iter().any(|pack| {
+                !safe_download_name(&pack.name)
+                    || !app_pack_names
+                        .insert(crate::engine_chunks::filesystem_component_key(&pack.name))
+            });
+        if app_chunks.size == 0
+            || app_chunks.size > crate::engine_chunks::MAX_INDEX_COMPRESSED as u64
+            || !safe_download_name(&app_chunks.name)
+            || !names.insert(crate::engine_chunks::filesystem_component_key(
+                &app_chunks.name,
+            ))
+            || invalid_app_packs
+        {
+            return Err(invalid("Invalid macOS app chunk store entry"));
+        }
+    }
     if let Some(engine) = &contract.engine {
-        // Every downloaded file lands in one folder: compare names by filesystem-equivalent
-        // key (case + Unicode NFD) so no feed name can overwrite `application.update` or
-        // collide with reserved staging folders/suffixes on case-insensitive volumes.
-        let mut names: std::collections::HashSet<String> = contract
-            .parts
-            .iter()
-            .map(|part| crate::engine_chunks::filesystem_component_key(&part.name))
-            .chain(
-                [
-                    APPLICATION_FILE,
-                    "application.verified",
-                    "unpacked",
-                    "engine-cache",
-                    "delta-cache",
-                    "delta-build",
-                ]
-                .into_iter()
-                .map(crate::engine_chunks::filesystem_component_key),
-            )
-            .collect();
         let all_engine_files = engine.downloads().chain(engine.chunks.as_ref());
         let invalid_chunks = engine.chunks.as_ref().is_some_and(|chunks| {
             chunks.size == 0 || chunks.size > crate::engine_chunks::MAX_INDEX_COMPRESSED as u64
@@ -1317,12 +1359,13 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
     }
     let _busy = acquire(&state.updates.busy)?;
     state.updates.cancel.store(false, Ordering::SeqCst);
-    let (file, config, contract, engine_backend, engine_package, engine_unpacked_size) = {
+    let (version, file, config, contract, engine_backend, engine_package, engine_unpacked_size) = {
         let checked = lock(&state.updates.checked)?;
         let checked = checked
             .as_ref()
             .ok_or_else(|| invalid("Check for updates first"))?;
         (
+            checked.update.version.clone(),
             DownloadFile {
                 name: APPLICATION_FILE.into(),
                 url: checked.update.download_url.to_string(),
@@ -1354,6 +1397,7 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
         let source = engine_source(&state, &config, &engine_backend, engine);
         (engine, source)
     });
+    let macos_delta_bundle = use_macos_app_delta(&state, &config, &contract, &version);
     // Files an earlier attempt left complete are on the disk already: the free space
     // measured now no longer includes them.
     let engine_files = engine_source
@@ -1361,13 +1405,19 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
         .flat_map(|(engine, source)| engine_downloads(engine, *source));
     let present = already_downloaded(&directory, std::iter::once(&file).chain(engine_files));
     let unpacked_need = contract.unpacked_size.max(engine_unpacked_size);
-    let needed = status
-        .size
-        .saturating_sub(present)
-        .checked_add(unpacked_need)
-        .and_then(|s| s.checked_add(joining))
-        .and_then(|s| s.checked_add(256 * 1024 * 1024))
-        .ok_or_else(|| invalid("Update size overflow"))?;
+    let needed = if macos_delta_bundle.is_some() {
+        unpacked_need
+            .checked_add(256 * 1024 * 1024)
+            .ok_or_else(|| invalid("Update size overflow"))?
+    } else {
+        status
+            .size
+            .saturating_sub(present)
+            .checked_add(unpacked_need)
+            .and_then(|s| s.checked_add(joining))
+            .and_then(|s| s.checked_add(256 * 1024 * 1024))
+            .ok_or_else(|| invalid("Update size overflow"))?
+    };
     require_space(fs2::available_space(&directory)?, needed)?;
     status.stage = "downloading".into();
     status.downloaded = 0;
@@ -1399,46 +1449,189 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
                 publish(&state, &app, &mut status);
             }
         };
-        download_application(
-            &file,
-            &contract.parts,
-            &directory,
-            &config,
-            &state.updates.cancel,
-            &mut progress,
-        )
-        .await?;
-        if let Some((engine, source)) = engine_source {
-            download_engine(
-                engine,
-                source,
+        let mut app_delta_built = false;
+        if let (Some(running_bundle), Some(app_chunks)) =
+            (macos_delta_bundle.as_ref(), contract.app_chunks.as_ref())
+        {
+            let delta_attempt: AppResult<()> = async {
+                download_file(
+                    app_chunks,
+                    &directory,
+                    &config,
+                    &state.updates.cancel,
+                    &mut progress,
+                )
+                .await?;
+                let mut meta_bytes = app_chunks.size;
+                let expected_list = if let Some(engine) = engine_package.as_ref() {
+                    let list_file = engine.file_list()?;
+                    download_file(
+                        &engine.manifest,
+                        &directory,
+                        &config,
+                        &state.updates.cancel,
+                        &mut progress,
+                    )
+                    .await?;
+                    download_file(
+                        list_file,
+                        &directory,
+                        &config,
+                        &state.updates.cancel,
+                        &mut progress,
+                    )
+                    .await?;
+                    meta_bytes = meta_bytes
+                        .saturating_add(engine.manifest.size)
+                        .saturating_add(list_file.size);
+                    let (_, _, list) = verified_engine_list(
+                        &directory,
+                        engine,
+                        &config.public_key,
+                        std::env::consts::OS,
+                        std::env::consts::ARCH,
+                    )?;
+                    Some(list)
+                } else {
+                    None
+                };
+                let index_bytes = read_verified(
+                    &directory.join(&app_chunks.name),
+                    app_chunks,
+                    &config.public_key,
+                )?;
+                let cache_dir = app_delta_cache_dir(&directory, &version);
+                let build_root = app_delta_build_root(&directory, &version);
+                let cancel_arc = Arc::new(AtomicBool::new(false));
+                let progress_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                let progress_cb = {
+                    let progress_bytes = progress_bytes.clone();
+                    Arc::new(move |n: u64| {
+                        progress_bytes.fetch_add(n, Ordering::SeqCst);
+                    })
+                };
+                let target_key = config.target();
+                let mut fut = Box::pin(
+                    crate::macos_bundle_installer::download_and_build_app_bundle(
+                        &index_bytes,
+                        &contract,
+                        &version,
+                        &target_key,
+                        std::env::consts::ARCH,
+                        expected_list.as_ref(),
+                        &contract.app_packs,
+                        Some(running_bundle.as_path()),
+                        &local_sources,
+                        &cache_dir,
+                        &build_root,
+                        config.allow_loopback_http(),
+                        cancel_arc.clone(),
+                        |range_bytes| {
+                            if let Ok(mut st) = status.lock() {
+                                st.size = meta_bytes.saturating_add(range_bytes);
+                                publish(&state, &app, &mut st);
+                            }
+                        },
+                        progress_cb,
+                    ),
+                );
+                let outcome = loop {
+                    if state.updates.cancel.load(Ordering::SeqCst) {
+                        cancel_arc.store(true, Ordering::SeqCst);
+                    }
+                    let flushed = progress_bytes.swap(0, Ordering::SeqCst);
+                    if flushed > 0 {
+                        progress(flushed);
+                    }
+                    match tokio::time::timeout(Duration::from_millis(200), &mut fut).await {
+                        Err(_) => continue,
+                        Ok(res) => break res,
+                    }
+                };
+                let flushed = progress_bytes.swap(0, Ordering::SeqCst);
+                if flushed > 0 {
+                    progress(flushed);
+                }
+                outcome.map(|_| ())
+            }
+            .await;
+
+            if state.updates.cancel.load(Ordering::SeqCst) {
+                return Err(invalid("Update download cancelled"));
+            }
+            match delta_attempt {
+                Ok(()) => app_delta_built = true,
+                Err(error) => {
+                    eprintln!(
+                        "LocalSR: macOS delta app download failed ({error}); \
+                         falling back to full app archive"
+                    );
+                    refuse_app_delta(&state, &version);
+                    let _ = fs::remove_dir_all(app_delta_build_root(&directory, &version));
+                    let fallback_size = file.size
+                        + engine_source.as_ref().map_or(0, |(engine, source)| {
+                            engine_downloads(engine, *source)
+                                .into_iter()
+                                .map(|f| f.size)
+                                .sum::<u64>()
+                        });
+                    if let Ok(mut st) = status.lock() {
+                        st.downloaded = 0;
+                        st.size = fallback_size;
+                        publish(&state, &app, &mut st);
+                    }
+                    let fallback_need = fallback_size
+                        .saturating_sub(present)
+                        .checked_add(unpacked_need)
+                        .and_then(|s| s.checked_add(joining))
+                        .and_then(|s| s.checked_add(256 * 1024 * 1024))
+                        .ok_or_else(|| invalid("Update size overflow"))?;
+                    require_space(fs2::available_space(&directory)?, fallback_need)?;
+                }
+            }
+        }
+        if !app_delta_built {
+            download_application(
                 &file,
+                &contract.parts,
                 &directory,
                 &config,
-                &local_sources,
-                engine_unpacked_size,
                 &state.updates.cancel,
                 &mut progress,
-                |_| {
-                    match source {
-                        EngineSource::AppArchive => refuse_app_archive(&state, &engine.id),
-                        EngineSource::DeltaChunks => refuse_delta_chunks(&state, &engine.id),
-                        EngineSource::Parts => {}
-                    }
-                    if let Ok(mut status) = status.lock() {
-                        status.size += parts_size;
-                        publish(&state, &app, &mut status);
-                    }
-                    require_space(
-                        fs2::available_space(&directory)?,
-                        parts_size
-                            .saturating_sub(parts_present)
-                            .saturating_add(unpacked_need)
-                            .saturating_add(256 * 1024 * 1024),
-                    )
-                },
             )
             .await?;
+            if let Some((engine, source)) = engine_source {
+                download_engine(
+                    engine,
+                    source,
+                    &file,
+                    &directory,
+                    &config,
+                    &local_sources,
+                    engine_unpacked_size,
+                    &state.updates.cancel,
+                    &mut progress,
+                    |_| {
+                        match source {
+                            EngineSource::AppArchive => refuse_app_archive(&state, &engine.id),
+                            EngineSource::DeltaChunks => refuse_delta_chunks(&state, &engine.id),
+                            EngineSource::Parts => {}
+                        }
+                        if let Ok(mut status) = status.lock() {
+                            status.size += parts_size;
+                            publish(&state, &app, &mut status);
+                        }
+                        require_space(
+                            fs2::available_space(&directory)?,
+                            parts_size
+                                .saturating_sub(parts_present)
+                                .saturating_add(unpacked_need)
+                                .saturating_add(256 * 1024 * 1024),
+                        )
+                    },
+                )
+                .await?;
+            }
         }
         Ok::<_, AppError>(())
     }
@@ -3082,6 +3275,50 @@ fn refuse_delta_chunks(state: &AppState, id: &str) {
     }
 }
 
+/// After the macOS `.app` delta chunk store failed for this version, fall back to step 0
+/// (`.app.tar.gz`) for the rest of the session.
+fn refuse_app_delta(state: &AppState, version: &str) {
+    if let Ok(mut refused) = state.updates.app_delta_refused.lock() {
+        refused.insert(version.to_owned());
+    }
+}
+
+/// Whether this macOS native installation can update via Step 2 `.app` bundle chunks without
+/// privilege escalation (returns the running `.app` bundle path when eligible).
+fn use_macos_app_delta(
+    state: &AppState,
+    config: &UpdateConfig,
+    contract: &ReleaseContract,
+    version: &str,
+) -> Option<PathBuf> {
+    if !cfg!(target_os = "macos")
+        || config.kind != "native"
+        || !contract.has_app_delta_store()
+        || !safe_id(version)
+    {
+        return None;
+    }
+    let refused = state
+        .updates
+        .app_delta_refused
+        .lock()
+        .map(|set| set.contains(version))
+        .unwrap_or(true);
+    if refused {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    crate::macos_bundle_installer::can_delta_swap_bundle(&exe).ok()
+}
+
+pub(crate) fn app_delta_cache_dir(directory: &Path, version: &str) -> PathBuf {
+    directory.join("app-delta-cache").join(version)
+}
+
+pub(crate) fn app_delta_build_root(directory: &Path, version: &str) -> PathBuf {
+    directory.join("app-delta-build").join(version)
+}
+
 /// Collect read-only local engine directories in priority order (active engine first, then
 /// other installed engines, then bundled engine) for delta chunk reuse.
 pub(crate) fn collect_local_engine_sources(
@@ -3829,6 +4066,12 @@ pub(crate) enum EngineFrom<'a> {
         build_dir: &'a Path,
         refused: &'a std::cell::Cell<bool>,
     },
+    /// The verified `Contents/Resources/engine` inside a macOS step-2 built `.app` bundle,
+    /// cloned via CoW reflinks and re-hashed file by file against the verified signed list.
+    AppBundleDir {
+        engine_dir: &'a Path,
+        refused: &'a std::cell::Cell<bool>,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3953,6 +4196,44 @@ fn prepare_update_engine_for(
             }
             staged?
         }
+        EngineFrom::AppBundleDir {
+            engine_dir,
+            refused,
+        } => {
+            let (adopt_ran, handshake_ran) =
+                (std::cell::Cell::new(false), std::cell::Cell::new(false));
+            let staged = stage_engine_with(
+                next_root,
+                engine_id,
+                |staged| {
+                    adopt_ran.set(true);
+                    let (_, _, list) = verified_engine_list(
+                        directory,
+                        engine,
+                        &config.public_key,
+                        host.0,
+                        host.1,
+                    )?;
+                    let files = crate::macos_bundle_installer::adopt_engine_from_bundle_dir(
+                        engine_dir, staged, &list,
+                    )?;
+                    Ok((files, list))
+                },
+                |executable| {
+                    handshake_ran.set(true);
+                    handshake(executable)
+                },
+            );
+            if let Err(error) = &staged {
+                if adopt_ran.get()
+                    && !handshake_ran.get()
+                    && crate::app_archive_engine::is_mismatch(error)
+                {
+                    refused.set(true);
+                }
+            }
+            staged?
+        }
     };
     stop_before_publish()?;
     let meta = installed_meta(&staged.files);
@@ -3999,7 +4280,84 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         sha256: contract.sha256.clone(),
         signature: checked.update.signature.clone(),
     };
-    verify_file(&directory.join(&file.name), &file, &config.public_key)?;
+    let changed_engine = checked.engine_package.is_some()
+        && engine_needs_package_for(
+            &state.paths.next_root,
+            config,
+            &checked.engine_id,
+            &checked.engine_backend,
+        );
+    let macos_delta_install: Option<(
+        PathBuf,
+        PathBuf,
+        crate::macos_bundle_installer::AppBundleChunkIndex,
+    )> = if let (Some(current_bundle), Some(app_chunks)) = (
+        use_macos_app_delta(state, config, contract, &checked.update.version),
+        contract.app_chunks.as_ref(),
+    ) {
+        let build_root = app_delta_build_root(&directory, &checked.update.version);
+        if build_root.is_dir() && !directory.join(&file.name).exists() {
+            let verify_delta = (|| -> AppResult<_> {
+                let index_bytes = read_verified(
+                    &directory.join(&app_chunks.name),
+                    app_chunks,
+                    &config.public_key,
+                )?;
+                let expected_list = if changed_engine {
+                    let engine = checked
+                        .engine_package
+                        .as_ref()
+                        .ok_or_else(|| invalid("The changed engine has no package"))?;
+                    let (_, _, list) = verified_engine_list(
+                        &directory,
+                        engine,
+                        &config.public_key,
+                        std::env::consts::OS,
+                        std::env::consts::ARCH,
+                    )?;
+                    Some(list)
+                } else {
+                    None
+                };
+                let app_index = crate::macos_bundle_installer::parse_and_verify_app_bundle_index(
+                    &index_bytes,
+                    contract,
+                    &checked.update.version,
+                    &config.target(),
+                    std::env::consts::ARCH,
+                    expected_list.as_ref(),
+                )?;
+                let built_bundle = build_root.join(&app_index.bundle_name);
+                crate::macos_bundle_installer::verify_built_app_bundle(&built_bundle, &app_index)?;
+                Ok((current_bundle, built_bundle, app_index))
+            })();
+            match verify_delta {
+                Ok(verified_delta) => Some(verified_delta),
+                Err(error) => {
+                    refuse_app_delta(state, &checked.update.version);
+                    let _ = fs::remove_dir_all(&build_root);
+                    *lock(&state.updates.staged)? = None;
+                    let mut st = lock(&state.updates.status)?.clone();
+                    st.stage = "available".into();
+                    st.size = contract.size;
+                    st.downloaded = 0;
+                    publish(state, app, &mut st);
+                    return Err(invalid(format!(
+                        "The macOS delta app bundle could not be verified ({error}). \
+                         Download the update again to fetch the full app archive."
+                    )));
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if macos_delta_install.is_none() {
+        verify_file(&directory.join(&file.name), &file, &config.public_key)?;
+    }
     require_space(
         fs2::available_space(&directory)?,
         contract.unpacked_size.max(checked.engine_unpacked_size) + 256 * 1024 * 1024,
@@ -4010,40 +4368,45 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
     status.stage = "installing".into();
     status.message = "Backing up data and preparing the verified update…".into();
     publish(state, app, &mut status);
-    // A Mac update takes a changed engine from the app archive (app_archive_engine.rs);
-    // editions with a chunk store adopt their verified delta build (`delta-build/<id>/engine`).
+    // A Mac step-2 update adopts a changed engine directly from its verified built `.app`;
+    // step-0 Mac updates take it from the app archive; step-1 editions adopt `delta-build`.
     let chosen_source = checked
         .engine_package
         .as_ref()
         .map(|engine| engine_source(state, config, &checked.engine_backend, engine))
         .unwrap_or(EngineSource::Parts);
-    let verified_package = verified_app_archive(
-        chosen_source,
-        checked.engine_package.is_some()
-            && engine_needs_package_for(
-                &state.paths.next_root,
-                config,
-                &checked.engine_id,
-                &checked.engine_backend,
-            ),
-        &directory.join(&file.name),
-        &file,
-        &config.public_key,
-    )?;
+    let verified_package = if macos_delta_install.is_some() {
+        None
+    } else {
+        verified_app_archive(
+            chosen_source,
+            changed_engine,
+            &directory.join(&file.name),
+            &file,
+            &config.public_key,
+        )?
+    };
     let archive_refused = std::cell::Cell::new(false);
     let delta_build_dir = delta_build_engine_dir(&directory, &checked.engine_id);
-    let from = match &verified_package {
-        Some(bytes) => EngineFrom::AppArchive {
+    let bundle_engine_dir = macos_delta_install
+        .as_ref()
+        .map(|(_, built_bundle, _)| built_bundle.join("Contents/Resources/engine"));
+    let from = match (&bundle_engine_dir, &verified_package) {
+        (Some(engine_dir), _) => EngineFrom::AppBundleDir {
+            engine_dir,
+            refused: &archive_refused,
+        },
+        (None, Some(bytes)) => EngineFrom::AppArchive {
             bytes,
             refused: &archive_refused,
         },
-        None if chosen_source == EngineSource::DeltaChunks && delta_build_dir.is_dir() => {
+        (None, None) if chosen_source == EngineSource::DeltaChunks && delta_build_dir.is_dir() => {
             EngineFrom::DeltaBuild {
                 build_dir: &delta_build_dir,
                 refused: &archive_refused,
             }
         }
-        None => EngineFrom::Parts,
+        (None, None) => EngineFrom::Parts,
     };
     let engine_files = lock(&state.worker.engine_files)?;
     let mut stopped_for_engine = false;
@@ -4099,6 +4462,13 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
                 // Nothing was published. The next download fetches the engine package, as
                 // every version before did; the verified app package is kept.
                 eprintln!("LocalSR: the engine in the app package cannot be used: {error}");
+                if macos_delta_install.is_some() {
+                    refuse_app_delta(state, &checked.update.version);
+                    let _ = fs::remove_dir_all(app_delta_build_root(
+                        &directory,
+                        &checked.update.version,
+                    ));
+                }
                 fall_back_to_engine_package(
                     state,
                     &checked.engine_id,
@@ -4145,7 +4515,17 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
             )?;
             update_storage::write_atomic(&active_file, checked.engine_id.as_bytes())?;
         }
-        if config.kind == "portable" && cfg!(target_os = "linux") {
+        if let Some((ref current_bundle, ref built_bundle, ref app_index)) = macos_delta_install {
+            crate::macos_bundle_installer::swap_macos_app_bundle(
+                current_bundle,
+                built_bundle,
+                app_index,
+                &state
+                    .paths
+                    .next_root
+                    .join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL),
+            )
+        } else if config.kind == "portable" && cfg!(target_os = "linux") {
             // Unpack only a copy of our own that was verified after it was made.
             let verified = directory.join("application.verified");
             let _ = fs::remove_file(&verified);
@@ -4478,6 +4858,20 @@ pub fn recover_interrupted_update() -> bool {
     let Ok(paths) = crate::paths::AppPaths::discover() else {
         return false;
     };
+    if let Ok(Some(restored_bundle_exe)) =
+        crate::macos_bundle_installer::recover_interrupted_macos_swap(
+            &paths
+                .next_root
+                .join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL),
+        )
+    {
+        if std::env::current_exe()
+            .ok()
+            .is_some_and(|running| same_file(&running, &restored_bundle_exe))
+        {
+            return relaunch(&restored_bundle_exe);
+        }
+    }
     match update_storage::recover_swap(&paths.next_root.join(SWAP_JOURNAL)) {
         Ok(Some(restored)) => {
             let running = std::env::var_os("APPIMAGE")
@@ -4545,11 +4939,9 @@ pub(crate) fn running_appimage(
         .then_some(appimage)
 }
 
-/// Read the version at the destination under the swap lock. A surviving old
-/// process must not replace a newer release another process already installed.
-// Compiled everywhere because the portable branch that calls it is; it only runs for the
-// Linux AppImage.
-fn require_newer_executable(executable: &Path, candidate: &str) -> AppResult<()> {
+/// Run `executable --headless-update-version` under a `ProcessTree` with a 10-second timeout
+/// and return its trimmed semver string.
+pub(crate) fn read_executable_update_version(executable: &Path) -> AppResult<String> {
     use std::io::{Seek, SeekFrom};
     use std::process::{Command, Stdio};
     let mut output = tempfile::tempfile()?;
@@ -4581,7 +4973,16 @@ fn require_newer_executable(executable: &Path, candidate: &str) -> AppResult<()>
     output.seek(SeekFrom::Start(0))?;
     let mut installed = String::new();
     output.take(256).read_to_string(&mut installed)?;
-    let installed = semver::Version::parse(installed.trim()).map_err(|e| invalid(e.to_string()))?;
+    let trimmed = installed.trim().to_owned();
+    semver::Version::parse(&trimmed).map_err(|e| invalid(e.to_string()))?;
+    Ok(trimmed)
+}
+
+/// Read the version at the destination under the swap lock. A surviving old
+/// process must not replace a newer release another process already installed.
+pub(crate) fn require_newer_executable(executable: &Path, candidate: &str) -> AppResult<()> {
+    let installed_raw = read_executable_update_version(executable)?;
+    let installed = semver::Version::parse(&installed_raw).map_err(|e| invalid(e.to_string()))?;
     let candidate = semver::Version::parse(candidate).map_err(|e| invalid(e.to_string()))?;
     if candidate <= installed {
         return Err(invalid(

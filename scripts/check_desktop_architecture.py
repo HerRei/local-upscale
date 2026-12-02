@@ -65,6 +65,8 @@ MACOS_RELEASE_GATES = {
     "signed update archive": "beta_update_signing.py sign",
     "signed release statement": "beta_update_signing.py statement",
     "engine chunk store": "engine-chunks",
+    "macOS app bundle chunk store": "build-app",
+    "macOS app bundle chunk verification": "verify-app",
     "update from older releases": "upgrade_check.py",
     "corresponding source bundle": "build_source_bundle.py",
 }

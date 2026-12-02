@@ -2169,3 +2169,124 @@ def test_fetch_release_platforms_includes_engine_chunk_assets(tmp_path: Path) ->
         f"{stem}.engine-chunks.pack-0001",
         f"{stem}.engine-chunks.pack-0002",
     ]
+
+
+def test_macos_app_bundle_chunk_store_build_verify_and_feed_gate(
+    tmp_path: Path, monkeypatch
+) -> None:
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    mac, _ = mac_feed(tmp_path)
+    update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    mac_target = release_targets.target("macos-arm64-mps")
+    mac_files = release_targets.update_files(mac_target, "1.2.3-beta")
+    assert mac_files["app_chunks"].endswith(".app-chunks.json.zst")
+    assert mac_files["app_chunks_pack_prefix"].endswith(".app-chunks.pack-")
+
+    # LOCALSR_REQUIRE_APP_CHUNKS=1 refuses a macOS feed entry lacking app_chunks/app_packs.
+    monkeypatch.setenv("LOCALSR_REQUIRE_APP_CHUNKS", "1")
+    with pytest.raises(ValueError, match="missing required app_chunks/app_packs"):
+        verify_feed(feed_path, [downloads, mac])
+    monkeypatch.delenv("LOCALSR_REQUIRE_APP_CHUNKS")
+
+    # Build a real macOS .app bundle matching mac_feed's engine-files.json and .app.tar.gz.
+    app_dir = tmp_path / "LocalSR.app"
+    (app_dir / "Contents/MacOS").mkdir(parents=True)
+    (app_dir / "Contents/Resources").mkdir(parents=True)
+    (app_dir / "Contents/Info.plist").write_text("<plist/>", encoding="utf-8")
+    host_bin = app_dir / "Contents/MacOS/localsr-next"
+    host_bin.write_bytes(b"#!/bin/sh\necho 1.2.3-beta\n")
+    host_bin.chmod(0o755)
+    archive_path = mac / mac_files["update_package"]
+    with tarfile.open(archive_path, "r:gz") as tar:
+        for member in tar.getmembers():
+            if not member.isfile():
+                continue
+            prefix = "LocalSR.app/Contents/Resources/engine/"
+            if member.name.startswith(prefix):
+                rel = member.name.removeprefix(prefix)
+                dest = app_dir / "Contents/Resources/engine" / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                extracted = tar.extractfile(member)
+                assert extracted is not None
+                dest.write_bytes(extracted.read())
+                dest.chmod(0o755 if (member.mode & 0o111) else 0o644)
+
+    binary = verify_prepared._find_engine_chunks_binary()
+    stem = mac_files["app_chunks"].removesuffix(".app-chunks.json.zst")
+    mac_identity = release_targets.expected_update_identity(mac_target, COMMIT)
+    if binary is not None:
+        subprocess.run(
+            [
+                str(binary),
+                "build-app",
+                "--app",
+                str(app_dir),
+                "--archive",
+                str(archive_path),
+                "--engine-files",
+                str(mac / mac_files["engine_files"]),
+                "--out-dir",
+                str(mac),
+                "--stem",
+                stem,
+                "--version",
+                "1.2.3-beta",
+                "--channel",
+                "beta",
+                "--target",
+                mac_identity["target"],
+                "--backend",
+                "mps",
+                "--kind",
+                "native",
+                "--engine-id",
+                mac_identity["engine_id"],
+                "--executable-relpath",
+                "Contents/MacOS/localsr-next",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        (mac / mac_files["app_chunks"]).write_bytes(b"synthetic-app-chunks")
+        (mac / f"{mac_files['app_chunks_pack_prefix']}0001").write_bytes(b"synthetic-pack")
+
+    app_chunks_path = mac / mac_files["app_chunks"]
+    fake_sign(app_chunks_path)
+    feed = json.loads(feed_path.read_text())
+    mac_contract = feed["platforms"]["darwin-aarch64-mps-native"]["localsr"]
+    host = feed["platforms"]["darwin-aarch64-mps-native"]["url"].rsplit("/", 1)[0]
+    mac_contract["app_chunks"] = {
+        "name": mac_files["app_chunks"],
+        "url": f"{host}/{mac_files['app_chunks']}",
+        "size": app_chunks_path.stat().st_size,
+        "sha256": hashlib.sha256(app_chunks_path.read_bytes()).hexdigest(),
+        "signature": app_chunks_path.with_name(app_chunks_path.name + ".sig").read_text(),
+    }
+    pack_name = f"{mac_files['app_chunks_pack_prefix']}0001"
+    mac_contract["app_packs"] = [{"name": pack_name, "url": f"{host}/{pack_name}"}]
+    feed_path.write_text(json.dumps(feed))
+
+    monkeypatch.setenv("LOCALSR_REQUIRE_APP_CHUNKS", "1")
+    verify_feed(feed_path, [downloads, mac])
+
+    # Missing app_packs alongside app_chunks must be rejected.
+    broken = json.loads(feed_path.read_text())
+    del broken["platforms"]["darwin-aarch64-mps-native"]["localsr"]["app_packs"]
+    feed_path.write_text(json.dumps(broken))
+    with pytest.raises(ValueError, match="appear together"):
+        verify_feed(feed_path, [downloads, mac])
+
+    # Tampered pack bytes fail Rust verify-app when the verifier binary is present.
+    if binary is not None:
+        feed_path.write_text(json.dumps(feed))
+        pack_path = mac / pack_name
+        data = bytearray(pack_path.read_bytes())
+        data[len(data) // 2] ^= 0xFF
+        pack_path.write_bytes(bytes(data))
+        with pytest.raises(ValueError, match="macOS app chunks"):
+            verify_feed(feed_path, [downloads, mac])

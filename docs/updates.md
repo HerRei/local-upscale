@@ -435,6 +435,29 @@ by `engine.packs`), each below GitHub's 2 GiB asset limit.
   to the full signed engine `parts` for that session; older updaters ignore `chunks` and `packs`
   and continue using `parts`.
 
+### macOS app bundle delta updates
+
+From 0.7.0, macOS releases also publish a content-defined bundle chunk store beside the signed
+`.app.tar.gz` (`macos_bundle_installer.rs`, `src/bin/engine_chunks.rs`; [design](design/delta-updates.md),
+step 2): one signed zstd-compressed bundle index (`<package>.app-chunks.json.zst`, named by
+`app_chunks` in the feed) and one or more `<package>.app-chunks.pack-NNNN` files (`app_packs`).
+
+- **Cryptographic binding and local reuse.** `app_chunks` is minisign-signed and bound by
+  `archive_sha256` to the signed `ReleaseStatement` (and by `engine_files_sha256` to the signed
+  `engine-files.json`). LocalSR scans the running `.app` bundle and any installed engines
+  read-only, fetches only missing FastCDC chunks over HTTPS `Range` requests, clones unchanged
+  files via APFS reflinks, and re-verifies every file, permission bit, and internal relative
+  symlink (refusing any escaping symlink or any link inside `Contents/Resources/engine/`).
+- **Atomic swap, signature checks and rollback.** Before swapping, LocalSR stages the verified
+  candidate `.app` beside the running bundle, checks `codesign --verify --deep --strict`,
+  matching `TeamIdentifier` and Gatekeeper (`spctl --assess --type execute`) for Developer ID
+  builds, verifies `--headless-update-version`, writes a durable swap journal
+  (`macos-bundle-swap-journal.json`), exchanges the bundles atomically via
+  `renamex_np(..., RENAME_SWAP)`, re-checks the swapped bundle, and rolls back automatically on
+  failure or on next launch after a crash. When the bundle parent folder is not writable without
+  administrator rights or the app runs under App Translocation, LocalSR falls back cleanly to
+  the full `.app.tar.gz` (step 0) with no privilege escalation.
+
 An engine installed by an earlier version has no list. It stays installed and selected
 but is not started until it has one; until then the bundled engine runs. On Windows CUDA
 the engine beside the app is not part of the package (`external_engine` in

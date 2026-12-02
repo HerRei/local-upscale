@@ -474,6 +474,8 @@ fn fixture_engine_files_from(
         statement_v2: value["statement_v2"].as_str().unwrap().into(),
         statement_v2_signature: value["statement_v2_signature"].as_str().unwrap().into(),
         engine: Some(engine_update.clone()),
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     let config = UpdateConfig {
         public_key,

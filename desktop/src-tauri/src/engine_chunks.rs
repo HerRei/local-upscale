@@ -66,9 +66,9 @@ pub const MAX_MERGED_RANGE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_CONCURRENT_RANGES: usize = 4;
 const REDIRECT_TTL: Duration = Duration::from_secs(45 * 60);
 const MAX_REDIRECTS: usize = 10;
-const SPACE_MARGIN_BYTES: u64 = 256 * 1024 * 1024;
-const MODE_FILE: u32 = 0o644;
-const MODE_EXEC: u32 = 0o755;
+pub(crate) const SPACE_MARGIN_BYTES: u64 = 256 * 1024 * 1024;
+pub(crate) const MODE_FILE: u32 = 0o644;
+pub(crate) const MODE_EXEC: u32 = 0o755;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -312,6 +312,71 @@ pub(crate) fn parse_and_verify_index(
     Ok(index)
 }
 
+/// Validate pack metadata and chunk records shared by both engine chunk indexes (step 1)
+/// and macOS app bundle chunk indexes (step 2).
+pub(crate) fn validate_packs_and_chunks(
+    packs: &[PackMeta],
+    chunks: &[ChunkRecord],
+    chunking: &ChunkingParams,
+) -> AppResult<()> {
+    if packs.len() > MAX_PACKS || chunks.len() > MAX_CHUNKS {
+        return Err(invalid("Chunk index exceeds allowed count limits"));
+    }
+    if chunks.is_empty() && !packs.is_empty() {
+        return Err(invalid("Chunk index has packs but no chunks"));
+    }
+    if !chunks.is_empty() && packs.is_empty() {
+        return Err(invalid("Chunk index has chunks but no packs"));
+    }
+
+    let mut pack_names = HashSet::with_capacity(packs.len());
+    for pack in packs {
+        if !safe_file_name(&pack.name)
+            || pack.size == 0
+            || pack.size >= MAX_PACK_BYTES
+            || !pack_names.insert(filesystem_component_key(&pack.name))
+        {
+            return Err(invalid(
+                "Chunk index has invalid or duplicate pack metadata",
+            ));
+        }
+    }
+
+    let mut seen_data_digests: HashSet<&str> = HashSet::with_capacity(chunks.len());
+    let mut pack_cursors = vec![0u64; packs.len()];
+    let max_data = chunking.max as u64;
+    for chunk in chunks {
+        if !is_valid_sha256(chunk.data_sha256()) || !is_valid_sha256(chunk.stored_sha256()) {
+            return Err(invalid("Chunk index contains a malformed chunk digest"));
+        }
+        if !seen_data_digests.insert(chunk.data_sha256()) {
+            return Err(invalid("Chunk index contains duplicate chunk data digests"));
+        }
+        if chunk.data_size() == 0 || chunk.data_size() > max_data {
+            return Err(invalid("Chunk data size out of bounds"));
+        }
+        let max_stored = chunk.data_size().saturating_add(MAX_STORED_OVERHEAD);
+        if chunk.stored_size() == 0 || chunk.stored_size() > max_stored {
+            return Err(invalid("Chunk stored size out of bounds"));
+        }
+        let pack_idx = chunk.pack_index();
+        let Some(pack) = packs.get(pack_idx) else {
+            return Err(invalid("Chunk references a missing pack"));
+        };
+        if chunk.offset() < pack_cursors[pack_idx] {
+            return Err(invalid("Pack chunks are unsorted or overlapping"));
+        }
+        let Some(end) = chunk.offset().checked_add(chunk.stored_size()) else {
+            return Err(invalid("Chunk offset overflow"));
+        };
+        if end > pack.size {
+            return Err(invalid("Chunk extends past the end of its pack"));
+        }
+        pack_cursors[pack_idx] = end;
+    }
+    Ok(())
+}
+
 /// Validate every structural invariant, resource limit, and cryptographic binding of `index`
 /// against `list`.
 pub(crate) fn validate_index(index: &ChunkIndex, list: &EngineFileList) -> AppResult<()> {
@@ -341,64 +406,10 @@ pub(crate) fn validate_index(index: &ChunkIndex, list: &EngineFileList) -> AppRe
             "Chunk index does not match the signed file list digest",
         ));
     }
-    if index.packs.len() > MAX_PACKS
-        || index.chunks.len() > MAX_CHUNKS
-        || index.files.len() > MAX_FILES
-    {
+    if index.files.len() > MAX_FILES {
         return Err(invalid("Chunk index exceeds allowed count limits"));
     }
-    if index.chunks.is_empty() && !index.packs.is_empty() {
-        return Err(invalid("Chunk index has packs but no chunks"));
-    }
-    if !index.chunks.is_empty() && index.packs.is_empty() {
-        return Err(invalid("Chunk index has chunks but no packs"));
-    }
-
-    let mut pack_names = HashSet::with_capacity(index.packs.len());
-    for pack in &index.packs {
-        if !safe_file_name(&pack.name)
-            || pack.size == 0
-            || pack.size >= MAX_PACK_BYTES
-            || !pack_names.insert(filesystem_component_key(&pack.name))
-        {
-            return Err(invalid(
-                "Chunk index has invalid or duplicate pack metadata",
-            ));
-        }
-    }
-
-    let mut seen_data_digests: HashSet<&str> = HashSet::with_capacity(index.chunks.len());
-    let mut pack_cursors = vec![0u64; index.packs.len()];
-    for chunk in &index.chunks {
-        if !is_valid_sha256(chunk.data_sha256()) || !is_valid_sha256(chunk.stored_sha256()) {
-            return Err(invalid("Chunk index contains a malformed chunk digest"));
-        }
-        if !seen_data_digests.insert(chunk.data_sha256()) {
-            return Err(invalid("Chunk index contains duplicate chunk data digests"));
-        }
-        let max_data = index.chunking.max as u64;
-        if chunk.data_size() == 0 || chunk.data_size() > max_data {
-            return Err(invalid("Chunk data size out of bounds"));
-        }
-        let max_stored = chunk.data_size().saturating_add(MAX_STORED_OVERHEAD);
-        if chunk.stored_size() == 0 || chunk.stored_size() > max_stored {
-            return Err(invalid("Chunk stored size out of bounds"));
-        }
-        let pack_idx = chunk.pack_index();
-        let Some(pack) = index.packs.get(pack_idx) else {
-            return Err(invalid("Chunk references a missing pack"));
-        };
-        if chunk.offset() < pack_cursors[pack_idx] {
-            return Err(invalid("Pack chunks are unsorted or overlapping"));
-        }
-        let Some(end) = chunk.offset().checked_add(chunk.stored_size()) else {
-            return Err(invalid("Chunk offset overflow"));
-        };
-        if end > pack.size {
-            return Err(invalid("Chunk extends past the end of its pack"));
-        }
-        pack_cursors[pack_idx] = end;
-    }
+    validate_packs_and_chunks(&index.packs, &index.chunks, &index.chunking)?;
 
     // Files must match the signed list in exact order, count, paths, and byte sizes.
     if index.files.len() != list.files.len() {
@@ -480,7 +491,7 @@ pub struct RawListedFile {
     pub sha256: String,
 }
 
-fn file_mode_of(path: &Path) -> AppResult<u32> {
+pub(crate) fn file_mode_of(path: &Path) -> AppResult<u32> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -808,7 +819,7 @@ pub(crate) struct LocalSource {
     pub(crate) signed_list: Option<EngineFileList>,
 }
 
-fn is_reparse_or_symlink(path: &Path) -> bool {
+pub(crate) fn is_reparse_or_symlink(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -827,7 +838,7 @@ fn is_reparse_or_symlink(path: &Path) -> bool {
 
 /// Strict walk used when adopting a staged engine directory: rejects any symlink, reparse point,
 /// or non-regular entry instead of skipping it.
-fn collect_strict_plain_files(root: &Path, out: &mut Vec<PathBuf>) -> AppResult<()> {
+pub(crate) fn collect_strict_plain_files(root: &Path, out: &mut Vec<PathBuf>) -> AppResult<()> {
     let meta = fs::symlink_metadata(root)?;
     if is_reparse_or_symlink(root) || !meta.file_type().is_dir() {
         return Err(invalid(
@@ -864,7 +875,7 @@ fn collect_strict_plain_files(root: &Path, out: &mut Vec<PathBuf>) -> AppResult<
 
 /// Walk `root` read-only, yielding every plain regular file without ever following symlinks or
 /// Windows junctions.
-fn collect_plain_files(root: &Path, out: &mut Vec<PathBuf>) {
+pub(crate) fn collect_plain_files(root: &Path, out: &mut Vec<PathBuf>) {
     if is_reparse_or_symlink(root) {
         return;
     }
@@ -1032,20 +1043,28 @@ impl PackRange {
 /// Plan HTTP byte ranges for `missing_chunk_indices`, merging gaps below `INITIAL_GAP_MERGE_BYTES`
 /// and growing the merge gap only if total requests would exceed `MAX_RANGE_REQUESTS`.
 pub fn plan_ranges(index: &ChunkIndex, missing_chunk_indices: &[usize]) -> Vec<PackRange> {
+    plan_ranges_for(&index.packs, &index.chunks, missing_chunk_indices)
+}
+
+pub fn plan_ranges_for(
+    packs: &[PackMeta],
+    chunks: &[ChunkRecord],
+    missing_chunk_indices: &[usize],
+) -> Vec<PackRange> {
     if missing_chunk_indices.is_empty() {
         return Vec::new();
     }
-    let mut by_pack: Vec<Vec<usize>> = vec![Vec::new(); index.packs.len()];
+    let mut by_pack: Vec<Vec<usize>> = vec![Vec::new(); packs.len()];
     let mut seen = HashSet::with_capacity(missing_chunk_indices.len());
     for &idx in missing_chunk_indices {
         if seen.insert(idx) {
-            if let Some(chunk) = index.chunks.get(idx) {
+            if let Some(chunk) = chunks.get(idx) {
                 by_pack[chunk.pack_index()].push(idx);
             }
         }
     }
     for list in &mut by_pack {
-        list.sort_by_key(|&idx| index.chunks[idx].offset());
+        list.sort_by_key(|&idx| chunks[idx].offset());
     }
 
     let build_with_gap = |gap_limit: u64| -> Vec<PackRange> {
@@ -1053,7 +1072,7 @@ pub fn plan_ranges(index: &ChunkIndex, missing_chunk_indices: &[usize]) -> Vec<P
         for (pack_index, cids) in by_pack.iter().enumerate() {
             let mut current: Option<PackRange> = None;
             for &cid in cids {
-                let chunk = &index.chunks[cid];
+                let chunk = &chunks[cid];
                 let start = chunk.offset();
                 let end_inc = start + chunk.stored_size() - 1;
                 match &mut current {
@@ -1108,13 +1127,22 @@ pub fn missing_from_cache(
     cache_dir: &Path,
     needed_chunk_indices: &[usize],
 ) -> Vec<usize> {
+    missing_from_cache_for(&index.packs, &index.chunks, cache_dir, needed_chunk_indices)
+}
+
+pub fn missing_from_cache_for(
+    packs: &[PackMeta],
+    chunks: &[ChunkRecord],
+    cache_dir: &Path,
+    needed_chunk_indices: &[usize],
+) -> Vec<usize> {
     let mut open_caches: HashMap<usize, Option<File>> = HashMap::new();
     let mut missing = Vec::new();
     for &cid in needed_chunk_indices {
-        let chunk = &index.chunks[cid];
+        let chunk = &chunks[cid];
         let pack_idx = chunk.pack_index();
         let cache_file = open_caches.entry(pack_idx).or_insert_with(|| {
-            let path = cache_dir.join(format!("{}.cache", index.packs[pack_idx].name));
+            let path = cache_dir.join(format!("{}.cache", packs[pack_idx].name));
             if is_reparse_or_symlink(&path) {
                 return None;
             }
@@ -1181,6 +1209,30 @@ pub async fn fetch_ranges_into_cache(
     cancel: Arc<AtomicBool>,
     on_progress: Arc<dyn Fn(u64) + Send + Sync>,
 ) -> AppResult<()> {
+    fetch_ranges_into_cache_for(
+        &index.packs,
+        &index.chunks,
+        pack_urls,
+        ranges,
+        cache_dir,
+        allow_loopback_http,
+        cancel,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_ranges_into_cache_for(
+    packs: &[PackMeta],
+    chunks: &[ChunkRecord],
+    pack_urls: &[PackUrl],
+    ranges: &[PackRange],
+    cache_dir: &Path,
+    allow_loopback_http: bool,
+    cancel: Arc<AtomicBool>,
+    on_progress: Arc<dyn Fn(u64) + Send + Sync>,
+) -> AppResult<()> {
     if ranges.is_empty() {
         return Ok(());
     }
@@ -1189,8 +1241,8 @@ pub async fn fetch_ranges_into_cache(
         .iter()
         .map(|p| (p.name.as_str(), p.url.as_str()))
         .collect();
-    let mut base_urls: Vec<reqwest::Url> = Vec::with_capacity(index.packs.len());
-    for pack in &index.packs {
+    let mut base_urls: Vec<reqwest::Url> = Vec::with_capacity(packs.len());
+    for pack in packs {
         let raw = url_map
             .get(pack.name.as_str())
             .ok_or_else(|| invalid(format!("Feed is missing URL for pack {}", pack.name)))?;
@@ -1210,12 +1262,13 @@ pub async fn fetch_ranges_into_cache(
         .map_err(|e| invalid(format!("Could not create HTTP client: {e}")))?;
 
     let resolved_cache: Arc<Vec<Mutex<Option<ResolvedPackUrl>>>> =
-        Arc::new((0..index.packs.len()).map(|_| Mutex::new(None)).collect());
+        Arc::new((0..packs.len()).map(|_| Mutex::new(None)).collect());
     let file_locks: Arc<Vec<Mutex<()>>> =
-        Arc::new((0..index.packs.len()).map(|_| Mutex::new(())).collect());
+        Arc::new((0..packs.len()).map(|_| Mutex::new(())).collect());
     let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_RANGES));
     let base_urls = Arc::new(base_urls);
-    let index_arc = Arc::new(index.clone());
+    let packs_arc: Arc<[PackMeta]> = Arc::from(packs);
+    let chunks_arc: Arc<[ChunkRecord]> = Arc::from(chunks);
     let cache_dir = cache_dir.to_path_buf();
 
     let mut handles = Vec::with_capacity(ranges.len());
@@ -1225,7 +1278,8 @@ pub async fn fetch_ranges_into_cache(
         let base_urls = base_urls.clone();
         let resolved_cache = resolved_cache.clone();
         let file_locks = file_locks.clone();
-        let index_arc = index_arc.clone();
+        let packs_arc = packs_arc.clone();
+        let chunks_arc = chunks_arc.clone();
         let cache_dir = cache_dir.clone();
         let cancel = cancel.clone();
         let on_progress = on_progress.clone();
@@ -1242,7 +1296,8 @@ pub async fn fetch_ranges_into_cache(
                 }
                 match fetch_one_range(
                     &client,
-                    &index_arc,
+                    &packs_arc[range.pack_index],
+                    &chunks_arc,
                     &base_urls[range.pack_index],
                     &resolved_cache[range.pack_index],
                     &file_locks[range.pack_index],
@@ -1293,7 +1348,8 @@ pub async fn fetch_ranges_into_cache(
 #[allow(clippy::too_many_arguments)]
 async fn fetch_one_range(
     client: &reqwest::Client,
-    index: &ChunkIndex,
+    pack: &PackMeta,
+    chunks: &[ChunkRecord],
     base_url: &reqwest::Url,
     resolved_slot: &Mutex<Option<ResolvedPackUrl>>,
     file_lock: &Mutex<()>,
@@ -1304,7 +1360,6 @@ async fn fetch_one_range(
     cancel: &AtomicBool,
     on_progress: &Arc<dyn Fn(u64) + Send + Sync>,
 ) -> AppResult<()> {
-    let pack = &index.packs[range.pack_index];
     let range_header = format!("bytes={}-{}", range.start, range.end_inclusive);
     let expected_len =
         usize::try_from(range.len()).map_err(|_| invalid("Range length overflows memory"))?;
@@ -1426,7 +1481,7 @@ async fn fetch_one_range(
 
     // Verify EVERY chunk covered by this range before writing into the pack cache.
     for &cid in &range.chunk_indices {
-        let chunk = &index.chunks[cid];
+        let chunk = &chunks[cid];
         let rel_start = usize::try_from(chunk.offset() - range.start)
             .map_err(|_| invalid("Chunk offset out of range"))?;
         let rel_end = rel_start
@@ -1463,7 +1518,7 @@ async fn fetch_one_range(
 }
 
 /// Ensure `folder` is a real directory (never a symlink/junction), creating it if `create`.
-fn plain_folder(folder: &Path, create: bool) -> AppResult<()> {
+pub(crate) fn plain_folder(folder: &Path, create: bool) -> AppResult<()> {
     match fs::symlink_metadata(folder) {
         Ok(meta) if meta.file_type().is_dir() && !is_reparse_or_symlink(folder) => Ok(()),
         Ok(_) => Err(invalid(
@@ -1477,7 +1532,7 @@ fn plain_folder(folder: &Path, create: bool) -> AppResult<()> {
     }
 }
 
-fn prepare_new_file_path(
+pub(crate) fn prepare_new_file_path(
     engine_dir: &Path,
     relative: &str,
     created_dirs: &mut HashSet<PathBuf>,
@@ -1504,7 +1559,7 @@ fn prepare_new_file_path(
     Ok(engine_dir.join(relative))
 }
 
-fn apply_file_mode(path: &Path, mode: u32) -> AppResult<()> {
+pub(crate) fn apply_file_mode(path: &Path, mode: u32) -> AppResult<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1517,7 +1572,7 @@ fn apply_file_mode(path: &Path, mode: u32) -> AppResult<()> {
     Ok(())
 }
 
-fn clone_or_copy_into_new(src_path: &Path, dst_path: &Path) -> AppResult<()> {
+pub(crate) fn clone_or_copy_into_new(src_path: &Path, dst_path: &Path) -> AppResult<()> {
     if is_reparse_or_symlink(src_path) {
         return Err(invalid("Local source file is a link"));
     }
