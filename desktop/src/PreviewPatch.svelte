@@ -16,6 +16,7 @@
     movePatch,
     patchChips,
     resultZoom,
+    runningText as formatRunningText,
     shownStep,
     viewInsideFrame,
     type PatchArrow,
@@ -183,7 +184,7 @@
   );
   $: runningText =
     current?.state === 'running' && nextIndex >= 0 && plan[nextIndex]
-      ? `${plan[nextIndex].name} · ${elapsed} s`
+      ? formatRunningText(steps[nextIndex], plan[nextIndex].name, elapsed)
       : '';
   $: staleSeconds = current?.estimate_seconds
     ? Math.max(1, Math.round(current.estimate_seconds))

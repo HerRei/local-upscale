@@ -1250,4 +1250,32 @@ test.describe('screens @visual', () => {
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-two-models');
   });
+
+  test('the preview patch with Remove objects finished', async ({ page }) => {
+    await openApp(page, {
+      ...patchScenario,
+      features: [
+        ...(patchScenario.features ?? []),
+        'image_remove_objects',
+        'image_remove_objects_model',
+        'stage_params_and_masks',
+        'patch_remove',
+      ],
+      installed: [...patchScenario.installed, 'migan'],
+      removeMarks: { 1: [{ mode: 'paint', size: 60, points: [400, 400, 500, 450] }] },
+      settings: {
+        ...patchScenario.settings,
+        step_stages: [{ step: 'remove', params: { remove_method: 'classic' } }],
+      },
+    });
+    await finishedPatch(page);
+    const removeChip = page
+      .getByRole('group', { name: 'Preview on photo' })
+      .getByRole('button', { name: 'Remove objects' });
+    await removeChip.click();
+    await expect(removeChip).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
+    await page.mouse.move(0, 0);
+    await shoot(page, 'patch-remove');
+  });
 });

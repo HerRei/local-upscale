@@ -9,6 +9,7 @@ a changed last step runs only itself.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import os
@@ -58,12 +59,13 @@ _LOWLIGHT_ANALYSES_KEPT = 2
 # Reflections' finished 768 px tiles (1.7 MB each), so a square moved inside a tile runs
 # nothing: twice the 16 tiles of the largest grid.
 _DEREFLECT_TILES_KEPT = 32
+_REMOVE_FILLS_KEPT = 32
 LOWLIGHT_STEP = "lowlight"
+REMOVE_STEP = "remove"
 
 FACE_NOTE = "Face restoration is not shown in the preview patch."
-# Remove objects fills each object from a window around the whole object, which the patch's
-# square does not hold, so the patch would show another fill than the job's.
-REMOVE_NOTE = "Remove objects shows in the result, not in the preview patch."
+GENERATIVE_NOTE = "The Generative fill shows in the result, not in the preview."
+NO_PAINT_NOTE = "No paint in this square."
 ALPHA_NOTE = "This step changes transparency, which the preview patch cannot show."
 TEXT_NOTE = "Text is found on the whole photo, which the preview patch does not see."
 
@@ -165,6 +167,10 @@ class PatchCache:
         self.lowlight: OrderedDict[tuple, Any] = OrderedDict()
         # Reflections' results per file, model, tile and the tile's pixels (the job's own tiles).
         self.dereflect: OrderedDict[tuple, np.ndarray] = OrderedDict()
+        # Remove objects' filled objects per file, mask file, method, object and input windows.
+        self.remove_fills: OrderedDict[
+            tuple, tuple[tuple[int, int, int, int], np.ndarray, np.ndarray]
+        ] = OrderedDict()
         # The Colour model a patch left loaded in the engine, so the next photo does not load
         # it again. The engine owns the weights; jobs, the idle release and memory pressure
         # release them there, and this only says which model the patches keep.
@@ -177,6 +183,7 @@ class PatchCache:
         self.planes.clear()
         self.lowlight.clear()
         self.dereflect.clear()
+        self.remove_fills.clear()
         self.bytes = 0
 
     def get(self, key: tuple) -> _Done | None:
@@ -400,6 +407,7 @@ class PatchRunner:
         )
         self.source: _Source | None = None
         self.may_run_tiles = True
+        self.may_run_remove = True
 
     def _collect(self, message: WorkerMessage) -> None:
         # The only message a step function sends that matters here is the one that says a fix
@@ -424,6 +432,7 @@ class PatchRunner:
         region_key = tuple(int(region[name]) for name in ("x", "y", "width", "height"))
         padding = int(data.get("padding", 32))
         self.may_run_tiles = bool(data.get("may_run_tiles", True))
+        self.may_run_remove = bool(data.get("may_run_remove", True))
         identity = _file_identity(path)
         base_key = (
             identity,
@@ -555,6 +564,7 @@ class PatchRunner:
                 height=done.height,
                 elapsed_seconds=done.seconds,
                 cached=cached,
+                note=done.note,
             )
         )
 
@@ -630,7 +640,7 @@ class PatchRunner:
             chip.model_id,
             _model_identity(chip.model_path),
             json.dumps(params, sort_keys=True, default=str),
-            chip.mask_path,
+            (chip.mask_path, _model_identity(chip.mask_path)) if chip.mask_path else None,
             job["device"],
             job["precision"],
             job["output_scale"] if chip is pipeline.primary else None,
@@ -661,6 +671,8 @@ class PatchRunner:
             return self._run_area(
                 position, chip, pipeline, job, working, scale, geometry, source, whole=whole
             )
+        if chip.step_id == REMOVE_STEP:
+            return self._run_remove(position, chip, working, scale, geometry, source)
         self.emit(
             PatchStage(patch_id=patch_id, stage_index=index, stage_count=count, state="running")
         )
@@ -912,8 +924,6 @@ class PatchRunner:
         if chip is None:
             return FACE_NOTE
         step = step_registry.STEPS_BY_ID.get(chip.step_id)
-        if chip.step_id == "remove":
-            return REMOVE_NOTE
         if step is not None and step.mask_edits_detection:
             return TEXT_NOTE
         if step is not None and step.output_alpha:
@@ -1014,8 +1024,6 @@ class PatchRunner:
         photo (with the steps before it on the square), the ones the padded square touches run
         whole and blended as in the job. Finished tiles are kept per file, model, tile and the
         tile's pixels, so a square moved inside them runs nothing; True when none ran."""
-        import hashlib
-
         from localsr.core import dereflect
 
         identity, frame, path = source
@@ -1225,3 +1233,231 @@ class PatchRunner:
                 self.engine.release_model(chip.model_path)
             self.model_adapter.release()
         return ab[0].numpy(), source.width, source.height
+
+    def _run_remove(
+        self,
+        position: tuple[str, int, int],
+        chip: PipelineStage,
+        working: np.ndarray,
+        scale: int,
+        geometry: _Geometry,
+        source: tuple[tuple, int, str],
+    ) -> _Done:
+        """Remove objects on the square as the job makes it: every object whose fill reaches the
+        padded square (plus any earlier object that overlaps its windows) runs whole in the job's
+        windows, cached per file, mask file, method, object and window inputs."""
+        from localsr.core import remove_generative, remove_objects, repair
+        from localsr.worker.image_job import resolved_step_params
+
+        patch_id, index, count = position
+        identity, frame, path = source
+        params = resolved_step_params(chip.step_id, chip.params or {})
+        method = str(params["remove_method"])
+        seed = int(params["remove_seed"])
+        if method == "generative":
+            return self._finish(working, scale, geometry, 0.0, skipped=True, note=GENERATIVE_NOTE)
+        if not chip.mask_path:
+            return self._finish(working, scale, geometry, 0.0, note=NO_PAINT_NOTE)
+        painted = load_mask(chip.mask_path, geometry.width, geometry.height) > 0.5
+        if not painted.any():
+            return self._finish(working, scale, geometry, 0.0, note=NO_PAINT_NOTE)
+
+        model_id, model_path = chip.model_id or "", chip.model_path or ""
+        available_names = ["classic"]
+        generative_side = 512
+        if model_path and model_id == repair.INPAINT_MODEL.model_id:
+            available_names.append("gan")
+        elif model_path:
+            available_names.append("generative")
+            generative_side = remove_generative.working_side(model_id)
+        if method == "gan" and "gan" not in available_names:
+            raise ValueError("The GAN fill needs MI-GAN. Download it in the model library.")
+        groups = remove_objects.plan_objects(
+            painted,
+            method=method,
+            available=tuple(available_names),
+            generative_side=generative_side,
+        )
+        reaches = [
+            i
+            for i, grp in enumerate(groups)
+            if remove_objects.object_reaches_box(grp, geometry.box, geometry.width, geometry.height)
+        ]
+        if not reaches:
+            return self._finish(working, scale, geometry, 0.0, note=NO_PAINT_NOTE)
+
+        needed_set = set(reaches)
+        for i in range(len(groups) - 1, -1, -1):
+            if i in needed_set:
+                continue
+            for k in needed_set:
+                if k > i and remove_objects.object_writes_to_windows(
+                    groups[i], groups[k], geometry.width, geometry.height
+                ):
+                    needed_set.add(i)
+                    break
+        needed = [groups[i] for i in sorted(needed_set)]
+        if any(grp.method == "generative" for grp in needed):
+            return self._finish(working, scale, geometry, 0.0, skipped=True, note=GENERATIVE_NOTE)
+
+        started_at = time.monotonic()
+        picture = (
+            self._load(path, frame).tensor.permute(1, 2, 0).numpy().astype(np.float32, copy=True)
+        )
+        if index > 0:
+            left, top, right, bottom = geometry.box
+            picture[top:bottom, left:right] = _to_image(working)["tensor"].permute(1, 2, 0).numpy()
+
+        mask_id = _file_identity(chip.mask_path)
+        gan_key = (model_id, _model_identity(model_path))
+
+        def cache_key(grp: remove_objects.ObjectPlan) -> tuple:
+            crops = tuple(
+                hashlib.sha1(
+                    np.ascontiguousarray(picture[w.box[1] : w.box[3], w.box[0] : w.box[2]])
+                ).hexdigest()
+                for w in grp.windows
+            )
+            return (
+                identity,
+                frame,
+                mask_id,
+                grp.method,
+                gan_key if grp.method == "gan" else (),
+                seed if grp.method == "classic" else 0,
+                grp.box,
+                crops,
+            )
+
+        dirty: list[remove_objects.ObjectPlan] = []
+        hits: dict[int, tuple[tuple[int, int, int, int], np.ndarray, np.ndarray]] = {}
+        todo_indices: list[int] = []
+        for pos, grp in enumerate(needed):
+            if any(
+                remove_objects.object_writes_to_windows(prev, grp, geometry.width, geometry.height)
+                for prev in dirty
+            ):
+                todo_indices.append(pos)
+                dirty.append(grp)
+                continue
+            key = cache_key(grp)
+            found = self.cache.remove_fills.get(key)
+            if found is None:
+                todo_indices.append(pos)
+                dirty.append(grp)
+            else:
+                self.cache.remove_fills.move_to_end(key)
+                hits[pos] = found
+                if not todo_indices:
+                    paste_box, fill_crop, strongest_crop = found
+                    remove_objects.paste(picture, fill_crop, paste_box, strongest_crop)
+                else:
+                    dirty.append(grp)
+
+        if todo_indices and not self.may_run_remove:
+            raise PatchStale
+
+        if todo_indices:
+            total = sum(len(needed[pos].windows) for pos in todo_indices)
+            self.emit(
+                PatchStage(
+                    patch_id=patch_id,
+                    stage_index=index,
+                    stage_count=count,
+                    state="running",
+                    done=0,
+                    total=total,
+                )
+            )
+            fills: dict[str, remove_objects.WindowFill] = {
+                "classic": remove_objects.classic_fill(self._check_cancelled)
+            }
+            if "gan" in available_names:
+                opened = repair.stage_model(model_id, model_path)
+                assert opened is not None
+                gan: remove_objects.WindowFill | None = None
+
+                def fill_gan(window: np.ndarray, hole: np.ndarray, window_seed: int) -> np.ndarray:
+                    nonlocal gan
+                    if gan is None:
+                        gan = remove_objects.gan_fill(opened())
+                    return gan(window, hole, window_seed)
+
+                fills["gan"] = fill_gan
+
+            runs = 0
+
+            def on_window() -> None:
+                nonlocal runs
+                runs += 1
+                self.emit(
+                    PatchStage(
+                        patch_id=patch_id,
+                        stage_index=index,
+                        stage_count=count,
+                        state="running",
+                        done=runs,
+                        total=total,
+                    )
+                )
+
+            for pos in range(todo_indices[0], len(needed)):
+                grp = needed[pos]
+                if pos in hits:
+                    paste_box, fill_crop, strongest_crop = hits[pos]
+                    remove_objects.paste(picture, fill_crop, paste_box, strongest_crop)
+                    continue
+                key = cache_key(grp)
+                found = self.cache.remove_fills.get(key)
+                if found is None:
+                    [fill], strongest = remove_objects.fill_object(
+                        [picture],
+                        grp,
+                        fills[grp.method],
+                        generative_side=generative_side,
+                        seed=seed,
+                        check_cancelled=self._check_cancelled,
+                        on_window=on_window,
+                    )
+                    entry = _tight_paste(grp.paste_box, fill, strongest)
+                    self.cache.remember(self.cache.remove_fills, key, entry, _REMOVE_FILLS_KEPT)
+                else:
+                    self.cache.remove_fills.move_to_end(key)
+                    entry = found
+                    runs += len(grp.windows)
+                    self.emit(
+                        PatchStage(
+                            patch_id=patch_id,
+                            stage_index=index,
+                            stage_count=count,
+                            state="running",
+                            done=runs,
+                            total=total,
+                        )
+                    )
+                paste_box, fill_crop, strongest_crop = entry
+                remove_objects.paste(picture, fill_crop, paste_box, strongest_crop)
+
+        left, top, right, bottom = geometry.box
+        crop = np.clip(picture[top:bottom, left:right], 0.0, 1.0)
+        if self.bit_depth == 8:
+            crop = np.rint(crop * 255.0).astype(np.uint8)
+        result = np.ascontiguousarray(crop.transpose(2, 0, 1))
+        done = self._finish(result, scale, geometry, time.monotonic() - started_at)
+        return replace(done, reused=not todo_indices)
+
+
+def _tight_paste(
+    paste_box: tuple[int, int, int, int], fill: np.ndarray, strongest: np.ndarray
+) -> tuple[tuple[int, int, int, int], np.ndarray, np.ndarray]:
+    ys, xs = np.nonzero(strongest > 0)
+    if not len(ys):
+        return paste_box, fill, strongest
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    left, top, _, _ = paste_box
+    return (
+        (left + x0, top + y0, left + x1, top + y1),
+        np.ascontiguousarray(fill[y0:y1, x0:x1]),
+        np.ascontiguousarray(strongest[y0:y1, x0:x1]),
+    )

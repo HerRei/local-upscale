@@ -261,6 +261,16 @@ function seconds(value: number): string {
   return value < 10 ? value.toFixed(1) : String(Math.round(value));
 }
 
+/** What the running slot text reads while a step runs, with window count above 1. */
+export function runningText(
+  step: Pick<PatchStep, 'done' | 'total'> | null | undefined,
+  name: string,
+  elapsedSeconds: number,
+): string {
+  const count = step?.total && step.total > 1 ? ` ${step.done ?? 0}/${step.total}` : '';
+  return `${name}${count} · ${elapsedSeconds} s`;
+}
+
 /**
  * `Original` and one chip per plan step. The state fills in what the host reports; a step the
  * host has not reported yet is waiting.
@@ -284,8 +294,9 @@ export function patchChips(
       title = `${entry.modelName ?? entry.name} is not downloaded.`;
     } else if (stepState === 'skipped') {
       title = step.note;
-    } else if (stepState === 'done' && step.seconds) {
-      title = `After ${entry.name} · ${seconds(step.seconds)} s`;
+    } else if (stepState === 'done') {
+      if (step.note) title = step.note;
+      else if (step.seconds) title = `After ${entry.name} · ${seconds(step.seconds)} s`;
     }
     chips.push({
       id,
@@ -364,6 +375,8 @@ export function patchRequestKey(request: {
   stageLimit?: number | null;
   /** The photo's `repair_rev`: new paint is a new mask, so the same plan asks again. */
   repairRev?: number;
+  /** The photo's `remove_rev`: new Remove objects paint is a new mask, so the plan asks again. */
+  removeRev?: number;
 }): string {
   const { input } = request;
   return JSON.stringify([
@@ -392,5 +405,6 @@ export function patchRequestKey(request: {
     request.replace ?? null,
     request.stageLimit ?? null,
     request.repairRev ?? 0,
+    request.removeRev ?? 0,
   ]);
 }

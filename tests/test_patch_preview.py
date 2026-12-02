@@ -139,7 +139,9 @@ def _done(messages: list[dict]) -> list[dict]:
 def test_the_worker_lists_the_feature():
     from localsr.worker.server import _engine_features
 
-    assert "patch_preview" in _engine_features([])
+    features = _engine_features([])
+    assert "patch_preview" in features
+    assert "patch_remove" in features
 
 
 def test_one_noise_step_answers_with_a_png_of_the_region(harness):
@@ -399,16 +401,111 @@ def test_repair_is_cut_to_the_region(harness, tmp_path):
     assert np.array_equal(_png(_done(far)[0]), source)
 
 
-def test_remove_objects_is_skipped_with_its_note_and_the_picture_goes_on(harness, tmp_path):
-    from localsr.worker.patch_preview import REMOVE_NOTE
+def _remove_stage(mask_path: str, method: str = "classic", **extra) -> dict:
+    return {
+        "kind": "remove",
+        "step": "remove",
+        "mask_path": mask_path,
+        "params": {"remove_method": method},
+        **extra,
+    }
+
+
+def _strip_mask(path: Path, width: int, height: int, boxes: list[tuple[int, int, int, int]]) -> str:
+    mask = np.zeros((height, width), dtype=np.uint8)
+    for x0, y0, x1, y1 in boxes:
+        mask[y0:y1, x0:x1] = 255
+    Image.fromarray(mask, mode="L").save(path)
+    return str(path)
+
+
+def test_remove_objects_equals_the_job_reports_progress_and_caches_per_object(harness, tmp_path):
+    from localsr.worker.patch_preview import NO_PAINT_NOTE
+    from localsr.worker.server import WorkerServer as Server
+
+    width, height = 700, 320
+    harness.image = _picture(tmp_path / "cable.png", (width, height), seed=11)
+    # A long thin horizontal object (300 px wide, 6 px tall -> >1 classic window) plus a far spot.
+    mask = _strip_mask(
+        tmp_path / "remove-mask.png",
+        width,
+        height,
+        [(40, 100, 340, 106), (620, 100, 636, 116)],
+    )
+    stage = _remove_stage(mask, "classic")
+    output = tmp_path / "job.png"
+    Server._run_job(
+        harness.server,
+        "remove-job",
+        {
+            "job_id": "remove-job",
+            "image_path": harness.image,
+            "model_path": "",
+            "output_path": str(output),
+            "scratch_directory": str(tmp_path / "scratch"),
+            "output_format": "png",
+            "device": "cpu",
+            "precision": "fp32",
+            "tile_size": 256,
+            "halo": 16,
+            "jpeg_quality": 95,
+            "preserve_metadata": False,
+            "safe_memory": True,
+            "output_scale": 1,
+            "preview_enabled": False,
+            "neural_engine": False,
+            "stages": [stage],
+        },
+    )
+    with Image.open(output) as saved:
+        expected = np.asarray(saved.convert("RGB")).astype(np.int16)
+
+    region_a = {"x": 30, "y": 50, "width": 160, "height": 160}
+    messages = harness.run([stage], region=region_a)
+    assert _types(messages)[-1] == "patch_completed"
+    running = [
+        (m["data"]["done"], m["data"]["total"])
+        for m in messages
+        if m["type"] == "patch_stage" and m["data"]["state"] == "running"
+    ]
+    assert len(running) >= 3
+    assert running[0] == (0, running[0][1]) and running[-1][0] == running[-1][1] > 1
+    patch_a = _png(_done(messages)[0]).astype(np.int16)
+    assert np.abs(patch_a - expected[50:210, 30:190]).max() <= 1
+
+    # Moving the square inside the same filled object reuses its cached fill and runs 0 windows.
+    region_b = {"x": 180, "y": 50, "width": 160, "height": 160}
+    moved = harness.run([stage], region=region_b)
+    assert [m["data"]["cached"] for m in _done(moved)] == [True]
+    assert not [m for m in moved if m["type"] == "patch_stage" and m["data"]["state"] == "running"]
+    patch_b = _png(_done(moved)[0]).astype(np.int16)
+    assert np.abs(patch_b - expected[50:210, 180:340]).max() <= 1
+
+    # A square with no paint returns the picture before it with the note.
+    empty = harness.run([stage], region={"x": 400, "y": 50, "width": 120, "height": 120})
+    done_empty = _done(empty)[0]["data"]
+    assert done_empty["note"] == NO_PAINT_NOTE
+    with Image.open(harness.image) as opened:
+        orig = np.asarray(opened.convert("RGB"))[50:170, 400:520]
+    assert np.array_equal(_png(_done(empty)[0]), orig)
+
+    # New mask file invalidates the object cache.
+    mask2 = _strip_mask(tmp_path / "remove-mask-2.png", width, height, [(40, 100, 340, 106)])
+    again = harness.run([_remove_stage(mask2, "classic")], region=region_b)
+    assert [m["data"]["cached"] for m in _done(again)] == [False]
+
+
+def test_remove_objects_generative_skips_and_auto_matches_job(harness, tmp_path, monkeypatch):
+    from localsr.core import remove_generative, repair
+    from localsr.worker.patch_preview import GENERATIVE_NOTE
 
     harness.image, clean = _smooth(tmp_path / "object.png", (100, 100))
     with Image.open(harness.image) as opened:
         source = np.asarray(opened.convert("RGB"))[30:222, 40:232]
     mask = _paint(tmp_path / "remove-mask.png", 100, 100)
-    messages = harness.run([{"kind": "remove", "step": "remove", "mask_path": mask}, _repair(mask)])
+    messages = harness.run([_remove_stage(mask, "generative"), _repair(mask)])
     skipped = [m["data"] for m in messages if m["data"].get("state") == "skipped"]
-    assert [entry["note"] for entry in skipped] == [REMOVE_NOTE]
+    assert [entry["note"] for entry in skipped] == [GENERATIVE_NOTE]
     # Dust & scratches after it starts from the unchanged picture.
     repaired = _png(_done(messages)[-1])
     reference = clean[30:222, 40:232].astype(np.int16)
@@ -416,6 +513,58 @@ def test_remove_objects_is_skipped_with_its_note_and_the_picture_goes_on(harness
     outside = np.ones(repaired.shape[:2], dtype=bool)
     outside[68:77, 58:67] = False
     assert np.array_equal(repaired[outside], source[outside])
+
+    # Auto with a thick object (>48 px) and an installed generative bundle also skips.
+    thick = _strip_mask(tmp_path / "thick.png", SIZE[0], SIZE[1], [(60, 60, 140, 140)])
+    monkeypatch.setattr(remove_generative, "working_side", lambda _id: 512)
+    auto_gen = harness.run(
+        [_remove_stage(thick, "auto", model_id="qwen_fill", model_path=str(tmp_path / "bundle"))]
+    )
+    assert [m["data"]["note"] for m in auto_gen if m["data"].get("state") == "skipped"] == [
+        GENERATIVE_NOTE
+    ]
+
+    # Auto with MI-GAN runs GAN on the thick object and matches a constant GAN fill.
+    def fake_gan(window: np.ndarray, hole: np.ndarray) -> np.ndarray:
+        out = window.copy()
+        out[hole] = (30, 200, 80)
+        return out
+
+    monkeypatch.setattr(repair, "stage_model", lambda _id, _path: lambda: fake_gan)
+    gan_path = tmp_path / "migan.onnx"
+    gan_path.write_bytes(b"fake")
+    auto_gan = harness.run(
+        [
+            _remove_stage(
+                thick, "auto", model_id=repair.INPAINT_MODEL.model_id, model_path=str(gan_path)
+            )
+        ]
+    )
+    assert not [m for m in auto_gan if m["data"].get("state") == "skipped"]
+    patch = _png(_done(auto_gan)[0])
+    # Painted hole inside region (x 60..140, y 60..140 -> region offset (20..100, 30..110)) changed.
+    assert not np.array_equal(patch[35:105, 25:95], source[35:105, 25:95])
+
+
+def test_remove_objects_stale_and_cancellation(harness, tmp_path, monkeypatch):
+    from localsr.core import exemplar_fill
+
+    mask = _strip_mask(tmp_path / "spot.png", SIZE[0], SIZE[1], [(80, 80, 120, 120)])
+    stage = _remove_stage(mask, "classic")
+    stale = harness.run([stage], may_run_remove=False)
+    assert stale[-1]["type"] == "patch_completed" and stale[-1]["data"]["stale"] is True
+    assert _done(stale) == []
+
+    # Cancel inside classic_fill's patchmatch loop triggers PatchCancelled promptly.
+    original_patchmatch = exemplar_fill._patchmatch
+
+    def cancelling_patchmatch(*args, **kwargs):
+        harness.server.cancel_event.set()
+        return original_patchmatch(*args, **kwargs)
+
+    monkeypatch.setattr(exemplar_fill, "_patchmatch", cancelling_patchmatch)
+    cancelled = harness.run([stage])
+    assert _types(cancelled)[-1] == "patch_cancelled"
 
 
 def test_more_paint_runs_the_repair_and_the_steps_after_it_again(harness, tmp_path):

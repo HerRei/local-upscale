@@ -325,7 +325,7 @@ def test_patch_messages_carry_the_fields_the_host_reads():
     assert _message(request)["type"] == "patch_request"
     assert set(_message(PatchStage("p", 1, 3, "done"))["data"]) == {
         "patch_id", "stage_index", "stage_count", "state", "png_base64", "width", "height",
-        "elapsed_seconds", "cached", "note",
+        "elapsed_seconds", "cached", "note", "done", "total",
     }  # fmt: skip
     assert [
         _message(message)["type"]

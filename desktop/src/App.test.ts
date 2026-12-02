@@ -18041,6 +18041,71 @@ describe('Remove objects', () => {
     // One target at a time: nothing of Remove objects went to Dust & scratches.
     expect(api.setStepStrokes).not.toHaveBeenCalled();
   });
+
+  it('the button is absent without patch_remove and for other targets', async () => {
+    const snapshot = tickedRemove(
+      objectsSnapshot({ remove_marks: 1 }, [...FEATURES, 'patch_preview']),
+    );
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    const bar = await screen.findByRole('toolbar', { name: 'Remove objects' });
+    expect(within(bar).queryByRole('button', { name: 'Preview' })).toBeNull();
+    cleanup();
+
+    const withRemove = tickedRemove(
+      objectsSnapshot({ repair_marks: 1, remove_marks: 1 }, [
+        ...FEATURES,
+        'patch_preview',
+        'patch_remove',
+      ]),
+    );
+    withRemove.settings.step_stages!.push({ step: 'repair' });
+    const user2 = await mountWith(withRemove);
+    await user2.click(
+      document.querySelector<HTMLButtonElement>('.fix-value[data-paints="repair"]')!,
+    );
+    const repairBar = await screen.findByRole('toolbar', { name: 'Dust & scratches' });
+    expect(within(repairBar).queryByRole('button', { name: 'Preview' })).toBeNull();
+  });
+
+  it('pressing Preview saves the strokes before painting ends and opens the preview on the paint', async () => {
+    const events: string[] = [];
+    const strokes: RepairStroke[] = [{ mode: 'paint', size: 40, points: [400, 300, 600, 500] }];
+    api.getStepStrokes.mockImplementation(async (_id: string, step: string) =>
+      step === 'remove' ? strokes : [],
+    );
+    api.setStepStrokes.mockImplementation(async () => {
+      events.push('save');
+    });
+    api.requestPatchPreview.mockImplementation(async () => {
+      events.push('patch');
+    });
+    const snapshot = tickedRemove(
+      objectsSnapshot({ remove_marks: 1, remove_rev: 1, width: 1600, height: 1200 }, [
+        ...FEATURES,
+        'patch_preview',
+        'patch_remove',
+      ]),
+    );
+    const user = await mountWith(snapshot);
+    await user.click(value()!);
+    const bar = await screen.findByRole('toolbar', { name: 'Remove objects' });
+    const preview = within(bar).getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+    expect(preview.disabled).toBe(false);
+    await user.click(preview);
+    await waitFor(() => expect(toolbar()).toBeNull());
+    await waitFor(() => expect(api.requestPatchPreview).toHaveBeenCalled());
+    expect(events[0]).toBe('save');
+    expect(events).toContain('patch');
+    expect(events.indexOf('save')).toBeLessThan(events.indexOf('patch'));
+    const square = screen.getByRole('button', { name: 'Show square' });
+    expect(document.activeElement).toBe(square);
+    const req = api.requestPatchPreview.mock.calls.at(-1)![0] as {
+      region: { x: number; y: number; width: number; height: number };
+    };
+    // Centred on (500, 400): x = round((500 - 192)/16)*16 = 304, y = round((400 - 192)/16)*16 = 208.
+    expect(req.region).toEqual({ x: 304, y: 208, width: 384, height: 384 });
+  });
 });
 
 describe('The area of a step', () => {

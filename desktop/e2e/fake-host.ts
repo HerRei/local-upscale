@@ -204,6 +204,12 @@ export interface Scenario {
     reflectionSeconds?: number;
     /** Seconds per 1024 px tile of a photo bundle once it has been timed (9 by default). */
     bundleTileSeconds?: number;
+    /** Measured seconds for Remove objects under Automatic (0 for untimed, > 5 to wait). */
+    removeSeconds?: number;
+    /** Completion note on Remove objects (e.g. `No paint in this square.`). */
+    removeNote?: string;
+    /** Window count > 1 reported while Remove objects runs. */
+    removeWindows?: number;
   };
   /** Start answers by running a job on the first photo, which marks both patch slots busy. */
   startRuns?: boolean;
@@ -250,6 +256,8 @@ export interface Scenario {
   };
   /** Dust & scratches painted on photo n: the strokes the host keeps, kept per media in the page. */
   marks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
+  /** Remove objects painted on photo n: the strokes the host keeps, kept per media in the page. */
+  removeMarks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
 }
 
 export interface HostCall {
@@ -290,9 +298,17 @@ function hostScript(scenario: Scenario): void {
   type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
   // The strokes of each painted step per `step|media id`; the snapshot carries only their count.
-  const stepStrokes: Record<string, Json[]> = Object.fromEntries(
-    Object.entries(scenario.marks ?? {}).map(([n, strokes]) => [`repair|photo-${n}`, strokes]),
-  );
+  const stepStrokes: Record<string, Json[]> = {
+    ...Object.fromEntries(
+      Object.entries(scenario.marks ?? {}).map(([n, strokes]) => [`repair|photo-${n}`, strokes]),
+    ),
+    ...Object.fromEntries(
+      Object.entries(scenario.removeMarks ?? {}).map(([n, strokes]) => [
+        `remove|photo-${n}`,
+        strokes,
+      ]),
+    ),
+  };
   const paintMarks = (strokes: Json[]): number =>
     strokes.filter((stroke) => stroke.mode === 'paint').length;
   const photo = (n: number): Json => ({
@@ -311,6 +327,8 @@ function hostScript(scenario: Scenario): void {
     selected: n === 1,
     repair_marks: paintMarks(scenario.marks?.[n] ?? []),
     repair_rev: scenario.marks?.[n] ? 1 : 0,
+    remove_marks: paintMarks(scenario.removeMarks?.[n] ?? []),
+    remove_rev: scenario.removeMarks?.[n] ? 1 : 0,
     ...(n === 1 && scenario.unreadable
       ? { ...scenario.unreadable, preview_data_url: '', probe_status: 'failed' }
       : {}),
@@ -347,9 +365,29 @@ function hostScript(scenario: Scenario): void {
   const timedBundles = new Set<string>();
   const bundleTiles = (scale: number) => (scale >= 4 ? 4 : 1);
   const AFTER_PRIMARY = ['text', 'dehalo', 'sharpen', 'grain'];
-  const patchSteps = (input: Json, replace: Json | null, slot: string, limit: number | null) => {
+  const patchSteps = (
+    input: Json,
+    replace: Json | null,
+    slot: string,
+    limit: number | null,
+    media?: Json,
+  ) => {
     const steps: Json[] = [];
-    // Dust & scratches runs first, then Low light, then the cut-out, all before the fixes, as
+    const hasPatchRemove = Boolean(snapshot?.engine?.features?.includes('patch_remove'));
+    for (const stage of input.step_stages ?? []) {
+      if (stage.step !== 'remove') continue;
+      if ((media?.remove_marks ?? 0) <= 0) continue;
+      const method = stage.params?.remove_method ?? 'auto';
+      const model_id =
+        hasPatchRemove &&
+        method !== 'classic' &&
+        method !== 'generative' &&
+        snapshot?.engine?.features?.includes('image_remove_objects_model')
+          ? 'migan'
+          : '';
+      steps.push({ kind: stage.step, fix: '', model_id, method });
+    }
+    // Dust & scratches runs next, then Low light, then the cut-out, all before the fixes, as
     // the plan orders them.
     for (const stage of input.step_stages ?? []) {
       if (stage.step === 'repair')
@@ -388,7 +426,8 @@ function hostScript(scenario: Scenario): void {
       });
     }
     for (const stage of input.step_stages ?? []) {
-      if (['remove_background', 'repair', 'dereflect', 'lowlight'].includes(stage.step)) continue;
+      if (['remove', 'remove_background', 'repair', 'dereflect', 'lowlight'].includes(stage.step))
+        continue;
       // The finishing steps run after the main model.
       if (AFTER_PRIMARY.includes(stage.step)) continue;
       steps.push({ kind: stage.step, fix: '', model_id: stage.model_id ?? '' });
@@ -1956,14 +1995,28 @@ function hostScript(scenario: Scenario): void {
         const run = patchRuns[slot];
         const setting = snapshot.settings.preview_patch ?? 'auto';
         const scale = Math.max(1, args.input?.output_scale ?? 1);
-        const plan = patchSteps(args.input ?? {}, args.replace ?? null, slot, args.stageLimit);
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        const hasPatchRemove = Boolean(snapshot.engine?.features?.includes('patch_remove'));
+        const plan = patchSteps(
+          args.input ?? {},
+          args.replace ?? null,
+          slot,
+          args.stageLimit,
+          media,
+        );
+        const methods = plan.map((item) => item.method as string | undefined);
+        const miganInstalled = Boolean(
+          snapshot.catalog?.models?.some(
+            (model: Json) => model.model_id === 'migan' && model.installed,
+          ),
+        );
         const before = patches[slot];
         const samePlace =
           before?.media_id === args.mediaId &&
           before?.region?.x === args.region.x &&
           before?.region?.y === args.region.y;
         const runs = setting !== 'off' && (setting !== 'manual' || args.force);
-        const steps = plan.map((step, index) => {
+        const steps = plan.map(({ method: _method, ...step }, index) => {
           const old = before?.steps?.[index];
           // Low light mixed again keeps its picture while it runs, as the host does
           // (request_checked in patch_preview.rs): the analysis is kept, the strength is new.
@@ -1993,6 +2046,10 @@ function hostScript(scenario: Scenario): void {
                 ...step,
                 state:
                   scenario.patch?.missing === index ||
+                  (step.kind === 'remove' &&
+                    hasPatchRemove &&
+                    step.model_id === 'migan' &&
+                    !miganInstalled) ||
                   (step.kind === 'upscale' &&
                     isBundle(step.model_id) &&
                     !bundleInstalled(step.model_id)) ||
@@ -2021,6 +2078,16 @@ function hostScript(scenario: Scenario): void {
           !args.force &&
           setting === 'auto' &&
           steps.some((step) => step.kind === 'dereflect' && step.state !== 'missing');
+        const removeIndex = steps.findIndex((step: Json) => step.kind === 'remove');
+        const removeHolds =
+          hasPatchRemove &&
+          !args.force &&
+          setting === 'auto' &&
+          removeIndex >= 0 &&
+          steps[removeIndex].state !== 'missing' &&
+          methods[removeIndex] !== 'generative' &&
+          scenario.patch?.removeSeconds !== undefined &&
+          (scenario.patch.removeSeconds === 0 || scenario.patch.removeSeconds > 5);
         // A photo bundle loads 4 to 8 GB and runs tiles of its own: Automatic waits for a click
         // until this computer has timed it, then lets the 5 s rule decide.
         const bundleStep = steps.find(
@@ -2039,6 +2106,15 @@ function hostScript(scenario: Scenario): void {
             ...base,
             state: 'stale',
             estimate_seconds: timedBundles.has(bundleKey) ? bundleSeconds * bundleTiles(scale) : 0,
+          };
+          emit('state-changed', null);
+          return null;
+        }
+        if (removeHolds) {
+          patches[slot] = {
+            ...base,
+            state: 'stale',
+            estimate_seconds: scenario.patch?.removeSeconds ?? 0,
           };
           emit('state-changed', null);
           return null;
@@ -2071,11 +2147,29 @@ function hostScript(scenario: Scenario): void {
         for (const [index, step] of steps.entries()) {
           // The host stops at the first step whose model is missing.
           if (step.state === 'missing') break;
+          const removeWindows = step.kind === 'remove' ? (scenario.patch?.removeWindows ?? 0) : 0;
           later(clock, () => {
             step.state = 'running';
+            if (removeWindows > 1) {
+              step.done = 2;
+              step.total = removeWindows;
+            }
             emit('state-changed', null);
           });
           clock += delay;
+          if (step.kind === 'remove' && (!hasPatchRemove || methods[index] === 'generative')) {
+            const note = hasPatchRemove
+              ? 'The Generative fill shows in the result, not in the preview.'
+              : 'Remove objects shows in the result, not in the preview patch.';
+            later(clock, () => {
+              step.state = 'skipped';
+              step.note = note;
+              step.done = 0;
+              step.total = 0;
+              emit('state-changed', null);
+            });
+            continue;
+          }
           if (step.kind === 'remove_background') {
             // The engine skips a step that changes transparency (patch_preview.py ALPHA_NOTE).
             later(clock, () => {
@@ -2091,6 +2185,11 @@ function hostScript(scenario: Scenario): void {
             step.width = args.region.width * upscaled;
             step.height = args.region.height * upscaled;
             step.seconds = 1 + index;
+            step.done = 0;
+            step.total = 0;
+            if (step.kind === 'remove' && scenario.patch?.removeNote) {
+              step.note = scenario.patch.removeNote;
+            }
             step.url = picture(step.hue ?? 40 + 50 * index, step.width, step.height);
             emit('state-changed', null);
           });

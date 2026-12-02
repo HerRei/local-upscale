@@ -12,6 +12,7 @@ import {
   patchRequestKey,
   pickPatchRegion,
   placeRegion,
+  runningText,
   shownStep,
   snapRegion,
 } from './previewPatch';
@@ -239,6 +240,57 @@ describe('previewPatch', () => {
     expect(patchRequestKey({ ...request, repairRev: 2 })).not.toBe(
       patchRequestKey({ ...request, repairRev: 1 }),
     );
+  });
+
+  it('new Remove paint is a new request key', () => {
+    const request = {
+      mediaId: 'p1',
+      slot: 'a' as const,
+      region: { x: 0, y: 0, width: 384, height: 384 },
+      input: { step_stages: [{ step: 'remove' }], output_scale: 1 } as never,
+    };
+    expect(patchRequestKey({ ...request, removeRev: 0 })).toBe(patchRequestKey(request));
+    expect(patchRequestKey({ ...request, removeRev: 2 })).not.toBe(
+      patchRequestKey({ ...request, removeRev: 1 }),
+    );
+  });
+
+  it('a done step with a note has the note as title and stays enabled', () => {
+    const chips = patchChips(
+      state([step({ kind: 'remove', state: 'done', note: 'No paint in this square.' })]),
+      [{ name: 'Remove objects', key: 'remove' }],
+    );
+    expect(chips[1]).toMatchObject({
+      state: 'done',
+      disabled: false,
+      title: 'No paint in this square.',
+    });
+  });
+
+  it('the running text reads Remove objects 2/5 · 4 s and drops the count at one window', () => {
+    expect(
+      runningText(
+        step({ kind: 'remove', state: 'running', done: 2, total: 5 }),
+        'Remove objects',
+        4,
+      ),
+    ).toBe('Remove objects 2/5 · 4 s');
+    expect(
+      runningText(
+        step({ kind: 'remove', state: 'running', done: 1, total: 1 }),
+        'Remove objects',
+        4,
+      ),
+    ).toBe('Remove objects · 4 s');
+    expect(runningText(undefined, 'Noise', 2)).toBe('Noise · 2 s');
+  });
+
+  it('a skipped Remove objects chip keeps the engine’s note', () => {
+    const note = 'The Generative fill shows in the result, not in the preview.';
+    const chips = patchChips(state([step({ kind: 'remove', state: 'skipped', note })]), [
+      { name: 'Remove objects', key: 'remove' },
+    ]);
+    expect(chips[1]).toMatchObject({ state: 'skipped', disabled: true, title: note });
   });
 });
 

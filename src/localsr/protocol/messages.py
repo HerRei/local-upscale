@@ -942,6 +942,8 @@ class PatchRequest:
     # the preview setting (not under Automatic, unless the person clicked Update preview); a
     # request that would need a tile the engine no longer holds is then answered stale.
     may_run_tiles: bool = True
+    # Whether the engine may run slow or untimed Remove objects fills for this request.
+    may_run_remove: bool = True
     output_bit_depth: int = 8
 
     def to_json(self) -> str:
@@ -969,6 +971,8 @@ class PatchStage:
     elapsed_seconds: float = 0.0
     cached: bool = False
     note: str = ""
+    done: int = 0
+    total: int = 0
 
     def to_json(self) -> str:
         return json.dumps({"type": "patch_stage", "data": asdict(self)})

@@ -38,6 +38,12 @@ const LOWLIGHT_ANALYSES_KEPT: usize = 2;
 const DEREFLECT_STEP: &str = "dereflect";
 /// How many of Reflections' finished tiles the engine keeps (`_DEREFLECT_TILES_KEPT`).
 const DEREFLECT_TILES_KEPT: usize = 32;
+/// The plan stage kind of Remove objects.
+const REMOVE_STEP: &str = "remove";
+/// How many filled object clusters the host remembers as kept by the engine.
+const REMOVE_OBJECTS_KEPT: usize = 64;
+/// Margin matching `core/remove_objects.py` (`MERGE_DISTANCE / 2`).
+const REMOVE_MERGE_MARGIN: f64 = 12.0;
 
 /// What the host keeps of a slot beyond the snapshot.
 #[derive(Default)]
@@ -66,6 +72,10 @@ pub struct SlotBook {
     /// out; empty without Reflections.
     tiles: Vec<String>,
     tiles_to_run: usize,
+    /// Remove objects' timing key (`remove:classic` or `remove:gan`) and the object cluster
+    /// keys reaching the square; empty without Remove objects.
+    remove_timing: String,
+    remove_objects: Vec<String>,
 }
 
 #[derive(Default)]
@@ -80,6 +90,8 @@ pub struct PatchBook {
     /// Reflections' tiles the engine keeps for the patches, the newest last: a square inside
     /// them runs nothing.
     tiles: Vec<String>,
+    /// Remove objects' filled object clusters the engine keeps for the patches, newest last.
+    remove_objects: Vec<String>,
 }
 
 impl PatchBook {
@@ -110,6 +122,17 @@ impl PatchBook {
         self.tiles.extend(tiles.iter().cloned());
         let extra = self.tiles.len().saturating_sub(DEREFLECT_TILES_KEPT);
         self.tiles.drain(..extra);
+    }
+
+    /// The engine has just filled these object clusters: keep them, oldest out first.
+    fn removed(&mut self, objects: &[String]) {
+        self.remove_objects.retain(|kept| !objects.contains(kept));
+        self.remove_objects.extend(objects.iter().cloned());
+        let extra = self
+            .remove_objects
+            .len()
+            .saturating_sub(REMOVE_OBJECTS_KEPT);
+        self.remove_objects.drain(..extra);
     }
 
     fn slot_of(&mut self, patch_id: &str) -> Option<&'static str> {
@@ -236,6 +259,8 @@ pub(crate) fn cancel_checked(state: &AppState, slot: &str) -> AppResult<()> {
         for step in &mut patch.steps {
             if matches!(step.state.as_str(), "running") {
                 step.state = "waiting".into();
+                step.done = 0;
+                step.total = 0;
             }
         }
     }
@@ -251,9 +276,11 @@ pub(crate) fn job_dispatched(state: &AppState) {
     let Ok(mut book) = lock(&state.patch) else {
         return;
     };
-    // The engine lets go of Low light's analyses and Reflections' tiles before a job starts.
+    // The engine lets go of Low light's analyses, Reflections' tiles and Remove objects' fills
+    // before a job starts.
     book.analyses.clear();
     book.tiles.clear();
+    book.remove_objects.clear();
     for slot in ["a", "b"] {
         stop_run(state, book.slot(slot));
         if runtime.patches.is_some() {
@@ -262,6 +289,8 @@ pub(crate) fn job_dispatched(state: &AppState) {
             for step in &mut patch.steps {
                 if step.state == "running" {
                     step.state = "waiting".into();
+                    step.done = 0;
+                    step.total = 0;
                 }
             }
         }
@@ -279,10 +308,11 @@ pub(crate) fn switched_off(state: &AppState) {
     if has_feature {
         let _ = send(state, &json!({"type": "patch_release", "data": {}}));
     }
-    // The release drops Low light's analyses and Reflections' tiles too.
+    // The release drops Low light's analyses, Reflections' tiles and Remove objects' fills too.
     if let Ok(mut book) = lock(&state.patch) {
         book.analyses.clear();
         book.tiles.clear();
+        book.remove_objects.clear();
     }
 }
 
@@ -296,6 +326,7 @@ pub(crate) fn engine_started(state: &AppState) {
     };
     book.analyses.clear();
     book.tiles.clear();
+    book.remove_objects.clear();
     for slot in ["a", "b"] {
         let book = book.slot(slot);
         book.running = false;
@@ -445,6 +476,135 @@ fn tile_keys(
         .collect()
 }
 
+fn remove_method(stage: &crate::protocol::PipelineStageRequest) -> &str {
+    stage
+        .params
+        .as_ref()
+        .and_then(|params| params.get("remove_method"))
+        .and_then(Value::as_str)
+        .unwrap_or("auto")
+}
+
+fn remove_timing_key(stage: &crate::protocol::PipelineStageRequest) -> String {
+    match remove_method(stage) {
+        "classic" => "remove:classic".into(),
+        "gan" => "remove:gan".into(),
+        "generative" => String::new(),
+        _ if stage.model_id.as_deref() == Some(crate::commands::INPAINT_MODEL_ID) => {
+            "remove:gan".into()
+        }
+        _ => "remove:classic".into(),
+    }
+}
+
+fn remove_object_keys(
+    state: &AppState,
+    media_id: &str,
+    stage: &crate::protocol::PipelineStageRequest,
+    width: u32,
+    height: u32,
+    region: &PatchRegion,
+    timing_key: &str,
+) -> Vec<String> {
+    if timing_key.is_empty() {
+        return Vec::new();
+    }
+    let strokes_json = lock(&state.database)
+        .ok()
+        .and_then(|database| database.step_paint(media_id, REMOVE_STEP).ok().flatten())
+        .map(|paint| paint.strokes)
+        .unwrap_or_default();
+    let strokes: Vec<crate::repair_mask::RepairStroke> = if strokes_json.is_empty() {
+        Vec::new()
+    } else {
+        serde_json::from_str(&strokes_json).unwrap_or_default()
+    };
+    let boxes: Vec<[f64; 4]> = strokes
+        .into_iter()
+        .filter(|stroke| stroke.mode == crate::repair_mask::StrokeMode::Paint)
+        .filter_map(|stroke| {
+            let mut min_x = f64::INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_x = f64::NEG_INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for pair in stroke.points.chunks_exact(2) {
+                min_x = min_x.min(pair[0]);
+                min_y = min_y.min(pair[1]);
+                max_x = max_x.max(pair[0]);
+                max_y = max_y.max(pair[1]);
+            }
+            if !min_x.is_finite() {
+                return None;
+            }
+            let r = stroke.size / 2.0 + REMOVE_MERGE_MARGIN;
+            Some([min_x - r, min_y - r, max_x + r, max_y + r])
+        })
+        .collect();
+    if boxes.is_empty() {
+        return Vec::new();
+    }
+    let mut parent: Vec<usize> = (0..boxes.len()).collect();
+    let find = |parent: &mut Vec<usize>, mut x: usize| {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    };
+    for i in 0..boxes.len() {
+        for j in (i + 1)..boxes.len() {
+            let (a, b) = (boxes[i], boxes[j]);
+            if a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3] {
+                let ri = find(&mut parent, i);
+                let rj = find(&mut parent, j);
+                if ri != rj {
+                    parent[rj] = ri;
+                }
+            }
+        }
+    }
+    let mut clusters: HashMap<usize, [f64; 4]> = HashMap::new();
+    for (i, b) in boxes.iter().enumerate() {
+        let root = find(&mut parent, i);
+        clusters
+            .entry(root)
+            .and_modify(|c| {
+                c[0] = c[0].min(b[0]);
+                c[1] = c[1].min(b[1]);
+                c[2] = c[2].max(b[2]);
+                c[3] = c[3].max(b[3]);
+            })
+            .or_insert(*b);
+    }
+    let feather = (f64::from(width.max(height)) / 512.0 * 3.0)
+        .ceil()
+        .max(48.0);
+    let area = [
+        f64::from(region.x.saturating_sub(PADDING)),
+        f64::from(region.y.saturating_sub(PADDING)),
+        f64::from((region.x + region.width + PADDING).min(width)),
+        f64::from((region.y + region.height + PADDING).min(height)),
+    ];
+    let mask = stage.mask_path.as_deref().unwrap_or_default();
+    let mut keys: Vec<String> = clusters
+        .into_values()
+        .filter(|c| {
+            c[0] - feather < area[2]
+                && area[0] < c[2] + feather
+                && c[1] - feather < area[3]
+                && area[1] < c[3] + feather
+        })
+        .map(|c| {
+            format!(
+                "{mask}|{timing_key}|{:.0},{:.0}..{:.0},{:.0}",
+                c[0], c[1], c[2], c[3]
+            )
+        })
+        .collect();
+    keys.sort();
+    keys
+}
+
 pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> {
     let slot = slot_name(&ask.slot)?;
     if !lock(&state.engine)?
@@ -547,6 +707,25 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         .find(|stage| stage.kind.as_deref() == Some(DEREFLECT_STEP))
         .map(|stage| tile_keys(&media.path, stage, media.width, media.height, &ask.region))
         .unwrap_or_default();
+    let remove_stage = stages
+        .iter()
+        .find(|stage| stage.kind.as_deref() == Some(REMOVE_STEP));
+    let remove_timing = remove_stage.map(remove_timing_key).unwrap_or_default();
+    let remove_objects = remove_stage
+        .map(|stage| {
+            remove_object_keys(
+                state,
+                &ask.media_id,
+                stage,
+                media.width,
+                media.height,
+                &ask.region,
+                &remove_timing,
+            )
+        })
+        .unwrap_or_default();
+    let remove_is_generative =
+        remove_stage.is_some_and(|stage| remove_method(stage) == "generative");
     let template: Vec<PatchStep> = stages
         .iter()
         .enumerate()
@@ -565,13 +744,17 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         .collect();
 
     // The steps the slot already shows for this file and position cost nothing again.
-    let (shown, mixed, held, remix, tiles_to_run) = {
+    let (shown, mixed, held, remix, tiles_to_run, remove_to_run) = {
         let runtime = lock(&state.runtime)?;
         let book = lock(&state.patch)?;
         let held = !analysis.is_empty() && book.analyses.contains(&analysis);
         let tiles_to_run = tiles
             .iter()
             .filter(|tile| !book.tiles.contains(tile))
+            .count();
+        let remove_to_run = remove_objects
+            .iter()
+            .filter(|obj| !book.remove_objects.contains(obj))
             .count();
         let remix = book.remix_seconds.get(&device).copied().unwrap_or(0.0);
         let slot_book = if slot == "a" { &book.a } else { &book.b };
@@ -616,14 +799,15 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                                 || remixing(index))
                     })
                     .count();
-                (shown, mixed, held, remix, tiles_to_run)
+                (shown, mixed, held, remix, tiles_to_run, remove_to_run)
             }
-            _ => (0, 0, held, remix, tiles_to_run),
+            _ => (0, 0, held, remix, tiles_to_run, remove_to_run),
         }
     };
     // Reflections with a tile to run, whose seconds per tile this device has not measured.
     let mut unmeasured_tiles = false;
     let mut tiles_run = false;
+    let mut untimed_remove = false;
     let estimate = {
         let database = lock(&state.database)?;
         let mut seconds = 0.0;
@@ -639,6 +823,14 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
                 let per_tile = database.patch_seconds(&step.model_id, &device)?;
                 unmeasured_tiles |= tiles_run && per_tile.is_none();
                 per_tile.unwrap_or(0.0) * tiles_to_run as f64
+            } else if step.kind == REMOVE_STEP {
+                if remove_is_generative || remove_to_run == 0 {
+                    0.0
+                } else {
+                    let timed = database.patch_seconds(&remove_timing, &device)?;
+                    untimed_remove |= timed.is_none();
+                    timed.unwrap_or(0.0)
+                }
             } else {
                 database
                     .patch_seconds(&timing_key(&step.model_id, output_scale), &device)?
@@ -664,14 +856,20 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         }
         untimed
     };
-    let estimate = if untimed_bundle { 0.0 } else { estimate };
+    let remove_fast = remove_is_generative
+        || remove_timing.is_empty()
+        || lock(&state.database)?
+            .patch_seconds(&remove_timing, &device)?
+            .is_some_and(|seconds| seconds <= AUTO_SECONDS);
+    let untimed_wait = untimed_bundle || untimed_remove;
+    let estimate = if untimed_wait { 0.0 } else { estimate };
     let mut wait = match runs_by_itself(&mode, ask.force, estimate) {
         None => {
             return Err(AppError::Validation(
                 "The preview patch is turned off in Settings.".into(),
             ))
         }
-        Some(runs) => !runs || (untimed_bundle && mode == "auto" && !ask.force),
+        Some(runs) => !runs || (untimed_wait && mode == "auto" && !ask.force),
     };
     // Under Automatic, Reflections with a tile to run waits for `Update preview` whatever its
     // time: a tile loads up to 13 GB and takes about 12 s, and before it is measured it counts 0.
@@ -722,6 +920,7 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
             // Reflections' tiles take minutes: under Automatic only the click on `Update
             // preview` allows them, so a tile the engine no longer holds ends the run stale.
             "may_run_tiles": ask.force || mode != "auto",
+            "may_run_remove": ask.force || mode != "auto" || remove_fast,
             "output_bit_depth": working_depth,
         }
     });
@@ -812,6 +1011,8 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
         slot_book.output_scale = output_scale;
         slot_book.tiles = tiles;
         slot_book.tiles_to_run = tiles_to_run;
+        slot_book.remove_timing = remove_timing;
+        slot_book.remove_objects = remove_objects;
         slot_book.patch_id = if run { patch_id } else { String::new() };
         stale
     };
@@ -858,10 +1059,16 @@ pub(crate) fn apply_message(
                 return Ok(());
             };
             match data["state"].as_str() {
-                Some("running") if step.state == "waiting" => step.state = "running".into(),
+                Some("running") if matches!(step.state.as_str(), "waiting" | "running") => {
+                    step.state = "running".into();
+                    step.done = u32::try_from(data["done"].as_u64().unwrap_or(0)).unwrap_or(0);
+                    step.total = u32::try_from(data["total"].as_u64().unwrap_or(0)).unwrap_or(0);
+                }
                 Some("skipped") => {
                     step.state = "skipped".into();
                     step.note = data["note"].as_str().unwrap_or_default().to_owned();
+                    step.done = 0;
+                    step.total = 0;
                 }
                 _ => {}
             }
@@ -875,6 +1082,7 @@ pub(crate) fn apply_message(
             if engine_dropped_tiles {
                 book.tiles.clear();
                 book.analyses.clear();
+                book.remove_objects.clear();
             }
             if patch.state == "running" {
                 patch.state = if engine_dropped_tiles || book.slot(slot).rest_waits {
@@ -888,6 +1096,8 @@ pub(crate) fn apply_message(
                     for step in &mut patch.steps {
                         if step.state == "running" {
                             step.state = "waiting".into();
+                            step.done = 0;
+                            step.total = 0;
                         }
                     }
                 }
@@ -903,6 +1113,8 @@ pub(crate) fn apply_message(
             for step in &mut patch.steps {
                 if step.state == "running" {
                     step.state = "waiting".into();
+                    step.done = 0;
+                    step.total = 0;
                 }
             }
         }
@@ -913,6 +1125,8 @@ pub(crate) fn apply_message(
                 for step in &mut patch.steps {
                     if step.state == "running" {
                         step.state = "waiting".into();
+                        step.done = 0;
+                        step.total = 0;
                     }
                 }
             }
@@ -927,6 +1141,7 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
         usize::try_from(data["stage_index"].as_u64().unwrap_or(u64::MAX)).unwrap_or(usize::MAX);
     let cached = data["cached"].as_bool().unwrap_or(false);
     let elapsed = data["elapsed_seconds"].as_f64().unwrap_or(0.0);
+    let note = data["note"].as_str().unwrap_or_default().to_owned();
     let known = {
         let runtime = lock(&state.runtime)?;
         let mut book = lock(&state.patch)?;
@@ -943,16 +1158,24 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
             let worked = index >= slot_book.ran_from;
             let analysis = worked.then(|| slot_book.analysis.clone());
             let tiles = worked.then(|| (slot_book.tiles.clone(), slot_book.tiles_to_run));
+            let remove = worked.then(|| {
+                (
+                    slot_book.remove_timing.clone(),
+                    slot_book.remove_objects.clone(),
+                )
+            });
             (
                 step,
                 slot_book.device.clone(),
                 analysis,
                 tiles,
+                remove,
                 slot_book.output_scale,
             )
         })
     };
-    let Some((Some((model_id, kind)), device, analysis, tiles, output_scale)) = known else {
+    let Some((Some((model_id, kind)), device, analysis, tiles, remove, output_scale)) = known
+    else {
         return Ok(());
     };
     let lowlight = kind == LOWLIGHT_STEP;
@@ -968,7 +1191,16 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
             }
             lock(&state.patch)?.tiled(&tiles);
         }
-    } else if !cached {
+    } else if kind == REMOVE_STEP {
+        if let Some((timing, objects)) = remove {
+            if !cached && note.is_empty() && !timing.is_empty() {
+                lock(&state.database)?.record_patch_seconds(&timing, &device, elapsed)?;
+            }
+            if note.is_empty() && !objects.is_empty() {
+                lock(&state.patch)?.removed(&objects);
+            }
+        }
+    } else if !cached && note.is_empty() {
         lock(&state.database)?.record_patch_seconds(
             &timing_key(&model_id, output_scale),
             &device,
@@ -1003,7 +1235,9 @@ fn apply_done(state: &Arc<AppState>, patch_id: &str, data: &Value) -> AppResult<
                         step.height =
                             u32::try_from(data["height"].as_u64().unwrap_or(0)).unwrap_or(0);
                         step.seconds = elapsed;
-                        step.note.clear();
+                        step.note = note;
+                        step.done = 0;
+                        step.total = 0;
                         if url.is_empty() || url == step.url {
                             String::new()
                         } else {

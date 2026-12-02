@@ -289,6 +289,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         features.append(DIAGNOSIS_FEATURE)
     features.append("preview_regions")
     features.append("patch_preview")
+    features.append("patch_remove")
     features.append("model_speeds")
     features.append("dust_find")
     features.append("video_slow_motion")
@@ -980,6 +981,7 @@ class WorkerServer:
         if self.patch_cache is not None:
             self.patch_cache.lowlight.clear()
             self.patch_cache.dereflect.clear()
+            self.patch_cache.remove_fills.clear()
 
     def _release_patch_colour(self) -> None:
         """Drop the Colour model the preview patches kept loaded and Low light's analyses of

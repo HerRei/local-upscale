@@ -332,6 +332,138 @@ def method_side(method: str, generative_side: int) -> int:
     return {"classic": CLASSIC_SIDE, "gan": GAN_SIDE}.get(method, generative_side)
 
 
+@dataclass(frozen=True, slots=True)
+class ObjectPlan:
+    """One painted object: its paint box, chosen method and the windows that fill it."""
+
+    box: tuple[int, int, int, int]
+    paint: np.ndarray
+    method: str
+    windows: tuple[Window, ...]
+    band: int
+    paste_box: tuple[int, int, int, int]
+
+
+def plan_objects(
+    mask: np.ndarray,
+    *,
+    method: str,
+    available: tuple[str, ...],
+    generative_side: int = 512,
+) -> list[ObjectPlan]:
+    """Group ``mask`` (bool) into objects sorted in the job's fill order."""
+    groups: list[ObjectPlan] = []
+    for paint, box in _components(mask):
+        name = choose_method(hole_thickness(paint), available) if method == "auto" else method
+        x0, y0, x1, y1 = box
+        component = np.zeros_like(mask)
+        component[y0:y1, x0:x1] = paint
+        side = method_side(name, generative_side)
+        windows = plan_windows(component, side)
+        band = 0 if name == "classic" else max(band_for(window.box, side) for window in windows)
+        paste_box = (
+            min(window.box[0] for window in windows),
+            min(window.box[1] for window in windows),
+            max(window.box[2] for window in windows),
+            max(window.box[3] for window in windows),
+        )
+        groups.append(ObjectPlan(box, paint, name, windows, band, paste_box))
+    groups.sort(key=lambda group: (group.box[1], group.box[0]))
+    return groups
+
+
+def _overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def object_reaches_box(
+    group: ObjectPlan,
+    target: tuple[int, int, int, int],
+    width: int,
+    height: int,
+) -> bool:
+    """Whether ``group``'s fill changes any pixel inside ``target`` (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = group.box
+    pl, pt, pr, pb = group.paste_box
+    band = group.band
+    reach = (
+        max(pl, x0 - band),
+        max(pt, y0 - band),
+        min(pr, x1 + band),
+        min(pb, y1 + band),
+    )
+    if not _overlap(reach, target):
+        return False
+    il, it = max(reach[0], target[0]), max(reach[1], target[1])
+    ir, ib = min(reach[2], target[2]), min(reach[3], target[3])
+    if band == 0:
+        return bool(group.paint[it - y0 : ib - y0, il - x0 : ir - x0].any())
+    gl, gt = max(0, x0 - band), max(0, y0 - band)
+    gr, gb = min(width, x1 + band), min(height, y1 + band)
+    pad = np.zeros((gb - gt, gr - gl), dtype=bool)
+    pad[y0 - gt : y1 - gt, x0 - gl : x1 - gl] = group.paint
+    grown = grow(pad, band)
+    return bool(grown[it - gt : ib - gt, il - gl : ir - gl].any())
+
+
+def object_writes_to_windows(
+    writer: ObjectPlan, reader: ObjectPlan, width: int, height: int
+) -> bool:
+    """Whether ``writer``'s fill modifies any pixel inside one of ``reader``'s windows."""
+    return any(object_reaches_box(writer, window.box, width, height) for window in reader.windows)
+
+
+def fill_object(
+    pictures: list[np.ndarray],
+    group: ObjectPlan,
+    fill_fn: WindowFill,
+    *,
+    generative_side: int = 512,
+    seed: int = 0,
+    check_cancelled: Callable[[], None] = lambda: None,
+    on_window: Callable[[], None] | None = None,
+) -> tuple[list[np.ndarray], np.ndarray]:
+    """Run all windows of ``group`` across ``pictures`` and return ``(fills, strongest)``
+    over ``group.paste_box``."""
+    height, width = pictures[0].shape[:2]
+    x0, y0, x1, y1 = group.box
+    component = np.zeros((height, width), dtype=bool)
+    component[y0:y1, x0:x1] = group.paint
+    left, top, right, bottom = group.paste_box
+    shape = (bottom - top, right - left)
+    weights = np.zeros(shape, np.float32)
+    strongest = np.zeros(shape, np.float32)
+    sums = [np.zeros((*shape, pictures[0].shape[2]), np.float32) for _ in pictures]
+    side = method_side(group.method, generative_side)
+    for window in group.windows:
+        check_cancelled()
+        wl, wt, wr, wb = window.box
+        hole = component[wt:wb, wl:wr]
+        band = 0 if group.method == "classic" else band_for(window.box, side)
+        model_hole = grow(hole, band)
+        weight = feather_weight(hole, band)
+        region = np.s_[wt - top : wb - top, wl - left : wr - left]
+        weights[region] += weight
+        np.maximum(strongest[region], weight, out=strongest[region])
+        for variant, source in enumerate(pictures):
+            crop = np.ascontiguousarray(source[wt:wb, wl:wr])
+            filled = fill_fn(crop, model_hole, seed + variant)
+            if filled.shape != crop.shape:
+                raise ValueError(
+                    f"The {group.method} fill returned {filled.shape} for a {crop.shape} window."
+                )
+            if group.method != "classic":
+                filled = match_tone(filled, crop, model_hole)
+            sums[variant][region] += np.clip(filled, 0.0, 1.0) * weight[..., None]
+        if on_window is not None:
+            on_window()
+    fills = [
+        np.divide(total, weights[..., None], out=total, where=weights[..., None] > 0)
+        for total in sums
+    ]
+    return fills, strongest
+
+
 def remove_objects(
     picture: np.ndarray,
     mask: np.ndarray,
@@ -363,66 +495,36 @@ def remove_objects(
     if not mask.any():
         raise ValueError("Paint over the objects to remove first.")
     available = tuple(name for name in ("classic", "gan", "generative") if name in fills)
-    groups = []
-    for paint, box in _components(mask):
-        name = choose_method(hole_thickness(paint), available) if method == "auto" else method
-        x0, y0, x1, y1 = box
-        component = np.zeros_like(mask)
-        component[y0:y1, x0:x1] = paint
-        windows = plan_windows(component, method_side(name, generative_side))
-        groups.append((box, paint, name, windows))
-    groups.sort(key=lambda group: (group[0][1], group[0][0]))
-    count = variations if any(name == "generative" for _, _, name, _ in groups) else 1
+    groups = plan_objects(mask, method=method, available=available, generative_side=generative_side)
+    count = variations if any(group.method == "generative" for group in groups) else 1
     outs = [picture.astype(np.float32, copy=True) for _ in range(count)]
-    total = sum(len(windows) for _, _, _, windows in groups)
+    total = sum(len(group.windows) for group in groups)
     if report is not None:
         report(0, total)
     runs = 0
     used: set[str] = set()
-    for box, paint, name, windows in groups:
-        x0, y0, x1, y1 = box
-        component = np.zeros_like(mask)
-        component[y0:y1, x0:x1] = paint
+
+    def advance() -> None:
+        nonlocal runs
+        runs += 1
+        if report is not None:
+            report(runs, total)
+
+    for group in groups:
         # Predictions for one object share its original pixels. Average overlaps, then apply
         # the feather once, so a crop edge cannot blend the same pixels a second time.
-        left = min(window.box[0] for window in windows)
-        top = min(window.box[1] for window in windows)
-        right = max(window.box[2] for window in windows)
-        bottom = max(window.box[3] for window in windows)
-        shape = (bottom - top, right - left)
-        weights = np.zeros(shape, np.float32)
-        strongest = np.zeros(shape, np.float32)
-        sums = [np.zeros((*shape, picture.shape[2]), np.float32) for _ in range(count)]
-        for window in windows:
-            check_cancelled()
-            wl, wt, wr, wb = window.box
-            hole = component[wt:wb, wl:wr]
-            side = method_side(name, generative_side)
-            band = 0 if name == "classic" else band_for(window.box, side)
-            model_hole = grow(hole, band)
-            weight = feather_weight(hole, band)
-            region = np.s_[wt - top : wb - top, wl - left : wr - left]
-            weights[region] += weight
-            np.maximum(strongest[region], weight, out=strongest[region])
-            for variant in range(count):
-                crop = np.ascontiguousarray(outs[variant][wt:wb, wl:wr])
-                filled = fills[name](crop, model_hole, seed + variant)
-                if filled.shape != crop.shape:
-                    raise ValueError(
-                        f"The {name} fill returned {filled.shape} for a {crop.shape} window."
-                    )
-                if name != "classic":
-                    filled = match_tone(filled, crop, model_hole)
-                sums[variant][region] += np.clip(filled, 0.0, 1.0) * weight[..., None]
-            used.add(name)
-            runs += 1
-            if report is not None:
-                report(runs, total)
-        for variant in range(count):
-            fill = np.divide(
-                sums[variant], weights[..., None], out=sums[variant], where=weights[..., None] > 0
-            )
-            paste(outs[variant], fill, (left, top, right, bottom), strongest)
+        object_fills, strongest = fill_object(
+            outs,
+            group,
+            fills[group.method],
+            generative_side=generative_side,
+            seed=seed,
+            check_cancelled=check_cancelled,
+            on_window=advance,
+        )
+        for variant, fill in enumerate(object_fills):
+            paste(outs[variant], fill, group.paste_box, strongest)
+        used.add(group.method)
     chosen = method if method != "auto" else "+".join(sorted(used)) or "classic"
     result = RemoveResult(outs[0], chosen, windows=runs)
     result.variations = [(seed + n, outs[n]) for n in range(1, count)]

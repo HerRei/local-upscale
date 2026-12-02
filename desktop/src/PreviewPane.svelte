@@ -208,6 +208,8 @@
   export let removeBlocked: (method: RemoveMethod) => string = () => '';
   export let onRemoveMethod: (method: RemoveMethod) => void = () => {};
   export let removeModelMissing = '';
+  export let onRemovePreview: (() => void) | undefined = undefined;
+  export let removePreviewBlocked = '';
   /** Find marks (`dust_find`): the popover of Dust & scratches' bar. */
   export let findOffered = false;
   /** The found marks as a PNG data URL, drawn over the photo while painting; empty for none. */
@@ -677,7 +679,7 @@
   }
 
   /** Turning it on shows the Original, with the whole square in view, and focus on its chip. */
-  export function showPatch(): void {
+  export function showPatch(focusSquare = false): void {
     if (!patchOffered || patchBlocked || patchEmpty || painting || !selectedMedia) return;
     let region: PatchRegion | null = patchPositions[selectedMedia.id] ?? null;
     if (!region) {
@@ -702,16 +704,16 @@
       if (region) openingView(region);
     }
     setPatchShown(true);
-    void focusPressedChip();
+    void focusPatchTarget(
+      focusSquare ? '.patch-bar .patch-bar-square' : '.patch-bar .step-chip[aria-pressed="true"]',
+    );
   }
 
-  async function focusPressedChip(): Promise<void> {
+  async function focusPatchTarget(selector: string): Promise<void> {
     const focus = (): boolean => {
-      const chip = paneRoot?.querySelector<HTMLElement>(
-        '.patch-bar .step-chip[aria-pressed="true"]',
-      );
-      chip?.focus();
-      return Boolean(chip);
+      const target = paneRoot?.querySelector<HTMLElement>(selector);
+      target?.focus();
+      return Boolean(target);
     };
     await tick();
     if (!focus()) {
@@ -749,10 +751,18 @@
     }
   }
 
-  /** Shows the patch with this step's chip pressed (the fix popover's link). */
-  export function showPatchStep(key: string): void {
+  /** Shows the patch with this step's chip pressed (the fix popover's link or Remove objects' Preview). */
+  export function showPatchStep(key: string, point?: { x: number; y: number } | null): void {
+    if (point && selectedMedia?.width && selectedMedia?.height) {
+      const region = placeRegion(point, {
+        width: selectedMedia.width,
+        height: selectedMedia.height,
+      });
+      patchPositions = { ...patchPositions, [selectedMedia.id]: region };
+      patchMoved(selectedMedia.id, region);
+    }
     patchPicked = key;
-    showPatch();
+    showPatch(Boolean(point));
   }
 
   function togglePatch(): void {
@@ -2350,11 +2360,13 @@
             onDone={onPaintDone}
             onInvert={paintTarget.kind === 'area' ? invertArea : undefined}
             canInvert={invertedArea !== null}
+            onPreview={paintTarget.kind === 'remove' ? onRemovePreview : undefined}
+            previewBlocked={removePreviewBlocked}
             name={targetName(paintTarget)}
             tip={paintTarget.kind === 'repair'
               ? repairTip(repairModel, repairModelMissing)
               : paintTarget.kind === 'remove'
-                ? removeTip(removeModelMissing)
+                ? removeTip(removeModelMissing, Boolean(onRemovePreview))
                 : areaTip(paintTarget.label)}
           >
             {#if paintTarget.kind === 'repair' && findOffered}

@@ -666,8 +666,11 @@ export interface PatchStep {
   width: number;
   height: number;
   seconds: number;
-  /** The engine's reason for a skipped step. */
+  /** The engine's reason for a skipped step, or a completion note. */
   note: string;
+  /** Fill windows finished and in all while running. */
+  done?: number;
+  total?: number;
 }
 
 /** A reason code and its values; the window turns it into words (docs/design/autopilot.md, 8.3). */

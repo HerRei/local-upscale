@@ -6745,7 +6745,7 @@ pub(crate) const REMOVE_STEP: &str = "remove";
 pub(crate) const REMOVE_BUNDLE_TASK: &str = "remove";
 pub(crate) const REMOVE_GENERATIVE_FEATURE: &str = "image_remove_objects_generative";
 /// The catalog's inpainting model (MI-GAN), which a GAN removal stage names.
-const INPAINT_MODEL_ID: &str = "migan";
+pub(crate) const INPAINT_MODEL_ID: &str = "migan";
 
 /// The model a Remove objects stage carries, by its `remove_method`.
 #[derive(Debug, PartialEq, Eq)]
@@ -7853,16 +7853,22 @@ pub(crate) fn patch_plan(
     // A step that needs paint gets the photo's mask, as the photo's job would.
     let input = input_for_photo(state, &input, media, true)?;
     let mut missing = Vec::new();
-    // The patch never runs Remove objects (the worker notes it as skipped and the stages after
-    // it still run), so its fill model is not resolved: a missing one must not stop the
-    // stages after it, and a method this engine cannot run is not an error here.
-    let mut resolving = input.clone();
-    for selection in &mut resolving.step_stages {
-        if selection.step == REMOVE_STEP {
-            selection.mask_path = None;
+    let has_patch_remove = lock(&state.engine)?
+        .as_ref()
+        .is_some_and(|engine| engine.features.iter().any(|f| f == "patch_remove"));
+    let selection = if has_patch_remove {
+        resolve_model_selection_with(state, &input, Some(&mut missing))?
+    } else {
+        // Old engines without `patch_remove` skip Remove objects in the worker, so its fill
+        // model is not resolved here.
+        let mut resolving = input.clone();
+        for selection in &mut resolving.step_stages {
+            if selection.step == REMOVE_STEP {
+                selection.mask_path = None;
+            }
         }
-    }
-    let selection = resolve_model_selection_with(state, &resolving, Some(&mut missing))?;
+        resolve_model_selection_with(state, &resolving, Some(&mut missing))?
+    };
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     let ModelSelection::Image {
         model_id,

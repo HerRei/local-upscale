@@ -10,6 +10,7 @@ import {
   MAX_STROKES,
   paintKey,
   paintMarks,
+  lastPaintCentre,
   removeTip,
   repairTip,
   targetName,
@@ -150,6 +151,25 @@ describe('paint targets', () => {
       'Paint over everything that should go, a little beyond its edge and including its shadow. When you start, LocalSR fills each painted place from what is around it, before the other fixes and the upscale. Automatic fills thin things such as cables from the photo itself and thicker ones with a model. A large object in front of a detailed background can come out blurred or invented: look at the result. Zoom in with the wheel; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own paint, and a photo without paint is left as it is.',
     );
     expect(removeTip('28 MB')).toMatch(/ The first start downloads 28 MB\.$/);
+  });
+
+  it('the tip names Preview only when offered', () => {
+    expect(removeTip('', false)).not.toContain('Preview');
+    expect(removeTip('', true)).toContain(
+      'look at the result. Preview ends painting and shows the fill on a square of the photo. Zoom in with the wheel',
+    );
+  });
+
+  it('the centre is the middle of the last paint stroke and ignores erase strokes', () => {
+    expect(lastPaintCentre([])).toBeNull();
+    expect(lastPaintCentre([stroke('erase', [100, 100, 200, 200])])).toBeNull();
+    expect(
+      lastPaintCentre([
+        stroke('paint', [10, 10]),
+        stroke('paint', [100, 200, 300, 260, 220, 400]),
+        stroke('erase', [900, 900, 1000, 1000]),
+      ]),
+    ).toEqual({ x: 200, y: 300 });
   });
 });
 

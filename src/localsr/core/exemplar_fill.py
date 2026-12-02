@@ -238,12 +238,17 @@ def _patchmatch(
         check_cancelled()
         forward = iteration % 2 == 0
         step = 1 if forward else -1
-        for line in rows if forward else rows[::-1]:
+        for line_index, line in enumerate(rows if forward else rows[::-1]):
+            if line_index % 16 == 15:
+                check_cancelled()
             improve(line, step, 0)
-        for line in columns if forward else columns[::-1]:
+        for line_index, line in enumerate(columns if forward else columns[::-1]):
+            if line_index % 16 == 15:
+                check_cancelled()
             improve(line, 0, step)
         reach = radius
         while reach >= 1:
+            check_cancelled()
             cy = np.clip(sy + rng.integers(-reach, reach + 1, size=len(sy)), 0, height - 1)
             cx = np.clip(sx + rng.integers(-reach, reach + 1, size=len(sx)), 0, width - 1)
             members = np.flatnonzero(valid[cy, cx])
@@ -275,6 +280,7 @@ def _vote(
     sx: np.ndarray,
     weights: np.ndarray,
     best: bool = False,
+    check_cancelled: Callable[[], None] = lambda: None,
 ) -> np.ndarray:
     """Every hole pixel as the weighted mean of what the matched patches put there, or with
     ``best`` what the patch of the largest weight puts there."""
@@ -285,6 +291,7 @@ def _vote(
         flat_out = out.reshape(-1, channels)
         flat_in = picture.reshape(-1, channels)
         for dy in range(-RADIUS, RADIUS + 1):
+            check_cancelled()
             for dx in range(-RADIUS, RADIUS + 1):
                 py, px = ty + dy, tx + dx
                 inside = (py >= 0) & (py < height) & (px >= 0) & (px < width)
@@ -301,6 +308,7 @@ def _vote(
     totals = np.zeros(height * width, dtype=np.float64)
     flat = picture.reshape(-1, channels)
     for dy in range(-RADIUS, RADIUS + 1):
+        check_cancelled()
         for dx in range(-RADIUS, RADIUS + 1):
             py, px = ty + dy, tx + dx
             inside = (py >= 0) & (py < height) & (px >= 0) & (px < width)
@@ -466,7 +474,14 @@ def exemplar_fill(
             distances = search.distance(search.index(ty, tx), search.index(sy, sx))
             confidence = _confidence(level.hole)
             estimate = _vote(
-                estimate, level.hole, ty, tx, sy, sx, _weights(distances, confidence, ty, tx)
+                estimate,
+                level.hole,
+                ty,
+                tx,
+                sy,
+                sx,
+                _weights(distances, confidence, ty, tx),
+                check_cancelled=check_cancelled,
             )
         if depth == len(levels) - 1 and matches is None:
             estimate = np.where(level.hole[..., None], estimate, level.picture).astype(np.float32)
@@ -498,6 +513,7 @@ def exemplar_fill(
                 sx,
                 _weights(distances, confidence, ty, tx),
                 best=VOTE == "best" or (VOTE == "best_final" and _ == rounds - 1 and depth == 0),
+                check_cancelled=check_cancelled,
             )
         owner = np.full((height, width), -1, dtype=np.int64)
         owner[ty, tx] = np.arange(len(ty))

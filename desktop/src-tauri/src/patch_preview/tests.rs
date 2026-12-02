@@ -1543,3 +1543,230 @@ fn a_stale_answer_makes_the_host_forget_the_tiles_and_wait_for_the_click() {
     apply_message(&harness.state, &done).unwrap();
     assert_eq!(harness.patch("a").state, "ready");
 }
+
+mod remove {
+    use super::*;
+    use crate::repair_mask::{RepairStroke, StrokeMode};
+
+    fn dot(x: f64, y: f64) -> RepairStroke {
+        RepairStroke {
+            mode: StrokeMode::Paint,
+            size: 60.0,
+            points: vec![x, y],
+        }
+    }
+
+    fn painted(harness: &Harness, strokes: &[RepairStroke]) {
+        crate::commands::set_step_strokes_checked(&harness.state, "media", "remove", strokes)
+            .unwrap();
+    }
+
+    fn with_remove(mut input: StartBatchInput, method: &str) -> StartBatchInput {
+        input.step_stages = vec![StepStageSelection {
+            step: "remove".into(),
+            model_id: None,
+            params: Some(serde_json::from_value(json!({ "remove_method": method })).unwrap()),
+            mask_path: None,
+        }];
+        input
+    }
+
+    fn remove_harness(with_migan: bool) -> Harness {
+        let harness = Harness::new();
+        lock(&harness.state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .extend([
+                "image_remove_objects".into(),
+                "image_remove_objects_model".into(),
+                "patch_remove".into(),
+            ]);
+        if with_migan {
+            let model = harness._directory.path().join("migan.onnx");
+            std::fs::write(&model, "migan").unwrap();
+            for item in &mut lock(&harness.state.catalog).unwrap().models {
+                if item.model_id == "migan" {
+                    item.installed = true;
+                    item.installed_path = Some(model.to_string_lossy().into_owned());
+                }
+            }
+        }
+        harness
+    }
+
+    #[test]
+    fn remove_uses_the_rev_mask_and_waits_for_first_click_then_separates_methods() {
+        let harness = remove_harness(true);
+        measured(&harness, 1.0, 1.0);
+        painted(&harness, &[dot(200.0, 200.0), dot(1500.0, 200.0)]);
+        let ask_at = |x: u32, y: u32, method: &str, force: bool| {
+            let mut ask = harness.ask("a", with_remove(input(), method));
+            ask.region = PatchRegion {
+                x,
+                y,
+                width: 384,
+                height: 384,
+            };
+            ask.force = force;
+            request_checked(&harness.state, ask).unwrap();
+            harness.patch("a")
+        };
+
+        // Untimed classic waits for its first click with 0 estimate.
+        let untimed = ask_at(100, 100, "classic", false);
+        assert_eq!(
+            (untimed.state.as_str(), untimed.estimate_seconds),
+            ("stale", 0.0)
+        );
+        // Update preview runs it with remove_rev mask file and may_run_remove=true.
+        assert_eq!(ask_at(100, 100, "classic", true).state, "running");
+        let req = harness.messages().pop().unwrap();
+        assert_eq!(req["data"]["may_run_remove"], true);
+        assert!(req["data"]["stages"][0]["mask_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("paint-media-remove-1.png"));
+
+        // Progress done/total updates on running and resets on done.
+        let patch_id = lock(&harness.state.patch).unwrap().a.patch_id.clone();
+        apply_message(
+            &harness.state,
+            &WorkerEnvelope {
+                message_type: "patch_stage".into(),
+                data: json!({
+                    "patch_id": patch_id, "stage_index": 0, "stage_count": 3,
+                    "state": "running", "done": 2, "total": 5,
+                }),
+            },
+        )
+        .unwrap();
+        let running_step = &harness.patch("a").steps[0];
+        assert_eq!(
+            (
+                running_step.state.as_str(),
+                running_step.done,
+                running_step.total
+            ),
+            ("running", 2, 5)
+        );
+
+        // Slow classic (8s) is recorded under remove:classic.
+        harness.stage_done("a", 0, false, 8.0);
+        assert_eq!(
+            lock(&harness.state.database)
+                .unwrap()
+                .patch_seconds("remove:classic", "cpu")
+                .unwrap(),
+            Some(8.0)
+        );
+        assert_eq!(
+            (
+                harness.patch("a").steps[0].done,
+                harness.patch("a").steps[0].total
+            ),
+            (0, 0)
+        );
+
+        // Moving inside the already-filled object runs by itself with may_run_remove=false.
+        let inside = ask_at(120, 120, "classic", false);
+        assert_eq!(inside.state, "running");
+        assert_eq!(
+            harness.messages().pop().unwrap()["data"]["may_run_remove"],
+            false
+        );
+        harness.stage_done("a", 0, true, 0.02);
+
+        // Moving to the second, unfilled object waits with estimate 8 + 1 + 1 = 10 s.
+        let second = ask_at(1400, 100, "classic", false);
+        assert_eq!(
+            (second.state.as_str(), second.estimate_seconds),
+            ("stale", 10.0)
+        );
+
+        // Switching to GAN is kept apart (remove:gan is untimed), so it waits with 0.0.
+        let gan = ask_at(100, 100, "gan", false);
+        assert_eq!((gan.state.as_str(), gan.estimate_seconds), ("stale", 0.0));
+        assert_eq!(ask_at(100, 100, "gan", true).state, "running");
+        harness.stage_done("a", 0, false, 2.0);
+        assert_eq!(
+            lock(&harness.state.database)
+                .unwrap()
+                .patch_seconds("remove:gan", "cpu")
+                .unwrap(),
+            Some(2.0)
+        );
+        // Fast GAN (2 + 1 + 1 = 4 <= 5s) runs by itself on the second object.
+        let gan_fast = ask_at(1400, 100, "gan", false);
+        assert_eq!(gan_fast.state, "running");
+        assert_eq!(
+            harness.messages().pop().unwrap()["data"]["may_run_remove"],
+            true
+        );
+
+        // New paint (remove_rev=2) invalidates the step and sends paint-media-remove-2.png.
+        painted(
+            &harness,
+            &[dot(200.0, 200.0), dot(1500.0, 200.0), dot(900.0, 200.0)],
+        );
+        assert_eq!(ask_at(100, 100, "gan", false).state, "running");
+        let req2 = harness.messages().pop().unwrap();
+        assert!(req2["data"]["stages"][0]["mask_path"]
+            .as_str()
+            .unwrap()
+            .ends_with("paint-media-remove-2.png"));
+    }
+
+    #[test]
+    fn remove_missing_migan_marks_step_missing_and_note_does_not_poison_timing() {
+        let harness = remove_harness(false);
+        measured(&harness, 1.0, 1.0);
+        painted(&harness, &[dot(200.0, 200.0)]);
+        request_checked(
+            &harness.state,
+            harness.ask("a", with_remove(input(), "auto")),
+        )
+        .unwrap();
+        let step = &harness.patch("a").steps[0];
+        assert_eq!(
+            (step.state.as_str(), step.model_id.as_str()),
+            ("missing", "migan")
+        );
+
+        // Classic on a square with no paint runs immediately and note does not record 0s timing.
+        let mut far = harness.ask("a", with_remove(input(), "classic"));
+        far.region = PatchRegion {
+            x: 1500,
+            y: 1000,
+            width: 384,
+            height: 384,
+        };
+        request_checked(&harness.state, far).unwrap();
+        assert_eq!(harness.patch("a").state, "running");
+        let patch_id = lock(&harness.state.patch).unwrap().a.patch_id.clone();
+        apply_message(
+            &harness.state,
+            &WorkerEnvelope {
+                message_type: "patch_stage".into(),
+                data: json!({
+                    "patch_id": patch_id, "stage_index": 0, "stage_count": 3,
+                    "state": "done",
+                    "png_base64": base64::engine::general_purpose::STANDARD.encode("\u{89}PNG0"),
+                    "width": 1, "height": 1,
+                    "elapsed_seconds": 0.001, "cached": false,
+                    "note": "No paint in this square.",
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(harness.patch("a").steps[0].note, "No paint in this square.");
+        assert_eq!(
+            lock(&harness.state.database)
+                .unwrap()
+                .patch_seconds("remove:classic", "cpu")
+                .unwrap(),
+            None
+        );
+    }
+}

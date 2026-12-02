@@ -1007,6 +1007,10 @@ pub struct PatchStep {
     pub seconds: f64,
     /// The engine's reason for a skipped step.
     pub note: String,
+    #[serde(default)]
+    pub done: u32,
+    #[serde(default)]
+    pub total: u32,
 }
 
 /// One preview patch variant.
