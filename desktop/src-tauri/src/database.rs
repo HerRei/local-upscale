@@ -66,6 +66,7 @@ pub struct RunJob {
     pub status: String,
     pub progress: f64,
     pub output_path: String,
+    pub output_sha256: String,
     pub error: String,
     /// The job was stopped and kept its finished part (`partial_json`).
     pub partial: bool,
@@ -261,6 +262,17 @@ impl Database {
         if !has_scratch_identity {
             connection.execute(
                 "ALTER TABLE jobs ADD COLUMN scratch_identity_json TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let has_output_sha256: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='output_sha256')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_output_sha256 {
+            connection.execute(
+                "ALTER TABLE jobs ADD COLUMN output_sha256 TEXT NOT NULL DEFAULT ''",
                 [],
             )?;
         }
@@ -663,7 +675,7 @@ impl Database {
     /// The jobs with `ids`, by id (a launch's report, `run_report::RunJobs`).
     pub fn jobs_by_id(&self, ids: &[String]) -> AppResult<HashMap<String, RunJob>> {
         let mut statement = self.connection.prepare(
-            "SELECT status, progress, output_path, error, partial_json != '' FROM jobs WHERE id = ?1",
+            "SELECT status, progress, output_path, output_sha256, error, partial_json != '' FROM jobs WHERE id = ?1",
         )?;
         let mut jobs = HashMap::new();
         for id in ids {
@@ -672,8 +684,9 @@ impl Database {
                     status: row.get(0)?,
                     progress: row.get(1)?,
                     output_path: row.get(2)?,
-                    error: row.get(3)?,
-                    partial: row.get(4)?,
+                    output_sha256: row.get(3)?,
+                    error: row.get(4)?,
+                    partial: row.get(5)?,
                 })
             });
             match job {
@@ -1317,6 +1330,20 @@ impl Database {
             self.connection.execute(
                 "UPDATE jobs SET elapsed_seconds=?2 WHERE id=?1 AND status='completed'",
                 params![id, seconds],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn record_output_sha256(&self, id: &str, sha256: &str) -> AppResult<()> {
+        if sha256.len() == 64
+            && sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            self.connection.execute(
+                "UPDATE jobs SET output_sha256=?2 WHERE id=?1 AND status='completed'",
+                params![id, sha256],
             )?;
         }
         Ok(())

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import errno
+import hashlib
 import os
 import secrets
 import stat
@@ -11,6 +12,7 @@ import struct
 import sys
 import tempfile
 import threading
+from contextlib import contextmanager
 from pathlib import Path, PureWindowsPath
 
 
@@ -158,6 +160,14 @@ def _win_nt_helpers():
         wintypes.DWORD,
     ]
     kernel32.SetFileInformationByHandle.restype = wintypes.BOOL
+    kernel32.ReadFile.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel32.ReadFile.restype = wintypes.BOOL
     ntdll.NtCreateFile.argtypes = [
         ctypes.POINTER(wintypes.HANDLE),
         wintypes.ULONG,
@@ -269,10 +279,11 @@ def _win_nt_create_relative(
     encoded = leaf.encode("utf-16-le")
     buf = ctypes.create_string_buffer(encoded, len(encoded))
     uname = UNICODE_STRING(len(encoded), len(encoded), ctypes.addressof(buf))
+    uname_ptr = ctypes.pointer(uname)
     obj_attr = OBJECT_ATTRIBUTES(
         ctypes.sizeof(OBJECT_ATTRIBUTES),
         parent_handle,
-        ctypes.byref(uname),
+        uname_ptr,
         0x0000_0040,  # OBJ_CASE_INSENSITIVE
         None,
         None,
@@ -379,9 +390,11 @@ def _open_verified_windows_dir(
         raise
 
 
-def open_verified_source_bytes(path: str | os.PathLike, expected_identity: dict[str, int]) -> bytes:
-    """Open `path` without following symlinks/junctions, prove its live handle matches
-    `expected_identity` and is a plain single-link regular file, and return its exact bytes."""
+@contextmanager
+def open_verified_source_file(path: str | os.PathLike, expected_identity: dict[str, int]):
+    """Context manager yielding a live read-only binary stream over `path` without following
+    symlinks/junctions or blocking on a FIFO, after proving its open handle matches
+    `expected_identity` and is a plain single-link regular file."""
     source = Path(path)
     name = source.name
     if not name or "/" in name or "\\" in name or name in (".", ".."):
@@ -390,14 +403,20 @@ def open_verified_source_bytes(path: str | os.PathLike, expected_identity: dict[
         parent_fd = _open_verified_posix_dir(source.parent)
         fd: int | None = None
         try:
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            flags = (
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_CLOEXEC", 0)
+                | getattr(os, "O_NONBLOCK", 0)
+            )
             fd = os.open(name, flags, dir_fd=parent_fd)
             st = _check_posix_identity(fd, expected_identity, "Source photo")
             if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
                 raise PermissionError("Source photo is not a plain single-link regular file.")
             with os.fdopen(fd, "rb") as handle:
                 fd = None
-                return handle.read()
+                yield handle
+                return
         finally:
             if fd is not None:
                 os.close(fd)
@@ -452,12 +471,21 @@ def open_verified_source_bytes(path: str | os.PathLike, expected_identity: dict[
             crt_fd = msvcrt.open_osfhandle(int(file_handle.value), os.O_RDONLY | os.O_BINARY)
             file_handle = None
             with os.fdopen(crt_fd, "rb") as handle:
-                return handle.read()
+                yield handle
+                return
         finally:
             if file_handle is not None:
                 kernel32.CloseHandle(file_handle)
             kernel32.CloseHandle(parent_handle)
-    return source.read_bytes()
+    with open(source, "rb") as handle:
+        yield handle
+
+
+def open_verified_source_bytes(path: str | os.PathLike, expected_identity: dict[str, int]) -> bytes:
+    """Open `path` without following symlinks/junctions, prove its live handle matches
+    `expected_identity` and is a plain single-link regular file, and return its exact bytes."""
+    with open_verified_source_file(path, expected_identity) as handle:
+        return handle.read()
 
 
 def file_identity_of_open_file(file_obj) -> dict[str, int] | None:
@@ -609,7 +637,7 @@ def open_owned_temporary_verified(
     folder = Path(directory)
     if expected_dir_identity is None:
         tmp_path = owned_temporary(folder, phase)
-        return tmp_path, open(tmp_path, mode)
+        return tmp_path, open(tmp_path, "w+b" if mode == "w+b" else "wb")
     name = f".localsr-{phase}-{secrets.token_hex(8)}.tmp"
     if os.name == "posix":
         dir_fd = _open_verified_posix_dir(folder)
@@ -680,7 +708,7 @@ def open_owned_temporary_verified(
                 kernel32.CloseHandle(file_handle)
             kernel32.CloseHandle(dir_handle)
     tmp_path = owned_temporary(folder, phase)
-    return tmp_path, open(tmp_path, mode)
+    return tmp_path, open(tmp_path, "w+b" if mode == "w+b" else "wb")
 
 
 def _posix_try_rename_noreplace(
@@ -718,16 +746,68 @@ def _posix_unlink_if_identity(dir_fd: int, name: str, expected_dev: int, expecte
         pass
 
 
+def _posix_hash_fd(fd: int) -> str:
+    hasher = hashlib.sha256()
+    os.lseek(fd, 0, os.SEEK_SET)
+    while chunk := os.read(fd, 1 << 20):
+        hasher.update(chunk)
+    os.lseek(fd, 0, os.SEEK_SET)
+    return hasher.hexdigest()
+
+
+def _posix_verify_published_entry(
+    dst_dir_fd: int, dst_name: str, expected_dev: int, expected_ino: int
+) -> None:
+    """Open the published destination entry without following symlinks or blocking on a FIFO and
+    prove it is a plain regular file with the exact expected `(dev, ino)`."""
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
+    dst_fd = os.open(dst_name, flags, dir_fd=dst_dir_fd)
+    try:
+        dst_st = os.fstat(dst_fd)
+        if (
+            not stat.S_ISREG(dst_st.st_mode)
+            or dst_st.st_dev != expected_dev
+            or dst_st.st_ino != expected_ino
+        ):
+            raise PermissionError("Temporary output file was replaced during publication.")
+    finally:
+        os.close(dst_fd)
+
+
+def _posix_try_link_open_fd(src_fd: int, dst_dir_fd: int, dst_name: str, destination: Path) -> bool:
+    """On Linux, link directly from the verified open descriptor via `/proc/self/fd/<fd>` so no
+    staging directory entry name is re-resolved during publication."""
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        os.link(
+            f"/proc/self/fd/{src_fd}",
+            dst_name,
+            dst_dir_fd=dst_dir_fd,
+            follow_symlinks=True,
+        )
+        return True
+    except FileExistsError:
+        raise OutputExistsError(destination) from None
+    except OSError:
+        return False
+
+
 def _publish_posix_anchored(
     temporary: Path,
     destination: Path,
     expected_dir_identity: dict[str, int],
     expected_scratch_dir_identity: dict[str, int] | None = None,
     expected_staged_file_identity: dict[str, int] | None = None,
-) -> None:
+) -> str:
     """Publish `temporary` into `destination.parent` using verified `dir_fd` handles only,
     verifying the staging file identity and setting its mode via `fchmod` on the open fd before
-    linking/renaming, and never replacing or unlinking a foreign entry at `destination.name`."""
+    linking/renaming, verifying the published entry on every path, and returning its SHA-256."""
     dst_dir_fd = _open_verified_posix_dir(destination.parent)
     src_dir_fd: int | None = None
     src_fd: int | None = None
@@ -742,9 +822,15 @@ def _publish_posix_anchored(
         if not src_name or not dst_name or "/" in dst_name or dst_name in (".", ".."):
             raise ValueError("Invalid output filename.")
 
-        # Open and pin the staged source file relative to `src_dir_fd` before any mode change or
-        # publication; keeping `src_fd` open guarantees its (dev, ino) cannot be recycled.
-        src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+        # Open and pin the staged source file relative to `src_dir_fd` with O_NONBLOCK so a
+        # substituted FIFO cannot stall the worker; keeping `src_fd` open guarantees its (dev, ino)
+        # cannot be recycled.
+        src_flags = (
+            os.O_RDONLY
+            | getattr(os, "O_NOFOLLOW", 0)
+            | getattr(os, "O_CLOEXEC", 0)
+            | getattr(os, "O_NONBLOCK", 0)
+        )
         src_fd = os.open(src_name, src_flags, dir_fd=src_dir_fd)
         src_st = os.fstat(src_fd)
         if not stat.S_ISREG(src_st.st_mode) or src_st.st_nlink != 1:
@@ -752,18 +838,65 @@ def _publish_posix_anchored(
         if expected_staged_file_identity is not None:
             _check_posix_identity(src_fd, expected_staged_file_identity, "Temporary output file")
         _fchmod_new_file_mode(src_fd)
+        digest = _posix_hash_fd(src_fd)
+
+        # Path 1: On Linux, link directly from the verified open `src_fd` without touching `src_name`.
+        if _posix_try_link_open_fd(src_fd, dst_dir_fd, dst_name, destination):
+            _posix_verify_published_entry(dst_dir_fd, dst_name, src_st.st_dev, src_st.st_ino)
+            _posix_unlink_if_identity(src_dir_fd, src_name, src_st.st_dev, src_st.st_ino)
+            return digest
 
         try:
             os.link(src_name, dst_name, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
         except FileExistsError:
             raise OutputExistsError(destination) from None
         except OSError:
-            # Fallback 1: handle-relative atomic no-replace rename (`renameat2` / `renameatx_np`).
+            # Fallback 1: handle-relative atomic no-replace rename (`renameat2` / `renameatx_np`),
+            # followed by strict identity verification of the published entry.
             if _posix_try_rename_noreplace(src_dir_fd, src_name, dst_dir_fd, dst_name, destination):
-                return
-            # Fallback 2a (cross-device / EXDEV): stage into a hidden sibling inside `dst_dir_fd`
+                _posix_verify_published_entry(dst_dir_fd, dst_name, src_st.st_dev, src_st.st_ino)
+                return digest
+
+            # Fallback 2a (Linux O_TMPFILE cross-device): stage into an unnamed inode inside
+            # `dst_dir_fd` so no directory entry can be swapped before publication.
+            o_tmpfile = getattr(os, "O_TMPFILE", 0)
+            if sys.platform.startswith("linux") and o_tmpfile:
+                tmp_fd: int | None = None
+                try:
+                    tmp_fd = os.open(
+                        ".",
+                        os.O_WRONLY | o_tmpfile | getattr(os, "O_CLOEXEC", 0),
+                        0o600,
+                        dir_fd=dst_dir_fd,
+                    )
+                    tmp_st = os.fstat(tmp_fd)
+                    os.lseek(src_fd, 0, os.SEEK_SET)
+                    while chunk := os.read(src_fd, 1 << 20):
+                        view = memoryview(chunk)
+                        while view:
+                            written = os.write(tmp_fd, view)
+                            view = view[written:]
+                    os.fsync(tmp_fd)
+                    _fchmod_new_file_mode(tmp_fd)
+                    if _posix_try_link_open_fd(tmp_fd, dst_dir_fd, dst_name, destination):
+                        _posix_verify_published_entry(
+                            dst_dir_fd, dst_name, tmp_st.st_dev, tmp_st.st_ino
+                        )
+                        _posix_unlink_if_identity(
+                            src_dir_fd, src_name, src_st.st_dev, src_st.st_ino
+                        )
+                        return digest
+                except OutputExistsError:
+                    raise
+                except OSError:
+                    pass
+                finally:
+                    if tmp_fd is not None:
+                        os.close(tmp_fd)
+
+            # Fallback 2b (cross-device / EXDEV): stage into a hidden sibling inside `dst_dir_fd`
             # strictly from the already-open verified `src_fd`, then link or no-replace rename
-            # inside `dst_dir_fd` so partial bytes are never exposed at `dst_name`.
+            # inside `dst_dir_fd` and verify the published entry matches `stage_st`.
             stage_name = f".localsr-stage-{secrets.token_hex(8)}.tmp"
             stage_flags = (
                 os.O_WRONLY
@@ -784,32 +917,33 @@ def _publish_posix_anchored(
                         view = view[written:]
                 os.fsync(stage_fd)
                 _fchmod_new_file_mode(stage_fd)
-                try:
-                    os.link(stage_name, dst_name, src_dir_fd=dst_dir_fd, dst_dir_fd=dst_dir_fd)
+                if _posix_try_link_open_fd(stage_fd, dst_dir_fd, dst_name, destination):
                     staged_published = True
-                except FileExistsError:
-                    raise OutputExistsError(destination) from None
-                except OSError:
-                    if _posix_try_rename_noreplace(
-                        dst_dir_fd, stage_name, dst_dir_fd, dst_name, destination
-                    ):
-                        staged_published = True
-            finally:
-                if not staged_published:
-                    _posix_unlink_if_identity(
-                        dst_dir_fd, stage_name, stage_st.st_dev, stage_st.st_ino
-                    )
                 else:
-                    _posix_unlink_if_identity(
-                        dst_dir_fd, stage_name, stage_st.st_dev, stage_st.st_ino
+                    try:
+                        os.link(stage_name, dst_name, src_dir_fd=dst_dir_fd, dst_dir_fd=dst_dir_fd)
+                        staged_published = True
+                    except FileExistsError:
+                        raise OutputExistsError(destination) from None
+                    except OSError:
+                        if _posix_try_rename_noreplace(
+                            dst_dir_fd, stage_name, dst_dir_fd, dst_name, destination
+                        ):
+                            staged_published = True
+                if staged_published:
+                    _posix_verify_published_entry(
+                        dst_dir_fd, dst_name, stage_st.st_dev, stage_st.st_ino
                     )
+            finally:
+                _posix_unlink_if_identity(dst_dir_fd, stage_name, stage_st.st_dev, stage_st.st_ino)
                 os.close(stage_fd)
             if staged_published:
                 _posix_unlink_if_identity(src_dir_fd, src_name, src_st.st_dev, src_st.st_ino)
-                return
-            # Fallback 2b (filesystem supporting neither link nor RENAME_NOREPLACE inside
+                return digest
+
+            # Fallback 2c (filesystem supporting neither link nor RENAME_NOREPLACE inside
             # `dst_dir_fd`): create `dst_name` exclusively and copy strictly from verified `src_fd`,
-            # only unlinking `dst_name` on error if its identity still matches our exclusive claim.
+            # verifying `dst_name` matches our exclusive claim before returning.
             claim_flags = (
                 os.O_WRONLY
                 | os.O_CREAT
@@ -830,17 +964,20 @@ def _publish_posix_anchored(
                         written = os.write(claim_fd, view)
                         view = view[written:]
                 os.fsync(claim_fd)
+                _posix_verify_published_entry(
+                    dst_dir_fd, dst_name, claim_st.st_dev, claim_st.st_ino
+                )
             except BaseException:
                 _posix_unlink_if_identity(dst_dir_fd, dst_name, claim_st.st_dev, claim_st.st_ino)
                 os.close(claim_fd)
                 raise
             os.close(claim_fd)
             _posix_unlink_if_identity(src_dir_fd, src_name, src_st.st_dev, src_st.st_ino)
-            return
-        dst_st = os.stat(dst_name, dir_fd=dst_dir_fd, follow_symlinks=False)
-        if dst_st.st_dev != src_st.st_dev or dst_st.st_ino != src_st.st_ino:
-            raise PermissionError("Temporary output file was replaced during publication.")
+            return digest
+
+        _posix_verify_published_entry(dst_dir_fd, dst_name, src_st.st_dev, src_st.st_ino)
         _posix_unlink_if_identity(src_dir_fd, src_name, src_st.st_dev, src_st.st_ino)
+        return digest
     finally:
         if src_fd is not None:
             os.close(src_fd)
@@ -849,17 +986,32 @@ def _publish_posix_anchored(
         os.close(dst_dir_fd)
 
 
+def _win_hash_handle(handle, kernel32, wintypes) -> str:
+    hasher = hashlib.sha256()
+    buf_size = 1 << 20
+    buf = ctypes.create_string_buffer(buf_size)
+    read_bytes = wintypes.DWORD(0)
+    while True:
+        if not kernel32.ReadFile(handle, buf, buf_size, ctypes.byref(read_bytes), None):
+            raise OSError("Could not read staged output handle for SHA-256 verification.")
+        if read_bytes.value == 0:
+            break
+        hasher.update(memoryview(buf)[: read_bytes.value])
+    return hasher.hexdigest()
+
+
 def _publish_windows_anchored(
     temporary: Path,
     destination: Path,
     expected_dir_identity: dict[str, int],
     expected_scratch_dir_identity: dict[str, int] | None = None,
     expected_staged_file_identity: dict[str, int] | None = None,
-) -> None:
+) -> str:
     """Publish `temporary` into `destination.parent` strictly through OPEN verified Windows
-    directory handles via `NtSetInformationFile(FileRenameInformation, ReplaceIfExists=False)`."""
+    directory handles via `NtSetInformationFile(FileRenameInformation, ReplaceIfExists=False)`,
+    returning the SHA-256 hex digest computed directly from the verified open handle."""
     (
-        _wintypes,
+        wintypes,
         kernel32,
         ntdll,
         BY_HANDLE_FILE_INFORMATION,
@@ -870,8 +1022,8 @@ def _publish_windows_anchored(
     FILE_ATTRIBUTE_DIRECTORY = 0x10
     FILE_ATTRIBUTE_NORMAL = 0x80
     FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+    FILE_GENERIC_READ = 0x0012_0089
     DELETE = 0x0001_0000
-    FILE_READ_ATTRIBUTES = 0x0080
     SYNCHRONIZE = 0x0010_0000
     FILE_SHARE_ALL = 0x7
     FILE_OPEN = 0x1
@@ -906,7 +1058,7 @@ def _publish_windows_anchored(
         status, src_file_handle = _win_nt_create_relative(
             src_dir_handle,
             src_name,
-            DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_GENERIC_READ | DELETE | SYNCHRONIZE,
             FILE_ATTRIBUTE_NORMAL,
             FILE_SHARE_ALL,
             FILE_OPEN,
@@ -925,6 +1077,7 @@ def _publish_windows_anchored(
             raise PermissionError("Temporary output file is not a plain single-link regular file.")
         if expected_staged_file_identity is not None:
             _win_check_identity(info, expected_staged_file_identity, "Temporary output file")
+        digest = _win_hash_handle(src_file_handle, kernel32, wintypes)
 
         dst_handle_val = (
             dst_dir_handle.value if hasattr(dst_dir_handle, "value") else int(dst_dir_handle)
@@ -945,6 +1098,7 @@ def _publish_windows_anchored(
             raise OSError(
                 f"Handle-anchored Windows output publish failed (NTSTATUS 0x{rename_status & 0xFFFFFFFF:08x})."
             )
+        return digest
     finally:
         if src_file_handle is not None:
             kernel32.CloseHandle(src_file_handle)
@@ -961,36 +1115,34 @@ def publish_output(
     expected_dir_identity: dict[str, int] | None = None,
     expected_scratch_dir_identity: dict[str, int] | None = None,
     expected_staged_file_identity: dict[str, int] | None = None,
-) -> None:
+) -> str | None:
     """Give a finished temporary file its final name, failing if that name is taken.
 
     When ``expected_dir_identity`` is provided (plugin launch outputs), verifies the
-    destination, scratch, and staged file identities without following links and publishes
-    strictly through OPEN verified directory handles on both POSIX and Windows so an ancestor
-    or staging swap cannot redirect or overwrite anything.
+    destination, scratch, and staged file identities without following links, publishes
+    strictly through OPEN verified directory handles on both POSIX and Windows, and returns
+    the lowercase SHA-256 hex digest computed directly from the verified open handle.
     """
     temporary, destination = Path(temporary), Path(destination)
     if cancel_event is not None and cancel_event.is_set():
         raise InterruptedError("Cancelled before the output was saved.")
     if expected_dir_identity is not None:
         if os.name == "posix":
-            _publish_posix_anchored(
+            return _publish_posix_anchored(
                 temporary,
                 destination,
                 expected_dir_identity,
                 expected_scratch_dir_identity=expected_scratch_dir_identity,
                 expected_staged_file_identity=expected_staged_file_identity,
             )
-            return
         if sys.platform == "win32":
-            _publish_windows_anchored(
+            return _publish_windows_anchored(
                 temporary,
                 destination,
                 expected_dir_identity,
                 expected_scratch_dir_identity=expected_scratch_dir_identity,
                 expected_staged_file_identity=expected_staged_file_identity,
             )
-            return
     _give_new_file_mode(temporary)
     try:
         os.link(temporary, destination)
@@ -999,12 +1151,13 @@ def publish_output(
     except OSError:
         if not _rename_without_replacing(temporary, destination):
             _claim_then_replace(temporary, destination)
-        return
+        return None
     # The callers remove the temporary again if this fails.
     try:
         temporary.unlink()
     except OSError:
         pass
+    return None
 
 
 # os.umask is read by setting it; one read at a time, so two never undo each other.

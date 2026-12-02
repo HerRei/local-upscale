@@ -548,9 +548,13 @@ class JobCompleted:
     partial: bool = False
     finished_tiles: list[list[int]] = field(default_factory=list)
     total_tiles: int = 0
+    output_sha256: str = ""
 
     def to_json(self) -> str:
-        return json.dumps({"type": "job_completed", "data": asdict(self)})
+        data = asdict(self)
+        if not data["output_sha256"]:
+            del data["output_sha256"]
+        return json.dumps({"type": "job_completed", "data": data})
 
 
 @dataclass
@@ -870,9 +874,13 @@ class PatchRequest:
     padding: int = 32
     output_scale: int | None = None
     neural_engine: bool = True
+    expected_source_file_identity: dict[str, int] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "patch_request", "data": asdict(self)})
+        data = asdict(self)
+        if data["expected_source_file_identity"] is None:
+            del data["expected_source_file_identity"]
+        return json.dumps({"type": "patch_request", "data": data})
 
 
 @dataclass

@@ -51,7 +51,7 @@ impl VerifiedDirHandle {
     /// Open or create a local directory component-by-component without following symlinks or
     /// reparse points. If any existing ancestor is a symlink/junction, fails BEFORE creating
     /// any missing descendants.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn open_or_create(path: &Path) -> io::Result<Self> {
         walk_dir(path, true, 0o755)
     }
@@ -282,6 +282,7 @@ impl VerifiedDirHandle {
         }
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
+            let _ = file.set_len(0);
             self.verify_child_regular_file(name, expected_id)?;
             let result = self.unlink_file(name);
             drop(file);
@@ -437,7 +438,8 @@ impl VerifiedDirHandle {
             };
             #[allow(clippy::unnecessary_cast)]
             let nlink = st.st_nlink as u64;
-            if !is_reg || nlink != 1 || live_id != expected_id {
+            let owner_ok = st.st_uid == unsafe { libc::geteuid() };
+            if !is_reg || nlink != 1 || !owner_ok || live_id != expected_id {
                 return Err(Error::new(
                     ErrorKind::PermissionDenied,
                     "target file was replaced or linked",
@@ -661,11 +663,30 @@ impl VerifiedDirHandle {
                     ));
                 }
             }
-            unix_empty_dir_fd(child_fd)?;
-            if unsafe {
+            unix_empty_dir_fd(&child_fd)?;
+            if let Some(expected) = expected_child_id {
+                let check_fd = unsafe {
+                    libc::openat(
+                        self.dir_fd.as_raw_fd(),
+                        c_name.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if check_fd >= 0 {
+                    let check_owned = unsafe { OwnedFd::from_raw_fd(check_fd) };
+                    if unix_identity_of_fd(check_owned.as_raw_fd())? != expected {
+                        return Err(Error::new(
+                            ErrorKind::PermissionDenied,
+                            "scratch directory identity changed before removal",
+                        ));
+                    }
+                }
+            }
+            let rmdir_rc = unsafe {
                 libc::unlinkat(self.dir_fd.as_raw_fd(), c_name.as_ptr(), libc::AT_REMOVEDIR)
-            } != 0
-            {
+            };
+            drop(child_fd);
+            if rmdir_rc != 0 {
                 let err = Error::last_os_error();
                 if err.kind() != ErrorKind::NotFound {
                     return Err(err);
@@ -716,11 +737,12 @@ impl VerifiedDirHandle {
 }
 
 /// Recursively unlink every entry inside `dir_fd` using strictly `openat(O_NOFOLLOW)` +
-/// `unlinkat`, consuming `dir_fd` via `fdopendir` / `closedir`. Never traverses symlinks.
+/// `unlinkat`, duplicating `dir_fd` for `fdopendir` so the caller keeps the directory pinned
+/// open across the whole cleanup. Never traverses symlinks.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn unix_empty_dir_fd(dir_fd: std::os::fd::OwnedFd) -> io::Result<()> {
+fn unix_empty_dir_fd(dir_fd: &std::os::fd::OwnedFd) -> io::Result<()> {
     use std::ffi::CStr;
-    use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     struct DirGuard(*mut libc::DIR);
     impl Drop for DirGuard {
@@ -733,7 +755,10 @@ fn unix_empty_dir_fd(dir_fd: std::os::fd::OwnedFd) -> io::Result<()> {
         }
     }
 
-    let raw_fd = dir_fd.into_raw_fd();
+    let raw_fd = unsafe { libc::dup(dir_fd.as_raw_fd()) };
+    if raw_fd < 0 {
+        return Err(Error::last_os_error());
+    }
     let dirp = unsafe { libc::fdopendir(raw_fd) };
     if dirp.is_null() {
         let err = Error::last_os_error();
@@ -790,8 +815,10 @@ fn unix_empty_dir_fd(dir_fd: std::os::fd::OwnedFd) -> io::Result<()> {
                 return Err(err);
             }
             let sub_owned = unsafe { OwnedFd::from_raw_fd(sub_fd) };
-            unix_empty_dir_fd(sub_owned)?;
-            if unsafe { libc::unlinkat(fd, name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+            unix_empty_dir_fd(&sub_owned)?;
+            let rmdir_rc = unsafe { libc::unlinkat(fd, name.as_ptr(), libc::AT_REMOVEDIR) };
+            drop(sub_owned);
+            if rmdir_rc != 0 {
                 let err = Error::last_os_error();
                 if err.kind() != ErrorKind::NotFound {
                     return Err(err);
@@ -1166,6 +1193,12 @@ mod win {
             cch_file_path: u32,
             dw_flags: u32,
         ) -> u32;
+        fn ReOpenFile(
+            h_original_file: *mut core::ffi::c_void,
+            dw_desired_access: u32,
+            dw_share_mode: u32,
+            dw_flags_and_attributes: u32,
+        ) -> *mut core::ffi::c_void;
     }
 
     #[link(name = "ntdll")]
@@ -1363,7 +1396,19 @@ mod win {
     }
 
     pub(super) fn delete_open_handle(file: &File) -> io::Result<()> {
-        set_delete_on_close(file)
+        let reopened = unsafe {
+            ReOpenFile(
+                file.as_raw_handle(),
+                DELETE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                0,
+            )
+        };
+        if reopened.is_null() || reopened == (-1isize as *mut core::ffi::c_void) {
+            return Err(Error::last_os_error());
+        }
+        let del_file = unsafe { File::from_raw_handle(reopened as RawHandle) };
+        set_delete_on_close(&del_file)
     }
 
     pub(super) fn final_path_of_handle(file: &File) -> io::Result<PathBuf> {
@@ -1504,12 +1549,16 @@ mod win {
         name: &str,
     ) -> io::Result<(File, FileIdentity)> {
         let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        // Omit `DELETE` from the retained writer handle so standard Windows CRT readers (like
+        // Lightroom's `io.open`, which uses `FILE_SHARE_READ | FILE_SHARE_WRITE` without
+        // `FILE_SHARE_DELETE`) can read the live report without a sharing violation; error-path
+        // deletion upgrades this exact open handle via `ReOpenFile(..., DELETE, ...)`.
         let file = nt_create_relative_wide(
             parent,
             &wide,
-            FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE,
             FILE_ATTRIBUTE_NORMAL,
-            FILE_SHARE_READ,
+            FILE_SHARE_READ | FILE_SHARE_DELETE,
             FILE_CREATE,
             FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
         )
@@ -1960,5 +2009,34 @@ mod tests {
             expected_offset
         );
         assert_eq!(std::mem::size_of::<win::FileNamesInfoHeader>(), 12);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_retained_rw_file_allows_crt_read_sharing_and_reopen_delete() {
+        use std::io::{Read, Write};
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let dir = VerifiedDirHandle::open_existing(root.path()).unwrap();
+        let (mut writer, id) = dir.create_new_rw_file("live.localsr-result.json").unwrap();
+        writer.write_all(br#"{"version":1}"#).unwrap();
+        writer.sync_all().unwrap();
+
+        // Simulate Windows CRT `io.open(path, "rb")`: `FILE_SHARE_READ | FILE_SHARE_WRITE` only
+        // (no `FILE_SHARE_DELETE`). Must succeed while `writer` remains open.
+        let mut reader = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(root.path().join("live.localsr-result.json"))
+            .expect("CRT-style reader without FILE_SHARE_DELETE must read live report");
+        let mut text = String::new();
+        reader.read_to_string(&mut text).unwrap();
+        assert_eq!(text, r#"{"version":1}"#);
+        drop(reader);
+
+        dir.delete_open_file("live.localsr-result.json", writer, id)
+            .unwrap();
+        assert!(!root.path().join("live.localsr-result.json").exists());
     }
 }

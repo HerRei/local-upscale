@@ -118,6 +118,7 @@ test('HMAC-SHA256 report authentication matches the Rust reference vector and bl
         status: 'completed',
         progress: 100,
         output: '/tmp/s/results/Holiday_upscaled_4x.png',
+        output_sha256: 'b'.repeat(64),
         error: '',
         partial: false,
       },
@@ -125,9 +126,14 @@ test('HMAC-SHA256 report authentication matches the Rust reference vector and bl
   };
   const mac = signReport(token, ref);
   // Must match Rust `run_report::tests::compose_signed_attaches_deterministic_hmac_sha256_auth`.
-  assert.equal(mac, '6946a4f15f49cb44493dd4a907c27193f4391fcf734d931fcef52daa5931803c');
+  assert.equal(mac, 'e4dabad6f3e833191aed69833bbdf5af52f011a80bf11bcc331345c3b0b50299');
   assert.equal(verifyReportAuth({ ...ref, auth: mac }, token), true);
   assert.equal(verifyReportAuth({ ...ref, auth: '0'.repeat(64) }, token), false);
+  // Tampering with output_sha256 or progress invalidates the HMAC.
+  assert.equal(
+    verifyReportAuth({ ...ref, items: [{ ...ref.items[0], output_sha256: 'c'.repeat(64) }], auth: mac }, token),
+    false,
+  );
   // Tampering with progress invalidates the HMAC.
   const tamperedProgress = {
     ...ref,

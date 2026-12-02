@@ -182,12 +182,18 @@ async function enhanceDocument(deps, options) {
         });
         continue;
       }
-      if (deps.verifyOutputFile && !(await deps.verifyOutputFile(item.output, outputDir))) {
-        failed.push({
-          source: item.source,
-          message: 'LocalSR reported a result that is not a plain local image inside the output folder.',
-        });
-        continue;
+      if (deps.verifyOutputFile) {
+        const expectedSha256 =
+          typeof item.output_sha256 === 'string' && /^[0-9a-f]{64}$/.test(item.output_sha256)
+            ? item.output_sha256
+            : null;
+        if (!expectedSha256 || !(await deps.verifyOutputFile(item.output, outputDir, expectedSha256))) {
+          failed.push({
+            source: item.source,
+            message: 'LocalSR reported a result that failed integrity verification inside the output folder.',
+          });
+          continue;
+        }
       }
       handledSource = true;
       status('Bringing the result back…', 100);

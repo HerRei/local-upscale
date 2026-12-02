@@ -48,6 +48,7 @@ function Report.canonicalPayload(report)
       .. '|' .. field(item.output or '')
       .. '|' .. field(item.error or '')
       .. '|' .. (item.partial and '1' or '0')
+      .. '|' .. field(item.output_sha256 or '')
   end
   return table.concat(lines, '\n') .. '\n'
 end
@@ -112,6 +113,9 @@ function Report.parse(text)
       return nil, 'The result file has an unexpected shape.'
     end
     if item.progress ~= nil and (type(item.progress) ~= 'number' or item.progress ~= item.progress) then
+      return nil, 'The result file has an unexpected shape.'
+    end
+    if item.output_sha256 ~= nil and type(item.output_sha256) ~= 'string' then
       return nil, 'The result file has an unexpected shape.'
     end
   end

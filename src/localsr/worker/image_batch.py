@@ -43,6 +43,7 @@ from localsr.core.inference import InferenceEngine, _fixed_window, _span_output_
 from localsr.core.kandinsky_sr import photo_model
 from localsr.core.live_preview import LatestPreviewEncoder, PreviewPacket
 from localsr.core.model_adapter import ModelAdapter, NormalizedModelInfo
+from localsr.core.output_publish import open_verified_source_file
 from localsr.core.output_writer import OutputWriter
 from localsr.core.partial_image import fill_unfinished, partial_output_path, saved_tiles
 from localsr.core.pipeline import PipelineStageError, resolve_image_pipeline
@@ -317,6 +318,9 @@ class _Photo:
         )
         if notes:
             self.batch.save_notes[str(self.data["job_id"])] = notes
+        published_sha = getattr(self.manager, "last_published_sha256", None) or ""
+        if published_sha:
+            self.batch.save_sha256[str(self.data["job_id"])] = published_sha
         started = self.progress.inference_started_at
         return self.batch.clock() - (started if started is not None else self.batch.clock())
 
@@ -335,6 +339,9 @@ class _Photo:
         )
         if notes:
             self.batch.save_notes[str(self.data["job_id"])] = notes
+        published_sha = getattr(self.manager, "last_published_sha256", None) or ""
+        if published_sha:
+            self.batch.save_sha256[str(self.data["job_id"])] = published_sha
         return str(data["output_path"]), not complete
 
     def close(self) -> None:
@@ -373,6 +380,7 @@ class ImageBatchRunner:
         self.lane_tile_counts: dict[str, int] = {}
         # What each saved photo's save left out, until its job_completed carries it.
         self.save_notes: dict[str, list[str]] = {}
+        self.save_sha256: dict[str, str] = {}
         self.lane_notes: list[str] = []
         self._announced: set[str] = set()
         self._focus = ""
@@ -484,8 +492,14 @@ class ImageBatchRunner:
         largest = None
         for data in jobs:
             try:
-                with Image.open(data["image_path"], formats=PILLOW_INPUT_FORMATS) as header:
-                    size, alpha = header.size, "A" in header.mode
+                expected_id = data.get("expected_source_file_identity")
+                if isinstance(expected_id, dict):
+                    with open_verified_source_file(data["image_path"], expected_id) as handle:
+                        with Image.open(handle, formats=PILLOW_INPUT_FORMATS) as header:
+                            size, alpha = header.size, "A" in header.mode
+                else:
+                    with Image.open(data["image_path"], formats=PILLOW_INPUT_FORMATS) as header:
+                        size, alpha = header.size, "A" in header.mode
             except Exception:  # noqa: BLE001 - that photo fails on its own when it is decoded
                 continue
             if largest is None or size[0] * size[1] > largest[0][0] * largest[0][1]:
@@ -606,6 +620,7 @@ class ImageBatchRunner:
                     notes=" ".join(
                         [*self.lane_notes, *self.save_notes.pop(str(item["job_id"]), [])]
                     ),
+                    output_sha256=self.save_sha256.pop(str(item["job_id"]), ""),
                 )
             )
 
@@ -623,6 +638,7 @@ class ImageBatchRunner:
                         [*self.lane_notes, *self.save_notes.pop(str(item["job_id"]), [])]
                     ),
                     partial=partial,
+                    output_sha256=self.save_sha256.pop(str(item["job_id"]), ""),
                     finished_tiles=saved_tiles(photo.finished, photo.info.scale, output_scale)
                     if partial
                     else [],

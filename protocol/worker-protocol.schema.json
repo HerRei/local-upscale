@@ -242,7 +242,11 @@
               "tile_size": { "type": "integer", "minimum": 32, "maximum": 2048 },
               "halo": { "type": "integer", "minimum": 0, "maximum": 256 },
               "neural_engine": { "type": "boolean" },
-              "safe_memory": { "type": "boolean" }
+              "safe_memory": { "type": "boolean" },
+              "expected_source_file_identity": {
+                "type": ["object", "null"],
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              }
             },
             "additionalProperties": false
           }

@@ -96,7 +96,7 @@ local function world(options)
             else
               local output = dir .. '/' .. name .. '_upscaled_4x.' .. (options.extension or 'png')
               if options.verbatim then output = '\\\\?\\C:\\Photos\\' .. name .. '_upscaled_4x.png' end
-              items[#items + 1] = { source = source, status = 'completed', progress = 100, output = output, error = '', partial = false }
+              items[#items + 1] = { source = source, status = 'completed', progress = 100, output = output, output_sha256 = string.rep('b', 64), error = '', partial = false }
             end
           else
             items[#items + 1] = { source = source, status = host_step == 1 and 'waiting' or 'running', progress = 50, output = '', error = '', partial = false }
@@ -405,4 +405,23 @@ test('associated run file carries only request_ref (never plugin_token) and subs
   local resBad = run(badFile)
   eq(resBad.imported, 0)
   eq(#badFile.imported, 0)
+
+  -- 4. Signed report omitting output_sha256 is refused so replacement content cannot bypass integrity checks.
+  local missingHash = world({
+    reportOverride = function(_, req)
+      local body = {
+        version = 1,
+        session_id = req.session_id,
+        state = 'finished',
+        items = {
+          { source = req.files[1].path, status = 'completed', progress = 100, output = '/Users/me/2026/IMG_0001_upscaled_4x.png', error = '', partial = false },
+        },
+      }
+      body.auth = Report.sign(req.plugin_token, body)
+      return body
+    end,
+  })
+  local resMissingHash = run(missingHash)
+  eq(resMissingHash.imported, 0)
+  eq(#missingHash.imported, 0)
 end)

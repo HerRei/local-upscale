@@ -147,6 +147,10 @@ function toHex(bytes) {
   return out;
 }
 
+function sha256Hex(data) {
+  return toHex(sha256Bytes(data));
+}
+
 function hmacSha256Hex(key, message) {
   let keyBytes = key instanceof Uint8Array ? key : utf8Bytes(String(key));
   if (keyBytes.length > 64) {
@@ -184,6 +188,7 @@ module.exports = {
   utf8Bytes,
   decodeUtf8,
   sha256Bytes,
+  sha256Hex,
   hmacSha256Hex,
   constantTimeEqual,
 };

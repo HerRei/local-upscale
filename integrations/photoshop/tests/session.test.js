@@ -120,7 +120,7 @@ function world({
       if (hostStep === 2) write('running', [item('running', { progress: 50 })]);
       if (hostStep === 3) {
         if (host === 'fails') write('finished', [item('failed', { error: 'Out of memory' })]);
-        else write('finished', [item('completed', { output: `${deps.request.output_dir}/Holiday_upscaled_4x.png` })]);
+        else write('finished', [item('completed', { output: `${deps.request.output_dir}/Holiday_upscaled_4x.png`, output_sha256: 'b'.repeat(64) })]);
       }
     },
     now: () => time,
@@ -223,11 +223,28 @@ test('substituted reports with wrong session_id, unknown source, or output outsi
   assert.equal(res2b.outcome, 'no-answer');
   assert.equal(copiedSession.log.some((line) => line.startsWith('open ')), false);
 
-  // 3. Output failing verifyOutputFile (e.g. symlink) is refused.
+  // 3. Output failing verifyOutputFile (e.g. symlink or SHA-256 mismatch) is refused.
   const badFile = world({ verifyOutput: false });
   const res3 = await enhanceDocument(badFile.deps, { choice: { kind: 'app' }, placement: 'document' });
   assert.deepEqual(res3.opened, []);
   assert.equal(badFile.log.some((line) => line.startsWith('open ')), false);
+
+  // 4. Signed report omitting output_sha256 is refused so replacement content cannot bypass integrity checks.
+  const missingHash = world({
+    reportOverride: (_step, req) => {
+      const body = {
+        version: 1,
+        session_id: req.session_id,
+        state: 'finished',
+        items: [{ source: req.files[0], status: 'completed', progress: 100, output: `${req.output_dir}/Holiday_upscaled_4x.png`, error: '', partial: false }],
+      };
+      body.auth = signReport(TOKEN, body);
+      return body;
+    },
+  });
+  const res4 = await enhanceDocument(missingHash.deps, { choice: { kind: 'app' }, placement: 'document' });
+  assert.deepEqual(res4.opened, []);
+  assert.equal(missingHash.log.some((line) => line.startsWith('open ')), false);
 });
 
 test('placement as a layer asks for a layer, not a document', async () => {

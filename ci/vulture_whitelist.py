@@ -42,6 +42,7 @@ mps_recommended_max_memory
 mps_tensor_allocated_memory
 npu_hint
 oom
+output_sha256  # JobCompleted field serialized by asdict() and recorded by the Rust host
 output_temporary_directory
 p05_ms
 p95_inference_ms

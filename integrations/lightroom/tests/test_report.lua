@@ -129,6 +129,7 @@ test('HMAC-SHA256 report auth matches Rust reference vector and blocks forged re
         status = 'completed',
         progress = 100,
         output = '/tmp/s/results/Holiday_upscaled_4x.png',
+        output_sha256 = string.rep('b', 64),
         error = '',
         partial = false,
       },
@@ -136,9 +137,13 @@ test('HMAC-SHA256 report auth matches Rust reference vector and blocks forged re
   }
   local mac = Report.sign(token, ref)
   -- Must match Rust `run_report::tests::compose_signed_attaches_deterministic_hmac_sha256_auth` and Photoshop JS.
-  eq(mac, '6946a4f15f49cb44493dd4a907c27193f4391fcf734d931fcef52daa5931803c')
+  eq(mac, 'e4dabad6f3e833191aed69833bbdf5af52f011a80bf11bcc331345c3b0b50299')
   ref.auth = mac
   eq(Report.verifyAuth(ref, token), true)
+  -- Tampering with output_sha256 or progress invalidates the HMAC.
+  ref.items[1].output_sha256 = string.rep('c', 64)
+  eq(Report.verifyAuth(ref, token), false)
+  ref.items[1].output_sha256 = string.rep('b', 64)
   -- Tampering with progress invalidates the HMAC.
   ref.items[1].progress = 50
   eq(Report.verifyAuth(ref, token), false)

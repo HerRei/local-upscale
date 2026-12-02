@@ -945,6 +945,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         publish_kw: dict[str, Any] = {}
         if expected_dir_identity is not None:
             publish_kw["expected_dir_identity"] = expected_dir_identity
+        published_sha256: str | None = None
         if stage_parent_identity is not None:
             publish_kw["expected_scratch_dir_identity"] = stage_parent_identity
             staged_path, staged_handle = open_owned_temporary_verified(
@@ -957,7 +958,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 with staged_handle:
                     staged_handle.write(result_bytes)
                     staged_handle.flush()
-                publish_output(staged_path, output, cancel, **publish_kw)
+                published_sha256 = publish_output(staged_path, output, cancel, **publish_kw)
             except BaseException:
                 unlink_verified_child(
                     stage_parent,
@@ -970,7 +971,7 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
             staged_path = owned_temporary(stage_parent, "edit")
             try:
                 staged_path.write_bytes(result_bytes)
-                publish_output(staged_path, output, cancel, **publish_kw)
+                published_sha256 = publish_output(staged_path, output, cancel, **publish_kw)
             except BaseException:
                 try:
                     staged_path.unlink()
@@ -984,5 +985,6 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 output_path=str(output),
                 notes=placement_note(model, plan, device)
                 + (f" Lightning: {steps} steps." if addon else ""),
+                output_sha256=published_sha256 or "",
             )
         )

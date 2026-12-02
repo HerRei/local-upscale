@@ -58,7 +58,7 @@ function canonicalReportPayload(report) {
   ];
   for (const item of report.items) {
     lines.push(
-      `${field(item.source)}|${field(item.status)}|${progressBasisPoints(item.progress)}|${field(item.output || '')}|${field(item.error || '')}|${item.partial ? '1' : '0'}`,
+      `${field(item.source)}|${field(item.status)}|${progressBasisPoints(item.progress)}|${field(item.output || '')}|${field(item.error || '')}|${item.partial ? '1' : '0'}|${field(item.output_sha256 || '')}`,
     );
   }
   return `${lines.join('\n')}\n`;
@@ -133,7 +133,8 @@ function parseReport(text) {
       typeof item !== 'object' ||
       typeof item.source !== 'string' ||
       !ITEM_STATUSES.includes(item.status) ||
-      (item.progress !== undefined && (typeof item.progress !== 'number' || !Number.isFinite(item.progress)))
+      (item.progress !== undefined && (typeof item.progress !== 'number' || !Number.isFinite(item.progress))) ||
+      (item.output_sha256 !== undefined && typeof item.output_sha256 !== 'string')
     ) {
       return { ok: false, error: 'The result file has an unexpected shape.' };
     }

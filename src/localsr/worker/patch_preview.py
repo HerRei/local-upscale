@@ -244,7 +244,13 @@ class _Source:
         return int(self.tensor.shape[-2])
 
 
-def load_source(path: str, frame_index: int, cancel_event: threading.Event) -> _Source:
+def load_source(
+    path: str,
+    frame_index: int,
+    cancel_event: threading.Event,
+    *,
+    expected_source_file_identity: dict[str, int] | None = None,
+) -> _Source:
     """The picture the patch cuts from: the photo as a job decodes it, or a video's frame."""
     import torch
 
@@ -263,7 +269,10 @@ def load_source(path: str, frame_index: int, cancel_event: threading.Event) -> _
             raise ValueError("This video has no frame to preview.")
         rgb = np.ascontiguousarray(np.asarray(frame.rgb, dtype=np.uint8).transpose(2, 0, 1))
         return _Source(torch.from_numpy(rgb).float().div_(255.0))
-    return _Source(ImageManager().load(path)["tensor"])
+    load_kw: dict[str, Any] = {}
+    if expected_source_file_identity is not None:
+        load_kw["expected_source_file_identity"] = expected_source_file_identity
+    return _Source(ImageManager().load(path, **load_kw)["tensor"])
 
 
 def _geometry(source: _Source, region: Mapping[str, int], padding: int) -> _Geometry:
@@ -359,8 +368,13 @@ class PatchRunner:
         region = data["region"]
         region_key = tuple(int(region[name]) for name in ("x", "y", "width", "height"))
         padding = int(data.get("padding", 32))
+        raw_expected_id = data.get("expected_source_file_identity")
+        expected_source_id: dict[str, int] | None = (
+            dict(raw_expected_id) if isinstance(raw_expected_id, Mapping) else None
+        )
         identity = _file_identity(path)
-        base_key = (identity, frame, region_key, padding)
+        expected_id_key = tuple(sorted(expected_source_id.items())) if expected_source_id else None
+        base_key = (identity, expected_id_key, frame, region_key, padding)
         keys = [self._stage_key(chip, job, pipeline) for chip in chips]
         # A fix with a strength below 1 also keeps its whole result under a key without the
         # strength, so a new strength mixes that result again and the model does not run.
@@ -388,7 +402,7 @@ class PatchRunner:
             self.engine.release_models_except(keep)
             geometry = self.cache.geometries.get(geometry_key)
             if len(finished) < stage_count and (not finished or geometry is None):
-                source = self._load(path, frame)
+                source = self._load(path, frame, expected_source_id)
                 geometry = _geometry(source, region, padding)
                 self.cache.remember(self.cache.geometries, geometry_key, geometry, _GEOMETRIES_KEPT)
             for index in range(len(finished), stage_count):
@@ -468,9 +482,19 @@ class PatchRunner:
             )
         )
 
-    def _load(self, path: str, frame: int) -> _Source:
+    def _load(
+        self,
+        path: str,
+        frame: int,
+        expected_source_file_identity: dict[str, int] | None = None,
+    ) -> _Source:
         if self.source is None:
-            self.source = load_source(path, frame, self.cancel_event)
+            self.source = load_source(
+                path,
+                frame,
+                self.cancel_event,
+                expected_source_file_identity=expected_source_file_identity,
+            )
         return self.source
 
     @staticmethod

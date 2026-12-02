@@ -236,6 +236,10 @@ test('verifyOutputFile rejects symlinks (even without Entry.isSymbolicLink), har
       fs: realUxpFs(),
     });
 
+    const { sha256Hex } = require('../lib/hmac');
+    const goodSha = sha256Hex(nodeFs.readFileSync(good));
+    assert.equal(await adapter.verifyOutputFile(good, outDir, goodSha), true);
+    assert.equal(await adapter.verifyOutputFile(good, outDir, '0'.repeat(64)), false);
     assert.equal(await adapter.verifyOutputFile(good, outDir), true);
     assert.equal(await adapter.verifyOutputFile(link, outDir), false);
     assert.equal(await adapter.verifyOutputFile(hardLink, outDir), false);

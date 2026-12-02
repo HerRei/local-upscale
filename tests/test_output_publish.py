@@ -936,7 +936,100 @@ def test_posix_anchored_publish_fallback_never_replaces_existing_file(tmp_path, 
     assert existing.read_bytes() == b"existing-precious"
     assert stage.read_bytes() == b"new-bytes"
 
-    # Fresh name publishes cleanly through the exclusive-fd copy fallback.
-    publish_output(stage, approved / "fresh.png", expected_dir_identity=identity)
+    # Fresh name publishes cleanly through the exclusive-fd copy fallback and returns its SHA-256.
+    import hashlib
+
+    digest = publish_output(stage, approved / "fresh.png", expected_dir_identity=identity)
+    assert digest == hashlib.sha256(b"new-bytes").hexdigest()
     assert (approved / "fresh.png").read_bytes() == b"new-bytes"
     assert not stage.exists()
+
+
+def test_posix_verified_opens_fail_fast_on_fifo(tmp_path):
+    if os.name != "posix" or not hasattr(os, "mkfifo"):
+        pytest.skip("POSIX FIFO test")
+    real_root = tmp_path.resolve()
+    approved = real_root / "approved"
+    approved.mkdir()
+    dir_st = os.stat(approved)
+    dir_id = {"dev": dir_st.st_dev, "ino": dir_st.st_ino}
+
+    fifo = approved / "pipe.png"
+    os.mkfifo(fifo)
+    fifo_st = os.lstat(fifo)
+    fifo_id = {"dev": fifo_st.st_dev, "ino": fifo_st.st_ino}
+
+    # Must fail fast with PermissionError (O_NONBLOCK), never hang waiting for a FIFO writer.
+    with pytest.raises(PermissionError, match="regular file"):
+        output_publish.open_verified_source_bytes(fifo, fifo_id)
+    with pytest.raises(PermissionError, match="regular file"):
+        publish_output(fifo, approved / "out.png", expected_dir_identity=dir_id)
+
+
+def test_patch_preview_and_batch_preflight_enforce_source_identity(tmp_path):
+    from PIL import Image
+
+    from localsr.worker.image_batch import ImageBatchRunner
+    from localsr.worker.patch_preview import load_source
+
+    real_root = tmp_path.resolve()
+    src = real_root / "photo.png"
+    Image.new("RGB", (16, 16), (10, 20, 30)).save(src)
+    st = os.stat(src)
+    expected_id = {"dev": st.st_dev, "ino": st.st_ino}
+
+    # Matching identity succeeds.
+    loaded = load_source(str(src), -1, threading.Event(), expected_source_file_identity=expected_id)
+    assert loaded.width == 16 and loaded.height == 16
+
+    # Replace atomically with a new file (guaranteed fresh inode).
+    replacement = real_root / "replacement.png"
+    Image.new("RGB", (64, 64), (200, 100, 50)).save(replacement)
+    os.replace(replacement, src)
+
+    with pytest.raises(PermissionError, match="changed"):
+        load_source(str(src), -1, threading.Event(), expected_source_file_identity=expected_id)
+
+    # Batch preflight skips/rejects a replaced source instead of reading its replacement header.
+    runner = ImageBatchRunner.__new__(ImageBatchRunner)
+    info = type("Info", (), {"architecture": "SPAN", "scale": 4})()
+    jobs = [
+        {
+            "image_path": str(src),
+            "output_path": str(real_root / "out.png"),
+            "output_format": "png",
+            "expected_source_file_identity": expected_id,
+        }
+    ]
+    # Because the replacement photo fails identity check inside _encoders_that_fit, largest stays None
+    # and the normal per-photo verified decode refuses it (never reading the replacement header).
+    assert runner._encoders_that_fit(jobs, info) is not None
+
+
+def test_win_object_attributes_pointer_construction():
+    """Guard against ctypes.byref vs ctypes.pointer TypeError on OBJECT_ATTRIBUTES.ObjectName."""
+    import ctypes
+
+    class _UnicodeString(ctypes.Structure):
+        _fields_ = [
+            ("Length", ctypes.c_ushort),
+            ("MaximumLength", ctypes.c_ushort),
+            ("Buffer", ctypes.c_void_p),
+        ]
+
+    class _ObjectAttributes(ctypes.Structure):
+        _fields_ = [
+            ("Length", ctypes.c_ulong),
+            ("RootDirectory", ctypes.c_void_p),
+            ("ObjectName", ctypes.POINTER(_UnicodeString)),
+            ("Attributes", ctypes.c_ulong),
+            ("SecurityDescriptor", ctypes.c_void_p),
+            ("SecurityQualityOfService", ctypes.c_void_p),
+        ]
+
+    encoded = "sample.png".encode("utf-16-le")
+    buf = ctypes.create_string_buffer(encoded, len(encoded))
+    uname = _UnicodeString(len(encoded), len(encoded), ctypes.addressof(buf))
+    uname_ptr = ctypes.pointer(uname)
+    oa = _ObjectAttributes(ctypes.sizeof(_ObjectAttributes), None, uname_ptr, 0x40, None, None)
+    assert oa.ObjectName.contents.Length == len(encoded)

@@ -227,55 +227,58 @@ local function writePrivateRequest(requestId, text)
   if not WIN_ENV then
     local quotedDir = Paths.quote(dir, 'mac')
     local quotedPath = Paths.quote(path, 'mac')
-    if not quotedDir or not quotedPath then
-      return false, 'LocalSR\'s private request path could not be quoted.'
+    local quotedText = Paths.quote(text, 'mac')
+    if not quotedDir or not quotedPath or not quotedText then
+      return false, 'LocalSR\'s private request payload could not be quoted.'
     end
     -- Verify `plugin-requests` and every original ancestor are non-symlink directories, that
-    -- `plugin-requests` is mode 0700 owned by this user, atomically create `path` exclusively as
-    -- 0600, and verify its mode/link-count/ownership BEFORE writing a single byte of `plugin_token`.
-    local prepareScript = table.concat({
+    -- `plugin-requests` is mode 0700 owned by this user, atomically create and write `path`
+    -- exclusively in one open (`umask 077; set -C`) without reopening by pathname, and verify its
+    -- resulting mode/link-count/ownership.
+    local writeScript = table.concat({
       'set -e; set -f;',
       MAC_CHECK_CLEAN_CHAIN,
       'check_clean_chain "$1";',
       '[ "$(stat -f %Lp "$1")" = "700" ];',
       '[ "$(stat -f %u "$1")" = "$(id -u)" ];',
-      'umask 077; set -C; : > "$2";',
+      'umask 077; set -C; printf "%s" "$3" > "$2";',
       'test ! -L "$2"; test -f "$2";',
       '[ "$(stat -f %l "$2")" = "1" ];',
       '[ "$(stat -f %Lp "$2")" = "600" ];',
       '[ "$(stat -f %u "$2")" = "$(id -u)" ]',
     }, ' ')
-    if LrTasks.execute('sh -c ' .. Paths.quote(prepareScript, 'mac') .. ' _ ' .. quotedDir .. ' ' .. quotedPath) ~= 0 then
-      return false, 'LocalSR\'s private request folder is missing or not private, or the request file could not be created exclusively.'
-    end
-    local handle, message = io.open(path, 'r+b')
-    if not handle then
+    if LrTasks.execute('sh -c ' .. Paths.quote(writeScript, 'mac') .. ' _ ' .. quotedDir .. ' ' .. quotedPath .. ' ' .. quotedText) ~= 0 then
       deleteFile(path)
-      return false, message or 'The private request file could not be opened for writing.'
-    end
-    handle:write(text)
-    handle:close()
-    local verifyScript = 'set -e; test ! -L "$1"; test -f "$1"; [ "$(stat -f %l "$1")" = "1" ]; [ "$(stat -f %Lp "$1")" = "600" ]; [ "$(stat -f %u "$1")" = "$(id -u)" ]'
-    if LrTasks.execute('sh -c ' .. Paths.quote(verifyScript, 'mac') .. ' _ ' .. quotedPath) ~= 0 then
-      deleteFile(path)
-      return false, 'LocalSR\'s private request file failed ownership or permission verification.'
+      return false, 'LocalSR\'s private request folder is missing or not private, or the request file could not be written exclusively.'
     end
     return true
   end
 
-  -- Windows: verify `plugin-requests` is a clean non-reparse directory, exclusively create `path`
-  -- via `WinFsHelper.ps1 create-private`, write the payload, and re-verify via `verify-private`.
+  -- Windows: strip `plugin_token` into a temporary non-secret body file and hand `plugin_token`
+  -- directly to `WinFsHelper.ps1 write-private`, which creates `path` exclusively (`CREATE_NEW`,
+  -- `FILE_FLAG_OPEN_REPARSE_POINT`) and writes the combined JSON directly to that open handle
+  -- without ever reopening `path` by pathname or writing the token to any non-private file.
+  local token = text:match('"plugin_token":"([0-9a-f]+)"')
+  if not token or #token ~= 64 then
+    return false, 'LocalSR\'s private request is missing a valid plug-in token.'
+  end
+  local sanitized, replaced = text:gsub('"plugin_token":"' .. token .. '"', '"plugin_token":"__LOCALSR_TOKEN__"', 1)
+  if replaced ~= 1 then
+    return false, 'LocalSR\'s private request could not separate the plug-in token.'
+  end
   LrFileUtils.createAllDirectories(dir)
-  if runWinHelper('create-private', toHex(dir), toHex(path)) ~= 0 then
-    return false, 'LocalSR\'s private request file could not be created exclusively.'
+  local temp = LrPathUtils.getStandardFilePath('temp')
+  local bodyFile = LrPathUtils.child(temp, 'localsr-reqbody-' .. randomHex(24) .. '.tmp')
+  local okBody, errBody = writeText(bodyFile, sanitized)
+  if not okBody then
+    return false, errBody or 'The temporary request body could not be written.'
   end
-  local handle, message = io.open(path, 'r+b')
-  if not handle then
+  local writeRc = runWinHelper('write-private', toHex(dir), toHex(path), token, toHex(bodyFile))
+  deleteFile(bodyFile)
+  if writeRc ~= 0 then
     deleteFile(path)
-    return false, message or 'The private request file could not be opened for writing.'
+    return false, 'LocalSR\'s private request file could not be written exclusively.'
   end
-  handle:write(text)
-  handle:close()
   if runWinHelper('verify-private', toHex(dir), toHex(path)) ~= 0 then
     deleteFile(path)
     return false, 'LocalSR\'s private request file failed verification.'
@@ -347,7 +350,7 @@ local function captureDirIdentity(dirPath)
   return { existing = lines[1] == '1', targetPath = lines[2], realPath = lines[3], id = lines[4] }
 end
 
-local function verifyOutputFile(path, expectedDir, expectedDirIdentity)
+local function verifyOutputFile(path, expectedDir, expectedDirIdentity, expectedSha256)
   if not Paths.isDirectChild(expectedDir, path) then
     return false
   end
@@ -357,6 +360,10 @@ local function verifyOutputFile(path, expectedDir, expectedDirIdentity)
   if type(expectedDirIdentity) ~= 'table' or not expectedDirIdentity.id then
     return false
   end
+  if expectedSha256 ~= nil and (type(expectedSha256) ~= 'string' or #expectedSha256 ~= 64 or expectedSha256:match('^[0-9a-f]+$') == nil) then
+    return false
+  end
+  local shaArg = expectedSha256 or ''
   if not WIN_ENV then
     local qDir = Paths.quote(expectedDir, 'mac')
     local qPath = Paths.quote(path, 'mac')
@@ -364,13 +371,14 @@ local function verifyOutputFile(path, expectedDir, expectedDirIdentity)
     local qTarget = Paths.quote(expectedDirIdentity.targetPath or '', 'mac')
     local qReal = Paths.quote(expectedDirIdentity.realPath or '', 'mac')
     local qId = Paths.quote(expectedDirIdentity.id or '', 'mac')
-    if not (qDir and qPath and qExisting and qTarget and qReal and qId) then
+    local qSha = shaArg ~= '' and Paths.quote(shaArg, 'mac') or "''"
+    if not (qDir and qPath and qExisting and qTarget and qReal and qId and qSha) then
       return false
     end
     local script = table.concat({
       'set -e; set -f;',
       MAC_CHECK_CLEAN_CHAIN,
-      'dir="$1"; file="$2"; existing="$3"; anc="$4"; ancReal="$5"; ancId="$6";',
+      'dir="$1"; file="$2"; existing="$3"; anc="$4"; ancReal="$5"; ancId="$6"; wantSha="$7";',
       'check_clean_chain "$dir";',
       'liveReal=$(cd -P -- "$dir" && pwd -P);',
       'liveDirId=$(stat -f "%d:%i" "$liveReal");',
@@ -388,10 +396,14 @@ local function verifyOutputFile(path, expectedDir, expectedDirIdentity)
       'test ! -L "$file"; test -f "$file";',
       '[ "$(stat -f "%l" "$file")" = "1" ];',
       '[ "$(stat -f "%u" "$file")" = "$(id -u)" ];',
-      '[ "$(stat -f "%d:%i" "$parentDir")" = "$liveDirId" ]',
+      '[ "$(stat -f "%d:%i" "$parentDir")" = "$liveDirId" ];',
+      'if [ -n "$wantSha" ]; then',
+      '  gotSha=$(/usr/bin/shasum -a 256 "$file" | awk \'{print $1}\');',
+      '  [ "$gotSha" = "$wantSha" ];',
+      'fi',
     }, ' ')
     local cmd = 'sh -c ' .. Paths.quote(script, 'mac') .. ' _ '
-      .. qDir .. ' ' .. qPath .. ' ' .. qExisting .. ' ' .. qTarget .. ' ' .. qReal .. ' ' .. qId
+      .. qDir .. ' ' .. qPath .. ' ' .. qExisting .. ' ' .. qTarget .. ' ' .. qReal .. ' ' .. qId .. ' ' .. qSha
     return LrTasks.execute(cmd) == 0
   end
 
@@ -402,7 +414,8 @@ local function verifyOutputFile(path, expectedDir, expectedDirIdentity)
     expectedDirIdentity.existing and '1' or '0',
     toHex(expectedDirIdentity.targetPath or ''),
     toHex(expectedDirIdentity.realPath or ''),
-    toHex(expectedDirIdentity.id or '')
+    toHex(expectedDirIdentity.id or ''),
+    shaArg ~= '' and shaArg or 'none'
   ) == 0
 end
 
@@ -504,10 +517,10 @@ local function prepareInputs(photos, source, folder)
   return inputs, problems
 end
 
-local function importResult(catalog, photo, path, stack, expectedDir, expectedDirIdentity)
+local function importResult(catalog, photo, path, stack, expectedDir, expectedDirIdentity, expectedSha256)
   local ok, message = LrTasks.pcall(function()
     catalog:withWriteAccessDo('Add LocalSR result', function()
-      if expectedDir and expectedDirIdentity and not verifyOutputFile(path, expectedDir, expectedDirIdentity) then
+      if expectedDir and expectedDirIdentity and not verifyOutputFile(path, expectedDir, expectedDirIdentity, expectedSha256) then
         error('The LocalSR output file changed or failed verification before import.', 0)
       end
       if stack then
@@ -627,8 +640,8 @@ LrTasks.startAsyncTask(function()
       deleteFile = deleteFile,
       removeStaleRequests = function(seconds) pcall(removeStaleRequests, seconds) end,
       execute = LrTasks.execute,
-      importResult = function(photo, path, stack, expectedDir, expectedDirIdentity)
-        return importResult(catalog, photo, path, stack, expectedDir, expectedDirIdentity)
+      importResult = function(photo, path, stack, expectedDir, expectedDirIdentity, expectedSha256)
+        return importResult(catalog, photo, path, stack, expectedDir, expectedDirIdentity, expectedSha256)
       end,
       sleep = LrTasks.sleep,
       now = LrDate.currentTime,

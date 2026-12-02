@@ -675,29 +675,41 @@ pub(crate) fn request_checked(state: &AppState, ask: PatchAsk) -> AppResult<()> 
     }
     // Even a wait replaces the run before it: its answer would be for another plan.
     let patch_id = format!("patch-{}", Uuid::new_v4());
+    let expected_source_file_identity = state
+        .verified_media_identities
+        .lock()
+        .ok()
+        .and_then(|identities| identities.get(&media.path).copied())
+        .and_then(|identity| serde_json::to_value(identity).ok());
+    let mut message_data = json!({
+        "patch_id": patch_id,
+        "slot": slot,
+        "image_path": media.path,
+        "frame_index": if media.kind == "video" { 0 } else { -1 },
+        "region": {
+            "x": ask.region.x,
+            "y": ask.region.y,
+            "width": ask.region.width,
+            "height": ask.region.height,
+        },
+        "padding": PADDING,
+        "stages": &stages[..sent],
+        "output_scale": output_scale,
+        "device": device,
+        "precision": precision,
+        "tile_size": input.tile_size,
+        "halo": input.halo,
+        "neural_engine": input.neural_engine,
+        "safe_memory": input.safe_memory,
+    });
+    if let Some(identity) = expected_source_file_identity {
+        if let Some(obj) = message_data.as_object_mut() {
+            obj.insert("expected_source_file_identity".into(), identity);
+        }
+    }
     let message = json!({
         "type": "patch_request",
-        "data": {
-            "patch_id": patch_id,
-            "slot": slot,
-            "image_path": media.path,
-            "frame_index": if media.kind == "video" { 0 } else { -1 },
-            "region": {
-                "x": ask.region.x,
-                "y": ask.region.y,
-                "width": ask.region.width,
-                "height": ask.region.height,
-            },
-            "padding": PADDING,
-            "stages": &stages[..sent],
-            "output_scale": output_scale,
-            "device": device,
-            "precision": precision,
-            "tile_size": input.tile_size,
-            "halo": input.halo,
-            "neural_engine": input.neural_engine,
-            "safe_memory": input.safe_memory,
-        }
+        "data": message_data,
     });
     let run = !wait && sent > 0;
 

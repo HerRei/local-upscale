@@ -286,6 +286,7 @@ class SavePipeline:
                     inference_seconds=completed_at - task.inference_started_at,
                     output_path=task.data["output_path"],
                     notes=" ".join(notes),
+                    output_sha256=getattr(task.manager, "last_published_sha256", None) or "",
                 )
             )
         finally:
@@ -1090,6 +1091,7 @@ class ImageJobRunner:
                     ),
                     output_path=data["output_path"],
                     notes=" ".join(notes),
+                    output_sha256=getattr(manager, "last_published_sha256", None) or "",
                 )
             )
         except InterruptedError:
@@ -1664,6 +1666,7 @@ class ImageJobRunner:
                 partial=True,
                 finished_tiles=saved_tiles(stopped.finished, info.scale, output_scale),
                 total_tiles=stopped.total,
+                output_sha256=getattr(manager, "last_published_sha256", None) or "",
             )
         )
 

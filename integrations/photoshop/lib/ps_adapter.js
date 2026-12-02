@@ -12,7 +12,7 @@ const {
   isAllowedOutputImage,
   joinPath,
 } = require('./paths');
-const { utf8Bytes, decodeUtf8 } = require('./hmac');
+const { utf8Bytes, decodeUtf8, sha256Hex, constantTimeEqual } = require('./hmac');
 const { launchRunFile } = require('./launch');
 const { fitPercent, placeDescriptor } = require('./placement');
 const { profileFolder, settingsPath, tokenPath, requestsDir } = require('./recipes');
@@ -310,9 +310,49 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
     }
   }
 
-  async function verifyOutputEntry(path, expectedDir) {
+  async function readBinaryFileForHash(entry, candidatePath) {
+    const binaryFormat = uxp && uxp.storage && uxp.storage.formats && uxp.storage.formats.binary;
+    if (entry && typeof entry.read === 'function' && binaryFormat !== undefined) {
+      const data = await entry.read({ format: binaryFormat });
+      if (data instanceof Uint8Array) return data;
+      if (data instanceof ArrayBuffer) return new Uint8Array(data);
+      if (ArrayBuffer.isView(data)) {
+        return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      }
+    }
+    if (uxpFs && typeof uxpFs.open === 'function' && typeof uxpFs.read === 'function' && typeof uxpFs.close === 'function') {
+      const fd = await uxpFs.open(toFileUrl(candidatePath), 'r');
+      try {
+        const chunks = [];
+        let total = 0;
+        for (;;) {
+          const chunkBuf = new ArrayBuffer(READ_CHUNK_BYTES);
+          const res = await uxpFs.read(fd, chunkBuf, 0, READ_CHUNK_BYTES, -1);
+          const bytesRead = typeof res === 'number' ? res : res && res.bytesRead;
+          if (!bytesRead || bytesRead <= 0) break;
+          chunks.push(new Uint8Array(chunkBuf, 0, bytesRead));
+          total += bytesRead;
+        }
+        const combined = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          combined.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+        return combined;
+      } finally {
+        await uxpFs.close(fd);
+      }
+    }
+    return null;
+  }
+
+  async function verifyOutputEntry(path, expectedDir, expectedSha256 = null) {
     if (!isDirectChild(expectedDir, path) || !isAllowedOutputImage(path)) return null;
     if (!uxpFs || typeof uxpFs.lstat !== 'function') {
+      return null;
+    }
+    if (expectedSha256 !== null && (typeof expectedSha256 !== 'string' || !/^[0-9a-f]{64}$/.test(expectedSha256))) {
       return null;
     }
     try {
@@ -356,9 +396,16 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
           return null;
         }
       }
+      if (expectedSha256 !== null) {
+        const bytes = await readBinaryFileForHash(entry, candidatePath);
+        if (!bytes || !constantTimeEqual(sha256Hex(bytes), expectedSha256)) {
+          return null;
+        }
+      }
       const verified = {
         entry,
         expectedDir,
+        expectedSha256,
         dirDev: liveDirStat.dev,
         dirIno: liveDirStat.ino,
         dev: fileStat.dev,
@@ -379,7 +426,7 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
       }
       return entryAt(path);
     }
-    const fresh = await verifyOutputEntry(path, previous.expectedDir);
+    const fresh = await verifyOutputEntry(path, previous.expectedDir, previous.expectedSha256);
     if (!fresh) {
       throw new Error('The LocalSR output file changed or failed verification before opening.');
     }
@@ -504,9 +551,10 @@ function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv 
       }
     },
 
-    /** Verifies `path` is a plain regular non-symlink, non-hardlinked image inside `expectedDir`. */
-    async verifyOutputFile(path, expectedDir) {
-      return (await verifyOutputEntry(path, expectedDir)) !== null;
+    /** Verifies `path` is a plain regular non-symlink, non-hardlinked image inside `expectedDir`
+     * matching `expectedSha256` when supplied. */
+    async verifyOutputFile(path, expectedDir, expectedSha256 = null) {
+      return (await verifyOutputEntry(path, expectedDir, expectedSha256)) !== null;
     },
 
     launch: (runFilePath) => launchRunFile(uxp.shell, runFilePath),

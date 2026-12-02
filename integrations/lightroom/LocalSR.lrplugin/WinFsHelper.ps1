@@ -53,7 +53,9 @@ Add-Type -TypeDefinition @'
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 public static class LocalSrFs {
     [StructLayout(LayoutKind.Sequential)]
@@ -89,6 +91,7 @@ public static class LocalSrFs {
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool CloseHandle(IntPtr h);
 
+    private const uint GENERIC_READ = 0x80000000;
     private const uint GENERIC_WRITE = 0x40000000;
     private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
     private const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
@@ -174,33 +177,75 @@ public static class LocalSrFs {
         return true;
     }
 
-    public static bool CreateExclusivePlainFile(string filePath) {
+    public static bool VerifyPlainSingleLinkFileAndSha256(string path, string expectedSha256, out string id, out string finalPath) {
+        id = "";
+        finalPath = "";
         IntPtr h = CreateFileW(
-            filePath, GENERIC_WRITE, 0, IntPtr.Zero, CREATE_NEW,
-            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+            path, GENERIC_READ, SHARE_ALL, IntPtr.Zero, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
         if (h == new IntPtr(-1) || h == IntPtr.Zero) return false;
-        try {
+        using (SafeFileHandle sfh = new SafeFileHandle(h, true)) {
             BY_HANDLE_FILE_INFORMATION info;
             if (!GetFileInformationByHandle(h, out info)) return false;
             if (!HasNonZeroIdentity(info)) return false;
             if ((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
             if ((info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
-            return info.NumberOfLinks == 1;
-        } finally {
-            CloseHandle(h);
+            if (info.NumberOfLinks != 1) return false;
+            StringBuilder sb = new StringBuilder(1024);
+            uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);
+            if (n == 0 || n >= sb.Capacity) return false;
+            id = IdOf(info);
+            finalPath = sb.ToString();
+            if (!string.IsNullOrEmpty(expectedSha256)) {
+                using (FileStream fs = new FileStream(sfh, FileAccess.Read))
+                using (SHA256 sha = SHA256.Create()) {
+                    byte[] hash = sha.ComputeHash(fs);
+                    StringBuilder hex = new StringBuilder(64);
+                    foreach (byte b in hash) hex.Append(b.ToString("x2"));
+                    if (!string.Equals(hex.ToString(), expectedSha256, StringComparison.Ordinal)) return false;
+                }
+            }
+            return true;
+        }
+    }
+
+    public static bool WriteExclusivePlainFile(string filePath, string content) {
+        IntPtr h = CreateFileW(
+            filePath, GENERIC_WRITE, 0, IntPtr.Zero, CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+        if (h == new IntPtr(-1) || h == IntPtr.Zero) return false;
+        using (SafeFileHandle sfh = new SafeFileHandle(h, true)) {
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(h, out info)) return false;
+            if (!HasNonZeroIdentity(info)) return false;
+            if ((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+            if ((info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
+            if (info.NumberOfLinks != 1) return false;
+            using (FileStream fs = new FileStream(sfh, FileAccess.Write)) {
+                byte[] payload = new UTF8Encoding(false).GetBytes(content);
+                fs.Write(payload, 0, payload.Length);
+                fs.Flush();
+            }
+            return true;
         }
     }
 }
 '@
 
 switch ($Action) {
-    'create-private' {
-        if (-not $HexArgs -or $HexArgs.Count -lt 2) { exit 2 }
+    'write-private' {
+        if (-not $HexArgs -or $HexArgs.Count -lt 4) { exit 2 }
         $dir = Decode-HexUtf8 $HexArgs[0]
         $file = Decode-HexUtf8 $HexArgs[1]
+        $token = $HexArgs[2]
+        $bodyPath = Decode-HexUtf8 $HexArgs[3]
+        if ($token -notmatch '^[0-9a-f]{64}$') { exit 2 }
+        $body = [IO.File]::ReadAllText($bodyPath, [Text.UTF8Encoding]::new($false))
+        if (-not $body.Contains('__LOCALSR_TOKEN__')) { exit 2 }
+        $payload = $body.Replace('__LOCALSR_TOKEN__', $token)
         $id = ''; $fin = ''
         if (-not [LocalSrFs]::VerifyCleanChain($dir, [ref]$id, [ref]$fin)) { exit 3 }
-        if (-not [LocalSrFs]::CreateExclusivePlainFile($file)) { exit 4 }
+        if (-not [LocalSrFs]::WriteExclusivePlainFile($file, $payload)) { exit 4 }
         exit 0
     }
     'verify-private' {
@@ -254,8 +299,13 @@ switch ($Action) {
             $ancPrefix = if ($ancReal.EndsWith('\')) { $ancReal } else { $ancReal + '\' }
             if (-not $liveDirFin.StartsWith($ancPrefix, [StringComparison]::Ordinal)) { exit 7 }
         }
+        $expectedSha = ''
+        if ($HexArgs.Count -ge 7 -and $HexArgs[6] -ne 'none') {
+            if ($HexArgs[6] -notmatch '^[0-9a-f]{64}$') { exit 2 }
+            $expectedSha = $HexArgs[6]
+        }
         $fileId = ''; $fileFin = ''
-        if (-not [LocalSrFs]::IsPlainSingleLinkFile($file, [ref]$fileId, [ref]$fileFin)) { exit 8 }
+        if (-not [LocalSrFs]::VerifyPlainSingleLinkFileAndSha256($file, $expectedSha, [ref]$fileId, [ref]$fileFin)) { exit 8 }
         $parent = [IO.Path]::GetDirectoryName($file)
         $parentId = ''; $parentFin = ''
         if (-not [LocalSrFs]::VerifyCleanChain($parent, [ref]$parentId, [ref]$parentFin)) { exit 9 }

@@ -157,15 +157,18 @@ function Session.run(deps, options)
           problems[#problems + 1] = { source = item.source, message = Results.unsupportedMessage(item.output) }
         elseif not Paths.isDirectChild(input.expectedOutputDir, item.output) then
           problems[#problems + 1] = { source = item.source, message = 'LocalSR reported a result outside this photo\'s approved output folder.' }
-        elseif deps.verifyOutputFile and not deps.verifyOutputFile(Paths.plain(item.output), input.expectedOutputDir, input.expectedOutputDirIdentity) then
-          problems[#problems + 1] = { source = item.source, message = 'LocalSR reported a result that is not a plain local file inside the approved folder.' }
+        elseif deps.verifyOutputFile and (type(item.output_sha256) ~= 'string' or #item.output_sha256 ~= 64 or item.output_sha256:match('^[0-9a-f]+$') == nil) then
+          problems[#problems + 1] = { source = item.source, message = 'LocalSR reported a result without an authenticated file digest.' }
+        elseif deps.verifyOutputFile and not deps.verifyOutputFile(Paths.plain(item.output), input.expectedOutputDir, input.expectedOutputDirIdentity, item.output_sha256) then
+          problems[#problems + 1] = { source = item.source, message = 'LocalSR reported a result that failed integrity verification inside the approved folder.' }
         else
           local ok, message = deps.importResult(
             input.photo,
             Paths.plain(item.output),
             stack,
             input.expectedOutputDir,
-            input.expectedOutputDirIdentity
+            input.expectedOutputDirIdentity,
+            item.output_sha256
           )
           if ok then
             importedCount = importedCount + 1

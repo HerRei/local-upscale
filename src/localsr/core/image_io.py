@@ -398,7 +398,8 @@ def _encode_with_macos(
     require_output_format("heic")
     with tempfile.TemporaryDirectory(prefix="localsr-encode-") as work:
         source = Path(work) / "source.tiff"
-        encoded = Path(work) / "encoded.heic"
+        streaming = hasattr(destination, "write")
+        sips_out = Path(work) / "encoded.heic" if streaming else Path(destination)
         # Uncompressed: the file lives only until sips has read it, and deflate took
         # about 1.1 of 1.6 s for a 24 MP photo (sips also reads it twice as fast).
         image.save(source, format="TIFF", compression="raw", **kwargs)
@@ -414,7 +415,7 @@ def _encode_with_macos(
                     str(max(1, min(100, int(quality)))),
                     str(source),
                     "--out",
-                    str(encoded),
+                    str(sips_out),
                 ],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
@@ -423,18 +424,15 @@ def _encode_with_macos(
             )
         except (OSError, subprocess.TimeoutExpired) as error:
             raise OSError(f"macOS could not write the HEIC image: {error}") from error
-        if result.returncode != 0 or not encoded.is_file() or encoded.stat().st_size == 0:
+        if result.returncode != 0 or not sips_out.is_file() or sips_out.stat().st_size == 0:
             detail = (result.stderr or result.stdout).strip().splitlines()
             raise OSError(
                 "macOS could not write the HEIC image"
                 + (f": {detail[-1][:200]}" if detail else ".")
             )
-        with open(encoded, "rb") as src_f:
-            if hasattr(destination, "write"):
+        if streaming:
+            with open(sips_out, "rb") as src_f:
                 shutil.copyfileobj(src_f, destination, length=1 << 20)
-            else:
-                with open(destination, "wb") as dst_f:
-                    shutil.copyfileobj(src_f, dst_f, length=1 << 20)
 
 
 def open_image(
@@ -1015,6 +1013,7 @@ class ImageManager:
         expected_dir_identity: dict[str, int] | None = None,
         expected_scratch_dir_identity: dict[str, int] | None = None,
     ):
+        self.last_published_sha256: str | None = None
         require_output_bit_depth(format, output_bit_depth)
         final_scale = scale if output_scale is None else int(output_scale)
         if final_scale < 1 or final_scale > scale:
@@ -1149,7 +1148,7 @@ class ImageManager:
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
-            publish_output(tmp_path, destination, **publish_kw)
+            self.last_published_sha256 = publish_output(tmp_path, destination, **publish_kw)
         except Exception:
             unlink_verified_child(
                 stage_dir,
@@ -1265,7 +1264,7 @@ class ImageManager:
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
-            publish_output(tmp_path, destination, **publish_kw)
+            self.last_published_sha256 = publish_output(tmp_path, destination, **publish_kw)
         except Exception:
             unlink_verified_child(
                 stage_dir,

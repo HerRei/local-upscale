@@ -92,6 +92,9 @@ pub struct ReportItem {
     pub status: &'static str,
     pub progress: f64,
     pub output: String,
+    /// Lowercase SHA-256 hex digest computed by the worker on the verified published output handle.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_sha256: String,
     pub error: String,
     /// The job was stopped and `output` holds only what it had finished.
     pub partial: bool,
@@ -179,6 +182,8 @@ pub fn canonical_report_payload(report: &Report) -> Vec<u8> {
         push_field(&mut out, &item.error);
         out.push('|');
         out.push(if item.partial { '1' } else { '0' });
+        out.push('|');
+        push_field(&mut out, &item.output_sha256);
         out.push('\n');
     }
     out.into_bytes()
@@ -201,6 +206,7 @@ pub fn compose_signed(
                     status: "failed",
                     progress: 0.0,
                     output: String::new(),
+                    output_sha256: String::new(),
                     error: "The file was not found.".into(),
                     partial: false,
                 };
@@ -211,6 +217,7 @@ pub fn compose_signed(
                     status: "waiting",
                     progress: 0.0,
                     output: String::new(),
+                    output_sha256: String::new(),
                     error: String::new(),
                     partial: false,
                 },
@@ -220,6 +227,11 @@ pub fn compose_signed(
                     progress: normalize_progress(job.progress),
                     output: if job.status == "completed" {
                         job.output_path.clone()
+                    } else {
+                        String::new()
+                    },
+                    output_sha256: if job.status == "completed" {
+                        job.output_sha256.clone()
                     } else {
                         String::new()
                     },
@@ -1025,6 +1037,7 @@ mod tests {
             status: status.into(),
             progress: if status == "completed" { 100.0 } else { 40.0 },
             output_path: output.into(),
+            output_sha256: String::new(),
             error: String::new(),
             partial: false,
         }
@@ -1680,6 +1693,7 @@ mod tests {
                     status: "completed",
                     progress: 100.0,
                     output: "/tmp/s/results/Holiday_upscaled_4x.png".into(),
+                    output_sha256: "b".repeat(64),
                     error: String::new(),
                     partial: false,
                 }],
@@ -1688,13 +1702,16 @@ mod tests {
             let payload = canonical_report_payload(&report);
             assert_eq!(
                 std::str::from_utf8(&payload).unwrap(),
-                concat!(
-                    "localsr-report-v1\n",
-                    "version=1\n",
-                    "session_id=32:11111111111111111111111111111111\n",
-                    "state=8:finished\n",
-                    "items=1\n",
-                    "18:/tmp/s/Holiday.tif|9:completed|10000|38:/tmp/s/results/Holiday_upscaled_4x.png|0:|0\n",
+                format!(
+                    concat!(
+                        "localsr-report-v1\n",
+                        "version=1\n",
+                        "session_id=32:11111111111111111111111111111111\n",
+                        "state=8:finished\n",
+                        "items=1\n",
+                        "18:/tmp/s/Holiday.tif|9:completed|10000|38:/tmp/s/results/Holiday_upscaled_4x.png|0:|0|64:{}\n",
+                    ),
+                    "b".repeat(64)
                 )
             );
             let mac = token.sign_hmac_sha256_hex(&payload);
@@ -1702,7 +1719,7 @@ mod tests {
             // Cross-language reference vector verified identically in Python, Photoshop JS, and Lightroom Lua.
             assert_eq!(
                 mac,
-                "6946a4f15f49cb44493dd4a907c27193f4391fcf734d931fcef52daa5931803c"
+                "e4dabad6f3e833191aed69833bbdf5af52f011a80bf11bcc331345c3b0b50299"
             );
             // Also verify `compose_signed` populates `auth` when token + session_id are present.
             let source = Source {
@@ -1717,6 +1734,7 @@ mod tests {
                     status: "completed".into(),
                     progress: 100.0,
                     output_path: "/tmp/s/results/Holiday_upscaled_4x.png".into(),
+                    output_sha256: "b".repeat(64),
                     error: String::new(),
                     partial: false,
                 },
