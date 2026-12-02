@@ -1,7 +1,41 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createAdapter } = require('../lib/ps_adapter');
+const nodeFs = require('node:fs');
+const nodeOs = require('node:os');
+const nodePath = require('node:path');
+const { createAdapter, fromFileUrl } = require('../lib/ps_adapter');
+
+/** UXP-7-compatible `require('fs')` shim backed by real Node `fs` on disk. */
+function realUxpFs() {
+  return {
+    lstat: async (url) => nodeFs.promises.lstat(fromFileUrl(url)),
+    realpath: async (url) => nodeFs.promises.realpath(fromFileUrl(url)),
+    unlink: async (url) => nodeFs.promises.unlink(fromFileUrl(url)),
+    open: async (url, flags, mode) =>
+      new Promise((resolve, reject) => {
+        nodeFs.open(fromFileUrl(url), flags, mode, (err, fd) => (err ? reject(err) : resolve(fd)));
+      }),
+    read: async (fd, arrayBuffer, offset, length, position) =>
+      new Promise((resolve, reject) => {
+        const view = new Uint8Array(arrayBuffer);
+        nodeFs.read(fd, view, offset, length, position < 0 ? null : position, (err, bytesRead) =>
+          err ? reject(err) : resolve({ bytesRead, buffer: arrayBuffer }),
+        );
+      }),
+    write: async (fd, arrayBuffer, offset, length, position) =>
+      new Promise((resolve, reject) => {
+        const view = new Uint8Array(arrayBuffer);
+        nodeFs.write(fd, view, offset, length, position < 0 ? null : position, (err, bytesWritten) =>
+          err ? reject(err) : resolve({ bytesWritten, buffer: arrayBuffer }),
+        );
+      }),
+    close: async (fd) =>
+      new Promise((resolve, reject) => {
+        nodeFs.close(fd, (err) => (err ? reject(err) : resolve(0)));
+      }),
+  };
+}
 
 function stubs() {
   const calls = [];
@@ -148,16 +182,119 @@ test('old requests in earlier session folders are removed, new ones and other fo
   assert.deepEqual(deleted, ['request.localsr-run']);
 });
 
-test('verifyOutputFile rejects symlinks, folders, non-images, and escaped native paths', async () => {
-  const { entries, adapter } = stubs();
-  entries.set('file:/tmp/out/good.png', { isFile: true, isFolder: false, nativePath: '/tmp/out/good.png' });
-  entries.set('file:/tmp/out/link.png', { isFile: true, isFolder: false, isSymbolicLink: true, nativePath: '/tmp/out/link.png' });
-  entries.set('file:/tmp/out/escaped.png', { isFile: true, isFolder: false, nativePath: '/etc/shadow' });
-  entries.set('file:/tmp/out/dir.png', { isFile: false, isFolder: true, nativePath: '/tmp/out/dir.png' });
-  assert.equal(await adapter.verifyOutputFile('/tmp/out/good.png', '/tmp/out'), true);
-  assert.equal(await adapter.verifyOutputFile('/tmp/out/link.png', '/tmp/out'), false);
-  assert.equal(await adapter.verifyOutputFile('/tmp/out/escaped.png', '/tmp/out'), false);
-  assert.equal(await adapter.verifyOutputFile('/tmp/out/dir.png', '/tmp/out'), false);
-  assert.equal(await adapter.verifyOutputFile('/tmp/out/script.sh', '/tmp/out'), false);
-  assert.equal(await adapter.verifyOutputFile('/tmp/other/good.png', '/tmp/out'), false);
+test('verifyOutputFile rejects symlinks (even without Entry.isSymbolicLink), hardlinks, replaced dirs, folders, and non-images', async () => {
+  const root = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'localsr-ps-')));
+  try {
+    const outDir = nodePath.join(root, 'out');
+    nodeFs.mkdirSync(outDir);
+    const good = nodePath.join(outDir, 'good.png');
+    nodeFs.writeFileSync(good, 'png');
+    const outside = nodePath.join(root, 'secret.png');
+    nodeFs.writeFileSync(outside, 'secret');
+    const link = nodePath.join(outDir, 'link.png');
+    nodeFs.symlinkSync(outside, link);
+    const hardSrc = nodePath.join(root, 'hard.png');
+    nodeFs.writeFileSync(hardSrc, 'hard');
+    const hardLink = nodePath.join(outDir, 'hardlink.png');
+    nodeFs.linkSync(hardSrc, hardLink);
+    const subDir = nodePath.join(outDir, 'dir.png');
+    nodeFs.mkdirSync(subDir);
+
+    const makeEntry = (p) => {
+      const st = nodeFs.statSync(p);
+      // Intentionally omit `isSymbolicLink` (Adobe's Entry API does not document it).
+      return {
+        nativePath: p,
+        isFile: st.isFile(),
+        isFolder: st.isDirectory(),
+        getEntry: async (leaf) => makeEntry(nodePath.join(p, leaf)),
+        createFolder: async (name) => {
+          const child = nodePath.join(p, name);
+          nodeFs.mkdirSync(child);
+          return makeEntry(child);
+        },
+      };
+    };
+    const photoshop = {
+      app: { activeDocument: null, open: async () => {} },
+      core: { executeAsModal: async (work) => work() },
+      action: { batchPlay: async () => {} },
+    };
+    const uxp = {
+      shell: { openPath: async () => '' },
+      storage: {
+        localFileSystem: {
+          getTemporaryFolder: async () => makeEntry(root),
+          getEntryWithUrl: async (url) => makeEntry(fromFileUrl(url)),
+          createSessionToken: (e) => `token:${e.nativePath}`,
+        },
+      },
+    };
+    const adapter = createAdapter({
+      photoshop,
+      uxp,
+      os: { platform: () => process.platform, homedir: () => root },
+      fs: realUxpFs(),
+    });
+
+    assert.equal(await adapter.verifyOutputFile(good, outDir), true);
+    assert.equal(await adapter.verifyOutputFile(link, outDir), false);
+    assert.equal(await adapter.verifyOutputFile(hardLink, outDir), false);
+    assert.equal(await adapter.verifyOutputFile(subDir, outDir), false);
+    assert.equal(await adapter.verifyOutputFile(nodePath.join(outDir, 'script.sh'), outDir), false);
+    assert.equal(await adapter.verifyOutputFile(outside, outDir), false);
+
+    // Directory replacement after `createSessionFolder()` is detected via captured directory identity.
+    const session = await adapter.createSessionFolder();
+    const resultInSession = nodePath.join(session.outputDir, 'ok.png');
+    nodeFs.writeFileSync(resultInSession, 'ok');
+    assert.equal(await adapter.verifyOutputFile(resultInSession, session.outputDir), true);
+
+    const moved = `${session.outputDir}-old`;
+    nodeFs.renameSync(session.outputDir, moved);
+    nodeFs.mkdirSync(session.outputDir);
+    nodeFs.writeFileSync(resultInSession, 'spoofed');
+    assert.equal(await adapter.verifyOutputFile(resultInSession, session.outputDir), false);
+  } finally {
+    nodeFs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('readText enforces maxBytes during fd reads and writePrivateRequest requires 0700 dir and writes 0600 exclusively', async () => {
+  const root = nodeFs.realpathSync(nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'localsr-ps-priv-')));
+  try {
+    const adapter = createAdapter({
+      photoshop: { app: {}, core: {}, action: {} },
+      uxp: { shell: {}, storage: { localFileSystem: {} } },
+      os: { platform: () => 'darwin', homedir: () => root },
+      fs: realUxpFs(),
+    });
+
+    // 1. Bounded read rejects files > maxBytes and reads files <= maxBytes.
+    const reportPath = nodePath.join(root, 'progress.localsr-result.json');
+    nodeFs.writeFileSync(reportPath, 'a'.repeat(100));
+    assert.equal(await adapter.readText(reportPath, 100), 'a'.repeat(100));
+    assert.equal(await adapter.readText(reportPath, 99), null);
+
+    // 2. Missing plugin-requests dir on Unix refuses (never creates with default umask).
+    const reqId = '0123456789abcdef0123456789abcdef';
+    await assert.rejects(() => adapter.writePrivateRequest(reqId, '{"version":1}'), /Open LocalSR once/);
+
+    // 3. Group/world-readable plugin-requests dir on Unix refuses.
+    const reqDir = nodePath.join(root, 'Library', 'Application Support', 'LocalSR', 'next', 'plugin-requests');
+    nodeFs.mkdirSync(reqDir, { recursive: true, mode: 0o755 });
+    nodeFs.chmodSync(reqDir, 0o755);
+    await assert.rejects(() => adapter.writePrivateRequest(reqId, '{"version":1}'), /not private/);
+
+    // 4. With 0700 dir, writePrivateRequest creates 0600 file exclusively and refuses reuse.
+    nodeFs.chmodSync(reqDir, 0o700);
+    await adapter.writePrivateRequest(reqId, '{"version":1}');
+    const writtenPath = nodePath.join(reqDir, `${reqId}.json`);
+    const st = nodeFs.lstatSync(writtenPath);
+    assert.equal(st.mode & 0o777, 0o600);
+    assert.equal(nodeFs.readFileSync(writtenPath, 'utf8'), '{"version":1}');
+    await assert.rejects(() => adapter.writePrivateRequest(reqId, '{"version":1}'));
+  } finally {
+    nodeFs.rmSync(root, { recursive: true, force: true });
+  }
 });

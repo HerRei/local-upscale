@@ -74,6 +74,8 @@ _PHOTO_FIELDS = frozenset(
         "scratch_directory",
         "output_temporary_directory",
         "expected_output_dir_identity",
+        "expected_scratch_dir_identity",
+        "expected_source_file_identity",
     }
 )
 

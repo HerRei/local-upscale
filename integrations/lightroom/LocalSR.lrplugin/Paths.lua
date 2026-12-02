@@ -84,8 +84,9 @@ function Paths.requestPathProblem(path)
   return nil
 end
 
---- Windows paths compare without regard to case or slash style; others compare exactly
---- (apart from doubled or trailing slashes).
+--- Compare two paths with exact case on all directory and file components (preserving Windows
+--- case-sensitive NTFS siblings), normalizing only the `\\?\` extended prefix, separator style,
+--- repeated/trailing slashes, and the Windows drive letter.
 function Paths.same(a, b)
   local function normalise(path)
     path = Paths.plain(path)
@@ -93,8 +94,9 @@ function Paths.same(a, b)
     if #slashed > 1 and not slashed:match('^%a:/$') then
       slashed = slashed:gsub('/+$', '')
     end
-    if Paths.isWindowsPath(path) then
-      return slashed:lower()
+    local drive = slashed:match('^(%a):')
+    if drive then
+      slashed = drive:upper() .. slashed:sub(2)
     end
     return slashed
   end

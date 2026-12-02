@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
 import re
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections import deque
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageOps
 
@@ -33,7 +34,7 @@ from localsr.core.edit_memory import (
     runs_on_cpu,
     with_addon,
 )
-from localsr.core.image_formats import PILLOW_INPUT_FORMATS
+from localsr.core.image_formats import PILLOW_INPUT_FORMATS, is_raw_input
 from localsr.core.image_io import open_photo
 from localsr.core.memory_errors import (
     EDIT_OUT_OF_MEMORY_MESSAGE,
@@ -42,7 +43,14 @@ from localsr.core.memory_errors import (
     is_edit_out_of_memory,
 )
 from localsr.core.model_catalog import verify_file_checksum
-from localsr.core.output_publish import publish_output, require_output_name
+from localsr.core.output_publish import (
+    open_owned_temporary_verified,
+    open_verified_source_bytes,
+    publish_output,
+    require_output_name,
+    verified_temp_subdir,
+    verify_source_file_identity,
+)
 from localsr.protocol.messages import JobCompleted, LogMessage, ProgressUpdate, StageStarted
 
 CATALOG_PATH = Path(__file__).with_name("edit_catalog.json")
@@ -866,20 +874,48 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     if output.exists():
         raise FileExistsError("The edit result already exists; choose a new output filename.")
     expected_dir_identity = data.get("expected_output_dir_identity")
+    expected_scratch_identity = data.get("expected_scratch_dir_identity")
+    expected_source_identity = data.get("expected_source_file_identity")
     if expected_dir_identity is None:
         output.parent.mkdir(parents=True, exist_ok=True)
     scratch = data.get("output_temporary_directory") or data.get("scratch_directory")
-    require_room([(scratch or output.parent, edit_bytes(plan.max_dimension))])
-    with tempfile.TemporaryDirectory(prefix="localsr-edit-", dir=scratch or output.parent) as work:
-        work = Path(work)
+    stage_parent = scratch or output.parent
+    stage_parent_identity = (
+        expected_scratch_identity if scratch is not None else expected_dir_identity
+    )
+    require_room([(stage_parent, edit_bytes(plan.max_dimension))])
+    with verified_temp_subdir(
+        stage_parent, "localsr-edit-", expected_dir_identity=stage_parent_identity
+    ) as (work, work_identity):
         reference, result = work / "reference.png", work / "result.png"
-        with open_photo(data["image_path"]) as source:
+        if expected_source_identity is not None:
+            verify_source_file_identity(data["image_path"], expected_source_identity)
+        if expected_source_identity is not None and not is_raw_input(data["image_path"]):
+            source_bytes = open_verified_source_bytes(data["image_path"], expected_source_identity)
+            source_ctx = Image.open(io.BytesIO(source_bytes), formats=PILLOW_INPUT_FORMATS)
+        else:
+            source_ctx = open_photo(data["image_path"])
+        with source_ctx as source:
             if source.width * source.height > 100_000_000:
                 raise ValueError("The source image is too large for a safe edit.")
             image = ImageOps.exif_transpose(source)
             dimensions = edit_dimensions(image.width, image.height, plan.max_dimension)
             small = image.resize(dimensions, Image.Resampling.LANCZOS).convert("RGB")
-            small.save(reference)
+            if work_identity is not None:
+                ref_tmp, ref_handle = open_owned_temporary_verified(
+                    work, "ref", expected_dir_identity=work_identity
+                )
+                with ref_handle:
+                    small.save(ref_handle, format="PNG")
+                    ref_handle.flush()
+                publish_output(
+                    ref_tmp,
+                    reference,
+                    expected_dir_identity=work_identity,
+                    expected_scratch_dir_identity=work_identity,
+                )
+            else:
+                small.save(reference)
             small.close()
             image.close()
         metadata = runtime.parent / "runtime.json"
@@ -920,7 +956,12 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         with Image.open(result, formats=PILLOW_INPUT_FORMATS) as image:
             image.verify()
         # Publish without overwriting an existing result, even in a filename race.
-        publish_output(result, output, cancel, expected_dir_identity=expected_dir_identity)
+        publish_kw: dict[str, Any] = {}
+        if expected_dir_identity is not None:
+            publish_kw["expected_dir_identity"] = expected_dir_identity
+        if work_identity is not None:
+            publish_kw["expected_scratch_dir_identity"] = work_identity
+        publish_output(result, output, cancel, **publish_kw)
         emit(
             JobCompleted(
                 job_id,

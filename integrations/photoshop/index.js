@@ -4,12 +4,13 @@
 const photoshop = require('photoshop');
 const uxp = require('uxp');
 const os = require('os');
+const nodeFs = require('fs');
 
 const { createAdapter } = require('./lib/ps_adapter');
 const { enhanceDocument } = require('./lib/session');
 const { recipeNames, choiceList } = require('./lib/recipes');
 
-const adapter = createAdapter({ photoshop, uxp, os });
+const adapter = createAdapter({ photoshop, uxp, os, fs: nodeFs });
 const $ = (id) => document.getElementById(id);
 
 let choices = choiceList([]);

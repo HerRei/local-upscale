@@ -5200,6 +5200,128 @@ describe('LocalSR desktop interface', () => {
     expect(api.startJobs).not.toHaveBeenCalled();
   });
 
+  it('lists every candidate path in the unsigned request consent modal without truncation', async () => {
+    const current = readySnapshot();
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    const paths = Array.from({ length: 8 }, (_, index) => `/private/batch/photo-${index + 1}.png`);
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: paths,
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          untrusted_run_file: true,
+          untrusted_request_id: 'untrusted-8',
+          from_request_file: true,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    const dialog = await screen.findByRole('dialog');
+    for (const candidate of paths) {
+      expect(within(dialog).getByText(candidate)).toBeTruthy();
+    }
+    expect(dialog.textContent).not.toContain('and 3 more');
+  });
+
+  it('prevents a concurrent launch intent from replacing settings while auto-start waits for plan settlement', async () => {
+    api.isTauri.mockReturnValue(true);
+    const current = readySnapshot();
+    current.settings.task = 'upscale';
+    current.settings.quality = 'best';
+    const upscaleModel = current.catalog.models.find(
+      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+    )!.model_id;
+    current.settings.selected_model_id = upscaleModel;
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.saveSettings.mockImplementation(async (next: UiSettings) => {
+      current.settings = structuredClone(next);
+    });
+    api.addRequestMedia.mockImplementation(async (paths: string[]) => {
+      const ids: string[] = [];
+      for (const path of paths) {
+        const id = path
+          .split('/')
+          .at(-1)!
+          .replace(/\.png$/, '');
+        if (!current.media.some((item) => item.id === id)) {
+          current.media.push(image(id, current.media.length === 0));
+        }
+        ids.push(id);
+      }
+      return ids;
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+
+    let releasePlan: (() => void) | null = null;
+    const planPaused = new Promise<void>((resolve) => {
+      releasePlan = resolve;
+    });
+    let pausedQuickPlan = false;
+    planFetch.mock.mockImplementation(async (snap, nextSettings, opts) => {
+      if (nextSettings.quality === 'quick' && !pausedQuickPlan) {
+        pausedQuickPlan = true;
+        await planPaused;
+      }
+      return planFetch.defaultImpl!(snap, nextSettings, opts);
+    });
+
+    let emitLaunch: (() => void) | null = null;
+    api.listenForLaunchIntent.mockImplementation(async (cb: () => void) => {
+      emitLaunch = cb;
+      return () => undefined;
+    });
+
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/tmp/first.png'],
+          preset: 'quick',
+          recipe: null,
+          auto_start: true,
+          launch_id: 'launch-first',
+          from_request_file: true,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          files: ['/tmp/second.png'],
+          preset: 'best',
+          recipe: null,
+          auto_start: true,
+          launch_id: 'launch-second',
+          from_request_file: true,
+        },
+      ])
+      .mockResolvedValue([]);
+
+    render(App);
+
+    // Wait until the first launch's auto-start is in flight and waiting on plan settlement.
+    await waitFor(() => expect(pausedQuickPlan).toBe(true));
+    expect(emitLaunch).toBeTruthy();
+    // Deliver a second launch intent while the first is awaiting plan settlement.
+    emitLaunch!();
+    await Promise.resolve();
+    releasePlan!();
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.startJobs.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        launch_ids: ['launch-first'],
+        media_ids: ['first'],
+        ui: expect.objectContaining({ quality: 'quick' }),
+      }),
+    );
+  });
+
   it('keeps separately forwarded mixed media but cancels automatic processing', async () => {
     const current = readySnapshot();
     current.settings.task = 'upscale';

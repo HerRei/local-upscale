@@ -61,6 +61,21 @@ impl PluginToken {
         let (expected, claimed) = (self.0.as_bytes(), claimed.as_bytes());
         expected.len() == claimed.len() && bool::from(expected.ct_eq(claimed))
     }
+
+    /// Lowercase hex HMAC-SHA256 over `message` keyed by this token's ASCII UTF-8 bytes.
+    /// Used to authenticate plugin progress reports so a process that can read and replace a
+    /// report file cannot forge a modified report by copying its `session_id`.
+    pub fn sign_hmac_sha256_hex(&self, message: &[u8]) -> String {
+        use ring::hmac;
+        use std::fmt::Write as _;
+        let key = hmac::Key::new(hmac::HMAC_SHA256, self.0.as_bytes());
+        let tag = hmac::sign(&key, message);
+        let mut out = String::with_capacity(64);
+        for byte in tag.as_ref() {
+            let _ = write!(&mut out, "{byte:02x}");
+        }
+        out
+    }
 }
 
 /// The account's profile folder (`AppPaths::next_root` of an installed LocalSR), where the
@@ -116,7 +131,7 @@ fn sweep_stale_requests(dir: &crate::verified_dir::VerifiedDirHandle) {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if !name.ends_with(".json") {
+        if !name.ends_with(".json") && !name.ends_with(".claimed") {
             continue;
         }
         let Ok(meta) = fs::symlink_metadata(entry.path()) else {
@@ -133,9 +148,10 @@ fn sweep_stale_requests(dir: &crate::verified_dir::VerifiedDirHandle) {
     }
 }
 
-/// Read and atomically consume (unlink) a one-use private request payload referenced by
+/// Atomically claim, consume (unlink), and read a one-use private request payload referenced by
 /// `request_ref` from `requests_dir`. Returns `None` if the reference is malformed, missing,
-/// already consumed, not private/user-owned, a symlink/hardlink/FIFO, or larger than `max_bytes`.
+/// already claimed/consumed by another reader, not private/user-owned, group/world-writable, a
+/// symlink/hardlink/FIFO, unlink fails, or the payload is larger than `max_bytes`.
 pub fn consume_private_request(
     requests_dir: &Path,
     request_ref: &str,
@@ -148,9 +164,10 @@ pub fn consume_private_request(
     let dir = crate::verified_dir::VerifiedDirHandle::open_existing(requests_dir).ok()?;
     dir.verify_private_owner().ok()?;
     let file_name = format!("{request_ref}.json");
-    let (file, _, meta) = dir.open_regular_file_ro(&file_name, true).ok()?;
-    // Consume the reference immediately so a second launch cannot replay it.
-    let _ = dir.unlink_file(&file_name);
+    let claim_name = format!(".{request_ref}.{}.claimed", uuid::Uuid::new_v4().simple());
+    let (file, _, meta) = dir
+        .claim_and_consume_private_file(&file_name, &claim_name)
+        .ok()?;
     if meta.len() > max_bytes {
         return None;
     }
@@ -420,5 +437,52 @@ mod tests {
             assert!(!token.matches(&wrong), "{wrong}");
         }
         assert_eq!(format!("{token:?}"), "PluginToken(..)");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_request_with_group_or_world_permissions_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let req_dir = ensure_requests_dir(folder.path()).unwrap();
+        let req_id = "0123456789abcdef0123456789abcdef";
+        let path = req_dir.join(format!("{req_id}.json"));
+        fs::write(&path, r#"{"version":1}"#).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(consume_private_request(&req_dir, req_id, 1024), None);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn private_request_is_consumed_atomically_by_at_most_one_reader() {
+        let folder = tempfile::tempdir().unwrap();
+        let req_dir = ensure_requests_dir(folder.path()).unwrap();
+        let req_id = "fedcba9876543210fedcba9876543210";
+        let path = req_dir.join(format!("{req_id}.json"));
+        fs::write(&path, r#"{"version":1,"ok":true}"#).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let req_dir = req_dir.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    consume_private_request(&req_dir, req_id, 1024)
+                })
+            })
+            .collect();
+        let results: Vec<_> = threads
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .collect();
+        let successes: Vec<_> = results.into_iter().flatten().collect();
+        assert_eq!(successes.len(), 1);
+        assert_eq!(successes[0], br#"{"version":1,"ok":true}"#);
+        assert!(!path.exists());
     }
 }

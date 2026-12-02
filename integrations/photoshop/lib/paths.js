@@ -95,12 +95,22 @@ const ALLOWED_OUTPUT_EXTENSIONS = new Set([
   '.heif',
 ]);
 
-/** The same path as the host writes it, compared the way the file system compares. */
+/**
+ * Compare two paths with exact case on all directory and file components (preserving Windows
+ * case-sensitive NTFS siblings), normalizing only the `\\?\` extended prefix, separator style,
+ * repeated/trailing slashes, and the Windows drive letter.
+ */
 function samePath(a, b) {
   const normalise = (original) => {
     const path = plainPath(original);
-    const slashed = path.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '') || '/';
-    return isWindowsPath(path) ? slashed.toLowerCase() : slashed;
+    let slashed = path.replace(/\\/g, '/').replace(/\/+/g, '/');
+    if (slashed.length > 1 && !/^[A-Za-z]:\/$/.test(slashed)) {
+      slashed = slashed.replace(/\/+$/, '');
+    }
+    if (/^[a-z]:/.test(slashed)) {
+      slashed = slashed[0].toUpperCase() + slashed.slice(1);
+    }
+    return slashed || '/';
   };
   return normalise(a) === normalise(b);
 }

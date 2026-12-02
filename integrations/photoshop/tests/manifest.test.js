@@ -49,7 +49,7 @@ test('the checker catches the mistakes it is there for', () => {
 });
 
 test('every module the code requires is one UXP provides or one of ours', () => {
-  const provided = new Set(['photoshop', 'uxp', 'os']);
+  const provided = new Set(['photoshop', 'uxp', 'os', 'fs']);
   const files = [path.join(root, 'index.js'), ...fs.readdirSync(path.join(root, 'lib')).map((name) => path.join(root, 'lib', name))];
   for (const file of files) {
     const source = fs.readFileSync(file, 'utf8');

@@ -103,3 +103,78 @@ test('oversized, deeply nested, or >1000-item reports are rejected cleanly', () 
   });
   assert.equal(parseReport(tooMany).ok, false);
 });
+
+test('HMAC-SHA256 report authentication matches the Rust reference vector and blocks forged reports & unsupported versions', async () => {
+  const { signReport, signReportVersion, verifyReportAuth } = require('../lib/report');
+  const token = '0123456789abcdef'.repeat(4);
+  const sessionId = '11111111111111111111111111111111';
+  const ref = {
+    version: 1,
+    session_id: sessionId,
+    state: 'finished',
+    items: [
+      {
+        source: '/tmp/s/Holiday.tif',
+        status: 'completed',
+        progress: 100,
+        output: '/tmp/s/results/Holiday_upscaled_4x.png',
+        error: '',
+        partial: false,
+      },
+    ],
+  };
+  const mac = signReport(token, ref);
+  // Must match Rust `run_report::tests::compose_signed_attaches_deterministic_hmac_sha256_auth`.
+  assert.equal(mac, '154a1387169b34100d0e3eaff525afc742fddb5430116131af8538114d7eeef4');
+  assert.equal(verifyReportAuth({ ...ref, auth: mac }, token), true);
+  assert.equal(verifyReportAuth({ ...ref, auth: '0'.repeat(64) }, token), false);
+
+  // Forged report reusing genuine session_id without valid auth is ignored until timeout.
+  const { now, sleep } = clock();
+  const forged = await watchReport({
+    readReport: async () => JSON.stringify({ ...ref, auth: 'f'.repeat(64) }),
+    sleep,
+    now,
+    isCancelled: () => false,
+    expectedSessionId: sessionId,
+    expectedToken: token,
+    ackTimeoutMs: 2000,
+    pollMs: 1000,
+  });
+  assert.equal(forged.outcome, 'no-answer');
+
+  // Foreign/unauthenticated unsupported version cannot terminate the watcher.
+  const clock2 = clock();
+  const spoofedUnsupported = await watchReport({
+    readReport: async () => JSON.stringify({ version: 9, session_id: sessionId, state: 'finished', items: [] }),
+    sleep: clock2.sleep,
+    now: clock2.now,
+    isCancelled: () => false,
+    expectedSessionId: sessionId,
+    expectedToken: token,
+    ackTimeoutMs: 2000,
+    pollMs: 1000,
+  });
+  assert.equal(spoofedUnsupported.outcome, 'no-answer');
+
+  // Authenticated unsupported version for THIS session ends the wait cleanly.
+  const clock3 = clock();
+  const genuineUnsupported = await watchReport({
+    readReport: async () =>
+      JSON.stringify({
+        version: 9,
+        session_id: sessionId,
+        version_auth: signReportVersion(token, 9, sessionId),
+        state: 'running',
+        items: [],
+      }),
+    sleep: clock3.sleep,
+    now: clock3.now,
+    isCancelled: () => false,
+    expectedSessionId: sessionId,
+    expectedToken: token,
+    ackTimeoutMs: 2000,
+    pollMs: 1000,
+  });
+  assert.equal(genuineUnsupported.outcome, 'unsupported');
+});

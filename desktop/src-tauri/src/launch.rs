@@ -717,7 +717,14 @@ fn request_of_run_file(path: &Path, policy: &LaunchPolicy) -> LaunchIntent {
         set_session_id(&mut intent, session_id);
     }
     if let Some(result_file) = run["result_file"].as_str() {
-        set_result_file(&mut intent, result_file, base, policy);
+        if !result_file.trim().is_empty() {
+            set_result_file(&mut intent, result_file, base, policy);
+            if intent.result_file.is_none() {
+                return LaunchIntent::refusal(format!(
+                    "LocalSR refused the progress report location \"{result_file}\". Nothing from this request was added."
+                ));
+            }
+        }
     }
     if let Some(folder) = run["output_dir"]
         .as_str()
@@ -1121,8 +1128,7 @@ mod tests {
         #[test]
         fn private_request_ref_consumes_once_and_keeps_token_out_of_associated_file() {
             let folder = tempfile::tempdir().unwrap();
-            let requests_dir = folder.path().join("plugin-requests");
-            crate::plugin_token::ensure_requests_dir(&requests_dir).unwrap();
+            let requests_dir = crate::plugin_token::ensure_requests_dir(folder.path()).unwrap();
             let req_id = "0123456789abcdef0123456789abcdef";
             let private_path = requests_dir.join(format!("{req_id}.json"));
             let result_file = folder.path().join("progress.localsr-result.json");
@@ -1133,6 +1139,12 @@ mod tests {
                 serde_json::to_string(&out_dir.to_string_lossy().into_owned()).unwrap(),
             );
             std::fs::write(&private_path, private_body).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&private_path, std::fs::Permissions::from_mode(0o600))
+                    .unwrap();
+            }
             let stub = write_run_file(
                 folder.path(),
                 "stub.localsr-run",
@@ -1242,18 +1254,23 @@ mod tests {
                 folder.path(),
                 "net.localsr-run",
                 r#""files":["//server/share/a.tif","\\\\server\\share\\b.tif","//./pipe/x.tif","/p/c.tif"],
-                "result_file":"//server/share/x.localsr-result.json","auto_start":true"#,
+                "auto_start":true"#,
             );
             let intent = request_of(&run);
             assert_eq!(intent.files, ["/p/c.tif"]);
             assert_eq!(intent.result_file, None);
-            // An output folder on a share refuses the request (`a_refused_output_folder…`).
+            // A result_file or output folder on a share refuses the entire signed request so a
+            // plugin never auto-starts without its required report or output destination.
             for fields in [
+                r#""files":["/p/c.tif"],"result_file":"//server/share/x.localsr-result.json","auto_start":true"#,
                 r#""files":[{"path":"/p/c.tif","output_dir":"//server/share/out"}]"#,
                 r#""files":["/p/c.tif"],"output_dir":"\\\\?\\UNC\\server\\share\\out""#,
             ] {
                 let run = trusted_run(folder.path(), "share.localsr-run", fields);
-                assert!(request_of(&run).refused.is_some(), "{fields}");
+                let refused = request_of(&run);
+                assert!(refused.refused.is_some(), "{fields}");
+                assert!(!refused.auto_start, "{fields}");
+                assert_eq!(refused.result_file, None, "{fields}");
             }
 
             // A run file that is itself on a share is not read at all.
@@ -1301,12 +1318,19 @@ mod tests {
                 folder.path(),
                 "p1.localsr-run",
                 r#""files":["NUL.tif","con","COM1.jpg","C:foo.tif","a.tif:stream","dir. /c.tif","d.tif ",
-                    "/p/ok.tif"],
-                "result_file":"nul.localsr-result.json""#,
+                    "/p/ok.tif"]"#,
             );
             let intent = request_of(&run);
             assert_eq!(intent.files, ["/p/ok.tif"]);
             assert_eq!(intent.result_file, None);
+            let bad_report = trusted_run(
+                folder.path(),
+                "p2.localsr-run",
+                r#""files":["/p/ok.tif"],"result_file":"nul.localsr-result.json""#,
+            );
+            let refused = request_of(&bad_report);
+            assert!(refused.refused.is_some());
+            assert_eq!(refused.result_file, None);
         }
 
         #[test]

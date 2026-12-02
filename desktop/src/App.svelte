@@ -613,6 +613,7 @@
   let modalKind: 'message' | 'performance' | 'integrations' = 'message';
   let modalTitle = '';
   let modalMessage = '';
+  let modalDetails: string[] = [];
   let modalElement: HTMLElement | undefined;
   /** Set for a yes/no question: the modal then offers Cancel and the confirm action. */
   let modalConfirm: {
@@ -758,6 +759,7 @@
   // shows none: its row is queued or starting until the next refresh brings it up.
   $: settingsLocked =
     startingJob ||
+    startingRequest ||
     movingModels ||
     Boolean(snapshot.runtime.active_job_id) ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
@@ -4605,10 +4607,17 @@
     mediaIds?: string[],
     launchIds: string[] = [],
     editPromptOverride?: string,
+    expectedSettings?: UiSettings,
   ): Promise<void> {
     const settled = await planClient.settled();
     if (settled.status === 'error') return;
     await tick();
+    if (
+      expectedSettings &&
+      JSON.stringify(snapshot.settings) !== JSON.stringify(expectedSettings)
+    ) {
+      return;
+    }
     if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) return;
     const ids = mediaIds ?? queueSelection.map((media) => media.id);
     if (!ids.length) return;
@@ -5156,10 +5165,10 @@
   }
 
   async function consumeLaunchIntents(): Promise<void> {
-    if (!api.isTauri() || handlingLaunchIntents) return;
+    if (!api.isTauri() || handlingLaunchIntents || startingRequest) return;
     handlingLaunchIntents = true;
     try {
-      while (true) {
+      while (!startingRequest) {
         const intents = await api.takeLaunchIntents();
         if (!intents.length) break;
         // Each request on its own: one that fails does not drop the others.
@@ -5175,6 +5184,9 @@
       showModal('Could not open requested media', String(error));
     } finally {
       handlingLaunchIntents = false;
+      if (pendingRequests.length || pendingAutoStartIds.length) {
+        void maybeAutoStart();
+      }
     }
   }
 
@@ -5192,12 +5204,11 @@
         );
         return;
       }
-      const listed = intent.files.slice(0, 5).join('\n');
-      const more = intent.files.length > 5 ? `\n… and ${intent.files.length - 5} more.` : '';
       showModal(
         'Add photos from external request file?',
-        `This request file does not carry LocalSR’s plugin token. Nothing has been opened or started, and any output folder or progress file in it was ignored.\n\nOnly approve if you expect LocalSR to read:\n${listed}${more}`,
+        `This request file does not carry LocalSR’s plugin token. Nothing has been opened or started, and any output folder or progress file in it was ignored.\n\nOnly approve if you expect LocalSR to read all ${intent.files.length} path${intent.files.length === 1 ? '' : 's'} listed below:`,
       );
+      modalDetails = [...intent.files];
       modalConfirm = {
         label: intent.files.length === 1 ? 'Add photo' : 'Add photos',
         primary: true,
@@ -5376,7 +5387,7 @@
 
   async function maybeAutoStart(): Promise<void> {
     await tick();
-    if (movingModels) return;
+    if (movingModels || handlingLaunchIntents) return;
     if (pendingAutoStartIds.length) {
       const verdict = autoStartVerdict(pendingAutoStartIds);
       if (verdict === 'drop') pendingAutoStartIds = [];
@@ -5387,35 +5398,48 @@
       return;
     }
     if (!pendingRequests.length || startingRequest) return;
-    // The first request runs with the settings and edit prompt it asked for, whatever a later one applied.
+    // Lock settings and incoming launch intake for the entire restore -> verdict -> start
+    // transition so no concurrent launch or UI edit can swap settings mid-start.
     const request = pendingRequests[0];
-    let restored = false;
-    if (JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings)) {
-      if (settingsLocked) return;
-      updateSettings(request.settings);
-      restored = true;
+    const busyWithOtherWork =
+      startingJob ||
+      movingModels ||
+      Boolean(snapshot.runtime.active_job_id) ||
+      snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
+    if (
+      JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings) &&
+      busyWithOtherWork
+    ) {
+      return;
     }
-    if (request.settings.task === 'edit' && editPrompt !== request.editPrompt) {
-      editPrompt = request.editPrompt;
-      restored = true;
-    }
-    if (restored) await tick();
-    const verdict = autoStartVerdict(request.mediaIds);
-    if (verdict === 'wait') return;
-    pendingRequests = pendingRequests.slice(1);
-    if (verdict === 'ready') {
-      startingRequest = true;
-      try {
+    startingRequest = true;
+    try {
+      let restored = false;
+      if (JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings)) {
+        updateSettings(request.settings);
+        restored = true;
+      }
+      if (request.settings.task === 'edit' && editPrompt !== request.editPrompt) {
+        editPrompt = request.editPrompt;
+        restored = true;
+      }
+      if (restored) await tick();
+      const verdict = autoStartVerdict(request.mediaIds);
+      if (verdict === 'wait') return;
+      pendingRequests = pendingRequests.slice(1);
+      if (verdict === 'ready') {
         await start(
           request.mediaIds,
           [request.launchId],
           request.settings.task === 'edit' ? request.editPrompt : undefined,
+          request.settings,
         );
-      } finally {
-        startingRequest = false;
       }
+    } finally {
+      startingRequest = false;
     }
     void maybeAutoStart();
+    void consumeLaunchIntents();
   }
 
   function continueWithoutAutoStart(): void {
@@ -5661,6 +5685,7 @@
     const replacedCancel = modalConfirm?.cancel;
     modalTitle = title;
     modalMessage = message;
+    modalDetails = [];
     modalKind = kind;
     // A new dialog replaces a question that was open, answers included.
     modalConfirm = null;
@@ -5713,6 +5738,7 @@
     const onCancel = cancelled ? modalConfirm?.cancel : undefined;
     modalTitle = '';
     modalMessage = '';
+    modalDetails = [];
     modalConfirm = null;
     modalKind = 'message';
     diagnostics = '';
@@ -6826,6 +6852,13 @@
     >
       <h2 id="modal-title">{modalTitle}</h2>
       <p class="modal-message">{modalMessage}</p>
+      {#if modalDetails.length}
+        <ul class="modal-path-list" aria-label="Candidate photo paths">
+          {#each modalDetails as detail}
+            <li>{detail}</li>
+          {/each}
+        </ul>
+      {/if}
       {#if modalKind === 'performance'}
         <section class="crash-reports-panel" aria-label="Crash reports">
           {#if !settings.crash_reports}

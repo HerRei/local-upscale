@@ -320,6 +320,11 @@ def save_output(
     Returns what the save left out or changed, as sentences for the job's notes.
     """
     bit_depth = int(data.get("output_bit_depth") or 8)
+    identity_kw: dict[str, Any] = {}
+    if data.get("expected_output_dir_identity") is not None:
+        identity_kw["expected_dir_identity"] = data["expected_output_dir_identity"]
+    if data.get("expected_scratch_dir_identity") is not None:
+        identity_kw["expected_scratch_dir_identity"] = data["expected_scratch_dir_identity"]
     manager.save(
         writer,
         data["output_path"],
@@ -332,7 +337,7 @@ def save_output(
         output_scale=int(data.get("output_scale") or info.scale),
         temporary_directory=data.get("output_temporary_directory"),
         cancel_event=cancel_event,
-        expected_dir_identity=data.get("expected_output_dir_identity"),
+        **identity_kw,
         **({"output_bit_depth": 16} if bit_depth == 16 else {}),
     )
     return list(manager.notes)
@@ -946,10 +951,12 @@ class ImageJobRunner:
                 self._check_cancelled()
                 self._log("Loading image...")
                 manager = ImageManager()
-                image = manager.load(
-                    data["image_path"],
-                    **({"bit_depth": 16} if bit_depth == 16 else {}),
-                )
+                load_kw: dict[str, Any] = {}
+                if bit_depth == 16:
+                    load_kw["bit_depth"] = 16
+                if data.get("expected_source_file_identity") is not None:
+                    load_kw["expected_source_file_identity"] = data["expected_source_file_identity"]
+                image = manager.load(data["image_path"], **load_kw)
                 height, width = image["tensor"].shape[-2:]
                 progress.configure_work(width, height, primary_scale(pipeline, data))
                 self._log("Starting inference pipeline...")

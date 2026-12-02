@@ -11,7 +11,7 @@ plugins copy into each request so that LocalSR knows the request comes from them
 | What you send | the selected photos | the active document |
 | Where you start | File or Library > Plug-in Extras > Edit in LocalSR… | Window > Plug-ins > LocalSR |
 | What comes back | each result in the folder of its original, imported and stacked with it | a new document, or a layer in the document |
-| Needs | Lightroom Classic (plugin SDK 6.0 or newer; Windows, macOS) | Photoshop 23.3 (2022) or newer (Windows, macOS) |
+| Needs | Lightroom Classic (plugin SDK 6.0 or newer; Windows, macOS) | Photoshop 24.4 (UXP 7) or newer (Windows, macOS) |
 
 Not supported: Lightroom (cloud) and Lightroom mobile, Linux, video, Photoshop Elements.
 

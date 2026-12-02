@@ -19,6 +19,8 @@ engine_kind
 engine_version
 estimated_remaining_seconds
 expected_output_dir_identity  # Serialized dataclass field read from request dicts by the worker
+expected_scratch_dir_identity  # Serialized dataclass field read from request dicts by the worker
+expected_source_file_identity  # Serialized dataclass field read from request dicts by the worker
 gpu_suggestion
 holder  # ComponentLicense field of a photo bundle, read by the desktop catalog export
 image_path

@@ -38,7 +38,7 @@ test('Info.lua names a toolkit id, the menu commands, and files that exist', fun
 end)
 
 test('the pure modules load without Lightroom: none of them calls import', function()
-  for _, name in ipairs({ 'Json', 'Paths', 'RunFile', 'Launch', 'Recipes', 'Report', 'Results', 'Session' }) do
+  for _, name in ipairs({ 'Hmac', 'Json', 'Paths', 'RunFile', 'Launch', 'Recipes', 'Report', 'Results', 'Session' }) do
     local handle = assert(io.open(plugin .. '/' .. name .. '.lua', 'r'))
     local source = handle:read('*a')
     handle:close()

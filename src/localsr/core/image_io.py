@@ -28,7 +28,13 @@ from localsr.core.image_io_16bit import (
     write_png_16,
     write_tiff_16,
 )
-from localsr.core.output_publish import owned_temporary, publish_output
+from localsr.core.output_publish import (
+    open_owned_temporary_verified,
+    open_verified_source_bytes,
+    owned_temporary,
+    publish_output,
+    verify_source_file_identity,
+)
 from localsr.core.pixel_budget import MAX_INPUT_PIXELS as MAX_INPUT_PIXELS
 from localsr.core.pixel_budget import TOO_LARGE_MESSAGE, require_pixel_budget
 
@@ -472,7 +478,13 @@ class ImageManager:
         # A grey source has no colour, so save() keeps only the luma a model returns.
         self.grayscale = False
 
-    def load(self, path: str, *, bit_depth: int = 8) -> dict:
+    def load(
+        self,
+        path: str,
+        *,
+        bit_depth: int = 8,
+        expected_source_file_identity: dict[str, int] | None = None,
+    ) -> dict:
         """
         Loads an image safely.
         - Applies EXIF orientation.
@@ -483,18 +495,35 @@ class ImageManager:
         from; the library's own message stays as the chained cause.
         """
         try:
-            return self._load(path, bit_depth=bit_depth)
+            return self._load(
+                path,
+                bit_depth=bit_depth,
+                expected_source_file_identity=expected_source_file_identity,
+            )
         except Exception as error:
             if _is_decode_failure(error):
                 raise _unreadable(path) from error
             raise
 
-    def _load(self, path: str, *, bit_depth: int = 8, preview_dimension: int | None = None) -> dict:
+    def _load(
+        self,
+        path: str,
+        *,
+        bit_depth: int = 8,
+        preview_dimension: int | None = None,
+        expected_source_file_identity: dict[str, int] | None = None,
+    ) -> dict:
         require_ordinary_source(path)
         self.notes = []
         self.alpha_channel = None
         self.grayscale = False
         is_raw = is_raw_input(path)
+        verified_bytes: bytes | None = None
+        if expected_source_file_identity is not None:
+            if not is_raw and not is_system_decoded(path):
+                verified_bytes = open_verified_source_bytes(path, expected_source_file_identity)
+            else:
+                verify_source_file_identity(path, expected_source_file_identity)
 
         # Pillow can read metadata from many DNG containers even though it cannot
         # reliably develop their sensor data. Metadata extraction therefore stays
@@ -503,11 +532,16 @@ class ImageManager:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", Image.DecompressionBombWarning)
-                metadata_img = (
-                    open_image(path, bit_depth=16)
-                    if bit_depth == 16 and is_system_decoded(path)
-                    else open_image(path)
-                )
+                if verified_bytes is not None:
+                    metadata_img = Image.open(
+                        io.BytesIO(verified_bytes), formats=PILLOW_INPUT_FORMATS
+                    )
+                else:
+                    metadata_img = (
+                        open_image(path, bit_depth=16)
+                        if bit_depth == 16 and is_system_decoded(path)
+                        else open_image(path)
+                    )
             # The size comes from the header; nothing has been decoded yet.
             if not is_raw:
                 require_pixel_budget(metadata_img.width, metadata_img.height)
@@ -831,6 +865,7 @@ class ImageManager:
         cancel_event: threading.Event | None = None,
         output_bit_depth: int = 8,
         expected_dir_identity: dict[str, int] | None = None,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
     ):
         """
         Saves the memory-mapped numpy array to the final destination.
@@ -842,6 +877,11 @@ class ImageManager:
         writer_mmap = (
             output_writer.get_array() if hasattr(output_writer, "get_array") else output_writer
         )
+        identity_kw: dict[str, Any] = {}
+        if expected_dir_identity is not None:
+            identity_kw["expected_dir_identity"] = expected_dir_identity
+        if expected_scratch_dir_identity is not None:
+            identity_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
         self.save_from_writer(
             writer_mmap=writer_mmap,
             destination_path=destination_path,
@@ -854,7 +894,7 @@ class ImageManager:
             output_scale=output_scale,
             temporary_directory=temporary_directory,
             cancel_event=cancel_event,
-            expected_dir_identity=expected_dir_identity,
+            **identity_kw,
             **({"output_bit_depth": output_bit_depth} if output_bit_depth != 8 else {}),
         )
 
@@ -891,6 +931,7 @@ class ImageManager:
         cancel_event: threading.Event | None = None,
         output_bit_depth: int = 8,
         expected_dir_identity: dict[str, int] | None = None,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
     ):
         require_output_bit_depth(format, output_bit_depth)
         final_scale = scale if output_scale is None else int(output_scale)
@@ -911,6 +952,7 @@ class ImageManager:
                 temporary_directory=temporary_directory,
                 cancel_event=cancel_event,
                 expected_dir_identity=expected_dir_identity,
+                expected_scratch_dir_identity=expected_scratch_dir_identity,
             )
             return
 
@@ -967,28 +1009,66 @@ class ImageManager:
             raise InterruptedError("Cancelled before image export.")
         # The native host provides a per-job directory on the output's
         # filesystem, so even a force-stopped encode can be cleaned up.
-        tmp_path = owned_temporary(temporary_directory or destination.parent, "image")
-        try:
-            if fmt in ["jpg", "jpeg"]:
-                out_img.save(tmp_path, format="JPEG", quality=quality, subsampling=0, **kwargs)
-            elif fmt == "png":
-                out_img.save(tmp_path, format="PNG", **kwargs)
-            elif fmt in ["tif", "tiff"]:
-                out_img.save(tmp_path, format="TIFF", compression="tiff_deflate", **kwargs)
-            elif fmt == "webp":
-                out_img.save(tmp_path, format="WEBP", quality=quality, method=6, **kwargs)
-            elif fmt == "heic":
-                _encode_with_macos(out_img, tmp_path, quality, **kwargs)
+        stage_dir = temporary_directory or destination.parent
+        stage_identity = (
+            expected_scratch_dir_identity
+            if temporary_directory is not None
+            else expected_dir_identity
+        )
+        publish_kw: dict[str, Any] = {}
+        if expected_dir_identity is not None:
+            publish_kw["expected_dir_identity"] = expected_dir_identity
+        if expected_scratch_dir_identity is not None and temporary_directory is not None:
+            publish_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
+        if stage_identity is not None and fmt != "heic":
+            tmp_path, tmp_handle = open_owned_temporary_verified(
+                stage_dir, "image", expected_dir_identity=stage_identity
+            )
+        else:
+            if stage_identity is not None:
+                tmp_path, tmp_handle = open_owned_temporary_verified(
+                    stage_dir, "image", expected_dir_identity=stage_identity
+                )
+                tmp_handle.close()
+                tmp_handle = None
             else:
-                out_img.save(tmp_path, format=fmt, **kwargs)
+                tmp_path = owned_temporary(stage_dir, "image")
+                tmp_handle = None
+        try:
+            if tmp_handle is not None:
+                with tmp_handle:
+                    if fmt in ["jpg", "jpeg"]:
+                        out_img.save(
+                            tmp_handle, format="JPEG", quality=quality, subsampling=0, **kwargs
+                        )
+                    elif fmt == "png":
+                        out_img.save(tmp_handle, format="PNG", **kwargs)
+                    elif fmt in ["tif", "tiff"]:
+                        out_img.save(
+                            tmp_handle, format="TIFF", compression="tiff_deflate", **kwargs
+                        )
+                    elif fmt == "webp":
+                        out_img.save(tmp_handle, format="WEBP", quality=quality, method=6, **kwargs)
+                    else:
+                        out_img.save(tmp_handle, format=fmt, **kwargs)
+                    tmp_handle.flush()
+            else:
+                if fmt in ["jpg", "jpeg"]:
+                    out_img.save(tmp_path, format="JPEG", quality=quality, subsampling=0, **kwargs)
+                elif fmt == "png":
+                    out_img.save(tmp_path, format="PNG", **kwargs)
+                elif fmt in ["tif", "tiff"]:
+                    out_img.save(tmp_path, format="TIFF", compression="tiff_deflate", **kwargs)
+                elif fmt == "webp":
+                    out_img.save(tmp_path, format="WEBP", quality=quality, method=6, **kwargs)
+                elif fmt == "heic":
+                    _encode_with_macos(out_img, tmp_path, quality, **kwargs)
+                else:
+                    out_img.save(tmp_path, format=fmt, **kwargs)
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
-            publish_output(
-                tmp_path,
-                destination,
-                expected_dir_identity=expected_dir_identity,
-            )
+            publish_output(tmp_path, destination, **publish_kw)
         except Exception:
             try:
                 tmp_path.unlink()
@@ -1012,6 +1092,7 @@ class ImageManager:
         temporary_directory: str | os.PathLike | None,
         cancel_event: threading.Event | None,
         expected_dir_identity: dict[str, int] | None = None,
+        expected_scratch_dir_identity: dict[str, int] | None = None,
     ) -> None:
         _, height, width = writer_mmap.shape
         target_w, target_h = (
@@ -1065,7 +1146,24 @@ class ImageManager:
         destination = Path(destination_path)
         if cancel_event is not None and cancel_event.is_set():
             raise InterruptedError("Cancelled before image export.")
-        tmp_path = owned_temporary(temporary_directory or destination.parent, "image")
+        stage_dir = temporary_directory or destination.parent
+        stage_identity = (
+            expected_scratch_dir_identity
+            if temporary_directory is not None
+            else expected_dir_identity
+        )
+        publish_kw: dict[str, Any] = {}
+        if expected_dir_identity is not None:
+            publish_kw["expected_dir_identity"] = expected_dir_identity
+        if expected_scratch_dir_identity is not None and temporary_directory is not None:
+            publish_kw["expected_scratch_dir_identity"] = expected_scratch_dir_identity
+        if stage_identity is not None:
+            tmp_path, tmp_handle = open_owned_temporary_verified(
+                stage_dir, "image", expected_dir_identity=stage_identity
+            )
+            tmp_handle.close()
+        else:
+            tmp_path = owned_temporary(stage_dir, "image")
         try:
             if fmt == "png":
                 write_png_16(tmp_path, out_pixels, icc_profile=icc, exif_bytes=exif_bytes)
@@ -1074,11 +1172,7 @@ class ImageManager:
 
             if cancel_event is not None and cancel_event.is_set():
                 raise InterruptedError("Cancelled during image export.")
-            publish_output(
-                tmp_path,
-                destination,
-                expected_dir_identity=expected_dir_identity,
-            )
+            publish_output(tmp_path, destination, **publish_kw)
         except Exception:
             try:
                 tmp_path.unlink()

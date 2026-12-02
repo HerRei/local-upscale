@@ -1,9 +1,18 @@
 'use strict';
 // The part that speaks to Photoshop and UXP. Kept thin: every decision is made in the
-// other modules. `modules` are the objects that UXP's require('photoshop'), require('uxp')
-// and require('os') return, so tests can pass stubs.
+// other modules. `modules` are the objects that UXP's require('photoshop'), require('uxp'),
+// require('os') and require('fs') (UXP 7 / Photoshop 24.4+) return, so tests can pass stubs.
 
-const { safeFileName, toFileUrl, isDirectChild, isAllowedOutputImage, joinPath } = require('./paths');
+const {
+  safeFileName,
+  toFileUrl,
+  samePath,
+  plainPath,
+  isDirectChild,
+  isAllowedOutputImage,
+  joinPath,
+} = require('./paths');
+const { utf8Bytes, decodeUtf8 } = require('./hmac');
 const { launchRunFile } = require('./launch');
 const { fitPercent, placeDescriptor } = require('./placement');
 const { profileFolder, settingsPath, tokenPath, requestsDir } = require('./recipes');
@@ -11,6 +20,8 @@ const { parseToken, isValidId } = require('./runfile');
 
 // The environment, where the runtime offers one: on Windows it names the Local AppData folder.
 const runtimeEnv = typeof process !== 'undefined' && process && process.env ? process.env : {};
+
+const READ_CHUNK_BYTES = 64 * 1024;
 
 function randomHex(length) {
   if (typeof globalThis === 'undefined' || !globalThis.crypto || typeof globalThis.crypto.getRandomValues !== 'function') {
@@ -23,26 +34,327 @@ function randomHex(length) {
     .slice(0, length);
 }
 
-function createAdapter({ photoshop, uxp, os, env = runtimeEnv }) {
+/** Normalize a native path or `file:` URL returned by UXP `fs.realpath` back to a native path. */
+function fromFileUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  if (!raw.startsWith('file:')) return plainPath(raw);
+  let rest = raw.slice('file:'.length);
+  if (rest.startsWith('///')) rest = rest.slice(2);
+  else if (rest.startsWith('//')) rest = rest.slice(2);
+  try {
+    rest = decodeURIComponent(rest);
+  } catch {
+    // Keep undecoded segments if a percent sequence is malformed.
+  }
+  if (/^\/[A-Za-z]:\//.test(rest)) rest = rest.slice(1);
+  return plainPath(rest);
+}
+
+/** Exact-case directory lookup key (normalizing only `\\?\`, separators, and drive letter). */
+function dirKey(path) {
+  let text = plainPath(String(path || '')).replace(/\\/g, '/').replace(/\/+/g, '/');
+  if (text.length > 1 && !/^[A-Za-z]:\/$/.test(text)) {
+    text = text.replace(/\/+$/, '');
+  }
+  if (/^[a-z]:/.test(text)) {
+    text = text[0].toUpperCase() + text.slice(1);
+  }
+  return text;
+}
+
+function leafNameOf(path) {
+  const slashed = plainPath(String(path || '')).replace(/\\/g, '/');
+  const index = slashed.lastIndexOf('/');
+  return index >= 0 ? slashed.slice(index + 1) : slashed;
+}
+
+/** Every ancestor prefix of a canonical path from its root down to the path itself. */
+function ancestorPrefixes(realPath) {
+  const plain = plainPath(realPath);
+  const winDrive = /^([A-Za-z]:)[\\/](.*)$/.exec(plain);
+  if (winDrive) {
+    const root = `${winDrive[1]}\\`;
+    const parts = winDrive[2].split(/[\\/]+/).filter(Boolean);
+    const out = [root];
+    let current = winDrive[1];
+    for (const part of parts) {
+      current = `${current}\\${part}`;
+      out.push(current);
+    }
+    return out;
+  }
+  if (plain.startsWith('/')) {
+    const parts = plain.split('/').filter(Boolean);
+    const out = ['/'];
+    let current = '';
+    for (const part of parts) {
+      current = `${current}/${part}`;
+      out.push(current);
+    }
+    return out;
+  }
+  return [plain];
+}
+
+function isNonZeroIdentity(stat) {
+  return (
+    stat &&
+    typeof stat.dev === 'number' &&
+    typeof stat.ino === 'number' &&
+    (stat.dev !== 0 || stat.ino !== 0)
+  );
+}
+
+function createAdapter({ photoshop, uxp, os, fs: rawFs = null, env = runtimeEnv }) {
   const localAppData = env.LOCALAPPDATA || '';
   const { app, core, action } = photoshop;
-  const fs = uxp.storage.localFileSystem;
+  const localFs = uxp.storage.localFileSystem;
+  const uxpFs = rawFs;
 
-  const entryAt = (path) => fs.getEntryWithUrl(toFileUrl(path));
+  // Captured directory identities for session output folders created by this adapter.
+  const sessionOutputDirs = new Map();
+  // Verified output files (keyed by exact normalized path) so open/place re-checks identity.
+  const verifiedOutputs = new Map();
+
+  const entryAt = (path) => localFs.getEntryWithUrl(toFileUrl(path));
   const modal = (commandName, work) => core.executeAsModal(work, { commandName });
 
+  function requireUxpFs() {
+    if (!uxpFs) {
+      throw new Error('Photoshop UXP 7 file system APIs (Photoshop 24.4 or newer) are required.');
+    }
+    return uxpFs;
+  }
+
+  async function lstatPath(path) {
+    const fsApi = requireUxpFs();
+    return fsApi.lstat(toFileUrl(path));
+  }
+
+  async function realpathPath(path) {
+    const fsApi = requireUxpFs();
+    const resolved = await fsApi.realpath(toFileUrl(path));
+    return fromFileUrl(resolved);
+  }
+
+  /** Verify every ancestor prefix of a real path is a non-symlink directory; return leaf stat. */
+  async function verifyCleanDirChain(realDirPath) {
+    const prefixes = ancestorPrefixes(realDirPath);
+    let leafStat = null;
+    for (let i = 0; i < prefixes.length; i += 1) {
+      const prefix = prefixes[i];
+      const stat = await lstatPath(prefix);
+      if (!stat) throw new Error(`Missing directory stat for ${prefix}`);
+      if (typeof stat.isSymbolicLink !== 'function' || stat.isSymbolicLink()) {
+        throw new Error(`Symbolic link or reparse point rejected at ${prefix}`);
+      }
+      if (typeof stat.isDirectory !== 'function' || !stat.isDirectory()) {
+        throw new Error(`Non-directory ancestor rejected at ${prefix}`);
+      }
+      leafStat = stat;
+    }
+    return leafStat;
+  }
+
+  async function captureOutputDirIdentity(dirPath, folderEntry) {
+    if (!uxpFs || typeof uxpFs.lstat !== 'function' || typeof uxpFs.realpath !== 'function') {
+      return null;
+    }
+    const realPath = await realpathPath(dirPath);
+    const stat = await verifyCleanDirChain(realPath);
+    const record = {
+      realPath,
+      dev: stat.dev,
+      ino: stat.ino,
+      hasIdentity: isNonZeroIdentity(stat),
+      folderEntry,
+    };
+    sessionOutputDirs.set(dirKey(dirPath), record);
+    sessionOutputDirs.set(dirKey(realPath), record);
+    return record;
+  }
+
+  /**
+   * Verify LocalSR's private `plugin-requests` directory exists and is private.
+   * On Unix we NEVER create it with UXP's default umask: LocalSR creates it as `0700` on first
+   * launch, and we verify `!isSymbolicLink() && isDirectory() && (mode & 0o077) === 0`.
+   */
   async function ensurePrivateRequestsDir() {
     const dirPath = requestsDir(os.platform(), os.homedir(), localAppData);
     if (!dirPath) throw new Error('LocalSR’s profile folder is not available on this platform.');
+    const isWin = os.platform() === 'win32';
+    const fsApi = requireUxpFs();
+
+    let stat = null;
     try {
-      const existing = await entryAt(dirPath);
-      if (existing && existing.isFolder) return existing;
+      stat = await lstatPath(dirPath);
     } catch {
-      // Create beneath LocalSR's existing profile folder.
+      stat = null;
     }
-    const profilePath = profileFolder(os.platform(), os.homedir(), localAppData);
-    const profile = await entryAt(profilePath);
-    return profile.createFolder('plugin-requests');
+    if (!stat) {
+      if (!isWin) {
+        throw new Error(
+          'LocalSR’s private request folder does not exist yet. Open LocalSR once, then try again.',
+        );
+      }
+      const profilePath = profileFolder(os.platform(), os.homedir(), localAppData);
+      const profile = await entryAt(profilePath);
+      await profile.createFolder('plugin-requests');
+      stat = await lstatPath(dirPath);
+    }
+    if (!stat || typeof stat.isSymbolicLink !== 'function' || stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new Error('LocalSR’s private request folder is not a plain local directory.');
+    }
+    if (!isWin && typeof stat.mode === 'number' && (stat.mode & 0o077) !== 0) {
+      throw new Error('LocalSR’s private request folder is not private to your account.');
+    }
+    if (typeof fsApi.realpath === 'function') {
+      const realDir = await realpathPath(dirPath);
+      await verifyCleanDirChain(realDir);
+    }
+    return dirPath;
+  }
+
+  async function writeExclusivePrivateFile(filePath, text) {
+    const fsApi = requireUxpFs();
+    const bytes = utf8Bytes(text);
+    const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    const url = toFileUrl(filePath);
+    const fd = await fsApi.open(url, 'wx', 0o600);
+    try {
+      let written = 0;
+      while (written < bytes.byteLength) {
+        const result = await fsApi.write(fd, buffer, written, bytes.byteLength - written, -1);
+        const step = typeof result === 'number' ? result : result && result.bytesWritten;
+        if (!step || step <= 0) {
+          throw new Error('Short write while saving private LocalSR request.');
+        }
+        written += step;
+      }
+    } catch (error) {
+      try {
+        await fsApi.close(fd);
+      } catch {
+        // Ignore close error on cleanup path.
+      }
+      try {
+        if (typeof fsApi.unlink === 'function') await fsApi.unlink(url);
+      } catch {
+        // Best-effort cleanup of partial file.
+      }
+      throw error;
+    }
+    await fsApi.close(fd);
+  }
+
+  async function readBoundedText(path, maxBytes) {
+    const fsApi = requireUxpFs();
+    const url = toFileUrl(path);
+    const stat = await fsApi.lstat(url);
+    if (!stat || typeof stat.isSymbolicLink !== 'function' || stat.isSymbolicLink() || !stat.isFile()) {
+      return null;
+    }
+    if (typeof stat.size === 'number' && stat.size > maxBytes) {
+      return null;
+    }
+    const fd = await fsApi.open(url, 'r');
+    try {
+      const chunks = [];
+      let total = 0;
+      const limit = maxBytes + 1;
+      while (total < limit) {
+        const want = Math.min(READ_CHUNK_BYTES, limit - total);
+        const chunkBuf = new ArrayBuffer(want);
+        const res = await fsApi.read(fd, chunkBuf, 0, want, -1);
+        const bytesRead = typeof res === 'number' ? res : res && res.bytesRead;
+        if (!bytesRead || bytesRead <= 0) break;
+        total += bytesRead;
+        if (total > maxBytes) return null;
+        chunks.push(new Uint8Array(chunkBuf, 0, bytesRead));
+      }
+      const combined = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return decodeUtf8(combined);
+    } finally {
+      await fsApi.close(fd);
+    }
+  }
+
+  async function verifyOutputEntry(path, expectedDir) {
+    if (!isDirectChild(expectedDir, path) || !isAllowedOutputImage(path)) return null;
+    if (!uxpFs || typeof uxpFs.lstat !== 'function' || typeof uxpFs.realpath !== 'function') {
+      return null;
+    }
+    try {
+      const captured = sessionOutputDirs.get(dirKey(expectedDir)) || null;
+      const liveDirReal = await realpathPath(expectedDir);
+      const liveDirStat = await verifyCleanDirChain(liveDirReal);
+      if (captured) {
+        if (!samePath(liveDirReal, captured.realPath)) return null;
+        if (captured.hasIdentity && (liveDirStat.dev !== captured.dev || liveDirStat.ino !== captured.ino)) {
+          return null;
+        }
+      }
+      const leaf = leafNameOf(path);
+      const candidatePath = joinPath(liveDirReal, leaf);
+      const fileStat = await lstatPath(candidatePath);
+      if (
+        !fileStat ||
+        typeof fileStat.isSymbolicLink !== 'function' ||
+        fileStat.isSymbolicLink() ||
+        typeof fileStat.isFile !== 'function' ||
+        !fileStat.isFile()
+      ) {
+        return null;
+      }
+      if (typeof fileStat.nlink === 'number' && fileStat.nlink > 0 && fileStat.nlink !== 1) {
+        return null;
+      }
+      const fileReal = await realpathPath(candidatePath);
+      if (!isDirectChild(liveDirReal, fileReal) || leafNameOf(fileReal) !== leaf) {
+        return null;
+      }
+      let entry;
+      if (captured && captured.folderEntry && typeof captured.folderEntry.getEntry === 'function') {
+        entry = await captured.folderEntry.getEntry(leaf);
+      } else {
+        entry = await entryAt(path);
+      }
+      if (!entry || !entry.isFile || entry.isFolder || entry.isSymbolicLink === true) return null;
+      if (typeof entry.nativePath === 'string' && !isDirectChild(expectedDir, entry.nativePath)) {
+        return null;
+      }
+      const verified = {
+        entry,
+        expectedDir,
+        dev: fileStat.dev,
+        ino: fileStat.ino,
+        hasIdentity: isNonZeroIdentity(fileStat),
+      };
+      verifiedOutputs.set(dirKey(path), verified);
+      return verified;
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveResultForOpen(path) {
+    const previous = verifiedOutputs.get(dirKey(path));
+    if (!previous) {
+      return entryAt(path);
+    }
+    const fresh = await verifyOutputEntry(path, previous.expectedDir);
+    if (!fresh) {
+      throw new Error('The LocalSR output file changed or failed verification before opening.');
+    }
+    if (previous.hasIdentity && (fresh.dev !== previous.dev || fresh.ino !== previous.ino)) {
+      throw new Error('The LocalSR output file was replaced before opening.');
+    }
+    return fresh.entry;
   }
 
   return {
@@ -81,9 +393,11 @@ function createAdapter({ photoshop, uxp, os, env = runtimeEnv }) {
     },
 
     async createSessionFolder() {
-      const temporary = await fs.getTemporaryFolder();
+      const temporary = await localFs.getTemporaryFolder();
       const folder = await temporary.createFolder(`localsr-${randomHex(24)}`);
-      return { path: folder.nativePath };
+      const results = await folder.createFolder('results');
+      await captureOutputDirIdentity(results.nativePath, results);
+      return { path: folder.nativePath, outputDir: results.nativePath };
     },
 
     /** The active document as a flattened TIFF copy; the document itself is not changed. */
@@ -104,12 +418,12 @@ function createAdapter({ photoshop, uxp, os, env = runtimeEnv }) {
       await file.write(text);
     },
 
-    /** Stores an authenticated one-use request inside LocalSR's private profile storage. */
+    /** Stores an authenticated one-use request exclusively (`0600`) in LocalSR's private storage. */
     async writePrivateRequest(requestId, text) {
       if (!isValidId(requestId)) throw new Error('The request reference identifier is invalid.');
-      const dir = await ensurePrivateRequestsDir();
-      const file = await dir.createFile(`${requestId}.json`, { overwrite: false });
-      await file.write(text);
+      const dirPath = await ensurePrivateRequestsDir();
+      const filePath = joinPath(dirPath, `${requestId}.json`);
+      await writeExclusivePrivateFile(filePath, text);
     },
 
     /** Deletes a private one-use request; true when it is gone. */
@@ -118,6 +432,14 @@ function createAdapter({ photoshop, uxp, os, env = runtimeEnv }) {
       const dirPath = requestsDir(os.platform(), os.homedir(), localAppData);
       if (!dirPath) return true;
       const path = joinPath(dirPath, `${requestId}.json`);
+      if (uxpFs && typeof uxpFs.unlink === 'function') {
+        try {
+          await uxpFs.unlink(toFileUrl(path));
+          return true;
+        } catch (error) {
+          if (error && error.code === 'ENOENT') return true;
+        }
+      }
       let entry;
       try {
         entry = await entryAt(path);
@@ -132,41 +454,28 @@ function createAdapter({ photoshop, uxp, os, env = runtimeEnv }) {
       }
     },
 
-    /** The text of a file LocalSR writes, or null while it is not there or exceeds `maxBytes`. */
+    /** The text of a file LocalSR writes, bounded strictly to `maxBytes` during read, or null. */
     async readText(path, maxBytes) {
       try {
-        const entry = await entryAt(path);
-        if (maxBytes !== undefined && typeof entry.getMetadata === 'function') {
-          const meta = await entry.getMetadata();
-          if (meta && typeof meta.size === 'number' && meta.size > maxBytes) return null;
+        if (maxBytes !== undefined) {
+          return await readBoundedText(path, maxBytes);
         }
-        const text = await entry.read();
-        if (maxBytes !== undefined && typeof text === 'string' && text.length > maxBytes) return null;
-        return text;
+        const entry = await entryAt(path);
+        return await entry.read();
       } catch {
         return null;
       }
     },
 
-    /** Verifies `path` is a plain regular non-symlink image directly inside `expectedDir`. */
+    /** Verifies `path` is a plain regular non-symlink, non-hardlinked image inside `expectedDir`. */
     async verifyOutputFile(path, expectedDir) {
-      if (!isDirectChild(expectedDir, path) || !isAllowedOutputImage(path)) return false;
-      try {
-        const entry = await entryAt(path);
-        if (!entry || !entry.isFile || entry.isFolder || entry.isSymbolicLink === true) return false;
-        if (typeof entry.nativePath === 'string' && !isDirectChild(expectedDir, entry.nativePath)) {
-          return false;
-        }
-        return true;
-      } catch {
-        return false;
-      }
+      return (await verifyOutputEntry(path, expectedDir)) !== null;
     },
 
     launch: (runFilePath) => launchRunFile(uxp.shell, runFilePath),
 
     async openResult(path) {
-      const entry = await entryAt(path);
+      const entry = await resolveResultForOpen(path);
       await modal('Open the LocalSR result', async () => {
         await app.open(entry);
       });
@@ -174,10 +483,10 @@ function createAdapter({ photoshop, uxp, os, env = runtimeEnv }) {
 
     /** The result as a smart-object layer in the active document, scaled to fit its canvas. */
     async placeResult(path) {
-      const entry = await entryAt(path);
+      const entry = await resolveResultForOpen(path);
       const doc = app.activeDocument;
       await modal('Place the LocalSR result', async () => {
-        const token = fs.createSessionToken(entry);
+        const token = localFs.createSessionToken(entry);
         await action.batchPlay([placeDescriptor(token)], {});
         const layer = doc.activeLayers[0];
         const bounds = layer.bounds;
@@ -232,7 +541,7 @@ function createAdapter({ photoshop, uxp, os, env = runtimeEnv }) {
         // Private requests folder may not exist yet.
       }
       try {
-        const temporary = await fs.getTemporaryFolder();
+        const temporary = await localFs.getTemporaryFolder();
         for (const folder of await temporary.getEntries()) {
           if (!folder.isFolder || !folder.name.startsWith('localsr-')) continue;
           for (const entry of await folder.getEntries()) {
@@ -251,4 +560,4 @@ function createAdapter({ photoshop, uxp, os, env = runtimeEnv }) {
   };
 }
 
-module.exports = { createAdapter };
+module.exports = { createAdapter, fromFileUrl };

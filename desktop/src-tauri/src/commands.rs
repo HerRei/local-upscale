@@ -165,19 +165,24 @@ pub(crate) fn start_edit_checked(
     let photos = edit_photos(state, &input.photo_ids())?;
     // Photos that a launch (a plugin) asked to be saved in a folder of their own go there,
     // checked as in `start_jobs_checked`; the saved output folder only when a photo goes there.
-    let launch_folders = launch_output_directories(state, &input.photo_ids(), &input.launch_ids)?;
-    let directory = if photos
-        .iter()
-        .any(|media| !launch_folders.contains_key(&media.id))
-    {
+    let (launch_bindings, launch_media_paths) =
+        validate_launch_outputs(state, &input.photo_ids(), &input.launch_ids)?;
+    let directory = if photos.iter().any(|media| {
+        launch_bindings
+            .get(&media.id)
+            .and_then(|binding| binding.folder.as_ref())
+            .is_none()
+    }) {
         Some(prepare_output_directory(state, &input.output_directory)?)
     } else {
         None
     };
-    for folder in directory
-        .iter()
-        .chain(launch_folders.values().map(|verified| &verified.path))
-    {
+    for folder in directory.iter().chain(
+        launch_bindings
+            .values()
+            .filter_map(|binding| binding.folder.as_ref())
+            .map(|verified| &verified.path),
+    ) {
         check_room_for_ending(folder, EDIT_NAME_ENDING.len() + 8, platform_path_limit())?;
     }
     let mut admitted = Vec::with_capacity(photos.len());
@@ -190,7 +195,8 @@ pub(crate) fn start_edit_checked(
             .map(|media| -> AppResult<NewJob> {
                 let id = Uuid::new_v4().to_string();
                 admitted.push((media.path.clone(), id.clone()));
-                let launch_folder = launch_folders.get(&media.id);
+                let launch_binding = launch_bindings.get(&media.id);
+                let launch_folder = launch_binding.and_then(|binding| binding.folder.as_ref());
                 let folder = launch_folder
                     .map(|verified| &verified.path)
                     .or(directory.as_ref())
@@ -214,6 +220,8 @@ pub(crate) fn start_edit_checked(
                 if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
                     edit.expected_output_dir_identity =
                         launch_folder.map(|verified| verified.identity);
+                    edit.expected_source_file_identity =
+                        launch_binding.and_then(|binding| binding.source_file_id);
                 }
                 Ok(NewJob {
                     id,
@@ -225,6 +233,10 @@ pub(crate) fn start_edit_checked(
             })
             .collect()
     })?;
+    // Consume the launch plan ONLY after job admission succeeds, so failed checks never burn it.
+    state
+        .run_outputs
+        .consume_for_media(&input.launch_ids, &launch_media_paths);
     // A launch's report covers the jobs its own start admitted.
     state.run_jobs.record(&input.launch_ids, &admitted);
     crate::stay_awake::sync(state);
@@ -392,6 +404,8 @@ fn build_edit_request(
         scratch_directory: None,
         output_temporary_directory: None,
         expected_output_dir_identity: None,
+        expected_scratch_dir_identity: None,
+        expected_source_file_identity: None,
         family: custom_files.as_ref().map(|_| model.family.clone()),
         custom_files,
         edit_text_encoder: input.edit_text_encoder.parse().unwrap_or_default(),
@@ -683,23 +697,24 @@ pub(crate) fn approve_untrusted_launch_request_checked(
         let Some(parent) = path.parent() else {
             continue;
         };
-        // Reject symlinked parents that escape a local volume before touching the target entry.
-        if crate::verified_dir::VerifiedDirHandle::open_existing(parent).is_err() {
-            continue;
-        }
-        if crate::regular_file::open(path).is_err() {
-            continue;
-        }
-        let Ok(canonical) = fs::canonicalize(path) else {
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
             continue;
         };
-        if !crate::grants::is_local_volume(&canonical)
-            || !canonical.is_file()
-            || media_kind(&canonical) != Some("image")
+        // Pin the verified non-symlink parent directory handle and open the candidate file
+        // strictly relative to it (never reopening by pathname or following a swapped parent).
+        let Ok(parent_dir) = crate::verified_dir::VerifiedDirHandle::open_existing(parent) else {
+            continue;
+        };
+        let Ok((_file, _file_id, _meta)) = parent_dir.open_regular_file_ro(file_name, false) else {
+            continue;
+        };
+        let verified_path = parent_dir.path().join(file_name);
+        if !crate::grants::is_local_volume(&verified_path)
+            || media_kind(&verified_path) != Some("image")
         {
             continue;
         }
-        if let Some(text) = canonical.to_str() {
+        if let Some(text) = verified_path.to_str() {
             verified_paths.push(text.to_owned());
         }
     }
@@ -1973,8 +1988,12 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     // never in this latency-sensitive command.
 
     // Files that a launch (a plugin) asked to be saved in a folder of their own go there.
-    let launch_folders = launch_output_directories(state, &input.media_ids, &input.launch_ids)?;
-    for folder in launch_folders.values() {
+    let (launch_bindings, launch_media_paths) =
+        validate_launch_outputs(state, &input.media_ids, &input.launch_ids)?;
+    for folder in launch_bindings
+        .values()
+        .filter_map(|binding| binding.folder.as_ref())
+    {
         check_output_room(&folder.path, &input, platform_path_limit())?;
     }
     let selection = resolve_model_selection(state, &input)?;
@@ -2083,10 +2102,12 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         ));
     }
     // The saved output folder is prepared and checked only when a job writes there.
-    let output_directory = if runnable
-        .iter()
-        .any(|(item, ..)| !launch_folders.contains_key(&item.id))
-    {
+    let output_directory = if runnable.iter().any(|(item, ..)| {
+        launch_bindings
+            .get(&item.id)
+            .and_then(|binding| binding.folder.as_ref())
+            .is_none()
+    }) {
         let directory = prepare_output_directory(state, &input.output_directory)?;
         check_output_room(&directory, &input, platform_path_limit())?;
         Some(directory)
@@ -2094,8 +2115,9 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
         None
     };
     let destination = |id: &str| -> AppResult<&PathBuf> {
-        launch_folders
+        launch_bindings
             .get(id)
+            .and_then(|binding| binding.folder.as_ref())
             .map(|verified| &verified.path)
             .or(output_directory.as_ref())
             .ok_or_else(|| AppError::Validation("This photo has no output folder.".into()))
@@ -2122,7 +2144,8 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                 |(item, photo_input, photo_selection)| -> AppResult<NewJob> {
                     let job_id = Uuid::new_v4().to_string();
                     admitted.push((item.path.clone(), job_id.clone()));
-                    let launch_folder = launch_folders.get(&item.id);
+                    let launch_binding = launch_bindings.get(&item.id);
+                    let launch_folder = launch_binding.and_then(|binding| binding.folder.as_ref());
                     let directory = destination(&item.id)?;
                     let output = unique_output_path(directory, &item.path, photo_input, reserved);
                     let mut request = build_job_request(
@@ -2137,6 +2160,8 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                     if let crate::protocol::WorkerJobRequest::Job(ref mut job) = request {
                         job.expected_output_dir_identity =
                             launch_folder.map(|verified| verified.identity);
+                        job.expected_source_file_identity =
+                            launch_binding.and_then(|binding| binding.source_file_id);
                     }
                     Ok(NewJob {
                         id: job_id,
@@ -2152,6 +2177,10 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             )
             .collect()
     })?;
+    // Consume the launch plan ONLY after job admission succeeds, so failed checks never burn it.
+    state
+        .run_outputs
+        .consume_for_media(&input.launch_ids, &launch_media_paths);
     // A launch's report covers the jobs its own start admitted.
     state.run_jobs.record(&input.launch_ids, &admitted);
     crate::stay_awake::sync(state);
@@ -6981,6 +7010,8 @@ fn build_job_request(
             scratch_directory: Some(scratch_directory.to_string_lossy().into_owned()),
             output_temporary_directory: None,
             expected_output_dir_identity: None,
+            expected_scratch_dir_identity: None,
+            expected_source_file_identity: None,
             output_format: input.output_format.parse::<OutputFormat>()?,
             output_bit_depth: input.output_bit_depth,
             device: input.device.clone(),
@@ -7402,17 +7433,27 @@ struct VerifiedLaunchFolder {
     identity: crate::verified_dir::FileIdentity,
 }
 
-/// The folders that a launch asked for the files of this start, by media id: only in the
-/// launch's own automatic start (`input.launch_ids`). Any start forgets the folders asked for
-/// its files (`RunOutputs::take_for_media`). Rejects immediately if a launch requested explicit
-/// output folders and any selected item lost its bound folder (never falling back to the user's
-/// saved destination). Walks and creates missing directories strictly through verified non-symlink
-/// directory handles and retains the resulting directory identity through scratch and publication.
-fn launch_output_directories(
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedLaunchBinding {
+    folder: Option<VerifiedLaunchFolder>,
+    source_file_id: Option<crate::verified_dir::FileIdentity>,
+}
+
+/// Validate (without consuming) the folders and source identities that a launch asked for the
+/// files of this start, by media id: only in the launch's own automatic start (`input.launch_ids`).
+/// Callers MUST invoke `state.run_outputs.consume_for_media(launch_ids, &paths)` ONLY after job
+/// admission succeeds. Rejects immediately if any named launch plan is missing/expired or any
+/// selected item lost its bound folder, and verifies both intake ancestor/directory identities
+/// before creating or using the output directory.
+#[allow(clippy::type_complexity)]
+fn validate_launch_outputs(
     state: &AppState,
     media_ids: &[String],
     launch_ids: &[String],
-) -> AppResult<std::collections::HashMap<String, VerifiedLaunchFolder>> {
+) -> AppResult<(
+    std::collections::HashMap<String, VerifiedLaunchBinding>,
+    Vec<(String, String)>,
+)> {
     let paths = {
         let database = lock(&state.database)?;
         let mut paths = Vec::with_capacity(media_ids.len());
@@ -7425,30 +7466,51 @@ fn launch_output_directories(
     };
     let asked = state
         .run_outputs
-        .take_for_media(launch_ids, &paths)
+        .validate_for_media(launch_ids, &paths)
         .map_err(AppError::Validation)?;
-    let mut folders = std::collections::HashMap::new();
-    for (id, _) in paths {
-        if let Some(folder) = asked.get(&id) {
-            folders.insert(id, prepare_launch_folder(folder)?);
+    let mut bindings = std::collections::HashMap::new();
+    for (id, _) in &paths {
+        if let Some(binding) = asked.get(id) {
+            let folder = match &binding.folder {
+                Some(approved) => Some(prepare_launch_folder(approved)?),
+                None => None,
+            };
+            bindings.insert(
+                id.clone(),
+                VerifiedLaunchBinding {
+                    folder,
+                    source_file_id: binding.source_file_id,
+                },
+            );
         }
     }
-    Ok(folders)
+    Ok((bindings, paths))
 }
 
-fn prepare_launch_folder(folder: &Path) -> AppResult<VerifiedLaunchFolder> {
-    let handle = crate::verified_dir::VerifiedDirHandle::open_or_create(folder).map_err(|_| {
-        AppError::Validation(format!(
-            "The output folder {} that the plugin asked for is no longer a plain local folder. Start the photos again from the plugin.",
-            folder.display()
-        ))
-    })?;
+#[cfg(test)]
+fn launch_output_directories(
+    state: &AppState,
+    media_ids: &[String],
+    launch_ids: &[String],
+) -> AppResult<std::collections::HashMap<String, VerifiedLaunchFolder>> {
+    let (bindings, paths) = validate_launch_outputs(state, media_ids, launch_ids)?;
+    state.run_outputs.consume_for_media(launch_ids, &paths);
+    Ok(bindings
+        .into_iter()
+        .filter_map(|(id, binding)| binding.folder.map(|folder| (id, folder)))
+        .collect())
+}
+
+fn prepare_launch_folder(
+    approved: &crate::run_report::ApprovedFolder,
+) -> AppResult<VerifiedLaunchFolder> {
+    let handle = approved.open_verified().map_err(AppError::Validation)?;
     let canonical = fs::canonicalize(handle.path())?;
-    let expected = fs::canonicalize(folder)?;
+    let expected = fs::canonicalize(&approved.path)?;
     if canonical != expected || !canonical.is_dir() {
         return Err(AppError::Validation(format!(
             "The output folder {} that the plugin asked for has changed since. Start the photos again from the plugin.",
-            folder.display()
+            approved.path.display()
         )));
     }
     Ok(VerifiedLaunchFolder {

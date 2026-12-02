@@ -14,8 +14,8 @@
 
 use std::{
     collections::HashMap,
-    fs,
-    io::{self, Write},
+    fs::{self, File},
+    io::{self, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -105,6 +105,11 @@ pub struct Report {
     /// `waiting` (no file has a job yet), `running`, or `finished` (every file has ended).
     pub state: &'static str,
     pub items: Vec<ReportItem>,
+    /// Lowercase hex HMAC-SHA256 keyed by `plugin_token` over the canonical report payload.
+    /// Prevents a process that can read and replace the report file from reusing `session_id`
+    /// to forge outputs or states.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth: Option<String>,
 }
 
 fn item_status(status: &str) -> &'static str {
@@ -128,12 +133,46 @@ pub fn compose(sources: &[Source], jobs: &HashMap<String, RunJob>) -> Report {
     compose_with_session(sources, jobs, None)
 }
 
-/// The report for `sources` carrying an optional per-session nonce so Adobe plugins can reject
-/// substituted reports.
-pub fn compose_with_session(
+/// Canonical length-prefixed payload authenticated by `Report.auth` (shared across Rust,
+/// Photoshop JS, and Lightroom Lua).
+pub fn canonical_report_payload(report: &Report) -> Vec<u8> {
+    use std::fmt::Write as _;
+    fn push_field(out: &mut String, text: &str) {
+        let _ = write!(out, "{}:{text}", text.len());
+    }
+    let session_id = report.session_id.as_deref().unwrap_or("");
+    let mut out = String::new();
+    let _ = writeln!(&mut out, "localsr-report-v1");
+    let _ = writeln!(&mut out, "version={}", report.version);
+    out.push_str("session_id=");
+    push_field(&mut out, session_id);
+    out.push('\n');
+    out.push_str("state=");
+    push_field(&mut out, report.state);
+    out.push('\n');
+    let _ = writeln!(&mut out, "items={}", report.items.len());
+    for item in &report.items {
+        push_field(&mut out, &item.source);
+        out.push('|');
+        push_field(&mut out, item.status);
+        out.push('|');
+        push_field(&mut out, &item.output);
+        out.push('|');
+        push_field(&mut out, &item.error);
+        out.push('|');
+        out.push(if item.partial { '1' } else { '0' });
+        out.push('\n');
+    }
+    out.into_bytes()
+}
+
+/// The report for `sources` carrying an optional per-session nonce and optional HMAC-SHA256
+/// authentication keyed by `plugin_token` so Adobe plugins reject forged/substituted reports.
+pub fn compose_signed(
     sources: &[Source],
     jobs: &HashMap<String, RunJob>,
     session_id: Option<String>,
+    token: Option<&crate::plugin_token::PluginToken>,
 ) -> Report {
     let items: Vec<ReportItem> = sources
         .iter()
@@ -174,7 +213,7 @@ pub fn compose_with_session(
         .collect();
     let all_ended = items.iter().all(|item| has_ended(item.status));
     let any_started = items.iter().any(|item| item.status != "waiting");
-    Report {
+    let mut report = Report {
         version: REPORT_VERSION,
         session_id,
         state: if all_ended {
@@ -185,15 +224,34 @@ pub fn compose_with_session(
             "waiting"
         },
         items,
+        auth: None,
+    };
+    if let (Some(token), Some(_)) = (token, report.session_id.as_ref()) {
+        let payload = canonical_report_payload(&report);
+        report.auth = Some(token.sign_hmac_sha256_hex(&payload));
     }
+    report
+}
+
+/// The report for `sources` carrying an optional per-session nonce (unsigned helper for tests).
+#[cfg(test)]
+pub fn compose_with_session(
+    sources: &[Source],
+    jobs: &HashMap<String, RunJob>,
+    session_id: Option<String>,
+) -> Report {
+    compose_signed(sources, jobs, session_id, None)
 }
 
 /// Stateful per-launch report writer anchored to a verified non-symlink parent directory handle.
-/// The first publish is strictly exclusive (never replacing a pre-existing file); subsequent
-/// updates verify the live target file still has the exact `FileIdentity` created by this launch.
+/// The first publish exclusively creates the report file and retains its open file descriptor;
+/// every subsequent update verifies that the directory entry still points to our exact
+/// `owned_identity` (`nlink == 1`) and writes strictly through the retained file handle — so it
+/// can never overwrite a substituted file or symlink even under a concurrent rename race.
 pub struct ReportWriter {
     parent: VerifiedDirHandle,
     file_name: String,
+    owned_file: Option<File>,
     owned_identity: Option<FileIdentity>,
 }
 
@@ -237,6 +295,7 @@ impl ReportWriter {
         Ok(Self {
             parent,
             file_name,
+            owned_file: None,
             owned_identity: None,
         })
     }
@@ -255,39 +314,44 @@ impl ReportWriter {
         Ok(Self {
             parent,
             file_name,
+            owned_file: None,
             owned_identity: None,
         })
     }
 
-    /// Write `report`: exclusively on the first write (refusing to overwrite any existing file),
-    /// and updating only our own `owned_identity` file on subsequent writes through `self.parent`.
+    /// Write `report`: exclusively creates the file on the first write (refusing any existing
+    /// file), and on subsequent writes updates strictly through our retained open file handle
+    /// after verifying the live directory entry still resolves to `owned_identity` (`nlink == 1`).
     pub fn write(&mut self, report: &Report) -> io::Result<()> {
-        let tmp_name = format!(".{}.{}.tmp", self.file_name, uuid::Uuid::new_v4().simple());
-        let (mut file, new_id) = self.parent.create_new_file(&tmp_name)?;
-        let written = serde_json::to_vec_pretty(report)
-            .map_err(io::Error::from)
-            .and_then(|bytes| file.write_all(&bytes))
-            .and_then(|()| file.sync_all());
-        drop(file);
-        if let Err(error) = written {
-            let _ = self.parent.unlink_file(&tmp_name);
-            return Err(error);
-        }
-        let published = match self.owned_identity {
-            None => self
-                .parent
-                .publish_file_exclusive(&tmp_name, &self.file_name),
-            Some(expected_id) => {
-                self.parent
-                    .replace_owned_file(&tmp_name, &self.file_name, expected_id)
+        let bytes = serde_json::to_vec_pretty(report)?;
+        match (&mut self.owned_file, self.owned_identity) {
+            (None, None) => {
+                let (mut file, id) = self.parent.create_new_rw_file(&self.file_name)?;
+                let written = file
+                    .write_all(&bytes)
+                    .and_then(|()| file.sync_all())
+                    .and_then(|()| crate::verified_dir::verify_open_file_single_link(&file));
+                if let Err(error) = written {
+                    drop(file);
+                    let _ = self.parent.unlink_file(&self.file_name);
+                    return Err(error);
+                }
+                self.owned_file = Some(file);
+                self.owned_identity = Some(id);
+                Ok(())
             }
-        };
-        if let Err(error) = published {
-            let _ = self.parent.unlink_file(&tmp_name);
-            return Err(error);
+            (Some(file), Some(expected_id)) => {
+                self.parent
+                    .verify_child_regular_file(&self.file_name, expected_id)?;
+                crate::verified_dir::verify_open_file_single_link(file)?;
+                file.seek(SeekFrom::Start(0))?;
+                file.write_all(&bytes)?;
+                file.set_len(bytes.len() as u64)?;
+                file.sync_all()?;
+                Ok(())
+            }
+            _ => Err(io::Error::other("inconsistent report writer state")),
         }
-        self.owned_identity = Some(new_id);
-        Ok(())
     }
 }
 
@@ -299,11 +363,74 @@ pub fn write_report(path: &Path, report: &Report) -> io::Result<()> {
     writer.write(report)
 }
 
+/// Output folder vetted at launch intake, pinned to its exact directory identity (when it already
+/// exists at intake) and its deepest existing non-symlink ancestor identity (so an ordinary
+/// directory replacement between intake and Start is detected and refused).
+#[derive(Clone, Debug)]
+pub struct ApprovedFolder {
+    pub path: PathBuf,
+    pub intake_identity: Option<FileIdentity>,
+    pub ancestor_path: PathBuf,
+    pub ancestor_identity: FileIdentity,
+}
+
+impl ApprovedFolder {
+    pub fn capture_from_path(resolved: PathBuf) -> Option<Self> {
+        let (ancestor, missing) = VerifiedDirHandle::deepest_existing_ancestor(&resolved).ok()?;
+        let intake_identity = missing.is_empty().then_some(ancestor.identity());
+        Some(Self {
+            path: resolved,
+            intake_identity,
+            ancestor_path: ancestor.path().to_path_buf(),
+            ancestor_identity: ancestor.identity(),
+        })
+    }
+
+    /// Re-verify the pinned deepest ancestor and (if present at intake) exact target directory
+    /// identity before creating or opening the launch output directory.
+    pub fn open_verified(&self) -> Result<VerifiedDirHandle, String> {
+        let live_ancestor = VerifiedDirHandle::open_existing(&self.ancestor_path).map_err(|_| {
+            format!(
+                "The parent of output folder {} is no longer a plain local folder. Start the photos again from the plugin.",
+                self.path.display()
+            )
+        })?;
+        if live_ancestor.identity() != self.ancestor_identity {
+            return Err(format!(
+                "The output folder {} changed after this plugin launch was accepted. Start the photos again from the plugin.",
+                self.path.display()
+            ));
+        }
+        let handle = VerifiedDirHandle::open_or_create(&self.path).map_err(|_| {
+            format!(
+                "The output folder {} that the plugin asked for is no longer a plain local folder. Start the photos again from the plugin.",
+                self.path.display()
+            )
+        })?;
+        if let Some(expected_intake_id) = self.intake_identity {
+            if handle.identity() != expected_intake_id {
+                return Err(format!(
+                    "The output folder {} was replaced after this plugin launch was accepted. Start the photos again from the plugin.",
+                    self.path.display()
+                ));
+            }
+        }
+        Ok(handle)
+    }
+}
+
+/// Approved per-media launch binding returned by `RunOutputs::validate_for_media`.
+#[derive(Clone, Debug)]
+pub struct ApprovedLaunchBinding {
+    pub folder: Option<ApprovedFolder>,
+    pub source_file_id: Option<FileIdentity>,
+}
+
 #[derive(Clone, Debug)]
 struct ApprovedSource {
     canonical: String,
     file_id: Option<FileIdentity>,
-    folder: Option<PathBuf>,
+    folder: Option<ApprovedFolder>,
 }
 
 struct LaunchOutputPlan {
@@ -314,8 +441,8 @@ struct LaunchOutputPlan {
 }
 
 /// The output folders and approved sources that launches asked for, bound to each launch and
-/// (once imported) directly to each admitted media ID so a source swap cannot redirect or fall
-/// back to the user's saved destination.
+/// (once imported) directly to each admitted media ID so a source swap or expired/missing plan
+/// cannot redirect or fall back to the user's saved destination.
 #[derive(Default)]
 pub struct RunOutputs(Mutex<HashMap<String, LaunchOutputPlan>>);
 
@@ -325,8 +452,8 @@ impl RunOutputs {
         launch_id: &str,
         requires_explicit_folder: bool,
         sources: &[Source],
-        folders_by_given: &HashMap<String, PathBuf>,
-        default_folder: Option<&PathBuf>,
+        folders_by_given: &HashMap<String, ApprovedFolder>,
+        default_folder: Option<&ApprovedFolder>,
     ) {
         if let Ok(mut map) = self.0.lock() {
             map.retain(|_, plan| plan.at.elapsed() < OUTPUT_DIR_LIFETIME);
@@ -365,6 +492,8 @@ impl RunOutputs {
         let Some(canonical) = &source.canonical else {
             return;
         };
+        let approved = ApprovedFolder::capture_from_path(folder.to_path_buf())
+            .expect("test launch folder must have an existing local ancestor");
         if let Ok(mut map) = self.0.lock() {
             map.retain(|_, plan| plan.at.elapsed() < OUTPUT_DIR_LIFETIME);
             let plan = map
@@ -381,7 +510,7 @@ impl RunOutputs {
                 ApprovedSource {
                     canonical: canonical.clone(),
                     file_id: source.file_id,
-                    folder: Some(folder.to_path_buf()),
+                    folder: Some(approved),
                 },
             );
         }
@@ -420,22 +549,113 @@ impl RunOutputs {
         }
     }
 
-    /// Take the output folders for a batch of `(media_id, media_path)` items under `launch_ids`.
+    /// Validate (without consuming) the launch output folders and source identities for a batch
+    /// of `(media_id, media_path)` items under `launch_ids`.
     ///
-    /// - A manual start (`launch_ids.is_empty()`) forgets any launch folders waiting for those
-    ///   files so they go where the user chose.
-    /// - A launch start binds strictly via `media_id` first (or canonical path when no explicit
-    ///   `bind_media` ran, e.g. CLI/unit tests), verifies any captured `FileIdentity` still
-    ///   matches the live file on disk, and **rejects with `Err`** if ANY launch in `launch_ids`
-    ///   requested an explicit output folder override that is missing for an admitted item (never
-    ///   silently falling back to the user's saved output folder).
-    pub fn take_for_media(
+    /// - A manual start (`launch_ids.is_empty()`) returns an empty map; call `consume_for_media`
+    ///   after job admission succeeds to drop any pending launch plans for those files.
+    /// - A plugin/launch start (`!launch_ids.is_empty()`) requires EVERY named `launch_id` to
+    ///   still exist and be unexpired, requires EVERY `(media_id, path)` item to match an active
+    ///   plan (never falling back to the user's saved output folder when a plan expired, was
+    ///   removed, or was already used), and verifies live source `FileIdentity` on disk.
+    pub fn validate_for_media(
         &self,
         launch_ids: &[String],
         media: &[(String, String)],
-    ) -> Result<HashMap<String, PathBuf>, String> {
-        let Ok(mut map) = self.0.lock() else {
+    ) -> Result<HashMap<String, ApprovedLaunchBinding>, String> {
+        if launch_ids.is_empty() {
             return Ok(HashMap::new());
+        }
+        let Ok(map) = self.0.lock() else {
+            return Err("Could not inspect active plugin launch plans.".into());
+        };
+        for lid in launch_ids {
+            let Some(plan) = map.get(lid) else {
+                return Err(
+                    "The output folder plan for this plugin launch is no longer active; start it again from the plugin."
+                        .into(),
+                );
+            };
+            if plan.at.elapsed() >= OUTPUT_DIR_LIFETIME {
+                return Err(
+                    "The output folder requested by this plugin launch has expired; start it again from the plugin."
+                        .into(),
+                );
+            }
+        }
+        let mut matched_counts: HashMap<&str, usize> = HashMap::new();
+        let mut validated: HashMap<String, ApprovedLaunchBinding> = HashMap::new();
+        for (media_id, path) in media {
+            let mut matched: Option<(&str, &ApprovedSource, bool)> = None;
+            for lid in launch_ids {
+                let Some(plan) = map.get(lid) else {
+                    continue;
+                };
+                if let Some(bound) = plan.bound_by_media_id.get(media_id) {
+                    matched = Some((lid.as_str(), bound, plan.requires_explicit_folder));
+                    break;
+                }
+                if let Some(by_path) = plan.by_canonical.get(path) {
+                    matched = Some((lid.as_str(), by_path, plan.requires_explicit_folder));
+                    break;
+                }
+            }
+            let Some((lid, approved, requires_explicit)) = matched else {
+                return Err(
+                    "The output folder requested by this plugin launch is no longer bound to the selected photo; start it again from the plugin."
+                        .into(),
+                );
+            };
+            *matched_counts.entry(lid).or_insert(0) += 1;
+            if approved.canonical != *path {
+                return Err(
+                    "The selected photo no longer matches the file approved for this plugin launch."
+                        .into(),
+                );
+            }
+            if let Some(expected_id) = approved.file_id {
+                let live_id =
+                    crate::verified_dir::regular_file_identity(Path::new(path)).map_err(|_| {
+                        "The photo approved for this plugin launch is no longer a plain local file."
+                            .to_owned()
+                    })?;
+                if live_id != expected_id {
+                    return Err(
+                        "The photo was replaced after this plugin launch was accepted; start it again from the plugin."
+                            .into(),
+                    );
+                }
+            }
+            if requires_explicit && approved.folder.is_none() {
+                return Err(
+                    "The output folder requested by this plugin launch is missing for one of the photos."
+                        .into(),
+                );
+            }
+            validated.insert(
+                media_id.clone(),
+                ApprovedLaunchBinding {
+                    folder: approved.folder.clone(),
+                    source_file_id: approved.file_id,
+                },
+            );
+        }
+        for lid in launch_ids {
+            if matched_counts.get(lid.as_str()).copied().unwrap_or(0) == 0 {
+                return Err(
+                    "The output folder requested by this plugin launch is no longer bound to the selected photo; start it again from the plugin."
+                        .into(),
+                );
+            }
+        }
+        Ok(validated)
+    }
+
+    /// Consume launch plan entries ONLY after jobs have been admitted into the queue (or drop
+    /// waiting launch folders on a manual start so later launches never reuse them).
+    pub fn consume_for_media(&self, launch_ids: &[String], media: &[(String, String)]) {
+        let Ok(mut map) = self.0.lock() else {
+            return;
         };
         if launch_ids.is_empty() {
             for (media_id, path) in media {
@@ -447,89 +667,21 @@ impl RunOutputs {
             map.retain(|_, plan| {
                 !plan.bound_by_media_id.is_empty() || !plan.by_canonical.is_empty()
             });
-            return Ok(HashMap::new());
+            return;
         }
-        for lid in launch_ids {
-            if let Some(plan) = map.get(lid) {
-                if plan.requires_explicit_folder && plan.at.elapsed() >= OUTPUT_DIR_LIFETIME {
-                    return Err(
-                        "The output folder requested by this plugin launch has expired; start it again from the plugin."
-                            .into(),
-                    );
-                }
-            }
-        }
-        let mut matched_counts: HashMap<&str, usize> = HashMap::new();
-        let mut unmatched_media = false;
-        let mut taken: HashMap<String, PathBuf> = HashMap::new();
         for (media_id, path) in media {
-            let mut matched: Option<(&str, ApprovedSource, bool)> = None;
             for lid in launch_ids {
-                let Some(plan) = map.get_mut(lid) else {
-                    continue;
-                };
-                if plan.at.elapsed() >= OUTPUT_DIR_LIFETIME {
-                    continue;
-                }
-                if let Some(bound) = plan.bound_by_media_id.remove(media_id) {
-                    plan.by_canonical.remove(&bound.canonical);
-                    matched = Some((lid.as_str(), bound, plan.requires_explicit_folder));
-                    break;
-                }
-                if let Some(by_path) = plan.by_canonical.remove(path) {
-                    matched = Some((lid.as_str(), by_path, plan.requires_explicit_folder));
-                    break;
-                }
-            }
-            if let Some((lid, approved, requires_explicit)) = matched {
-                *matched_counts.entry(lid).or_insert(0) += 1;
-                if approved.canonical != *path {
-                    return Err(
-                        "The selected photo no longer matches the file approved for this plugin launch."
-                            .into(),
-                    );
-                }
-                if let Some(expected_id) = approved.file_id {
-                    let live_id = crate::verified_dir::regular_file_identity(Path::new(path))
-                        .map_err(|_| {
-                            "The photo approved for this plugin launch is no longer a plain local file."
-                                .to_owned()
-                        })?;
-                    if live_id != expected_id {
-                        return Err(
-                            "The photo was replaced after this plugin launch was accepted; start it again from the plugin."
-                                .into(),
-                        );
+                if let Some(plan) = map.get_mut(lid) {
+                    if let Some(bound) = plan.bound_by_media_id.remove(media_id) {
+                        plan.by_canonical.remove(&bound.canonical);
+                        break;
                     }
-                }
-                if let Some(folder) = approved.folder {
-                    taken.insert(media_id.clone(), folder);
-                } else if requires_explicit {
-                    return Err(
-                        "The output folder requested by this plugin launch is missing for one of the photos."
-                            .into(),
-                    );
-                }
-            } else {
-                unmatched_media = true;
-            }
-        }
-        for lid in launch_ids {
-            if let Some(plan) = map.get(lid) {
-                if plan.requires_explicit_folder {
-                    let matched_any = matched_counts.get(lid.as_str()).copied().unwrap_or(0) > 0;
-                    let has_remaining =
-                        !plan.bound_by_media_id.is_empty() || !plan.by_canonical.is_empty();
-                    if !matched_any || (unmatched_media && has_remaining) {
-                        return Err(
-                            "The output folder requested by this plugin launch is no longer bound to the selected photo; start it again from the plugin."
-                                .into(),
-                        );
+                    if plan.by_canonical.remove(path).is_some() {
+                        break;
                     }
                 }
             }
         }
-        // Clean up fully consumed launch plans.
         for lid in launch_ids {
             if let Some(plan) = map.get(lid) {
                 if plan.bound_by_media_id.is_empty() && plan.by_canonical.is_empty() {
@@ -537,7 +689,6 @@ impl RunOutputs {
                 }
             }
         }
-        Ok(taken)
     }
 
     /// The folders for the start of `paths` that names `launch_ids`, by path; each is used
@@ -562,7 +713,7 @@ impl RunOutputs {
                     if plan.at.elapsed() < OUTPUT_DIR_LIFETIME {
                         if let Some(asked) = plan.by_canonical.remove(path) {
                             if let Some(folder) = asked.folder {
-                                taken.entry(path.clone()).or_insert(folder);
+                                taken.entry(path.clone()).or_insert(folder.path);
                             }
                         }
                     }
@@ -593,9 +744,10 @@ impl RunOutputs {
     }
 }
 
-/// An output folder a launch asked for, checked by its text (`launch::usable_output_folder`)
-/// and again with every link in it resolved. Rejects mapped network drives and symlink escapes.
-pub fn vetted_output_folder(folder: &str, policy: &LaunchPolicy) -> Option<PathBuf> {
+/// An output folder a launch asked for, checked by its text (`launch::usable_output_folder`),
+/// verified with every link resolved, and pinned to its live directory/ancestor `FileIdentity`
+/// RIGHT AT INTAKE so an ordinary directory replacement between intake and Start is refused.
+pub fn vetted_output_folder(folder: &str, policy: &LaunchPolicy) -> Option<ApprovedFolder> {
     let path = Path::new(folder);
     if launch::has_parent_traversal(folder)
         || !launch::usable_output_folder(path, policy)
@@ -604,8 +756,10 @@ pub fn vetted_output_folder(folder: &str, policy: &LaunchPolicy) -> Option<PathB
         return None;
     }
     let resolved = grants::resolve_path(path).ok()?;
-    (grants::is_local_volume(&resolved) && launch::usable_output_folder(&resolved, policy))
-        .then_some(resolved)
+    if !grants::is_local_volume(&resolved) || !launch::usable_output_folder(&resolved, policy) {
+        return None;
+    }
+    ApprovedFolder::capture_from_path(resolved)
 }
 
 /// Act on the report and the output folders of a launch: remember the approved sources & folders
@@ -620,9 +774,9 @@ pub fn handle_launch(state: &Arc<AppState>, intent: &mut LaunchIntent, policy: &
     if intent.result_file.is_none() && !wants_folders {
         return;
     }
-    // Every folder is checked again with its links resolved; one that fails refuses the request
-    // (a request file's results must not go elsewhere).
-    let mut vetted: HashMap<String, PathBuf> = HashMap::new();
+    // Every folder is checked again with its links resolved and pinned by directory identity;
+    // one that fails refuses the request (a request file's results must not go elsewhere).
+    let mut vetted: HashMap<String, ApprovedFolder> = HashMap::new();
     if wants_folders {
         for folder in intent.output_dirs.values().chain(intent.output_dir.iter()) {
             match vetted_output_folder(folder, policy) {
@@ -641,13 +795,22 @@ pub fn handle_launch(state: &Arc<AppState>, intent: &mut LaunchIntent, policy: &
     // Validate and exclusively publish the initial report BEFORE registering output folders or
     // arming auto-start, so a symlinked temp parent or pre-existing file at `result_file` is
     // refused cleanly without overwriting anything or starting orphaned jobs.
+    let report_auth_token = if intent.from_request_file && intent.session_id.is_some() {
+        policy.token.clone()
+    } else {
+        None
+    };
     let mut initial_report_writer: Option<(ReportWriter, Report)> = None;
     if let Some(result_file) = &intent.result_file {
         let base_path = intent.result_file_base.as_deref().map(PathBuf::from);
         match ReportWriter::open_for_launch(Path::new(result_file), base_path.as_deref(), policy) {
             Ok(mut writer) => {
-                let initial =
-                    compose_with_session(&sources, &HashMap::new(), intent.session_id.clone());
+                let initial = compose_signed(
+                    &sources,
+                    &HashMap::new(),
+                    intent.session_id.clone(),
+                    report_auth_token.as_ref(),
+                );
                 match writer.write(&initial) {
                     Ok(()) => initial_report_writer = Some((writer, initial)),
                     Err(error) => {
@@ -682,7 +845,7 @@ pub fn handle_launch(state: &Arc<AppState>, intent: &mut LaunchIntent, policy: &
     }
     // The launch's own start names it; its report covers only the jobs that start admitted.
     let launch_id = uuid::Uuid::new_v4().to_string();
-    if wants_folders || (intent.from_request_file && intent.auto_start) {
+    if wants_folders || intent.auto_start {
         let mut folders_by_given = HashMap::new();
         for (given, raw_folder) in &intent.output_dirs {
             if let Some(resolved) = vetted.get(raw_folder) {
@@ -717,6 +880,7 @@ pub fn handle_launch(state: &Arc<AppState>, intent: &mut LaunchIntent, policy: &
             sources,
             launch_id,
             session_id: intent.session_id.clone(),
+            auth_token: report_auth_token,
         };
         let state = state.clone();
         let spawned = std::thread::Builder::new()
@@ -733,6 +897,7 @@ struct ReportRequest {
     sources: Vec<Source>,
     launch_id: String,
     session_id: Option<String>,
+    auth_token: Option<crate::plugin_token::PluginToken>,
 }
 
 /// The jobs each launch's own start admitted, by launch and the canonical path of each file.
@@ -790,7 +955,12 @@ fn keep_report(
     loop {
         let jobs = launch_jobs(state, &request.launch_id);
         if let Ok(jobs) = jobs {
-            let report = compose_with_session(&request.sources, &jobs, request.session_id.clone());
+            let report = compose_signed(
+                &request.sources,
+                &jobs,
+                request.session_id.clone(),
+                request.auth_token.as_ref(),
+            );
             if last.as_ref() != Some(&report) {
                 if let Err(error) = writer.write(&report) {
                     eprintln!(
@@ -1402,7 +1572,7 @@ mod tests {
             let err = launch
                 .state
                 .run_outputs
-                .take_for_media(std::slice::from_ref(&launch_id), &[("mb".into(), canon_b)])
+                .validate_for_media(std::slice::from_ref(&launch_id), &[("mb".into(), canon_b)])
                 .unwrap_err();
             assert!(err.contains("output folder"), "{err}");
 
@@ -1413,9 +1583,128 @@ mod tests {
             let err2 = launch
                 .state
                 .run_outputs
-                .take_for_media(&[launch_id], &[("ma".into(), canon_a)])
+                .validate_for_media(std::slice::from_ref(&launch_id), &[("ma".into(), canon_a)])
                 .unwrap_err();
             assert!(err2.contains("replaced"), "{err2}");
+
+            // A missing/expired launch_id refuses instead of silently falling back.
+            let err3 = launch
+                .state
+                .run_outputs
+                .validate_for_media(
+                    &["missing-launch".into()],
+                    &[("ma".into(), canonical(&launch.photo))],
+                )
+                .unwrap_err();
+            assert!(err3.contains("no longer active"), "{err3}");
+        }
+
+        #[test]
+        fn intake_folder_replacement_between_intake_and_start_is_refused() {
+            let launch = launch();
+            let folder = launch.root.join("results");
+            fs::create_dir(&folder).unwrap();
+            let approved = vetted_output_folder(folder.to_str().unwrap(), &launch.policy)
+                .expect("existing folder captured");
+            assert!(approved.open_verified().is_ok());
+
+            // Ordinary directory replacement (same pathname, different inode/FileId).
+            let moved = launch.root.join("results-old");
+            fs::rename(&folder, &moved).unwrap();
+            fs::create_dir(&folder).unwrap();
+            let err = approved
+                .open_verified()
+                .err()
+                .expect("replacement must fail");
+            assert!(err.contains("replaced") || err.contains("changed"), "{err}");
+        }
+
+        #[test]
+        fn report_writer_refuses_to_overwrite_a_substituted_report_file() {
+            let folder = tempfile::tempdir().unwrap();
+            let report_path = folder.path().join("progress.localsr-result.json");
+            let mut writer = ReportWriter::open_unchecked_dir(&report_path).unwrap();
+            let first = Report {
+                version: REPORT_VERSION,
+                session_id: Some("11111111111111111111111111111111".into()),
+                state: "waiting",
+                items: Vec::new(),
+                auth: None,
+            };
+            writer.write(&first).unwrap();
+
+            // Replace the report file with another regular file at the same pathname.
+            fs::remove_file(&report_path).unwrap();
+            fs::write(&report_path, b"attacker-file").unwrap();
+
+            let second = Report {
+                state: "finished",
+                ..first
+            };
+            assert!(writer.write(&second).is_err());
+            assert_eq!(fs::read(&report_path).unwrap(), b"attacker-file");
+        }
+
+        #[test]
+        fn compose_signed_attaches_deterministic_hmac_sha256_auth() {
+            let token = crate::plugin_token::PluginToken::for_test(&"0123456789abcdef".repeat(4));
+            let report = Report {
+                version: 1,
+                session_id: Some("11111111111111111111111111111111".into()),
+                state: "finished",
+                items: vec![ReportItem {
+                    source: "/tmp/s/Holiday.tif".into(),
+                    status: "completed",
+                    progress: 100.0,
+                    output: "/tmp/s/results/Holiday_upscaled_4x.png".into(),
+                    error: String::new(),
+                    partial: false,
+                }],
+                auth: None,
+            };
+            let payload = canonical_report_payload(&report);
+            assert_eq!(
+                std::str::from_utf8(&payload).unwrap(),
+                concat!(
+                    "localsr-report-v1\n",
+                    "version=1\n",
+                    "session_id=32:11111111111111111111111111111111\n",
+                    "state=8:finished\n",
+                    "items=1\n",
+                    "18:/tmp/s/Holiday.tif|9:completed|38:/tmp/s/results/Holiday_upscaled_4x.png|0:|0\n",
+                )
+            );
+            let mac = token.sign_hmac_sha256_hex(&payload);
+            assert_eq!(mac.len(), 64);
+            // Cross-language reference vector verified identically in Python, Photoshop JS, and Lightroom Lua.
+            assert_eq!(
+                mac,
+                "154a1387169b34100d0e3eaff525afc742fddb5430116131af8538114d7eeef4"
+            );
+            // Also verify `compose_signed` populates `auth` when token + session_id are present.
+            let source = Source {
+                given: "/tmp/s/Holiday.tif".into(),
+                canonical: Some("/tmp/s/Holiday.tif".into()),
+                file_id: None,
+            };
+            let mut jobs = HashMap::new();
+            jobs.insert(
+                "/tmp/s/Holiday.tif".into(),
+                RunJob {
+                    status: "completed".into(),
+                    progress: 100.0,
+                    output_path: "/tmp/s/results/Holiday_upscaled_4x.png".into(),
+                    error: String::new(),
+                    partial: false,
+                },
+            );
+            let signed = compose_signed(
+                &[source],
+                &jobs,
+                Some("11111111111111111111111111111111".into()),
+                Some(&token),
+            );
+            assert_eq!(signed.auth.as_deref(), Some(mac.as_str()));
         }
     }
 }

@@ -6,7 +6,7 @@
   "main": "index.html",
   "host": {
     "app": "PS",
-    "minVersion": "23.3.0"
+    "minVersion": "24.4.0"
   },
   "entrypoints": [
     {

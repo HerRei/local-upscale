@@ -70,7 +70,7 @@ async function enhanceDocument(deps, options) {
   const randomHex = deps.randomHex || defaultRandomHex;
   const sessionId = randomHex(32);
   const requestId = randomHex(32);
-  const outputDir = joinPath(folder.path, 'results');
+  const outputDir = folder.outputDir || joinPath(folder.path, 'results');
   const resultFile = joinPath(folder.path, `progress${RESULT_FILE_SUFFIX}`);
   const runFile = joinPath(folder.path, 'request.localsr-run');
   const request = buildRunRequest({
@@ -127,6 +127,7 @@ async function enhanceDocument(deps, options) {
       now: deps.now,
       isCancelled,
       expectedSessionId: sessionId,
+      expectedToken: token,
       ackTimeoutMs: options.ackTimeoutMs,
       pollMs: options.pollMs,
       onUpdate: (report) => {

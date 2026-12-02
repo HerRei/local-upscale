@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { enhanceDocument } = require('../lib/session');
+const { signReport } = require('../lib/report');
 
 /** A stand-in for Photoshop, the file system and LocalSR, with a log of what was asked. */
 const TOKEN = '0123456789abcdef'.repeat(4);
@@ -105,10 +106,14 @@ function world({
       if (!deps.request) return;
       hostStep += 1;
       const item = (status, extra = {}) => ({ source: deps.request.files[0], status, progress: 0, output: '', error: '', partial: false, ...extra });
-      const write = (state, items, sessionId = deps.request.session_id) =>
-        files.set(deps.request.result_file, JSON.stringify({ version: 1, session_id: sessionId, state, items }));
+      const write = (state, items, sessionId = deps.request.session_id) => {
+        const body = { version: 1, session_id: sessionId, state, items };
+        if (token) body.auth = signReport(token, body);
+        files.set(deps.request.result_file, JSON.stringify(body));
+      };
       if (reportOverride) {
-        files.set(deps.request.result_file, JSON.stringify(reportOverride(hostStep, deps.request)));
+        const override = reportOverride(hostStep, deps.request);
+        files.set(deps.request.result_file, JSON.stringify(override));
         return;
       }
       if (hostStep === 1) write('waiting', [item('waiting')]);
@@ -178,23 +183,45 @@ test('substituted reports with wrong session_id, unknown source, or output outsi
   assert.equal(res1.outcome, 'no-answer');
   assert.equal(forgedSession.log.some((line) => line.startsWith('open ')), false);
 
-  // 2. Output outside approved output_dir or unrelated source is refused.
+  // 2. Output outside approved output_dir or unrelated source is refused even with valid auth.
   const forgedOutput = world({
-    reportOverride: (_step, req) => ({
-      version: 1,
-      session_id: req.session_id,
-      state: 'finished',
-      items: [
-        { source: '/etc/passwd', status: 'completed', progress: 100, output: `${req.output_dir}/evil.png`, error: '', partial: false },
-        { source: req.files[0], status: 'completed', progress: 100, output: '/Users/victim/secret.png', error: '', partial: false },
-      ],
-    }),
+    reportOverride: (_step, req) => {
+      const body = {
+        version: 1,
+        session_id: req.session_id,
+        state: 'finished',
+        items: [
+          { source: '/etc/passwd', status: 'completed', progress: 100, output: `${req.output_dir}/evil.png`, error: '', partial: false },
+          { source: req.files[0], status: 'completed', progress: 100, output: '/Users/victim/secret.png', error: '', partial: false },
+        ],
+      };
+      body.auth = signReport(TOKEN, body);
+      return body;
+    },
   });
   const res2 = await enhanceDocument(forgedOutput.deps, { choice: { kind: 'app' }, placement: 'document' });
   assert.equal(res2.outcome, 'finished');
   assert.deepEqual(res2.opened, []);
   assert.equal(res2.problems.length, 2);
   assert.equal(forgedOutput.log.some((line) => line.startsWith('open ')), false);
+
+  // 2b. Reusing the genuine session_id WITHOUT valid HMAC auth is ignored (never acknowledged).
+  const copiedSession = world({
+    reportOverride: (_step, req) => ({
+      version: 1,
+      session_id: req.session_id,
+      state: 'finished',
+      items: [{ source: req.files[0], status: 'completed', progress: 100, output: `${req.output_dir}/Holiday_upscaled_4x.png`, error: '', partial: false }],
+    }),
+  });
+  const res2b = await enhanceDocument(copiedSession.deps, {
+    choice: { kind: 'app' },
+    placement: 'document',
+    ackTimeoutMs: 3000,
+    pollMs: 1000,
+  });
+  assert.equal(res2b.outcome, 'no-answer');
+  assert.equal(copiedSession.log.some((line) => line.startsWith('open ')), false);
 
   // 3. Output failing verifyOutputFile (e.g. symlink) is refused.
   const badFile = world({ verifyOutput: false });

@@ -1,6 +1,7 @@
 -- The progress file LocalSR keeps while it works (docs/design/adobe-plugins.md, "Result file").
 
 local Json = require 'Json'
+local Hmac = require 'Hmac'
 
 local Report = {}
 
@@ -14,19 +15,79 @@ local ITEM_STATUSES = {
 }
 local ENDED = { completed = true, failed = true, cancelled = true, interrupted = true }
 
---- Returns the report, or nil, message, unsupported. A half-written file reads as "not yet".
+--- Canonical length-prefixed payload authenticated by LocalSR's `Report.auth`.
+function Report.canonicalPayload(report)
+  local function field(value)
+    local text = type(value) == 'string' and value or ''
+    return tostring(#text) .. ':' .. text
+  end
+  local lines = {
+    'localsr-report-v1',
+    'version=' .. tostring(report.version),
+    'session_id=' .. field(report.session_id or ''),
+    'state=' .. field(report.state),
+    'items=' .. tostring(#report.items),
+  }
+  for _, item in ipairs(report.items) do
+    lines[#lines + 1] = field(item.source)
+      .. '|' .. field(item.status)
+      .. '|' .. field(item.output or '')
+      .. '|' .. field(item.error or '')
+      .. '|' .. (item.partial and '1' or '0')
+  end
+  return table.concat(lines, '\n') .. '\n'
+end
+
+function Report.sign(token, report)
+  return Hmac.hmacSha256Hex(token, Report.canonicalPayload(report))
+end
+
+function Report.signVersion(token, version, sessionId)
+  local sid = type(sessionId) == 'string' and sessionId or ''
+  return Hmac.hmacSha256Hex(
+    token,
+    'localsr-report-version\n' .. tostring(version) .. '\n' .. tostring(#sid) .. ':' .. sid
+  )
+end
+
+function Report.verifyAuth(report, token)
+  if type(report.auth) ~= 'string' or report.auth == '' then
+    return false
+  end
+  return Hmac.constantTimeEqual(report.auth, Report.sign(token, report))
+end
+
+function Report.verifyVersionAuth(version, sessionId, versionAuth, token)
+  if type(versionAuth) ~= 'string' or versionAuth == '' then
+    return false
+  end
+  return Hmac.constantTimeEqual(versionAuth, Report.signVersion(token, version, sessionId))
+end
+
+--- Returns the report, or nil, message, unsupported, sessionId, versionAuth, version.
+--- A half-written file reads as "not yet".
 function Report.parse(text)
   local report, message = Json.decode(text)
   if type(report) ~= 'table' then
     return nil, message or 'The result file is empty.'
   end
   if report.version ~= 1 then
-    return nil, 'The result file has version ' .. tostring(report.version) .. '; this plug-in reads version 1.', true
+    local sessionId = type(report.session_id) == 'string' and report.session_id or nil
+    local versionAuth = type(report.version_auth) == 'string' and report.version_auth or nil
+    return nil,
+      'The result file has version ' .. tostring(report.version) .. '; this plug-in reads version 1.',
+      true,
+      sessionId,
+      versionAuth,
+      report.version
   end
   if not STATES[report.state] or type(report.items) ~= 'table' or #report.items > Report.MAX_ITEMS then
     return nil, 'The result file has an unexpected shape.'
   end
   if report.session_id ~= nil and type(report.session_id) ~= 'string' then
+    return nil, 'The result file has an unexpected shape.'
+  end
+  if report.auth ~= nil and type(report.auth) ~= 'string' then
     return nil, 'The result file has an unexpected shape.'
   end
   for _, item in ipairs(report.items) do
@@ -116,9 +177,11 @@ function Report.watch(deps, options)
     end
     local text = deps.readReport()
     if text ~= nil then
-      local report, message, unsupported = Report.parse(text)
+      local report, message, unsupported, unsupportedSessionId, unsupportedVersionAuth, unsupportedVersion = Report.parse(text)
       if report then
-        if not options.expectedSessionId or report.session_id == options.expectedSessionId then
+        local sessionMatches = not options.expectedSessionId or report.session_id == options.expectedSessionId
+        local authMatches = not options.expectedToken or Report.verifyAuth(report, options.expectedToken)
+        if sessionMatches and authMatches then
           last = report
           if deps.onUpdate then
             deps.onUpdate(report)
@@ -128,7 +191,12 @@ function Report.watch(deps, options)
           end
         end
       elseif unsupported then
-        return 'unsupported', nil, message
+        local sessionMatches = not options.expectedSessionId or unsupportedSessionId == options.expectedSessionId
+        local authMatches = not options.expectedToken
+          or Report.verifyVersionAuth(unsupportedVersion, unsupportedSessionId or '', unsupportedVersionAuth, options.expectedToken)
+        if sessionMatches and authMatches then
+          return 'unsupported', nil, message
+        end
       end
     end
     if last == nil and deps.now() - started >= ackTimeout then

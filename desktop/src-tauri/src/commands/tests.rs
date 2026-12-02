@@ -10047,13 +10047,12 @@ fn launch_with_folder(root: &Path) -> (AppState, PathBuf, String) {
 }
 
 #[test]
-fn files_a_launch_gave_a_folder_are_saved_there_once_by_its_own_start_and_the_others_where_the_user_set(
-) {
+fn files_a_launch_gave_a_folder_are_saved_there_once_by_its_own_start_and_lost_plans_refuse() {
     let directory = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(directory.path()).unwrap();
     let (state, results, _) = launch_with_folder(&root);
     let mut input = input("upscale");
-    input.media_ids = vec!["m".into(), "other".into()];
+    input.media_ids = vec!["m".into()];
     input.launch_ids = vec!["launch-1".into()];
 
     // The folder is made only now, when the launch's own start begins.
@@ -10063,10 +10062,9 @@ fn files_a_launch_gave_a_folder_are_saved_there_once_by_its_own_start_and_the_ot
     assert_eq!(first["m"].path, fs::canonicalize(&results).unwrap());
     // No grant for the session: nothing else may write there.
     assert!(state.grants.check_output_folder(&results).is_err());
-    // Used once.
-    input.media_ids = vec!["m".into()];
-    let again = launch_output_directories(&state, &input.media_ids, &input.launch_ids).unwrap();
-    assert!(again.is_empty());
+    // Used once: reusing an already-consumed launch_id refuses instead of falling back to the
+    // user's saved output folder.
+    assert!(launch_output_directories(&state, &input.media_ids, &input.launch_ids).is_err());
 }
 
 #[test]
@@ -10082,13 +10080,9 @@ fn a_start_by_hand_never_uses_the_folder_a_launch_asked_for_and_drops_it() {
             .is_empty()
     );
     assert!(!results.exists());
-    // The launch's own start after that goes where the user set, too.
+    // Once a manual start dropped the plan, a stale launch start refuses instead of falling back.
     input.launch_ids = vec!["launch-1".into()];
-    assert!(
-        launch_output_directories(&state, &input.media_ids, &input.launch_ids)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(launch_output_directories(&state, &input.media_ids, &input.launch_ids).is_err());
 }
 
 #[test]
@@ -10100,11 +10094,7 @@ fn removing_the_media_drops_the_folder_a_launch_asked_for() {
     let mut input = input("upscale");
     input.media_ids = vec!["m".into()];
     input.launch_ids = vec!["launch-1".into()];
-    assert!(
-        launch_output_directories(&state, &input.media_ids, &input.launch_ids)
-            .unwrap()
-            .is_empty()
-    );
+    assert!(launch_output_directories(&state, &input.media_ids, &input.launch_ids).is_err());
 
     let second = tempfile::tempdir().unwrap();
     let (state, _, canonical) = launch_with_folder(&std::fs::canonicalize(second.path()).unwrap());
@@ -10211,6 +10201,18 @@ fn a_launch_start_records_the_jobs_it_admitted_for_its_report() {
         .join("a.png")
         .to_string_lossy()
         .into_owned();
+    let folder = fs::canonicalize(directory.path())
+        .unwrap()
+        .join("plugin-out");
+    state.run_outputs.register_for_test(
+        "L",
+        &crate::run_report::Source {
+            given: photo.clone(),
+            canonical: Some(photo.clone()),
+            file_id: None,
+        },
+        &folder,
+    );
     let mut input = estimate_input(4);
     input.media_ids = vec!["a".into()];
     input.launch_ids = vec!["L".into()];

@@ -1,5 +1,6 @@
 local H = require 'harness'
 local Json = require 'Json'
+local Report = require 'Report'
 local Session = require 'Session'
 local test, eq = H.test, H.eq
 
@@ -104,7 +105,11 @@ local function world(options)
         return items
       end
       local state = host_step == 1 and 'waiting' or (host_step == 2 and 'running' or 'finished')
-      files[w.request.result_file] = Json.encode({ version = 1, session_id = w.request.session_id, state = state, items = entries(host_step >= 3) })
+      local body = { version = 1, session_id = w.request.session_id, state = state, items = entries(host_step >= 3) }
+      if w.request.plugin_token then
+        body.auth = Report.sign(w.request.plugin_token, body)
+      end
+      files[w.request.result_file] = Json.encode(body)
     end,
     now = function() return time end,
     progress = {
@@ -359,10 +364,10 @@ test('associated run file carries only request_ref (never plugin_token) and subs
   eq(resWrong.outcome, 'no-answer')
   eq(#wrongSess.imported, 0)
 
-  -- 3. Output outside approved output folder or failing verifyOutputFile is refused.
+  -- 3. Output outside approved output folder or failing verifyOutputFile is refused even with valid auth.
   local escaped = world({
     reportOverride = function(_, req)
-      return {
+      local body = {
         version = 1,
         session_id = req.session_id,
         state = 'finished',
@@ -371,11 +376,30 @@ test('associated run file carries only request_ref (never plugin_token) and subs
           { source = req.files[2].path, status = 'completed', progress = 100, output = '/Users/me/2027/sub/IMG_0002.png', error = '', partial = false },
         },
       }
+      body.auth = Report.sign(req.plugin_token, body)
+      return body
     end,
   })
   local resEscaped = run(escaped)
   eq(resEscaped.imported, 0)
   eq(#escaped.imported, 0)
+
+  -- 3b. Reusing the genuine session_id WITHOUT valid HMAC auth is ignored (never acknowledged).
+  local copiedSess = world({
+    reportOverride = function(_, req)
+      return {
+        version = 1,
+        session_id = req.session_id,
+        state = 'finished',
+        items = {
+          { source = req.files[1].path, status = 'completed', progress = 100, output = '/Users/me/2026/IMG_0001_upscaled_4x.png', error = '', partial = false },
+        },
+      }
+    end,
+  })
+  local resCopied = run(copiedSess)
+  eq(resCopied.outcome, 'no-answer')
+  eq(#copiedSess.imported, 0)
 
   local badFile = world({ verifyOutput = false })
   local resBad = run(badFile)

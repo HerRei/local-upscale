@@ -65,9 +65,25 @@ function Session.run(deps, options)
   end
 
   local files = {}
+  local capturedDirs = {}
   for index, input in ipairs(inputs) do
     local outputDir = options.placement == 'folder' and options.resultsFolder or input.originalFolder
     input.expectedOutputDir = outputDir
+    if deps.captureDirIdentity then
+      if capturedDirs[outputDir] == nil then
+        local identity, idError = deps.captureDirIdentity(outputDir)
+        if not identity then
+          return {
+            outcome = 'invalid',
+            imported = 0,
+            problems = problems,
+            message = idError or ('The output folder "' .. tostring(outputDir) .. '" could not be verified.'),
+          }
+        end
+        capturedDirs[outputDir] = identity
+      end
+      input.expectedOutputDirIdentity = capturedDirs[outputDir]
+    end
     files[index] = { path = input.path, outputDir = outputDir }
   end
   local sessionId = deps.randomHex(32)
@@ -141,7 +157,7 @@ function Session.run(deps, options)
           problems[#problems + 1] = { source = item.source, message = Results.unsupportedMessage(item.output) }
         elseif not Paths.isDirectChild(input.expectedOutputDir, item.output) then
           problems[#problems + 1] = { source = item.source, message = 'LocalSR reported a result outside this photo\'s approved output folder.' }
-        elseif deps.verifyOutputFile and not deps.verifyOutputFile(Paths.plain(item.output), input.expectedOutputDir) then
+        elseif deps.verifyOutputFile and not deps.verifyOutputFile(Paths.plain(item.output), input.expectedOutputDir, input.expectedOutputDirIdentity) then
           problems[#problems + 1] = { source = item.source, message = 'LocalSR reported a result that is not a plain local file inside the approved folder.' }
         else
           local ok, message = deps.importResult(input.photo, Paths.plain(item.output), stack)
@@ -173,7 +189,12 @@ function Session.run(deps, options)
       end
       importUsable(current)
     end,
-  }, { ackTimeout = options.ackTimeout, poll = options.poll, expectedSessionId = sessionId })
+  }, {
+    ackTimeout = options.ackTimeout,
+    poll = options.poll,
+    expectedSessionId = sessionId,
+    expectedToken = options.token,
+  })
   if not waited then
     if answered then
       deleteRequest()

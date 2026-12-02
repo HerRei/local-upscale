@@ -3,9 +3,11 @@
 //!
 //! Every path descent walks component-by-component without following symlinks or Windows
 //! reparse points/junctions, retaining a directory handle and volume+inode/index identity so
-//! an ancestor swap cannot redirect directory creation, file creation, or report updates.
+//! an ancestor swap cannot redirect directory creation, file creation, private request
+//! consumption, recursive cleanup, or report updates.
 
 use std::{
+    ffi::OsString,
     fs::{self, File},
     io::{self, Error, ErrorKind},
     path::{Component, Path, PathBuf},
@@ -35,7 +37,7 @@ pub struct VerifiedDirHandle {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     dir_fd: std::os::fd::OwnedFd,
     #[cfg(windows)]
-    _dir_handle: File,
+    dir_handle: File,
     path: PathBuf,
     identity: FileIdentity,
 }
@@ -58,26 +60,54 @@ impl VerifiedDirHandle {
         walk_dir(path, true, 0o700)
     }
 
+    /// Walk the longest existing non-symlink prefix of `path` without creating any directories,
+    /// returning the pinned handle of the deepest existing ancestor and the remaining components.
+    /// Fails immediately if any existing component is a symlink/reparse point or non-directory.
+    pub fn deepest_existing_ancestor(path: &Path) -> io::Result<(Self, Vec<OsString>)> {
+        if !path.is_absolute() || !grants::is_local_volume(path) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "directory path must be an absolute local path",
+            ));
+        }
+        for component in path.components() {
+            if matches!(component, Component::ParentDir) {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "directory path may not contain parent traversal",
+                ));
+            }
+        }
+        let normalized = normalize_os_root_alias(path);
+        let mut cursor = normalized.as_path();
+        let mut missing: Vec<OsString> = Vec::new();
+        loop {
+            match Self::open_existing(cursor) {
+                Ok(handle) => {
+                    missing.reverse();
+                    return Ok((handle, missing));
+                }
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    let Some(name) = cursor.file_name() else {
+                        return Err(err);
+                    };
+                    missing.push(name.to_os_string());
+                    let Some(parent) = cursor.parent() else {
+                        return Err(err);
+                    };
+                    cursor = parent;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
 
     pub fn identity(&self) -> FileIdentity {
         self.identity
-    }
-
-    /// Re-verify that `self.path` still resolves component-by-component (without following links)
-    /// to this exact directory identity.
-    #[cfg(any(target_os = "macos", windows))]
-    pub fn verify_live_identity(&self) -> io::Result<()> {
-        let live = Self::open_existing(&self.path)?;
-        if live.identity != self.identity {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "directory identity changed",
-            ));
-        }
-        Ok(())
     }
 
     /// Whether `self` is the exact same directory as `root` or a real non-symlink descendant of
@@ -146,11 +176,12 @@ impl VerifiedDirHandle {
         #[cfg(windows)]
         {
             let _ = mode;
-            self.verify_live_identity()?;
-            let child = self.path.join(name);
-            windows_create_dir(&child)?;
-            let handle = Self::open_existing(&child)?;
-            Ok(handle)
+            let (child, identity) = win::create_relative_subdir(&self.dir_handle, name)?;
+            Ok(Self {
+                dir_handle: child,
+                path: self.path.join(name),
+                identity,
+            })
         }
         #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
         {
@@ -161,9 +192,10 @@ impl VerifiedDirHandle {
         }
     }
 
-    /// Exclusively create a new regular file inside `self` (`0o600` on Unix) without following
-    /// links, returning the open file and its filesystem identity.
-    pub fn create_new_file(&self, name: &str) -> io::Result<(File, FileIdentity)> {
+    /// Exclusively create a new read/write regular file inside `self` (`0o600` on Unix; shared
+    /// read-only with other processes on Windows so external processes cannot overwrite or
+    /// replace it while held open) without following links, returning the open file and identity.
+    pub fn create_new_rw_file(&self, name: &str) -> io::Result<(File, FileIdentity)> {
         check_single_component(name)?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
@@ -175,7 +207,7 @@ impl VerifiedDirHandle {
                 libc::openat(
                     self.dir_fd.as_raw_fd(),
                     c_name.as_ptr(),
-                    libc::O_WRONLY
+                    libc::O_RDWR
                         | libc::O_CREAT
                         | libc::O_EXCL
                         | libc::O_NOFOLLOW
@@ -193,26 +225,79 @@ impl VerifiedDirHandle {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            self.verify_live_identity()?;
-            let target = self.path.join(name);
-            let file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&target)?;
-            let identity = windows_verify_plain_file(&file)?;
-            Ok((file, identity))
+            win::create_relative_rw_file(&self.dir_handle, name)
         }
         #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
         {
             let file = fs::OpenOptions::new()
+                .read(true)
                 .write(true)
                 .create_new(true)
                 .open(self.path.join(name))?;
             let identity = file_identity_of_file(&file)?;
             Ok((file, identity))
+        }
+    }
+
+    /// Verify that direct child `name` inside `self` is STILL a plain single-link regular file
+    /// with identity `expected_id`, without following symlinks or reparse points.
+    pub fn verify_child_regular_file(
+        &self,
+        name: &str,
+        expected_id: FileIdentity,
+    ) -> io::Result<()> {
+        check_single_component(name)?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use std::ffi::CString;
+            use std::os::fd::AsRawFd;
+            let c_name = CString::new(name)
+                .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid file name"))?;
+            let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();
+            if unsafe {
+                libc::fstatat(
+                    self.dir_fd.as_raw_fd(),
+                    c_name.as_ptr(),
+                    st.as_mut_ptr(),
+                    libc::AT_SYMLINK_NOFOLLOW,
+                )
+            } != 0
+            {
+                return Err(Error::last_os_error());
+            }
+            // SAFETY: `fstatat` succeeded and initialized `st`.
+            let st = unsafe { st.assume_init() };
+            let is_reg = (st.st_mode & libc::S_IFMT) == libc::S_IFREG;
+            #[allow(clippy::unnecessary_cast)]
+            let live_id = FileIdentity {
+                dev: st.st_dev as u64,
+                ino: st.st_ino as u64,
+            };
+            #[allow(clippy::unnecessary_cast)]
+            let nlink = st.st_nlink as u64;
+            if !is_reg || nlink != 1 || live_id != expected_id {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "target file was replaced or linked",
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            let live_id = win::stat_relative_plain_file(&self.dir_handle, name)?;
+            if live_id != expected_id {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "target file was replaced or linked",
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
+        {
+            let _ = (name, expected_id);
+            Ok(())
         }
     }
 
@@ -250,11 +335,19 @@ impl VerifiedDirHandle {
                     "entry is not a plain single-link regular file",
                 ));
             }
-            if require_owner && meta.uid() != unsafe { libc::geteuid() } {
-                return Err(Error::new(
-                    ErrorKind::PermissionDenied,
-                    "file is not owned by this user",
-                ));
+            if require_owner {
+                if meta.uid() != unsafe { libc::geteuid() } {
+                    return Err(Error::new(
+                        ErrorKind::PermissionDenied,
+                        "file is not owned by this user",
+                    ));
+                }
+                if (meta.mode() & 0o077) != 0 {
+                    return Err(Error::new(
+                        ErrorKind::PermissionDenied,
+                        "private file is accessible by group or others",
+                    ));
+                }
             }
             let identity = FileIdentity {
                 dev: meta.dev(),
@@ -264,18 +357,8 @@ impl VerifiedDirHandle {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
             let _ = require_owner;
-            self.verify_live_identity()?;
-            let target = self.path.join(name);
-            let file = fs::OpenOptions::new()
-                .read(true)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&target)?;
-            let identity = windows_verify_plain_file(&file)?;
-            let meta = file.metadata()?;
-            Ok((file, identity, meta))
+            win::open_relative_plain_file_ro(&self.dir_handle, name)
         }
         #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
         {
@@ -287,115 +370,32 @@ impl VerifiedDirHandle {
         }
     }
 
-    /// Publish `tmp_name` to `target_name` inside `self` WITHOUT ever replacing an existing
-    /// entry at `target_name`. Removes `tmp_name` on success.
-    pub fn publish_file_exclusive(&self, tmp_name: &str, target_name: &str) -> io::Result<()> {
-        check_single_component(tmp_name)?;
-        check_single_component(target_name)?;
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            use std::ffi::CString;
-            use std::os::fd::AsRawFd;
-            let c_tmp = CString::new(tmp_name)
-                .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid temp name"))?;
-            let c_target = CString::new(target_name)
-                .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid target name"))?;
-            let dir_fd = self.dir_fd.as_raw_fd();
-            // SAFETY: `dir_fd` is valid and both names are NUL-terminated single components.
-            let linked =
-                unsafe { libc::linkat(dir_fd, c_tmp.as_ptr(), dir_fd, c_target.as_ptr(), 0) };
-            if linked == 0 {
-                let _ = unsafe { libc::unlinkat(dir_fd, c_tmp.as_ptr(), 0) };
-                return Ok(());
-            }
-            let err = Error::last_os_error();
-            if err.kind() == ErrorKind::AlreadyExists {
-                return Err(err);
-            }
-            // Fallback for filesystems without hard links (e.g. exFAT): native no-replace rename.
-            #[cfg(target_os = "linux")]
-            {
-                const RENAME_NOREPLACE: libc::c_uint = 1;
-                let rc = unsafe {
-                    libc::syscall(
-                        libc::SYS_renameat2,
-                        dir_fd,
-                        c_tmp.as_ptr(),
-                        dir_fd,
-                        c_target.as_ptr(),
-                        RENAME_NOREPLACE,
-                    )
-                };
-                if rc == 0 {
-                    return Ok(());
-                }
-                Err(Error::last_os_error())
-            }
-            #[cfg(target_os = "macos")]
-            {
-                extern "C" {
-                    fn renamex_np(
-                        from: *const libc::c_char,
-                        to: *const libc::c_char,
-                        flags: libc::c_uint,
-                    ) -> libc::c_int;
-                }
-                const RENAME_EXCL: libc::c_uint = 0x4;
-                self.verify_live_identity()?;
-                let full_tmp =
-                    CString::new(self.path.join(tmp_name).as_os_str().as_encoded_bytes())
-                        .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid temp path"))?;
-                let full_target =
-                    CString::new(self.path.join(target_name).as_os_str().as_encoded_bytes())
-                        .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid target path"))?;
-                if unsafe { renamex_np(full_tmp.as_ptr(), full_target.as_ptr(), RENAME_EXCL) } == 0
-                {
-                    return Ok(());
-                }
-                Err(Error::last_os_error())
-            }
-        }
-        #[cfg(windows)]
-        {
-            self.verify_live_identity()?;
-            windows_move_file(
-                &self.path.join(tmp_name),
-                &self.path.join(target_name),
-                false,
-            )
-        }
-        #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
-        {
-            fs::hard_link(self.path.join(tmp_name), self.path.join(target_name))?;
-            let _ = fs::remove_file(self.path.join(tmp_name));
-            Ok(())
-        }
-    }
-
-    /// Atomically replace `target_name` inside `self` with `tmp_name`, ONLY if `target_name`
-    /// currently exists as a plain regular file with identity `expected_id`.
-    pub fn replace_owned_file(
+    /// Atomically claim a direct child regular file `name` by moving it to a fresh unique
+    /// `claim_name` inside `self` (so at most one concurrent consumer can ever win), opening the
+    /// claimed plain regular file (verifying owner and non-group/world-writable on Unix), and
+    /// immediately unlinking `claim_name` — failing closed if either move or unlink fails.
+    pub fn claim_and_consume_private_file(
         &self,
-        tmp_name: &str,
-        target_name: &str,
-        expected_id: FileIdentity,
-    ) -> io::Result<()> {
-        check_single_component(tmp_name)?;
-        check_single_component(target_name)?;
+        name: &str,
+        claim_name: &str,
+    ) -> io::Result<(File, FileIdentity, fs::Metadata)> {
+        check_single_component(name)?;
+        check_single_component(claim_name)?;
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             use std::ffi::CString;
             use std::os::fd::AsRawFd;
-            let c_tmp = CString::new(tmp_name)
-                .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid temp name"))?;
-            let c_target = CString::new(target_name)
-                .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid target name"))?;
+            let c_name = CString::new(name)
+                .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid file name"))?;
+            let c_claim = CString::new(claim_name)
+                .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid claim name"))?;
             let dir_fd = self.dir_fd.as_raw_fd();
+            // Reject non-regular entries (such as symlinks) before renaming them.
             let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();
             if unsafe {
                 libc::fstatat(
                     dir_fd,
-                    c_target.as_ptr(),
+                    c_name.as_ptr(),
                     st.as_mut_ptr(),
                     libc::AT_SYMLINK_NOFOLLOW,
                 )
@@ -403,54 +403,36 @@ impl VerifiedDirHandle {
             {
                 return Err(Error::last_os_error());
             }
-            // SAFETY: `fstatat` succeeded and initialized `st`.
             let st = unsafe { st.assume_init() };
-            let is_reg = (st.st_mode & libc::S_IFMT) == libc::S_IFREG;
-            #[allow(clippy::unnecessary_cast)]
-            let live_id = FileIdentity {
-                dev: st.st_dev as u64,
-                ino: st.st_ino as u64,
-            };
-            if !is_reg || live_id != expected_id {
+            if (st.st_mode & libc::S_IFMT) != libc::S_IFREG {
                 return Err(Error::new(
-                    ErrorKind::PermissionDenied,
-                    "report file was replaced by another entry",
+                    ErrorKind::InvalidInput,
+                    "private request entry is not a regular file",
                 ));
             }
-            if unsafe { libc::renameat(dir_fd, c_tmp.as_ptr(), dir_fd, c_target.as_ptr()) } != 0 {
+            // Kernel-serialized rename inside `dir_fd`: if two processes race to consume `name`,
+            // strictly one rename succeeds and the loser receives ENOENT.
+            if unsafe { libc::renameat(dir_fd, c_name.as_ptr(), dir_fd, c_claim.as_ptr()) } != 0 {
                 return Err(Error::last_os_error());
             }
-            Ok(())
+            let opened = self.open_regular_file_ro(claim_name, true);
+            let unlinked = self.unlink_file(claim_name);
+            let (file, id, meta) = opened?;
+            unlinked?;
+            Ok((file, id, meta))
         }
         #[cfg(windows)]
         {
-            let tmp_path = self.path.join(tmp_name);
-            let target_path = self.path.join(target_name);
-            let mut last_err = None;
-            for attempt in 0..10 {
-                if attempt > 0 {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                self.verify_live_identity()?;
-                let (_file, live_id, _) = self.open_regular_file_ro(target_name, false)?;
-                if live_id != expected_id {
-                    return Err(Error::new(
-                        ErrorKind::PermissionDenied,
-                        "report file was replaced by another entry",
-                    ));
-                }
-                drop(_file);
-                match windows_move_file(&tmp_path, &target_path, true) {
-                    Ok(()) => return Ok(()),
-                    Err(err) => last_err = Some(err),
-                }
-            }
-            Err(last_err.unwrap_or_else(|| Error::other("could not update report")))
+            win::claim_and_consume_relative_file(&self.dir_handle, name, claim_name)
         }
         #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
         {
-            let _ = expected_id;
-            fs::rename(self.path.join(tmp_name), self.path.join(target_name))
+            fs::rename(self.path.join(name), self.path.join(claim_name))?;
+            let opened = self.open_regular_file_ro(claim_name, true);
+            let unlinked = self.unlink_file(claim_name);
+            let (file, id, meta) = opened?;
+            unlinked?;
+            Ok((file, id, meta))
         }
     }
 
@@ -470,12 +452,76 @@ impl VerifiedDirHandle {
         }
         #[cfg(windows)]
         {
-            self.verify_live_identity()?;
-            fs::remove_file(self.path.join(name))
+            win::unlink_relative_file(&self.dir_handle, name)
         }
         #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
         {
             fs::remove_file(self.path.join(name))
+        }
+    }
+
+    /// Recursively remove a direct child directory `child_name` strictly relative to `self`
+    /// without following symlinks or reparse points, verifying `expected_child_id` (when given)
+    /// BEFORE deleting anything inside it. Returns `Ok(())` if `child_name` is already absent.
+    pub fn remove_child_dir_tree(
+        &self,
+        child_name: &str,
+        expected_child_id: Option<FileIdentity>,
+    ) -> io::Result<()> {
+        check_single_component(child_name)?;
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            use std::ffi::CString;
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+            let c_name = CString::new(child_name)
+                .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid directory name"))?;
+            let fd = unsafe {
+                libc::openat(
+                    self.dir_fd.as_raw_fd(),
+                    c_name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                let err = Error::last_os_error();
+                if err.kind() == ErrorKind::NotFound {
+                    return Ok(());
+                }
+                return Err(err);
+            }
+            let child_fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            if let Some(expected) = expected_child_id {
+                let actual = unix_identity_of_fd(child_fd.as_raw_fd())?;
+                if actual != expected {
+                    return Err(Error::new(
+                        ErrorKind::PermissionDenied,
+                        "scratch directory identity changed before cleanup",
+                    ));
+                }
+            }
+            unix_empty_dir_fd(child_fd)?;
+            if unsafe {
+                libc::unlinkat(self.dir_fd.as_raw_fd(), c_name.as_ptr(), libc::AT_REMOVEDIR)
+            } != 0
+            {
+                let err = Error::last_os_error();
+                if err.kind() != ErrorKind::NotFound {
+                    return Err(err);
+                }
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            win::remove_relative_dir_tree(&self.dir_handle, child_name, expected_child_id)
+        }
+        #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
+        {
+            let _ = expected_child_id;
+            match fs::remove_dir_all(self.path.join(child_name)) {
+                Err(err) if err.kind() != ErrorKind::NotFound => Err(err),
+                _ => Ok(()),
+            }
         }
     }
 
@@ -507,6 +553,100 @@ impl VerifiedDirHandle {
     }
 }
 
+/// Recursively unlink every entry inside `dir_fd` using strictly `openat(O_NOFOLLOW)` +
+/// `unlinkat`, consuming `dir_fd` via `fdopendir` / `closedir`. Never traverses symlinks.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn unix_empty_dir_fd(dir_fd: std::os::fd::OwnedFd) -> io::Result<()> {
+    use std::ffi::CStr;
+    use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+
+    struct DirGuard(*mut libc::DIR);
+    impl Drop for DirGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    libc::closedir(self.0);
+                }
+            }
+        }
+    }
+
+    let raw_fd = dir_fd.into_raw_fd();
+    let dirp = unsafe { libc::fdopendir(raw_fd) };
+    if dirp.is_null() {
+        let err = Error::last_os_error();
+        unsafe {
+            libc::close(raw_fd);
+        }
+        return Err(err);
+    }
+    let guard = DirGuard(dirp);
+    let mut names: Vec<std::ffi::CString> = Vec::new();
+    loop {
+        let entry = unsafe { libc::readdir(guard.0) };
+        if entry.is_null() {
+            break;
+        }
+        let c_name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if c_name.to_bytes() == b"." || c_name.to_bytes() == b".." {
+            continue;
+        }
+        names.push(c_name.to_owned());
+    }
+    let fd = unsafe { libc::dirfd(guard.0) };
+    for name in names {
+        let mut st = std::mem::MaybeUninit::<libc::stat>::zeroed();
+        if unsafe {
+            libc::fstatat(
+                fd,
+                name.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            let err = Error::last_os_error();
+            if err.kind() == ErrorKind::NotFound {
+                continue;
+            }
+            return Err(err);
+        }
+        let st = unsafe { st.assume_init() };
+        if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+            let sub_fd = unsafe {
+                libc::openat(
+                    fd,
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if sub_fd < 0 {
+                let err = Error::last_os_error();
+                if err.kind() == ErrorKind::NotFound {
+                    continue;
+                }
+                return Err(err);
+            }
+            let sub_owned = unsafe { OwnedFd::from_raw_fd(sub_fd) };
+            unix_empty_dir_fd(sub_owned)?;
+            if unsafe { libc::unlinkat(fd, name.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+                let err = Error::last_os_error();
+                if err.kind() != ErrorKind::NotFound {
+                    return Err(err);
+                }
+            }
+        } else if unsafe { libc::unlinkat(fd, name.as_ptr(), 0) } != 0 {
+            let err = Error::last_os_error();
+            if err.kind() != ErrorKind::NotFound {
+                return Err(err);
+            }
+        }
+    }
+    let _ = guard.0;
+    let _ = fd;
+    Ok(())
+}
+
 /// Stable filesystem identity of an already-open regular file.
 pub fn file_identity_of_file(file: &File) -> io::Result<FileIdentity> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -520,7 +660,7 @@ pub fn file_identity_of_file(file: &File) -> io::Result<FileIdentity> {
     }
     #[cfg(windows)]
     {
-        windows_identity_of_handle(file)
+        win::windows_identity_of_handle(file)
     }
     #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
     {
@@ -529,9 +669,33 @@ pub fn file_identity_of_file(file: &File) -> io::Result<FileIdentity> {
     }
 }
 
-/// Open an existing regular file at `path` (following a symlink only on the leaf? NO — if
-/// `follow_leaf_link` is false, refuses symlinks; otherwise resolves through `regular_file`
-/// semantics after checking volume locality) and return its `FileIdentity`.
+/// Verify an already-open regular file still has `nlink == 1` (not hard-linked elsewhere).
+pub fn verify_open_file_single_link(file: &File) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata()?;
+        if !meta.file_type().is_file() || meta.nlink() != 1 {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "open file is no longer a plain single-link regular file",
+            ));
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        win::windows_verify_plain_file(file).map(|_| ())
+    }
+    #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
+    {
+        let _ = file;
+        Ok(())
+    }
+}
+
+/// Open an existing regular file at `path` (refusing non-local volumes and symlinks) and return
+/// its `FileIdentity`.
 pub fn regular_file_identity(path: &Path) -> io::Result<FileIdentity> {
     if !grants::is_local_volume(path) {
         return Err(Error::new(
@@ -705,7 +869,7 @@ fn walk_dir(raw_path: &Path, create_missing: bool, mode: u32) -> io::Result<Veri
     #[cfg(windows)]
     {
         let _ = mode;
-        windows_walk_dir(&path, create_missing)
+        win::windows_walk_dir(&path, create_missing)
     }
 
     #[cfg(all(not(any(target_os = "macos", target_os = "linux")), not(windows)))]
@@ -728,13 +892,41 @@ fn walk_dir(raw_path: &Path, create_missing: bool, mode: u32) -> io::Result<Veri
 mod win {
     use super::*;
     use std::ffi::OsStr;
-    use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+    use std::os::windows::{
+        ffi::OsStrExt,
+        fs::OpenOptionsExt,
+        io::{AsRawHandle, FromRawHandle, RawHandle},
+    };
 
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
+    const DELETE: u32 = 0x0001_0000;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const FILE_LIST_DIRECTORY: u32 = 0x0000_0001;
+    const FILE_TRAVERSE: u32 = 0x0000_0020;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+    const FILE_GENERIC_READ: u32 = 0x0012_0089;
+    const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_SHARE_DELETE: u32 = 0x4;
+    const FILE_OPEN: u32 = 0x0000_0001;
+    const FILE_CREATE: u32 = 0x0000_0002;
+    const FILE_OPEN_IF: u32 = 0x0000_0003;
+    const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+    const FILE_OPEN_REPARSE_POINT_OPT: u32 = 0x0020_0000;
+    const FILE_DISPOSITION_INFO: u32 = 4;
+    const FILE_RENAME_INFORMATION: u32 = 10;
+    const FILE_NAMES_INFORMATION: u32 = 12;
+    const STATUS_OBJECT_NAME_NOT_FOUND: i32 = -1_073_741_772;
+    const STATUS_OBJECT_NAME_COLLISION: i32 = -1_073_741_771;
+    const STATUS_NO_MORE_FILES: i32 = -2_147_483_642;
 
     #[repr(C)]
     struct Filetime {
@@ -756,25 +948,100 @@ mod win {
         n_file_index_low: u32,
     }
 
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: *mut core::ffi::c_void,
+        object_name: *mut UnicodeString,
+        attributes: u32,
+        security_descriptor: *mut core::ffi::c_void,
+        security_quality_of_service: *mut core::ffi::c_void,
+    }
+
+    #[repr(C)]
+    struct IoStatusBlock {
+        status_or_ptr: usize,
+        information: usize,
+    }
+
+    #[repr(C)]
+    struct FileRenameInfoHeader {
+        replace_if_exists: u8,
+        root_directory: *mut core::ffi::c_void,
+        file_name_length: u32,
+    }
+
+    #[repr(C)]
+    struct FileNamesInfoHeader {
+        next_entry_offset: u32,
+        file_index: u32,
+        file_name_length: u32,
+    }
+
     #[link(name = "kernel32")]
     extern "system" {
         fn GetFileInformationByHandle(
             h_file: *mut core::ffi::c_void,
             lp_file_information: *mut ByHandleFileInformation,
         ) -> i32;
-        fn CreateDirectoryW(
-            lp_path_name: *const u16,
-            lp_security_attributes: *mut core::ffi::c_void,
-        ) -> i32;
-        fn MoveFileExW(
-            lp_existing_file_name: *const u16,
-            lp_new_file_name: *const u16,
-            dw_flags: u32,
+        fn SetFileInformationByHandle(
+            h_file: *mut core::ffi::c_void,
+            file_information_class: u32,
+            lp_file_information: *mut core::ffi::c_void,
+            dw_buffer_size: u32,
         ) -> i32;
     }
 
-    fn to_wide(path: &OsStr) -> Vec<u16> {
-        path.encode_wide().chain(std::iter::once(0)).collect()
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtCreateFile(
+            file_handle: *mut *mut core::ffi::c_void,
+            desired_access: u32,
+            object_attributes: *mut ObjectAttributes,
+            io_status_block: *mut IoStatusBlock,
+            allocation_size: *mut i64,
+            file_attributes: u32,
+            share_access: u32,
+            create_disposition: u32,
+            create_options: u32,
+            ea_buffer: *mut core::ffi::c_void,
+            ea_length: u32,
+        ) -> i32;
+        fn NtSetInformationFile(
+            file_handle: *mut core::ffi::c_void,
+            io_status_block: *mut IoStatusBlock,
+            file_information: *mut core::ffi::c_void,
+            length: u32,
+            file_information_class: u32,
+        ) -> i32;
+        fn NtQueryDirectoryFile(
+            file_handle: *mut core::ffi::c_void,
+            event: *mut core::ffi::c_void,
+            apc_routine: *mut core::ffi::c_void,
+            apc_context: *mut core::ffi::c_void,
+            io_status_block: *mut IoStatusBlock,
+            file_information: *mut core::ffi::c_void,
+            length: u32,
+            file_information_class: u32,
+            return_single_entry: u8,
+            file_name: *mut UnicodeString,
+            restart_scan: u8,
+        ) -> i32;
+    }
+
+    fn ntstatus_to_io_error(status: i32, context: &str) -> Error {
+        match status {
+            STATUS_OBJECT_NAME_NOT_FOUND => Error::new(ErrorKind::NotFound, context),
+            STATUS_OBJECT_NAME_COLLISION => Error::new(ErrorKind::AlreadyExists, context),
+            other => Error::other(format!("{context} (NTSTATUS 0x{:08x})", other as u32)),
+        }
     }
 
     fn info_of(file: &File) -> io::Result<ByHandleFileInformation> {
@@ -817,12 +1084,8 @@ mod win {
         Ok(to_identity(&info))
     }
 
-    fn open_dir_no_reparse(path: &Path) -> io::Result<(File, FileIdentity)> {
-        let file = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let info = info_of(&file)?;
+    fn verify_dir_handle(dir: &File) -> io::Result<FileIdentity> {
+        let info = info_of(dir)?;
         if (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
             || (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
         {
@@ -831,31 +1094,371 @@ mod win {
                 "directory component is a reparse point or not a directory",
             ));
         }
-        Ok((file, to_identity(&info)))
+        Ok(to_identity(&info))
     }
 
-    pub(super) fn windows_create_dir(path: &Path) -> io::Result<()> {
-        let wide = to_wide(path.as_os_str());
-        // SAFETY: `wide` is NUL-terminated UTF-16.
-        if unsafe { CreateDirectoryW(wide.as_ptr(), std::ptr::null_mut()) } == 0 {
-            return Err(Error::last_os_error());
+    fn open_root_no_reparse(path: &Path) -> io::Result<(File, FileIdentity)> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let id = verify_dir_handle(&file)?;
+        Ok((file, id))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn nt_create_relative_wide(
+        parent_handle: &File,
+        wide_name: &[u16],
+        desired_access: u32,
+        file_attributes: u32,
+        share_access: u32,
+        disposition: u32,
+        create_options: u32,
+    ) -> Result<File, i32> {
+        if wide_name.is_empty() || wide_name.contains(&0) {
+            return Err(-1);
         }
-        Ok(())
-    }
-
-    pub(super) fn windows_move_file(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
-        let w_from = to_wide(from.as_os_str());
-        let w_to = to_wide(to.as_os_str());
-        let flags = if replace {
-            MOVEFILE_REPLACE_EXISTING
-        } else {
-            0
+        let byte_len = u16::try_from(wide_name.len() * 2).map_err(|_| -1)?;
+        let mut wide = wide_name.to_vec();
+        let mut uname = UnicodeString {
+            length: byte_len,
+            maximum_length: byte_len,
+            buffer: wide.as_mut_ptr(),
         };
-        // SAFETY: both strings are NUL-terminated UTF-16.
-        if unsafe { MoveFileExW(w_from.as_ptr(), w_to.as_ptr(), flags) } == 0 {
+        let mut obj_attr = ObjectAttributes {
+            length: std::mem::size_of::<ObjectAttributes>() as u32,
+            root_directory: parent_handle.as_raw_handle(),
+            object_name: &mut uname,
+            attributes: OBJ_CASE_INSENSITIVE,
+            security_descriptor: std::ptr::null_mut(),
+            security_quality_of_service: std::ptr::null_mut(),
+        };
+        let mut io_status = IoStatusBlock {
+            status_or_ptr: 0,
+            information: 0,
+        };
+        let mut out_handle: *mut core::ffi::c_void = std::ptr::null_mut();
+        let status = unsafe {
+            NtCreateFile(
+                &mut out_handle,
+                desired_access,
+                &mut obj_attr,
+                &mut io_status,
+                std::ptr::null_mut(),
+                file_attributes,
+                share_access,
+                disposition,
+                create_options,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if status < 0 {
+            return Err(status);
+        }
+        Ok(unsafe { File::from_raw_handle(out_handle as RawHandle) })
+    }
+
+    fn nt_open_relative_dir_wide(
+        parent: &File,
+        wide: &[u16],
+        desired_access: u32,
+        disposition: u32,
+    ) -> Result<File, i32> {
+        nt_create_relative_wide(
+            parent,
+            wide,
+            desired_access,
+            FILE_ATTRIBUTE_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            disposition,
+            FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+    }
+
+    fn set_delete_on_close(file: &File) -> io::Result<()> {
+        let mut delete_flag: u8 = 1;
+        if unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FILE_DISPOSITION_INFO,
+                (&mut delete_flag as *mut u8).cast(),
+                1,
+            )
+        } == 0
+        {
             return Err(Error::last_os_error());
         }
         Ok(())
+    }
+
+    fn rename_relative_no_replace(
+        file: &File,
+        dst_dir_handle: &File,
+        new_name: &str,
+    ) -> io::Result<()> {
+        let wide: Vec<u16> = OsStr::new(new_name).encode_wide().collect();
+        let name_bytes = wide.len() * 2;
+        let header_size = std::mem::size_of::<FileRenameInfoHeader>();
+        let mut buf = vec![0u8; header_size + name_bytes];
+        let header = FileRenameInfoHeader {
+            replace_if_exists: 0,
+            root_directory: dst_dir_handle.as_raw_handle(),
+            file_name_length: name_bytes as u32,
+        };
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (&header as *const FileRenameInfoHeader).cast::<u8>(),
+                buf.as_mut_ptr(),
+                header_size,
+            );
+            std::ptr::copy_nonoverlapping(
+                wide.as_ptr().cast::<u8>(),
+                buf.as_mut_ptr().add(header_size),
+                name_bytes,
+            );
+        }
+        let mut io_status = IoStatusBlock {
+            status_or_ptr: 0,
+            information: 0,
+        };
+        let status = unsafe {
+            NtSetInformationFile(
+                file.as_raw_handle(),
+                &mut io_status,
+                buf.as_mut_ptr().cast(),
+                buf.len() as u32,
+                FILE_RENAME_INFORMATION,
+            )
+        };
+        if status < 0 {
+            return Err(ntstatus_to_io_error(status, "relative file rename failed"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn create_relative_subdir(
+        parent: &File,
+        name: &str,
+    ) -> io::Result<(File, FileIdentity)> {
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        let child = nt_open_relative_dir_wide(
+            parent,
+            &wide,
+            FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE,
+            FILE_CREATE,
+        )
+        .map_err(|s| ntstatus_to_io_error(s, "could not create relative subdirectory"))?;
+        let id = verify_dir_handle(&child)?;
+        Ok((child, id))
+    }
+
+    pub(super) fn create_relative_rw_file(
+        parent: &File,
+        name: &str,
+    ) -> io::Result<(File, FileIdentity)> {
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        let file = nt_create_relative_wide(
+            parent,
+            &wide,
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE,
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ,
+            FILE_CREATE,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(|s| ntstatus_to_io_error(s, "could not create relative file"))?;
+        let id = windows_verify_plain_file(&file)?;
+        Ok((file, id))
+    }
+
+    pub(super) fn stat_relative_plain_file(parent: &File, name: &str) -> io::Result<FileIdentity> {
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        let file = nt_create_relative_wide(
+            parent,
+            &wide,
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(|s| ntstatus_to_io_error(s, "could not inspect relative file"))?;
+        windows_verify_plain_file(&file)
+    }
+
+    pub(super) fn open_relative_plain_file_ro(
+        parent: &File,
+        name: &str,
+    ) -> io::Result<(File, FileIdentity, fs::Metadata)> {
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        let file = nt_create_relative_wide(
+            parent,
+            &wide,
+            FILE_GENERIC_READ,
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(|s| ntstatus_to_io_error(s, "could not open relative file"))?;
+        let id = windows_verify_plain_file(&file)?;
+        let meta = file.metadata()?;
+        Ok((file, id, meta))
+    }
+
+    pub(super) fn unlink_relative_file(parent: &File, name: &str) -> io::Result<()> {
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        let file = nt_create_relative_wide(
+            parent,
+            &wide,
+            DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_ATTRIBUTE_NORMAL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(|s| ntstatus_to_io_error(s, "could not open relative file for deletion"))?;
+        set_delete_on_close(&file)
+    }
+
+    pub(super) fn claim_and_consume_relative_file(
+        parent: &File,
+        name: &str,
+        claim_name: &str,
+    ) -> io::Result<(File, FileIdentity, fs::Metadata)> {
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().collect();
+        // Open exclusively without sharing delete/write so only one consumer can rename & delete.
+        let file = nt_create_relative_wide(
+            parent,
+            &wide,
+            FILE_GENERIC_READ | DELETE | SYNCHRONIZE,
+            FILE_ATTRIBUTE_NORMAL,
+            0,
+            FILE_OPEN,
+            FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
+        )
+        .map_err(|s| ntstatus_to_io_error(s, "could not claim private request file"))?;
+        let id = windows_verify_plain_file(&file)?;
+        rename_relative_no_replace(&file, parent, claim_name)?;
+        let meta = file.metadata()?;
+        set_delete_on_close(&file)?;
+        Ok((file, id, meta))
+    }
+
+    fn empty_relative_dir_handle(dir: &File) -> io::Result<()> {
+        let mut child_names: Vec<Vec<u16>> = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut restart = 1u8;
+        loop {
+            let mut io_status = IoStatusBlock {
+                status_or_ptr: 0,
+                information: 0,
+            };
+            let status = unsafe {
+                NtQueryDirectoryFile(
+                    dir.as_raw_handle(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    &mut io_status,
+                    buf.as_mut_ptr().cast(),
+                    buf.len() as u32,
+                    FILE_NAMES_INFORMATION,
+                    0,
+                    std::ptr::null_mut(),
+                    restart,
+                )
+            };
+            restart = 0;
+            if status == STATUS_NO_MORE_FILES {
+                break;
+            }
+            if status < 0 {
+                return Err(ntstatus_to_io_error(
+                    status,
+                    "could not enumerate scratch directory",
+                ));
+            }
+            let mut offset = 0usize;
+            while offset + std::mem::size_of::<FileNamesInfoHeader>() <= buf.len() {
+                let hdr = unsafe {
+                    std::ptr::read_unaligned(buf.as_ptr().add(offset).cast::<FileNamesInfoHeader>())
+                };
+                let name_start = offset + std::mem::size_of::<FileNamesInfoHeader>();
+                let name_bytes = hdr.file_name_length as usize;
+                if name_start + name_bytes <= buf.len() && name_bytes % 2 == 0 {
+                    let count = name_bytes / 2;
+                    let mut wide = Vec::with_capacity(count);
+                    for idx in 0..count {
+                        let lo = buf[name_start + idx * 2];
+                        let hi = buf[name_start + idx * 2 + 1];
+                        wide.push(u16::from_le_bytes([lo, hi]));
+                    }
+                    let is_dot = wide == [b'.' as u16] || wide == [b'.' as u16, b'.' as u16];
+                    if !is_dot && !wide.is_empty() {
+                        child_names.push(wide);
+                    }
+                }
+                if hdr.next_entry_offset == 0 {
+                    break;
+                }
+                offset += hdr.next_entry_offset as usize;
+            }
+        }
+        for wide in child_names {
+            let child = match nt_create_relative_wide(
+                dir,
+                &wide,
+                DELETE | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE,
+                FILE_ATTRIBUTE_NORMAL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_OPEN,
+                FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
+            ) {
+                Ok(h) => h,
+                Err(STATUS_OBJECT_NAME_NOT_FOUND) => continue,
+                Err(s) => return Err(ntstatus_to_io_error(s, "could not open scratch entry")),
+            };
+            let info = info_of(&child)?;
+            let is_real_dir = (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
+                && (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+            if is_real_dir {
+                empty_relative_dir_handle(&child)?;
+            }
+            set_delete_on_close(&child)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn remove_relative_dir_tree(
+        parent: &File,
+        child_name: &str,
+        expected_child_id: Option<FileIdentity>,
+    ) -> io::Result<()> {
+        let wide: Vec<u16> = OsStr::new(child_name).encode_wide().collect();
+        let child = match nt_open_relative_dir_wide(
+            parent,
+            &wide,
+            DELETE | FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY | FILE_TRAVERSE | SYNCHRONIZE,
+            FILE_OPEN,
+        ) {
+            Ok(h) => h,
+            Err(STATUS_OBJECT_NAME_NOT_FOUND) => return Ok(()),
+            Err(s) => return Err(ntstatus_to_io_error(s, "could not open scratch directory")),
+        };
+        let actual = verify_dir_handle(&child)?;
+        if let Some(expected) = expected_child_id {
+            if actual != expected {
+                return Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    "scratch directory identity changed before cleanup",
+                ));
+            }
+        }
+        empty_relative_dir_handle(&child)?;
+        set_delete_on_close(&child)
     }
 
     pub(super) fn windows_walk_dir(
@@ -871,7 +1474,7 @@ mod win {
                 }
                 Component::RootDir => {
                     built.push(Component::RootDir.as_os_str());
-                    last_handle = Some(open_dir_no_reparse(&built)?);
+                    last_handle = Some(open_root_no_reparse(&built)?);
                 }
                 Component::CurDir => continue,
                 Component::ParentDir => {
@@ -881,19 +1484,33 @@ mod win {
                     ));
                 }
                 Component::Normal(part) => {
-                    built.push(part);
-                    match open_dir_no_reparse(&built) {
-                        Ok(pair) => last_handle = Some(pair),
-                        Err(err) if create_missing && err.kind() == ErrorKind::NotFound => {
-                            if let Err(mk_err) = windows_create_dir(&built) {
-                                if mk_err.kind() != ErrorKind::AlreadyExists {
-                                    return Err(mk_err);
-                                }
-                            }
-                            last_handle = Some(open_dir_no_reparse(&built)?);
+                    let (parent, _) = last_handle.as_ref().ok_or_else(|| {
+                        Error::new(ErrorKind::InvalidInput, "directory path has no root")
+                    })?;
+                    let wide: Vec<u16> = part.encode_wide().collect();
+                    let access = FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE;
+                    let child = match nt_open_relative_dir_wide(parent, &wide, access, FILE_OPEN) {
+                        Ok(dir) => dir,
+                        Err(STATUS_OBJECT_NAME_NOT_FOUND) if create_missing => {
+                            nt_open_relative_dir_wide(parent, &wide, access, FILE_OPEN_IF).map_err(
+                                |s| {
+                                    ntstatus_to_io_error(
+                                        s,
+                                        "could not create relative directory component",
+                                    )
+                                },
+                            )?
                         }
-                        Err(err) => return Err(err),
-                    }
+                        Err(s) => {
+                            return Err(ntstatus_to_io_error(
+                                s,
+                                "could not open relative directory component",
+                            ));
+                        }
+                    };
+                    let id = verify_dir_handle(&child)?;
+                    built.push(part);
+                    last_handle = Some((child, id));
                 }
             }
         }
@@ -901,23 +1518,17 @@ mod win {
             return Err(Error::new(ErrorKind::InvalidInput, "empty directory path"));
         };
         Ok(VerifiedDirHandle {
-            _dir_handle: dir_handle,
+            dir_handle,
             path: built,
             identity,
         })
     }
 }
 
-#[cfg(windows)]
-use win::{
-    windows_create_dir, windows_identity_of_handle, windows_move_file, windows_verify_plain_file,
-    windows_walk_dir,
-};
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use std::io::{Seek, SeekFrom, Write};
 
     #[cfg(unix)]
     #[test]
@@ -937,59 +1548,90 @@ mod tests {
     }
 
     #[test]
-    fn publish_file_exclusive_refuses_existing_target_and_replace_verifies_identity() {
+    fn exclusive_rw_file_and_identity_verification_refuse_replacement() {
         let root = tempfile::tempdir().unwrap();
         let dir = VerifiedDirHandle::open_existing(root.path()).unwrap();
         fs::write(root.path().join("existing.localsr-result.json"), b"keep").unwrap();
 
-        let (mut tmp, _) = dir.create_new_file(".tmp1").unwrap();
-        tmp.write_all(b"new").unwrap();
-        drop(tmp);
+        // Exclusive creation refuses any existing file.
         assert!(dir
-            .publish_file_exclusive(".tmp1", "existing.localsr-result.json")
+            .create_new_rw_file("existing.localsr-result.json")
             .is_err());
-        let _ = dir.unlink_file(".tmp1");
         assert_eq!(
             fs::read(root.path().join("existing.localsr-result.json")).unwrap(),
             b"keep"
         );
 
-        // Fresh report succeeds exclusively.
-        let (mut tmp2, id1) = dir.create_new_file(".tmp2").unwrap();
-        tmp2.write_all(b"v1").unwrap();
-        drop(tmp2);
-        dir.publish_file_exclusive(".tmp2", "mine.localsr-result.json")
+        // Fresh report succeeds exclusively and updates through its own handle.
+        let (mut file, id1) = dir.create_new_rw_file("mine.localsr-result.json").unwrap();
+        file.write_all(b"v1").unwrap();
+        file.sync_all().unwrap();
+        dir.verify_child_regular_file("mine.localsr-result.json", id1)
             .unwrap();
-        assert_eq!(
-            fs::read(root.path().join("mine.localsr-result.json")).unwrap(),
-            b"v1"
-        );
-
-        // Updating our owned file succeeds.
-        let (mut tmp3, id2) = dir.create_new_file(".tmp3").unwrap();
-        tmp3.write_all(b"v2").unwrap();
-        drop(tmp3);
-        dir.replace_owned_file(".tmp3", "mine.localsr-result.json", id1)
-            .unwrap();
+        file.seek(SeekFrom::Start(0)).unwrap();
+        file.write_all(b"v2").unwrap();
+        file.set_len(2).unwrap();
+        file.sync_all().unwrap();
         assert_eq!(
             fs::read(root.path().join("mine.localsr-result.json")).unwrap(),
             b"v2"
         );
 
-        // If another file replaces it (new identity), update is refused!
-        fs::remove_file(root.path().join("mine.localsr-result.json")).unwrap();
-        fs::write(root.path().join("mine.localsr-result.json"), b"foreign").unwrap();
-        let (mut tmp4, _) = dir.create_new_file(".tmp4").unwrap();
-        tmp4.write_all(b"v3").unwrap();
-        drop(tmp4);
+        #[cfg(unix)]
+        {
+            // If another file replaces it (new identity), verification fails and foreign stays intact.
+            fs::remove_file(root.path().join("mine.localsr-result.json")).unwrap();
+            fs::write(root.path().join("mine.localsr-result.json"), b"foreign").unwrap();
+            assert!(dir
+                .verify_child_regular_file("mine.localsr-result.json", id1)
+                .is_err());
+            assert_eq!(
+                fs::read(root.path().join("mine.localsr-result.json")).unwrap(),
+                b"foreign"
+            );
+        }
+    }
+
+    #[test]
+    fn claim_and_consume_private_file_is_single_use_and_removes_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = VerifiedDirHandle::open_existing(root.path()).unwrap();
+        let req_path = root.path().join("req.json");
+        fs::write(&req_path, b"{\"ok\":true}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&req_path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let (mut f, _, _) = dir
+            .claim_and_consume_private_file("req.json", ".req.claimed")
+            .unwrap();
+        assert!(!req_path.exists());
+        assert!(!root.path().join(".req.claimed").exists());
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut f, &mut text).unwrap();
+        assert_eq!(text, "{\"ok\":true}");
         assert!(dir
-            .replace_owned_file(".tmp4", "mine.localsr-result.json", id2)
+            .claim_and_consume_private_file("req.json", ".req2.claimed")
             .is_err());
-        let _ = dir.unlink_file(".tmp4");
-        assert_eq!(
-            fs::read(root.path().join("mine.localsr-result.json")).unwrap(),
-            b"foreign"
-        );
+    }
+
+    #[test]
+    fn remove_child_dir_tree_verifies_identity_and_cleans_nested_contents() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = VerifiedDirHandle::open_existing(root.path()).unwrap();
+        let sub = dir.create_subdir("scratch-1", 0o700).unwrap();
+        let nested = sub.create_subdir("inner", 0o700).unwrap();
+        let (mut f, _) = nested.create_new_rw_file("tmp.bin").unwrap();
+        f.write_all(b"abc").unwrap();
+        drop(f);
+        let sub_id = sub.identity();
+        drop(nested);
+        drop(sub);
+
+        dir.remove_child_dir_tree("scratch-1", Some(sub_id))
+            .unwrap();
+        assert!(!root.path().join("scratch-1").exists());
     }
 
     #[cfg(unix)]

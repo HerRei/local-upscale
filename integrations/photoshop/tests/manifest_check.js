@@ -49,7 +49,7 @@ function validateManifest(manifest, { fileExists, openPathExtensions = [] }) {
   need(typeof manifest.main === 'string' && fileExists(manifest.main), 'main must name a file that exists');
 
   need(manifest.host && manifest.host.app === 'PS', 'host.app must be PS');
-  need(manifest.host && versionAtLeast(manifest.host.minVersion, '23.3.0'), 'host.minVersion must be 23.3.0 or newer (manifest v5)');
+  need(manifest.host && versionAtLeast(manifest.host.minVersion, '24.4.0'), 'host.minVersion must be 24.4.0 or newer (manifest v5 + UXP 7)');
 
   const entrypoints = manifest.entrypoints;
   need(Array.isArray(entrypoints) && entrypoints.length > 0, 'at least one entrypoint');

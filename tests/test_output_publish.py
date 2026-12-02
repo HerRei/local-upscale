@@ -715,3 +715,108 @@ def test_publish_output_verifies_expected_dir_identity_and_refuses_swapped_symli
     with pytest.raises(OSError):
         publish_output(other_stage, elsewhere / "wrong.png", expected_dir_identity=identity)
     assert not (elsewhere / "wrong.png").exists()
+
+
+def test_open_verified_source_bytes_rejects_replaced_file_and_symlink(tmp_path):
+    from localsr.core.output_publish import open_verified_source_bytes
+
+    if os.name != "posix":
+        pytest.skip("POSIX file identity check")
+    real_root = tmp_path.resolve()
+    photo = real_root / "photo.png"
+    photo.write_bytes(b"original-photo")
+    st = os.stat(photo)
+    identity = {"dev": st.st_dev, "ino": st.st_ino}
+
+    assert open_verified_source_bytes(photo, identity) == b"original-photo"
+
+    # Replace in place (different inode): must refuse.
+    photo.unlink()
+    photo.write_bytes(b"replaced-photo")
+    with pytest.raises(OSError):
+        open_verified_source_bytes(photo, identity)
+
+    # Symlink at source path: must refuse.
+    target = real_root / "secret.png"
+    target.write_bytes(b"secret")
+    link = real_root / "link.png"
+    os.symlink(target, link)
+    target_st = os.stat(target)
+    with pytest.raises(OSError):
+        open_verified_source_bytes(link, {"dev": target_st.st_dev, "ino": target_st.st_ino})
+
+
+def test_verified_scratch_helpers_reject_replaced_directory(tmp_path):
+    from localsr.core.output_publish import open_owned_temporary_verified, verified_temp_subdir
+
+    if os.name != "posix":
+        pytest.skip("POSIX scratch identity check")
+    real_root = tmp_path.resolve()
+    scratch = real_root / "scratch"
+    scratch.mkdir()
+    st = os.stat(scratch)
+    identity = {"dev": st.st_dev, "ino": st.st_ino}
+
+    temp_path, handle = open_owned_temporary_verified(
+        scratch, "image", expected_dir_identity=identity
+    )
+    with handle:
+        handle.write(b"staged")
+    assert temp_path.read_bytes() == b"staged"
+
+    with verified_temp_subdir(scratch, prefix="edit-", expected_dir_identity=identity) as (
+        sub,
+        sub_id,
+    ):
+        assert sub.is_dir()
+        assert isinstance(sub_id, dict) and "dev" in sub_id and "ino" in sub_id
+
+    # Replace scratch with a brand-new directory at the same pathname: must refuse.
+    moved = real_root / "scratch-old"
+    scratch.rename(moved)
+    scratch.mkdir()
+    with pytest.raises(OSError):
+        open_owned_temporary_verified(scratch, "image", expected_dir_identity=identity)
+    with pytest.raises(OSError):
+        with verified_temp_subdir(scratch, prefix="edit-", expected_dir_identity=identity):
+            pass
+
+
+def test_posix_anchored_publish_fallback_never_replaces_existing_file(tmp_path, monkeypatch):
+    if os.name != "posix":
+        pytest.skip("POSIX fallback path")
+    real_root = tmp_path.resolve()
+    approved = real_root / "approved"
+    approved.mkdir()
+    st = os.stat(approved)
+    identity = {"dev": st.st_dev, "ino": st.st_ino}
+
+    # Force hardlink and renameatx_np/renameat2 to report unsupported so the exclusive-copy fallback runs.
+    monkeypatch.setattr(
+        os, "link", lambda *_a, **_kw: (_ for _ in ()).throw(OSError(errno.EPERM, "nope"))
+    )
+
+    class _UnsupportedRenameLib:
+        def renameat2(self, *_args):
+            output_publish.ctypes.set_errno(errno.ENOSYS)
+            return -1
+
+        def renameatx_np(self, *_args):
+            output_publish.ctypes.set_errno(errno.ENOTSUP)
+            return -1
+
+    monkeypatch.setattr(output_publish.ctypes, "CDLL", lambda *_a, **_kw: _UnsupportedRenameLib())
+
+    existing = approved / "keep.png"
+    existing.write_bytes(b"existing-precious")
+    stage = approved / ".stage.png"
+    stage.write_bytes(b"new-bytes")
+    with pytest.raises(OutputExistsError):
+        publish_output(stage, existing, expected_dir_identity=identity)
+    assert existing.read_bytes() == b"existing-precious"
+    assert stage.read_bytes() == b"new-bytes"
+
+    # Fresh name publishes cleanly through the exclusive-fd copy fallback.
+    publish_output(stage, approved / "fresh.png", expected_dir_identity=identity)
+    assert (approved / "fresh.png").read_bytes() == b"new-bytes"
+    assert not stage.exists()

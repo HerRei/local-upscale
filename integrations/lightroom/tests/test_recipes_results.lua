@@ -52,9 +52,11 @@ test('Lightroom takes JPEG, PNG, TIFF, PSD and DNG results, not WebP', function(
   H.truthy(Results.unsupportedMessage('/o/a.webp'):find('WEBP'))
 end)
 
-test('a result belongs to the input whose path it names, on either platform', function()
+test('a result belongs to the input whose path it names with exact case on either platform', function()
   local inputs = { { path = 'C:\\Temp\\a.tif', id = 1 }, { path = '/tmp/b.tif', id = 2 } }
-  eq(Results.inputFor(inputs, 'c:/temp/A.tif').id, 1)
+  eq(Results.inputFor(inputs, 'c:/Temp/a.tif').id, 1)
+  eq(Results.inputFor(inputs, '\\\\?\\C:\\Temp\\a.tif').id, 1)
+  eq(Results.inputFor(inputs, 'c:/temp/A.tif'), nil)
   eq(Results.inputFor(inputs, '/tmp/b.tif').id, 2)
   eq(Results.inputFor(inputs, '/tmp/B.tif'), nil)
 end)

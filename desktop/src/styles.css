@@ -3029,6 +3029,23 @@ select {
 .modal p.modal-message {
   white-space: pre-wrap;
 }
+.modal ul.modal-path-list {
+  max-height: 220px;
+  overflow: auto;
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--surface-border);
+  border-radius: var(--radius-control);
+  background: var(--surface-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: calc(11px * var(--ui-scale));
+  line-height: 1.45;
+  word-break: break-all;
+}
+.modal ul.modal-path-list li + li {
+  margin-top: 3px;
+}
 .modal textarea {
   width: 100%;
   height: 130px;

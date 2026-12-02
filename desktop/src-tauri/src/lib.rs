@@ -189,7 +189,6 @@ pub fn run() {
     }
 
     crash_reports::install_hook();
-    let mut policy = LaunchPolicy::current(None);
     let mut token_problem = None;
     if let Ok(paths) = paths::AppPaths::discover() {
         let enabled = settings::load(&paths).0.crash_reports;
@@ -205,10 +204,12 @@ pub fn run() {
                 ));
             }
         }
-        policy = launch_policy();
     }
-    let initial_intents =
-        launch::parse_os_arguments(env::args_os().skip(1), &cwd, &policy).intents();
+    // Defer parsing launch arguments (and consuming any one-use private plugin request_ref)
+    // until `.setup(...)` AFTER `tauri_plugin_single_instance` decides this process is the
+    // winning instance — otherwise a secondary Windows/Linux process would consume the private
+    // request before forwarding its original argv to the running instance.
+    let initial_args: Vec<OsString> = env::args_os().skip(1).collect();
 
     // A crash during an executable swap is rolled back before anything opens the profile.
     if updates::recover_interrupted_update() {
@@ -219,7 +220,7 @@ pub fn run() {
         engine_payload::recover_beside(&executable);
     }
 
-    let application = match build_application(initial_intents, parsed.smoke_test, token_problem) {
+    let application = match build_application(initial_args, cwd, parsed.smoke_test, token_problem) {
         Ok(application) => application,
         Err(error) if hand_off::is_hand_off_failure(&error) => {
             recover_from_failed_hand_off(&error, restarted)
@@ -319,7 +320,8 @@ fn run_immediate_action(action: ImmediateAction) -> Option<i32> {
 /// The app. Build it at most once per process: the event loop it creates cannot be
 /// created again (see `hand_off`).
 fn build_application(
-    initial_intents: Vec<LaunchIntent>,
+    initial_args: Vec<OsString>,
+    initial_cwd: PathBuf,
     smoke_test: bool,
     token_problem: Option<String>,
 ) -> tauri::Result<tauri::App> {
@@ -354,7 +356,9 @@ fn build_application(
                 state.add_startup_notice(problem);
             }
             let policy = launch_policy();
-            for intent in initial_intents.clone() {
+            let initial_intents =
+                launch::parse_os_arguments(initial_args.clone(), &initial_cwd, &policy).intents();
+            for intent in initial_intents {
                 let intent = accept_launch_intent(&state, intent, &policy);
                 lock(&state.launch_intents)?.push(intent);
             }
@@ -606,7 +610,13 @@ fn report_second_copy(app: &tauri::AppHandle, other: &Path) {
 }
 
 fn parse_forwarded_arguments(argv: Vec<String>, cwd: &str, policy: &LaunchPolicy) -> ParsedLaunch {
-    let arguments = argv.into_iter().skip(1).map(OsString::from);
+    // Reject forwarded arguments containing U+FFFD (which single-instance IPC produces via
+    // lossy conversion of invalid UTF-8 OS strings) so they cannot alias a sibling filename.
+    let arguments = argv
+        .into_iter()
+        .skip(1)
+        .filter(|arg| !arg.contains('\u{FFFD}'))
+        .map(OsString::from);
     launch::parse_os_arguments(arguments, Path::new(cwd), policy)
 }
 

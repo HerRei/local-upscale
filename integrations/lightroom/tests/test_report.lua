@@ -115,3 +115,57 @@ test('the user can stop waiting, and a newer version ends the wait', function()
   eq(outcome, 'unsupported')
   H.truthy(message:find('version 9'))
 end)
+
+test('HMAC-SHA256 report auth matches Rust reference vector and blocks forged reports & unsupported versions', function()
+  local token = string.rep('0123456789abcdef', 4)
+  local sessionId = '11111111111111111111111111111111'
+  local ref = {
+    version = 1,
+    session_id = sessionId,
+    state = 'finished',
+    items = {
+      {
+        source = '/tmp/s/Holiday.tif',
+        status = 'completed',
+        progress = 100,
+        output = '/tmp/s/results/Holiday_upscaled_4x.png',
+        error = '',
+        partial = false,
+      },
+    },
+  }
+  local mac = Report.sign(token, ref)
+  -- Must match Rust `run_report::tests::compose_signed_attaches_deterministic_hmac_sha256_auth` and Photoshop JS.
+  eq(mac, '154a1387169b34100d0e3eaff525afc742fddb5430116131af8538114d7eeef4')
+  ref.auth = mac
+  eq(Report.verifyAuth(ref, token), true)
+  ref.auth = string.rep('0', 64)
+  eq(Report.verifyAuth(ref, token), false)
+
+  -- Forged report reusing genuine session_id without valid auth is ignored until ackTimeout.
+  local now, sleep = clock()
+  local outcome1 = Report.watch({
+    readReport = function() return text(ref) end,
+    sleep = sleep, now = now, isCancelled = function() return false end,
+  }, { ackTimeout = 2, poll = 1, expectedSessionId = sessionId, expectedToken = token })
+  eq(outcome1, 'no-answer')
+
+  -- Unauthenticated unsupported version with copied session_id cannot terminate watching.
+  local now2, sleep2 = clock()
+  local outcome2 = Report.watch({
+    readReport = function() return '{"version":9,"session_id":"' .. sessionId .. '","state":"finished","items":[]}' end,
+    sleep = sleep2, now = now2, isCancelled = function() return false end,
+  }, { ackTimeout = 2, poll = 1, expectedSessionId = sessionId, expectedToken = token })
+  eq(outcome2, 'no-answer')
+
+  -- Authenticated unsupported version for THIS session ends the wait cleanly.
+  local now3, sleep3 = clock()
+  local vauth = Report.signVersion(token, 9, sessionId)
+  local outcome3 = Report.watch({
+    readReport = function()
+      return '{"version":9,"session_id":"' .. sessionId .. '","version_auth":"' .. vauth .. '","state":"running","items":[]}'
+    end,
+    sleep = sleep3, now = now3, isCancelled = function() return false end,
+  }, { ackTimeout = 2, poll = 1, expectedSessionId = sessionId, expectedToken = token })
+  eq(outcome3, 'unsupported')
+end)

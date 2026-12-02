@@ -30,7 +30,7 @@ test('safeFileName drops the extension and what a file system refuses', () => {
 test('the extended Windows form LocalSR may report is converted at the boundary', () => {
   assert.equal(toFileUrl('\\\\?\\C:\\Users\\me\\a b.png'), 'file:/C:/Users/me/a%20b.png');
   assert.equal(toFileUrl('\\\\?\\UNC\\server\\share\\a.png'), toFileUrl('\\\\server\\share\\a.png'));
-  assert.equal(samePath('\\\\?\\C:\\Temp\\A.tif', 'c:/temp/a.tif'), true);
+  assert.equal(samePath('\\\\?\\C:\\Temp\\A.tif', 'c:/Temp/A.tif'), true);
 });
 
 test('file URLs for both systems', () => {
@@ -39,10 +39,14 @@ test('file URLs for both systems', () => {
   assert.equal(toFileUrl('/tmp/ünï#1.tif'), 'file:/tmp/%C3%BCn%C3%AF%231.tif');
 });
 
-test('paths compare case-insensitively only on Windows paths', () => {
-  assert.equal(samePath('C:\\Temp\\A.tif', 'c:/temp/a.tif'), true);
+test('paths preserve exact directory and file case on both Windows and Unix (only drive letter folds)', () => {
+  const { isDirectChild } = require('../lib/paths');
+  assert.equal(samePath('C:\\Temp\\A.tif', 'c:/Temp/A.tif'), true);
+  assert.equal(samePath('C:\\Temp\\A.tif', 'C:\\temp\\A.tif'), false);
   assert.equal(samePath('/tmp/A.tif', '/tmp/a.tif'), false);
   assert.equal(samePath('/tmp//a.tif', '/tmp/a.tif'), true);
+  assert.equal(isDirectChild('C:\\Temp\\Out', '\\\\?\\C:\\Temp\\Out\\a.png'), true);
+  assert.equal(isDirectChild('C:\\Temp\\Out', 'C:\\Temp\\out\\a.png'), false);
 });
 
 test('only the drive and UNC forms of the extended Windows prefix are converted', () => {

@@ -1,6 +1,6 @@
 # LocalSR for Photoshop
 
-A UXP panel (manifest v5, Photoshop 23.3 or newer). It exports the active document as a flat
+A UXP panel (manifest v5, Photoshop 24.4 or newer). It exports the active document as a flat
 TIFF copy, writes a LocalSR request file and opens it with the system (the only way UXP can start
 a program with arguments), waits for LocalSR's progress file, and opens the result as a new
 document or places it as a smart-object layer fitted to the canvas.

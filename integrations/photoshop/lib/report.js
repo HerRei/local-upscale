@@ -1,6 +1,8 @@
 'use strict';
 // The progress file LocalSR keeps while it works (docs/design/adobe-plugins.md, "Result file").
 
+const { utf8Bytes, hmacSha256Hex, constantTimeEqual } = require('./hmac');
+
 const STATES = ['waiting', 'running', 'finished'];
 const ITEM_STATUSES = ['waiting', 'queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted'];
 const MAX_REPORT_BYTES = 4 * 1024 * 1024;
@@ -36,13 +38,53 @@ function exceedsJsonDepth(text, maxDepth) {
   return false;
 }
 
+/** Canonical length-prefixed payload authenticated by LocalSR's `Report.auth`. */
+function canonicalReportPayload(report) {
+  const field = (value) => {
+    const text = typeof value === 'string' ? value : '';
+    return `${utf8Bytes(text).length}:${text}`;
+  };
+  const lines = [
+    'localsr-report-v1',
+    `version=${report.version}`,
+    `session_id=${field(report.session_id || '')}`,
+    `state=${field(report.state)}`,
+    `items=${report.items.length}`,
+  ];
+  for (const item of report.items) {
+    lines.push(
+      `${field(item.source)}|${field(item.status)}|${field(item.output || '')}|${field(item.error || '')}|${item.partial ? '1' : '0'}`,
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function signReport(token, report) {
+  return hmacSha256Hex(token, canonicalReportPayload(report));
+}
+
+function signReportVersion(token, version, sessionId) {
+  const sid = typeof sessionId === 'string' ? sessionId : '';
+  return hmacSha256Hex(token, `localsr-report-version\n${version}\n${utf8Bytes(sid).length}:${sid}`);
+}
+
+function verifyReportAuth(report, token) {
+  if (typeof report.auth !== 'string' || !report.auth) return false;
+  return constantTimeEqual(report.auth, signReport(token, report));
+}
+
+function verifyReportVersionAuth(version, sessionId, versionAuth, token) {
+  if (typeof versionAuth !== 'string' || !versionAuth) return false;
+  return constantTimeEqual(versionAuth, signReportVersion(token, version, sessionId));
+}
+
 /** `{ok: true, report}` or `{ok: false, error}`; an unfinished or oversized write reads as not ok. */
 function parseReport(text) {
   if (typeof text !== 'string') return { ok: false, error: 'The result file is empty.' };
   const byteLength =
     typeof Buffer !== 'undefined' && typeof Buffer.byteLength === 'function'
       ? Buffer.byteLength(text, 'utf8')
-      : text.length * 3;
+      : utf8Bytes(text).length;
   if (byteLength > MAX_REPORT_BYTES) {
     return { ok: false, error: 'The result file is too large.' };
   }
@@ -59,9 +101,19 @@ function parseReport(text) {
     return { ok: false, error: 'The result file is empty.' };
   }
   if (report.version !== 1) {
-    return { ok: false, error: `The result file has version ${report.version}; this plugin reads version 1.`, unsupported: true };
+    return {
+      ok: false,
+      error: `The result file has version ${report.version}; this plugin reads version 1.`,
+      unsupported: true,
+      version: report.version,
+      sessionId: typeof report.session_id === 'string' ? report.session_id : null,
+      versionAuth: typeof report.version_auth === 'string' ? report.version_auth : null,
+    };
   }
   if (report.session_id !== undefined && typeof report.session_id !== 'string') {
+    return { ok: false, error: 'The result file has an unexpected shape.' };
+  }
+  if (report.auth !== undefined && typeof report.auth !== 'string') {
     return { ok: false, error: 'The result file has an unexpected shape.' };
   }
   if (!STATES.includes(report.state) || !Array.isArray(report.items) || report.items.length > MAX_REPORT_ITEMS) {
@@ -128,6 +180,7 @@ async function watchReport({
   isCancelled,
   onUpdate,
   expectedSessionId,
+  expectedToken,
   ackTimeoutMs = 180000,
   pollMs = 1000,
 }) {
@@ -139,13 +192,21 @@ async function watchReport({
     if (text !== null && text !== undefined) {
       const parsed = parseReport(text);
       if (parsed.ok) {
-        if (!expectedSessionId || parsed.report.session_id === expectedSessionId) {
+        const sessionMatches = !expectedSessionId || parsed.report.session_id === expectedSessionId;
+        const authMatches = !expectedToken || verifyReportAuth(parsed.report, expectedToken);
+        if (sessionMatches && authMatches) {
           last = parsed.report;
           if (onUpdate) onUpdate(parsed.report);
           if (parsed.report.state === 'finished') return { outcome: 'finished', report: parsed.report };
         }
       } else if (parsed.unsupported) {
-        return { outcome: 'unsupported', report: null, error: parsed.error };
+        const sessionMatches = !expectedSessionId || parsed.sessionId === expectedSessionId;
+        const authMatches =
+          !expectedToken ||
+          verifyReportVersionAuth(parsed.version, parsed.sessionId || '', parsed.versionAuth, expectedToken);
+        if (sessionMatches && authMatches) {
+          return { outcome: 'unsupported', report: null, error: parsed.error };
+        }
       }
     }
     if (last === null && now() - started >= ackTimeoutMs) return { outcome: 'no-answer', report: null };
@@ -154,6 +215,11 @@ async function watchReport({
 }
 
 module.exports = {
+  canonicalReportPayload,
+  signReport,
+  signReportVersion,
+  verifyReportAuth,
+  verifyReportVersionAuth,
   parseReport,
   summarize,
   usableResults,

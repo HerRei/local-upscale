@@ -30,7 +30,19 @@ pub fn sweep_scratch(
     }
     for record in records {
         if provably_ours(record) {
-            match fs::remove_dir_all(&record.scratch) {
+            let removed = record
+                .scratch
+                .parent()
+                .zip(record.scratch.file_name().and_then(|n| n.to_str()))
+                .ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid scratch path")
+                })
+                .and_then(|(parent, name)| {
+                    let parent_handle =
+                        crate::verified_dir::VerifiedDirHandle::open_existing(parent)?;
+                    parent_handle.remove_child_dir_tree(name, None)
+                });
+            match removed {
                 Ok(()) => swept.push(record.id.clone()),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     swept.push(record.id.clone());
@@ -77,6 +89,32 @@ fn provably_ours(record: &ScratchRecord) -> bool {
     }
 }
 
+struct ScratchEntry {
+    job_id: String,
+    path: PathBuf,
+    parent: Option<crate::verified_dir::VerifiedDirHandle>,
+    child_name: String,
+    expected_id: Option<crate::verified_dir::FileIdentity>,
+}
+
+impl ScratchEntry {
+    fn remove(&self) -> std::io::Result<()> {
+        if let Some(parent) = &self.parent {
+            parent.remove_child_dir_tree(&self.child_name, self.expected_id)
+        } else if let Some(parent_path) = self.path.parent() {
+            match crate::verified_dir::VerifiedDirHandle::open_existing(parent_path) {
+                Ok(parent_handle) => {
+                    parent_handle.remove_child_dir_tree(&self.child_name, self.expected_id)
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(err) => Err(err),
+            }
+        } else {
+            remove_folder(&self.path)
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Cancellation {
     pub job_id: String,
@@ -88,7 +126,7 @@ pub struct Cancellation {
     requested: Vec<String>,
     pub resetting: bool,
     pub job_ids: Vec<String>,
-    scratch: Vec<(String, PathBuf)>,
+    scratch: Vec<ScratchEntry>,
 }
 
 impl Cancellation {
@@ -147,7 +185,9 @@ impl Cancellation {
             let output = PathBuf::from(output);
             if let Some(parent) = output.parent() {
                 let scratch_name = format!(".localsr-job-{}", Uuid::new_v4());
-                let scratch = if let Some(expected_val) = data.get("expected_output_dir_identity") {
+                let (scratch, verified_parent, scratch_id) = if let Some(expected_val) =
+                    data.get("expected_output_dir_identity")
+                {
                     if !expected_val.is_null() {
                         let expected_id: crate::verified_dir::FileIdentity =
                             serde_json::from_value(expected_val.clone()).map_err(|_| {
@@ -156,8 +196,9 @@ impl Cancellation {
                                 )
                             })?;
                         // Walk `parent` without following symlinks/junctions, verify its live
-                        // filesystem identity matches the approved launch folder, and create the
-                        // scratch child directly inside that verified handle.
+                        // filesystem identity matches the approved launch folder, and create
+                        // the scratch child directly inside that verified handle. Keep
+                        // `parent_handle` open for handle-relative cleanup when the job ends.
                         let parent_handle = crate::verified_dir::VerifiedDirHandle::open_existing(
                             parent,
                         )
@@ -169,22 +210,27 @@ impl Cancellation {
                         })?;
                         if parent_handle.identity() != expected_id {
                             return Err(crate::error::AppError::Validation(format!(
-                                "The output folder {} changed after this plugin launch was accepted.",
-                                parent.display()
-                            )));
+                                    "The output folder {} changed after this plugin launch was accepted.",
+                                    parent.display()
+                                )));
                         }
                         let created = parent_handle.create_subdir(&scratch_name, 0o700)?;
-                        created.path().to_path_buf()
+                        let id_val = created.identity();
+                        let created_path = created.path().to_path_buf();
+                        (created_path, Some(parent_handle), Some(id_val))
                     } else {
                         let scratch = parent.join(&scratch_name);
                         fs::create_dir(&scratch)?;
-                        scratch
+                        (scratch, None, None)
                     }
                 } else {
                     let scratch = parent.join(&scratch_name);
                     fs::create_dir(&scratch)?;
-                    scratch
+                    (scratch, None, None)
                 };
+                if let Some(id_val) = scratch_id {
+                    data["expected_scratch_dir_identity"] = serde_json::to_value(id_val)?;
+                }
                 if video {
                     data["temporary_directory"] = scratch.to_string_lossy().into_owned().into();
                 } else {
@@ -192,7 +238,13 @@ impl Cancellation {
                     data["output_temporary_directory"] =
                         scratch.to_string_lossy().into_owned().into();
                 }
-                self.scratch.push((id.into(), scratch));
+                self.scratch.push(ScratchEntry {
+                    job_id: id.into(),
+                    path: scratch,
+                    parent: verified_parent,
+                    child_name: scratch_name,
+                    expected_id: scratch_id,
+                });
             }
         }
         Ok(())
@@ -200,15 +252,18 @@ impl Cancellation {
 
     /// The scratch folder made for each job of the dispatch under way.
     pub fn scratch_folders(&self) -> Vec<(String, PathBuf)> {
-        self.scratch.clone()
+        self.scratch
+            .iter()
+            .map(|entry| (entry.job_id.clone(), entry.path.clone()))
+            .collect()
     }
 
     pub fn finish_member(&mut self, id: &str) -> AppResult<()> {
         // A folder that cannot be removed stays listed, for a later try; the member
         // leaves the batch either way.
         let mut failure = None;
-        if let Some(index) = self.scratch.iter().position(|(member, _)| member == id) {
-            match remove_folder(&self.scratch[index].1) {
+        if let Some(index) = self.scratch.iter().position(|entry| entry.job_id == id) {
+            match self.scratch[index].remove() {
                 Ok(()) => {
                     self.scratch.remove(index);
                 }
@@ -268,7 +323,7 @@ impl Cancellation {
     /// it stays listed and the first such error is returned.
     pub fn cleanup(&mut self) -> AppResult<()> {
         let mut failure = None;
-        self.scratch.retain(|(_, path)| match remove_folder(path) {
+        self.scratch.retain(|entry| match entry.remove() {
             Ok(()) => false,
             Err(error) => {
                 failure.get_or_insert(error);
@@ -461,7 +516,13 @@ mod tests {
         let stuck = directory.path().join("stuck");
         fs::write(&stuck, b"x").unwrap();
         control.job_ids = vec!["a".into(), "b".into()];
-        control.scratch.push(("a".into(), stuck));
+        control.scratch.push(ScratchEntry {
+            job_id: "a".into(),
+            child_name: "stuck".into(),
+            path: stuck,
+            parent: None,
+            expected_id: None,
+        });
         assert!(control.finish_member("a").is_err());
         assert_eq!(control.job_ids, ["b"]);
         // The last one resets the state, and still reports the folder that stays.
@@ -476,7 +537,13 @@ mod tests {
         let mut control = Cancellation::default();
         let stuck = directory.path().join("stuck");
         fs::write(&stuck, b"x").unwrap();
-        control.scratch.push(("earlier".into(), stuck));
+        control.scratch.push(ScratchEntry {
+            job_id: "earlier".into(),
+            child_name: "stuck".into(),
+            path: stuck,
+            parent: None,
+            expected_id: None,
+        });
         let mut message =
             json!({"type":"job_request","data":{"output_path":directory.path().join("o.png")}});
         control.prepare("next", &mut message).unwrap();
