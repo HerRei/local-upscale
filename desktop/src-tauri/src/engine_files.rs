@@ -82,6 +82,12 @@ pub(crate) enum Installed {
 }
 
 impl EngineFileList {
+    /// Parse and validate an engine-files JSON document without verifying a signature.
+    /// Used only by offline build/release-verification CLI tools (`engine-chunks`).
+    pub(crate) fn parse_unsigned(bytes: &[u8]) -> AppResult<Self> {
+        Self::parse_checked(bytes, "")
+    }
+
     /// Check `bytes` against `signature_text` (minisign, as `tauri signer` writes it) with
     /// `public_key`, then read them.
     pub(crate) fn verify(bytes: &[u8], signature_text: &str, public_key: &str) -> AppResult<Self> {
@@ -92,7 +98,15 @@ impl EngineFileList {
         key(public_key)?
             .verify(bytes, &signature(signature_text)?, false)
             .map_err(|_| refused())?;
-        let document = std::str::from_utf8(bytes).map_err(|_| refused())?;
+        Self::parse_checked(bytes, signature_text)
+    }
+
+    fn parse_checked(bytes: &[u8], signature_text: &str) -> AppResult<Self> {
+        if bytes.len() > MAX_LIST_BYTES {
+            return Err(invalid("The engine file list is too large"));
+        }
+        let document = std::str::from_utf8(bytes)
+            .map_err(|_| invalid("The engine file list is not valid UTF-8"))?;
         let parsed: Document = serde_json::from_str(document)
             .map_err(|error| invalid(format!("The engine file list is invalid: {error}")))?;
         let mut files: Vec<InstalledEngineFile> = parsed
@@ -105,6 +119,9 @@ impl EngineFileList {
             })
             .collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
+        crate::engine_chunks::check_no_filesystem_aliases(
+            files.iter().map(|file| file.path.as_str()),
+        )?;
         let valid = parsed.schema_version == SCHEMA_VERSION
             && safe_id(&parsed.engine_id)
             && semver::Version::parse(&parsed.version).is_ok()
@@ -166,6 +183,13 @@ impl EngineFileList {
                 .engine_id
                 .as_deref()
                 .is_none_or(|id| id == self.engine_id)
+    }
+
+    /// SHA-256 hex digest of the exact signed list document bytes.
+    pub(crate) fn sha256(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(self.document.as_bytes());
+        digest.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     /// Keep the list and its signature in an engine folder (the folder that holds

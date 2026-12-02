@@ -379,9 +379,10 @@ downloads the app package, the engine manifest and the signed file list, not the
   bundle, `Contents`, `Resources` or `engine`. The list must pass the checks it passes for
   the parts (signed with the update key, naming this engine, host and protocol, describing
   the manifest), and the manifest's parts must be the ones the signed release statement
-  names. The size of the engine read and the number of its files are bounded by the
-  list's. (The tar crate reads a GNU long-name or PAX header whole, with no limit to set;
-  only the signed archive's own size bounds it, and the archive is verified by then.)
+  statement names. The size of the engine read and the number of its files are bounded by the
+  list's, and `BoundedTarStream` caps GNU long-name/linkname and PAX extension headers at
+  1 MiB before the tar reader buffers them, rejects sparse entries and PAX `GNU.sparse.*`
+  records, and rejects case- or Unicode NFD-equivalent parent directories and filenames.
 - **Fallback.** If anything differs, the update checks the room for the parts and downloads
   them as before (the size shown grows by them), and takes the parts for that engine id
   until LocalSR quits.
@@ -408,6 +409,31 @@ Windows and Linux (an installer and an AppImage, whose engine is not read), a Ma
 another backend, and every release in `OLDER_RELEASES` download the parts as before. The
 release still publishes them, and the feed, the release statement, the update manifest and
 the file list do not change.
+
+### Engine chunk delta updates
+
+From 0.7.0, release builds also publish a content-defined chunk store beside the full engine
+parts (`engine_chunks.rs`, `src/bin/engine_chunks.rs`; [design](design/delta-updates.md), step 1):
+one signed zstd-compressed chunk index (`<package>.engine-chunks.json.zst`, named by
+`engine.chunks` in the feed) and one or more `<package>.engine-chunks.pack-NNNN` files (named
+by `engine.packs`), each below GitHub's 2 GiB asset limit.
+
+- **Local reuse and HTTP Range fetching.** When installing or updating an engine whose feed
+  entry names `chunks` and `packs`, LocalSR verifies the minisign-signed chunk index against
+  the signed `engine-files.json` list (matching `engine_id`, `os`, `arch`, `backend`,
+  `protocol_version`, `file_list_sha256`, every file's path, size, and SHA-256, and strict
+  case/Unicode-NFD alias checks). It scans any existing installed or bundled engines of the
+  same platform read-only to index reusable FastCDC chunks (64 KiB–512 KiB, 256 KiB target),
+  merges missing chunks into bounded HTTP `Range` requests against the pack URLs (checking
+  exact `206 Partial Content` offsets and both stored zstd and decompressed SHA-256 digests),
+  and writes fetched chunks into a private verified cache under `LocalSR/next/updates/chunk-cache`.
+- **Reassembly, verification and fallback.** Every target file is rebuilt into a fresh staging
+  directory using strict plain-file writes (or copy-on-write reflinks when an entire unchanged
+  local file matches) and verified against the signed `engine-files.json` before running the
+  worker protocol handshake and atomic engine activation. If the server does not serve valid
+  byte ranges, a pack is unreachable, or the chunk store fails validation, the update falls back
+  to the full signed engine `parts` for that session; older updaters ignore `chunks` and `packs`
+  and continue using `parts`.
 
 An engine installed by an earlier version has no list. It stays installed and selected
 but is not started until it has one; until then the bundled engine runs. On Windows CUDA

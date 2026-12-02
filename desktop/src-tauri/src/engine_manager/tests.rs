@@ -458,6 +458,8 @@ fn fixture_engine_files_from(
         manifest: manifest_file,
         parts: vec![part_file],
         files: Some(list_file),
+        chunks: None,
+        packs: Vec::new(),
     };
     let contract = ReleaseContract {
         channel: "beta".into(),
@@ -3037,6 +3039,8 @@ fn catalog_entry_with_list(id: &str, list: DownloadFile) -> VerifiedCatalogEntry
             manifest: unused,
             parts: Vec::new(),
             files: Some(list),
+            chunks: None,
+            packs: Vec::new(),
         },
     }
 }

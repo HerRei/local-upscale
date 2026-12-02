@@ -144,22 +144,13 @@ macOS build, from the workflow runs at the same commit:
 4. `python scripts/verify_prepared_release.py --feed
    build/release-<version>/beta.json --commit <sha> --files build/release-<version>
    --files build/release-<version>/platforms` must pass: one entry per release
-   target except the .deb, with its backend, kind, protocol, engine id and engine package, and every
+   target except the .deb, with its backend, kind, protocol, engine id, engine package and
+   chunk store (`*.engine-chunks.json.zst` and `*.engine-chunks.pack-*`), and every
    statement and signature verified against the public key over the local files.
-   The gate reads the Mac app archive with Python's `tarfile`; the app reads it with the tar
-   crate. Run the app's own reader on the built archive as well, in a folder with links to the
-   three files it needs (about ten minutes the first time, for the build):
-   ```
-   mkdir build/release-<version>/app-reader
-   ln -s ../LocalSR-v<version>-macOS-arm64.app.tar.gz ../engine/*.engine-payload.json \
-     ../engine/*.engine.tar.gz.part-0001 build/release-<version>/app-reader/
-   LOCALSR_REAL_MAC_RELEASE=$PWD/build/release-<version>/app-reader cargo test \
-     --manifest-path desktop/src-tauri/Cargo.toml --lib \
-     a_published_mac_app_archive_holds_its_engine_package -- --ignored --nocapture
-   ```
-   It must pass (`check` and `unpack` accept the archive's engine). If it fails while the gate
-   passes, the two readers disagree: fix the gate before releasing, or every Mac update
-   downloads the engine twice.
+   When the compiled `engine-chunks` binary is present (always built by `release_macos_beta.sh`
+   and CI; set `LOCALSR_REQUIRE_ENGINE_CHUNKS=1` to require it), the gate also runs the app's
+   own Rust reader (`engine-chunks verify-app-archive` and `engine-chunks verify`) automatically
+   on both the Mac app archive and every engine chunk store.
 5. Attach the packages, their parts and engine packages from the same runs
    (`release_tag`, or `attach-release-assets.yml`; the engine file lists are among
    them), and upload the printed `.sig` files from the Mac to the release. The signatures cover the exact files of those
@@ -179,7 +170,9 @@ Each build gets its update identity from `scripts/release_targets.py --update-en
 and writes its schema 2 engine package (`<package>.engine-payload.json` with
 `version`, `os`, `arch`, `protocol_version` and `engine_id`, plus its
 `.engine.tar.gz.part-*` files) next to the package, its file list
-(`<package>.engine-files.json`) and the update form of that
+(`<package>.engine-files.json`), its content-defined engine chunk store
+(`<package>.engine-chunks.json.zst` and `<package>.engine-chunks.pack-*`, verified by
+`engine-chunks verify`), and the update form of that
 manifest (`<package>.engine-update.json`, see [Older releases](#older-releases));
 the updater signatures are made on the Mac
 ([Windows and Linux updates](#windows-and-linux-updates)).

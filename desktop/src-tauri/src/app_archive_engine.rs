@@ -37,7 +37,60 @@ const ENGINE_FOLDER: [&str; 3] = ["Contents", "Resources", "engine"];
 const SPACE_MARGIN: u64 = 16 * 1024 * 1024;
 /// Decoded bytes allowed after the archive's end, as `engine_payload::install_parts`.
 const TRAILING: u64 = 1024 * 1024;
+/// Maximum size of a single GNU long-name/link or PAX extended header record buffered by `tar`.
+/// Capped at stream level before `tar::Archive` allocates memory for the extension payload.
+const MAX_TAR_EXTENSION_BYTES: u64 = 1024 * 1024;
 const CANCELLED: &str = "Update download cancelled";
+
+/// Offline release-gate verification: stream a macOS `.app.tar.gz` through the exact same
+/// bounded tar + gzip trailer + alias + list checks that the desktop updater executes.
+pub fn verify_app_archive_against_list_file(
+    archive_path: &Path,
+    file_list_path: &Path,
+) -> AppResult<()> {
+    let list_bytes = fs::read(file_list_path)?;
+    let list = EngineFileList::parse_unsigned(&list_bytes)?;
+    let cancel = AtomicBool::new(false);
+    let file = fs::File::open(archive_path)?;
+    verify_tar_gz_stream(file, &list, &cancel)
+}
+
+fn verify_tar_gz_stream<R: Read>(
+    reader: R,
+    list: &EngineFileList,
+    cancel: &AtomicBool,
+) -> AppResult<()> {
+    let bounded = BoundedTarStream::new(GzDecoder::new(reader), cancel);
+    let mut archive = tar::Archive::new(bounded);
+    let mut files: HashMap<String, (u64, String)> = HashMap::new();
+    let listed_bytes: u64 = list.files.iter().map(|file| file.size).sum();
+    let mut read = 0u64;
+    walk(&mut archive, cancel, |relative, entry| {
+        read = read
+            .checked_add(entry.size())
+            .filter(|read| *read <= listed_bytes)
+            .ok_or_else(|| invalid("The app archive's engine is larger than its file list"))?;
+        if files.len() >= list.files.len() {
+            return Err(invalid(
+                "The app archive's engine holds more files than its file list",
+            ));
+        }
+        files.insert(relative.to_owned(), engine_payload::sha256_reader(entry)?);
+        Ok(())
+    })?;
+    let mut decoder = archive.into_inner().into_inner();
+    if io::copy(&mut (&mut decoder).take(TRAILING + 1), &mut io::sink())? > TRAILING {
+        return Err(invalid("The app archive has excess data after its end"));
+    }
+    let mut inner = decoder.into_inner();
+    io::copy(&mut inner, &mut io::sink())?;
+    let mut found: Vec<InstalledEngineFile> = files
+        .into_iter()
+        .map(|(path, (size, sha256))| InstalledEngineFile { path, size, sha256 })
+        .collect();
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    require_list(&found, list)
+}
 
 /// Whether the app archive the update downloaded (`application`, in `directory`) holds the
 /// new engine exactly as its signed file list names it, so the engine package need not be
@@ -65,7 +118,8 @@ pub(crate) fn check(
         size: 0,
         limit: application.size,
     };
-    let mut archive = tar::Archive::new(GzDecoder::new(reader));
+    let bounded = BoundedTarStream::new(GzDecoder::new(reader), cancel);
+    let mut archive = tar::Archive::new(bounded);
     let mut files: HashMap<String, (u64, String)> = HashMap::new();
     let listed_bytes: u64 = list.files.iter().map(|file| file.size).sum();
     let mut read = 0u64;
@@ -86,7 +140,7 @@ pub(crate) fn check(
         Ok(())
     })?;
     // Read to the end, so the digest and the signature cover every byte.
-    let mut decoder = archive.into_inner();
+    let mut decoder = archive.into_inner().into_inner();
     if io::copy(&mut (&mut decoder).take(TRAILING + 1), &mut io::sink())? > TRAILING {
         return Err(invalid("The app archive has excess data after its end"));
     }
@@ -129,11 +183,13 @@ pub(crate) fn unpack(
     let mut folders = HashSet::from([engine_dir.to_path_buf()]);
     let mut files = Vec::new();
     let mut written = 0u64;
-    let mut archive = tar::Archive::new(GzDecoder::new(bytes));
+    let never_cancel = AtomicBool::new(false);
+    let mut archive =
+        tar::Archive::new(BoundedTarStream::new(GzDecoder::new(bytes), &never_cancel));
     // Only ever new files: the unpacking must never delete one it wrote (two names that the
     // volume holds as one, such as the composed and decomposed forms of an accent on APFS).
     archive.set_overwrite(false);
-    walk(&mut archive, &AtomicBool::new(false), |relative, entry| {
+    walk(&mut archive, &never_cancel, |relative, entry| {
         // Never more than the manifest, whose size the free space was checked for.
         written = written
             .checked_add(entry.size())
@@ -348,7 +404,9 @@ fn walk<R: Read>(
     mut file: impl FnMut(&str, &mut tar::Entry<'_, R>) -> AppResult<()>,
 ) -> AppResult<()> {
     let mut bundle = None;
-    let mut names = HashSet::new();
+    let mut seen_paths: Vec<String> = Vec::new();
+    let mut dir_spellings: HashMap<(String, String), String> = HashMap::new();
+    let mut file_keys: HashSet<String> = HashSet::new();
     for entry in archive.entries().map_err(unreadable)? {
         if cancel.load(Ordering::SeqCst) {
             return Err(invalid(CANCELLED));
@@ -371,9 +429,59 @@ fn walk<R: Read>(
             Place::Engine(relative) => relative,
         };
         if kind.is_dir() {
+            // Track directory entry spellings too so `Data/` and `data/` collide immediately.
+            let parts: Vec<&str> = relative.split('/').collect();
+            let mut parent_key = String::new();
+            for component in parts {
+                let key = crate::engine_chunks::filesystem_component_key(component);
+                match dir_spellings.get(&(parent_key.clone(), key.clone())) {
+                    Some(existing) if existing != component => {
+                        return Err(invalid(format!(
+                            "The app archive has case- or Unicode-colliding folders: {relative}"
+                        )));
+                    }
+                    None => {
+                        dir_spellings
+                            .insert((parent_key.clone(), key.clone()), component.to_owned());
+                    }
+                    Some(_) => {}
+                }
+                if !parent_key.is_empty() {
+                    parent_key.push('/');
+                }
+                parent_key.push_str(&key);
+            }
             continue;
         }
-        if !names.insert(relative.to_lowercase()) {
+        // Reject file duplicates and parent-directory case/NFD aliases incrementally.
+        let parts: Vec<&str> = relative.split('/').collect();
+        let mut parent_key = String::new();
+        for component in &parts[..parts.len() - 1] {
+            let key = crate::engine_chunks::filesystem_component_key(component);
+            match dir_spellings.get(&(parent_key.clone(), key.clone())) {
+                Some(existing) if existing != component => {
+                    return Err(invalid(format!(
+                        "The app archive has case- or Unicode-colliding folders: {relative}"
+                    )));
+                }
+                None => {
+                    dir_spellings
+                        .insert((parent_key.clone(), key.clone()), (*component).to_owned());
+                }
+                Some(_) => {}
+            }
+            if !parent_key.is_empty() {
+                parent_key.push('/');
+            }
+            parent_key.push_str(&key);
+        }
+        let leaf_key = crate::engine_chunks::filesystem_component_key(parts[parts.len() - 1]);
+        let full_key = if parent_key.is_empty() {
+            leaf_key
+        } else {
+            format!("{parent_key}/{leaf_key}")
+        };
+        if !file_keys.insert(full_key) {
             return Err(invalid(format!(
                 "The app archive names an engine file twice: {relative}"
             )));
@@ -383,9 +491,194 @@ fn walk<R: Read>(
                 "The app archive's engine holds a link or a special file: {relative}"
             )));
         }
+        seen_paths.push(relative.clone());
         file(&relative, &mut entry)?;
     }
+    crate::engine_chunks::check_no_filesystem_aliases(seen_paths.iter().map(String::as_str))?;
     Ok(())
+}
+
+/// Inspect tar headers as bytes flow from `GzDecoder` into `tar::Archive`:
+/// - checks cancellation on every read,
+/// - caps GNU long-name/link (`L`/`K`) and PAX (`x`/`g`) extension headers at
+///   `MAX_TAR_EXTENSION_BYTES` before `tar` buffers them,
+/// - rejects GNU sparse (`S`) and PAX `GNU.sparse.*` headers deterministically even if the raw
+///   entry bytes would otherwise look normal.
+struct BoundedTarStream<'a, R> {
+    inner: R,
+    cancel: &'a AtomicBool,
+    block: [u8; 512],
+    block_pos: usize,
+    block_len: usize,
+    payload_remaining: u64,
+    inspect_pax: bool,
+    pax_bytes: Vec<u8>,
+    pending_pax_size: Option<u64>,
+}
+
+impl<'a, R: Read> BoundedTarStream<'a, R> {
+    fn new(inner: R, cancel: &'a AtomicBool) -> Self {
+        Self {
+            inner,
+            cancel,
+            block: [0u8; 512],
+            block_pos: 0,
+            block_len: 0,
+            payload_remaining: 0,
+            inspect_pax: false,
+            pax_bytes: Vec::new(),
+            pending_pax_size: None,
+        }
+    }
+
+    fn into_inner(self) -> R {
+        self.inner
+    }
+
+    fn read_header_block(&mut self) -> io::Result<usize> {
+        let mut filled = 0usize;
+        while filled < 512 {
+            if self.cancel.load(Ordering::SeqCst) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED));
+            }
+            let n = self.inner.read(&mut self.block[filled..512])?;
+            if n == 0 {
+                break;
+            }
+            filled += n;
+        }
+        self.block_pos = 0;
+        self.block_len = filled;
+        if filled < 512 || self.block.iter().all(|&b| b == 0) {
+            self.pending_pax_size = None;
+            return Ok(filled);
+        }
+        let typeflag = self.block[156];
+        let header_size = parse_tar_size(&self.block[124..136])?;
+        if typeflag == b'S' {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Sparse tar entries are not allowed",
+            ));
+        }
+        let is_ext = matches!(typeflag, b'L' | b'K' | b'x' | b'g');
+        let size = if is_ext {
+            if header_size > MAX_TAR_EXTENSION_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Tar extension header exceeds size limit",
+                ));
+            }
+            header_size
+        } else {
+            self.pending_pax_size.take().unwrap_or(header_size)
+        };
+        let padded = size
+            .checked_add(511)
+            .map(|v| (v / 512) * 512)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Tar size overflow"))?;
+        self.payload_remaining = padded;
+        self.inspect_pax = matches!(typeflag, b'x' | b'g');
+        self.pax_bytes.clear();
+        Ok(filled)
+    }
+}
+
+fn extract_pax_size(pax_bytes: &[u8]) -> Option<u64> {
+    let text = std::str::from_utf8(pax_bytes).ok()?;
+    for line in text.split('\n') {
+        if let Some((_, rest)) = line.split_once(' ') {
+            if let Some(value) = rest.strip_prefix("size=") {
+                if let Ok(parsed) = value.trim().parse::<u64>() {
+                    return Some(parsed);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn parse_tar_size(field: &[u8]) -> io::Result<u64> {
+    if field.is_empty() {
+        return Ok(0);
+    }
+    if (field[0] & 0x80) != 0 {
+        // GNU base-256 positive integer encoding.
+        if (field[0] & 0x40) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Negative tar size",
+            ));
+        }
+        let mut value = u64::from(field[0] & 0x3f);
+        for &byte in &field[1..] {
+            value = value
+                .checked_shl(8)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Tar size overflow"))?
+                | u64::from(byte);
+        }
+        return Ok(value);
+    }
+    let trimmed = std::str::from_utf8(field)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid tar octal size"))?
+        .trim_matches(|c: char| c == '\0' || c == ' ');
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(trimmed, 8)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid tar octal size"))
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+impl<R: Read> Read for BoundedTarStream<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, CANCELLED));
+        }
+        if self.block_pos < self.block_len {
+            let avail = self.block_len - self.block_pos;
+            let n = avail.min(buf.len());
+            buf[..n].copy_from_slice(&self.block[self.block_pos..self.block_pos + n]);
+            self.block_pos += n;
+            return Ok(n);
+        }
+        if self.payload_remaining > 0 {
+            let want = (self.payload_remaining as usize).min(buf.len());
+            let n = self.inner.read(&mut buf[..want])?;
+            self.payload_remaining -= n as u64;
+            if self.inspect_pax && n > 0 {
+                self.pax_bytes.extend_from_slice(&buf[..n]);
+                if contains_bytes(&self.pax_bytes, b"GNU.sparse.") {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "PAX sparse tar entries are not allowed",
+                    ));
+                }
+            }
+            if self.payload_remaining == 0 && self.inspect_pax {
+                if let Some(sz) = extract_pax_size(&self.pax_bytes) {
+                    self.pending_pax_size = Some(sz);
+                }
+                self.inspect_pax = false;
+                self.pax_bytes.clear();
+            }
+            return Ok(n);
+        }
+        let filled = self.read_header_block()?;
+        if filled == 0 {
+            return Ok(0);
+        }
+        let n = filled.min(buf.len());
+        buf[..n].copy_from_slice(&self.block[..n]);
+        self.block_pos = n;
+        Ok(n)
+    }
 }
 
 /// A tar header the reader cannot make sense of is the archive's layout, whatever the reader

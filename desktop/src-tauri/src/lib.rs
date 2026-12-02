@@ -1,4 +1,4 @@
-mod app_archive_engine;
+pub mod app_archive_engine;
 #[cfg(target_os = "linux")]
 mod appimage_gstreamer;
 mod cache_cleanup;
@@ -14,6 +14,7 @@ mod disk_room;
 mod distribution;
 mod downloads;
 mod editing;
+pub mod engine_chunks;
 mod engine_files;
 mod engine_manager;
 mod engine_payload;

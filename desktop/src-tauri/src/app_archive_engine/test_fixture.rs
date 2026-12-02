@@ -291,6 +291,8 @@ pub(crate) fn release(app: &[Entry], engine: &[EngineFile]) -> Release {
             manifest: signed(MANIFEST, &manifest),
             parts: vec![signed(PART, &part)],
             files: Some(files),
+            chunks: None,
+            packs: Vec::new(),
         },
         manifest,
         list,

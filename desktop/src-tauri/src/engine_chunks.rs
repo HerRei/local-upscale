@@ -1,0 +1,1861 @@
+//! Content-defined chunk store for engine packages (step 1 of docs/design/delta-updates.md).
+//!
+//! Each engine release publishes a signed, zstd-compressed chunk index (`<p>.engine-chunks.json.zst`)
+//! bound by SHA-256 to the signed file list (`<p>.engine-files.json`), plus one or more pack files
+//! (`<p>.engine-chunks.pack-0001`, …) holding zstd-compressed FastCDC chunks back to back.
+//!
+//! Trust stays unchanged: chunk digests only decide early which bytes to accept into the cache;
+//! every written file is synced and hashed where it lies and must equal the signed `EngineFileList`
+//! before anything in the build or staging folder is executed. Any pre-install failure falls back
+//! cleanly to the full engine parts download.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File, OpenOptions},
+    io::{self, Cursor, Read, Seek, SeekFrom, Write},
+    path::{Component, Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+
+use fastcdc::v2020::StreamCDC;
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tokio::sync::{Mutex, Semaphore};
+use unicode_normalization::UnicodeNormalization;
+
+use crate::{
+    engine_files::EngineFileList,
+    engine_payload::{self, InstalledEngineFile},
+    error::{AppError, AppResult},
+    types::PROTOCOL_VERSION,
+    update_storage,
+    updates::{self, invalid, safe_file_name, safe_id},
+};
+
+pub const CHUNK_INDEX_SCHEMA_VERSION: u32 = 1;
+pub const CHUNKING_ALGORITHM: &str = "fastcdc-2020";
+pub const COMPRESSION_ZSTD: &str = "zstd";
+
+pub const DEFAULT_MIN_CHUNK: usize = 16 * 1024;
+pub const DEFAULT_AVG_CHUNK: usize = 64 * 1024;
+pub const DEFAULT_MAX_CHUNK: usize = 256 * 1024;
+pub const DEFAULT_ZSTD_LEVEL: i32 = 19;
+/// Pack roll-over limit below GitHub's 2 GiB asset cap.
+pub const DEFAULT_PACK_TARGET_BYTES: u64 = 1_900 * 1024 * 1024;
+
+pub const MAX_INDEX_COMPRESSED: usize = 64 * 1024 * 1024;
+pub const MAX_INDEX_DECOMPRESSED: usize = 256 * 1024 * 1024;
+pub const MAX_CHUNKS: usize = 4_000_000;
+pub const MAX_FILES: usize = 100_000;
+pub const MAX_PACKS: usize = 64;
+pub const MAX_PACK_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MIN_ACCEPTED_MIN_CHUNK: usize = 4 * 1024;
+pub const MIN_ACCEPTED_AVG_CHUNK: usize = 16 * 1024;
+pub const MAX_ACCEPTED_AVG_CHUNK: usize = 1024 * 1024;
+pub const MAX_ACCEPTED_MAX_CHUNK: usize = 4 * 1024 * 1024;
+pub const MAX_STORED_OVERHEAD: u64 = 1024;
+
+pub const INITIAL_GAP_MERGE_BYTES: u64 = 16 * 1024;
+pub const MAX_RANGE_REQUESTS: usize = 2_000;
+pub const MAX_MERGED_RANGE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_CONCURRENT_RANGES: usize = 4;
+const REDIRECT_TTL: Duration = Duration::from_secs(45 * 60);
+const MAX_REDIRECTS: usize = 10;
+const SPACE_MARGIN_BYTES: u64 = 256 * 1024 * 1024;
+const MODE_FILE: u32 = 0o644;
+const MODE_EXEC: u32 = 0o755;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChunkingParams {
+    pub algorithm: String,
+    pub min: usize,
+    pub avg: usize,
+    pub max: usize,
+}
+
+impl Default for ChunkingParams {
+    fn default() -> Self {
+        Self {
+            algorithm: CHUNKING_ALGORITHM.to_owned(),
+            min: DEFAULT_MIN_CHUNK,
+            avg: DEFAULT_AVG_CHUNK,
+            max: DEFAULT_MAX_CHUNK,
+        }
+    }
+}
+
+impl ChunkingParams {
+    pub fn validate(&self) -> AppResult<()> {
+        let ok = self.algorithm == CHUNKING_ALGORITHM
+            && (MIN_ACCEPTED_AVG_CHUNK..=MAX_ACCEPTED_AVG_CHUNK).contains(&self.avg)
+            && (MIN_ACCEPTED_MIN_CHUNK..self.avg).contains(&self.min)
+            && self.max > self.avg
+            && self.max <= MAX_ACCEPTED_MAX_CHUNK;
+        if !ok {
+            return Err(invalid("Chunk index has unsupported chunking parameters"));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct PackMeta {
+    pub name: String,
+    pub size: u64,
+}
+
+/// Tuple form matching `docs/design/delta-updates.md`:
+/// `[data_sha256, data_size, pack_idx, offset, stored_size, stored_sha256]`.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ChunkRecord(pub String, pub u64, pub u32, pub u64, pub u64, pub String);
+
+impl ChunkRecord {
+    pub fn data_sha256(&self) -> &str {
+        &self.0
+    }
+    pub fn data_size(&self) -> u64 {
+        self.1
+    }
+    pub fn pack_index(&self) -> usize {
+        self.2 as usize
+    }
+    pub fn offset(&self) -> u64 {
+        self.3
+    }
+    pub fn stored_size(&self) -> u64 {
+        self.4
+    }
+    pub fn stored_sha256(&self) -> &str {
+        &self.5
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChunkedFile {
+    pub path: String,
+    pub mode: u32,
+    pub chunks: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChunkIndex {
+    pub schema_version: u32,
+    pub engine_id: String,
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub backend: String,
+    pub protocol_version: u32,
+    pub file_list_sha256: String,
+    pub chunking: ChunkingParams,
+    pub compression: String,
+    pub packs: Vec<PackMeta>,
+    pub chunks: Vec<ChunkRecord>,
+    pub files: Vec<ChunkedFile>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct PackUrl {
+    pub name: String,
+    pub url: String,
+}
+
+pub fn hex_sha256(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub fn is_valid_sha256(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Normalize a path component for collision detection on case-insensitive / NFD filesystems
+/// (APFS, NTFS): NFD-normalize and ASCII/Unicode lowercase.
+pub(crate) fn filesystem_component_key(component: &str) -> String {
+    component.nfd().collect::<String>().to_lowercase()
+}
+
+/// Ensure no two paths share a parent directory or file component under different case or
+/// Unicode normalization spellings (e.g. `Data/a` vs `data/b` or composed vs decomposed accents).
+pub(crate) fn check_no_filesystem_aliases<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+) -> AppResult<()> {
+    // Map (canonicalized parent key, component key) -> exact spelling seen first.
+    let mut dirs: HashMap<(String, String), String> = HashMap::new();
+    let mut files: HashSet<String> = HashSet::new();
+    for path in paths {
+        let parts: Vec<&str> = path.split('/').collect();
+        if parts.is_empty()
+            || parts
+                .iter()
+                .any(|p| p.is_empty() || *p == "." || *p == "..")
+        {
+            return Err(invalid(format!("Unsafe path in chunk index: {path}")));
+        }
+        let mut parent_key = String::new();
+        for component in &parts[..parts.len() - 1] {
+            let key = filesystem_component_key(component);
+            match dirs.get(&(parent_key.clone(), key.clone())) {
+                Some(existing) if existing != component => {
+                    return Err(invalid(format!(
+                        "Conflicting directory spelling in engine file list: {path}"
+                    )));
+                }
+                None => {
+                    dirs.insert((parent_key.clone(), key.clone()), (*component).to_owned());
+                }
+                Some(_) => {}
+            }
+            if !parent_key.is_empty() {
+                parent_key.push('/');
+            }
+            parent_key.push_str(&key);
+        }
+        let file_name_key = filesystem_component_key(parts[parts.len() - 1]);
+        if dirs.contains_key(&(parent_key.clone(), file_name_key.clone())) {
+            return Err(invalid(format!(
+                "File path collides with directory in engine file list: {path}"
+            )));
+        }
+        let full_key = if parent_key.is_empty() {
+            file_name_key
+        } else {
+            format!("{parent_key}/{file_name_key}")
+        };
+        if !files.insert(full_key) {
+            return Err(invalid(format!(
+                "Duplicate or case-colliding file path in chunk index: {path}"
+            )));
+        }
+    }
+    // Also reject a file seen before a directory with the same normalized key.
+    for (parent_key, dir_key) in dirs.keys() {
+        let dir_full = if parent_key.is_empty() {
+            dir_key.clone()
+        } else {
+            format!("{parent_key}/{dir_key}")
+        };
+        if files.contains(&dir_full) {
+            return Err(invalid(format!(
+                "Directory path collides with file in engine file list: {dir_full}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Decompress a single zstd stream strictly bounded to `max_bytes`. Fails if the decompressed
+/// output would exceed `max_bytes`.
+pub fn decompress_zstd_bounded(compressed: &[u8], max_bytes: usize) -> AppResult<Vec<u8>> {
+    let mut decoder = zstd::stream::read::Decoder::new(Cursor::new(compressed))
+        .map_err(|e| invalid(format!("Invalid zstd stream: {e}")))?;
+    let mut out = Vec::new();
+    let limit = (max_bytes as u64).saturating_add(1);
+    decoder
+        .by_ref()
+        .take(limit)
+        .read_to_end(&mut out)
+        .map_err(|e| invalid(format!("Failed to decompress zstd data: {e}")))?;
+    if out.len() > max_bytes {
+        return Err(invalid("Decompressed zstd stream exceeds size limit"));
+    }
+    Ok(out)
+}
+
+/// Decompress a single stored chunk and require its output to equal `expected_size` exactly.
+pub fn decompress_chunk_exact(
+    stored: &[u8],
+    expected_stored_sha256: &str,
+    expected_data_size: u64,
+    expected_data_sha256: &str,
+) -> AppResult<Vec<u8>> {
+    if hex_sha256(stored) != expected_stored_sha256 {
+        return Err(invalid("Stored chunk digest mismatch"));
+    }
+    let target = usize::try_from(expected_data_size)
+        .map_err(|_| invalid("Chunk data size overflows addressable memory"))?;
+    let decoded = decompress_zstd_bounded(stored, target)?;
+    if decoded.len() != target {
+        return Err(invalid("Decoded chunk length does not match index"));
+    }
+    if hex_sha256(&decoded) != expected_data_sha256 {
+        return Err(invalid("Decoded chunk digest mismatch"));
+    }
+    Ok(decoded)
+}
+
+/// Parse and strictly validate a zstd-compressed chunk index (already signature-, size-, and
+/// SHA-256-verified by the caller) against the release's signed `EngineFileList`.
+pub(crate) fn parse_and_verify_index(
+    compressed_bytes: &[u8],
+    list: &EngineFileList,
+) -> AppResult<ChunkIndex> {
+    if compressed_bytes.is_empty() || compressed_bytes.len() > MAX_INDEX_COMPRESSED {
+        return Err(invalid("Chunk index compressed size out of bounds"));
+    }
+    let json_bytes = decompress_zstd_bounded(compressed_bytes, MAX_INDEX_DECOMPRESSED)?;
+    let index: ChunkIndex = serde_json::from_slice(&json_bytes)
+        .map_err(|e| invalid(format!("Chunk index JSON is invalid: {e}")))?;
+    validate_index(&index, list)?;
+    Ok(index)
+}
+
+/// Validate every structural invariant, resource limit, and cryptographic binding of `index`
+/// against `list`.
+pub(crate) fn validate_index(index: &ChunkIndex, list: &EngineFileList) -> AppResult<()> {
+    if index.schema_version != CHUNK_INDEX_SCHEMA_VERSION {
+        return Err(invalid("Unsupported chunk index schema version"));
+    }
+    if index.compression != COMPRESSION_ZSTD {
+        return Err(invalid("Unsupported chunk index compression"));
+    }
+    index.chunking.validate()?;
+    if !safe_id(&index.engine_id)
+        || index.engine_id != list.engine_id
+        || index.version != list.version
+        || index.os != list.os
+        || index.arch != list.arch
+        || index.backend != list.backend
+        || index.protocol_version != list.protocol_version
+        || index.protocol_version != PROTOCOL_VERSION
+        || semver::Version::parse(&index.version).is_err()
+    {
+        return Err(invalid(
+            "Chunk index identity does not match the signed file list",
+        ));
+    }
+    if index.file_list_sha256 != list.sha256() {
+        return Err(invalid(
+            "Chunk index does not match the signed file list digest",
+        ));
+    }
+    if index.packs.len() > MAX_PACKS
+        || index.chunks.len() > MAX_CHUNKS
+        || index.files.len() > MAX_FILES
+    {
+        return Err(invalid("Chunk index exceeds allowed count limits"));
+    }
+    if index.chunks.is_empty() && !index.packs.is_empty() {
+        return Err(invalid("Chunk index has packs but no chunks"));
+    }
+    if !index.chunks.is_empty() && index.packs.is_empty() {
+        return Err(invalid("Chunk index has chunks but no packs"));
+    }
+
+    let mut pack_names = HashSet::with_capacity(index.packs.len());
+    for pack in &index.packs {
+        if !safe_file_name(&pack.name)
+            || pack.size == 0
+            || pack.size >= MAX_PACK_BYTES
+            || !pack_names.insert(filesystem_component_key(&pack.name))
+        {
+            return Err(invalid(
+                "Chunk index has invalid or duplicate pack metadata",
+            ));
+        }
+    }
+
+    let mut seen_data_digests: HashSet<&str> = HashSet::with_capacity(index.chunks.len());
+    let mut pack_cursors = vec![0u64; index.packs.len()];
+    for chunk in &index.chunks {
+        if !is_valid_sha256(chunk.data_sha256()) || !is_valid_sha256(chunk.stored_sha256()) {
+            return Err(invalid("Chunk index contains a malformed chunk digest"));
+        }
+        if !seen_data_digests.insert(chunk.data_sha256()) {
+            return Err(invalid("Chunk index contains duplicate chunk data digests"));
+        }
+        let max_data = index.chunking.max as u64;
+        if chunk.data_size() == 0 || chunk.data_size() > max_data {
+            return Err(invalid("Chunk data size out of bounds"));
+        }
+        let max_stored = chunk.data_size().saturating_add(MAX_STORED_OVERHEAD);
+        if chunk.stored_size() == 0 || chunk.stored_size() > max_stored {
+            return Err(invalid("Chunk stored size out of bounds"));
+        }
+        let pack_idx = chunk.pack_index();
+        let Some(pack) = index.packs.get(pack_idx) else {
+            return Err(invalid("Chunk references a missing pack"));
+        };
+        if chunk.offset() < pack_cursors[pack_idx] {
+            return Err(invalid("Pack chunks are unsorted or overlapping"));
+        }
+        let Some(end) = chunk.offset().checked_add(chunk.stored_size()) else {
+            return Err(invalid("Chunk offset overflow"));
+        };
+        if end > pack.size {
+            return Err(invalid("Chunk extends past the end of its pack"));
+        }
+        pack_cursors[pack_idx] = end;
+    }
+
+    // Files must match the signed list in exact order, count, paths, and byte sizes.
+    if index.files.len() != list.files.len() {
+        return Err(invalid(
+            "Chunk index file count does not match the signed file list",
+        ));
+    }
+    check_no_filesystem_aliases(index.files.iter().map(|f| f.path.as_str()))?;
+
+    let mut used = vec![false; index.chunks.len()];
+    for (entry, listed) in index.files.iter().zip(&list.files) {
+        if entry.path != listed.path {
+            return Err(invalid(
+                "Chunk index file paths do not match the signed file list",
+            ));
+        }
+        if entry.mode != MODE_FILE && entry.mode != MODE_EXEC {
+            return Err(invalid(format!(
+                "Unsupported file mode {} for {}",
+                entry.mode, entry.path
+            )));
+        }
+        let mut total = 0u64;
+        for &cid in &entry.chunks {
+            let idx = cid as usize;
+            let Some(chunk) = index.chunks.get(idx) else {
+                return Err(invalid("File references an out-of-range chunk"));
+            };
+            used[idx] = true;
+            total = total
+                .checked_add(chunk.data_size())
+                .ok_or_else(|| invalid("File chunk size sum overflow"))?;
+        }
+        if total != listed.size {
+            return Err(invalid(format!(
+                "Chunk sizes for {} do not sum to signed file size",
+                entry.path
+            )));
+        }
+    }
+    if used.iter().any(|u| !*u) {
+        return Err(invalid("Chunk index contains unreferenced chunks"));
+    }
+    Ok(())
+}
+
+/// Output summary of `build_chunk_store`.
+#[derive(Clone, Debug)]
+pub struct BuiltChunkStore {
+    pub index_path: PathBuf,
+    pub index_sha256: String,
+    pub index_size: u64,
+    pub pack_paths: Vec<PathBuf>,
+    pub index: ChunkIndex,
+}
+
+/// Metadata parsed from `<p>.engine-files.json` (used by the release-time CLI builder, which
+/// runs before signing).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawEngineFileListDoc {
+    pub schema_version: u32,
+    pub engine_id: String,
+    pub version: String,
+    pub os: String,
+    pub arch: String,
+    pub backend: String,
+    pub protocol_version: u32,
+    #[serde(default)]
+    pub parts: Vec<serde_json::Value>,
+    pub files: Vec<RawListedFile>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawListedFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+fn file_mode_of(path: &Path) -> AppResult<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::symlink_metadata(path)?.permissions().mode();
+        Ok(if (mode & 0o111) != 0 {
+            MODE_EXEC
+        } else {
+            MODE_FILE
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(MODE_FILE)
+    }
+}
+
+/// Build `<stem>.engine-chunks.json.zst` and `<stem>.engine-chunks.pack-0001..` from an
+/// unpacked `engine_dir` and its `<stem>.engine-files.json` document.
+pub fn build_chunk_store(
+    engine_dir: &Path,
+    file_list_path: &Path,
+    out_dir: &Path,
+    stem: &str,
+    params: ChunkingParams,
+    zstd_level: i32,
+    pack_target_bytes: u64,
+) -> AppResult<BuiltChunkStore> {
+    params.validate()?;
+    if pack_target_bytes == 0 || pack_target_bytes >= MAX_PACK_BYTES {
+        return Err(invalid("Pack target size out of bounds"));
+    }
+    if !safe_file_name(&format!("{stem}.engine-chunks.json.zst")) {
+        return Err(invalid("Invalid chunk store filename stem"));
+    }
+    let list_bytes = fs::read(file_list_path)?;
+    let list_sha256 = hex_sha256(&list_bytes);
+    let mut doc: RawEngineFileListDoc = serde_json::from_slice(&list_bytes)
+        .map_err(|e| invalid(format!("Invalid engine-files.json: {e}")))?;
+    doc.files.sort_by(|a, b| a.path.cmp(&b.path));
+    check_no_filesystem_aliases(doc.files.iter().map(|f| f.path.as_str()))?;
+    fs::create_dir_all(out_dir)?;
+
+    let mut chunk_lookup: HashMap<String, u32> = HashMap::new();
+    let mut chunks: Vec<ChunkRecord> = Vec::new();
+    let mut files: Vec<ChunkedFile> = Vec::with_capacity(doc.files.len());
+    let mut packs: Vec<PackMeta> = Vec::new();
+    let mut pack_paths: Vec<PathBuf> = Vec::new();
+
+    struct OpenPack {
+        index: u32,
+        file: File,
+        offset: u64,
+    }
+    let mut open_pack: Option<OpenPack> = None;
+
+    let open_next_pack = |packs: &mut Vec<PackMeta>,
+                          pack_paths: &mut Vec<PathBuf>,
+                          out_dir: &Path,
+                          stem: &str|
+     -> AppResult<OpenPack> {
+        let num = packs.len() + 1;
+        if num > MAX_PACKS {
+            return Err(invalid("Chunk store exceeds maximum number of packs"));
+        }
+        let name = format!("{stem}.engine-chunks.pack-{num:04}");
+        let path = out_dir.join(&name);
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)?;
+        packs.push(PackMeta { name, size: 0 });
+        pack_paths.push(path);
+        Ok(OpenPack {
+            index: (num - 1) as u32,
+            file,
+            offset: 0,
+        })
+    };
+
+    for listed in &doc.files {
+        let full_path = engine_dir.join(&listed.path);
+        let meta = fs::symlink_metadata(&full_path)?;
+        if !meta.file_type().is_file() || is_reparse_or_symlink(&full_path) {
+            return Err(invalid(format!(
+                "Engine entry is not a plain regular file: {}",
+                listed.path
+            )));
+        }
+        if meta.len() != listed.size {
+            return Err(invalid(format!(
+                "File size mismatch while building chunks for {}",
+                listed.path
+            )));
+        }
+        let mode = file_mode_of(&full_path)?;
+        let mut file_chunks: Vec<u32> = Vec::new();
+        let mut file_hasher = Sha256::new();
+        let mut total_read = 0u64;
+
+        if listed.size > 0 {
+            let reader = File::open(&full_path)?;
+            let cdc = StreamCDC::new(reader, params.min, params.avg, params.max);
+            for item in cdc {
+                let piece = item.map_err(|e| invalid(format!("FastCDC error: {e}")))?;
+                file_hasher.update(&piece.data);
+                total_read = total_read
+                    .checked_add(piece.data.len() as u64)
+                    .ok_or_else(|| invalid("File size overflow"))?;
+                let data_sha = hex_sha256(&piece.data);
+                if let Some(&existing_id) = chunk_lookup.get(&data_sha) {
+                    file_chunks.push(existing_id);
+                    continue;
+                }
+                if chunks.len() >= MAX_CHUNKS {
+                    return Err(invalid("Engine exceeds maximum chunk count"));
+                }
+                let compressed = zstd::bulk::compress(&piece.data, zstd_level)
+                    .map_err(|e| invalid(format!("zstd compress failed: {e}")))?;
+                let stored_size = compressed.len() as u64;
+                if stored_size > (piece.data.len() as u64).saturating_add(MAX_STORED_OVERHEAD) {
+                    return Err(invalid("Compressed chunk exceeded overhead limit"));
+                }
+                let stored_sha = hex_sha256(&compressed);
+
+                // Roll to next pack if adding this chunk would exceed pack_target_bytes.
+                let need_new = match &open_pack {
+                    None => true,
+                    Some(pack) => {
+                        pack.offset > 0
+                            && pack.offset.saturating_add(stored_size) > pack_target_bytes
+                    }
+                };
+                if need_new {
+                    if let Some(prev) = open_pack.take() {
+                        prev.file.sync_all()?;
+                        packs[prev.index as usize].size = prev.offset;
+                    }
+                    open_pack = Some(open_next_pack(&mut packs, &mut pack_paths, out_dir, stem)?);
+                }
+                let current = open_pack.as_mut().expect("open pack");
+                let offset = current.offset;
+                current.file.write_all(&compressed)?;
+                current.offset = offset
+                    .checked_add(stored_size)
+                    .ok_or_else(|| invalid("Pack offset overflow"))?;
+
+                let id = chunks.len() as u32;
+                chunks.push(ChunkRecord(
+                    data_sha.clone(),
+                    piece.data.len() as u64,
+                    current.index,
+                    offset,
+                    stored_size,
+                    stored_sha,
+                ));
+                chunk_lookup.insert(data_sha, id);
+                file_chunks.push(id);
+            }
+        }
+
+        let actual_sha: String = file_hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if total_read != listed.size || actual_sha != listed.sha256 {
+            return Err(invalid(format!(
+                "File digest mismatch while chunking {}",
+                listed.path
+            )));
+        }
+        files.push(ChunkedFile {
+            path: listed.path.clone(),
+            mode,
+            chunks: file_chunks,
+        });
+    }
+
+    if let Some(last) = open_pack.take() {
+        last.file.sync_all()?;
+        packs[last.index as usize].size = last.offset;
+    }
+
+    let index = ChunkIndex {
+        schema_version: CHUNK_INDEX_SCHEMA_VERSION,
+        engine_id: doc.engine_id,
+        version: doc.version,
+        os: doc.os,
+        arch: doc.arch,
+        backend: doc.backend,
+        protocol_version: doc.protocol_version,
+        file_list_sha256: list_sha256,
+        chunking: params,
+        compression: COMPRESSION_ZSTD.to_owned(),
+        packs,
+        chunks,
+        files,
+    };
+
+    let json_bytes = serde_json::to_vec(&index)?;
+    let index_compressed = zstd::bulk::compress(&json_bytes, zstd_level)
+        .map_err(|e| invalid(format!("Failed to compress chunk index: {e}")))?;
+    if index_compressed.len() > MAX_INDEX_COMPRESSED {
+        return Err(invalid("Built chunk index exceeds compressed size limit"));
+    }
+    let index_path = out_dir.join(format!("{stem}.engine-chunks.json.zst"));
+    fs::write(&index_path, &index_compressed)?;
+    let index_sha256 = hex_sha256(&index_compressed);
+    let index_size = index_compressed.len() as u64;
+
+    Ok(BuiltChunkStore {
+        index_path,
+        index_sha256,
+        index_size,
+        pack_paths,
+        index,
+    })
+}
+
+/// Verify an existing built chunk store (compressed index + packs) against a raw file-list
+/// document by decoding every chunk, verifying both stored and decoded digests, and checking
+/// every reconstructed file's size and SHA-256.
+pub fn verify_chunk_store_files(
+    index_zst_path: &Path,
+    file_list_path: &Path,
+    packs_dir: &Path,
+) -> AppResult<ChunkIndex> {
+    let list_bytes = fs::read(file_list_path)?;
+    let expected_list = EngineFileList::parse_unsigned(&list_bytes)?;
+
+    let compressed = fs::read(index_zst_path)?;
+    let index = parse_and_verify_index(&compressed, &expected_list)?;
+
+    let mut pack_files: Vec<File> = Vec::with_capacity(index.packs.len());
+    for pack in &index.packs {
+        let path = packs_dir.join(&pack.name);
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.file_type().is_file() || is_reparse_or_symlink(&path) || meta.len() != pack.size {
+            return Err(invalid(format!("Pack file size mismatch: {}", pack.name)));
+        }
+        pack_files.push(File::open(&path)?);
+    }
+
+    // Verify every chunk in pack order.
+    let mut verified_chunks: Vec<bool> = vec![false; index.chunks.len()];
+    for (idx, chunk) in index.chunks.iter().enumerate() {
+        let pack = &mut pack_files[chunk.pack_index()];
+        pack.seek(SeekFrom::Start(chunk.offset()))?;
+        let mut stored = vec![0u8; chunk.stored_size() as usize];
+        pack.read_exact(&mut stored)?;
+        let _ = decompress_chunk_exact(
+            &stored,
+            chunk.stored_sha256(),
+            chunk.data_size(),
+            chunk.data_sha256(),
+        )?;
+        verified_chunks[idx] = true;
+    }
+
+    // Verify every file's reconstructed SHA-256 against engine-files.json.
+    if index.files.len() != expected_list.files.len() {
+        return Err(invalid(
+            "Chunk index file count does not match engine-files.json",
+        ));
+    }
+    for (entry, listed) in index.files.iter().zip(&expected_list.files) {
+        if entry.path != listed.path {
+            return Err(invalid("Chunk index file path mismatch"));
+        }
+        let mut hasher = Sha256::new();
+        let mut total = 0u64;
+        for &cid in &entry.chunks {
+            let chunk = &index.chunks[cid as usize];
+            let pack = &mut pack_files[chunk.pack_index()];
+            pack.seek(SeekFrom::Start(chunk.offset()))?;
+            let mut stored = vec![0u8; chunk.stored_size() as usize];
+            pack.read_exact(&mut stored)?;
+            let data = decompress_chunk_exact(
+                &stored,
+                chunk.stored_sha256(),
+                chunk.data_size(),
+                chunk.data_sha256(),
+            )?;
+            hasher.update(&data);
+            total += data.len() as u64;
+        }
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if total != listed.size || digest != listed.sha256 {
+            return Err(invalid(format!(
+                "Reconstructed file mismatch for {}",
+                listed.path
+            )));
+        }
+    }
+    Ok(index)
+}
+
+/// Reference to a chunk located inside a local read-only installed engine file.
+#[derive(Clone, Debug)]
+pub struct LocalChunkRef {
+    pub path: PathBuf,
+    pub offset: u64,
+    pub size: u64,
+}
+
+/// Local read-only inventory discovered across installed engines.
+#[derive(Clone, Debug, Default)]
+pub struct LocalInventory {
+    /// Whole files matched by SHA-256 from a local engine's verified signed list.
+    pub whole_files: HashMap<String, PathBuf>,
+    /// Individual chunks matched by `data_sha256`.
+    pub chunks: HashMap<String, LocalChunkRef>,
+}
+
+/// One local engine root to scan read-only, plus its optional verified signed list (which
+/// allows instant whole-file hash lookup before cutting into chunks).
+pub(crate) struct LocalSource {
+    pub(crate) engine_dir: PathBuf,
+    pub(crate) signed_list: Option<EngineFileList>,
+}
+
+fn is_reparse_or_symlink(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// Strict walk used when adopting a staged engine directory: rejects any symlink, reparse point,
+/// or non-regular entry instead of skipping it.
+fn collect_strict_plain_files(root: &Path, out: &mut Vec<PathBuf>) -> AppResult<()> {
+    let meta = fs::symlink_metadata(root)?;
+    if is_reparse_or_symlink(root) || !meta.file_type().is_dir() {
+        return Err(invalid(
+            "Staged engine directory contains an unexpected link or non-directory",
+        ));
+    }
+    let mut children: Vec<PathBuf> = fs::read_dir(root)?
+        .collect::<io::Result<Vec<_>>>()?
+        .into_iter()
+        .map(|e| e.path())
+        .collect();
+    children.sort();
+    for child in children {
+        let cmeta = fs::symlink_metadata(&child)?;
+        if is_reparse_or_symlink(&child) {
+            return Err(invalid(format!(
+                "Staged engine contains a symlink or reparse point: {}",
+                child.display()
+            )));
+        }
+        if cmeta.file_type().is_dir() {
+            collect_strict_plain_files(&child, out)?;
+        } else if cmeta.file_type().is_file() {
+            out.push(child);
+        } else {
+            return Err(invalid(format!(
+                "Staged engine contains a non-regular file: {}",
+                child.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Walk `root` read-only, yielding every plain regular file without ever following symlinks or
+/// Windows junctions.
+fn collect_plain_files(root: &Path, out: &mut Vec<PathBuf>) {
+    if is_reparse_or_symlink(root) {
+        return;
+    }
+    let Ok(meta) = fs::symlink_metadata(root) else {
+        return;
+    };
+    if !meta.file_type().is_dir() {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    children.sort();
+    for child in children {
+        if is_reparse_or_symlink(&child) {
+            continue;
+        }
+        let Ok(cmeta) = fs::symlink_metadata(&child) else {
+            continue;
+        };
+        if cmeta.file_type().is_dir() {
+            collect_plain_files(&child, out);
+        } else if cmeta.file_type().is_file() {
+            out.push(child);
+        }
+    }
+}
+
+/// Scan local read-only engine sources in priority order for whole-file matches and wanted
+/// chunks. Never modifies any local source.
+pub(crate) fn scan_local_sources(
+    sources: &[LocalSource],
+    index: &ChunkIndex,
+    list: &EngineFileList,
+    cancel: &AtomicBool,
+) -> AppResult<LocalInventory> {
+    let mut inv = LocalInventory::default();
+    let wanted_file_shas: HashMap<&str, u64> = list
+        .files
+        .iter()
+        .map(|f| (f.sha256.as_str(), f.size))
+        .collect();
+    let mut wanted_chunks: HashSet<&str> = index.chunks.iter().map(|c| c.data_sha256()).collect();
+    let mut matched_whole_paths: HashSet<PathBuf> = HashSet::new();
+
+    // Pass 1: instant whole-file matching using each local engine's verified signed list.
+    for source in sources {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(invalid("Update download cancelled"));
+        }
+        if is_reparse_or_symlink(&source.engine_dir) {
+            continue;
+        }
+        if let Some(ref signed) = source.signed_list {
+            for f in &signed.files {
+                if let Some(&expected_size) = wanted_file_shas.get(f.sha256.as_str()) {
+                    if f.size != expected_size || inv.whole_files.contains_key(&f.sha256) {
+                        continue;
+                    }
+                    let path = source.engine_dir.join(&f.path);
+                    if !is_reparse_or_symlink(&path) {
+                        if let Ok(meta) = fs::symlink_metadata(&path) {
+                            if meta.file_type().is_file() && meta.len() == expected_size {
+                                inv.whole_files.insert(f.sha256.clone(), path.clone());
+                                matched_whole_paths.insert(path);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Determine which chunks are still needed (chunks belonging to files without a whole match).
+    let mut needed_chunks: HashSet<&str> = HashSet::new();
+    for (entry, listed) in index.files.iter().zip(&list.files) {
+        if inv.whole_files.contains_key(&listed.sha256) {
+            continue;
+        }
+        for &cid in &entry.chunks {
+            needed_chunks.insert(index.chunks[cid as usize].data_sha256());
+        }
+    }
+    if needed_chunks.is_empty() {
+        return Ok(inv);
+    }
+
+    // Pass 2: FastCDC-scan remaining local files (preferring non-whole-matched files first,
+    // then whole-matched files only if needed chunks remain).
+    let mut non_whole_files = Vec::new();
+    let mut whole_files_list = Vec::new();
+    for source in sources {
+        let mut all = Vec::new();
+        collect_plain_files(&source.engine_dir, &mut all);
+        for path in all {
+            if matched_whole_paths.contains(&path) {
+                whole_files_list.push(path);
+            } else {
+                non_whole_files.push(path);
+            }
+        }
+    }
+
+    let params = &index.chunking;
+    for path in non_whole_files.into_iter().chain(whole_files_list) {
+        if needed_chunks.is_empty() {
+            break;
+        }
+        if cancel.load(Ordering::SeqCst) {
+            return Err(invalid("Update download cancelled"));
+        }
+        let Ok(file) = File::open(&path) else {
+            continue;
+        };
+        let cdc = StreamCDC::new(file, params.min, params.avg, params.max);
+        for item in cdc {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(invalid("Update download cancelled"));
+            }
+            let Ok(piece) = item else {
+                break;
+            };
+            let sha = hex_sha256(&piece.data);
+            if wanted_chunks.contains(sha.as_str()) && !inv.chunks.contains_key(&sha) {
+                inv.chunks.insert(
+                    sha.clone(),
+                    LocalChunkRef {
+                        path: path.clone(),
+                        offset: piece.offset,
+                        size: piece.data.len() as u64,
+                    },
+                );
+                needed_chunks.remove(sha.as_str());
+                if needed_chunks.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = &mut wanted_chunks;
+    Ok(inv)
+}
+
+/// A contiguous byte range `[start, end_inclusive]` within one pack covering one or more chunks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackRange {
+    pub pack_index: usize,
+    pub start: u64,
+    /// Inclusive HTTP `Range: bytes=start-end_inclusive` end offset.
+    pub end_inclusive: u64,
+    pub chunk_indices: Vec<usize>,
+}
+
+impl PackRange {
+    pub fn len(&self) -> u64 {
+        self.end_inclusive - self.start + 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.chunk_indices.is_empty()
+    }
+}
+
+/// Plan HTTP byte ranges for `missing_chunk_indices`, merging gaps below `INITIAL_GAP_MERGE_BYTES`
+/// and growing the merge gap only if total requests would exceed `MAX_RANGE_REQUESTS`.
+pub fn plan_ranges(index: &ChunkIndex, missing_chunk_indices: &[usize]) -> Vec<PackRange> {
+    if missing_chunk_indices.is_empty() {
+        return Vec::new();
+    }
+    let mut by_pack: Vec<Vec<usize>> = vec![Vec::new(); index.packs.len()];
+    let mut seen = HashSet::with_capacity(missing_chunk_indices.len());
+    for &idx in missing_chunk_indices {
+        if seen.insert(idx) {
+            if let Some(chunk) = index.chunks.get(idx) {
+                by_pack[chunk.pack_index()].push(idx);
+            }
+        }
+    }
+    for list in &mut by_pack {
+        list.sort_by_key(|&idx| index.chunks[idx].offset());
+    }
+
+    let build_with_gap = |gap_limit: u64| -> Vec<PackRange> {
+        let mut ranges = Vec::new();
+        for (pack_index, cids) in by_pack.iter().enumerate() {
+            let mut current: Option<PackRange> = None;
+            for &cid in cids {
+                let chunk = &index.chunks[cid];
+                let start = chunk.offset();
+                let end_inc = start + chunk.stored_size() - 1;
+                match &mut current {
+                    Some(r)
+                        if start <= r.end_inclusive.saturating_add(1).saturating_add(gap_limit)
+                            && end_inc.saturating_sub(r.start).saturating_add(1)
+                                <= MAX_MERGED_RANGE_BYTES =>
+                    {
+                        r.end_inclusive = r.end_inclusive.max(end_inc);
+                        r.chunk_indices.push(cid);
+                    }
+                    Some(_) => {
+                        ranges.push(current.take().unwrap());
+                        current = Some(PackRange {
+                            pack_index,
+                            start,
+                            end_inclusive: end_inc,
+                            chunk_indices: vec![cid],
+                        });
+                    }
+                    None => {
+                        current = Some(PackRange {
+                            pack_index,
+                            start,
+                            end_inclusive: end_inc,
+                            chunk_indices: vec![cid],
+                        });
+                    }
+                }
+            }
+            if let Some(r) = current {
+                ranges.push(r);
+            }
+        }
+        ranges
+    };
+
+    let mut gap = INITIAL_GAP_MERGE_BYTES;
+    loop {
+        let planned = build_with_gap(gap);
+        if planned.len() <= MAX_RANGE_REQUESTS || gap >= MAX_MERGED_RANGE_BYTES {
+            return planned;
+        }
+        gap = gap.saturating_mul(2);
+    }
+}
+
+/// Check which chunks are already present and digest-verified in `cache_dir/<pack>.cache`,
+/// returning the subset of `needed_chunk_indices` still missing from the cache.
+pub fn missing_from_cache(
+    index: &ChunkIndex,
+    cache_dir: &Path,
+    needed_chunk_indices: &[usize],
+) -> Vec<usize> {
+    let mut open_caches: HashMap<usize, Option<File>> = HashMap::new();
+    let mut missing = Vec::new();
+    for &cid in needed_chunk_indices {
+        let chunk = &index.chunks[cid];
+        let pack_idx = chunk.pack_index();
+        let cache_file = open_caches.entry(pack_idx).or_insert_with(|| {
+            let path = cache_dir.join(format!("{}.cache", index.packs[pack_idx].name));
+            if is_reparse_or_symlink(&path) {
+                return None;
+            }
+            File::open(path).ok()
+        });
+        let cached_ok = if let Some(file) = cache_file.as_mut() {
+            let mut buf = vec![0u8; chunk.stored_size() as usize];
+            file.seek(SeekFrom::Start(chunk.offset())).is_ok()
+                && file.read_exact(&mut buf).is_ok()
+                && hex_sha256(&buf) == chunk.stored_sha256()
+        } else {
+            false
+        };
+        if !cached_ok {
+            missing.push(cid);
+        }
+    }
+    missing
+}
+
+/// Parse an HTTP `Content-Range: bytes <start>-<end>/<total>` header strictly.
+pub fn parse_content_range(header: &str) -> Option<(u64, u64, u64)> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (span, total_str) = rest.split_once('/')?;
+    let (start_str, end_str) = span.split_once('-')?;
+    let start: u64 = start_str.parse().ok()?;
+    let end: u64 = end_str.parse().ok()?;
+    let total: u64 = total_str.parse().ok()?;
+    if start > end || end >= total {
+        return None;
+    }
+    Some((start, end, total))
+}
+
+fn url_allowed(url: &reqwest::Url, allow_loopback_http: bool) -> bool {
+    if url.scheme() == "https" {
+        return true;
+    }
+    if allow_loopback_http && url.scheme() == "http" {
+        if let Some(host) = url.host_str() {
+            return host == "127.0.0.1" || host == "::1" || host == "[::1]";
+        }
+    }
+    false
+}
+
+struct ResolvedPackUrl {
+    url: reqwest::Url,
+    resolved_at: Instant,
+}
+
+/// Fetch all `ranges` from `pack_urls` (up to `MAX_CONCURRENT_RANGES` at a time), strictly
+/// requiring HTTP `206` + exact `Content-Range` + exact pack total, verifying every chunk's
+/// stored and decoded digests, and persisting verified ranges to `cache_dir/<pack>.cache`.
+/// Retries a corrupt/failed range once before returning an error (so caller falls back to full
+/// parts download).
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_ranges_into_cache(
+    index: &ChunkIndex,
+    pack_urls: &[PackUrl],
+    ranges: &[PackRange],
+    cache_dir: &Path,
+    allow_loopback_http: bool,
+    cancel: Arc<AtomicBool>,
+    on_progress: Arc<dyn Fn(u64) + Send + Sync>,
+) -> AppResult<()> {
+    if ranges.is_empty() {
+        return Ok(());
+    }
+    // Map pack name -> URL from feed.
+    let url_map: HashMap<&str, &str> = pack_urls
+        .iter()
+        .map(|p| (p.name.as_str(), p.url.as_str()))
+        .collect();
+    let mut base_urls: Vec<reqwest::Url> = Vec::with_capacity(index.packs.len());
+    for pack in &index.packs {
+        let raw = url_map
+            .get(pack.name.as_str())
+            .ok_or_else(|| invalid(format!("Feed is missing URL for pack {}", pack.name)))?;
+        let parsed = reqwest::Url::parse(raw)
+            .map_err(|e| invalid(format!("Invalid pack URL for {}: {e}", pack.name)))?;
+        if !url_allowed(&parsed, allow_loopback_http) {
+            return Err(invalid(format!("Pack URL must use HTTPS: {}", pack.name)));
+        }
+        base_urls.push(parsed);
+    }
+
+    fs::create_dir_all(cache_dir)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(|e| invalid(format!("Could not create HTTP client: {e}")))?;
+
+    let resolved_cache: Arc<Vec<Mutex<Option<ResolvedPackUrl>>>> =
+        Arc::new((0..index.packs.len()).map(|_| Mutex::new(None)).collect());
+    let file_locks: Arc<Vec<Mutex<()>>> =
+        Arc::new((0..index.packs.len()).map(|_| Mutex::new(())).collect());
+    let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_RANGES));
+    let base_urls = Arc::new(base_urls);
+    let index_arc = Arc::new(index.clone());
+    let cache_dir = cache_dir.to_path_buf();
+
+    let mut handles = Vec::with_capacity(ranges.len());
+    for range in ranges.iter().cloned() {
+        let sem = sem.clone();
+        let client = client.clone();
+        let base_urls = base_urls.clone();
+        let resolved_cache = resolved_cache.clone();
+        let file_locks = file_locks.clone();
+        let index_arc = index_arc.clone();
+        let cache_dir = cache_dir.clone();
+        let cancel = cancel.clone();
+        let on_progress = on_progress.clone();
+
+        handles.push(tokio::spawn(async move {
+            let _permit = sem
+                .acquire()
+                .await
+                .map_err(|_| invalid("Range fetch semaphore closed"))?;
+            let mut last_err = None;
+            for attempt in 0..2 {
+                if cancel.load(Ordering::SeqCst) {
+                    return Err(invalid("Update download cancelled"));
+                }
+                match fetch_one_range(
+                    &client,
+                    &index_arc,
+                    &base_urls[range.pack_index],
+                    &resolved_cache[range.pack_index],
+                    &file_locks[range.pack_index],
+                    &range,
+                    &cache_dir,
+                    allow_loopback_http,
+                    attempt > 0,
+                    &cancel,
+                    &on_progress,
+                )
+                .await
+                {
+                    Ok(()) => return Ok(()),
+                    Err(err) => {
+                        if cancel.load(Ordering::SeqCst) {
+                            return Err(invalid("Update download cancelled"));
+                        }
+                        last_err = Some(err);
+                    }
+                }
+            }
+            Err(last_err.unwrap_or_else(|| invalid("Range fetch failed")))
+        }));
+    }
+
+    let mut first_error: Option<AppError> = None;
+    for handle in handles {
+        match handle.await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                if first_error.is_none() {
+                    first_error = Some(err);
+                }
+            }
+            Err(join_err) => {
+                if first_error.is_none() {
+                    first_error = Some(invalid(format!("Range fetch task failed: {join_err}")));
+                }
+            }
+        }
+    }
+    match first_error {
+        Some(err) => Err(err),
+        None => Ok(()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_one_range(
+    client: &reqwest::Client,
+    index: &ChunkIndex,
+    base_url: &reqwest::Url,
+    resolved_slot: &Mutex<Option<ResolvedPackUrl>>,
+    file_lock: &Mutex<()>,
+    range: &PackRange,
+    cache_dir: &Path,
+    allow_loopback_http: bool,
+    force_resolve: bool,
+    cancel: &AtomicBool,
+    on_progress: &Arc<dyn Fn(u64) + Send + Sync>,
+) -> AppResult<()> {
+    let pack = &index.packs[range.pack_index];
+    let range_header = format!("bytes={}-{}", range.start, range.end_inclusive);
+    let expected_len =
+        usize::try_from(range.len()).map_err(|_| invalid("Range length overflows memory"))?;
+
+    // Check cached resolved redirect URL unless forced to re-resolve.
+    let cached_url = if force_resolve {
+        *resolved_slot.lock().await = None;
+        None
+    } else {
+        let guard = resolved_slot.lock().await;
+        guard
+            .as_ref()
+            .filter(|r| r.resolved_at.elapsed() < REDIRECT_TTL)
+            .map(|r| r.url.clone())
+    };
+
+    let mut target_url = cached_url.clone().unwrap_or_else(|| base_url.clone());
+    let mut retried_expired = false;
+
+    let response = loop {
+        let mut hops = 0usize;
+        let mut current_url = target_url.clone();
+        let resp = loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(invalid("Update download cancelled"));
+            }
+            let r = client
+                .get(current_url.clone())
+                .header(reqwest::header::RANGE, &range_header)
+                .send()
+                .await
+                .map_err(|e| invalid(format!("Pack range request failed: {e}")))?;
+            if r.status().is_redirection() {
+                hops += 1;
+                if hops > MAX_REDIRECTS {
+                    return Err(invalid("Too many redirects while fetching pack range"));
+                }
+                let loc = r
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| invalid("Redirect missing Location header"))?;
+                let next = current_url
+                    .join(loc)
+                    .map_err(|e| invalid(format!("Invalid redirect URL: {e}")))?;
+                if !url_allowed(&next, allow_loopback_http) {
+                    return Err(invalid("Redirect to disallowed scheme or host"));
+                }
+                current_url = next;
+                continue;
+            }
+            break r;
+        };
+
+        // If a cached signed CDN URL expired (403), clear it and resolve from base_url once.
+        if resp.status() == reqwest::StatusCode::FORBIDDEN
+            && cached_url.is_some()
+            && !retried_expired
+        {
+            *resolved_slot.lock().await = None;
+            target_url = base_url.clone();
+            retried_expired = true;
+            continue;
+        }
+
+        if resp.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(invalid(format!(
+                "Pack server returned HTTP {} instead of 206 Partial Content",
+                resp.status().as_u16()
+            )));
+        }
+
+        // Cache the resolved CDN URL when a redirect occurred.
+        if current_url != *base_url {
+            *resolved_slot.lock().await = Some(ResolvedPackUrl {
+                url: current_url,
+                resolved_at: Instant::now(),
+            });
+        }
+        break resp;
+    };
+
+    let cr_header = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| invalid("206 response missing Content-Range header"))?;
+    let Some((cr_start, cr_end, cr_total)) = parse_content_range(cr_header) else {
+        return Err(invalid(format!(
+            "Malformed Content-Range header: {cr_header}"
+        )));
+    };
+    if cr_start != range.start || cr_end != range.end_inclusive || cr_total != pack.size {
+        return Err(invalid(format!(
+            "Content-Range {cr_header} does not match requested {range_header}/{}",
+            pack.size
+        )));
+    }
+
+    // Read strictly up to `expected_len` bytes (+1 byte probe to reject oversized bodies).
+    let mut body = Vec::with_capacity(expected_len);
+    let mut stream = response.bytes_stream();
+    while let Some(part) = stream.next().await {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(invalid("Update download cancelled"));
+        }
+        let bytes = part.map_err(|e| invalid(format!("Pack stream read failed: {e}")))?;
+        if body.len().saturating_add(bytes.len()) > expected_len {
+            return Err(invalid(
+                "Pack range response exceeded declared Content-Range length",
+            ));
+        }
+        body.extend_from_slice(&bytes);
+        on_progress(bytes.len() as u64);
+    }
+    if body.len() != expected_len {
+        return Err(invalid("Pack range response was truncated"));
+    }
+
+    // Verify EVERY chunk covered by this range before writing into the pack cache.
+    for &cid in &range.chunk_indices {
+        let chunk = &index.chunks[cid];
+        let rel_start = usize::try_from(chunk.offset() - range.start)
+            .map_err(|_| invalid("Chunk offset out of range"))?;
+        let rel_end = rel_start
+            .checked_add(chunk.stored_size() as usize)
+            .ok_or_else(|| invalid("Chunk slice overflow"))?;
+        let slice = body
+            .get(rel_start..rel_end)
+            .ok_or_else(|| invalid("Chunk outside fetched range body"))?;
+        let _ = decompress_chunk_exact(
+            slice,
+            chunk.stored_sha256(),
+            chunk.data_size(),
+            chunk.data_sha256(),
+        )?;
+    }
+
+    // Persist verified bytes at their exact pack offsets.
+    let _guard = file_lock.lock().await;
+    update_storage::fault("delta-cache-write")?;
+    let cache_path = cache_dir.join(format!("{}.cache", pack.name));
+    if is_reparse_or_symlink(&cache_path) {
+        return Err(invalid("Pack cache path is a link"));
+    }
+    let mut cache_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&cache_path)?;
+    cache_file.seek(SeekFrom::Start(range.start))?;
+    cache_file.write_all(&body)?;
+    cache_file.sync_data()?;
+    Ok(())
+}
+
+/// Ensure `folder` is a real directory (never a symlink/junction), creating it if `create`.
+fn plain_folder(folder: &Path, create: bool) -> AppResult<()> {
+    match fs::symlink_metadata(folder) {
+        Ok(meta) if meta.file_type().is_dir() && !is_reparse_or_symlink(folder) => Ok(()),
+        Ok(_) => Err(invalid(
+            "Build folder holds a link or non-directory where a folder belongs",
+        )),
+        Err(err) if create && err.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(folder)?;
+            Ok(())
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn prepare_new_file_path(
+    engine_dir: &Path,
+    relative: &str,
+    created_dirs: &mut HashSet<PathBuf>,
+) -> AppResult<PathBuf> {
+    if !engine_payload::safe_relative(Path::new(relative)) {
+        return Err(invalid(format!("Unsafe relative path: {relative}")));
+    }
+    let rel_path = Path::new(relative);
+    let parent = rel_path
+        .parent()
+        .ok_or_else(|| invalid("Engine file path has no parent"))?;
+    let mut cur = engine_dir.to_path_buf();
+    plain_folder(&cur, false)?;
+    for comp in parent.components() {
+        match comp {
+            Component::Normal(name) => {
+                cur.push(name);
+                plain_folder(&cur, true)?;
+                created_dirs.insert(cur.clone());
+            }
+            _ => return Err(invalid(format!("Unsafe path component in {relative}"))),
+        }
+    }
+    Ok(engine_dir.join(relative))
+}
+
+fn apply_file_mode(path: &Path, mode: u32) -> AppResult<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (path, mode);
+    }
+    Ok(())
+}
+
+fn clone_or_copy_into_new(src_path: &Path, dst_path: &Path) -> AppResult<()> {
+    if is_reparse_or_symlink(src_path) {
+        return Err(invalid("Local source file is a link"));
+    }
+    let mut src = File::open(src_path)?;
+    let mut dst = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst_path)?;
+    // Try zero-copy reflink between verified open handles first; fall back to streaming copy.
+    if reflink_copy::reflink_file(&src, &dst).is_err() {
+        src.seek(SeekFrom::Start(0))?;
+        io::copy(&mut src, &mut dst)?;
+    }
+    Ok(())
+}
+
+/// Assemble the target engine inside a fresh `build_engine_dir` from `inventory` (local read-only
+/// sources) + `cache_dir` (fetched pack caches), verifying every chunk as read and hashing every
+/// written file where it lies against `list`.
+///
+/// If a local source file changed or vanished since `scan_local_sources` and the needed chunk is
+/// not yet in `cache_dir`, returns `Err(AssembleError::MissingLocalChunks(vec))` so the caller
+/// can fetch just those chunks from the packs and retry assembly once.
+#[derive(Debug)]
+pub enum AssembleError {
+    MissingLocalChunks(Vec<usize>),
+    Other(AppError),
+}
+
+impl From<AppError> for AssembleError {
+    fn from(value: AppError) -> Self {
+        Self::Other(value)
+    }
+}
+
+impl From<io::Error> for AssembleError {
+    fn from(value: io::Error) -> Self {
+        Self::Other(value.into())
+    }
+}
+
+pub(crate) fn assemble_engine_dir(
+    index: &ChunkIndex,
+    list: &EngineFileList,
+    inventory: &LocalInventory,
+    cache_dir: &Path,
+    build_engine_dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<InstalledEngineFile>, AssembleError> {
+    if build_engine_dir.exists() {
+        fs::remove_dir_all(build_engine_dir)?;
+    }
+    fs::create_dir_all(build_engine_dir)?;
+    let mut created_dirs = HashSet::new();
+    created_dirs.insert(build_engine_dir.to_path_buf());
+
+    let mut open_caches: HashMap<usize, File> = HashMap::new();
+    let mut missing_from_changed_local: Vec<usize> = Vec::new();
+    let mut written_files: Vec<InstalledEngineFile> = Vec::with_capacity(index.files.len());
+
+    for (entry, listed) in index.files.iter().zip(&list.files) {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(AssembleError::Other(invalid("Update download cancelled")));
+        }
+        update_storage::fault("delta-build-file")?;
+        let dest = prepare_new_file_path(build_engine_dir, &entry.path, &mut created_dirs)?;
+
+        // Fast path: clone/copy whole unchanged file from a verified local source, then re-hash
+        // where it lies to guard against a local file that changed after scan.
+        let mut built_whole = false;
+        if let Some(src_path) = inventory.whole_files.get(&listed.sha256) {
+            if clone_or_copy_into_new(src_path, &dest).is_ok() {
+                let _ = apply_file_mode(&dest, entry.mode);
+                let _ = update_storage::sync_file(&dest);
+                if let Ok((size, sha)) = engine_payload::sha256_file(&dest) {
+                    if size == listed.size && sha == listed.sha256 {
+                        written_files.push(InstalledEngineFile {
+                            path: entry.path.clone(),
+                            size,
+                            sha256: sha,
+                        });
+                        built_whole = true;
+                    }
+                }
+                if !built_whole {
+                    let _ = fs::remove_file(&dest);
+                }
+            }
+        }
+        if built_whole {
+            continue;
+        }
+
+        // Chunk-by-chunk assembly into a brand-new regular file (`create_new`).
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)?;
+        let mut file_missing = false;
+        for &cid in &entry.chunks {
+            let cidx = cid as usize;
+            let chunk = &index.chunks[cidx];
+            let mut wrote = false;
+
+            // Try local chunk source first, re-hashing every byte read.
+            if let Some(local_ref) = inventory.chunks.get(chunk.data_sha256()) {
+                if !is_reparse_or_symlink(&local_ref.path) {
+                    if let Ok(mut f) = File::open(&local_ref.path) {
+                        let mut buf = vec![0u8; chunk.data_size() as usize];
+                        if f.seek(SeekFrom::Start(local_ref.offset)).is_ok()
+                            && f.read_exact(&mut buf).is_ok()
+                            && hex_sha256(&buf) == chunk.data_sha256()
+                        {
+                            out.write_all(&buf)?;
+                            wrote = true;
+                        }
+                    }
+                }
+            }
+
+            if !wrote {
+                // Fall back to fetched pack cache.
+                let pack_idx = chunk.pack_index();
+                let cache_path = cache_dir.join(format!("{}.cache", index.packs[pack_idx].name));
+                if !open_caches.contains_key(&pack_idx)
+                    && !is_reparse_or_symlink(&cache_path)
+                    && cache_path.is_file()
+                {
+                    if let Ok(f) = File::open(&cache_path) {
+                        open_caches.insert(pack_idx, f);
+                    }
+                }
+                if let Some(cache_file) = open_caches.get_mut(&pack_idx) {
+                    let mut stored = vec![0u8; chunk.stored_size() as usize];
+                    if cache_file.seek(SeekFrom::Start(chunk.offset())).is_ok()
+                        && cache_file.read_exact(&mut stored).is_ok()
+                    {
+                        if let Ok(decoded) = decompress_chunk_exact(
+                            &stored,
+                            chunk.stored_sha256(),
+                            chunk.data_size(),
+                            chunk.data_sha256(),
+                        ) {
+                            out.write_all(&decoded)?;
+                            wrote = true;
+                        }
+                    }
+                }
+            }
+
+            if !wrote {
+                missing_from_changed_local.push(cidx);
+                file_missing = true;
+            }
+        }
+        drop(out);
+        if file_missing {
+            let _ = fs::remove_file(&dest);
+            continue;
+        }
+        apply_file_mode(&dest, entry.mode)?;
+        update_storage::sync_file(&dest)?;
+        let (size, sha) = engine_payload::sha256_file(&dest)?;
+        if size != listed.size || sha != listed.sha256 {
+            return Err(AssembleError::Other(invalid(format!(
+                "Rebuilt engine file {} does not match signed list",
+                entry.path
+            ))));
+        }
+        written_files.push(InstalledEngineFile {
+            path: entry.path.clone(),
+            size,
+            sha256: sha,
+        });
+    }
+
+    if !missing_from_changed_local.is_empty() {
+        let _ = fs::remove_dir_all(build_engine_dir);
+        return Err(AssembleError::MissingLocalChunks(
+            missing_from_changed_local,
+        ));
+    }
+
+    for dir in &created_dirs {
+        update_storage::sync_dir(dir)?;
+    }
+    written_files.sort_by(|a, b| a.path.cmp(&b.path));
+    updates::require_listed_files(&written_files, list)?;
+    Ok(written_files)
+}
+
+/// High-level end-to-end delta download & build helper used by both `updates::download_engine`
+/// and `engine_manager::install_engine_for`:
+/// 1. Validates the signed chunk index against `list`.
+/// 2. Scans read-only local sources for unchanged files and chunks.
+/// 3. Computes missing chunks (excluding chunks already verified in `cache_dir`), checks disk
+///    space, plans merged ranges, and fetches missing ranges into `cache_dir`.
+/// 4. Assembles `build_engine_dir` and verifies every file against `list` (with one automatic
+///    pack fetch retry if a local source file changed mid-build).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn download_and_build_delta_engine(
+    index_compressed: &[u8],
+    list: &EngineFileList,
+    pack_urls: &[PackUrl],
+    local_sources: &[LocalSource],
+    cache_dir: &Path,
+    build_engine_dir: &Path,
+    unpacked_bytes: u64,
+    allow_loopback_http: bool,
+    cancel: Arc<AtomicBool>,
+    on_progress: Arc<dyn Fn(u64) + Send + Sync>,
+) -> AppResult<u64> {
+    let index = parse_and_verify_index(index_compressed, list)?;
+    let inventory = scan_local_sources(local_sources, &index, list, &cancel)?;
+
+    let mut needed_set: HashSet<usize> = HashSet::new();
+    for (entry, listed) in index.files.iter().zip(&list.files) {
+        if inventory.whole_files.contains_key(&listed.sha256) {
+            continue;
+        }
+        for &cid in &entry.chunks {
+            let cidx = cid as usize;
+            if !inventory
+                .chunks
+                .contains_key(index.chunks[cidx].data_sha256())
+            {
+                needed_set.insert(cidx);
+            }
+        }
+    }
+    let needed: Vec<usize> = needed_set.into_iter().collect();
+    let missing = missing_from_cache(&index, cache_dir, &needed);
+    let missing_stored_bytes: u64 = missing
+        .iter()
+        .map(|&cid| index.chunks[cid].stored_size())
+        .sum();
+
+    let space_root = build_engine_dir.parent().unwrap_or(cache_dir);
+    fs::create_dir_all(space_root)?;
+    let required_space = missing_stored_bytes
+        .checked_add(unpacked_bytes)
+        .and_then(|s| s.checked_add(SPACE_MARGIN_BYTES))
+        .ok_or_else(|| invalid("Delta engine space estimate overflow"))?;
+    if engine_payload::free_space(space_root)? < required_space {
+        return Err(invalid(
+            "Not enough free disk space to build the delta engine update",
+        ));
+    }
+
+    let ranges = plan_ranges(&index, &missing);
+    let fetched_bytes: u64 = ranges.iter().map(PackRange::len).sum();
+    fetch_ranges_into_cache(
+        &index,
+        pack_urls,
+        &ranges,
+        cache_dir,
+        allow_loopback_http,
+        cancel.clone(),
+        on_progress.clone(),
+    )
+    .await?;
+
+    match assemble_engine_dir(
+        &index,
+        list,
+        &inventory,
+        cache_dir,
+        build_engine_dir,
+        &cancel,
+    ) {
+        Ok(_) => Ok(fetched_bytes),
+        Err(AssembleError::MissingLocalChunks(extra_missing)) => {
+            // A local engine changed between scan and read: fetch only the affected chunks from
+            // the packs and reassemble once.
+            let extra_ranges = plan_ranges(&index, &extra_missing);
+            let extra_bytes: u64 = extra_ranges.iter().map(PackRange::len).sum();
+            fetch_ranges_into_cache(
+                &index,
+                pack_urls,
+                &extra_ranges,
+                cache_dir,
+                allow_loopback_http,
+                cancel.clone(),
+                on_progress,
+            )
+            .await?;
+            assemble_engine_dir(
+                &index,
+                list,
+                &inventory,
+                cache_dir,
+                build_engine_dir,
+                &cancel,
+            )
+            .map_err(|e| match e {
+                AssembleError::Other(err) => err,
+                AssembleError::MissingLocalChunks(_) => {
+                    invalid("Delta engine assembly still missing chunks after refetch")
+                }
+            })?;
+            Ok(fetched_bytes.saturating_add(extra_bytes))
+        }
+        Err(AssembleError::Other(err)) => Err(err),
+    }
+}
+
+/// Adopt a previously built `build_engine_dir` into the staging folder `staging_engine_dir` by
+/// renaming it and re-hashing every single file where it lies (never trusting the build folder
+/// across download -> install without re-hashing!).
+pub(crate) fn adopt_built_engine(
+    build_engine_dir: &Path,
+    staging_engine_dir: &Path,
+    list: &EngineFileList,
+) -> AppResult<Vec<InstalledEngineFile>> {
+    update_storage::fault("delta-adopt-rename")?;
+    if !build_engine_dir.is_dir() || is_reparse_or_symlink(build_engine_dir) {
+        return Err(invalid("Built delta engine folder is missing or invalid"));
+    }
+    fs::rename(build_engine_dir, staging_engine_dir)?;
+    let mut files = Vec::new();
+    let mut raw_paths = Vec::new();
+    collect_strict_plain_files(staging_engine_dir, &mut raw_paths)?;
+    for full in raw_paths {
+        let rel = full
+            .strip_prefix(staging_engine_dir)
+            .map_err(|_| invalid("Staged engine file escaped staging root"))?;
+        let relative = engine_payload::canonical_relative_path(rel);
+        let (size, sha256) = engine_payload::sha256_file(&full)?;
+        files.push(InstalledEngineFile {
+            path: relative,
+            size,
+            sha256,
+        });
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    updates::require_listed_files(&files, list)?;
+    Ok(files)
+}
+
+#[cfg(test)]
+mod tests;

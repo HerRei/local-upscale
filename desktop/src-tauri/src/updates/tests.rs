@@ -850,6 +850,8 @@ fn engine_fixture_from(
         },
         parts,
         files,
+        chunks: None,
+        packs: Vec::new(),
     };
     (update, value["public_key"].as_str().unwrap().into())
 }
@@ -1922,6 +1924,8 @@ fn round3_engine_file_names_are_safe_distinct_and_never_the_application_file() {
             manifest: part(manifest, 100),
             parts: parts.iter().map(|name| part(name, 10)).collect(),
             files: None,
+            chunks: None,
+            packs: Vec::new(),
         }),
     };
     let valid = |manifest: &str, parts: &[&str]| {
@@ -3715,14 +3719,17 @@ mod engine_from_app_archive {
         let root = tempfile::tempdir().unwrap();
         let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
         let mac = mac_config("https://localsr.com/updates");
+        let release = matching_release();
+        let mut other_engine = release.engine.clone();
+        other_engine.id = "macos-arm64-mps-another".into();
         let planned = engine_source_for(std::env::consts::OS, &mac, "mps", false);
-        assert_eq!(engine_source(&state, &mac, "mps", ID), planned);
+        assert_eq!(engine_source(&state, &mac, "mps", &release.engine), planned);
         refuse_app_archive(&state, ID);
-        assert_eq!(engine_source(&state, &mac, "mps", ID), EngineSource::Parts);
         assert_eq!(
-            engine_source(&state, &mac, "mps", "macos-arm64-mps-another"),
-            planned
+            engine_source(&state, &mac, "mps", &release.engine),
+            EngineSource::Parts
         );
+        assert_eq!(engine_source(&state, &mac, "mps", &other_engine), planned);
     }
 
     /// Every file of an update lands in one folder, the app archive among them: a feed that
@@ -3756,7 +3763,11 @@ mod engine_from_app_archive {
         let mut renamed = Vec::new();
         for name in [
             APPLICATION.to_owned(),
+            APPLICATION.to_uppercase(),
+            "DELTA-CACHE".to_owned(),
+            "list.tmp".to_owned(),
             release.engine.manifest.name.clone(),
+            release.engine.manifest.name.to_uppercase(),
             release.engine.parts[0].name.clone(),
         ] {
             let mut engine = release.engine.clone();
@@ -3788,8 +3799,13 @@ mod engine_from_app_archive {
         assert_eq!(status.stage, "available");
         let parts: u64 = release.engine.downloads().map(|file| file.size).sum();
         assert_eq!(status.size, 1000 + parts);
-        assert_eq!(engine_source(&state, &mac, "mps", ID), EngineSource::Parts);
-        let other = engine_source(&state, &mac, "mps", "macos-arm64-mps-another");
+        assert_eq!(
+            engine_source(&state, &mac, "mps", &release.engine),
+            EngineSource::Parts
+        );
+        let mut other_engine = release.engine.clone();
+        other_engine.id = "macos-arm64-mps-another".into();
+        let other = engine_source(&state, &mac, "mps", &other_engine);
         assert_eq!(
             other,
             engine_source_for(std::env::consts::OS, &mac, "mps", false)
@@ -4040,17 +4056,41 @@ mod engine_from_app_archive {
             fault::arm(None);
             assert!(crashed.is_err(), "{index}");
             assert_untouched(&next_root, &format!("crash at {index}"));
-            for entry in fs::read_dir(next_root.join("engines")).unwrap() {
-                let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-                assert!(
-                    name == "macos-arm64-mps-installed"
-                        || name
-                            .strip_prefix(".import-")
-                            .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()),
-                    "{index}: {name}"
-                );
-            }
+            crate::engine_manager::remove_abandoned_engine_staging(&next_root);
+            let remaining: Vec<String> = fs::read_dir(next_root.join("engines"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            assert_eq!(
+                remaining,
+                vec!["macos-arm64-mps-installed".to_owned()],
+                "{index}: staging folder was not swept by startup recovery"
+            );
         }
+
+        // Previous active-engine journal restores both `Selected` and `Absent` after a crash
+        // between switching `active-engine.txt` and completing the app swap.
+        let (_root, next_root, _) = profile_with_engine();
+        record_previous_active_engine(
+            &next_root,
+            "1.2.3-beta",
+            ID,
+            PreviousEngineState::Selected("macos-arm64-mps-installed".into()),
+        )
+        .unwrap();
+        fs::write(next_root.join("active-engine.txt"), ID).unwrap();
+        recover_previous_active_engine(&next_root, "0.6.4-beta");
+        assert_eq!(
+            fs::read_to_string(next_root.join("active-engine.txt")).unwrap(),
+            "macos-arm64-mps-installed"
+        );
+        assert!(!next_root.join(PREVIOUS_ACTIVE_ENGINE_JOURNAL).exists());
+
+        record_previous_active_engine(&next_root, "1.2.3-beta", ID, PreviousEngineState::Absent)
+            .unwrap();
+        fs::write(next_root.join("active-engine.txt"), ID).unwrap();
+        recover_previous_active_engine(&next_root, "0.6.4-beta");
+        assert!(!next_root.join("active-engine.txt").exists());
     }
 
     /// Serve `files` on the loopback interface until dropped, and record every request.
@@ -4170,6 +4210,8 @@ mod engine_from_app_archive {
             &release.application,
             &directory,
             &mac_config(&feed.base),
+            &[],
+            1024,
             &AtomicBool::new(false),
             &mut |bytes| counted += bytes,
             |error| {

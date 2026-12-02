@@ -317,6 +317,33 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
             f"{target['id']}: the engine payload is not the one the installed package was "
             "tested with"
         )
+    chunks_path: Path | None = None
+    chunks_digest: tuple[str, int] | None = None
+    chunk_packs: list[Path] = []
+    candidate_chunks = directory / files["engine_chunks"]
+    if candidate_chunks.exists():
+        chunks_path = _regular(candidate_chunks)
+        chunks_digest = _sha256([chunks_path])
+        pack_prefix = files["engine_chunks_pack_prefix"]
+        chunk_packs = sorted(
+            _regular(path)
+            for path in directory.iterdir()
+            if path.name.startswith(pack_prefix) and not path.name.endswith((".sig", ".sha256"))
+        )
+        if not chunk_packs:
+            raise ValueError(
+                f"{target['id']}: {chunks_path.name} is present without any {pack_prefix}* packs"
+            )
+        for index, pack in enumerate(chunk_packs, start=1):
+            expected_pack = f"{pack_prefix}{index:04d}"
+            if pack.name != expected_pack:
+                raise ValueError(
+                    f"{target['id']}: expected chunk pack {expected_pack}, got {pack.name}"
+                )
+            pack_size = pack.stat().st_size
+            if pack_size <= 0 or pack_size >= 2 * 1024**3:
+                raise ValueError(f"{target['id']}: chunk pack {pack.name} size out of bounds")
+        _verify_chunk_store_cli(chunks_path, files_path, directory)
     return {
         "target": target,
         "directory": directory,
@@ -332,7 +359,53 @@ def _check_target(downloads: Path, target: dict, release_version: str, commit: s
         "update_digest": (hashlib.sha256(update_bytes).hexdigest(), len(update_bytes)),
         "files_path": files_path,
         "files_digest": (hashlib.sha256(files_bytes).hexdigest(), len(files_bytes)),
+        "chunks_path": chunks_path,
+        "chunks_digest": chunks_digest,
+        "chunk_packs": chunk_packs,
     }
+
+
+def _find_engine_chunks_binary() -> Path | None:
+    env_bin = os.environ.get("LOCALSR_ENGINE_CHUNKS_BIN")
+    if env_bin:
+        candidate = Path(env_bin)
+        if candidate.is_file():
+            return candidate
+    suffix = ".exe" if os.name == "nt" else ""
+    for profile in ("release", "debug"):
+        candidate = ROOT / "desktop/src-tauri/target" / profile / f"engine-chunks{suffix}"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _verify_chunk_store_cli(chunks_path: Path, files_path: Path, packs_dir: Path) -> None:
+    binary = _find_engine_chunks_binary()
+    if binary is None:
+        if os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
+            raise ValueError(
+                f"engine-chunks binary is required to verify {chunks_path.name} but was not found"
+            )
+        return
+    result = subprocess.run(
+        [
+            str(binary),
+            "verify",
+            "--index",
+            str(chunks_path),
+            "--engine-files",
+            str(files_path),
+            "--packs-dir",
+            str(packs_dir),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(f"engine-chunks verify failed for {chunks_path.name}: {detail}")
 
 
 def _snapshot(sources: list[Path], destination: Path, expected: tuple[str, int]) -> None:
@@ -490,6 +563,19 @@ def platform_entries(
             file_list = download(
                 item["files_path"].name, item["files_digest"], sign_copy(files_copy, directory)
             )
+            chunks_entry: dict[str, object] | None = None
+            packs_entries: list[dict[str, str]] = []
+            if item.get("chunks_path") is not None and item.get("chunks_digest") is not None:
+                chunks_src = item["chunks_path"]
+                chunks_copy = workspace / chunks_src.name
+                _snapshot([chunks_src], chunks_copy, item["chunks_digest"])
+                chunks_entry = download(
+                    chunks_src.name, item["chunks_digest"], sign_copy(chunks_copy, directory)
+                )
+                packs_entries = [
+                    {"name": pack.name, "url": f"{host}/{pack.name}"}
+                    for pack in item.get("chunk_packs", [])
+                ]
             identity = engine_id(target, commit)
             engine_unpacked = item["manifest"]["unpacked_bytes"]
             # Room to install: the package itself (an NSIS installer unpacks its bundled
@@ -508,7 +594,7 @@ def platform_entries(
             }
             if parts:
                 contract["parts"] = parts
-            contract["engine"] = {
+            engine_block: dict[str, object] = {
                 "id": identity,
                 "manifest": engine_files[0],
                 "parts": engine_files[1:],
@@ -516,6 +602,10 @@ def platform_entries(
                 # the list's own signature and the identity it states authenticate it.
                 "files": file_list,
             }
+            if chunks_entry is not None and packs_entries:
+                engine_block["chunks"] = chunks_entry
+                engine_block["packs"] = packs_entries
+            contract["engine"] = engine_block
             key = expected_update_identity(target, commit)["target"]
             _sign_statement(contract, release_version, key, workspace, sign)
             entries[key] = {

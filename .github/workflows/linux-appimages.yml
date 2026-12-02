@@ -225,6 +225,17 @@ jobs:
           # with it.
           python "$GITHUB_WORKSPACE/scripts/prepare_engine_payload.py" --target "${{ matrix.id }}" \
             --output /mnt/lsr/out --engine "$GITHUB_WORKSPACE/build/tauri-preview/worker-dist/engine"
+          # Content-defined engine chunk store (step 1 of docs/design/delta-updates.md).
+          STEM="${NAME%.AppImage}"
+          cargo build --manifest-path "$GITHUB_WORKSPACE/desktop/src-tauri/Cargo.toml" --release --bin engine-chunks
+          "$CARGO_TARGET_DIR/release/engine-chunks" build \
+            --engine-dir "$GITHUB_WORKSPACE/build/tauri-preview/worker-dist/engine" \
+            --engine-files "/mnt/lsr/out/$STEM.engine-files.json" \
+            --out-dir /mnt/lsr/out --stem "$STEM" > "/mnt/lsr/out/$STEM.engine-chunks.report.json"
+          "$CARGO_TARGET_DIR/release/engine-chunks" verify \
+            --index "/mnt/lsr/out/$STEM.engine-chunks.json.zst" \
+            --engine-files "/mnt/lsr/out/$STEM.engine-files.json" \
+            --packs-dir /mnt/lsr/out
           ls -la /mnt/lsr/out
           df -h / /mnt
 
@@ -343,6 +354,7 @@ jobs:
             assets/*-portable.zip assets/*-portable.zip.sha256 \
             assets/*.deb assets/*.deb.sha256 \
             assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
+            assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
             assets/*-source-and-notices.tar.gz)
           test "${#files[@]}" -gt 0
           gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber

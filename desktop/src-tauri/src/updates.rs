@@ -92,6 +92,9 @@ impl UpdateConfig {
     pub(crate) fn enabled(&self) -> bool {
         !self.public_key.is_empty() && !self.backend.is_empty() && !self.engine_id.is_empty()
     }
+    pub(crate) fn allow_loopback_http(&self) -> bool {
+        cfg!(any(debug_assertions, test)) && self.feed.starts_with("http://127.0.0.1:")
+    }
 }
 
 /// The feed's platform key, `<os>-<arch>-<backend>-<kind>`, with "darwin" for macOS:
@@ -176,14 +179,26 @@ pub struct EngineUpdate {
     /// signature and the engine identity it states bind it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<DownloadFile>,
+    /// Optional signed, zstd-compressed FastCDC chunk index (step 1 of
+    /// `docs/design/delta-updates.md`). Not part of `ReleaseStatement`; bound by its own
+    /// minisign signature and by `file_list_sha256` to `files`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chunks: Option<DownloadFile>,
+    /// Pack file URLs matching `ChunkIndex.packs` by filename for HTTP Range delta downloads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs: Vec<crate::engine_chunks::PackUrl>,
 }
 
 impl EngineUpdate {
-    /// Every file of the package, the file list included.
+    /// Every file of the package, the file list included (excluding optional delta chunks).
     pub(crate) fn downloads(&self) -> impl Iterator<Item = &DownloadFile> {
         std::iter::once(&self.manifest)
             .chain(&self.parts)
             .chain(self.files.as_ref())
+    }
+
+    pub(crate) fn has_delta_store(&self) -> bool {
+        self.files.is_some() && self.chunks.is_some() && !self.packs.is_empty()
     }
 
     pub(crate) fn file_list(&self) -> AppResult<&DownloadFile> {
@@ -300,6 +315,9 @@ pub struct UpdateControl {
     /// Engine ids whose engine could not be taken from the app archive in this session: their
     /// updates download the engine package instead (`engine_source_for`).
     app_archive_refused: std::sync::Mutex<HashSet<String>>,
+    /// Engine ids whose delta chunk store failed in this session: their updates fall back to
+    /// the full engine parts without looping.
+    delta_refused: std::sync::Mutex<HashSet<String>>,
 }
 pub(crate) struct Busy<'a>(&'a AtomicBool);
 impl Drop for Busy<'_> {
@@ -379,6 +397,9 @@ pub(crate) fn validate_contract_for_backend(
     }
     if !contract.parts.is_empty() {
         let mut names = std::collections::HashSet::new();
+        names.insert(crate::engine_chunks::filesystem_component_key(
+            APPLICATION_FILE,
+        ));
         let total = contract
             .parts
             .iter()
@@ -388,23 +409,45 @@ pub(crate) fn validate_contract_for_backend(
             || contract.parts.iter().any(|part| {
                 part.size == 0
                     || part.size >= 2 * 1024u64.pow(3)
-                    || part.name == APPLICATION_FILE
-                    || !safe_file_name(&part.name)
-                    || !names.insert(part.name.as_str())
+                    || !safe_download_name(&part.name)
+                    || !names.insert(crate::engine_chunks::filesystem_component_key(&part.name))
             })
         {
             return Err(invalid("Invalid split application package"));
         }
     }
     if let Some(engine) = &contract.engine {
-        // Every downloaded file lands in one folder: the names must not collide with the
-        // application package, its parts or a partial download.
-        let mut names: std::collections::HashSet<&str> = contract
+        // Every downloaded file lands in one folder: compare names by filesystem-equivalent
+        // key (case + Unicode NFD) so no feed name can overwrite `application.update` or
+        // collide with reserved staging folders/suffixes on case-insensitive volumes.
+        let mut names: std::collections::HashSet<String> = contract
             .parts
             .iter()
-            .map(|part| part.name.as_str())
-            .chain([APPLICATION_FILE])
+            .map(|part| crate::engine_chunks::filesystem_component_key(&part.name))
+            .chain(
+                [
+                    APPLICATION_FILE,
+                    "application.verified",
+                    "unpacked",
+                    "engine-cache",
+                    "delta-cache",
+                    "delta-build",
+                ]
+                .into_iter()
+                .map(crate::engine_chunks::filesystem_component_key),
+            )
             .collect();
+        let all_engine_files = engine.downloads().chain(engine.chunks.as_ref());
+        let invalid_chunks = engine.chunks.as_ref().is_some_and(|chunks| {
+            chunks.size == 0 || chunks.size > crate::engine_chunks::MAX_INDEX_COMPRESSED as u64
+        });
+        let mut pack_names = std::collections::HashSet::new();
+        let invalid_packs = engine.packs.len() > crate::engine_chunks::MAX_PACKS
+            || engine.packs.iter().any(|pack| {
+                !safe_download_name(&pack.name)
+                    || !pack_names
+                        .insert(crate::engine_chunks::filesystem_component_key(&pack.name))
+            });
         if engine.parts.len() > 64
             || engine.manifest.size == 0
             || engine.manifest.size > 1024 * 1024
@@ -412,11 +455,11 @@ pub(crate) fn validate_contract_for_backend(
                 .files
                 .as_ref()
                 .is_some_and(|files| files.size == 0 || files.size > 32 * 1024 * 1024)
-            || engine.downloads().any(|file| {
-                !safe_file_name(&file.name)
-                    || file.name.ends_with(".partial")
-                    || file.name.ends_with(".part")
-                    || !names.insert(file.name.as_str())
+            || invalid_chunks
+            || invalid_packs
+            || all_engine_files.into_iter().any(|file| {
+                !safe_download_name(&file.name)
+                    || !names.insert(crate::engine_chunks::filesystem_component_key(&file.name))
             })
             || engine
                 .parts
@@ -815,8 +858,7 @@ pub async fn check_update(
                         )
                     })
                     .map_or(0, |e| {
-                        let source =
-                            engine_source(&state, &config, &resolved_engine.backend, &e.id);
+                        let source = engine_source(&state, &config, &resolved_engine.backend, e);
                         engine_downloads(e, source)
                             .iter()
                             .map(|file| file.size)
@@ -1309,7 +1351,7 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
         engine_needs_package_for(&state.paths.next_root, &config, &engine.id, &engine_backend)
     });
     let engine_source = engine_package.as_ref().map(|engine| {
-        let source = engine_source(&state, &config, &engine_backend, &engine.id);
+        let source = engine_source(&state, &config, &engine_backend, engine);
         (engine, source)
     });
     // Files an earlier attempt left complete are on the disk already: the free space
@@ -1330,7 +1372,7 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
     status.stage = "downloading".into();
     status.downloaded = 0;
     publish(&state, &app, &mut status);
-    // The parts, if the engine in the app archive cannot be used after all.
+    // The parts, if the engine in the app archive or delta chunk store cannot be used after all.
     let parts_size: u64 = engine_package
         .iter()
         .flat_map(|engine| &engine.parts)
@@ -1339,6 +1381,15 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
     let parts_present = already_downloaded(
         &directory,
         engine_package.iter().flat_map(|engine| &engine.parts),
+    );
+    let bundled_engine_dir = lock(&state.bundled_engine_path).ok().and_then(|p| {
+        p.as_ref()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+    });
+    let local_sources = collect_local_engine_sources(
+        &state.paths.next_root,
+        &config,
+        bundled_engine_dir.as_deref(),
     );
     let status = std::sync::Mutex::new(status);
     let result = async {
@@ -1364,10 +1415,16 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
                 &file,
                 &directory,
                 &config,
+                &local_sources,
+                engine_unpacked_size,
                 &state.updates.cancel,
                 &mut progress,
                 |_| {
-                    refuse_app_archive(&state, &engine.id);
+                    match source {
+                        EngineSource::AppArchive => refuse_app_archive(&state, &engine.id),
+                        EngineSource::DeltaChunks => refuse_delta_chunks(&state, &engine.id),
+                        EngineSource::Parts => {}
+                    }
                     if let Ok(mut status) = status.lock() {
                         status.size += parts_size;
                         publish(&state, &app, &mut status);
@@ -1488,6 +1545,15 @@ pub(crate) fn require_space(available: u64, needed: u64) -> AppResult<()> {
     }
     Ok(())
 }
+fn safe_download_name(name: &str) -> bool {
+    let lower = crate::engine_chunks::filesystem_component_key(name);
+    safe_file_name(name)
+        && !lower.ends_with(".partial")
+        && !lower.ends_with(".part")
+        && !lower.ends_with(".tmp")
+        && !lower.ends_with(".cache")
+}
+
 pub(crate) fn safe_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -2651,6 +2717,7 @@ fn start_engine_candidates(
     if crate::distribution::managed_by_store() {
         return (Vec::new(), None, None);
     }
+    recover_previous_active_engine(&paths.next_root, env!("CARGO_PKG_VERSION"));
     let active = fs::read_to_string(paths.next_root.join("active-engine.txt"))
         .ok()
         .map(|raw| raw.trim().to_owned());
@@ -2925,23 +2992,49 @@ pub(crate) enum EngineSource {
     /// The engine inside the app archive the update downloads anyway: the Mac, whose app
     /// carries the engine of its own backend (docs/design/delta-updates.md, step 0).
     AppArchive,
+    /// Content-defined FastCDC chunk store: downloads only missing chunks over HTTP Range
+    /// requests and reuses unchanged files/chunks from local installed engines (step 1).
+    DeltaChunks,
 }
 
-/// A Mac update that brings the engine of the app's own backend takes it from the app
-/// archive, unless that failed for this engine id in this session. Everything else, and the
-/// Windows and Linux editions in every case, downloads the parts as before.
+/// Choose where an update takes a changed engine from:
+/// - macOS native same-backend uses the signed app archive (step 0) unless refused.
+/// - Any edition whose feed entry supplies a signed chunk index and packs uses `DeltaChunks`
+///   (step 1) unless refused for this session.
+/// - Everything else falls back to full `Parts`.
+#[cfg(test)]
 pub(crate) fn engine_source_for(
     os: &str,
     config: &UpdateConfig,
     engine_backend: &str,
-    refused: bool,
+    app_archive_refused: bool,
+) -> EngineSource {
+    engine_source_with_delta(
+        os,
+        config,
+        engine_backend,
+        app_archive_refused,
+        false,
+        false,
+    )
+}
+
+pub(crate) fn engine_source_with_delta(
+    os: &str,
+    config: &UpdateConfig,
+    engine_backend: &str,
+    app_archive_refused: bool,
+    has_delta_store: bool,
+    delta_refused: bool,
 ) -> EngineSource {
     if os == "macos"
         && config.kind == "native"
         && (engine_backend.is_empty() || engine_backend == config.backend)
-        && !refused
+        && !app_archive_refused
     {
         EngineSource::AppArchive
+    } else if has_delta_store && !delta_refused {
+        EngineSource::DeltaChunks
     } else {
         EngineSource::Parts
     }
@@ -2951,15 +3044,28 @@ fn engine_source(
     state: &AppState,
     config: &UpdateConfig,
     engine_backend: &str,
-    id: &str,
+    engine: &EngineUpdate,
 ) -> EngineSource {
-    let refused = state
+    let app_refused = state
         .updates
         .app_archive_refused
         .lock()
-        .map(|refused| refused.contains(id))
+        .map(|refused| refused.contains(&engine.id))
         .unwrap_or(true);
-    engine_source_for(std::env::consts::OS, config, engine_backend, refused)
+    let delta_refused = state
+        .updates
+        .delta_refused
+        .lock()
+        .map(|refused| refused.contains(&engine.id))
+        .unwrap_or(true);
+    engine_source_with_delta(
+        std::env::consts::OS,
+        config,
+        engine_backend,
+        app_refused,
+        engine.has_delta_store(),
+        delta_refused,
+    )
 }
 
 /// After the engine could not be taken from the app archive, its update downloads the parts.
@@ -2969,10 +3075,86 @@ fn refuse_app_archive(state: &AppState, id: &str) {
     }
 }
 
-/// After an install found that the app archive does not hold the signed engine: nothing was
-/// published; the engine id takes the parts for the session, the staged update is dropped (the
-/// next download fetches the parts; the verified app package is kept), and `status` says an
-/// update is available again with the size of everything it then downloads.
+/// After the delta chunk store failed for this engine id, fall back to full parts for the session.
+fn refuse_delta_chunks(state: &AppState, id: &str) {
+    if let Ok(mut refused) = state.updates.delta_refused.lock() {
+        refused.insert(id.to_owned());
+    }
+}
+
+/// Collect read-only local engine directories in priority order (active engine first, then
+/// other installed engines, then bundled engine) for delta chunk reuse.
+pub(crate) fn collect_local_engine_sources(
+    next_root: &Path,
+    config: &UpdateConfig,
+    bundled_engine_dir: Option<&Path>,
+) -> Vec<crate::engine_chunks::LocalSource> {
+    let mut sources = Vec::new();
+    let mut seen_dirs = HashSet::new();
+    let engines_root = next_root.join("engines");
+    let active_id = fs::read_to_string(next_root.join("active-engine.txt"))
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| safe_id(s));
+
+    let mut ids: Vec<String> = Vec::new();
+    if let Some(id) = active_id {
+        ids.push(id);
+    }
+    if let Ok(entries) = fs::read_dir(&engines_root) {
+        let mut others: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .filter(|name| safe_id(name) && !ids.contains(name))
+            .collect();
+        others.sort();
+        others.reverse();
+        ids.extend(others);
+    }
+    for id in ids {
+        let root = engines_root.join(&id);
+        let engine_dir = root.join("engine");
+        if !engine_dir.is_dir() || !seen_dirs.insert(engine_dir.clone()) {
+            continue;
+        }
+        let signed_list = match crate::engine_files::installed(
+            &root,
+            &id,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            &config.public_key,
+        ) {
+            crate::engine_files::Installed::Signed(list) => Some(*list),
+            _ => None,
+        };
+        sources.push(crate::engine_chunks::LocalSource {
+            engine_dir,
+            signed_list,
+        });
+    }
+    if let Some(bundled) = bundled_engine_dir {
+        if bundled.is_dir() && seen_dirs.insert(bundled.to_path_buf()) {
+            sources.push(crate::engine_chunks::LocalSource {
+                engine_dir: bundled.to_path_buf(),
+                signed_list: None,
+            });
+        }
+    }
+    sources
+}
+
+pub(crate) fn delta_cache_dir(directory: &Path, engine_id: &str) -> PathBuf {
+    directory.join("delta-cache").join(engine_id)
+}
+
+pub(crate) fn delta_build_engine_dir(directory: &Path, engine_id: &str) -> PathBuf {
+    directory.join("delta-build").join(engine_id).join("engine")
+}
+
+/// After an install found that the app archive or delta build does not hold the signed engine:
+/// nothing was published; the engine id takes the parts for the session, the staged update is
+/// dropped (the next download fetches the parts; the verified app package is kept), and
+/// `status` says an update is available again with the size of everything it then downloads.
 fn fall_back_to_engine_package(
     state: &AppState,
     engine_id: &str,
@@ -2981,6 +3163,7 @@ fn fall_back_to_engine_package(
     status: &mut UpdateStatus,
 ) -> AppResult<()> {
     refuse_app_archive(state, engine_id);
+    refuse_delta_chunks(state, engine_id);
     *lock(&state.updates.staged)? = None;
     status.size =
         app_size + engine.map_or(0, |engine| engine.downloads().map(|file| file.size).sum());
@@ -2989,21 +3172,25 @@ fn fall_back_to_engine_package(
 }
 
 /// The files an update downloads for a changed engine: from the app archive only the
-/// manifest and the signed file list, which vouch for the engine read from it.
+/// manifest and the signed file list; for delta chunks, manifest + list + signed chunk index
+/// (missing pack ranges are streamed separately).
 pub(crate) fn engine_downloads(engine: &EngineUpdate, source: EngineSource) -> Vec<&DownloadFile> {
     match source {
         EngineSource::Parts => engine.downloads().collect(),
         EngineSource::AppArchive => std::iter::once(&engine.manifest)
             .chain(engine.files.as_ref())
             .collect(),
+        EngineSource::DeltaChunks => std::iter::once(&engine.manifest)
+            .chain(engine.files.as_ref())
+            .chain(engine.chunks.as_ref())
+            .collect(),
     }
 }
 
-/// Download what a changed engine needs, after the app package. From the app archive: the
-/// manifest and the list, then a check that the archive's engine is the listed one
-/// (app_archive_engine::check). If that check fails, `before_parts` is told why (it records
-/// the refusal and checks the room for the parts) and the parts are downloaded as before.
-/// Returns where the install takes the engine from.
+/// Download what a changed engine needs, after the app package. Supports `AppArchive` (step 0),
+/// `DeltaChunks` (step 1), and full `Parts` fallback. If `AppArchive` or `DeltaChunks` fails
+/// for any non-cancellation reason, `before_parts` is called and full `engine.parts` are
+/// downloaded cleanly.
 #[allow(clippy::too_many_arguments)]
 async fn download_engine(
     engine: &EngineUpdate,
@@ -3011,6 +3198,8 @@ async fn download_engine(
     application: &DownloadFile,
     directory: &Path,
     config: &UpdateConfig,
+    local_sources: &[crate::engine_chunks::LocalSource],
+    unpacked_bytes: u64,
     cancel: &AtomicBool,
     progress: &mut impl FnMut(u64),
     before_parts: impl FnOnce(&AppError) -> AppResult<()>,
@@ -3060,6 +3249,83 @@ async fn download_engine(
         // The manifest and the list are here already.
         for part in &engine.parts {
             download_file(part, directory, config, cancel, progress).await?;
+        }
+        return Ok(EngineSource::Parts);
+    }
+    if source == EngineSource::DeltaChunks {
+        let delta_attempt: AppResult<()> = async {
+            let chunks_file = engine
+                .chunks
+                .as_ref()
+                .ok_or_else(|| invalid("Engine update has no chunk index"))?;
+            for file in engine_downloads(engine, source) {
+                download_file(file, directory, config, cancel, progress).await?;
+            }
+            let (_, _, list) = verified_engine_list(
+                directory,
+                engine,
+                &config.public_key,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            )?;
+            let index_bytes = read_verified(
+                &directory.join(&chunks_file.name),
+                chunks_file,
+                &config.public_key,
+            )?;
+            let stop = Arc::new(AtomicBool::new(false));
+            let progress_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let progress_writer = progress_bytes.clone();
+            let cache_dir = delta_cache_dir(directory, &engine.id);
+            let build_dir = delta_build_engine_dir(directory, &engine.id);
+            let allow_loopback = config.allow_loopback_http();
+            let mut fut = Box::pin(crate::engine_chunks::download_and_build_delta_engine(
+                &index_bytes,
+                &list,
+                &engine.packs,
+                local_sources,
+                &cache_dir,
+                &build_dir,
+                unpacked_bytes,
+                allow_loopback,
+                stop.clone(),
+                Arc::new(move |n| {
+                    progress_writer.fetch_add(n, Ordering::SeqCst);
+                }),
+            ));
+            let outcome = loop {
+                if cancel.load(Ordering::SeqCst) {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                let flushed = progress_bytes.swap(0, Ordering::SeqCst);
+                if flushed > 0 {
+                    progress(flushed);
+                }
+                match tokio::time::timeout(Duration::from_millis(200), &mut fut).await {
+                    Err(_) => continue,
+                    Ok(res) => break res,
+                }
+            };
+            let flushed = progress_bytes.swap(0, Ordering::SeqCst);
+            if flushed > 0 {
+                progress(flushed);
+            }
+            outcome.map(|_| ())
+        }
+        .await;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(invalid("Update download cancelled"));
+        }
+        let Err(error) = delta_attempt else {
+            return Ok(EngineSource::DeltaChunks);
+        };
+        eprintln!(
+            "LocalSR: delta engine download failed ({error}); falling back to full engine parts"
+        );
+        before_parts(&error)?;
+        // Manifest and list are already downloaded if reached; `download_file` reuses verified files.
+        for file in engine.downloads() {
+            download_file(file, directory, config, cancel, progress).await?;
         }
         return Ok(EngineSource::Parts);
     }
@@ -3557,6 +3823,12 @@ pub(crate) enum EngineFrom<'a> {
         bytes: &'a [u8],
         refused: &'a std::cell::Cell<bool>,
     },
+    /// A pre-assembled delta build directory (`delta-build/<id>/engine`) adopted and re-hashed
+    /// file by file against the verified signed `EngineFileList`.
+    DeltaBuild {
+        build_dir: &'a Path,
+        refused: &'a std::cell::Cell<bool>,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3648,6 +3920,39 @@ fn prepare_update_engine_for(
             }
             staged?
         }
+        EngineFrom::DeltaBuild { build_dir, refused } => {
+            let (adopt_ran, handshake_ran) =
+                (std::cell::Cell::new(false), std::cell::Cell::new(false));
+            let staged = stage_engine_with(
+                next_root,
+                engine_id,
+                |staged| {
+                    adopt_ran.set(true);
+                    let (_, _, list) = verified_engine_list(
+                        directory,
+                        engine,
+                        &config.public_key,
+                        host.0,
+                        host.1,
+                    )?;
+                    let files = crate::engine_chunks::adopt_built_engine(build_dir, staged, &list)?;
+                    Ok((files, list))
+                },
+                |executable| {
+                    handshake_ran.set(true);
+                    handshake(executable)
+                },
+            );
+            if let Err(error) = &staged {
+                if adopt_ran.get()
+                    && !handshake_ran.get()
+                    && crate::app_archive_engine::is_mismatch(error)
+                {
+                    refused.set(true);
+                }
+            }
+            staged?
+        }
     };
     stop_before_publish()?;
     let meta = installed_meta(&staged.files);
@@ -3705,10 +4010,15 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
     status.stage = "installing".into();
     status.message = "Backing up data and preparing the verified update…".into();
     publish(state, app, &mut status);
-    // A Mac update takes a changed engine from the app archive (app_archive_engine.rs): the
-    // archive is read and verified once, here, and these bytes also go to the Tauri updater.
+    // A Mac update takes a changed engine from the app archive (app_archive_engine.rs);
+    // editions with a chunk store adopt their verified delta build (`delta-build/<id>/engine`).
+    let chosen_source = checked
+        .engine_package
+        .as_ref()
+        .map(|engine| engine_source(state, config, &checked.engine_backend, engine))
+        .unwrap_or(EngineSource::Parts);
     let verified_package = verified_app_archive(
-        engine_source(state, config, &checked.engine_backend, &checked.engine_id),
+        chosen_source,
         checked.engine_package.is_some()
             && engine_needs_package_for(
                 &state.paths.next_root,
@@ -3721,11 +4031,18 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         &config.public_key,
     )?;
     let archive_refused = std::cell::Cell::new(false);
+    let delta_build_dir = delta_build_engine_dir(&directory, &checked.engine_id);
     let from = match &verified_package {
         Some(bytes) => EngineFrom::AppArchive {
             bytes,
             refused: &archive_refused,
         },
+        None if chosen_source == EngineSource::DeltaChunks && delta_build_dir.is_dir() => {
+            EngineFrom::DeltaBuild {
+                build_dir: &delta_build_dir,
+                refused: &archive_refused,
+            }
+        }
         None => EngineFrom::Parts,
     };
     let engine_files = lock(&state.worker.engine_files)?;
@@ -3800,6 +4117,7 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
     };
     let active_file = state.paths.next_root.join("active-engine.txt");
     let previous_engine = fs::read(&active_file).ok();
+    let previous_journal = state.paths.next_root.join(PREVIOUS_ACTIVE_ENGINE_JOURNAL);
     let result = (|| -> AppResult<()> {
         worker::shutdown(state);
         let start = std::time::Instant::now();
@@ -3813,6 +4131,18 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         }
         lock(&state.database)?.close_for_update()?;
         if checked.engine_id != config.engine_id || checked.engine_backend != config.backend {
+            let prior_state = previous_engine
+                .as_deref()
+                .and_then(|raw| std::str::from_utf8(raw).ok())
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .map_or(PreviousEngineState::Absent, PreviousEngineState::Selected);
+            record_previous_active_engine(
+                &state.paths.next_root,
+                &checked.update.version,
+                &checked.engine_id,
+                prior_state,
+            )?;
             update_storage::write_atomic(&active_file, checked.engine_id.as_bytes())?;
         }
         if config.kind == "portable" && cfg!(target_os = "linux") {
@@ -3867,6 +4197,7 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         if let Err(restore) = restored_engine {
             eprintln!("LocalSR: could not restore the active engine: {restore}");
         }
+        let _ = fs::remove_file(&previous_journal);
         drop(engine_files);
         if let Err(resume) = resume_after_failed_install(
             state,
@@ -4016,6 +4347,77 @@ fn install_package(
 
 const SWAP_JOURNAL: &str = "swap-journal.json";
 const PENDING_INSTALL: &str = "update-pending.json";
+const PREVIOUS_ACTIVE_ENGINE_JOURNAL: &str = "previous-active-engine.json";
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "state", content = "engine_id", rename_all = "snake_case")]
+pub(crate) enum PreviousEngineState {
+    Absent,
+    Selected(String),
+}
+
+#[derive(Deserialize, Serialize)]
+struct PreviousActiveEngineJournal {
+    target_version: String,
+    target_engine_id: String,
+    previous: PreviousEngineState,
+}
+
+fn record_previous_active_engine(
+    next_root: &Path,
+    target_version: &str,
+    target_engine_id: &str,
+    previous: PreviousEngineState,
+) -> AppResult<()> {
+    let journal = PreviousActiveEngineJournal {
+        target_version: target_version.to_owned(),
+        target_engine_id: target_engine_id.to_owned(),
+        previous,
+    };
+    update_storage::write_atomic(
+        &next_root.join(PREVIOUS_ACTIVE_ENGINE_JOURNAL),
+        &serde_json::to_vec(&journal)?,
+    )
+}
+
+/// If a crash occurred after `active-engine.txt` switched to a new engine and before the app
+/// swap completed, restore the previous engine selection when the old app starts again; if the
+/// target version is running, discard the journal.
+pub(crate) fn recover_previous_active_engine(next_root: &Path, running_version: &str) {
+    let journal_path = next_root.join(PREVIOUS_ACTIVE_ENGINE_JOURNAL);
+    update_storage::remove_stale_temporaries(&journal_path);
+    let Ok(bytes) = fs::read(&journal_path) else {
+        return;
+    };
+    let Ok(journal) = serde_json::from_slice::<PreviousActiveEngineJournal>(&bytes) else {
+        return;
+    };
+    if journal.target_version == running_version {
+        let _ = fs::remove_file(&journal_path);
+        return;
+    }
+    let active_file = next_root.join("active-engine.txt");
+    let current = fs::read_to_string(&active_file)
+        .ok()
+        .map(|s| s.trim().to_owned());
+    if current.as_deref() == Some(journal.target_engine_id.as_str()) {
+        let restored = match journal.previous {
+            PreviousEngineState::Selected(id) => {
+                update_storage::write_atomic(&active_file, id.as_bytes()).is_ok()
+            }
+            PreviousEngineState::Absent => match fs::remove_file(&active_file) {
+                Ok(()) => true,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            },
+        };
+        if restored {
+            let _ = fs::remove_file(&journal_path);
+        }
+    } else {
+        let _ = fs::remove_file(&journal_path);
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 struct PendingInstall {

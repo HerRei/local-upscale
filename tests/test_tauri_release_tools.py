@@ -223,6 +223,8 @@ def test_updater_file_names_follow_the_published_package_names() -> None:
         "engine_manifest": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-payload.json",
         "engine_update_manifest": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-update.json",
         "engine_files": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-files.json",
+        "engine_chunks": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-chunks.json.zst",
+        "engine_chunks_pack_prefix": "LocalSR-v1.2.3-beta-Windows-CUDA-x86_64.engine-chunks.pack-",
         "payload_backend": "CUDA",
         "worker": "localsr-worker.exe",
         # Not an updater file: a portable copy only reports new versions.
@@ -423,11 +425,23 @@ def test_the_feed_check_reads_the_mac_app_archives_engine_as_the_app_does(tmp_pa
         info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/../engine/x")
         tar.addfile(info, io.BytesIO(b""))
 
+    def parent_dir_case_alias(tar: tarfile.TarFile) -> None:
+        info = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/LIB/other.bin")
+        tar.addfile(info, io.BytesIO(b""))
+
+    def unicode_nfd_alias(tar: tarfile.TarFile) -> None:
+        nfc = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/lib/caf\u00e9.bin")
+        tar.addfile(nfc, io.BytesIO(b"a"))
+        nfd = tarfile.TarInfo("LocalSR.app/Contents/Resources/engine/lib/cafe\u0301.bin")
+        tar.addfile(nfd, io.BytesIO(b"b"))
+
     for add, message in [
         (hard_link, "link or special file"),
         (second_bundle, "more than one bundle"),
         (twice, "twice"),
         (climbing, "unsafe path"),
+        (parent_dir_case_alias, "conflicting directory spellings"),
+        (unicode_nfd_alias, "twice"),
     ]:
         with pytest.raises(ValueError, match=message):
             verify_prepared.app_archive_engine(written(add))
@@ -2062,3 +2076,96 @@ def test_upgrade_check_orders_releases_like_semver() -> None:
     assert not upgrade_check._older("v0.5.2-beta", "0.5.2-beta")
     assert upgrade_check._older("v0.5.2-beta", "0.5.2")
     assert not upgrade_check._older("v0.6.0", "0.6.0-beta")
+
+
+def test_app_archive_engine_rejects_excess_trailing_data(tmp_path: Path) -> None:
+    import gzip
+
+    engine = fake_engine(tmp_path / "engine", "localsr-worker")
+    tar_buf = io.BytesIO()
+    with tarfile.open(fileobj=tar_buf, mode="w") as tar:
+        tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
+    archive = tmp_path / "trailing.app.tar.gz"
+    with gzip.open(archive, "wb") as gz:
+        gz.write(tar_buf.getvalue())
+        gz.write(b"\0" * (1024 * 1024 + 512))
+    with pytest.raises(ValueError, match="excess data"):
+        verify_prepared.app_archive_engine(archive)
+
+
+def test_platform_tool_signs_and_verifies_engine_chunk_stores(tmp_path: Path, monkeypatch) -> None:
+    downloads = platform_downloads(tmp_path)
+    feed_path = tmp_path / "beta.json"
+    mac, _ = mac_feed(tmp_path)
+    target = release_targets.target("linux-x86_64-cpu")
+    files = release_targets.update_files(target, "1.2.3-beta")
+    cpu_dir = downloads / "linux-x86_64-cpu"
+    binary = verify_prepared._find_engine_chunks_binary()
+    if binary is not None:
+        stem = files["engine_chunks"].removesuffix(".engine-chunks.json.zst")
+        subprocess.run(
+            [
+                str(binary),
+                "build",
+                "--engine-dir",
+                str(tmp_path / "linux-x86_64-cpu" / "engine"),
+                "--engine-files",
+                str(cpu_dir / files["engine_files"]),
+                "--out-dir",
+                str(cpu_dir),
+                "--stem",
+                stem,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    else:
+        (cpu_dir / files["engine_chunks"]).write_bytes(b"synthetic-zstd-index")
+        (cpu_dir / f"{files['engine_chunks_pack_prefix']}0001").write_bytes(b"pack-bytes")
+    signatures = update_signing.add_platforms(
+        downloads, feed_path, COMMIT, release_version="1.2.3-beta", sign=fake_sign
+    )
+    feed = json.loads(feed_path.read_text())
+    cpu_engine = feed["platforms"]["linux-x86_64-cpu-native"]["localsr"]["engine"]
+    assert cpu_engine["chunks"]["name"] == files["engine_chunks"]
+    assert [p["name"] for p in cpu_engine["packs"]] == [f"{files['engine_chunks_pack_prefix']}0001"]
+    assert (cpu_dir / f"{files['engine_chunks']}.sig") in signatures
+    verify_feed(feed_path, [downloads, mac])
+
+    # Missing packs alongside chunks must be rejected.
+    broken = json.loads(feed_path.read_text())
+    del broken["platforms"]["linux-x86_64-cpu-native"]["localsr"]["engine"]["packs"]
+    feed_path.write_text(json.dumps(broken))
+    with pytest.raises(ValueError, match="appear together"):
+        verify_feed(feed_path, [downloads, mac])
+
+    # Requiring the Rust verifier fails closed when the binary cannot be found.
+    feed_path.write_text(json.dumps(feed))
+    monkeypatch.setenv("LOCALSR_REQUIRE_ENGINE_CHUNKS", "1")
+    monkeypatch.setattr(verify_prepared, "_find_engine_chunks_binary", lambda: None)
+    with pytest.raises(ValueError, match="verifier binary is required"):
+        verify_feed(feed_path, [downloads, mac])
+
+
+def test_fetch_release_platforms_includes_engine_chunk_assets(tmp_path: Path) -> None:
+    fetch_platforms = load_script("fetch_release_platforms")
+    folder = tmp_path / "windows-x86_64-cuda"
+    folder.mkdir()
+    stem = "LocalSR-v0.7.0-beta-Windows-CUDA-x86_64"
+    (folder / f"{stem}.engine-files.json").write_text("{}")
+    (folder / f"{stem}.engine-chunks.report.json").write_text("{}")
+    assert fetch_platforms.package_stems(folder) == {stem}
+    assets = [
+        {"name": f"{stem}.engine-chunks.json.zst"},
+        {"name": f"{stem}.engine-chunks.json.zst.sig"},
+        {"name": f"{stem}.engine-chunks.pack-0001"},
+        {"name": f"{stem}.engine-chunks.pack-0002"},
+        {"name": "LocalSR-v0.7.0-beta-Windows-CPU-x86_64.engine-chunks.json.zst"},
+    ]
+    names = [item["name"] for item in fetch_platforms.assets_for({stem}, assets)]
+    assert names == [
+        f"{stem}.engine-chunks.json.zst",
+        f"{stem}.engine-chunks.pack-0001",
+        f"{stem}.engine-chunks.pack-0002",
+    ]

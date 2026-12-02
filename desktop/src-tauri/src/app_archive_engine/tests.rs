@@ -212,12 +212,13 @@ fn sparse_and_contiguous_entries_in_the_app_archive_engine_are_refused() {
         ),
         (
             "pax sparse",
+            // Match raw name, size, and hash so ONLY PAX sparse metadata triggers rejection.
             Entry::PaxSparse {
-                made_up: in_engine("GNUSparseFile.0/sparse.bin"),
+                made_up: in_engine("_internal/sparse.bin"),
                 real: in_engine("_internal/sparse.bin"),
                 data: b"data".to_vec(),
             },
-            "differs from its signed file list",
+            "PAX sparse tar entries are not allowed",
         ),
     ];
     for (case, entry, reason) in cases {
@@ -225,16 +226,10 @@ fn sparse_and_contiguous_entries_in_the_app_archive_engine_are_refused() {
         app.push(entry);
         let release = release(&app, &files);
         let error = check_release(&release).unwrap_err().to_string();
-        assert!(
-            error.contains(reason) || error.contains("larger than"),
-            "{case}: {error}"
-        );
+        assert!(error.contains(reason), "{case}: {error}");
         let (_directory, unpacked) = unpack_release(&release);
         let error = unpacked.err().unwrap().to_string();
-        assert!(
-            error.contains(reason) || error.contains("exceeds its manifest"),
-            "{case}: {error}"
-        );
+        assert!(error.contains(reason), "{case}: {error}");
     }
 }
 
@@ -275,27 +270,29 @@ fn the_copy_does_not_follow_a_link_planted_in_the_staging_folder() {
     assert!(new_file(&engine, "a/c/other", &mut folders).is_ok());
 }
 
-/// Two names one volume holds as one file (here the composed and decomposed forms of an
-/// accent, as APFS does) must never replace a file already copied and hashed: the copy only
-/// creates new files.
+/// Two names one volume holds as one file (composed vs decomposed accents, or parent
+/// directory case aliases such as `Data/a` vs `data/b`) are refused upfront during both
+/// list verification and archive walking.
 #[test]
 fn a_name_the_volume_holds_as_an_earlier_name_is_refused_not_replaced() {
     let composed = "_internal/caf\u{e9}.txt";
     let decomposed = "_internal/cafe\u{301}.txt";
-    let probe = tempfile::tempdir().unwrap();
-    fs::create_dir_all(probe.path().join("_internal")).unwrap();
-    fs::write(probe.path().join(composed), b"").unwrap();
-    if !probe.path().join(decomposed).exists() {
-        eprintln!("skipped: this volume keeps the two forms apart");
-        return;
-    }
     let mut files = engine_files();
     files.push((composed.into(), b"first".to_vec(), 0o644));
     files.push((decomposed.into(), b"second".to_vec(), 0o644));
-    let release = release(&app_entries(&files), &files);
-    check_release(&release).unwrap();
-    let (_directory, unpacked) = unpack_release(&release);
-    assert!(unpacked.is_err(), "the second name replaced the first");
+    let rel = release(&app_entries(&files), &files);
+    assert!(check_release(&rel).is_err());
+    let (_directory, unpacked) = unpack_release(&rel);
+    assert!(unpacked.is_err());
+
+    // Parent-directory case alias (`Data/a` vs `data/b`) must also be refused upfront.
+    let mut dir_alias = engine_files();
+    dir_alias.push(("Data/a.txt".into(), b"one".to_vec(), 0o644));
+    dir_alias.push(("data/b.txt".into(), b"two".to_vec(), 0o644));
+    let rel_dir = release(&app_entries(&dir_alias), &dir_alias);
+    assert!(check_release(&rel_dir).is_err());
+    let (_directory2, unpacked2) = unpack_release(&rel_dir);
+    assert!(unpacked2.is_err());
 }
 
 /// A link in the engine folder is refused, wherever it points: the one that leaves the
@@ -340,9 +337,15 @@ fn a_link_in_the_app_archive_engine_is_refused_wherever_it_points() {
 fn an_app_archive_with_a_strange_layout_is_refused() {
     let mut special = app_entries(&engine_files());
     special.push(Entry::Fifo(in_engine("_internal/pipe")));
+    let mut dir_case_alias = app_entries(&engine_files());
+    dir_case_alias.push(Entry::File(
+        in_engine("_INTERNAL/other.dylib"),
+        b"library".to_vec(),
+        0o644,
+    ));
     let mut twice = app_entries(&engine_files());
     twice.push(Entry::File(
-        in_engine("_INTERNAL/libtorch.dylib"),
+        in_engine("_internal/LIBTORCH.DYLIB"),
         b"library".to_vec(),
         0o644,
     ));
@@ -369,6 +372,7 @@ fn an_app_archive_with_a_strange_layout_is_refused() {
     );
     for (app, reason) in [
         (special, "link or a special file"),
+        (dir_case_alias, "case- or Unicode-colliding folders"),
         (twice, "twice"),
         (climbing, "unsafe path"),
         (second_bundle, "more than one bundle"),
@@ -608,6 +612,8 @@ fn a_published_mac_app_archive_holds_its_engine_package() {
         manifest: signed("engine-payload.json", &manifest),
         parts: vec![signed(&part_name, &part)],
         files: Some(list_file),
+        chunks: None,
+        packs: Vec::new(),
     };
     drop(part);
     let application = signed(APPLICATION, &archive);
