@@ -120,7 +120,8 @@ one. The CUDA and ROCm downloads exceed GitHub's 2 GB file limit and come in par
   per second with tiles and AV1 before, 3.6 now (2 minutes 8 seconds).
 - **DirectML.** A new installation selects a DirectML adapter automatically,
   preferring discrete graphics and then the most memory. An existing installation
-  keeps its hardware choice. Any DXGI adapter with D3D12 support can be selected;
+  keeps its hardware choice. Any DXGI adapter with Direct3D 12 support (feature
+  level 11_0 or higher with a WDDM 2.x driver) can be selected;
   only the UHD 620 has been run. Some graph nodes execute on the CPU. SeedVR2 has no
   DirectML implementation.
 - **The GPU check (DirectML and OpenVINO, from v0.3.2-beta).** These routes run the
@@ -193,7 +194,13 @@ screen and keeps engine switching, download, removal and offline file import in
 
 When the NVIDIA driver reports that every NVIDIA card is below the CUDA engine's
 minimum, LocalSR skips installed and bundled CUDA engines. It recommends DirectML
-on Windows and CPU on Linux, and shows why. LocalSR uses an available compatible
+on Windows when a graphics card supports Direct3D 12 (feature level 11_0 or higher
+with a WDDM 2.x driver), or CPU on Linux (ROCm beside an AMD card) and on Windows
+when no card supports Direct3D 12 — for example, NVIDIA Fermi (GeForce 400/500)
+cards, Kepler (GeForce 600/700) cards without a 470-branch Direct3D 12 driver, or
+older AMD and Intel GPUs without Direct3D 12 — and shows why. Windows systems
+with only an older AMD or Intel GPU that lacks Direct3D 12 also receive the CPU
+recommendation with a reason. LocalSR uses an available compatible
 engine. If the copy has no compatible engine installed, download or import one
 from the Engine dialog. With a compatible or unknown NVIDIA compute capability,
 the usual engine selection applies. The last check that worked is kept in
@@ -206,8 +213,8 @@ fallback engine. With an AMD card beside only older NVIDIA cards, Linux recommen
 
 A portable copy (the `-portable.zip` downloads; [Updates](updates.md#portable-copies))
 keeps its engines in `LocalSR-Data`. The Windows CUDA zip carries no engine: it offers the
-CUDA engine on its first start, or offers DirectML when it detects an older NVIDIA
-card. You can also import the release's compatible engine files. After `LocalSR-Data`
+CUDA engine on its first start, or offers DirectML (or CPU when no card supports
+Direct3D 12) when it detects an older NVIDIA card. You can also import the release's compatible engine files. After `LocalSR-Data`
 moves into a newer zip, the copy offers that version's form of the graphics engine it
 had when that engine can run on the detected hardware.
 

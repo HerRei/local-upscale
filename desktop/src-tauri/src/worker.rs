@@ -3509,7 +3509,11 @@ fn start_failure_for(
                 .as_deref()
                 .unwrap_or_default();
             let action = if managed_by_store {
-                "Install the DirectML edition of LocalSR to use this card."
+                if recommendation.backend == "directml" {
+                    "Install the DirectML edition of LocalSR to use this card."
+                } else {
+                    "Install the CPU edition of LocalSR for this computer."
+                }
             } else {
                 "Download or import an engine under Settings › Performance › Engine."
             };
