@@ -161,6 +161,7 @@
   --danger-overlay-border: rgba(229, 72, 77, 0.45);
   --danger-overlay-bg: rgba(48, 18, 20, 0.94);
   --shadow-pane: rgba(0, 0, 0, 0.38);
+  --scroll-shadow: rgba(0, 0, 0, 0.55);
   --row-divider: rgba(255, 255, 255, 0.045);
   --success-strong: #6db07f;
   --success-glow: rgba(109, 176, 127, 0.2);
@@ -354,6 +355,7 @@
   --danger-overlay-border: #a12830;
   --danger-overlay-bg: rgba(230, 230, 230, 0.94);
   --shadow-pane: rgba(0, 0, 0, 0.38);
+  --scroll-shadow: rgba(0, 0, 0, 0.14);
   --row-divider: rgba(0, 0, 0, 0.045);
   --success-strong: #146940;
   --success-glow: rgba(109, 176, 127, 0.2);
@@ -1041,7 +1043,7 @@ input:focus-visible {
 .processing-settings {
   min-width: 0;
   margin: 0;
-  padding: 0;
+  padding: 0 0 8px;
   border: 0;
 }
 /* While a job runs the fieldset disables every setting. They all take the look the Task
@@ -1771,8 +1773,47 @@ input:focus-visible {
   align-items: center;
   gap: 8px;
 }
-.paint-size input {
+.paint-size input[type='range'] {
   width: 110px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+.paint-size input[type='range']::-webkit-slider-runnable-track {
+  height: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--scrubber-track);
+}
+.paint-size input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4.5px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--control-accent);
+  box-shadow: 0 0 0 1px var(--shadow-hairline);
+}
+.paint-size input[type='range']::-moz-range-track {
+  height: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--scrubber-track);
+}
+.paint-size input[type='range']::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--control-accent);
+  box-shadow: 0 0 0 1px var(--shadow-hairline);
 }
 .paint-size-text {
   min-width: 44px;
@@ -1796,23 +1837,6 @@ input:focus-visible {
   color: var(--secondary);
   white-space: nowrap;
 }
-@media (max-width: 1180px) {
-  .paint-bar:has(.text-find-status) .paint-tail {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px 10px;
-    order: 1;
-    margin-left: auto;
-  }
-  .paint-bar:has(.text-find-status) .paint-slot {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    order: 2;
-    flex-basis: 100%;
-    justify-content: center;
-  }
-}
 .paint-action {
   min-height: 26px;
   padding: 0 8px;
@@ -1824,6 +1848,29 @@ input:focus-visible {
 }
 .paint-action:hover:not(:disabled) {
   background: var(--control-active);
+}
+@media (max-width: 1180px) {
+  .paint-bar {
+    gap: 6px;
+  }
+  .paint-bar .paint-mode {
+    min-width: 0;
+  }
+  .paint-bar .paint-mode:has(button:nth-child(3)) button {
+    padding: 0 7px;
+  }
+  .paint-size {
+    gap: 6px;
+  }
+  .paint-size input[type='range'] {
+    width: 72px;
+  }
+  .paint-size-text {
+    min-width: 36px;
+  }
+  .paint-action {
+    padding: 0 6px;
+  }
 }
 .find-trigger {
   display: inline-flex;
@@ -2199,7 +2246,53 @@ input:focus-visible {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   scrollbar-gutter: stable;
-  padding: 0 16px 32px;
+  container-type: scroll-state;
+  padding: 0 16px;
+}
+.inspector-scroll::before,
+.inspector-scroll::after {
+  content: '';
+  display: block;
+  position: sticky;
+  height: 14px;
+  margin-inline: -16px;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+.inspector-scroll::before {
+  top: 0;
+  margin-bottom: -14px;
+  box-shadow: inset 0 1px 0 var(--divider);
+  background: linear-gradient(to bottom, var(--scroll-shadow), transparent);
+}
+.inspector-scroll::after {
+  bottom: 0;
+  margin-top: -14px;
+  background: linear-gradient(to top, var(--scroll-shadow), transparent);
+}
+@container scroll-state(scrollable: block-start) {
+  .inspector-scroll::before {
+    opacity: 1;
+  }
+}
+@container scroll-state(scrollable: block-end) {
+  .inspector-scroll::after {
+    opacity: 1;
+  }
+}
+@supports not (container-type: scroll-state) {
+  .inspector-scroll.more-start::before,
+  .inspector-scroll.more-end::after {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .inspector-scroll::before,
+  .inspector-scroll::after {
+    transition: none;
+  }
 }
 .control-section {
   padding: 14px 0;
@@ -4370,7 +4463,8 @@ select {
   cursor: not-allowed;
 }
 .enhance-pane .link-button,
-.pop .link-button {
+.pop .link-button,
+.paint-bar .link-button {
   color: var(--accent-text);
 }
 /* In the Model card the links are 24 px targets; the padding is taken back by the margin, so

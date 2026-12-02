@@ -1166,6 +1166,18 @@ for (const scale of [100, 125]) {
       .locator('.picker-name, .picker-sub, .picker-option')
       .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
     expect(cut).toBe(0);
+    // SCUNet Color's subtitle fits on one line without stranding "download" at 100% scale.
+    if (scale === 100) {
+      const scunetSub = menu
+        .getByRole('menuitemradio', { name: /^SCUNet Color/ })
+        .locator('.picker-sub');
+      const subLines = await scunetSub.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getClientRects().length;
+      });
+      expect(subLines).toBe(1);
+    }
     for (const option of await menu.getByRole('menuitemradio').all()) {
       const inner = (await option.boundingBox())!;
       expect(inner.x).toBeGreaterThanOrEqual(box.x);
@@ -1403,4 +1415,31 @@ test('Text has no Check… value when text_detect or text_mask is missing', asyn
   await page.getByRole('button', { name: 'More (3)' }).click();
   await finishRow(page, 'Text').getByRole('checkbox').check();
   await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveCount(0);
+});
+
+test('expanding Finish scrolls all its rows into view and shows an overflow cue', async ({
+  page,
+}) => {
+  await openApp(page, lettered);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('button', { name: /^More \(/ }).click();
+  const scroller = page.locator('.inspector-scroll');
+  const scrollBox = (await scroller.boundingBox())!;
+  const footBox = (await page.locator('.panel-foot').boundingBox())!;
+  for (const name of ['Text', 'Dehalo', 'Natural sharpen']) {
+    const rowBox = (await finishRow(page, name).boundingBox())!;
+    expect(rowBox.y).toBeGreaterThanOrEqual(scrollBox.y - 0.5);
+    expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(scrollBox.y + scrollBox.height + 0.5);
+    expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(footBox.y + 0.5);
+  }
+  const overflows = await scroller.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
+  if (overflows) {
+    const cueOpacity = await scroller.evaluate((el) => {
+      const top = Number(getComputedStyle(el, '::before').opacity);
+      const bottom = Number(getComputedStyle(el, '::after').opacity);
+      return Math.max(top, bottom);
+    });
+    expect(cueOpacity).toBeGreaterThan(0);
+  }
 });

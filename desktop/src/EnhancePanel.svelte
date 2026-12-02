@@ -668,6 +668,26 @@
   function qualityBlurb(quality: 'quick' | 'best'): string {
     return quality === 'quick' ? 'Faster models' : 'Slower, more careful models';
   }
+  function scrollCues(node: HTMLElement): { destroy(): void } {
+    if (typeof CSS !== 'undefined' && CSS.supports?.('container-type', 'scroll-state')) {
+      return { destroy() {} };
+    }
+    const update = (): void => {
+      node.classList.toggle('more-start', node.scrollTop > 1);
+      node.classList.toggle('more-end', node.scrollTop + node.clientHeight < node.scrollHeight - 1);
+    };
+    node.addEventListener('scroll', update, { passive: true });
+    const ro = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(update);
+    ro?.observe(node);
+    if (node.firstElementChild) ro?.observe(node.firstElementChild);
+    update();
+    return {
+      destroy() {
+        node.removeEventListener('scroll', update);
+        ro?.disconnect();
+      },
+    };
+  }
 </script>
 
 <aside class="enhance-pane pane" class:compact-hidden={page !== 'enhance'}>
@@ -736,6 +756,7 @@
     >{/if}
   <div
     bind:this={inspectorScroll}
+    use:scrollCues
     class="inspector-scroll"
     role="region"
     aria-label="Enhancement settings"

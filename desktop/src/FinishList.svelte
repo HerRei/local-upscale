@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import AmountSlider from './AmountSlider.svelte';
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
   import StepArea from './StepArea.svelte';
+  import { revealInScroller } from './lib/revealInScroller';
   import {
     faceDetectors,
     faceFit,
@@ -263,10 +264,19 @@
       }),
     });
   }
+  let headEl: HTMLDivElement | undefined;
+  let listEl: HTMLDivElement | undefined;
+
+  async function toggleMore(): Promise<void> {
+    moreOpen = !moreOpen;
+    if (!moreOpen) return;
+    await tick();
+    if (headEl) revealInScroller(headEl, listEl ?? headEl);
+  }
 </script>
 
 {#if rows.length > 0}
-  <div class="panel-row finish-head">
+  <div class="panel-row finish-head" bind:this={headEl}>
     <div class="panel-key">
       <span class="panel-label" id="finish-label">Finish</span><HelpTip label="Finish" text={tip} />
     </div>
@@ -275,14 +285,14 @@
         type="button"
         class="link-button fix-more finish-more"
         aria-expanded={moreOpen}
-        on:click={() => (moreOpen = !moreOpen)}
+        on:click={toggleMore}
       >
         {moreOpen ? 'Fewer' : `More (${hiddenCount})`}
       </button>
     {/if}
   </div>
   {#if shown.length > 0}
-    <div class="fix-list" role="group" aria-label="Finish">
+    <div class="fix-list" role="group" aria-label="Finish" bind:this={listEl}>
       {#each shown as row (row.id)}
         {@const ticked = isTicked(row, stages, mediaKind, preservingHdr)}
         {@const entry = entryOf(row)}

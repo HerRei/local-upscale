@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import AmountSlider from './AmountSlider.svelte';
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
   import StepArea from './StepArea.svelte';
+  import { revealInScroller } from './lib/revealInScroller';
   import { mayBeUnstable } from './lib/fixStages';
   import {
     DEREFLECT_FAMILY,
@@ -502,12 +503,21 @@
       : ' A ticked row names its model; click the name to choose another one for this job. Pressing Quick or Best again goes back to their models.';
     return `${intro}${middle} The plan line at the bottom shows the order and lets you change it.${stabilise && media === 'video' ? ' Stabilise runs first: it follows how the camera moves from frame to frame, evens that path out, and enlarges the picture a little so the edges that move in and out stay hidden. The video keeps its size. Wobble from a rolling shutter and blur that the shake left in single frames stay.' : ''}${temporal && media === 'video' ? ' Temporal denoise compares each frame with the frames around it and runs before the other fixes; cuts and motion are followed. It can be ticked together with Noise.' : ''}${media === 'video' ? ' De-flicker runs after the frames are processed.' : ''}${reflections && media === 'image' ? ` Reflections (Labs) removes what a pane of glass reflects in a photo taken through it: a shop window, a car window, a museum case, a picture frame. It runs before the other fixes, and the brightness of the photo can change a little. A photo of a reflection itself, in a mirror or on water, is left mostly as it is. The Small size may remove strong reflections only partly.${reflectionsFit ? (onMac ? ' Measured on a 16 GB Mac with Small: about 2 minutes 40 seconds for each part of the photo; most photos take two parts.' : ' Measured on a 16 GB graphics card: about 12 seconds for each part of the photo; most photos take two parts.') : ` It is not available on ${reflectionsNeed.where}: it needs ${reflectionsNeed.need}.`}` : ''}${lowlight && media === 'image' ? ` Low light (Labs) brightens a photo taken in too little light before the other fixes work on it. At 50 % a night photo stays a night photo; a photo that is already bright changes little.${lowlightFits ? '' : ` It is not available on ${lowlightNeed.where}: it needs ${lowlightNeed.need}.`}` : ''}${repair && media === 'image' ? ' Dust & scratches repairs only the places you paint over.' : ''}`;
   }
+  let headEl: HTMLDivElement | undefined;
+  let listEl: HTMLDivElement | undefined;
+
+  async function toggleMore(): Promise<void> {
+    moreOpen = !moreOpen;
+    if (!moreOpen) return;
+    await tick();
+    if (headEl) revealInScroller(headEl, listEl ?? headEl);
+  }
 </script>
 
-<div class="panel-key fix-head">
+<div class="panel-key fix-head" bind:this={headEl}>
   <span class="panel-label" id="fix-label">Fix</span><HelpTip label="Fix" text={fixTip} />
 </div>
-<div class="fix-list" role="group" aria-label="Fix">
+<div class="fix-list" role="group" aria-label="Fix" bind:this={listEl}>
   {#each shown as row (row.id)}
     {@const ticked = isRowTicked(row, settings, preservingHdr)}
     {@const rowDisabled = isRowDisabled(row, preservingHdr, ticked)}
@@ -840,7 +850,7 @@
           triggerClass={`fix-value${value === 'Needs your file' || value === 'No model for this fix' ? ' warn' : ''}`}
           triggerTitle={valueTitle}
           disabled={settingsLocked}
-          width={listed ? 280 : 230}
+          width={listed ? 308 : 230}
           let:close
         >
           <svelte:fragment slot="trigger">
@@ -983,7 +993,7 @@
       type="button"
       class="link-button fix-more"
       aria-expanded={moreOpen}
-      on:click={() => (moreOpen = !moreOpen)}
+      on:click={toggleMore}
     >
       {moreOpen ? 'Fewer fixes' : `More fixes (${hiddenCount})`}
     </button>

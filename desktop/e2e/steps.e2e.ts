@@ -567,6 +567,26 @@ test('Text: sensitivity stops rerun detection within viewport bounds and keep st
   expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
   expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
 
+  // The toolbar stays on one row, the slider is custom-styled,
+  // and the Find text popover does not overlap the found text outlines.
+  const barBox = (await bar.boundingBox())!;
+  expect(barBox.height).toBeLessThan(48);
+  const sliderAppearance = await bar
+    .locator('.paint-size input[type="range"]')
+    .evaluate((el) => getComputedStyle(el).webkitAppearance);
+  expect(sliderAppearance).toBe('none');
+  const outlines = await page
+    .locator('.text-outlines .text-line-outline')
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
+  for (const box of outlines) {
+    const overlaps =
+      pop.x < box.right &&
+      pop.x + pop.width > box.left &&
+      pop.y < box.bottom &&
+      pop.y + pop.height > box.top;
+    expect(overlaps).toBe(false);
+  }
+
   await page.getByRole('radio', { name: 'Thorough' }).click();
   await expect(bar.getByRole('button', { name: /3 lines/ })).toBeVisible();
   await expect(page.locator('.text-outlines .text-line-outline')).toHaveCount(3);
@@ -588,9 +608,15 @@ test('Text: failed search offers Try again and queue refusal shows host text', a
   await showPane(page, 'enhance');
   await page.getByRole('button', { name: 'Not now' }).click();
   await page.locator('.fix-value[data-paints="text"]').click();
-  const status = page.getByRole('toolbar', { name: 'Text' }).getByRole('status');
+  const bar = page.getByRole('toolbar', { name: 'Text' });
+  const status = bar.getByRole('status');
   await expect(status).toContainText('Could not find the text.');
-  await expect(status.getByRole('button', { name: 'Try again' })).toBeVisible();
+  const tryAgain = status.getByRole('button', { name: 'Try again' });
+  await expect(tryAgain).toBeVisible();
+  expect((await bar.boundingBox())!.height).toBeLessThan(48);
+  const statusColor = await status.evaluate((el) => getComputedStyle(el).color);
+  const linkColor = await tryAgain.evaluate((el) => getComputedStyle(el).color);
+  expect(linkColor).not.toBe(statusColor);
 
   await openApp(page, {
     ...lettered,

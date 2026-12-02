@@ -654,4 +654,27 @@ describe('FinishList', () => {
       });
     });
   });
+
+  it('expanding More scrolls its scrollable parent to show all rows', async () => {
+    const user = userEvent.setup();
+    const scroller = document.createElement('div');
+    scroller.style.overflowY = 'auto';
+    document.body.appendChild(scroller);
+    scroller.getBoundingClientRect = () => new DOMRect(0, 0, 300, 400);
+    render(FinishList, { target: scroller, props: props('image') });
+    const head = scroller.querySelector('.finish-head') as HTMLElement;
+    head.getBoundingClientRect = () => new DOMRect(0, 380, 300, 20);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === scroller) return new DOMRect(0, 0, 300, 400);
+      if (this === head) return new DOMRect(0, 380, 300, 20);
+      if (this.classList.contains('fix-list')) return new DOMRect(0, 400, 300, 70);
+      return new DOMRect(0, 0, 0, 0);
+    });
+    await user.click(screen.getByRole('button', { name: 'More (2)' }));
+    expect(scroller.scrollTop).toBe(78);
+    vi.restoreAllMocks();
+    scroller.remove();
+  });
 });

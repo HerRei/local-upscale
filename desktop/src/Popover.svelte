@@ -5,6 +5,7 @@
 
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
+  import { findScroller, revealInScroller } from './lib/revealInScroller';
 
   export let placement: 'row' | 'sheet' = 'row';
   export let label: string;
@@ -74,14 +75,8 @@
     }
 
     let clip = { top: 0, bottom: window.innerHeight };
-    let scroller: HTMLElement | undefined;
-    for (let node = surfaceEl.parentElement; node; node = node.parentElement) {
-      if (getComputedStyle(node).overflowY !== 'visible') {
-        clip = node.getBoundingClientRect();
-        scroller = node;
-        break;
-      }
-    }
+    const scroller = findScroller(surfaceEl);
+    if (scroller) clip = scroller.getBoundingClientRect();
     const box = surfaceEl.getBoundingClientRect();
     const triggerBox = triggerEl.getBoundingClientRect();
     const roomAbove = triggerBox.top - clip.top - 8;
@@ -102,22 +97,7 @@
       }
       await tick();
     }
-    if (scroller) revealIn(scroller);
-  }
-
-  /**
-   * A surface that opens near the foot of a scrolling panel scrolls it just enough to show
-   * the whole surface (an instant jump, so reduced motion needs no special case); one taller
-   * than the panel is aligned at its top. A surface that already fits moves nothing.
-   */
-  function revealIn(scroller: HTMLElement): void {
-    if (!surfaceEl) return;
-    const view = scroller.getBoundingClientRect();
-    const box = surfaceEl.getBoundingClientRect();
-    let delta = 0;
-    if (box.height > view.height || box.top < view.top) delta = box.top - view.top;
-    else if (box.bottom > view.bottom) delta = Math.ceil(box.bottom - view.bottom) + 8;
-    if (Math.abs(delta) >= 1) scroller.scrollTop += delta;
+    if (scroller && surfaceEl) revealInScroller(surfaceEl, surfaceEl, scroller);
   }
 
   async function handleTriggerClick(event: MouseEvent): Promise<void> {
