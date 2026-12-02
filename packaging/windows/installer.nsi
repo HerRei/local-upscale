@@ -88,6 +88,7 @@ Var ExplicitInstallMode
 Var InstallModeRadioCurrentUser
 Var InstallModeRadioAllUsers
 Var UninstallCleanupFailed
+Var ResolvedHklmUninstaller
 Var UninstallRootHandle
 Var UninstallSelfLocked
 
@@ -2142,11 +2143,11 @@ Function PageLeaveReinstall
         ${EndIf}
         Push $4
         Call ResolveRegisteredHklmUninstaller
-        Pop $R2
-        ${If} $R2 == ""
+        Pop $ResolvedHklmUninstaller
+        ${If} $ResolvedHklmUninstaller == ""
           !insertmacro FailWith "$(adminUpdateDirWritable)"
         ${EndIf}
-        Push $R2
+        Push $ResolvedHklmUninstaller
         Push "0"
         Push "1"
         Call CheckAdminTarget
@@ -2154,7 +2155,7 @@ Function PageLeaveReinstall
         ${If} $R0 != "1"
           !insertmacro FailWith "$(adminUpdateDirWritable)"
         ${EndIf}
-        StrCpy $R1 '$\"$R2$\"'
+        StrCpy $R1 '$\"$ResolvedHklmUninstaller$\"'
       ${Else}
         ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${EndIf}
@@ -2194,8 +2195,8 @@ Function PageLeaveReinstall
     ${If} $WixMode = 0
     ${AndIf} $4 != ""
       ${If} $InstallMode == "AllUsers"
-      ${AndIf} $R2 != ""
-        Delete "$R2"
+      ${AndIf} $ResolvedHklmUninstaller != ""
+        Delete "$ResolvedHklmUninstaller"
       ${EndIf}
       Delete "$4\uninstall.exe"
       RMDir "$4"
