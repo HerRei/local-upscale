@@ -29,6 +29,7 @@ loading. Restoration weights are not included in installers.
 | MI-GAN | 1× | Fills wider marks in Dust & scratches | 28.1 MB | MIT |
 | HVI-CIDNet | 1× | Brightens dark photos in Low light · Labs | 7.9 MB | MIT |
 | WindowSeat (Q4, Q3, Q2) | 1× | Removes reflections in Reflections · Labs | 13.5, 10.2, 7.9 GB | Apache-2.0 |
+| LocalSR Faces | 1× | Restores faces in Faces · Labs | 68.5 MB | Apache-2.0 |
 | DDColor (DDColor-L) | 1× | Photo colorization | 911.9 MB | Apache-2.0 |
 
 The native scale is the model's trained output scale. A smaller requested output
@@ -156,8 +157,9 @@ conditions. LocalSR downloads the publisher's checkpoint files unchanged.
 
 Stock HAT is by XPixel Group. The two face-tuned HAT companions (HAT-S Face, HAT-L Face) were
 removed from the catalog in 0.7.0 because their checkpoint and training-data rights were never
-verified. LocalSR no longer lists, downloads or pairs them. A face model with clear rights will
-return later through a separate path.
+verified. LocalSR no longer lists, downloads or pairs them; the Faces step uses LocalSR's own
+face model (`localsr_faces_x1`, Apache-2.0, trained on public-domain portraits and Z-Image-Turbo
+synthetic faces) instead.
 
 See [model licenses](../model-licenses.md) for sources, provenance and restrictions
 for the full catalog, including NAFNet, FBCNN, Real-ESRGAN and the face detector.

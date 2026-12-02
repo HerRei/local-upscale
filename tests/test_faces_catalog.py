@@ -1,4 +1,4 @@
-"""The face model in the catalog: LocalSR's pilot model stands in until the trained one arrives.
+"""The face model in the catalog: LocalSR's trained face restoration model.
 
 The entry is shaped like the other step models (Low light's HVI-CIDNet): a 1x checkpoint of aligned
 512 px face crops that is never a fix, upscaler or preset choice. The release check refuses it
@@ -33,13 +33,14 @@ def _exporter(name: str):
     return module
 
 
-def test_the_catalog_lists_one_face_recovery_model_the_pilot_stand_in():
+def test_the_catalog_lists_one_face_recovery_model():
     models = [m for m in MODEL_CATALOG if ModelPurpose.FACE_RECOVERY in m.purposes]
     assert models == [FACES]
-    # The pilot's own file: the numbers a swap replaces.
-    assert FACES.size_bytes == 68_510_412
-    assert FACES.sha256 == "d4aa1348f8486cd612095d13a80b4fc14cdcfd6a8522e70ae8257a68123ad711"
+    assert FACES.size_bytes == 68_510_420
+    assert FACES.sha256 == "bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527"
     assert FACES.filename == "localsr_faces_x1.safetensors"
+    assert FACES.license_name == "Apache-2.0"
+    assert FACES.source_url == "https://huggingface.co/HerRei/localsr-models"
     # Not hosted yet: the URL names the unset revision, which the release check refuses.
     assert FACES_MODEL_REVISION == "revision-not-set"
     assert FACES.download_url == (
@@ -64,9 +65,9 @@ def test_it_exports_for_the_window_as_a_labs_step_model():
     )
     assert entry["purposes"] == ["face_recovery"]
     assert entry["stage"] == "face_recovery" and entry["fixes"] == []
-    assert entry["support_tier"] == "labs" and entry["rights_status"] == "attribution"
+    assert entry["support_tier"] == "labs" and entry["rights_status"] == "verified"
     assert entry["engine_id"] == "localsr.pytorch-spandrel"
-    assert entry["size_bytes"] == 68_510_412
+    assert entry["size_bytes"] == 68_510_420
 
 
 def test_the_steps_list_the_detectors_they_fetch_with_their_sizes():

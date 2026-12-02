@@ -57,14 +57,20 @@
   from the command line.
 - **RAW photos keep their date and author.** A CR3, ARW, RAF, ORF or RW2 photo now keeps its
   date, author and copyright in every output format, as a DNG always did; they were lost before.
+- **Trained LocalSR Faces model (`localsr_faces_x1`).** Replaces the pilot face stand-in with
+  the trained 17.1 M NAFNet width-32 checkpoint (68.5 MB, Apache-2.0, trained on public-domain
+  portraits of long-dead sitters and Z-Image-Turbo Apache-2.0 synthetic faces, measured at 3.33 GB
+  driver memory in batches of four 512 px crops on an Apple M1 Pro GPU), keeping the 70 % default
+  strength after a sweep across 0.5–1.0 and adding its library example picture. `FACES_MODEL_REVISION`
+  stays unset until the release upload.
 - **A clearly licensed face detector.** The face detector earlier builds downloaded on first use
   (YuNet) was trained on a dataset with non-commercial terms. It is replaced by Google's
   BlazeFace detector and 478-point face mesh (Apache-2.0, trained on consented smartphone images,
   3.8 MB), read with the OpenCV that LocalSR already ships. It finds faces down to about 40 px
   across, follows them from frame to frame in a video, and gives the five points a face is
   aligned by. The Faces step that uses it (a photo or video step after the main model, with a
-  strength) runs with LocalSR's own face model. Until the trained model is hosted the catalog
-  lists the pilot model as a stand-in, and the release check refuses to ship it.
+  strength) runs with LocalSR's own face model (`localsr_faces_x1`); `FACES_MODEL_REVISION` stays
+  unset until release upload so the release check keeps blocking.
 - **The old Faces option is gone.** The face companion of an upscaler (a switch and a fidelity
   stored in the settings and in recipes) is no longer offered: settings and recipes saved with it
   load and run without it. Faces is now a row of the Finish list, with a strength, a Labs tag and

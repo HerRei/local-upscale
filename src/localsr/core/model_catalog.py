@@ -276,8 +276,8 @@ STEP_DOWNLOADS: dict[str, CatalogModel] = {
 # LocalSR's own face model (Faces, task `face_recovery`) is hosted in the folder `faces/` of
 # the Hugging Face repository HerRei/localsr-models, at the revision of the commit that added
 # the file. Until that is set the catalog's URL names UNSET_REVISION and
-# scripts/check_beta_readiness.py reports a BLOCKING item, so no release ships with the pilot
-# model that stands in for it (the file and its numbers: Notes/070-work/faces/pilot, pilot A).
+# scripts/check_beta_readiness.py reports a BLOCKING item, so no release ships until the file
+# is hosted (model card and measurements: Notes/070-work/faces/s1).
 UNSET_REVISION = "revision-not-set"
 FACES_MODEL_REVISION = UNSET_REVISION
 
@@ -1014,22 +1014,22 @@ MODEL_CATALOG = (
         vram_estimate_mb=7450,
         preset_eligible=False,
     ),
-    # PILOT STAND-IN for LocalSR's own face model: the c6 pilot A (NAFNet width 32, 17.1 M
-    # parameters, 4,538 training steps on public-domain portraits and Apache-2.0 synthetic faces),
-    # so the step, its row and its plan can ship and be tested. The file, size, digest, licence line,
-    # card and speed below are the pilot's and are replaced in one commit when the trained model
-    # arrives (docs/model-licenses.md, "Swapping in the trained face model"). It is not hosted:
-    # FACES_MODEL_REVISION is unset, so the download URL points nowhere and the release check refuses.
+    # LocalSR's own face model (faces_a_nafnet32_s1: NAFNet width 32, 17,111,907 parameters,
+    # 40,000 training steps on public-domain portraits of long-dead sitters and Z-Image-Turbo
+    # Apache-2.0 synthetic faces). It is not hosted yet: FACES_MODEL_REVISION stays unset until
+    # upload on release day, so the download URL keeps UNSET_REVISION and the release check blocks.
     CatalogModel(
         model_id="localsr_faces_x1",
         name="LocalSR Faces",
         filename="localsr_faces_x1.safetensors",
         description=(
-            "Restores the faces of a photo for the Faces step. It looks at each face on its own, "
-            "aligned in a 512 px square, and its change is pasted back with the strength you set."
+            "Restores the faces of a photo for the Faces step (NAFNet width 32, trained on "
+            "public-domain portraits and Z-Image-Turbo synthetic faces). It looks at each face "
+            "on its own, aligned in a 512 px square, and its change is pasted back with the "
+            "strength you set."
         ),
-        size_bytes=68_510_412,
-        sha256="d4aa1348f8486cd612095d13a80b4fc14cdcfd6a8522e70ae8257a68123ad711",
+        size_bytes=68_510_420,
+        sha256="bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527",
         download_url=(
             "https://huggingface.co/HerRei/localsr-models/resolve/"
             f"{FACES_MODEL_REVISION}/faces/localsr_faces_x1.safetensors"
@@ -1041,12 +1041,13 @@ MODEL_CATALOG = (
         role="Restores faces in the Faces step",
         speed_tier=SpeedTier.MEDIUM,
         recommended_halo=0,
-        source_url="https://github.com/HerRei/localsr-models",
-        license_name="CC BY 4.0",
+        source_url="https://huggingface.co/HerRei/localsr-models",
+        license_name="Apache-2.0",
         author="Hermes Reisner",
-        # Peak driver memory of the pilot on an Apple GPU, fp32, 512 px crops in batches of 4
-        # (the engine's batch off Core ML): 3.4 GB; one crop at a time 1.2 GB (2026-12-01).
-        vram_estimate_mb=3400,
+        # Peak driver memory on an Apple M1 Pro GPU, fp32, 512 px crops in batches of 4
+        # (the engine's batch off Core ML): 3,171 MiB (3.33 GB); one crop at a time 1,123 MiB
+        # (1.18 GB). Median MPS fp32 time: 0.25 s (batch 1), 0.83 s (batch 4) (2026-12-02).
+        vram_estimate_mb=3200,
         preset_eligible=False,
         commercial_use_status="allowed",
     ),

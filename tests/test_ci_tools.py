@@ -197,7 +197,7 @@ def test_release_readiness_blocks_while_the_hosted_files_have_no_revision(tmp_pa
     )
     blockers = beta_readiness.hosted_file_blockers(small)
     assert len(blockers) == 1 and blockers[0].startswith("hosted-qwen-small-file:")
-    # So does the Faces model, whose pilot stand-in the catalog lists until the trained one is hosted.
+    # So does the Faces model until FACES_MODEL_REVISION is set to the release upload commit.
     faces = _readiness_root(
         tmp_path / "faces",
         "0123456789abcdef0123456789abcdef01234567",
@@ -207,12 +207,14 @@ def test_release_readiness_blocks_while_the_hosted_files_have_no_revision(tmp_pa
     assert len(blockers) == 1 and blockers[0].startswith("hosted-faces-model:")
 
 
-def test_the_real_catalog_lists_the_pilot_face_model_and_the_release_check_refuses_it():
+def test_the_real_catalog_face_model_revision_is_unset_and_the_release_check_refuses_it():
     from localsr.core.model_catalog import CATALOG_BY_ID, FACES_MODEL_REVISION
 
     model = CATALOG_BY_ID["localsr_faces_x1"]
     assert FACES_MODEL_REVISION == "revision-not-set"
     assert f"/resolve/{FACES_MODEL_REVISION}/" in model.download_url
+    assert model.size_bytes == 68_510_420
+    assert model.sha256 == "bd27f3bc34bd04a9b8b15435e4530947aa201ac8481cd131f0696ec71b689527"
     blockers = beta_readiness.hosted_file_blockers(ROOT)
     assert any(item.startswith("hosted-faces-model:") for item in blockers)
 

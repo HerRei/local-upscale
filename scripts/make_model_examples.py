@@ -928,22 +928,21 @@ def run_image(run: Run, input_path: Path, output_path: Path, mask_path: Path | N
         ]
         model_path = path
     elif job_type == "face":
-        primary_id = listed.fields["pair_with"]
+        primary_id = job.get("carrier_model") or listed.fields["pair_with"]
         primary = str(require_model(run, primary_id)[1])
         scale = int(run.catalog[primary_id].fields["native_scale"])
-        fidelity = float(job.get("fidelity", 0.7))
+        strength = float(job.get("strength", 0.7))
         stages = [
             {"kind": "upscale", "role": "primary", "model_id": primary_id, "model_path": primary},
             {
-                "kind": "face_restore",
+                "kind": "faces",
+                "step": "faces",
                 "model_id": listed.model_id,
                 "model_path": path,
-                "fidelity": fidelity,
-                "execution": "fused-with-upscale",
+                "params": {"strength": strength},
             },
         ]
         model_path = primary
-        face = (path, fidelity)
     elif job_type == "restore":
         scale = 1
         stages = [
@@ -1165,8 +1164,10 @@ def display_settings(run: Run, scale: int) -> str:
     if job["type"] == "upscale":
         text = f"{scale}× · {name}"
     elif job["type"] == "face":
-        primary = run.catalog[run.listed.fields["pair_with"]].name
-        text = f"{scale}× · {primary} · Faces · {name} · fidelity {job.get('fidelity', 0.7)}"
+        primary_id = job.get("carrier_model") or run.listed.fields["pair_with"]
+        primary = run.catalog[primary_id].name
+        strength = round(float(job.get("strength", 0.7)) * 100)
+        text = f"{scale}× · {primary} · Faces · {name} · strength {strength} %"
     elif job["type"] == "restore":
         from localsr.core.steps import STEPS_BY_ID
 
@@ -1239,7 +1240,8 @@ def example_scale(run: Run) -> int:
     if kind == "upscale":
         return int(run.listed.fields.get("native_scale", 1))
     if kind == "face":
-        return int(run.catalog[run.listed.fields["pair_with"]].fields["native_scale"])
+        primary_id = run.recipe["job"].get("carrier_model") or run.listed.fields["pair_with"]
+        return int(run.catalog[primary_id].fields["native_scale"])
     return 1
 
 
@@ -1853,7 +1855,9 @@ def main(argv: list[str] | None = None) -> int:
                 needed = [item.model_id] + [
                     model_id
                     for model_id in (
-                        item.fields.get("pair_with") if recipe["kind"] == "face" else "",
+                        (recipe["job"].get("carrier_model") or item.fields.get("pair_with", ""))
+                        if recipe["kind"] == "face"
+                        else "",
                         recipe["job"].get("carrier_model", ""),
                         recipe["job"].get("base_model", ""),
                     )

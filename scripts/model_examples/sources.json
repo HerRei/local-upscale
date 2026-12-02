@@ -90,7 +90,7 @@
       "sha256": "f5e79a35f74b54e0435dfc87f5956d6917725e2f5b8c17932ecf5bad704e29b2",
       "width": 2200,
       "height": 2835,
-      "note": "Portrait photograph of 1863; the sitter died in 1865 (no living person's face in the bundle). Face models, which get no example while LocalSR does not distribute their weights."
+      "note": "Portrait photograph of 1863; the sitter died in 1865 (no living person's face in the bundle). LocalSR Faces example."
     },
     {
       "id": "squirrel-quebec",
