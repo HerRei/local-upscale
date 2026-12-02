@@ -515,13 +515,19 @@ FunctionEnd
 !insertmacro DEFINE_TRUSTED_ADMIN_SID "un."
 
 ; Check that a single filesystem object has a trusted administrator owner AND a non-null DACL
-; with no non-admin effective ALLOW ACE granting any bit in `write_mask`. Pushes "1" if safe.
+; with no non-admin ALLOW ACE granting any bit in `write_mask`.
+; When `check_inheritable` is "1" (target creation directories), also rejects non-admin
+; INHERIT_ONLY ACEs that propagate via OI/CI (allowing CREATOR OWNER = WinCreatorOwnerSid 3).
+; When `check_inheritable` is "0" (strict ancestors such as C:\), inspects effective ACEs only
+; so default root inherit-only ACEs blocked by Program Files' protected DACL do not false-fail.
+; Stack: (top) check_inheritable ("0"|"1"), write_mask, path -> pushes "1"|"0".
 !macro DEFINE_ADMIN_CONTROL_CHECKS UN
 Function ${UN}CheckObjectAdminOnly
+  Exch $2 ; check_inheritable
+  Exch 1
   Exch $1 ; write_mask
-  Exch
+  Exch 2
   Exch $0 ; path
-  Push $2
   Push $3
   Push $4
   Push $5
@@ -534,6 +540,8 @@ Function ${UN}CheckObjectAdminOnly
   Push $R2
   Push $R3
   Push $R4
+  Push $R5
+  StrCpy $R5 $2 ; check_inheritable
   StrCpy $R3 "0"
   StrCpy $3 0
   ; SE_FILE_OBJECT=1, OWNER_SECURITY_INFORMATION(1)|DACL_SECURITY_INFORMATION(4)=5
@@ -565,22 +573,28 @@ Function ${UN}CheckObjectAdminOnly
             ${If} $R2 <> 0
               IntPtrOp $R0 $9 + 8
               ; INHERIT_ONLY_ACE(0x08) | CONTAINER_INHERIT_ACE(0x02) | OBJECT_INHERIT_ACE(0x01) = 0x0B.
-              ; Effective ACEs require a trusted admin SID. Inherit-only ACEs that propagate
-              ; to new children (OI or CI) allow trusted admin SIDs or CREATOR OWNER
-              ; (WinCreatorOwnerSid=3, standard on Program Files) and reject any other
-              ; non-admin inheritable write/delete/ACL grant.
               IntOp $R1 $R1 & 0x0B
-              ${If} $R1 <> 0x08
+              IntOp $R2 $R1 & 0x08
+              ${If} $R2 = 0
+                ; Effective ACE on this object: require a trusted admin SID.
                 Push $R0
                 Call ${UN}IsTrustedAdminSid
                 Pop $6
                 ${If} $6 != "1"
-                  IntOp $R2 $R1 & 0x08
-                  ${If} $R2 <> 0
-                    System::Call 'advapi32::IsWellKnownSid(p R0, i 3) i .r6'
-                    ${If} $6 <> 0
-                      StrCpy $6 "1"
-                    ${EndIf}
+                  StrCpy $R3 "0"
+                  ${ExitDo}
+                ${EndIf}
+              ${ElseIf} $R5 == "1"
+              ${AndIf} $R1 <> 0x08
+                ; Inherit-only ACE propagating via OI/CI on a creation directory: allow
+                ; trusted admin SIDs or CREATOR OWNER (WinCreatorOwnerSid=3).
+                Push $R0
+                Call ${UN}IsTrustedAdminSid
+                Pop $6
+                ${If} $6 != "1"
+                  System::Call 'advapi32::IsWellKnownSid(p R0, i 3) i .r6'
+                  ${If} $6 <> 0
+                    StrCpy $6 "1"
                   ${EndIf}
                   ${If} $6 != "1"
                     StrCpy $R3 "0"
@@ -609,6 +623,7 @@ Function ${UN}CheckObjectAdminOnly
     System::Call 'kernel32::LocalFree(p r3)'
   ${EndIf}
   StrCpy $0 $R3
+  Pop $R5
   Pop $R4
   Pop $R3
   Pop $R2
@@ -621,13 +636,16 @@ Function ${UN}CheckObjectAdminOnly
   Pop $5
   Pop $4
   Pop $3
-  Pop $2
-  Pop $1
   Exch $0
+  Exch 2
+  Pop $1
+  Pop $2
 FunctionEnd
 
-; Verify that an elevated AllUsers directory has no reparse-point ancestors and that both
-; the directory itself and every ancestor have trusted admin ownership and admin-only DACLs.
+; Verify that an elevated AllUsers directory (or, when `allow_missing` is "1", its deepest
+; existing ancestor where new directories will be created) has no reparse-point ancestors,
+; trusted admin ownership, admin-only effective + inheritable DACL at the target/creation
+; directory, and admin-only effective DACLs on all strict ancestors up to the drive root.
 Function ${UN}IsAdminControlledDir
   Exch $0
   Push $1
@@ -643,9 +661,10 @@ Function ${UN}IsAdminControlledDir
       Push $0
       Call ${UN}NormalizePath
       Pop $0
-      ; On the target dir, reject any non-admin write/append/EA/attr/delete/ACL-change ACE.
+      ; On the target dir, check BOTH effective and inheritable write/delete/ACL ACEs.
       Push $0
       Push 0x500D0156
+      Push "1"
       Call ${UN}CheckObjectAdminOnly
       Pop $4
       ${DoWhile} $4 == "1"
@@ -666,13 +685,75 @@ Function ${UN}IsAdminControlledDir
             ${ExitDo}
           ${EndIf}
         ${Loop}
-        ; On ancestors, reject any non-admin delete/delete-child/ACL-change/generic-write ACE.
+        ; On strict ancestors (up to C:\), check effective delete/ACL/generic-write ACEs only
+        ; so Windows' default C:\ inherit-only Authenticated Users Modify ACE does not reject
+        ; Program Files installs whose own DACL blocks that inheritance.
         Push $0
         Push 0x500D0040
+        Push "0"
         Call ${UN}CheckObjectAdminOnly
         Pop $4
       ${Loop}
     ${EndIf}
+  ${EndIf}
+  StrCpy $0 $4
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+; Verify an elevated AllUsers install destination that may not exist yet (fresh installs):
+; walks up to the deepest existing ancestor (requiring missing children to fail strictly with
+; ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND) and verifies that existing directory via
+; IsAdminControlledDir (checking effective + inheritable ACLs where the new dir is created).
+Function ${UN}IsAdminControlledInstallRoot
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  StrCpy $4 "0"
+  ${If} $0 != ""
+    Push $0
+    Call ${UN}NormalizePath
+    Pop $0
+    StrCpy $1 $0
+    ${Do}
+      System::Call 'kernel32::GetFileAttributesW(w r1) i .r2 ?e'
+      Pop $3
+      ${If} $2 <> -1
+        IntOp $3 $2 & 0x0410 ; must be real directory, not file or reparse point
+        ${If} $3 = 0x0010
+          Push $1
+          Call ${UN}IsAdminControlledDir
+          Pop $4
+        ${EndIf}
+        ${ExitDo}
+      ${EndIf}
+      ${If} $3 <> 2 ; ERROR_FILE_NOT_FOUND
+      ${AndIf} $3 <> 3 ; ERROR_PATH_NOT_FOUND
+        ${ExitDo}
+      ${EndIf}
+      StrLen $2 $1
+      ${If} $2 <= 3
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $3 $2
+      ${Do}
+        IntOp $3 $3 - 1
+        ${If} $3 <= 2
+          StrCpy $1 $1 3
+          ${ExitDo}
+        ${EndIf}
+        StrCpy $2 $1 1 $3
+        ${If} $2 == "\"
+          StrCpy $1 $1 $3
+          ${ExitDo}
+        ${EndIf}
+      ${Loop}
+    ${Loop}
   ${EndIf}
   StrCpy $0 $4
   Pop $4
@@ -715,6 +796,7 @@ Function ${UN}CheckAdminTarget
           ${If} $5 <> 0
             Push $0
             Push 0x500D0156
+            Push "1"
             Call ${UN}CheckObjectAdminOnly
             Pop $4
           ${EndIf}
@@ -722,6 +804,7 @@ Function ${UN}CheckAdminTarget
           ${If} $5 = 0
             Push $0
             Push 0x500D0156
+            Push "0"
             Call ${UN}CheckObjectAdminOnly
             Pop $4
           ${EndIf}
@@ -1811,7 +1894,28 @@ Function PageLeaveReinstall
         !insertmacro FailWith "$(unCurrentUserNoAdmin)"
       ${EndIf}
       ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
-      ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
+      ${If} $InstallMode == "AllUsers"
+      ${OrIf} $InstallerElevated <> 0
+        ; Validate the registered AllUsers install directory and uninstall.exe before
+        ; running maintenance uninstall elevated, and invoke the verified executable directly.
+        Push $4
+        Call IsAdminControlledDir
+        Pop $R0
+        ${If} $R0 != "1"
+          !insertmacro FailWith "$(adminUpdateDirWritable)"
+        ${EndIf}
+        Push "$4\uninstall.exe"
+        Push "0"
+        Push "1"
+        Call CheckAdminTarget
+        Pop $R0
+        ${If} $R0 != "1"
+          !insertmacro FailWith "$(adminUpdateDirWritable)"
+        ${EndIf}
+        StrCpy $R1 '$\"$4\uninstall.exe$\"'
+      ${Else}
+        ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
+      ${EndIf}
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
       ${IfThen} $PassiveMode = 1 ${|} StrCpy $R1 "$R1 /P" ${|} ; append /P
       !if "${INSTALLMODE}" == "both"
@@ -2377,14 +2481,19 @@ Section Install
     !insertmacro FailWith "$(unCurrentUserNoAdmin)"
   ${EndIf}
 
-  ; Re-validate final AllUsers update destination, full resource ancestor chains, and
-  ; existing overwrite targets (trusted ownership, admin-only DACL, no reparse points)
-  ; immediately before the first write.
-  ${If} $UpdateMode = 1
-  ${AndIf} $InstallMode == "AllUsers"
-    Push $INSTDIR
-    Call IsAdminControlledDir
-    Pop $R0
+  ; Validate every elevated AllUsers destination (fresh, maintenance, and /UPDATE),
+  ; full resource ancestor chains, and existing overwrite targets (trusted ownership,
+  ; admin-only effective + inheritable DACL, no reparse points) before the first write.
+  ${If} $InstallMode == "AllUsers"
+    ${If} $UpdateMode = 1
+      Push $INSTDIR
+      Call IsAdminControlledDir
+      Pop $R0
+    ${Else}
+      Push $INSTDIR
+      Call IsAdminControlledInstallRoot
+      Pop $R0
+    ${EndIf}
     ${If} $R0 != "1"
       !insertmacro FailWith "$(adminUpdateDirWritable)"
     ${EndIf}
@@ -2989,6 +3098,7 @@ Section Uninstall
       ${IfNot} ${Silent}
         ; Rename the locked running image to a unique protected sibling before scheduling
         ; reboot deletion so a reinstall before reboot cannot lose its new uninstall.exe.
+        ; If renaming fails, fail closed before registry removal so the registration stays intact.
         System::Call 'kernel32::GetCurrentProcessId() i .r0'
         System::Call 'kernel32::GetTickCount() i .r1'
         StrCpy $2 "$INSTDIR\uninstall.exe"
@@ -2997,28 +3107,49 @@ Section Uninstall
         ${If} $4 <> 0
           Delete /REBOOTOK "$3"
           RMDir /REBOOTOK "$INSTDIR"
+        ${Else}
+          DetailPrint "$(uninstallFilesIncomplete)"
+          SetErrorLevel 2
+          MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
+          Abort
         ${EndIf}
       ${EndIf}
     ${EndIf}
   ${Else}
     Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+      StrCpy $UninstallCleanupFailed 1
+    ${EndIf}
     Delete "$INSTDIR\.update-completed"
+    ${If} ${FileExists} "$INSTDIR\.update-completed"
+      StrCpy $UninstallCleanupFailed 1
+    ${EndIf}
 
     ; Delete resources
     {{#each resources}}
       Delete "$INSTDIR\\{{this.[1]}}"
+      ${If} ${FileExists} "$INSTDIR\\{{this.[1]}}"
+        StrCpy $UninstallCleanupFailed 1
+      ${EndIf}
     {{/each}}
 
     ; Delete external binaries
     {{#each binaries}}
       Delete "$INSTDIR\\{{this}}"
+      ${If} ${FileExists} "$INSTDIR\\{{this}}"
+        StrCpy $UninstallCleanupFailed 1
+      ${EndIf}
     {{/each}}
 
     {{#each resources_ancestors}}
-    RMDir /REBOOTOK "$INSTDIR\\{{this}}"
+      RMDir "$INSTDIR\\{{this}}"
+      ${If} ${FileExists} "$INSTDIR\\{{this}}\*.*"
+        StrCpy $UninstallCleanupFailed 1
+      ${EndIf}
     {{/each}}
 
-    ; Check engine cleanup before deleting uninstall.exe so retries remain possible.
+    ; Check engine, binary, resource, and directory cleanup before deleting uninstall.exe
+    ; so retries remain possible if any payload file was locked or left behind.
     ${If} $UninstallCleanupFailed = 1
       DetailPrint "$(uninstallFilesIncomplete)"
       SetErrorLevel 2
