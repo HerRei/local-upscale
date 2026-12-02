@@ -22,13 +22,13 @@ background = load_script(INSTALLER / "build_background.py")
 
 
 def accent_box(image: Image.Image, scale: int) -> tuple[float, float, float, float]:
-    """Bounding box, in points, of the clearly terracotta pixels."""
+    """Bounding box, in points, of the dark ink arrow pixels."""
     rgb = image.convert("RGB")
     xs, ys = [], []
     for y in range(rgb.height):
         for x in range(rgb.width):
             r, g, b = rgb.getpixel((x, y))
-            if r - g > 60 and r - b > 60:
+            if max(r, g, b) < 80:
                 xs.append(x)
                 ys.append(y)
     assert xs, "no arrow in the background"

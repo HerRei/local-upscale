@@ -196,7 +196,7 @@ pub fn pause_resume_item(paused: bool) -> (&'static str, &'static str) {
 }
 
 /// Build a monochrome 36×36 template icon from the bundled RGBA app icon by
-/// extracting the foreground crop marks and centre pixel against the cream card.
+/// extracting the foreground crop marks and centre pixel against the card.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn template_icon_from_rgba(
     rgba: &[u8],
@@ -206,24 +206,49 @@ pub(crate) fn template_icon_from_rgba(
     if width == 0 || height == 0 || rgba.len() != (width as usize) * (height as usize) * 4 {
         return None;
     }
+    // Determine whether the card background is dark (obsidian) or light (white/cream)
+    // from the majority of opaque pixels, since the card dominates the foreground mark.
+    let mut dark_opaque = 0u64;
+    let mut light_opaque = 0u64;
+    for px in rgba.chunks_exact(4) {
+        if px[3] >= 240 {
+            let luma = (u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 3;
+            if luma < 128 {
+                dark_opaque += 1;
+            } else {
+                light_opaque += 1;
+            }
+        }
+    }
+    let dark_card = dark_opaque > light_opaque;
+
     let is_mark = |x: u32, y: u32| -> f32 {
         let index = ((y * width + x) * 4) as usize;
         let r = rgba[index];
         let g = rgba[index + 1];
         let b = rgba[index + 2];
         let a = rgba[index + 3];
-        if a == 0 {
+        if a < 128 {
             return 0.0;
         }
-        // The app icon draws dark crop marks and a terracotta centre pixel on a
-        // cream card (RGB ~ 242, 239, 231). Any pixel clearly darker than cream
-        // belongs to the foreground mark.
-        let min_channel = r.min(g).min(b);
-        if min_channel >= 195 {
-            0.0
+        if dark_card {
+            // Light foreground mark (~244) on dark obsidian card (~16); threshold
+            // well above the subtle outer squircle rim (~55) so only the mark remains.
+            let max_channel = r.max(g).max(b);
+            if max_channel <= 110 {
+                0.0
+            } else {
+                let coverage = ((f32::from(max_channel) - 110.0) / 80.0).clamp(0.0, 1.0);
+                coverage * (f32::from(a) / 255.0)
+            }
         } else {
-            let coverage = ((195.0 - f32::from(min_channel)) / 60.0).clamp(0.0, 1.0);
-            coverage * (f32::from(a) / 255.0)
+            let min_channel = r.min(g).min(b);
+            if min_channel >= 195 {
+                0.0
+            } else {
+                let coverage = ((195.0 - f32::from(min_channel)) / 60.0).clamp(0.0, 1.0);
+                coverage * (f32::from(a) / 255.0)
+            }
         }
     };
 
@@ -688,6 +713,31 @@ mod tests {
         assert_eq!(icon.width(), 36);
         assert_eq!(icon.height(), 36);
         // Corners should be transparent; centre should have solid black RGB and non-zero alpha.
+        let out = icon.rgba();
+        assert_eq!(out[3], 0);
+        let centre = ((18 * 36 + 18) * 4) as usize;
+        assert_eq!(out[centre], 0);
+        assert_eq!(out[centre + 1], 0);
+        assert_eq!(out[centre + 2], 0);
+        assert!(out[centre + 3] > 200);
+    }
+
+    #[test]
+    fn template_icon_extracts_light_foreground_mark_from_dark_app_icon() {
+        // 8x8 obsidian card with a 2x2 light mark in the centre.
+        let mut rgba = Vec::with_capacity(8 * 8 * 4);
+        for y in 0..8 {
+            for x in 0..8 {
+                if (3..=4).contains(&x) && (3..=4).contains(&y) {
+                    rgba.extend_from_slice(&[244, 244, 245, 255]);
+                } else {
+                    rgba.extend_from_slice(&[16, 16, 20, 255]);
+                }
+            }
+        }
+        let icon = template_icon_from_rgba(&rgba, 8, 8).expect("template icon");
+        assert_eq!(icon.width(), 36);
+        assert_eq!(icon.height(), 36);
         let out = icon.rgba();
         assert_eq!(out[3], 0);
         let centre = ((18 * 36 + 18) * 4) as usize;

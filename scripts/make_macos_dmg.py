@@ -3,7 +3,7 @@
 
 Opening the image shows one Finder window without toolbar or sidebar: the
 LocalSR icon on the left, the Applications shortcut on the right and the
-terracotta arrow between them (packaging/macos/installer/background*.png,
+dark ink arrow between them (packaging/macos/installer/background*.png,
 rendered by build_background.py from the layout constants below). dmgbuild
 writes the window layout into the volume's .DS_Store and combines the 1x and
 2x backgrounds into one Retina TIFF.
