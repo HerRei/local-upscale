@@ -238,3 +238,6 @@ low_priority
 preprocessing
 defects
 regions
+# Text line search (engine feature text_detect): the request message the Rust host sends,
+# parsed through the schema by request_validation.validate_text_detect_request.
+TextDetectRequest

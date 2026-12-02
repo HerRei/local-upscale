@@ -75,6 +75,7 @@ from localsr.protocol.messages import (
     ProtocolError,
     RegionFailed,
     ScanCheckInfo,
+    TextDetectFailed,
     TileUpdate,
     VideoFrameCompleted,
     VideoFrameStarted,
@@ -97,6 +98,7 @@ from localsr.worker.request_validation import (
     validate_probe,
     validate_region_request,
     validate_scan_check_request,
+    validate_text_detect_request,
     validate_video_job,
 )
 from localsr.worker.result_preview import ResultPreviewService
@@ -272,6 +274,7 @@ def _engine_features(video_engines: list[str] | None = None) -> list[str]:
         from localsr.core.remove_objects import GAN_FEATURE
 
         features.append(GAN_FEATURE)
+        features.append("text_detect")
     else:
         # Text recovery finds its lines with an ONNX model on the CPU.
         features = [feature for feature in features if feature != "image_text"]
@@ -486,8 +489,10 @@ class WorkerServer:
 
         self.compare_regions = RegionService(send_message)
         from localsr.worker.dust_find import DustSearches
+        from localsr.worker.text_find import TextSearches
 
         self.dust_searches = DustSearches(send_message, self.shutdown_event)
+        self.text_searches = TextSearches(send_message, self.shutdown_event)
         from localsr.worker.diagnosis import DiagnosisService
 
         # Suggestions' photo check: its own thread, so a check never waits behind a job.
@@ -752,10 +757,19 @@ class WorkerServer:
         if request_type == "dust_find_request":
             self._answer_dust_find(data)
             return
+        if request_type == "text_detect_request":
+            self._answer_text_detect(data)
+            return
         if (
             request_type == "cancel_request"
             and isinstance(data, dict)
-            and self.dust_searches.cancel(str(data.get("job_id") or ""))
+            and (
+                self.dust_searches.cancel(str(data.get("job_id") or ""))
+                or (
+                    hasattr(self, "text_searches")
+                    and self.text_searches.cancel(str(data.get("job_id") or ""))
+                )
+            )
         ):
             return
         if request_type == "region_clear":
@@ -921,6 +935,25 @@ class WorkerServer:
                 send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
             return
         self.dust_searches.start(data)
+
+    def _answer_text_detect(self, data: Any) -> None:
+        """Find the lines of text of one photo (engine feature text_detect) and answer with
+        their corners, top to bottom. Runs on its own thread beside the main loop."""
+        request_id = data.get("request_id") if isinstance(data, dict) else None
+        request_id = (
+            request_id
+            if isinstance(request_id, int) and not isinstance(request_id, bool) and request_id > 0
+            else 0
+        )
+        try:
+            validate_text_detect_request(data)
+        except InvalidRequest as error:
+            if request_id:
+                send_message(TextDetectFailed(request_id=request_id, error_message=str(error)))
+            else:
+                send_message(LogMessage(level="error", message=f"Protocol error: {error}"))
+            return
+        self.text_searches.start(data)
 
     def _run_patch(self, data: dict) -> None:
         """One preview patch, run like a job: after the one before it, stopped by its own id."""
@@ -3018,6 +3051,7 @@ DEFERRED_IMPORTS = (
     "localsr.worker.image_job",
     "localsr.worker.model_speeds",
     "localsr.worker.patch_preview",
+    "localsr.worker.text_find",
     "torch",
 )
 

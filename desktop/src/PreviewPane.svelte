@@ -8,6 +8,7 @@
   import FindMarks from './FindMarks.svelte';
   import PaintBar from './PaintBar.svelte';
   import RemoveFill from './RemoveFill.svelte';
+  import TextFind from './TextFind.svelte';
   import FileName from './FileName.svelte';
   import MediaIllustration from './MediaIllustration.svelte';
   import PreviewActivity from './PreviewActivity.svelte';
@@ -29,6 +30,7 @@
   import {
     areaTip,
     brushLimits,
+    brushModes,
     commit,
     emptyHistory,
     inverted,
@@ -38,6 +40,8 @@
     repairTip,
     stepBrush,
     targetName,
+    targetStep,
+    textTip,
     undo,
     type PaintHistory,
     type PaintTarget,
@@ -238,6 +242,13 @@
   export let onFind: () => void = () => {};
   export let onStopFind: () => void = () => {};
   export let onClearFound: () => void = () => {};
+  /** Text detection (`text_detect`): outlines and status/sensitivity in the Text paint bar. */
+  export let textLines: readonly number[][] = [];
+  export let textFindStatus: 'idle' | 'searching' | 'found' | 'failed' = 'idle';
+  export let textFindMessage = '';
+  export let textSensitivity = 0.5;
+  export let onTextSensitivity: (value: number) => void = () => {};
+  export let onRetryTextFind: () => void = () => {};
   export let videoEngineBusy = false;
   /** The section preview of a video: the host can run a range of this one (a frame count and rate are known). */
   export let sectionOffered = false;
@@ -1575,11 +1586,19 @@
   // Dust & scratches. The mode starts at Paint each time painting opens; Space held moves the
   // picture instead of painting.
   let maskPaint: MaskPaint | undefined;
-  let paintMode: 'paint' | 'erase' = 'paint';
+  let paintMode: RepairStroke['mode'] = 'paint';
+  let lastPaintTargetStep = '';
   let spaceHeld = false;
   let paintRing: { x: number; y: number } | null = null;
   const mac = detectPlatform() === 'macos';
   $: paintsHere = painting && selectedMedia?.kind === 'image' && Boolean(sourcePreview);
+  $: {
+    const activeStep = painting ? targetStep(paintTarget) : '';
+    if (activeStep !== lastPaintTargetStep) {
+      lastPaintTargetStep = activeStep;
+      paintMode = 'paint';
+    }
+  }
   $: if (!painting) {
     paintMode = 'paint';
     spaceHeld = false;
@@ -2391,14 +2410,17 @@
             well={canvasWell}
             strokes={paintHistory.strokes}
             {found}
+            textLines={paintTarget.kind === 'text' ? textLines : []}
             size={brush}
             mode={paintMode}
+            allowExclude={paintTarget.kind === 'text'}
             hidden={holdingOriginal}
             ring={paintRing}
             onStroke={addStroke}
           />
           <PaintBar
             mode={paintMode}
+            modes={brushModes(paintTarget, mac)}
             size={brush}
             limits={paintLimits}
             canUndo={paintHistory.past.length > 0}
@@ -2418,8 +2440,20 @@
               ? repairTip(repairModel, repairModelMissing)
               : paintTarget.kind === 'remove'
                 ? removeTip(removeModelMissing, Boolean(onRemovePreview))
-                : areaTip(paintTarget.label)}
+                : paintTarget.kind === 'text'
+                  ? textTip(mac, true)
+                  : areaTip(paintTarget.label)}
           >
+            {#if paintTarget.kind === 'text'}
+              <TextFind
+                status={textFindStatus}
+                count={textLines.length}
+                message={textFindMessage}
+                sensitivity={textSensitivity}
+                setSensitivity={onTextSensitivity}
+                retry={onRetryTextFind}
+              />
+            {/if}
             {#if paintTarget.kind === 'repair' && findOffered}
               <FindMarks
                 found={findFound}

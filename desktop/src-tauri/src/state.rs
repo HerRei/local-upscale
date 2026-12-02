@@ -26,6 +26,8 @@ use crate::{
 /// step that takes a mask. Listed only when the engine can run it
 /// (`commands::STEP_AREAS_ENGINE_FEATURE`).
 pub(crate) const HOST_STEP_AREAS_FEATURE: &str = "step_areas";
+/// The host feature the window reads from `engine.features`: Text mask strokes and edit mask.
+pub(crate) const HOST_TEXT_MASK_FEATURE: &str = "text_mask";
 
 pub struct WorkerControl {
     /// Serializes worker launch and publication or rollback of an engine.
@@ -145,6 +147,8 @@ pub struct AppState {
     pub scan_checks: crate::scan_check::ScanBook,
     /// The searches for dust and scratches waiting for the engine (found_marks.rs).
     pub found_marks: crate::found_marks::FoundBook,
+    /// The text line searches waiting for the engine (text_detect.rs).
+    pub text_detect: crate::found_marks::FoundBook,
     /// A portable copy's Save to folder that is not on this computer: the default folder
     /// stands in for it until LocalSR quits, and the settings file keeps it.
     output_fallback: Option<crate::portable_copy::OutputFallback>,
@@ -258,6 +262,7 @@ impl AppState {
             model_speeds: crate::model_speeds::SpeedsBook::default(),
             scan_checks: crate::scan_check::ScanBook::default(),
             found_marks: crate::found_marks::FoundBook::default(),
+            text_detect: crate::found_marks::FoundBook::default(),
             output_fallback,
         })
     }
@@ -361,6 +366,13 @@ impl AppState {
                 .any(|feature| feature == crate::commands::STEP_AREAS_ENGINE_FEATURE)
             {
                 engine.features.push(HOST_STEP_AREAS_FEATURE.into());
+            }
+            if !engine
+                .features
+                .iter()
+                .any(|feature| feature == HOST_TEXT_MASK_FEATURE)
+            {
+                engine.features.push(HOST_TEXT_MASK_FEATURE.into());
             }
             engine
         });

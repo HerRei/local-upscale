@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { openApp, showPane } from './app';
 import { emit, hostCalls } from './fake-host';
-import { areas, dusty, objects, ready } from './fixtures';
+import { areas, dusty, lettered, objects, ready } from './fixtures';
 
 // A four-step photo job (JPEG, Colour, Noise, 4x) as the engine reports it, against the fake host.
 // Between the steps the viewer keeps the sharpest picture it has; after the job the chips show
@@ -541,4 +541,157 @@ test('Find marks: an erase stroke takes a found mark off at once, and the halo s
   await expect(page.locator('.found-halo-dark')).toHaveCount(1);
   await expect(zoom).not.toContainText(/^\s*[−-]?\s*100%/);
   await expect(bar).toBeVisible();
+});
+
+test('Text: Check… shows outlines, Not text paints hatch -> Edited, M hides both, and bar wraps cleanly', async ({
+  page,
+}) => {
+  await openApp(page, {
+    ...lettered,
+    settings: { ...lettered.settings, step_stages: [{ step: 'text' }] },
+  });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await expect(page.locator('.fix-value[data-paints="text"]')).toHaveText('Check…');
+  await page.locator('.fix-value[data-paints="text"]').click();
+
+  const bar = page.getByRole('toolbar', { name: 'Text' });
+  await expect(bar).toBeVisible();
+  await expect(bar.getByRole('button', { name: /2 lines/ })).toBeVisible();
+  await expect(page.locator('.text-outlines .text-line-outline')).toHaveCount(2);
+
+  // At every viewport (including 1024px) the bar stays inside the viewer with ? and Done on row 1.
+  const view = page.viewportSize()!;
+  const box = (await bar.boundingBox())!;
+  const done = (await bar.getByRole('button', { name: 'Done' }).boundingBox())!;
+  const help = (await bar.getByRole('button', { name: 'About Text' }).boundingBox())!;
+  expect(done.y).toBeLessThan(box.y + 40);
+  expect(help.y).toBeLessThan(box.y + 40);
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+
+  // Paint Not text over a region, verify M hides layers, then Done updates row to Edited.
+  const stage = (await page.locator('.image-stage').boundingBox())!;
+  await bar.getByRole('radio', { name: 'Not text' }).click();
+  await page.mouse.move(stage.x + stage.width * 0.25, stage.y + stage.height * 0.35);
+  await page.mouse.down();
+  await page.mouse.move(stage.x + stage.width * 0.55, stage.y + stage.height * 0.35, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator('.mask-paint .exclude-tint')).toBeVisible();
+
+  await page.keyboard.down('m');
+  await expect(page.locator('svg.mask-paint')).toHaveClass(/hidden/);
+  await page.keyboard.up('m');
+  await expect(page.locator('svg.mask-paint')).not.toHaveClass(/hidden/);
+
+  await bar.getByRole('button', { name: 'Done' }).click();
+  await showPane(page, 'enhance');
+  await expect(page.locator('.fix-value[data-paints="text"]')).toHaveText('Edited');
+});
+
+test('Text: sensitivity stops rerun detection within viewport bounds and keep strokes', async ({
+  page,
+}) => {
+  await openApp(page, {
+    ...lettered,
+    textDetect: {
+      bySensitivity: {
+        0.25: [[120, 140, 560, 140, 560, 185, 120, 185]],
+        0.5: [
+          [120, 140, 560, 140, 560, 185, 120, 185],
+          [140, 260, 480, 260, 480, 305, 140, 305],
+        ],
+        0.75: [
+          [120, 140, 560, 140, 560, 185, 120, 185],
+          [140, 260, 480, 260, 480, 305, 140, 305],
+          [160, 340, 460, 340, 460, 380, 160, 380],
+        ],
+      },
+    },
+    settings: { ...lettered.settings, step_stages: [{ step: 'text' }] },
+  });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.locator('.fix-value[data-paints="text"]').click();
+  const bar = page.getByRole('toolbar', { name: 'Text' });
+  await expect(bar.getByRole('button', { name: /2 lines/ })).toBeVisible();
+
+  // Paint one Text stroke so we can check it stays across stop switches.
+  const stage = (await page.locator('.image-stage').boundingBox())!;
+  await page.mouse.move(stage.x + stage.width * 0.25, stage.y + stage.height * 0.2);
+  await page.mouse.down();
+  await page.mouse.move(stage.x + stage.width * 0.45, stage.y + stage.height * 0.2, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.locator('.mask-paint .mask-tint')).toBeVisible();
+
+  await bar.getByRole('button', { name: /2 lines/ }).click();
+  const pop = (await page.locator('.pop').boundingBox())!;
+  const view = page.viewportSize()!;
+  expect(pop.x).toBeGreaterThanOrEqual(0);
+  expect(pop.y).toBeGreaterThanOrEqual(0);
+  expect(pop.x + pop.width).toBeLessThanOrEqual(view.width);
+  expect(pop.y + pop.height).toBeLessThanOrEqual(view.height);
+
+  // The toolbar stays on one row, the slider is custom-styled,
+  // and the Find text popover does not overlap the found text outlines.
+  const barBox = (await bar.boundingBox())!;
+  expect(barBox.height).toBeLessThan(48);
+  const sliderAppearance = await bar
+    .locator('.paint-size input[type="range"]')
+    .evaluate((el) => getComputedStyle(el).webkitAppearance);
+  expect(sliderAppearance).toBe('none');
+  const outlines = await page
+    .locator('.text-outlines .text-line-outline')
+    .evaluateAll((els) => els.map((el) => el.getBoundingClientRect().toJSON()));
+  for (const box of outlines) {
+    const overlaps =
+      pop.x < box.right &&
+      pop.x + pop.width > box.left &&
+      pop.y < box.bottom &&
+      pop.y + pop.height > box.top;
+    expect(overlaps).toBe(false);
+  }
+
+  await page.getByRole('radio', { name: 'Thorough' }).click();
+  await expect(bar.getByRole('button', { name: /3 lines/ })).toBeVisible();
+  await expect(page.locator('.text-outlines .text-line-outline')).toHaveCount(3);
+  await expect(page.locator('.mask-paint .mask-tint')).toBeVisible();
+
+  expect(
+    (await hostCalls(page, 'text_detect')).map(
+      (c) => (c.args as { sensitivity: number }).sensitivity,
+    ),
+  ).toEqual([0.5, 0.75]);
+});
+
+test('Text: failed search offers Try again and queue refusal shows host text', async ({ page }) => {
+  await openApp(page, {
+    ...lettered,
+    textDetect: { fail: 'The text detector could not be installed.' },
+    settings: { ...lettered.settings, step_stages: [{ step: 'text' }] },
+  });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.locator('.fix-value[data-paints="text"]').click();
+  const bar = page.getByRole('toolbar', { name: 'Text' });
+  const status = bar.getByRole('status');
+  await expect(status).toContainText('Could not find the text.');
+  const tryAgain = status.getByRole('button', { name: 'Try again' });
+  await expect(tryAgain).toBeVisible();
+  expect((await bar.boundingBox())!.height).toBeLessThan(48);
+  const statusColor = await status.evaluate((el) => getComputedStyle(el).color);
+  const linkColor = await tryAgain.evaluate((el) => getComputedStyle(el).color);
+  expect(linkColor).not.toBe(statusColor);
+
+  await openApp(page, {
+    ...lettered,
+    textDetect: { fail: 'Text can be searched when the queue is done.' },
+    settings: { ...lettered.settings, step_stages: [{ step: 'text' }] },
+  });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.locator('.fix-value[data-paints="text"]').click();
+  const refused = page.getByRole('toolbar', { name: 'Text' }).getByRole('status');
+  await expect(refused).toHaveText('Text can be searched when the queue is done.');
+  await expect(refused.getByRole('button')).toHaveCount(0);
 });

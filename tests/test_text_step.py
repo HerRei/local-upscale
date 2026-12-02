@@ -523,6 +523,7 @@ def test_text_then_a_finish_step_at_a_smaller_output_scale(tmp_path) -> None:
     assert abs(float(out[105:, 80:].mean()) - 149) <= 1  # flat grey, within one level of the model
 
 
+<<<<<<< HEAD
 def _haloed_text_photo() -> np.ndarray:
     """A photo with halos inside a text bar, on a bright non-text patch, and along an edge
     crossing the text mask's soft feather."""
@@ -631,3 +632,29 @@ def test_text_then_dehalo_then_sharpen_skips_text_only_in_dehalo(tmp_path) -> No
     assert not np.array_equal(dehalo_sharpen[text_box], text_sharpen[text_box])
     assert int(np.abs(all_three[text_box] - text_sharpen[text_box]).max()) <= 1
     assert np.array_equal(all_three[186:234, 56:224], dehalo_sharpen[186:234, 56:224])
+
+
+def test_an_edit_mask_of_all_128_leaves_the_jobs_detection_alone(tmp_path) -> None:
+    """The host draws unpainted pixels as 128 in an 8-bit grey PNG; that must read as leave
+    alone (windows and job output match running without an edit mask)."""
+    source = _write(tmp_path, "in.png", _photo())
+    neutral = np.full((HEIGHT, WIDTH), 128, dtype=np.uint8)
+    mask_path = _write(tmp_path, "neutral.png", neutral)
+    auto_only, _ = _run(tmp_path, source, [_stage()], name="auto")
+    with_128, _ = _run(tmp_path, source, [{**_stage(), "mask_path": str(mask_path)}], name="m128")
+    assert np.array_equal(_read(with_128), _read(auto_only))
+
+    # On a photo with no detected text, all 128 does not create any window (below MASK_FLOOR).
+    blank = _write(tmp_path, "blank.png", np.full((HEIGHT, WIDTH, 3), 200, dtype=np.uint8))
+    blank_128, _ = _run(
+        tmp_path, blank, [{**_stage(), "mask_path": str(mask_path)}], name="blank128"
+    )
+    assert np.all(_read(blank_128) == 199)
+    # Also confirm merge_edit + plan_windows directly for 128/255.
+    edit = np.full((HEIGHT, WIDTH), 128.0 / 255.0, dtype=np.float32)
+    auto = text_recovery.boxes_mask(
+        text_recovery.detect_text(DarkIsText(), _photo()), HEIGHT, WIDTH, grow=2
+    )
+    assert text_recovery.plan_windows(text_recovery.merge_edit(auto, edit)) == (
+        text_recovery.plan_windows(auto)
+    )

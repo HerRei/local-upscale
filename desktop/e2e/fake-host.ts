@@ -35,6 +35,15 @@ export interface Scenario {
   videoFps?: number;
   /** With `dust_find`: what a search of the photo finds (312 marks by default). */
   dust?: { count?: number; many?: boolean; delayMs?: number; fail?: string };
+  /** With `text_detect`: lines returned for `text_detect` (`[x0, y0, ...]`) and optional delay/failure. */
+  textDetect?: {
+    lines?: number[][];
+    bySensitivity?: Record<number, number[][]>;
+    delayMs?: number;
+    fail?: string;
+  };
+  /** Omit the host's `text_mask` feature from `engine.features` (for testing an older host). */
+  noTextMask?: boolean;
   /** The fake video is a numbered image sequence (a folder of PNG frames) at 24 fps. */
   imageSequence?: boolean;
   /** Completed 15/60 fps outputs with tiny real playback sources. */
@@ -1040,7 +1049,10 @@ function hostScript(scenario: Scenario): void {
         minimum_protocol_version: 1,
         engine_id: 'fixture',
         engine_version: '0',
-        features: scenario.features,
+        features:
+          scenario.noTextMask || scenario.features.includes('text_mask')
+            ? scenario.features
+            : [...scenario.features, 'text_mask'],
         model_formats: [],
         video_engines: scenario.videoEngines ?? [],
       };
@@ -2386,8 +2398,11 @@ function hostScript(scenario: Scenario): void {
           media[`${args.step}_marks`] = paintMarks(args.strokes);
           media[`${args.step}_rev`] = (media[`${args.step}_rev`] ?? 0) + 1;
         } else {
-          // The area of any other step: its stroke count, listed only above zero.
-          const count = paintMarks(args.strokes);
+          // The area of any other step (or text edit mask): its active stroke count, listed only above zero.
+          const count =
+            args.step === 'text'
+              ? (args.strokes as Json[]).filter((stroke) => stroke.mode !== 'erase').length
+              : paintMarks(args.strokes);
           const areas = { ...(media.step_areas ?? {}) };
           if (count > 0) areas[String(args.step)] = count;
           else delete areas[String(args.step)];
@@ -2617,6 +2632,32 @@ function hostScript(scenario: Scenario): void {
         const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
         return (media?.repair_found ?? 0) > 0 ? FOUND_MASK : null;
       }
+      case 'text_detect': {
+        const media = snapshot.media.find((item: Json) => item.id === args.mediaId);
+        if (!media) throw new Error('that photo is no longer in the queue');
+        if (
+          snapshot.jobs.some((job: Json) => job.status === 'queued' || job.status === 'running')
+        ) {
+          throw new Error('Text can be searched when the queue is done.');
+        }
+        if (scenario.textDetect?.delayMs) {
+          await new Promise((resolve) => setTimeout(resolve, scenario.textDetect?.delayMs));
+        }
+        if (scenario.textDetect?.fail) throw new Error(scenario.textDetect.fail);
+        const sensitivity = typeof args.sensitivity === 'number' ? args.sensitivity : 0.5;
+        const lines = scenario.textDetect?.bySensitivity?.[sensitivity] ??
+          scenario.textDetect?.lines ?? [
+            [120, 140, 560, 140, 560, 185, 120, 185],
+            [140, 260, 480, 260, 480, 305, 140, 305],
+          ];
+        return {
+          lines: structuredClone(lines),
+          width: media.width,
+          height: media.height,
+        };
+      }
+      case 'cancel_text_detect':
+        return null;
       case 'set_image_sequence_fps': {
         // The host stores the override and probes the sequence again: its rate follows it.
         const media = snapshot.media.find((item: Json) => item.id === args.mediaId);

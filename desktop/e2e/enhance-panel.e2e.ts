@@ -1166,6 +1166,18 @@ for (const scale of [100, 125]) {
       .locator('.picker-name, .picker-sub, .picker-option')
       .evaluateAll((els) => els.filter((el) => el.scrollWidth > el.clientWidth).length);
     expect(cut).toBe(0);
+    // SCUNet Color's subtitle fits on one line without stranding "download" at 100% scale.
+    if (scale === 100) {
+      const scunetSub = menu
+        .getByRole('menuitemradio', { name: /^SCUNet Color/ })
+        .locator('.picker-sub');
+      const subLines = await scunetSub.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return range.getClientRects().length;
+      });
+      expect(subLines).toBe(1);
+    }
     for (const option of await menu.getByRole('menuitemradio').all()) {
       const inner = (await option.boundingBox())!;
       expect(inner.x).toBeGreaterThanOrEqual(box.x);
@@ -1376,10 +1388,9 @@ test('the plan line names Text right after the upscale', async ({ page }) => {
   await finishRow(page, 'Natural sharpen').getByRole('checkbox').check();
   await finishRow(page, 'Text').getByRole('checkbox').check();
   await expect(finishRow(page, 'Text').locator('.fix-tag')).toHaveText('Labs');
-  // Text is a tick and nothing else.
-  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveCount(0);
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveText('Check…');
   await expect(page.locator('.foot-plan')).toHaveText(/^Upscale 4× → Text → Natural sharpen\s*$/);
-  // Same size has no enlargement: the row says so and stays ticked.
+  // Same size has no enlargement: the row and its Check… button say so and stay ticked.
   await page.getByRole('radio', { name: 'Same size' }).click();
   await expect(finishRow(page, 'Text')).toHaveAttribute(
     'title',
@@ -1387,4 +1398,48 @@ test('the plan line names Text right after the upscale', async ({ page }) => {
   );
   await expect(finishRow(page, 'Text').getByRole('checkbox')).toBeChecked();
   await expect(finishRow(page, 'Text').getByRole('checkbox')).toBeEnabled();
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toBeDisabled();
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveAttribute(
+    'title',
+    'Needs an enlargement: at Same size the text is not redrawn.',
+  );
+});
+
+test('Text has no Check… value when text_detect or text_mask is missing', async ({ page }) => {
+  await openApp(page, {
+    ...lettered,
+    features: lettered.features!.filter((feature) => feature !== 'text_detect'),
+  });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('button', { name: 'More (3)' }).click();
+  await finishRow(page, 'Text').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveCount(0);
+});
+
+test('expanding Finish scrolls all its rows into view and shows an overflow cue', async ({
+  page,
+}) => {
+  await openApp(page, lettered);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('button', { name: /^More \(/ }).click();
+  const scroller = page.locator('.inspector-scroll');
+  const scrollBox = (await scroller.boundingBox())!;
+  const footBox = (await page.locator('.panel-foot').boundingBox())!;
+  for (const name of ['Text', 'Dehalo', 'Natural sharpen']) {
+    const rowBox = (await finishRow(page, name).boundingBox())!;
+    expect(rowBox.y).toBeGreaterThanOrEqual(scrollBox.y - 0.5);
+    expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(scrollBox.y + scrollBox.height + 0.5);
+    expect(rowBox.y + rowBox.height).toBeLessThanOrEqual(footBox.y + 0.5);
+  }
+  const overflows = await scroller.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
+  if (overflows) {
+    const cueOpacity = await scroller.evaluate((el) => {
+      const top = Number(getComputedStyle(el, '::before').opacity);
+      const bottom = Number(getComputedStyle(el, '::after').opacity);
+      return Math.max(top, bottom);
+    });
+    expect(cueOpacity).toBeGreaterThan(0);
+  }
 });

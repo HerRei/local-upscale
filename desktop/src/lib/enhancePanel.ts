@@ -293,6 +293,8 @@ export interface EnhancePanelView {
   repairFacts: MediaFacts;
   /** The open photo's Remove objects areas and the queue's. */
   removeFacts: MediaFacts;
+  /** The open photo's Text mask strokes and the queue's. */
+  textFacts: MediaFacts;
   /** The area line of the rows' popovers: offered by the host, a photo open, its painted areas. */
   areaFacts: AreaFacts;
 }
@@ -333,6 +335,7 @@ export interface EnhancePanelActions {
   setSequenceRate: (mediaId: string, fps: number | null) => void;
   paintRepair: () => void;
   paintRemove: () => void;
+  paintText: () => void;
   /** Opens painting the area of a step (named as its row is) on the open photo. */
   paintArea: (step: string, label: string) => void;
   /** Takes the open photo's area of a step off: the step works on the whole photo again. */

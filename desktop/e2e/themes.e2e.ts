@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { contrastOnPage, openApp, openUpscalerLibrary, showPane } from './app';
 import { emit } from './fake-host';
-import { dusty, ready, withOutputs } from './fixtures';
+import { dusty, lettered, ready, withOutputs } from './fixtures';
 
 for (const [name, appearance, colourBlind, contrast, allShots] of [
   ['light', 'light', false, undefined, true],
@@ -333,5 +333,70 @@ for (const [name, appearance, colourBlind, contrast] of [
     expect(contrastOf(dark, [255, 255, 255])).toBeGreaterThanOrEqual(3);
     expect(contrastOf(light, [0, 0, 0])).toBeGreaterThanOrEqual(3);
     expect(contrastOf(dark, photo)).toBeGreaterThanOrEqual(3);
+  });
+}
+
+for (const [name, appearance, colourBlind] of [
+  ['light', 'light', false],
+  ['dark', 'dark', false],
+  ['dark-colour-blind', 'dark', true],
+  ['light-colour-blind', 'light', true],
+] as const) {
+  test(`Text paint and Not text paint differ in ${name}`, async ({ page }) => {
+    await openApp(page, {
+      ...lettered,
+      settings: {
+        ...lettered.settings,
+        step_stages: [{ step: 'text' }],
+        appearance,
+        colour_blind_palette: colourBlind,
+      },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.fix-value[data-paints="text"]').click();
+    await expect(page.getByRole('toolbar', { name: 'Text' })).toBeVisible();
+    const box = (await page.locator('.image-stage').boundingBox())!;
+    const paintY = box.y + 0.18 * box.height;
+    // Paint a wide Text stroke on the left half of the sky and Not text on the right half.
+    await page.mouse.move(box.x + 0.2 * box.width, paintY);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 0.35 * box.width, paintY, { steps: 4 });
+    await page.mouse.up();
+    await page.getByRole('radio', { name: 'Not text' }).click();
+    await page.mouse.move(box.x + 0.65 * box.width, paintY);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 0.8 * box.width, paintY, { steps: 4 });
+    await page.mouse.up();
+    await expect(page.locator('.mask-paint .exclude-tint')).toBeVisible();
+    await page.mouse.move(0, 0, { steps: 2 });
+
+    const sampleStrip = async (x: number, y: number, width: number) => {
+      const shot = await page.screenshot({
+        clip: { x: Math.round(x), y: Math.round(y), width, height: 1 },
+      });
+      return page.evaluate(
+        async ([base64, count]) => {
+          const image = new Image();
+          image.src = `data:image/png;base64,${base64}`;
+          await image.decode();
+          const canvas = document.createElement('canvas');
+          canvas.width = Number(count);
+          canvas.height = 1;
+          const context = canvas.getContext('2d')!;
+          context.drawImage(image, 0, 0);
+          const data = context.getImageData(0, 0, Number(count), 1).data;
+          return Array.from({ length: Number(count) }, (_, i) => [...data.slice(i * 4, i * 4 + 3)]);
+        },
+        [shot.toString('base64'), String(width)] as const,
+      );
+    };
+
+    const textPixels = await sampleStrip(box.x + 0.25 * box.width, paintY, 12);
+    const excludePixels = await sampleStrip(box.x + 0.7 * box.width, paintY, 16);
+    const maxContrast = Math.max(
+      ...textPixels.flatMap((a) => excludePixels.map((b) => contrastOf(a, b))),
+    );
+    expect(maxContrast).toBeGreaterThanOrEqual(3);
   });
 }

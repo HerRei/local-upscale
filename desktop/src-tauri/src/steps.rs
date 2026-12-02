@@ -187,15 +187,16 @@ pub enum StepPlacement {
 
 impl StepDefinition {
     /// Whether a photo keeps paint for this step: the area it works on (any step that takes a
-    /// mask, as an area of the photo), or the marks it needs (Dust & scratches, Remove objects).
+    /// mask, as an area of the photo), the marks it needs (Dust & scratches, Remove objects), or
+    /// an edit of its detection (Text).
     pub fn takes_paint(&self) -> bool {
-        self.supports_mask && !self.mask_edits_detection
+        self.supports_mask
     }
 
-    /// A step whose paint is the area it works on, not marks it must have: the photo runs it
-    /// on the whole picture when it has none.
+    /// A step whose paint is the area it works on, not marks it must have and not an edit of its
+    /// own detection: the photo runs it on the whole picture when it has none.
     pub fn takes_area(&self) -> bool {
-        self.takes_paint() && !self.requires_mask
+        self.takes_paint() && !self.requires_mask && !self.mask_edits_detection
     }
 }
 

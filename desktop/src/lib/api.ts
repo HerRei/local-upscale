@@ -15,6 +15,7 @@ import type {
   ModelMoveProgress,
   Recipe,
   StartBatchInput,
+  TextLines,
   UiSettings,
   CompareVideoSources,
   VideoComparisonSources,
@@ -162,6 +163,11 @@ export const getFoundMarks = (mediaId: string): Promise<FoundMark[]> =>
 /** The found marks as a PNG data URL (white where a mark is), or null for a photo without. */
 export const getFoundMask = (mediaId: string): Promise<string | null> =>
   invoke('get_found_mask', { mediaId });
+/** Looks for the lines of text on a photo and returns their corners in source pixels. */
+export const textDetect = (mediaId: string, sensitivity?: number): Promise<TextLines> =>
+  invoke('text_detect', sensitivity === undefined ? { mediaId } : { mediaId, sensitivity });
+/** Stops the text searches that run; each answers as failed with `Stopped.`. */
+export const cancelTextDetect = (): Promise<void> => invoke('cancel_text_detect');
 /** The strokes the host keeps for a photo under one painted step (`repair`, `remove`, an area). */
 export const getStepStrokes = (mediaId: string, step: string): Promise<RepairStroke[]> =>
   invoke('get_step_strokes', { mediaId, step });

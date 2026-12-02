@@ -1,5 +1,5 @@
 import { formatBytes } from './format';
-import { STRENGTH_STOPS, strengthLabel, type RowChoice } from './fixRows';
+import { STRENGTH_STOPS, strengthLabel, type MediaFacts, type RowChoice } from './fixRows';
 import { fitFor, servesStep, type Fit } from './plan';
 import { PHASES, STEPS, type StepDefinition } from './steps';
 import type { CatalogModel, DeviceInfo, StepStageSelection } from './types';
@@ -9,9 +9,12 @@ export const FINISH_STEPS = ['faces', 'text', 'dehalo', 'sharpen', 'grain'] as c
 export type FinishStep = (typeof FINISH_STEPS)[number];
 
 export const FACES_STEP = 'faces';
+export const TEXT_STEP = 'text';
 export const DEHALO_STEP = 'dehalo';
 export const SHARPEN_STEP = 'sharpen';
 export const GRAIN_STEP = 'grain';
+export const TEXT_MASK_FEATURE = 'text_mask';
+export const TEXT_DETECT_FEATURE = 'text_detect';
 
 export const FINISH_DEFAULT_FACES = 0.7;
 export const SHARPEN_DEFAULT = 0.5;
@@ -258,6 +261,22 @@ export function sharpenLabel(value: number): string {
   return stop ? stop.label : `${Math.round(value * 100)}%`;
 }
 
+/** The Text row's value button label: `Check…` without strokes, `Edited` with them. */
+export function textValue(strokes: number): string {
+  return strokes > 0 ? 'Edited' : 'Check…';
+}
+
+/** The Text row's value button `title`; with several photos it adds the queue sentence of `marksTitle`. */
+export function textValueTitle(facts: MediaFacts): string {
+  const own =
+    facts.marks > 0
+      ? 'You corrected the text on this photo. Click to change it.'
+      : 'See the text LocalSR finds on this photo, and correct it';
+  if (facts.photos < 2) return own;
+  const queue = `${facts.marked} of ${facts.photos} photos ${facts.marked === 1 ? 'has' : 'have'} marks.`;
+  return facts.marks > 0 ? `${own} ${queue}` : `${own}. ${queue}`;
+}
+
 /** What a ticked row's value button reads: the stop, `55%`, `25%`, `70%`; empty for Text. */
 export function finishValue(row: Pick<FinishRow, 'id'>, entry: Entry): string {
   switch (row.id) {
@@ -381,10 +400,16 @@ const TIP_SENTENCES: Record<FinishStep, (thing: string) => string> = {
 };
 
 /** The Finish `?`: one sentence for each row that is offered, so it never names a missing step. */
-export function finishTip(media: 'image' | 'video', offered: readonly FinishStep[]): string {
+export function finishTip(
+  media: 'image' | 'video',
+  offered: readonly FinishStep[],
+  textMask = false,
+): string {
   const thing = media === 'video' ? 'video' : 'picture';
   const lines = FINISH_STEPS.filter((step) => offered.includes(step)).map((step) =>
-    TIP_SENTENCES[step](thing),
+    step === TEXT_STEP && textMask
+      ? `${TIP_SENTENCES[step](thing)} Its value shows the lines found on the open photo and lets you add or take out text.`
+      : TIP_SENTENCES[step](thing),
   );
   const extra =
     media === 'video'

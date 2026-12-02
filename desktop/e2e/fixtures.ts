@@ -92,10 +92,10 @@ export const webpTooBig: Scenario = {
   },
 };
 
-/** A ready engine that can keep lettering readable: Text joins the Finish list. */
+/** A ready engine that can keep lettering readable and detect lines: Text joins the Finish list. */
 export const lettered: Scenario = {
   ...ready,
-  features: [...FEATURES, 'image_text', 'stage_params_and_masks'],
+  features: [...FEATURES, 'image_text', 'text_detect', 'stage_params_and_masks'],
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
 };
 

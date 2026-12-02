@@ -79,21 +79,21 @@ pub struct FoundBook {
 }
 
 impl FoundBook {
-    fn register(&self) -> AppResult<(u64, Receiver<Result<Value, String>>)> {
+    pub(crate) fn register(&self) -> AppResult<(u64, Receiver<Result<Value, String>>)> {
         let id = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
         let (sender, receiver) = channel();
         lock(&self.waiting)?.insert(id, sender);
         Ok((id, receiver))
     }
 
-    fn forget(&self, id: u64) {
+    pub(crate) fn forget(&self, id: u64) {
         if let Ok(mut waiting) = lock(&self.waiting) {
             waiting.remove(&id);
         }
     }
 
     /// The ids of the searches waiting for an answer.
-    fn waiting_ids(&self) -> Vec<u64> {
+    pub(crate) fn waiting_ids(&self) -> Vec<u64> {
         self.waiting
             .lock()
             .map(|waiting| waiting.keys().copied().collect())
@@ -113,8 +113,7 @@ impl FoundBook {
         }
     }
 
-    /// The engine's `dust_found` or `dust_find_failed` message: hands it to the request that
-    /// asked.
+    /// The engine's search response or failure message: hands it to the request that asked.
     pub fn deliver(&self, data: &Value, failed: bool) -> AppResult<()> {
         let Some(id) = data["request_id"].as_u64() else {
             return Ok(());
@@ -123,6 +122,7 @@ impl FoundBook {
             let answer = if failed {
                 Err(data["error_message"]
                     .as_str()
+                    .or_else(|| data["message"].as_str())
                     .unwrap_or("The engine could not look for marks.")
                     .to_owned())
             } else {
@@ -183,34 +183,68 @@ pub fn found_base(state: &AppState, media_id: &str, width: u32, height: u32) -> 
     ((found_width, found_height) == (width, height)).then_some(mask)
 }
 
-fn checked_photo(state: &AppState, media_id: &str) -> AppResult<crate::types::MediaItem> {
+pub(crate) fn checked_image_idle(
+    state: &AppState,
+    media_id: &str,
+    unopened_message: &str,
+    busy_message: &str,
+) -> AppResult<crate::types::MediaItem> {
     crate::updates::ensure_not_installing(state)?;
     let database = lock(&state.database)?;
     let media = database
         .get_media(media_id)?
         .ok_or_else(|| AppError::Validation("that photo is no longer in the queue".into()))?;
     if media.kind != "image" || media.probe_status != "ready" {
-        return Err(AppError::Validation(
-            "Marks can be found on a photo that has been opened.".into(),
-        ));
+        return Err(AppError::Validation(unopened_message.into()));
     }
     if database.has_inflight_jobs()? {
-        return Err(AppError::Validation(
-            "Marks can be changed when the queue is done.".into(),
-        ));
+        return Err(AppError::Validation(busy_message.into()));
     }
     Ok(media)
 }
 
-fn engine_finds_marks(state: &AppState) -> bool {
+fn checked_photo(state: &AppState, media_id: &str) -> AppResult<crate::types::MediaItem> {
+    checked_image_idle(
+        state,
+        media_id,
+        "Marks can be found on a photo that has been opened.",
+        "Marks can be changed when the queue is done.",
+    )
+}
+
+pub(crate) fn engine_has_feature(state: &AppState, target: &str) -> bool {
     lock(&state.engine)
         .ok()
         .and_then(|engine| {
             engine
                 .as_ref()
-                .map(|info| info.features.iter().any(|feature| feature == FEATURE))
+                .map(|info| info.features.iter().any(|feature| feature == target))
         })
         .unwrap_or(false)
+}
+
+pub(crate) fn await_search_answer(
+    state: &AppState,
+    book: &FoundBook,
+    id: u64,
+    receiver: Receiver<Result<Value, String>>,
+    sent: AppResult<()>,
+    cancel_id: &str,
+    timeout: Duration,
+) -> AppResult<Value> {
+    let answer = match sent {
+        Ok(()) => receiver.recv_timeout(timeout).map_err(|_| {
+            // No answer in time (or the book was dropped): the search must not go on.
+            let _ = crate::worker::send(
+                state,
+                &json!({"type": "cancel_request", "data": {"job_id": cancel_id}}),
+            );
+            AppError::Worker("The engine did not answer in time.".into())
+        }),
+        Err(error) => Err(error),
+    };
+    book.forget(id);
+    answer?.map_err(AppError::Worker)
 }
 
 /// Asks the engine for the marks of a photo, keeps them, and returns what it found. Blocks
@@ -236,7 +270,7 @@ fn find_marks_waiting(
         ));
     }
     let media = checked_photo(state, media_id)?;
-    if !engine_finds_marks(state) {
+    if !engine_has_feature(state, FEATURE) {
         return Err(AppError::Validation(
             "This engine cannot look for dust and scratches.".into(),
         ));
@@ -255,19 +289,15 @@ fn find_marks_waiting(
             "sensitivity": sensitivity,
         }}),
     );
-    let answer = match sent {
-        Ok(()) => receiver.recv_timeout(timeout).map_err(|_| {
-            // No answer in time (or the book was dropped): the search must not go on.
-            let _ = crate::worker::send(
-                state,
-                &json!({"type": "cancel_request", "data": {"job_id": cancel_job_id(id)}}),
-            );
-            AppError::Worker("The engine did not answer in time.".into())
-        }),
-        Err(error) => Err(error),
-    };
-    state.found_marks.forget(id);
-    let data = answer?.map_err(AppError::Worker)?;
+    let data = await_search_answer(
+        state,
+        &state.found_marks,
+        id,
+        receiver,
+        sent,
+        &cancel_job_id(id),
+        timeout,
+    )?;
     if (data["width"].as_u64(), data["height"].as_u64())
         != (Some(u64::from(media.width)), Some(u64::from(media.height)))
     {

@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import AmountSlider from './AmountSlider.svelte';
   import HelpTip from './HelpTip.svelte';
   import Popover from './Popover.svelte';
   import StepArea from './StepArea.svelte';
+  import { revealInScroller } from './lib/revealInScroller';
   import {
     faceDetectors,
     faceFit,
@@ -22,9 +23,15 @@
     grainSizeLabel,
     GRAIN_STEP,
     splitFinishRows,
+    TEXT_DETECT_FEATURE,
+    TEXT_MASK_FEATURE,
+    TEXT_STEP,
+    textValue,
+    textValueTitle,
     type FinishRow,
     type FinishStep,
   } from './lib/finishRows';
+  import type { MediaFacts } from './lib/fixRows';
   import { formatBytes } from './lib/format';
   import { NO_AREAS, takesArea, type AreaFacts } from './lib/maskPaint';
   import { displayName } from './lib/plan';
@@ -59,6 +66,8 @@
   export let areas: AreaFacts = NO_AREAS;
   export let paintArea: EnhancePanelActions['paintArea'] = () => {};
   export let clearArea: EnhancePanelActions['clearArea'] = () => {};
+  export let textFacts: MediaFacts = { marks: 0, marked: 0, photos: 0, open: false };
+  export let paintText: EnhancePanelActions['paintText'] = () => {};
   export let moreOpen = false;
   /** The catalog: Faces is offered when it lists a model of purpose `face_recovery`. */
   export let models: readonly CatalogModel[] = [];
@@ -86,10 +95,22 @@
   $: rows = finishRows(mediaKind, features, storedIds, facesModel ? [FACES_STEP] : []).filter(
     (row) => BUILT.includes(row.id),
   );
+  $: textMaskOffered =
+    mediaKind === 'image' &&
+    features.includes(TEXT_MASK_FEATURE) &&
+    features.includes(TEXT_DETECT_FEATURE);
   $: tip = finishTip(
     mediaKind,
     rows.map((row) => row.id),
+    textMaskOffered,
   );
+
+  function textButtonTitle(facts: MediaFacts, locked: boolean, why: string): string {
+    if (locked) return 'Available when the job finishes.';
+    if (why) return why;
+    if (!facts.open) return 'Open a photo first.';
+    return textValueTitle(facts);
+  }
 
   function entryOf(row: FinishRow): StepStageSelection | undefined {
     return stages.find((selection) => selection.step === row.id);
@@ -243,10 +264,19 @@
       }),
     });
   }
+  let headEl: HTMLDivElement | undefined;
+  let listEl: HTMLDivElement | undefined;
+
+  async function toggleMore(): Promise<void> {
+    moreOpen = !moreOpen;
+    if (!moreOpen) return;
+    await tick();
+    if (headEl) revealInScroller(headEl, listEl ?? headEl);
+  }
 </script>
 
 {#if rows.length > 0}
-  <div class="panel-row finish-head">
+  <div class="panel-row finish-head" bind:this={headEl}>
     <div class="panel-key">
       <span class="panel-label" id="finish-label">Finish</span><HelpTip label="Finish" text={tip} />
     </div>
@@ -255,14 +285,14 @@
         type="button"
         class="link-button fix-more finish-more"
         aria-expanded={moreOpen}
-        on:click={() => (moreOpen = !moreOpen)}
+        on:click={toggleMore}
       >
         {moreOpen ? 'Fewer' : `More (${hiddenCount})`}
       </button>
     {/if}
   </div>
   {#if shown.length > 0}
-    <div class="fix-list" role="group" aria-label="Finish">
+    <div class="fix-list" role="group" aria-label="Finish" bind:this={listEl}>
       {#each shown as row (row.id)}
         {@const ticked = isTicked(row, stages, mediaKind, preservingHdr)}
         {@const entry = entryOf(row)}
@@ -286,6 +316,19 @@
           </label>
           {#if row.tag}
             <span class="fix-tag">{row.tag}</span>
+          {/if}
+          {#if ticked && row.id === TEXT_STEP && textMaskOffered}
+            <button
+              type="button"
+              class="fix-value"
+              data-paints={TEXT_STEP}
+              disabled={settingsLocked || why !== '' || !textFacts.open}
+              title={textButtonTitle(textFacts, settingsLocked, why)}
+              on:click={paintText}
+              ><span class="fix-value-text"
+                >{textFacts.open ? textValue(textFacts.marks) : 'Check…'}</span
+              ></button
+            >
           {/if}
           {#if ticked && row.choice}
             {@const current = finishStrength(row.id, entry)}
