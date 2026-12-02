@@ -14,6 +14,7 @@ import pytest
 
 from localsr.core.steps import STEPS_BY_ID, parameter_for
 from localsr.core.temporal_denoise import (
+    FLOW_CACHE_BUDGET_BYTES,
     MAX_RADIUS,
     radius_for,
     share_for,
@@ -444,3 +445,140 @@ def test_hdr_preservation_refuses_it(tmp_path, monkeypatch):
     )
     with pytest.raises(ValueError, match="Temporal denoise is not yet supported with HDR"):
         run_video_job(config, SimpleNamespace(), threading.Event())  # type: ignore[arg-type]
+
+
+def _count_dis_calls(monkeypatch):
+    """Spy on cv2.DISOpticalFlow_create().calc calls and return the call counter."""
+    real_create = cv2.DISOpticalFlow_create
+    counter = {"calls": 0}
+
+    class _WrappedDIS:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def calc(self, src, dst, flow):
+            counter["calls"] += 1
+            return self._inner.calc(src, dst, flow)
+
+    monkeypatch.setattr(
+        cv2, "DISOpticalFlow_create", lambda preset: _WrappedDIS(real_create(preset))
+    )
+    return counter
+
+
+def test_flow_cache_reuses_reverse_flows_and_bounds_memory(monkeypatch):
+    from localsr.core import temporal_denoise
+
+    counter = _count_dis_calls(monkeypatch)
+    frames = [with_noise(moving_square(i), 10, 50 + i) for i in range(10)]
+
+    # Uncached computes every directed pair (48 calls for 10 frames at radius 3).
+    uncached = list(
+        temporal_denoise_frames(
+            ((i, f) for i, f in enumerate(frames)), strength=75, flow_cache_bytes=0
+        )
+    )
+    assert counter["calls"] == 48
+
+    # Track live cache bytes inside _FlowCache during cached execution.
+    peak_bytes = {"max": 0}
+    orig_get = temporal_denoise._FlowCache.get
+
+    def spy_get(self, *args, **kwargs):
+        res = orig_get(self, *args, **kwargs)
+        peak_bytes["max"] = max(peak_bytes["max"], self.used_bytes)
+        assert self.used_bytes <= self.max_bytes
+        return res
+
+    monkeypatch.setattr(temporal_denoise._FlowCache, "get", spy_get)
+
+    counter["calls"] = 0
+    cached = list(temporal_denoise_frames(((i, f) for i, f in enumerate(frames)), strength=75))
+    assert len(cached) == len(uncached) == 10
+    assert counter["calls"] == 24
+    assert 0 < peak_bytes["max"] <= FLOW_CACHE_BUDGET_BYTES
+
+    # A tight budget covering one flow (96x128x2 float32 = 98304 B) strictly bounds memory.
+    one_flow_bytes = 96 * 128 * 2 * 4
+    counter["calls"] = 0
+    peak_bytes["max"] = 0
+    list(
+        temporal_denoise_frames(
+            ((i, f) for i, f in enumerate(frames)),
+            strength=75,
+            flow_cache_bytes=one_flow_bytes,
+        )
+    )
+    assert peak_bytes["max"] <= one_flow_bytes
+    assert counter["calls"] == 47
+
+
+def test_flow_cache_keeps_output_close_to_uncached_on_synthetic_clip():
+    clean_mv = [moving_square(i) for i in range(9)]
+    noisy_mv = [with_noise(f, 10, 50 + i) for i, f in enumerate(clean_mv)]
+
+    uncached = [
+        rgb
+        for _, rgb in temporal_denoise_frames(
+            ((i, f) for i, f in enumerate(noisy_mv)), strength=75, flow_cache_bytes=0
+        )
+    ]
+    cached = [
+        rgb
+        for _, rgb in temporal_denoise_frames(((i, f) for i, f in enumerate(noisy_mv)), strength=75)
+    ]
+
+    diffs = np.concatenate(
+        [
+            np.abs(a.astype(np.int16) - b.astype(np.int16)).ravel()
+            for a, b in zip(cached, uncached, strict=True)
+        ]
+    )
+    assert float(diffs.mean()) < 1.0
+    assert float(np.percentile(diffs, 90)) <= 1.0
+    assert error(cached, clean_mv) <= error(uncached, clean_mv) * 1.05
+
+    # Clean static clip is bit-exact.
+    still = [scene().copy() for _ in range(6)]
+    still_uncached = [
+        rgb
+        for _, rgb in temporal_denoise_frames(
+            ((i, f) for i, f in enumerate(still)), strength=75, flow_cache_bytes=0
+        )
+    ]
+    still_cached = [
+        rgb
+        for _, rgb in temporal_denoise_frames(((i, f) for i, f in enumerate(still)), strength=75)
+    ]
+    assert all(np.array_equal(a, b) for a, b in zip(still_cached, still_uncached, strict=True))
+
+
+def test_flow_cache_reuses_flows_across_repeated_frames(monkeypatch):
+    counter = _count_dis_calls(monkeypatch)
+    clean = scene()
+    noisy = [with_noise(clean, 10, seed) for seed in range(5)]
+    doubled = [f for f in noisy for _ in range(2)]
+
+    list(temporal_denoise_frames(((i, f) for i, f in enumerate(doubled)), strength=75))
+    # 5 distinct pictures within window -> at most 5*(5-1)/2 = 10 unique pairs instead of 20+.
+    assert counter["calls"] <= 10
+
+
+def test_flow_cache_evicts_past_shots_and_unused_frames(monkeypatch):
+    from localsr.core import temporal_denoise
+
+    seen_caches = []
+    orig_evict = temporal_denoise._FlowCache.evict_unused
+
+    def spy_evict(self, alive_ids):
+        orig_evict(self, alive_ids)
+        seen_caches.append(self)
+
+    monkeypatch.setattr(temporal_denoise._FlowCache, "evict_unused", spy_evict)
+
+    shot_a = [with_noise(scene(48, 64, seed=11), 8, i) for i in range(5)]
+    shot_b = [with_noise(scene(64, 96, seed=22), 8, 20 + i) for i in range(5)]
+    out = denoised(shot_a + shot_b, 75)
+    assert len(out) == 10
+    assert seen_caches
+    assert seen_caches[-1].used_bytes == 0
