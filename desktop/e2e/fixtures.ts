@@ -200,7 +200,14 @@ export const tape: Scenario = {
 /** A ready engine that can remove objects; one photo, no paint. */
 export const objects: Scenario = {
   ...ready,
-  features: [...FEATURES, 'image_remove_objects', 'image_repair', 'stage_params_and_masks'],
+  features: [
+    ...FEATURES,
+    'image_remove_objects',
+    'image_repair',
+    'stage_params_and_masks',
+    'patch_preview',
+    'patch_remove',
+  ],
   settings: { ...ready.settings, output_directory: '/Users/test/Desktop' },
 };
 

@@ -300,7 +300,8 @@
               "halo": { "type": "integer", "minimum": 0, "maximum": 256 },
               "neural_engine": { "type": "boolean" },
               "safe_memory": { "type": "boolean" },
-              "may_run_tiles": { "type": "boolean" }
+              "may_run_tiles": { "type": "boolean" },
+              "may_run_remove": { "type": "boolean" }
             },
             "additionalProperties": false
           }

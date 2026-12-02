@@ -70,8 +70,11 @@ export function repairTip(model: boolean, missingSize: string): string {
 }
 
 /** The Remove objects `?` of the bar; while MI-GAN is not downloaded the first start fetches it. */
-export function removeTip(missingSize: string): string {
-  return `Paint over everything that should go, a little beyond its edge and including its shadow. When you start, LocalSR fills each painted place from what is around it, before the other fixes and the upscale. Automatic fills thin things such as cables from the photo itself and thicker ones with a model. A large object in front of a detailed background can come out blurred or invented: look at the result. Zoom in with the wheel; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own paint, and a photo without paint is left as it is.${missingSize ? ` The first start downloads ${missingSize}.` : ''}`;
+export function removeTip(missingSize: string, preview = false): string {
+  const previewSentence = preview
+    ? ' Preview ends painting and shows the fill on a square of the photo.'
+    : '';
+  return `Paint over everything that should go, a little beyond its edge and including its shadow. When you start, LocalSR fills each painted place from what is around it, before the other fixes and the upscale. Automatic fills thin things such as cables from the photo itself and thicker ones with a model. A large object in front of a detailed background can come out blurred or invented: look at the result.${previewSentence} Zoom in with the wheel; hold Space and drag to move the picture. B paints, E erases, [ and ] change the brush, and holding M hides the paint. Each photo keeps its own paint, and a photo without paint is left as it is.${missingSize ? ` The first start downloads ${missingSize}.` : ''}`;
 }
 
 /** The `?` of the bar while the area of a step is painted. */
@@ -150,6 +153,31 @@ export function strokePath(stroke: RepairStroke): string {
 /** The marks the photo has: its paint strokes, as the host counts them. */
 export function paintMarks(strokes: readonly RepairStroke[]): number {
   return strokes.filter((stroke) => stroke.mode === 'paint').length;
+}
+
+/**
+ * The centre of the last paint stroke (middle of its bounding box in source pixels), ignoring
+ * erase strokes; null when there is no paint stroke with coordinates.
+ */
+export function lastPaintCentre(strokes: readonly RepairStroke[]): { x: number; y: number } | null {
+  for (let index = strokes.length - 1; index >= 0; index--) {
+    const stroke = strokes[index];
+    if (stroke.mode !== 'paint' || stroke.points.length < 2) continue;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let point = 0; point + 1 < stroke.points.length; point += 2) {
+      const x = stroke.points[point];
+      const y = stroke.points[point + 1];
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    return { x: (minX + maxX) / 2, y: (minY + maxY) / 2 };
+  }
+  return null;
 }
 
 /** Another stroke still fits the host's limits. */

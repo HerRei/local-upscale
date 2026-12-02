@@ -1346,3 +1346,71 @@ test.describe('preview patch, Kandinsky ImageSR', () => {
     ).toBeVisible();
   });
 });
+
+const removePatch = {
+  ...patchScenario,
+  features: [
+    ...FEATURES,
+    'image_remove_objects',
+    'image_remove_objects_model',
+    'stage_params_and_masks',
+    'patch_remove',
+  ],
+  installed: [...patchScenario.installed, 'migan'],
+  removeMarks: { 1: [{ mode: 'paint' as const, size: 60, points: [400, 400, 500, 450] }] },
+  settings: {
+    ...patchScenario.settings,
+    step_stages: [{ step: 'remove', params: { remove_method: 'auto' } }],
+  },
+};
+
+test.describe('preview patch, Remove objects', () => {
+  test('with patch_remove the chip is not struck through and shows its picture', async ({
+    page,
+  }) => {
+    await openApp(page, { ...removePatch, patch: { delayMs: 250, removeWindows: 5 } });
+    await turnOn(page);
+    const row = chips(page).getByRole('button');
+    await expect(row).toHaveText(['Original', 'Remove objects', 'Noise', '4×']);
+    await expect(patchBar(page).getByRole('status')).toHaveText(/Remove objects 2\/5 · \d+ s/);
+    const chip = chips(page).getByRole('button', { name: 'Remove objects' });
+    await expect(chip).toBeEnabled();
+    await expect(chip).not.toHaveCSS('text-decoration-line', 'line-through');
+    await expect(chip).toHaveAttribute('title', /^After Remove objects · /);
+    await chip.click();
+    await expect(chip).toHaveAttribute('aria-pressed', 'true');
+    await expect(frame(page).locator('img')).toHaveCount(1);
+  });
+
+  test('without it the chip is struck through as before', async ({ page }) => {
+    await openApp(page, {
+      ...removePatch,
+      features: removePatch.features.filter((feature) => feature !== 'patch_remove'),
+    });
+    await turnOn(page);
+    const chip = chips(page).getByRole('button', { name: 'Remove objects' });
+    await expect(chip).toBeDisabled();
+    await expect(chip).toHaveCSS('text-decoration-line', 'line-through');
+    await expect(chip).toHaveAttribute(
+      'title',
+      'Remove objects shows in the result, not in the preview patch.',
+    );
+  });
+
+  test('a fill that waits offers Update preview', async ({ page }) => {
+    await openApp(page, { ...removePatch, patch: { removeSeconds: 20 } });
+    await turnOn(page);
+    const update = patchBar(page).getByRole('button', { name: /^Update preview/ });
+    await expect(update).toHaveText('Update preview · about 20 s');
+    await expect(frame(page)).toHaveClass(/dashed/);
+    expect((await requests(page)).every((request) => !request.force)).toBe(true);
+    await update.click();
+    await expect.poll(async () => (await requests(page)).at(-1)!.force).toBe(true);
+    await expect(update).toHaveCount(0);
+    await expect(chips(page).getByRole('button', { name: '4×' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(frame(page)).not.toHaveClass(/dashed/);
+  });
+});

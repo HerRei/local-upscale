@@ -143,7 +143,9 @@
     brushLimits,
     commit,
     emptyHistory,
+    lastPaintCentre,
     paintKey,
+    paintMarks,
     targetStep,
     type AreaFacts,
     type PaintHistory,
@@ -4431,6 +4433,7 @@
     input: StartBatchInput;
     replace?: PatchReplace;
     repairRev?: number;
+    removeRev?: number;
     /** A slider is moving: only the stages up to and including this many are mixed again. */
     stageLimit?: number | null;
   };
@@ -4725,6 +4728,7 @@
             region: patchRegion,
             input: patchInput,
             repairRev: patchMedia.repair_rev ?? 0,
+            removeRev: patchMedia.remove_rev ?? 0,
             stageLimit: patchStageLimit,
           }
         : null,
@@ -4742,6 +4746,7 @@
             input: patchInput,
             replace: patchBPick,
             repairRev: patchMedia.repair_rev ?? 0,
+            removeRev: patchMedia.remove_rev ?? 0,
             stageLimit: patchStageLimit,
           }
         : null,
@@ -5169,6 +5174,25 @@
         params: { ...removeEntry?.params, remove_method: method },
       }),
     });
+  }
+  $: removePreviewOffered = Boolean(
+    snapshot.engine?.features.includes('patch_preview') &&
+    snapshot.engine?.features.includes('patch_remove'),
+  );
+  $: removePreviewBlocked = patchJobBusy
+    ? 'Available when the job finishes.'
+    : paintMarks(openPaint.strokes) === 0
+      ? 'Paint over something first.'
+      : '';
+
+  async function previewRemoval(): Promise<void> {
+    const photo = selectedImage;
+    const centre = lastPaintCentre(openPaint.strokes);
+    if (!photo || !centre || removePreviewBlocked) return;
+    await savePaint({ kind: 'remove' }, photo.id);
+    await endPainting(false);
+    await tick();
+    previewPane?.showPatchStep(REMOVE_STEP, centre);
   }
   $: if (paintTarget && (!paintTicked || settingsLocked || !repairFacts.open)) {
     void endPainting(false);
@@ -6887,6 +6911,8 @@
           removeModelMissing={removeGan && !removeGan.installed
             ? formatBytes(removeGan.size_bytes)
             : ''}
+          onRemovePreview={removePreviewOffered ? () => void previewRemoval() : undefined}
+          {removePreviewBlocked}
           repairModel={Boolean(repairModelEntry)}
           repairModelMissing={repairModelEntry && !repairModelEntry.installed
             ? formatBytes(repairModelEntry.size_bytes)

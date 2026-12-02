@@ -8863,6 +8863,55 @@ mod repair {
     }
 
     #[test]
+    fn patch_with_patch_remove_resolves_the_fill_model_as_start_does() {
+        let (_directory, state, path) = repair_model_state(false);
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .extend([
+                "image_remove_objects".into(),
+                "image_remove_objects_model".into(),
+                "patch_remove".into(),
+            ]);
+        set_step_strokes_checked(&state, "a", "remove", &[paint(10.0, 10.0)]).unwrap();
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        let ask = |method: &str| StartBatchInput {
+            media_ids: vec!["a".into()],
+            step_stages: vec![remove_step(method)],
+            ..estimate_input(4)
+        };
+        // Classic names no model.
+        let classic = patch_plan(&state, ask("classic"), &media).unwrap();
+        assert!(classic.missing.is_empty(), "{:?}", classic.missing);
+        assert!(classic.stages[0].model_id.is_none());
+
+        // GAN and Automatic require MI-GAN installed; otherwise it is listed missing.
+        for method in ["gan", "auto"] {
+            let plan = patch_plan(&state, ask(method), &media).unwrap();
+            assert_eq!(plan.missing, ["migan"], "{method}");
+            assert_eq!(plan.stages[0].model_id.as_deref(), Some("migan"));
+        }
+
+        for model in &mut lock(&state.catalog).unwrap().models {
+            if model.model_id == "migan" {
+                model.installed = true;
+                model.installed_path = Some(path.clone());
+            }
+        }
+        for method in ["gan", "auto"] {
+            let plan = patch_plan(&state, ask(method), &media).unwrap();
+            assert!(plan.missing.is_empty(), "{method}: {:?}", plan.missing);
+            assert_eq!(plan.stages[0].model_path.as_deref(), Some(path.as_str()));
+        }
+    }
+
+    #[test]
     fn a_start_of_repair_alone_queues_only_painted_photos() {
         let (_directory, state) = repairing_state();
         let refused = start_jobs_checked(&state, repair_alone(&["a", "b", "c"]))

@@ -344,6 +344,71 @@ test('painting an object and pressing Done shows 1 area and Remove objects in th
   expect(saved).not.toContain('repair');
 });
 
+test('Preview ends painting and opens the square on the paint with Remove objects picked', async ({
+  page,
+}) => {
+  await openApp(page, objects);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const fixes = page.getByRole('group', { name: 'Fix' });
+  await fixes.getByRole('button', { name: /^More fixes/ }).click();
+  await fixes.getByRole('checkbox', { name: 'Remove objects', exact: true }).check();
+  const bar = page.getByRole('toolbar', { name: 'Remove objects' });
+  await expect(bar).toBeVisible();
+  const preview = bar.getByRole('button', { name: 'Preview', exact: true });
+  await expect(preview).toBeDisabled();
+  await expect(preview).toHaveAttribute('title', 'Paint over something first.');
+
+  // Paint near the upper-left of the photo so the placed square sits off-centre.
+  const well = page.locator('.canvas-well');
+  const box = (await well.boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.25);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.3, { steps: 6 });
+  await page.mouse.up();
+  await expect(preview).toBeEnabled();
+  await expect(preview).toHaveAttribute('title', 'Ends painting and shows the fill on the photo');
+
+  await preview.click();
+  await expect(bar).toHaveCount(0);
+  const patchBar = page.getByRole('group', { name: 'Preview on photo' });
+  await expect(patchBar).toBeVisible();
+  await expect(patchBar.getByRole('button', { name: 'Show square' })).toBeFocused();
+  await expect(
+    patchBar
+      .getByRole('group', { name: 'Step the preview shows' })
+      .getByRole('button', { name: 'Remove objects' }),
+  ).toHaveAttribute('aria-pressed', 'true');
+  const saved = (await hostCalls(page, 'set_step_strokes')).map(
+    (call) => (call.args as { step: string }).step,
+  );
+  expect(saved).toContain('remove');
+  const patchCalls = await hostCalls(page, 'request_patch_preview');
+  expect(patchCalls.length).toBeGreaterThan(0);
+  const region = (patchCalls.at(-1)!.args as { region: { x: number; y: number } }).region;
+  expect(region.x).toBeLessThan(500);
+  expect(region.y).toBeLessThan(350);
+});
+
+test('the bar keeps ? and Done on its first row at 1024', async ({ page }) => {
+  await openApp(page, objects);
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  const fixes = page.getByRole('group', { name: 'Fix' });
+  await fixes.getByRole('button', { name: /^More fixes/ }).click();
+  await fixes.getByRole('checkbox', { name: 'Remove objects', exact: true }).check();
+  const bar = page.getByRole('toolbar', { name: 'Remove objects' });
+  await expect(bar).toBeVisible();
+  const barTop = (await bar.boundingBox())!.y;
+  const helpBox = (await bar.getByRole('button', { name: 'About Remove objects' }).boundingBox())!;
+  const doneBox = (await bar.getByRole('button', { name: 'Done' }).boundingBox())!;
+  const previewBox = (await bar.getByRole('button', { name: 'Preview' }).boundingBox())!;
+  expect(Math.abs(helpBox.y - doneBox.y)).toBeLessThanOrEqual(4);
+  expect(helpBox.y - barTop).toBeLessThan(20);
+  expect(previewBox.x).toBeLessThan(helpBox.x);
+  expect(helpBox.x).toBeLessThan(doneBox.x);
+});
+
 test('painting an area for Noise shows Painted in its popover', async ({ page }) => {
   await openApp(page, areas);
   await showPane(page, 'enhance');

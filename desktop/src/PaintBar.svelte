@@ -23,6 +23,9 @@
   /** The area of a step: swaps painted and unpainted. Without it the bar has no Invert. */
   export let onInvert: (() => void) | undefined = undefined;
   export let canInvert = true;
+  /** Remove objects: ends painting and opens the preview on the painted place. */
+  export let onPreview: (() => void) | undefined = undefined;
+  export let previewBlocked = '';
 
   /** The target's name: the toolbar's accessible name and the tip's. */
   export let name: string;
@@ -111,6 +114,15 @@
     >
   {/if}
   <slot />
+  {#if onPreview}
+    <button
+      type="button"
+      class="paint-action"
+      disabled={Boolean(previewBlocked)}
+      title={previewBlocked || 'Ends painting and shows the fill on the photo'}
+      on:click={onPreview}>Preview</button
+    >
+  {/if}
   <HelpTip label={name} text={tip} />
   <button
     type="button"

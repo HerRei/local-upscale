@@ -56,4 +56,27 @@ describe('PaintBar', () => {
       true,
     );
   });
+
+  it('shows Preview only when offered and disables it with previewBlocked', async () => {
+    const user = userEvent.setup();
+    render(PaintBar, props('Dust & scratches', 'x'));
+    expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+    cleanup();
+    const onPreview = vi.fn();
+    render(PaintBar, {
+      ...props('Remove objects', 'x'),
+      onPreview,
+      previewBlocked: 'Paint over something first.',
+    });
+    const blocked = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+    expect(blocked.disabled).toBe(true);
+    expect(blocked.title).toBe('Paint over something first.');
+    cleanup();
+    render(PaintBar, { ...props('Remove objects', 'x'), onPreview });
+    const button = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+    expect(button.disabled).toBe(false);
+    expect(button.title).toBe('Ends painting and shows the fill on the photo');
+    await user.click(button);
+    expect(onPreview).toHaveBeenCalledTimes(1);
+  });
 });
