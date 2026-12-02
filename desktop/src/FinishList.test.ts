@@ -566,7 +566,7 @@ describe('FinishList', () => {
       const box = screen.getByRole('checkbox', { name: 'Faces' }) as HTMLInputElement;
       expect(box.disabled).toBe(true);
       expect(box.closest('.fix-row')?.getAttribute('title')).toBe(
-        'Not available on this Mac: Faces needs about 3.6 GB of memory.',
+        'Not available on this Mac: Faces needs about 3.4 GB of memory.',
       );
     });
 

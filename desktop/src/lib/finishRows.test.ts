@@ -240,11 +240,11 @@ describe("the Faces row's model", () => {
     const model = faceModel(catalog);
     expect(faceNeed(model, device(1))).toEqual({
       where: 'this Mac',
-      need: 'about 3.6 GB of memory',
+      need: 'about 3.4 GB of memory',
     });
     expect(faceNeed(model, device(1, 'cuda'))).toEqual({
       where: 'this device',
-      need: 'about 3.6 GB of graphics memory',
+      need: 'about 3.4 GB of graphics memory',
     });
   });
 
@@ -256,7 +256,7 @@ describe("the Faces row's model", () => {
   });
 
   it('is blocked where it is too heavy, before the HDR reason', () => {
-    const heavy = 'Not available on this Mac: Faces needs about 3.6 GB of memory.';
+    const heavy = 'Not available on this Mac: Faces needs about 3.4 GB of memory.';
     expect(finishBlock({ id: 'faces' }, context({ faceHeavy: heavy }))).toBe(heavy);
     expect(
       finishBlock({ id: 'faces' }, context({ media: 'video', hdrSource: true, faceHeavy: heavy })),

@@ -357,8 +357,8 @@ STEPS: tuple[StepDefinition, ...] = (
         parameters=(
             # How much of the model's change reaches the face: 0 leaves it as it is, 1 is the
             # model's whole result (what a request without the parameter gets, as a fix's strength).
-            # The window starts the slider at `ui_default`, a placeholder until the real model's
-            # blind comparison sets it.
+            # The window starts the slider at `ui_default` (0.7, set from the strength sweep on
+            # faces_a_nafnet32_s1 in Notes/070-work/faces/s1).
             StepParameter(
                 name="strength",
                 kind="number",

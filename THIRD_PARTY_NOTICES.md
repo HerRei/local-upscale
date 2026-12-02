@@ -96,6 +96,11 @@ own terms; this file is a distribution notice, not a replacement for their licen
   Google's pinned model storage with an exact size and SHA-256 rather than bundled in the
   application, and read with OpenCV (no MediaPipe code is included). Model cards:
   https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker.
+- **LocalSR Faces** (`localsr_faces_x1`, Faces · Labs) — NAFNet width 32 weights trained by
+  LocalSR on public-domain photographs of long-dead sitters and Z-Image-Turbo (Apache-2.0)
+  synthetic faces (no FFHQ or face-recognition model), recorded under Apache-2.0 (NAFNet
+  architecture MIT). Optional checksum-pinned download from `HerRei/localsr-models`, not included
+  in installers. See `docs/model-licenses.md`.
 - **MI-GAN inpainting model** (Dust & scratches): MIT, copyright 2024 Picsart AI Research
   (PAIR); an optional download pinned by size and SHA-256 from the first author's ONNX
   conversion, not included in installers. Source: https://github.com/Picsart-AI-Research/MI-GAN.

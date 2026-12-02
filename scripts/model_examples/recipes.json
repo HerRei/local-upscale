@@ -70,12 +70,10 @@
       "id": "face",
       "match": {"catalog": "models", "purposes": "face_recovery"},
       "kind": "face",
-      "status": "no-example",
-      "reason": "No example while the catalog lists the pilot face model as a stand-in (it is not hosted, and the release check refuses it): the trained model gets its own example. The source is a portrait of 1863, no living person.",
       "source": "lincoln-gardner-1863",
       "prepare": [{"op": "resize", "width": 200}],
       "focus": [0.48, 0.4],
-      "job": {"type": "face", "fidelity": 0.7},
+      "job": {"type": "face", "carrier_model": "localsr_best_x4_v1", "strength": 0.7},
       "alt": "Example: a small face enlarged 4 times with {name} for the face, before and after"
     },
     {

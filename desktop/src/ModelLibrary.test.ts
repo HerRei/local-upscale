@@ -934,7 +934,6 @@ describe('Examples', () => {
       'deepfilternet3', // audio: nothing to show
       'dpdfnet8_48khz_hr', // audio
       'kandinsky_imagesr_2_bf16', // borrows Q8's picture
-      'localsr_faces_x1', // the pilot stand-in: the trained model gets its own picture
       'nafnet_reds_deblur', // borrows the Blur fix's picture until it has its own
       'qwen_edit_2511_q5_k_m', // borrow the nearest Qwen size's
       'qwen_edit_2511_q6_k',
@@ -951,13 +950,7 @@ describe('Examples', () => {
         .filter(([, choice]) => !choice)
         .map(([id]) => id)
         .sort(),
-    ).toEqual([
-      'deepfilternet3',
-      'dpdfnet8_48khz_hr',
-      'localsr_faces_x1',
-      'seedvr2_7b_q4',
-      'seedvr2_7b_sharp_q4',
-    ]);
+    ).toEqual(['deepfilternet3', 'dpdfnet8_48khz_hr', 'seedvr2_7b_q4', 'seedvr2_7b_sharp_q4']);
     for (const id of [
       'kandinsky_imagesr_2_bf16',
       'qwen_edit_2511_q5_k_m',

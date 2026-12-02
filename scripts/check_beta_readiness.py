@@ -33,8 +33,8 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
     (WindowSeat) are fetched at LOCALSR_MODELS_REVISION and the Qwen Image Edit 2511 Small file at
     QWEN_SMALL_REVISION, each the commit of the upload to HerRei/localsr-models; while one is
     unset the catalog's URLs for those files point nowhere. The same holds for the Faces model
-    (FACES_MODEL_REVISION in src/localsr/core/model_catalog.py): the catalog lists the pilot model
-    as a stand-in until the trained one is hosted, and no release ships with it."""
+    (FACES_MODEL_REVISION in src/localsr/core/model_catalog.py): until the model is hosted, no
+    release ships with an unset download revision."""
     path = root / "scripts" / "refresh_edit_catalog.py"
     spec = importlib.util.spec_from_file_location("_readiness_refresh_edit_catalog", path)
     if spec is None or spec.loader is None:
@@ -67,9 +67,8 @@ def hosted_file_blockers(root: Path = ROOT) -> list[str]:
     if found is None or not re.fullmatch(r"[0-9a-f]{40}", found.group(1) or ""):
         blockers.append(
             "hosted-faces-model: FACES_MODEL_REVISION in src/localsr/core/model_catalog.py is "
-            "unset, so the catalog lists the pilot face model as a stand-in. Host the trained "
-            "model as faces/localsr_faces_x1.safetensors in HerRei/localsr-models, set the "
-            "revision to that commit and update the catalog entry (size, SHA-256, licence, card)."
+            "unset. Host faces/localsr_faces_x1.safetensors in HerRei/localsr-models and set "
+            "FACES_MODEL_REVISION to that commit before release."
         )
     # The autopilot's suggestion table ships with the app; the pilot prior says "measured": false
     # until the plan search has run (scripts/export_autopilot.py, which the Mac release script
