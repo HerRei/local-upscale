@@ -24,12 +24,17 @@ def stand_in(tmp_path: Path) -> tuple[Path, Path]:
     """A program that records its pid and then runs for minutes, like a long conversion."""
     pid_file = tmp_path / "child.pid"
     script = tmp_path / "ffmpeg"
-    script.write_text(f"#!/bin/sh\necho $$ > '{pid_file}'\nexec sleep 300\n", encoding="utf-8")
+    script.write_text(
+        f"#!/bin/sh\necho $$ > '{pid_file}.tmp' && mv '{pid_file}.tmp' '{pid_file}'\nexec sleep 300\n",
+        encoding="utf-8",
+    )
     script.chmod(0o755)
     return script, pid_file
 
 
-def read_pid(pid_file: Path, timeout: float = 10.0) -> int:
+def read_pid(
+    pid_file: Path, timeout: float = 10.0, *, stopped: threading.Event | None = None
+) -> int:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -38,6 +43,8 @@ def read_pid(pid_file: Path, timeout: float = 10.0) -> int:
             text = ""
         if text:
             return int(text)
+        if stopped is not None and stopped.is_set():
+            break
         time.sleep(0.02)
     raise AssertionError("the stand-in program never started")
 
@@ -71,10 +78,42 @@ def fake_ffmpeg(script: Path) -> ExternalFFmpeg:
 def test_cancelling_a_conversion_ends_the_program(tmp_path):
     script, pid_file = stand_in(tmp_path)
     cancel = threading.Event()
-    threading.Timer(0.5, cancel.set).start()
-    with pytest.raises(InterruptedError):
-        _run(fake_ffmpeg(script), ["-i", "x"], cancel_event=cancel, stage="test")
-    assert_gone(read_pid(pid_file))
+    finished = threading.Event()
+    outcome: list[BaseException | None] = []
+
+    def run_conversion() -> None:
+        try:
+            _run(fake_ffmpeg(script), ["-i", "x"], cancel_event=cancel, stage="test")
+            outcome.append(None)
+        except BaseException as error:
+            outcome.append(error)
+        finally:
+            finished.set()
+
+    runner = threading.Thread(target=run_conversion, daemon=True)
+    runner.start()
+
+    pid: int | None = None
+    try:
+        try:
+            pid = read_pid(pid_file, timeout=15.0, stopped=finished)
+        except AssertionError:
+            if outcome and outcome[0] is not None:
+                raise outcome[0] from None
+            raise
+        cancel.set()
+        assert finished.wait(timeout=15.0), f"_run did not stop after cancel (pid={pid})"
+        assert outcome and isinstance(outcome[0], InterruptedError), (
+            f"expected InterruptedError, got {outcome!r}"
+        )
+        assert_gone(pid)
+    finally:
+        if pid is not None and alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        runner.join(timeout=2.0)
 
 
 def test_an_error_while_a_conversion_runs_ends_the_program(tmp_path):
