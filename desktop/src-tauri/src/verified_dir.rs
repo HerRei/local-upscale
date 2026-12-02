@@ -68,6 +68,7 @@ impl VerifiedDirHandle {
 
     /// Re-verify that `self.path` still resolves component-by-component (without following links)
     /// to this exact directory identity.
+    #[cfg(any(target_os = "macos", windows))]
     pub fn verify_live_identity(&self) -> io::Result<()> {
         let live = Self::open_existing(&self.path)?;
         if live.identity != self.identity {

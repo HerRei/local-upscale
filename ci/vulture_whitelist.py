@@ -18,6 +18,7 @@ end_to_end_fps
 engine_kind
 engine_version
 estimated_remaining_seconds
+expected_output_dir_identity  # Serialized dataclass field read from request dicts by the worker
 gpu_suggestion
 holder  # ComponentLicense field of a photo bundle, read by the desktop catalog export
 image_path

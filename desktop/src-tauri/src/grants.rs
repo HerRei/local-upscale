@@ -576,16 +576,13 @@ pub fn is_local_volume(path: &Path) -> bool {
     let Some(text) = path.to_str() else {
         return false;
     };
-    if !is_local(text) {
-        return false;
-    }
     #[cfg(windows)]
     {
-        windows_drive_kind(text).is_some_and(|kind| matches!(kind, 2 | 3 | 5 | 6))
+        is_local(text) && windows_drive_kind(text).is_some_and(|kind| matches!(kind, 2 | 3 | 5 | 6))
     }
     #[cfg(not(windows))]
     {
-        true
+        is_local(text)
     }
 }
 
@@ -596,17 +593,14 @@ pub fn is_not_remote_drive(path: &Path) -> bool {
     let Some(text) = path.to_str() else {
         return false;
     };
-    if !is_local(text) {
-        return false;
-    }
     #[cfg(windows)]
     {
         const DRIVE_REMOTE: u32 = 4;
-        windows_drive_kind(text) != Some(DRIVE_REMOTE)
+        is_local(text) && windows_drive_kind(text) != Some(DRIVE_REMOTE)
     }
     #[cfg(not(windows))]
     {
-        true
+        is_local(text)
     }
 }
 
