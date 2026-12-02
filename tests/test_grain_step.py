@@ -339,3 +339,34 @@ def test_the_hosts_grain_sample_resolves_in_the_worker():
     grain = pipeline.postprocess_stages[0]
     assert grain.params == {"strength": 40, "seed": 7}
     assert grain.mask_path == "/in/mask.png"
+
+
+@pytest.mark.parametrize("size", [1.5, 2.25, 4.0, 8.0])
+@pytest.mark.parametrize("colour", [False, True])
+def test_soft_grain_is_banded_and_matches_the_full_frame_result(size, colour, monkeypatch):
+    from localsr.core import grain as grain_module
+
+    height, width = 600, 350  # spans three 256-row bands
+    rng = np.random.default_rng(123)
+    pixels = torch.from_numpy(rng.random((3, height, width), dtype=np.float32))
+    sigma = grain_module.MAX_GRAIN_SIGMA * 45 / 100.0
+    expected = pixels.clone()
+    full_noise = grain_module._noise(
+        grain_module._generator(19, None), height, width, 3 if colour else 1, size
+    )
+    expected.add_(torch.from_numpy(full_noise).mul_(sigma)).clamp_(0.0, 1.0)
+
+    seen_heights: list[int] = []
+    real_blur = grain_module.cv2.GaussianBlur
+
+    def record_blur(src, ksize, sigmaX, **kwargs):
+        seen_heights.append(src.shape[0])
+        return real_blur(src, ksize, sigmaX, **kwargs)
+
+    monkeypatch.setattr(grain_module.cv2, "GaussianBlur", record_blur)
+    actual = grain_module.add_grain(pixels, strength=45, seed=19, size=size, colour=colour)
+
+    margin = int(np.ceil(grain_module._BLUR_RADIUS_FACTOR * grain_module._blur_sigma(size)))
+    assert seen_heights
+    assert all(h <= grain_module._BAND_ROWS + 2 * margin for h in seen_heights)
+    assert torch.equal(actual, expected)

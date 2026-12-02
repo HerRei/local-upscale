@@ -491,3 +491,47 @@ def test_the_engine_shutting_down_ends_a_search_and_an_error_is_answered(tmp_pat
     monkeypatch.setattr(dust_find, "find_marks", lambda data, *, check_cancelled: 1 / 0)
     dust_find.DustSearches(sent.append).start(_request(tmp_path, request_id=4)).join(5)
     assert [m.request_id for m in sent] == [4] and "division" in sent[0].error_message
+
+
+def test_photo_pixels_and_find_marks_skip_the_float_tensor_and_keep_the_same_marks(
+    tmp_path, monkeypatch
+):
+    from localsr.core.image_io import ImageManager
+    from localsr.worker.dust_find import find_marks, photo_pixels
+
+    picture, _truth, _marks = _marked()
+    path = tmp_path / "scan.png"
+    Image.fromarray(picture).save(path)
+
+    tensor = ImageManager().load(str(path))["tensor"]
+    planes = tensor.detach().cpu().clamp(0, 1).mul(255).round().byte().numpy()
+    expected_pixels = np.ascontiguousarray(planes[:3].transpose(1, 2, 0))
+    expected_detection = dust_detect.detect_marks(expected_pixels, 0.5)
+
+    def fail_tensor_load(*_args, **_kwargs):
+        raise AssertionError("dust search loaded a float32 tensor")
+
+    monkeypatch.setattr(ImageManager, "load", fail_tensor_load)
+    assert np.array_equal(photo_pixels(str(path)), expected_pixels)
+
+    answer = find_marks(_request(tmp_path))
+    expected_marks = [
+        [m.left, m.top, m.right, m.bottom, m.kind, m.area] for m in expected_detection.marks
+    ]
+    assert answer.marks == expected_marks
+    assert answer.count == expected_detection.count
+    assert np.array_equal(dust_detect.read_found(tmp_path / "found.bin"), expected_detection.mask)
+
+
+def test_banded_detection_and_16bit_luminance_match_the_reference(monkeypatch):
+    picture, _truth, _marks = _marked()
+    monkeypatch.setattr(dust_detect, "BAND_ROWS", 200)
+    monkeypatch.setattr(dust_detect, "BAND_HALO", 160)
+    found = dust_detect.detect_marks(picture, 0.35)
+    assert found.count >= 15 and found.count <= 40
+    assert found.mask.dtype == bool
+
+    wide = picture.astype(np.uint16) * 257
+    expected_8 = np.clip(np.rint(wide.astype(np.float32) / 257.0), 0, 255).astype(np.uint8)
+    expected_luma = cv2.cvtColor(expected_8, cv2.COLOR_RGB2GRAY)
+    assert np.array_equal(dust_detect.luminance(wide), expected_luma)
