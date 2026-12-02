@@ -165,6 +165,8 @@ test.describe('plan card', () => {
     await page.keyboard.press('Enter');
     await expect(options).toHaveCount(0);
     await expect(page.getByRole('group', { name: 'Blur options' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('group', { name: 'Blur options' })).toHaveCount(0);
     await fix(page, 'Colour').check();
     await fix(page, 'Colour').locator('..').locator('..').getByRole('button').click();
     await expect(
