@@ -2137,8 +2137,8 @@ Function PageLeaveReinstall
         ; running maintenance uninstall elevated, and invoke the verified executable directly.
         Push $4
         Call IsAdminControlledDir
-        Pop $R0
-        ${If} $R0 != "1"
+        Pop $0
+        ${If} $0 != "1"
           !insertmacro FailWith "$(adminUpdateDirWritable)"
         ${EndIf}
         Push $4
@@ -2151,8 +2151,8 @@ Function PageLeaveReinstall
         Push "0"
         Push "1"
         Call CheckAdminTarget
-        Pop $R0
-        ${If} $R0 != "1"
+        Pop $0
+        ${If} $0 != "1"
           !insertmacro FailWith "$(adminUpdateDirWritable)"
         ${EndIf}
         StrCpy $R1 '$\"$ResolvedHklmUninstaller$\"'
