@@ -597,6 +597,7 @@ class ImageManager:
             if _is_decode_failure(error):
                 raise _unreadable(path) from error
             raise
+
     def _load(
         self,
         path: str,
