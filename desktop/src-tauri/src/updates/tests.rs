@@ -1210,15 +1210,17 @@ fn finishing_an_install_records_the_version_and_drops_only_the_downloads() {
     assert!(!downloads.exists());
 }
 
-// Windows records success only once the new version runs.
+// Windows records success only once the new version runs with installer completion evidence.
 #[test]
 fn a_windows_install_is_confirmed_by_the_version_that_starts_next() {
     let root = tempfile::tempdir().unwrap();
     let next = root.path().join("next");
     let backup = next.join("backups/before-install");
     let downloads = next.join("updates");
+    let install_dir = root.path().join("install");
     fs::create_dir_all(&backup).unwrap();
     fs::create_dir_all(&downloads).unwrap();
+    fs::create_dir_all(&install_dir).unwrap();
     fs::write(downloads.join(APPLICATION_FILE), b"installer").unwrap();
     record_pending_install(&next, "0.3.7-beta", &downloads, &backup).unwrap();
     // The installer has not run yet: nothing is recorded or removed.
@@ -1226,19 +1228,47 @@ fn a_windows_install_is_confirmed_by_the_version_that_starts_next() {
     assert!(!backup.join("installed-version.txt").exists());
 
     // The old version starts again: the installer failed or was cancelled.
-    assert!(!confirm_pending_install(&next, "0.3.6-beta"));
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.3.6-beta",
+        Some(&install_dir)
+    ));
     assert!(downloads.join(APPLICATION_FILE).is_file());
     assert!(!backup.join("installed-version.txt").exists());
     assert!(next.join(PENDING_INSTALL).exists());
 
-    record_pending_install(&next, "0.3.7-beta", &downloads, &backup).unwrap();
-    assert!(confirm_pending_install(&next, "0.3.7-beta"));
+    // Even for a legacy journal (no attempt_id, e.g. 0.6.4 -> 0.7.0), a partial install
+    // without `.update-completed` must not confirm or delete downloads.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.3.7-beta",
+        Some(&install_dir)
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+    assert!(!backup.join("installed-version.txt").exists());
+
+    // Once the installer records `version:<ver>` completion evidence after the pending
+    // journal was written, confirmation succeeds.
+    fs::write(
+        install_dir.join(UPDATE_COMPLETED_MARKER),
+        b"version:0.3.7-beta",
+    )
+    .unwrap();
+    assert!(confirm_pending_install_at(
+        &next,
+        "0.3.7-beta",
+        Some(&install_dir)
+    ));
     assert_eq!(
         fs::read_to_string(backup.join("installed-version.txt")).unwrap(),
         "0.3.7-beta"
     );
     assert!(!downloads.exists());
-    assert!(!confirm_pending_install(&next, "0.3.7-beta"));
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.3.7-beta",
+        Some(&install_dir)
+    ));
 }
 
 // A crash or a failure at any step of recording or confirming a Windows install
@@ -1252,24 +1282,34 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
         next: PathBuf,
         backup: PathBuf,
         downloads: PathBuf,
+        install_dir: PathBuf,
     }
     let folders = || {
         let root = tempfile::tempdir().unwrap();
         let next = root.path().join("next");
         let backup = next.join("backups/before-install");
         let downloads = next.join("updates");
+        let install_dir = root.path().join("install");
         fs::create_dir_all(&backup).unwrap();
         fs::create_dir_all(&downloads).unwrap();
+        fs::create_dir_all(&install_dir).unwrap();
         fs::write(downloads.join(APPLICATION_FILE), b"installer").unwrap();
         Folders {
             _root: root,
             next,
             backup,
             downloads,
+            install_dir,
         }
     };
-    let record =
-        |f: &Folders| record_pending_install(&f.next, "0.3.8-beta", &f.downloads, &f.backup);
+    let record = |f: &Folders| {
+        record_pending_install(&f.next, "0.3.8-beta", &f.downloads, &f.backup)?;
+        fs::write(
+            f.install_dir.join(UPDATE_COMPLETED_MARKER),
+            b"version:0.3.8-beta",
+        )?;
+        Ok::<(), AppError>(())
+    };
     let confirmed = |f: &Folders| {
         fs::read_to_string(f.backup.join("installed-version.txt")).ok() == Some("0.3.8-beta".into())
             && !f.downloads.exists()
@@ -1291,7 +1331,11 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
     let whole = folders();
     fault::arm(None);
     record(&whole).unwrap();
-    assert!(confirm_pending_install(&whole.next, "0.3.8-beta"));
+    assert!(confirm_pending_install_at(
+        &whole.next,
+        "0.3.8-beta",
+        Some(&whole.install_dir)
+    ));
     let steps = fault::seen();
     for expected in [
         "atomic-rename",
@@ -1311,8 +1355,12 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
                 let recorded = record(&f);
                 if recorded.is_ok() {
                     // The old version is still running: the installer did not finish.
-                    assert!(!confirm_pending_install(&f.next, "0.3.7-beta"));
-                    confirm_pending_install(&f.next, "0.3.8-beta");
+                    assert!(!confirm_pending_install_at(
+                        &f.next,
+                        "0.3.7-beta",
+                        Some(&f.install_dir)
+                    ));
+                    confirm_pending_install_at(&f.next, "0.3.8-beta", Some(&f.install_dir));
                 }
             });
             fault::arm(None);
@@ -1332,11 +1380,19 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
             }
             // The old version starts again, then the new one: a retry stays a
             // retry, and the confirmation completes.
-            let old_start = confirm_pending_install(&f.next, "0.3.7-beta");
+            let old_start = confirm_pending_install_at(&f.next, "0.3.7-beta", Some(&f.install_dir));
             assert!(!old_start || confirmed(&f), "{why}");
             if marker.exists() {
+                if !f.install_dir.join(UPDATE_COMPLETED_MARKER).exists() {
+                    fs::write(
+                        f.install_dir.join(UPDATE_COMPLETED_MARKER),
+                        b"version:0.3.8-beta",
+                    )
+                    .unwrap();
+                }
                 assert!(
-                    confirm_pending_install(&f.next, "0.3.8-beta") || confirmed(&f),
+                    confirm_pending_install_at(&f.next, "0.3.8-beta", Some(&f.install_dir))
+                        || confirmed(&f),
                     "{why}"
                 );
                 assert!(confirmed(&f), "{why}");
@@ -1352,14 +1408,29 @@ fn round2_confirmation_retries_failed_cleanup() {
     let next = root.path();
     let backup = next.join("backups/before-install");
     let downloads = next.join("updates");
+    let install_dir = next.join("install");
     fs::create_dir_all(&backup).unwrap();
+    fs::create_dir_all(&install_dir).unwrap();
     fs::write(&downloads, b"blocks directory removal").unwrap();
     record_pending_install(next, "0.3.7-beta", &downloads, &backup).unwrap();
-    assert!(!confirm_pending_install(next, "0.3.7-beta"));
+    fs::write(
+        install_dir.join(UPDATE_COMPLETED_MARKER),
+        b"version:0.3.7-beta",
+    )
+    .unwrap();
+    assert!(!confirm_pending_install_at(
+        next,
+        "0.3.7-beta",
+        Some(&install_dir)
+    ));
     assert!(next.join(PENDING_INSTALL).exists());
     fs::remove_file(&downloads).unwrap();
     fs::create_dir(&downloads).unwrap();
-    assert!(confirm_pending_install(next, "0.3.7-beta"));
+    assert!(confirm_pending_install_at(
+        next,
+        "0.3.7-beta",
+        Some(&install_dir)
+    ));
 }
 
 #[test]
@@ -1385,7 +1456,7 @@ fn round4_a_missing_versioned_engine_is_fetched_again_not_replaced_by_the_bundle
     let root = tempfile::tempdir().unwrap();
     let downloads = root.path().join("downloads");
     fs::create_dir_all(&downloads).unwrap();
-    let (engine, _) = engine_fixture(&downloads);
+    let (engine, _) = engine_fixture_from(&host_release_fixture(), &id, &downloads);
     let contract = ReleaseContract {
         engine: Some(EngineUpdate {
             id: id.clone(),
@@ -3947,4 +4018,365 @@ fn a_store_package_runs_its_own_unnamed_engine() {
     };
     assert!(bundled_engine_is_hosts(&bundled, &store));
     assert!(!bundled_engine_is_hosts(&bundled, &CUDA_HOST));
+}
+
+#[test]
+fn windows_install_dir_detection_preserves_custom_and_default_locations_and_strips_verbatim_prefix()
+{
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"D:\LocalSR\localsr-next.exe").as_deref(),
+        Some(r"D:\LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"E:\Apps\My LocalSR\localsr-next.exe").as_deref(),
+        Some(r"E:\Apps\My LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"C:\Users\alice\AppData\Local\LocalSR\localsr-next.exe")
+            .as_deref(),
+        Some(r"C:\Users\alice\AppData\Local\LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\Games\LocalSR\localsr-next.exe").as_deref(),
+        Some(r"D:\Games\LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\UNC\fileserver\apps\LocalSR\localsr-next.exe")
+            .as_deref(),
+        Some(r"\\fileserver\apps\LocalSR")
+    );
+    // Drive roots, UNC share roots, verbatim paths whose semantics change on stripping
+    // (trailing dots/spaces, `.` / `..`, DOS device names, forward slashes under `\\?\`),
+    // volume-GUID paths, device paths, quotes, and overlong paths are rejected.
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"D:\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\fileserver\share\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\UNC\fileserver\share\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\LocalSR.\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\LocalSR \localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\CON\LocalSR\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\Apps\..\LocalSR\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\Apps/LocalSR\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\LocalSR\localsr-next.exe"
+        ),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\.\C:\LocalSR\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str("D:\\Bad\"Dir\\localsr-next.exe"),
+        None
+    );
+    let overlong = format!(r"D:\{}\localsr-next.exe", "a".repeat(245));
+    assert_eq!(windows_install_dir_from_exe_str(&overlong), None);
+    assert_eq!(windows_install_dir_from_exe_str("localsr-next.exe"), None);
+    assert_eq!(windows_install_dir_from_exe_str(""), None);
+
+    assert_eq!(
+        windows_install_dir_from_exe(Path::new(r"\\?\E:\Apps\My LocalSR\localsr-next.exe")),
+        Some(PathBuf::from(r"E:\Apps\My LocalSR"))
+    );
+    assert_eq!(
+        windows_install_dir_from_exe(Path::new(
+            r"\\?\UNC\fileserver\apps\LocalSR\localsr-next.exe"
+        )),
+        Some(PathBuf::from(r"\\fileserver\apps\LocalSR"))
+    );
+    assert_eq!(
+        windows_install_dir_from_exe(Path::new("localsr-next.exe")),
+        None
+    );
+}
+
+#[test]
+fn windows_updater_installer_args_pass_restart_engine_managed_token_and_unquoted_dir_last() {
+    let args = windows_updater_installer_args(r"D:\Program Files\LocalSR", "tok-1234");
+    assert_eq!(
+        args,
+        vec![
+            "/R".to_owned(),
+            "/LOCALSR_ENGINE_MANAGED=1".to_owned(),
+            "/LOCALSR_UPDATE_TOKEN=tok-1234".to_owned(),
+            r"/D=D:\Program Files\LocalSR".to_owned(),
+        ]
+    );
+    // Reject tokens with spaces/quotes so they cannot break NSIS option parsing.
+    let bad_token = windows_updater_installer_args(r"D:\LocalSR", "bad token'");
+    assert_eq!(
+        bad_token,
+        vec![
+            "/R".to_owned(),
+            "/LOCALSR_ENGINE_MANAGED=1".to_owned(),
+            r"/D=D:\LocalSR".to_owned(),
+        ]
+    );
+}
+
+#[test]
+fn windows_pending_install_defers_engine_activation_and_restores_explicit_absent_state() {
+    let root = tempfile::tempdir().unwrap();
+    let next = root.path().join("next");
+    let backup = next.join("backups/before-install");
+    let downloads = next.join("updates");
+    let intended_dir = root.path().join("Program Files/LocalSR");
+    let other_dir = root.path().join("Other/LocalSR");
+    fs::create_dir_all(&backup).unwrap();
+    fs::create_dir_all(&downloads).unwrap();
+    fs::create_dir_all(&intended_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+    fs::write(downloads.join(APPLICATION_FILE), b"installer").unwrap();
+    fs::write(next.join("active-engine.txt"), b"prev-engine-id").unwrap();
+
+    record_pending_install_with_context(
+        &next,
+        "0.7.0-beta",
+        &downloads,
+        &backup,
+        Some(&intended_dir),
+        Some("attempt-42"),
+        Some("new-engine-id"),
+        None,
+    )
+    .unwrap();
+
+    // Another copy running the target version must not confirm or activate the new engine.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&other_dir)
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "prev-engine-id"
+    );
+
+    // Partial install (executable copied, POSTINSTALL aborted before writing completion token)
+    // must not confirm or activate the new engine.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "prev-engine-id"
+    );
+
+    // Restarting the old version while a UAC prompt is pending leaves the prior engine active
+    // AND retains the deferred `activate_engine_id` so the installer can still complete.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.6.4-beta",
+        Some(&intended_dir)
+    ));
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "prev-engine-id"
+    );
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Wrong completion token is rejected.
+    fs::write(intended_dir.join(UPDATE_COMPLETED_MARKER), b"wrong-token").unwrap();
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+
+    // Matching install folder + matching completion token activates the new engine, confirms,
+    // and cleans up downloads.
+    fs::write(
+        intended_dir.join(UPDATE_COMPLETED_MARKER),
+        b"attempt-42\r\n",
+    )
+    .unwrap();
+    assert!(confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "new-engine-id"
+    );
+    assert_eq!(
+        fs::read_to_string(backup.join("installed-version.txt")).unwrap(),
+        "0.7.0-beta"
+    );
+    assert!(!downloads.exists());
+    assert!(!next.join(PENDING_INSTALL).exists());
+
+    // Explicit `PreviousEngineState::Absent` serializes distinctly (never JSON `null`) and
+    // removes `active-engine.txt` when the old version restarts after an early switch.
+    fs::create_dir_all(&downloads).unwrap();
+    fs::write(next.join("active-engine.txt"), b"switched-early").unwrap();
+    record_pending_install_with_context(
+        &next,
+        "0.7.1-beta",
+        &downloads,
+        &backup,
+        Some(&intended_dir),
+        Some("attempt-99"),
+        None,
+        Some(PreviousEngineState::Absent),
+    )
+    .unwrap();
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+    assert!(!next.join("active-engine.txt").exists());
+}
+
+#[test]
+fn legacy_pending_install_requires_fresh_evidence_unique_target_and_accepts_string_previous_engine()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let next = temp.path().join("next");
+    let downloads = next.join("updates");
+    let backup = next.join("backups").join("before-0.7.0-beta");
+    let copy_a = temp.path().join("CopyA");
+    let copy_b = temp.path().join("CopyB");
+    fs::create_dir_all(&downloads).unwrap();
+    fs::create_dir_all(&backup).unwrap();
+    fs::create_dir_all(&copy_a).unwrap();
+    fs::create_dir_all(&copy_b).unwrap();
+    fs::write(downloads.join(APPLICATION_FILE), b"staged").unwrap();
+
+    // Round-2 journal carrying a plain string `previous_engine` still deserializes and restores.
+    fs::write(next.join("active-engine.txt"), b"new-early").unwrap();
+    let legacy_prev = serde_json::json!({
+        "version": "0.7.0-beta",
+        "downloads": downloads,
+        "backup": backup,
+        "previous_engine": "legacy-old-engine"
+    });
+    fs::write(
+        next.join(PENDING_INSTALL),
+        serde_json::to_vec(&legacy_prev).unwrap(),
+    )
+    .unwrap();
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.6.4-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_a)),
+    ));
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "legacy-old-engine"
+    );
+
+    // Pre-existing `.update-completed` written earlier than `update-pending.json` must NOT
+    // confirm a legacy 0.6.4 journal (stale evidence cannot be reused across attempts).
+    let marker = copy_a.join(UPDATE_COMPLETED_MARKER);
+    fs::write(&marker, b"version:0.7.0-beta").unwrap();
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+    let marker_file = fs::OpenOptions::new().write(true).open(&marker).unwrap();
+    marker_file.set_modified(old_time).unwrap();
+    drop(marker_file);
+
+    record_pending_install(&next, "0.7.0-beta", &downloads, &backup).unwrap();
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_a)),
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Fresh `.update-completed` still fails when multiple live copies exist (ambiguous target).
+    fs::write(&marker, b"version:0.7.0-beta").unwrap();
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(&[copy_a.clone(), copy_b.clone()]),
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Fresh `.update-completed` fails when the unique live target is another directory.
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_b)),
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Fresh `.update-completed` matching the unique live target confirms and cleans downloads.
+    assert!(confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_a)),
+    ));
+    assert!(!downloads.exists());
+    assert!(!next.join(PENDING_INSTALL).exists());
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_install_dir_resolves_running_executable_folder_for_updater_args() {
+    let exe = std::env::current_exe().unwrap();
+    let resolved = windows_install_dir().expect("current_exe has an install folder");
+    assert_eq!(Some(resolved.clone()), windows_install_dir_from_exe(&exe));
+    assert!(resolved.is_dir(), "{} should exist", resolved.display());
+    assert!(
+        !resolved.to_string_lossy().starts_with(r"\\?\"),
+        "verbatim prefix should be stripped: {}",
+        resolved.display()
+    );
+    assert!(fs2::available_space(&resolved).unwrap() > 0);
+
+    let args = windows_updater_installer_args_os(&resolved, "tok-win");
+    assert_eq!(args.len(), 4);
+    assert_eq!(args[0], std::ffi::OsStr::new("/R"));
+    assert_eq!(args[1], std::ffi::OsStr::new("/LOCALSR_ENGINE_MANAGED=1"));
+    assert_eq!(
+        args[2],
+        std::ffi::OsStr::new("/LOCALSR_UPDATE_TOKEN=tok-win")
+    );
+    let mut expected_dir_arg = std::ffi::OsString::from("/D=");
+    expected_dir_arg.push(resolved.as_os_str());
+    assert_eq!(args[3], expected_dir_arg);
+
+    // Non-UTF-8 paths cannot be validated cleanly for NSIS /D= and return None.
+    let wide_dir = [u16::from(b'D'), u16::from(b':'), u16::from(b'\\'), 0xD800];
+    let mut wide_exe = wide_dir.to_vec();
+    wide_exe.extend(r"\localsr-next.exe".encode_utf16());
+    let non_utf8_exe = PathBuf::from(
+        <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&wide_exe),
+    );
+    assert_eq!(windows_install_dir_from_exe(&non_utf8_exe), None);
 }

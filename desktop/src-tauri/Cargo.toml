@@ -67,6 +67,10 @@ zbus = "5"
 # Already built for other crates: statfs, to refuse a file over 4 GB on a FAT32 drive.
 libc = "0.2"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# Already in the dependency graph via tauri/rfd: predefined registry roots and RegGetValueW.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }
+
 [dev-dependencies]
 jsonschema = { version = "0.63", default-features = false }
 proptest = "1"

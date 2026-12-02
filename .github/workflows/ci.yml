@@ -126,6 +126,9 @@ jobs:
       - name: Check all Rust host targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
+      - name: Run Rust host unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test --lib
       - name: Install and test in isolation
         # CPU wheels avoid CUDA's disk cost; resolution is verified by hosted CI.
         run: |
@@ -181,6 +184,9 @@ jobs:
       - name: Check all Rust host targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
+      - name: Run Rust host unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test --lib
       - name: Test in an isolated runner-temp environment
         run: |
           $root = Join-Path $env:RUNNER_TEMP "lsr-tests"
@@ -232,6 +238,9 @@ jobs:
       - name: Check all Rust host targets
         working-directory: desktop/src-tauri
         run: cargo clippy --all-targets -- -D warnings
+      - name: Run Rust host unit tests
+        working-directory: desktop/src-tauri
+        run: cargo test --lib
       - name: Install and run the test suite
         run: |
           python3.11 -m venv "$RUNNER_TEMP/venv"

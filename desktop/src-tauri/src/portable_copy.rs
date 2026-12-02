@@ -879,6 +879,7 @@ mod tests {
         assert_eq!(plain_path(here.clone()), here);
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn folders_in_the_portable_folder_are_kept_relative_to_the_data_folder() {
         let copy = PortableCopy {

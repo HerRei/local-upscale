@@ -121,7 +121,11 @@ pub fn run() {
         println!("{}", env!("CARGO_PKG_VERSION"));
         return;
     }
-    if let Some(exit_code) = engine_payload::run_arguments(&env::args_os().collect::<Vec<_>>()) {
+    let raw_args: Vec<OsString> = env::args_os().collect();
+    if let Some(exit_code) = engine_payload::run_arguments(&raw_args) {
+        std::process::exit(exit_code);
+    }
+    if let Some(exit_code) = paths::run_uninstall_cleanup_arguments(&raw_args) {
         std::process::exit(exit_code);
     }
     let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));

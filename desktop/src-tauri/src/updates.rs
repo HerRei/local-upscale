@@ -288,6 +288,10 @@ struct CheckedUpdate {
     engine_id: String,
     engine_package: Option<EngineUpdate>,
     engine_unpacked_size: u64,
+    #[cfg(target_os = "windows")]
+    windows_install_dir: Option<PathBuf>,
+    #[cfg(target_os = "windows")]
+    windows_update_token: String,
 }
 #[derive(Default)]
 pub struct UpdateControl {
@@ -669,6 +673,267 @@ pub async fn check_update_at_launch(
     check_update(state, app, channel).await
 }
 
+/// Reject reserved Windows DOS device names (with or without extension) because removing a
+/// verbatim `\\?\` prefix changes how Win32 interprets them.
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_reserved_device_name(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or(component);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_safe_windows_component(part: &str) -> bool {
+    !part.is_empty()
+        && part != "."
+        && part != ".."
+        && !part.ends_with([' ', '.'])
+        && !is_windows_reserved_device_name(part)
+}
+
+/// Validate and normalize the running Windows executable's parent directory for NSIS `/D=`.
+/// Refuses drive roots (`C:\`), UNC share roots (`\\server\share`), verbatim device/volume-GUID
+/// paths (`\\?\Volume{...}`), components whose meaning changes when stripping `\\?\` (trailing
+/// spaces/dots, `.` / `..`, reserved DOS device names, forward slashes under `\\?\`), quotes,
+/// and control characters so NSIS never misinterprets or silently drops `/D=`.
+#[cfg(any(target_os = "windows", test))]
+fn windows_install_dir_from_exe_str(exe: &str) -> Option<String> {
+    if exe.is_empty() || exe.chars().any(|c| c == '"' || c.is_control()) {
+        return None;
+    }
+    let was_verbatim = exe.starts_with(r"\\?\");
+    if was_verbatim && exe.contains('/') {
+        // Verbatim paths treat `/` literally, whereas NSIS/Win32 treat `/` as a separator.
+        return None;
+    }
+    let normalized = if let Some(unc) = exe
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| exe.strip_prefix(r"\\?\unc\"))
+    {
+        std::borrow::Cow::Owned(format!(r"\\{unc}"))
+    } else if let Some(rest) = exe.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() < 3
+            || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':'
+            || bytes[2] != b'\\'
+        {
+            return None;
+        }
+        std::borrow::Cow::Borrowed(rest)
+    } else if exe.starts_with(r"\\.\") {
+        return None;
+    } else {
+        std::borrow::Cow::Borrowed(exe)
+    };
+    let sep = normalized.rfind(['\\', '/'])?;
+    let parent = &normalized[..sep];
+    if parent.is_empty() || parent == r"\\" || parent == r"\" {
+        return None;
+    }
+    let trimmed = parent.trim_end_matches(['\\', '/']);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let canonical = if let Some(rest) = trimmed.strip_prefix(r"\\") {
+        // Require `\\server\share\<subdir>...`: reject bare `\\server` and UNC share roots
+        // `\\server\share`, as well as empty/traversal/dot-trailing/reserved components.
+        let parts: Vec<&str> = rest.split(['\\', '/']).collect();
+        if parts.len() < 3 || parts.iter().any(|part| !is_safe_windows_component(part)) {
+            return None;
+        }
+        format!(r"\\{}", parts.join(r"\"))
+    } else {
+        let bytes = trimmed.as_bytes();
+        // Reject drive roots (`C:` / `C:\`) and malformed prefixes.
+        if bytes.len() < 3
+            || !bytes[0].is_ascii_alphabetic()
+            || bytes[1] != b':'
+            || (bytes[2] != b'\\' && bytes[2] != b'/')
+        {
+            return None;
+        }
+        let rest = &trimmed[3..];
+        let parts: Vec<&str> = rest.split(['\\', '/']).collect();
+        if parts.is_empty() || parts.iter().any(|part| !is_safe_windows_component(part)) {
+            return None;
+        }
+        format!(r"{}:\{}", &trimmed[..1], parts.join(r"\"))
+    };
+    // Keep `/D=<dir>` well inside Win32 MAX_PATH / NSIS 1024-char `$CMDLINE` limits.
+    if canonical.len() > 240 {
+        return None;
+    }
+    Some(canonical)
+}
+
+#[cfg(target_os = "windows")]
+fn same_windows_directory_identity(left: &Path, right: &Path) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    type Handle = *mut c_void;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    const FILE_SHARE_ALL: u32 = 0x0001 | 0x0002 | 0x0004;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *mut c_void,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: Handle,
+        ) -> Handle;
+        fn GetFileInformationByHandle(handle: Handle, info: *mut ByHandleFileInformation) -> i32;
+        fn CloseHandle(handle: Handle) -> i32;
+    }
+
+    let id_of = |path: &Path| -> Option<(u32, u32, u32)> {
+        let wide: Vec<u16> = path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_ALL,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let mut info: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+        let ok = unsafe { GetFileInformationByHandle(handle, &mut info) };
+        unsafe { CloseHandle(handle) };
+        if ok == 0 {
+            return None;
+        }
+        Some((
+            info.volume_serial_number,
+            info.file_index_high,
+            info.file_index_low,
+        ))
+    };
+
+    match (id_of(left), id_of(right)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_install_dir_from_exe(exe: &Path) -> Option<PathBuf> {
+    let text = exe.to_str()?;
+    windows_install_dir_from_exe_str(text).map(PathBuf::from)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_install_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let resolved = windows_install_dir_from_exe(&exe)?;
+    if exe.to_str().is_some_and(|raw| raw.starts_with(r"\\?\")) {
+        let original_parent = exe.parent()?;
+        if !same_windows_directory_identity(original_parent, &resolved) {
+            return None;
+        }
+    }
+    Some(resolved)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_updater_installer_args_os(
+    install_dir: &Path,
+    update_token: &str,
+) -> Vec<std::ffi::OsString> {
+    // Tauri's automatic `restart_after_install` appends `/R /ARGS <current_args>`, which can
+    // break NSIS option parsing if an opened file path contains spaces or an apostrophe.
+    // We disable Tauri's argument replay and pass `/R` explicitly before `/D=`.
+    let mut args = vec![
+        std::ffi::OsString::from("/R"),
+        std::ffi::OsString::from("/LOCALSR_ENGINE_MANAGED=1"),
+    ];
+    if !update_token.is_empty()
+        && update_token
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    {
+        args.push(std::ffi::OsString::from(format!(
+            "/LOCALSR_UPDATE_TOKEN={update_token}"
+        )));
+    }
+    // NSIS requires /D=<dir> to be unquoted and last on the command line so paths with
+    // spaces are parsed in full instead of falling back to %LOCALAPPDATA%\LocalSR.
+    if !install_dir.as_os_str().is_empty() {
+        let mut arg = std::ffi::OsString::from("/D=");
+        arg.push(install_dir.as_os_str());
+        args.push(arg);
+    }
+    args
+}
+
+#[cfg(test)]
+fn windows_updater_installer_args(install_dir: &str, update_token: &str) -> Vec<String> {
+    windows_updater_installer_args_os(Path::new(install_dir), update_token)
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
 #[tauri::command]
 pub async fn check_update(
     state: State<'_, Arc<AppState>>,
@@ -706,6 +971,9 @@ pub async fn check_update(
         ..Default::default()
     };
     let portable = state.paths.is_portable_copy();
+    #[cfg(target_os = "windows")]
+    let (windows_install_dir, windows_update_token) =
+        (windows_install_dir(), uuid::Uuid::new_v4().to_string());
     publish(&state, &app, &mut status);
     let result = async {
         let builder = app
@@ -713,7 +981,17 @@ pub async fn check_update(
             .pubkey(&config.public_key)
             .target(config.target());
         #[cfg(target_os = "windows")]
-        let builder = builder.installer_arg("/LOCALSR_ENGINE_MANAGED=1");
+        let builder = {
+            let builder = builder.restart_after_install(false);
+            if let Some(dir) = windows_install_dir.as_deref() {
+                builder.installer_args(windows_updater_installer_args_os(
+                    dir,
+                    &windows_update_token,
+                ))
+            } else {
+                builder
+            }
+        };
         builder
             .endpoints(vec![endpoint
                 .parse()
@@ -828,6 +1106,10 @@ pub async fn check_update(
                 engine_id: resolved_engine.engine_id,
                 engine_package: resolved_engine.engine,
                 engine_unpacked_size: resolved_engine.unpacked_size,
+                #[cfg(target_os = "windows")]
+                windows_install_dir,
+                #[cfg(target_os = "windows")]
+                windows_update_token,
             });
         } else {
             status.stage = "current".into();
@@ -3738,8 +4020,19 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
             std::thread::sleep(Duration::from_millis(100));
         }
         lock(&state.database)?.close_for_update()?;
-        if checked.engine_id != config.engine_id || checked.engine_backend != config.backend {
-            update_storage::write_atomic(&active_file, checked.engine_id.as_bytes())?;
+        let pending_engine_id =
+            if checked.engine_id != config.engine_id || checked.engine_backend != config.backend {
+                Some(checked.engine_id.as_str())
+            } else {
+                None
+            };
+        // On macOS and Linux the package replacement runs synchronously inside this process,
+        // so `active-engine.txt` can be switched now and rolled back immediately on failure.
+        // On Windows the NSIS installer runs asynchronously after exit, so activation is
+        // deferred into `update-pending.json` until the updated binary confirms completion.
+        #[cfg(not(windows))]
+        if let Some(engine_id) = pending_engine_id {
+            update_storage::write_atomic(&active_file, engine_id.as_bytes())?;
         }
         if config.kind == "portable" && cfg!(target_os = "linux") {
             // Unpack only a copy of our own that was verified after it was made.
@@ -3766,7 +4059,15 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
                 |path| update_storage::smoke(path, Duration::from_secs(60)),
             )
         } else {
-            install_package(state, app, checked, &file, &directory, &backup)
+            install_package(
+                state,
+                app,
+                checked,
+                &file,
+                &directory,
+                &backup,
+                pending_engine_id,
+            )
         }
     })();
     if let Err(error) = result {
@@ -3861,11 +4162,12 @@ fn install_package(
     file: &DownloadFile,
     downloads: &Path,
     backup: &Path,
+    pending_engine_id: Option<&str>,
 ) -> AppResult<()> {
     let package = downloads.join(&file.name);
     #[cfg(target_os = "linux")]
     {
-        let _ = backup;
+        let _ = (backup, pending_engine_id);
         let env = tauri::Manager::env(app);
         let appimage = running_appimage(
             env.appimage.map(PathBuf::from),
@@ -3892,23 +4194,33 @@ fn install_package(
     {
         let _ = app;
         let bytes = read_verified(&package, file, &checked.config.public_key)?;
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
             // NSIS writes the new files in place, on the install folder's own volume.
-            let folder = std::env::current_exe()?
-                .parent()
-                .map(Path::to_path_buf)
-                .ok_or_else(|| invalid("The installation has no folder"))?;
+            // Use the exact validated folder resolved during `check_update` and refuse to
+            // hand over an installer if it could not be represented safely for `/D=`.
+            let folder = checked.windows_install_dir.as_deref().ok_or_else(|| {
+                invalid(
+                    "This installation folder cannot be updated in place; download the new \
+                     installer from the website.",
+                )
+            })?;
             require_space(
-                fs2::available_space(&folder)?,
+                fs2::available_space(folder)?,
                 checked.contract.unpacked_size + 256 * 1024 * 1024,
             )?;
             // The installer runs after this process exits: the next start confirms the
-            // new version before the downloads go, or keeps them for another try.
-            record_pending_install(
+            // new version, install folder, and completion token before activating the new
+            // engine and discarding downloads, leaving `active-engine.txt` untouched on cancel.
+            record_pending_install_with_context(
                 &state.paths.next_root,
                 &checked.update.version,
                 downloads,
                 backup,
+                Some(folder),
+                Some(checked.windows_update_token.as_str()),
+                pending_engine_id,
+                None,
             )?;
             let handed_over = checked
                 .update
@@ -3916,38 +4228,104 @@ fn install_package(
                 .map_err(|e| invalid(e.to_string()));
             // Reached only when the installer could not be started.
             let _ = fs::remove_file(state.paths.next_root.join(PENDING_INSTALL));
-            return handed_over;
+            handed_over
         }
-        let _ = (state, backup, downloads);
-        checked
-            .update
-            .install(bytes)
-            .map_err(|e| invalid(e.to_string()))
+        #[cfg(not(windows))]
+        {
+            let _ = (state, backup, downloads, pending_engine_id);
+            checked
+                .update
+                .install(bytes)
+                .map_err(|e| invalid(e.to_string()))
+        }
     }
 }
 
 const SWAP_JOURNAL: &str = "swap-journal.json";
 const PENDING_INSTALL: &str = "update-pending.json";
+const UPDATE_COMPLETED_MARKER: &str = ".update-completed";
+
+/// Explicit representation of a prior `active-engine.txt` state so "was absent" serializes
+/// distinctly (`{"state":"absent"}`) instead of collapsing into JSON `null`. Also accepts
+/// legacy plain-string values (`"engine-id"`) when deserializing older journals.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(tag = "state", content = "engine_id", rename_all = "snake_case")]
+enum PreviousEngineState {
+    Absent,
+    Selected(String),
+}
+
+impl<'de> serde::Deserialize<'de> for PreviousEngineState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "state", content = "engine_id", rename_all = "snake_case")]
+        enum Tagged {
+            Absent,
+            Selected(String),
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Tagged(Tagged),
+            LegacySelected(String),
+        }
+        match Repr::deserialize(deserializer)? {
+            Repr::Tagged(Tagged::Absent) => Ok(Self::Absent),
+            Repr::Tagged(Tagged::Selected(id)) | Repr::LegacySelected(id) => Ok(Self::Selected(id)),
+        }
+    }
+}
 
 #[derive(Deserialize, Serialize)]
 struct PendingInstall {
     version: String,
     downloads: PathBuf,
     backup: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    install_dir: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempt_id: Option<String>,
+    /// Engine ID to activate once the updated binary confirms matching installer completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    activate_engine_id: Option<String>,
+    /// Explicit prior `active-engine.txt` state if an earlier handoff switched before exit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_engine: Option<PreviousEngineState>,
 }
 
 /// Remember a Windows installation that the installer finishes after LocalSR exits.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(test)]
 fn record_pending_install(
     next_root: &Path,
     version: &str,
     downloads: &Path,
     backup: &Path,
 ) -> AppResult<()> {
+    record_pending_install_with_context(
+        next_root, version, downloads, backup, None, None, None, None,
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+fn record_pending_install_with_context(
+    next_root: &Path,
+    version: &str,
+    downloads: &Path,
+    backup: &Path,
+    install_dir: Option<&Path>,
+    attempt_id: Option<&str>,
+    activate_engine_id: Option<&str>,
+    previous_engine: Option<PreviousEngineState>,
+) -> AppResult<()> {
     let pending = PendingInstall {
         version: version.into(),
         downloads: downloads.into(),
         backup: backup.into(),
+        install_dir: install_dir.map(Path::to_path_buf),
+        attempt_id: attempt_id.map(str::to_owned),
+        activate_engine_id: activate_engine_id.map(str::to_owned),
+        previous_engine,
     };
     update_storage::write_atomic(
         &next_root.join(PENDING_INSTALL),
@@ -3955,25 +4333,234 @@ fn record_pending_install(
     )
 }
 
-/// At start: when the version the installer was given is the one running, finish its
-/// bookkeeping; otherwise the installer failed or was cancelled, and the verified
-/// downloads stay for another try. Returns whether an installation was confirmed.
+fn normalized_dir_equal(left: &Path, right: &Path) -> bool {
+    let norm = |p: &Path| {
+        let s = p.to_string_lossy().replace('/', r"\");
+        let trimmed = s.trim_end_matches('\\');
+        if cfg!(windows) {
+            trimmed.to_lowercase()
+        } else {
+            trimmed.to_owned()
+        }
+    };
+    norm(left) == norm(right)
+}
+
+#[cfg(target_os = "windows")]
+fn live_registered_windows_install_dirs() -> Vec<PathBuf> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
+
+    fn read_reg_sz(root: HKEY, sub_key: &str, value_name: &str) -> Option<String> {
+        let sub_w: Vec<u16> = std::ffi::OsStr::new(sub_key)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let val_w: Vec<u16> = std::ffi::OsStr::new(value_name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut bytes: u32 = 0;
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                sub_w.as_ptr(),
+                val_w.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS || !(2..=65_536).contains(&bytes) {
+            return None;
+        }
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                sub_w.as_ptr(),
+                val_w.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast::<c_void>(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let text = OsString::from_wide(&buf[..end])
+            .to_string_lossy()
+            .trim()
+            .to_owned();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+
+    let mut live: Vec<PathBuf> = Vec::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let has_uninstall = read_reg_sz(
+            root,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalSR",
+            "UninstallString",
+        )
+        .is_some();
+        if !has_uninstall {
+            continue;
+        }
+        let Some(dir_str) = read_reg_sz(root, r"Software\LocalSR\LocalSR", "") else {
+            continue;
+        };
+        let dir = PathBuf::from(dir_str.trim_matches('"'));
+        if (dir.join("localsr-next.exe").is_file() || dir.join("uninstall.exe").is_file())
+            && !live.iter().any(|seen| normalized_dir_equal(seen, &dir))
+        {
+            live.push(dir);
+        }
+    }
+    live
+}
+
+/// At start: when the version the installer was given is the one running (from the intended
+/// install directory, with independent completion evidence in `.update-completed`), activate
+/// any deferred engine selection and finish its bookkeeping. If the previous version starts
+/// instead (UAC cancelled or installer failed), restore any explicitly journaled previous
+/// engine selection and keep the downloads for another try.
 pub fn confirm_pending_install(next_root: &Path, running_version: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let running_dir = windows_install_dir();
+        let live_dirs = live_registered_windows_install_dirs();
+        confirm_pending_install_with_live_dirs(
+            next_root,
+            running_version,
+            running_dir.as_deref(),
+            Some(&live_dirs),
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let running_dir: Option<PathBuf> = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        confirm_pending_install_with_live_dirs(
+            next_root,
+            running_version,
+            running_dir.as_deref(),
+            None,
+        )
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn confirm_pending_install_at(
+    next_root: &Path,
+    running_version: &str,
+    running_install_dir: Option<&Path>,
+) -> bool {
+    confirm_pending_install_with_live_dirs(next_root, running_version, running_install_dir, None)
+}
+
+pub(crate) fn confirm_pending_install_with_live_dirs(
+    next_root: &Path,
+    running_version: &str,
+    running_install_dir: Option<&Path>,
+    live_registered_dirs: Option<&[PathBuf]>,
+) -> bool {
     let marker = next_root.join(PENDING_INSTALL);
     // A crash while the marker was written leaves a temporary file.
     update_storage::remove_stale_temporaries(&marker);
     let Ok(bytes) = fs::read(&marker) else {
         return false;
     };
-    let Ok(pending) = serde_json::from_slice::<PendingInstall>(&bytes) else {
+    let Ok(mut pending) = serde_json::from_slice::<PendingInstall>(&bytes) else {
         return false;
     };
     // Only LocalSR's own folders are ever removed.
-    if pending.version != running_version
-        || pending.downloads != next_root.join("updates")
+    if pending.downloads != next_root.join("updates")
         || pending.backup.parent() != Some(next_root.join("backups").as_path())
     {
         return false;
+    }
+    if let Some(expected_dir) = pending.install_dir.as_deref() {
+        if !running_install_dir.is_some_and(|actual| normalized_dir_equal(actual, expected_dir)) {
+            return false;
+        }
+    }
+    if pending.version != running_version {
+        // If an older journal had already modified `active-engine.txt`, restore its recorded
+        // prior state once. New Windows journals defer activation until confirmation, so
+        // restarting the old binary during a pending UAC prompt leaves state intact.
+        if let Some(prior) = pending.previous_engine.take() {
+            let active_file = next_root.join("active-engine.txt");
+            let restored = match prior {
+                PreviousEngineState::Selected(engine_id) => {
+                    update_storage::write_atomic(&active_file, engine_id.as_bytes())
+                }
+                PreviousEngineState::Absent => match fs::remove_file(&active_file) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+                    _ => Ok(()),
+                },
+            };
+            if restored.is_ok() {
+                if let Ok(updated) = serde_json::to_vec(&pending) {
+                    let _ = update_storage::write_atomic(&marker, &updated);
+                }
+            }
+        }
+        return false;
+    }
+    // Always require independent installer completion evidence (`$INSTDIR\.update-completed`),
+    // matching either the per-attempt token (0.7.0+) or `version:<ver>` (legacy 0.6.4 hop).
+    let Some(install_dir) = pending.install_dir.as_deref().or(running_install_dir) else {
+        return false;
+    };
+    let completed_path = install_dir.join(UPDATE_COMPLETED_MARKER);
+    let expected_evidence = match pending.attempt_id.as_deref() {
+        Some(token) => token.to_owned(),
+        None => {
+            // A legacy 0.6.4 journal has neither destination nor token: require both a
+            // uniquely identified live registered copy matching `install_dir` (when live
+            // registrations are known) and a fresh `.update-completed` written no earlier
+            // than `update-pending.json`. Keep staged downloads otherwise.
+            if let Some(live_dirs) = live_registered_dirs {
+                if live_dirs.len() != 1 || !normalized_dir_equal(&live_dirs[0], install_dir) {
+                    return false;
+                }
+            }
+            let Ok(pending_mtime) = fs::metadata(&marker).and_then(|m| m.modified()) else {
+                return false;
+            };
+            let Ok(completed_mtime) = fs::metadata(&completed_path).and_then(|m| m.modified())
+            else {
+                return false;
+            };
+            if completed_mtime < pending_mtime {
+                return false;
+            }
+            format!("version:{}", pending.version)
+        }
+    };
+    let completed = fs::read_to_string(&completed_path)
+        .ok()
+        .map(|text| text.trim().to_owned());
+    if completed.as_deref() != Some(expected_evidence.as_str()) {
+        return false;
+    }
+    if let Some(engine_id) = pending.activate_engine_id.as_deref() {
+        let active_file = next_root.join("active-engine.txt");
+        if update_storage::write_atomic(&active_file, engine_id.as_bytes()).is_err() {
+            return false;
+        }
     }
     if finish_install(&pending.backup, &pending.version, &pending.downloads).is_err() {
         return false;

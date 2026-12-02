@@ -191,6 +191,16 @@ it with `sudo apt-get remove` and fails if a file it installed is left. The .deb
 its checksum are attached with the AppImages; it is never split, it has no updater
 file or engine package, and the feed has no entry for it.
 
+### Windows
+
+By hand on a Windows machine before publishing a Windows release:
+
+1. Install the previous release (`0.6.4-beta`, including the CUDA edition) into a custom folder such as `D:\LocalSR` in per-user ("Just me") mode, and into an administrator-controlled folder (such as `C:\Program Files\LocalSR`, or a custom folder locked to Administrators) in per-machine ("Everyone on this computer") mode.
+2. Run the in-app update from both copies (including the `0.6.4-beta` handoff with and without an apostrophe in an opened filename) and confirm it writes the new version into that exact folder rather than `C:\Users\<user>\AppData\Local\LocalSR`, records `.update-completed`, and launches the updated binary from that folder when finished. Also verify that an elevated All Users update refuses a user-writable custom folder.
+3. Verify over-the-shoulder UAC: trigger an All Users update and an All Users uninstall from a non-admin account, approving UAC with a separate administrator account; confirm the administrator account's `%LOCALAPPDATA%\LocalSR`, `%APPDATA%`, HKCU Run/Explorer keys, and taskbar pins stay untouched.
+4. Uninstall a non-elevated CurrentUser copy without ticking "Remove downloaded models and settings": confirm the install folder is gone, `%LOCALAPPDATA%\LocalSR` no longer contains `next\engines`, `next\updates`, `next\work`, `previews`, `sections`, `gpu-checks`, or transient update markers, and user `models`, configured `model_directory`, `settings.json`, `next\settings.json`, `next\queue.sqlite3`, and output folders remain untouched. Repeat while a second All Users copy is still installed and confirm the shared per-user profile is left intact.
+5. Uninstall a non-elevated CurrentUser copy with "Remove downloaded models and settings" ticked and confirm `%LOCALAPPDATA%\LocalSR` is removed while configured output and model folders remain untouched. Confirm an All Users (or elevated) uninstall hides the checkbox and leaves user profiles untouched.
+
 ### Portable zips
 
 Every edition with `"portable_zip": true` in `ci/tauri-targets.json` (Windows CPU, DirectML

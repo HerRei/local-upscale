@@ -83,7 +83,10 @@ def test_ci_covers_release_pushes_pull_requests_and_all_rust_hosts():
     for job, next_job in (("test-linux", "test-windows"), ("test-windows", "test-macos")):
         section = ci.split(f"  {job}:\n", 1)[1].split(f"  {next_job}:\n", 1)[0]
         assert "cargo clippy --all-targets -- -D warnings" in section
-    assert "cargo clippy --all-targets -- -D warnings" in ci.split("  test-macos:\n", 1)[1]
+        assert "cargo test --lib" in section
+    macos_section = ci.split("  test-macos:\n", 1)[1]
+    assert "cargo clippy --all-targets -- -D warnings" in macos_section
+    assert "cargo test --lib" in macos_section
     assert "-m pyright --pythonpath" in ci
     assert "--random-order --random-order-seed=38037" in ci
     assert "-m pytest tests/" in ci  # Includes test_worker_protocol_contract.py.

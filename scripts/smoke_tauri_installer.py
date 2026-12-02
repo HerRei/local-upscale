@@ -36,13 +36,13 @@ def temporary_directory(prefix: str, dir: Path | str | None = None) -> Iterator[
 
 
 def run(
-    command: list[str],
+    command: list[str] | str,
     *,
     env: dict[str, str],
     timeout: float,
     check: bool = True,
 ) -> subprocess.CompletedProcess[bytes]:
-    print("+", " ".join(command), flush=True)
+    print("+", command if isinstance(command, str) else " ".join(command), flush=True)
     try:
         result = subprocess.run(
             command,
@@ -200,6 +200,135 @@ def record_windows_payload_architectures(
     report.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _windows_is_elevated() -> bool:
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    token = wintypes.HANDLE()
+    # TOKEN_QUERY = 0x0008, TokenElevation = 20
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        return True
+    try:
+        elevated = wintypes.DWORD(0)
+        returned = wintypes.DWORD(0)
+        if not advapi32.GetTokenInformation(
+            token, 20, ctypes.byref(elevated), ctypes.sizeof(elevated), ctypes.byref(returned)
+        ):
+            return True
+        return bool(elevated.value)
+    finally:
+        kernel32.CloseHandle(token)
+
+
+def _build_windows_cmdline(args: list[str], *, raw_tail: str | None = None) -> str:
+    """Build a Windows command line, appending NSIS /D= or _?= unquoted and last."""
+    cmdline = subprocess.list2cmdline(args)
+    if raw_tail is None:
+        return cmdline
+    if any(ch in raw_tail for ch in ("\0", "\r", "\n")):
+        raise ValueError(f"invalid control character in Windows raw switch: {raw_tail!r}")
+    return f"{cmdline} {raw_tail}"
+
+
+def _run_windows_normal_user(
+    command: list[str] | str,
+    *,
+    env: dict[str, str],
+    timeout: float,
+) -> subprocess.CompletedProcess[bytes]:
+    """Run `command` under a de-elevated SAFER_LEVELID_NORMALUSER token on elevated Windows CI."""
+    import ctypes
+    from ctypes import wintypes
+
+    cmdline = command if isinstance(command, str) else subprocess.list2cmdline(command)
+    print("+ [normal-user]", cmdline, flush=True)
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    # SAFER_SCOPEID_USER=2, SAFER_LEVELID_NORMALUSER=0x20000, SAFER_LEVEL_OPEN=1
+    level = wintypes.HANDLE()
+    if not advapi32.SaferCreateLevel(2, 0x20000, 1, ctypes.byref(level), None):
+        raise ctypes.WinError(ctypes.get_last_error())
+    restricted = wintypes.HANDLE()
+    try:
+        if not advapi32.SaferComputeTokenFromLevel(level, None, ctypes.byref(restricted), 0, None):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        advapi32.SaferCloseLevel(level)
+
+    class STARTUPINFOW(ctypes.Structure):
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("lpReserved", wintypes.LPWSTR),
+            ("lpDesktop", wintypes.LPWSTR),
+            ("lpTitle", wintypes.LPWSTR),
+            ("dwX", wintypes.DWORD),
+            ("dwY", wintypes.DWORD),
+            ("dwXSize", wintypes.DWORD),
+            ("dwYSize", wintypes.DWORD),
+            ("dwXCountChars", wintypes.DWORD),
+            ("dwYCountChars", wintypes.DWORD),
+            ("dwFillAttribute", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("wShowWindow", wintypes.WORD),
+            ("cbReserved2", wintypes.WORD),
+            ("lpReserved2", ctypes.c_void_p),
+            ("hStdInput", wintypes.HANDLE),
+            ("hStdOutput", wintypes.HANDLE),
+            ("hStdError", wintypes.HANDLE),
+        ]
+
+    class PROCESS_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("hProcess", wintypes.HANDLE),
+            ("hThread", wintypes.HANDLE),
+            ("dwProcessId", wintypes.DWORD),
+            ("dwThreadId", wintypes.DWORD),
+        ]
+
+    si = STARTUPINFOW(cb=ctypes.sizeof(STARTUPINFOW))
+    pi = PROCESS_INFORMATION()
+    env_block = "\0".join(f"{k}={v}" for k, v in env.items()) + "\0\0"
+    env_buf = ctypes.create_unicode_buffer(env_block)
+    # CREATE_UNICODE_ENVIRONMENT = 0x00000400
+    try:
+        ok = advapi32.CreateProcessAsUserW(
+            restricted,
+            None,
+            ctypes.create_unicode_buffer(cmdline),
+            None,
+            None,
+            False,
+            0x00000400,
+            env_buf,
+            None,
+            ctypes.byref(si),
+            ctypes.byref(pi),
+        )
+        if not ok:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            wait = kernel32.WaitForSingleObject(pi.hProcess, int(timeout * 1000))
+            if wait != 0:
+                kernel32.TerminateProcess(pi.hProcess, 1)
+                raise subprocess.TimeoutExpired(command, timeout)
+            exit_code = wintypes.DWORD(0)
+            kernel32.GetExitCodeProcess(pi.hProcess, ctypes.byref(exit_code))
+        finally:
+            kernel32.CloseHandle(pi.hThread)
+            kernel32.CloseHandle(pi.hProcess)
+    finally:
+        kernel32.CloseHandle(restricted)
+    result = subprocess.CompletedProcess(command, int(exit_code.value), stdout=b"", stderr=b"")
+    if result.returncode != 0:
+        raise subprocess.CalledProcessError(result.returncode, command)
+    return result
+
+
 def _smoke_windows_install(
     artifact: Path,
     install_dir: Path,
@@ -210,11 +339,21 @@ def _smoke_windows_install(
     install_args: tuple[str, ...] = (),
 ) -> None:
     report.unlink(missing_ok=True)
-    run(
-        [str(artifact), "/S", *install_args, f"/D={install_dir}"],
-        env=env,
-        timeout=timeout,
+    elevated_current_user = "/AllUsers" not in install_args and _windows_is_elevated()
+    install_cmd = _build_windows_cmdline(
+        [str(artifact), "/S", *install_args], raw_tail=f"/D={install_dir}"
     )
+    if elevated_current_user:
+        # Elevated CurrentUser installs must fail closed with exit code 2 without writing files.
+        refused_install = run(install_cmd, env=env, timeout=timeout, check=False)
+        if refused_install.returncode != 2 or install_dir.exists():
+            raise RuntimeError(
+                f"elevated CurrentUser installer did not refuse with exit code 2 "
+                f"(got {refused_install.returncode})"
+            )
+        _run_windows_normal_user(install_cmd, env=env, timeout=timeout)
+    else:
+        run(install_cmd, env=env, timeout=timeout)
     executable = installed_windows_executable(install_dir)
     # A Windows service or CI runner may run in Session 0, with no
     # interactive desktop. Exercise the installed Rust host and bundled worker before
@@ -233,27 +372,53 @@ def _smoke_windows_install(
     uninstallers = sorted(install_dir.glob("[Uu]ninstall*.exe")) + sorted(
         install_dir.glob("unins*.exe")
     )
-    if uninstallers:
-        run(
-            [str(uninstallers[0]), "/S", f"_?={install_dir}"],
-            env=env,
-            timeout=timeout,
-            check=False,
-        )
+    if not uninstallers:
+        raise RuntimeError(f"installer did not create an uninstaller in {install_dir}")
+    uninstall_cmd = _build_windows_cmdline(
+        [str(uninstallers[0]), "/S"], raw_tail=f"_?={install_dir}"
+    )
+    if elevated_current_user:
+        # Elevated CurrentUser uninstall must fail closed with exit code 2 without touching HKCU/files.
+        refused = run(uninstall_cmd, env=env, timeout=timeout, check=False)
+        if refused.returncode != 2 or not executable.exists():
+            raise RuntimeError(
+                f"elevated CurrentUser uninstaller did not refuse with exit code 2 "
+                f"(got {refused.returncode})"
+            )
+        _run_windows_normal_user(uninstall_cmd, env=env, timeout=timeout)
+    else:
+        run(uninstall_cmd, env=env, timeout=timeout)
+    if executable.exists():
+        raise RuntimeError(f"uninstaller left the installed executable behind: {executable}")
     shutil.rmtree(install_dir, ignore_errors=True)
 
 
 def smoke_windows(artifact: Path, report: Path, env: dict[str, str], timeout: float) -> None:
     with temporary_directory(prefix="localsr-next-installer-") as temporary:
         _smoke_windows_install(artifact, Path(temporary) / "user", report, env, timeout)
-        _smoke_windows_install(
-            artifact,
-            Path(temporary) / "all",
-            report,
-            env,
-            timeout,
-            install_args=("/AllUsers",),
-        )
+        if _windows_is_elevated():
+            program_files = Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+            all_users_dir = program_files / f"LocalSR-smoke-{os.getpid()}"
+            try:
+                _smoke_windows_install(
+                    artifact,
+                    all_users_dir,
+                    report,
+                    env,
+                    timeout,
+                    install_args=("/AllUsers",),
+                )
+            finally:
+                shutil.rmtree(all_users_dir, ignore_errors=True)
+        else:
+            _smoke_windows_install(
+                artifact,
+                Path(temporary) / "all",
+                report,
+                env,
+                timeout,
+                install_args=("/AllUsers",),
+            )
 
 
 def find_appimage_offset(artifact: Path) -> int | None:
