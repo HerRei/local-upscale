@@ -352,10 +352,13 @@
       return;
     }
     clearPendingSeeks();
-    if (duration > 0 && currentTime >= duration - 0.02) seek(0);
     // Playing from outside the section, or from its end, starts at its start.
-    if (section && (currentTime < section.start || currentTime >= section.end - 0.02)) {
-      seek(section.start);
+    if (section) {
+      if (currentTime < section.start || currentTime >= section.end - 0.02) {
+        seek(section.start);
+      }
+    } else if (duration > 0 && currentTime >= duration - 0.02) {
+      seek(0);
     }
     wantedPlay = true;
     wantedPlaySilent = false;
@@ -440,7 +443,12 @@
   function updateTime(): void {
     if (enhanced.seeking) return;
     currentTime = Math.min(enhanced.currentTime || 0, duration || Number.POSITIVE_INFINITY);
-    if (!enhanced.paused && duration > 0 && (enhanced.currentTime || 0) >= duration) {
+    if (
+      !enhanced.paused &&
+      !(enhanced.ended && (Boolean(section) || loops)) &&
+      duration > 0 &&
+      (enhanced.currentTime || 0) >= duration
+    ) {
       if (section) {
         if (!enhanced.seeking) seek(section.start);
         return;
@@ -548,8 +556,11 @@
   function watchSection(): void {
     watching = 0;
     if (!section || !playing || !enhanced) return;
+    // Leave natural media-end (`ended` / `paused`) to `on:ended`, or seeking would clear `ended`.
     if (
       !enhanced.seeking &&
+      !enhanced.ended &&
+      !enhanced.paused &&
       (enhanced.currentTime >= section.end - 0.001 || enhanced.currentTime < section.start - 0.5)
     ) {
       seek(section.start);

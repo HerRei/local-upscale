@@ -287,11 +287,19 @@ test.describe('realistic video comparison (1080p, 4K, mixed fps/lengths, VFR)', 
     await page.getByRole('button', { name: 'Playback speed' }).click();
     await page.getByRole('button', { name: 'Play video' }).click();
 
+    await expect(page.getByRole('button', { name: 'Pause video' })).toBeVisible();
     await page.waitForTimeout(1500);
-    const loopState = await page.evaluate(() => {
-      const v = document.querySelector('.video-comparison video') as HTMLVideoElement;
-      return { t: v.currentTime, paused: v.paused };
-    });
+    await expect(page.getByRole('button', { name: 'Pause video' })).toBeVisible();
+    let loopState = { t: 0, paused: true, seeking: true };
+    await expect
+      .poll(async () => {
+        loopState = await page.evaluate(() => {
+          const v = document.querySelector('.video-comparison video') as HTMLVideoElement;
+          return { t: v.currentTime, paused: v.paused, seeking: v.seeking };
+        });
+        return !loopState.paused && !loopState.seeking;
+      })
+      .toBe(true);
     expect(loopState.paused).toBe(false);
     expect(loopState.t).toBeGreaterThanOrEqual(7.8);
     expect(loopState.t).toBeLessThanOrEqual(10.05);
