@@ -82,6 +82,8 @@ Var OldMainBinaryName
 Var InstallMode
 Var CustomInstallDir
 Var ElevatedRelaunch
+Var UninstallerElevated
+Var ExplicitInstallMode
 Var InstallModeRadioCurrentUser
 Var InstallModeRadioAllUsers
 
@@ -251,6 +253,480 @@ FunctionEnd
 !insertmacro DEFINE_NORMALIZE_PATH ""
 !insertmacro DEFINE_NORMALIZE_PATH "un."
 
+; Return "1" if `path` or any existing ancestor down to the drive root is a reparse point
+; (junction, symlink, mount point) or if `path` cannot be queried; "0" if every component is
+; a real non-reparse filesystem object.
+!macro DEFINE_HAS_REPARSE_ANCESTOR UN
+Function ${UN}HasReparseAncestor
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  StrCpy $4 "1"
+  ${If} $0 != ""
+    Push $0
+    Call ${UN}NormalizePath
+    Pop $0
+    StrCpy $4 "0"
+    ${Do}
+      System::Call 'kernel32::GetFileAttributesW(w r0) i .r1'
+      ${If} $1 = -1
+        StrCpy $4 "1"
+        ${ExitDo}
+      ${EndIf}
+      IntOp $2 $1 & 0x0400
+      ${If} $2 <> 0
+        StrCpy $4 "1"
+        ${ExitDo}
+      ${EndIf}
+      StrLen $2 $0
+      ${If} $2 <= 3
+        ${ExitDo}
+      ${EndIf}
+      ; Trim the final path component to walk up to the volume root.
+      StrCpy $3 $2
+      ${Do}
+        IntOp $3 $3 - 1
+        ${If} $3 <= 2
+          StrCpy $0 $0 3
+          ${ExitDo}
+        ${EndIf}
+        StrCpy $1 $0 1 $3
+        ${If} $1 == "\"
+          StrCpy $0 $0 $3
+          ${ExitDo}
+        ${EndIf}
+      ${Loop}
+    ${Loop}
+  ${EndIf}
+  StrCpy $0 $4
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+!insertmacro DEFINE_HAS_REPARSE_ANCESTOR ""
+!insertmacro DEFINE_HAS_REPARSE_ANCESTOR "un."
+
+; Compare two existing directories by OS file identity (`GetFileInformationByHandle`:
+; volume serial + 64-bit file index), so aliases, 8.3 names, and trailing slashes match
+; reliably. Pushes "1" if identical live directories, else "0".
+!macro DEFINE_DIRS_HAVE_SAME_IDENTITY UN
+Function ${UN}DirsHaveSameIdentity
+  Exch $1 ; pathB
+  Exch
+  Exch $0 ; pathA
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  StrCpy $R1 "0"
+  ${If} $0 != ""
+  ${AndIf} $1 != ""
+    System::Call 'kernel32::CreateFileW(w r0, i 0x80, i 7, p 0, i 3, i 0x02000000, p 0) p .r2'
+    ${If} $2 != -1
+    ${AndIf} $2 != 0
+      System::Call '*(i,i,i,i,i,i,i,i,i,i,i,i,i) p .r3'
+      System::Call 'kernel32::GetFileInformationByHandle(p r2, p r3) i .r4'
+      System::Call 'kernel32::CloseHandle(p r2)'
+      ${If} $4 <> 0
+        System::Call '*$3(i .r4,i,i,i,i,i,i,i .r5,i,i,i,i .r6,i .r7)'
+      ${Else}
+        StrCpy $4 0
+      ${EndIf}
+      System::Free $3
+      IntOp $2 $4 & 0x10
+      ${If} $2 <> 0
+        System::Call 'kernel32::CreateFileW(w r1, i 0x80, i 7, p 0, i 3, i 0x02000000, p 0) p .r2'
+        ${If} $2 != -1
+        ${AndIf} $2 != 0
+          System::Call '*(i,i,i,i,i,i,i,i,i,i,i,i,i) p .r3'
+          System::Call 'kernel32::GetFileInformationByHandle(p r2, p r3) i .r4'
+          System::Call 'kernel32::CloseHandle(p r2)'
+          ${If} $4 <> 0
+            System::Call '*$3(i .r4,i,i,i,i,i,i,i .r8,i,i,i,i .r9,i .R0)'
+          ${Else}
+            StrCpy $4 0
+          ${EndIf}
+          System::Free $3
+          IntOp $2 $4 & 0x10
+          ${If} $2 <> 0
+          ${AndIf} $5 = $8
+          ${AndIf} $6 = $9
+          ${AndIf} $7 = $R0
+            StrCpy $R1 "1"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $R1
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+!insertmacro DEFINE_DIRS_HAVE_SAME_IDENTITY ""
+!insertmacro DEFINE_DIRS_HAVE_SAME_IDENTITY "un."
+
+; Read a live registered install directory from HKCU or HKLM. Stale registry keys whose
+; target directory no longer contains the installed binary or uninstaller return "".
+!macro DEFINE_LIVE_REG_READERS UN
+Function ${UN}ReadLiveHkcuDir
+  Push $0
+  Push $1
+  StrCpy $0 ""
+  ReadRegStr $1 HKCU "${UNINSTKEY}" "UninstallString"
+  ${If} $1 != ""
+    ReadRegStr $1 HKCU "${MANUPRODUCTKEY}" ""
+    ${If} $1 != ""
+      ${If} ${FileExists} "$1\${MAINBINARYNAME}.exe"
+      ${OrIf} ${FileExists} "$1\uninstall.exe"
+        StrCpy $0 $1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+  Exch $0
+FunctionEnd
+
+Function ${UN}ReadLiveHklmDir
+  Push $0
+  Push $1
+  StrCpy $0 ""
+  ReadRegStr $1 HKLM "${UNINSTKEY}" "UninstallString"
+  ${If} $1 != ""
+    ReadRegStr $1 HKLM "${MANUPRODUCTKEY}" ""
+    ${If} $1 != ""
+      ${If} ${FileExists} "$1\${MAINBINARYNAME}.exe"
+      ${OrIf} ${FileExists} "$1\uninstall.exe"
+        StrCpy $0 $1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+!insertmacro DEFINE_LIVE_REG_READERS ""
+!insertmacro DEFINE_LIVE_REG_READERS "un."
+
+; Check that a single directory's DACL has no non-admin/non-system ALLOW ACE granting any
+; bit in `write_mask`. Pushes "1" if admin-controlled, "0" otherwise.
+Function CheckDirDaclAdminOnly
+  Exch $1 ; write_mask
+  Exch
+  Exch $0 ; dir path
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  StrCpy $R3 "0"
+  ; SE_FILE_OBJECT=1, DACL_SECURITY_INFORMATION=4
+  System::Call 'advapi32::GetNamedSecurityInfoW(w r0, i 1, i 4, p 0, p 0, *p .r2, p 0, *p .r3) i .r4'
+  ${If} $4 = 0
+  ${AndIf} $2 != 0
+    ; ACL_SIZE_INFORMATION (12 bytes): AceCount, AclBytesInUse, AclBytesFree
+    System::Call '*(i,i,i) p .r5'
+    System::Call 'advapi32::GetAclInformation(p r2, p r5, i 12, i 2) i .r6'
+    ${If} $6 <> 0
+      System::Call '*$5(i .r7)'
+      StrCpy $R3 "1"
+      StrCpy $8 0
+      ${DoWhile} $8 < $7
+        System::Call 'advapi32::GetAce(p r2, i r8, *p .r9) i .r6'
+        ${If} $6 = 0
+          StrCpy $R3 "0"
+          ${ExitDo}
+        ${EndIf}
+        ; ACCESS_ALLOWED_ACE header: Byte AceType, Byte AceFlags, Word AceSize, DWORD Mask
+        System::Call '*$9(&i1 .R0, &i1 .R1, &i2, i .R2)'
+        ${If} $R0 = 0
+          ; Ignore INHERIT_ONLY_ACE (0x08), which does not apply to this directory object.
+          IntOp $R1 $R1 & 0x08
+          ${If} $R1 = 0
+            IntOp $R2 $R2 & $1
+            ${If} $R2 <> 0
+              IntPtrOp $R0 $9 + 8
+              ; Allow Administrators (26), LocalSystem (22), CreatorOwner (3), TrustedInstaller.
+              System::Call 'advapi32::IsWellKnownSid(p R0, i 26) i .r6'
+              ${If} $6 = 0
+                System::Call 'advapi32::IsWellKnownSid(p R0, i 22) i .r6'
+              ${EndIf}
+              ${If} $6 = 0
+                System::Call 'advapi32::IsWellKnownSid(p R0, i 3) i .r6'
+              ${EndIf}
+              ${If} $6 = 0
+                System::Call 'advapi32::ConvertSidToStringSidW(p R0, *p .R1) i .R2'
+                ${If} $R2 <> 0
+                  System::Call '*$R1(&w256 .R2)'
+                  System::Call 'kernel32::LocalFree(p R1)'
+                  ${If} $R2 == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+                    StrCpy $6 1
+                  ${EndIf}
+                ${EndIf}
+              ${EndIf}
+              ${If} $6 = 0
+                StrCpy $R3 "0"
+                ${ExitDo}
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        IntOp $8 $8 + 1
+      ${Loop}
+    ${EndIf}
+    System::Free $5
+  ${EndIf}
+  ${If} $3 != 0
+    System::Call 'kernel32::LocalFree(p r3)'
+  ${EndIf}
+  StrCpy $0 $R3
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+; Verify that an elevated AllUsers update destination has no reparse-point ancestors and
+; cannot be modified or swapped by non-administrators. Pushes "1" if safe, else "0".
+Function IsAdminControlledDir
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  StrCpy $4 "0"
+  ${If} $0 != ""
+    Push $0
+    Call HasReparseAncestor
+    Pop $1
+    ${If} $1 == "0"
+      Push $0
+      Call NormalizePath
+      Pop $0
+      ; On $INSTDIR itself, reject any non-admin write, append, delete, or ACL-change ACE.
+      Push $0
+      Push 0x500D0046
+      Call CheckDirDaclAdminOnly
+      Pop $4
+      ${DoWhile} $4 == "1"
+        StrLen $2 $0
+        ${If} $2 <= 3
+          ${ExitDo}
+        ${EndIf}
+        StrCpy $3 $2
+        ${Do}
+          IntOp $3 $3 - 1
+          ${If} $3 <= 2
+            StrCpy $0 $0 3
+            ${ExitDo}
+          ${EndIf}
+          StrCpy $1 $0 1 $3
+          ${If} $1 == "\"
+            StrCpy $0 $0 $3
+            ${ExitDo}
+          ${EndIf}
+        ${Loop}
+        ; On ancestors, reject any non-admin delete/delete-child/ACL-change/generic-write ACE.
+        Push $0
+        Push 0x500D0040
+        Call CheckDirDaclAdminOnly
+        Pop $4
+      ${Loop}
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $4
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+; Resolve `/LOCALSR_ENGINE_MANAGED=1` safely. For legacy 0.6.4 updaters whose `/ARGS`
+; replay can contain apostrophes, only accept an exact terminal ` /LOCALSR_ENGINE_MANAGED=1`
+; token and reject a `$CMDLINE` near NSIS's length ceiling as "TRUNCATED".
+Function ResolveEngineManagedFlag
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  StrCpy $0 "0"
+  ${GetOptions} $CMDLINE "/LOCALSR_ENGINE_MANAGED=" $1
+  ${IfNot} ${Errors}
+    ${If} $1 == "1"
+      StrCpy $0 "1"
+    ${EndIf}
+  ${ElseIf} $UpdateMode = 1
+    StrLen $1 $CMDLINE
+    ${If} $1 >= 1015
+      StrCpy $0 "TRUNCATED"
+    ${Else}
+      StrCpy $2 $CMDLINE
+      ${Do}
+        StrLen $1 $2
+        ${If} $1 = 0
+          ${ExitDo}
+        ${EndIf}
+        StrCpy $3 $2 1 -1
+        ${If} $3 != " "
+          ${ExitDo}
+        ${EndIf}
+        IntOp $1 $1 - 1
+        StrCpy $2 $2 $1
+      ${Loop}
+      StrCpy $3 $2 "" -26
+      ${If} $3 == " /LOCALSR_ENGINE_MANAGED=1"
+        StrCpy $0 "1"
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+; Exclusively write `$INSTDIR\.update-completed` without following symlinks or reparse
+; points (`CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT`). Pushes "1" on success, else "0".
+Function WriteUpdateCompletedMarker
+  Exch $0 ; ASCII token text
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  StrCpy $5 "0"
+  ${If} $0 != ""
+    Push $INSTDIR
+    Call HasReparseAncestor
+    Pop $1
+    ${If} $1 == "0"
+      StrCpy $2 "$INSTDIR\.update-completed"
+      System::Call 'kernel32::GetFileAttributesW(w r2) i .r1'
+      ${If} $1 <> -1
+        IntOp $3 $1 & 0x0410 ; FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY
+        ${If} $3 <> 0
+          Goto marker_done
+        ${EndIf}
+        System::Call 'kernel32::DeleteFileW(w r2) i .r3'
+        ${If} $3 = 0
+          Goto marker_done
+        ${EndIf}
+      ${EndIf}
+      ; GENERIC_WRITE=0x40000000, share=0, CREATE_NEW=1,
+      ; FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT=0x00200080
+      System::Call 'kernel32::CreateFileW(w r2, i 0x40000000, i 0, p 0, i 1, i 0x00200080, p 0) p .r1'
+      ${If} $1 != -1
+      ${AndIf} $1 != 0
+        StrLen $3 $0
+        System::Call 'kernel32::WriteFile(p r1, m r0, i r3, *i .r4, p 0) i .r2'
+        System::Call 'kernel32::CloseHandle(p r1)'
+        ${If} $2 <> 0
+        ${AndIf} $4 = $3
+          StrCpy $5 "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  marker_done:
+  StrCpy $0 $5
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
+; Recursively remove a directory tree without ever traversing junctions or symlinks.
+Function un.RemoveDirNoReparseInner
+  Exch $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  FindFirst $1 $2 "$0\*"
+  ${DoWhile} $2 != ""
+    ${If} $2 != "."
+    ${AndIf} $2 != ".."
+      StrCpy $3 "$0\$2"
+      System::Call 'kernel32::GetFileAttributesW(w r3) i .r4'
+      ${If} $4 <> -1
+        IntOp $4 $4 & 0x0410 ; REPARSE_POINT | DIRECTORY
+        ${If} $4 = 0
+          System::Call 'kernel32::DeleteFileW(w r3)'
+        ${ElseIf} $4 = 0x10
+          Push $3
+          Call un.RemoveDirNoReparseInner
+        ${EndIf}
+        ; Reparse points (0x0400 set) are skipped without traversal.
+      ${EndIf}
+    ${EndIf}
+    FindNext $1 $2
+  ${Loop}
+  FindClose $1
+  System::Call 'kernel32::RemoveDirectoryW(w r0)'
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
+Function un.RemoveDirNoReparse
+  Exch $0
+  Push $1
+  ${If} $0 != ""
+    Push $0
+    Call un.HasReparseAncestor
+    Pop $1
+    ${If} $1 == "0"
+      Push $0
+      Call un.RemoveDirNoReparseInner
+    ${EndIf}
+  ${EndIf}
+  Pop $1
+  Pop $0
+FunctionEnd
+
 Function ApplyCurrentUserMode
   StrCpy $InstallMode "CurrentUser"
   SetShellVarContext current
@@ -311,14 +787,10 @@ Function BuildAllUsersRelaunchArgs
   ${If} $UpdateMode = 1
     StrCpy $R2 "$R2 /UPDATE"
   ${EndIf}
-  ${GetOptions} $CMDLINE "/LOCALSR_ENGINE_MANAGED=" $R3
-  ${IfNot} ${Errors}
-    StrCpy $R2 "$R2 /LOCALSR_ENGINE_MANAGED=$R3"
-  ${ElseIf} $UpdateMode = 1
-    ${StrLoc} $R3 $CMDLINE "/LOCALSR_ENGINE_MANAGED=1" ">"
-    ${If} $R3 != ""
-      StrCpy $R2 "$R2 /LOCALSR_ENGINE_MANAGED=1"
-    ${EndIf}
+  Call ResolveEngineManagedFlag
+  Pop $R3
+  ${If} $R3 == "1"
+    StrCpy $R2 "$R2 /LOCALSR_ENGINE_MANAGED=1"
   ${EndIf}
   ${GetOptions} $CMDLINE "/LOCALSR_UPDATE_TOKEN=" $R3
   ${IfNot} ${Errors}
@@ -635,8 +1107,9 @@ Var DeleteAppDataCheckbox
 Var DeleteAppDataCheckboxState
 !define /ifndef WS_EX_LAYOUTRTL         0x00400000
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-Function un.ConfirmShow ; Add a `Delete app data` check box for per-user uninstalls only
-  ${If} $InstallMode == "AllUsers"
+Function un.ConfirmShow ; Add a `Delete app data` check box for non-elevated per-user uninstalls only
+  ${If} $InstallMode != "CurrentUser"
+  ${OrIf} $UninstallerElevated = 1
     StrCpy $DeleteAppDataCheckbox 0
     StrCpy $DeleteAppDataCheckboxState 0
     Return
@@ -664,7 +1137,8 @@ Function un.ConfirmShow ; Add a `Delete app data` check box for per-user uninsta
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
-  ${If} $InstallMode == "AllUsers"
+  ${If} $InstallMode != "CurrentUser"
+  ${OrIf} $UninstallerElevated = 1
     StrCpy $DeleteAppDataCheckboxState 0
     Return
   ${EndIf}
@@ -722,99 +1196,122 @@ Function .onInit
 
   !if "${INSTALLMODE}" == "both"
     StrCpy $InstallMode ""
-    ReadRegStr $R4 HKCU "${UNINSTKEY}" "UninstallString"
-    ReadRegStr $R5 HKLM "${UNINSTKEY}" "UninstallString"
-
-    ${If} $CustomInstallDir != ""
-      Push $CustomInstallDir
-      Call NormalizePath
-      Pop $R6
-
-      StrCpy $R7 0
-      ${If} $R4 != ""
-        ReadRegStr $R0 HKCU "${MANUPRODUCTKEY}" ""
-        ${If} $R0 != ""
-          Push $R0
-          Call NormalizePath
-          Pop $R0
-          ${If} $R0 == $R6
-            StrCpy $R7 1
-          ${EndIf}
-        ${EndIf}
-      ${EndIf}
-
-      StrCpy $R8 0
-      ${If} $R5 != ""
-        ReadRegStr $R1 HKLM "${MANUPRODUCTKEY}" ""
-        ${If} $R1 != ""
-          Push $R1
-          Call NormalizePath
-          Pop $R1
-          ${If} $R1 == $R6
-            StrCpy $R8 1
-          ${EndIf}
-        ${EndIf}
-      ${EndIf}
-
-      ${If} $R7 = 1
-      ${AndIf} $R8 = 0
-        StrCpy $InstallMode "CurrentUser"
-      ${ElseIf} $R8 = 1
-      ${AndIf} $R7 = 0
-        StrCpy $InstallMode "AllUsers"
-      ${ElseIf} $R7 = 1
-      ${AndIf} $R8 = 1
-        ${If} $UpdateMode = 1
-          !insertmacro FailWith "$(ambiguousUpdateInstall)"
-        ${EndIf}
-      ${ElseIf} $UpdateMode = 1
-        ; Never carry an unregistered /D= path into an elevated or silent update.
-        !insertmacro FailWith "$(unregisteredUpdateDir)"
-      ${EndIf}
-    ${EndIf}
-
-    ${If} $InstallMode == ""
-      ${If} $UpdateMode = 1
-      ${AndIf} $R4 != ""
-      ${AndIf} $R5 != ""
-        ; Legacy updaters without /D= stop when both HKCU and HKLM copies exist.
-        !insertmacro FailWith "$(ambiguousUpdateInstall)"
-      ${EndIf}
-      StrCpy $InstallMode "CurrentUser"
-
-      ${If} $R4 == ""
-        ${If} $R5 != ""
-          StrCpy $InstallMode "AllUsers"
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
+    StrCpy $ExplicitInstallMode ""
+    StrCpy $R7 0
+    StrCpy $R8 0
 
     ${GetOptions} $CMDLINE "/CurrentUser" $R0
     ${IfNot} ${Errors}
-      StrCpy $InstallMode "CurrentUser"
+      StrCpy $ExplicitInstallMode "CurrentUser"
+      StrCpy $R7 1
     ${EndIf}
-
     ${GetOptions} $CMDLINE "/AllUsers" $R0
     ${IfNot} ${Errors}
-      StrCpy $InstallMode "AllUsers"
+      StrCpy $ExplicitInstallMode "AllUsers"
+      StrCpy $R8 1
+    ${EndIf}
+    ${If} $R7 = 1
+    ${AndIf} $R8 = 1
+      !insertmacro FailWith "$(ambiguousUpdateInstall)"
     ${EndIf}
 
-    ; Revalidate the registered HKLM destination after elevation during updates so an
-    ; unprivileged caller cannot redirect an elevated update to an unregistered folder.
+    ; Elevated AllUsers updates (including over-the-shoulder UAC) validate against HKLM
+    ; before consulting HKCU so an administrator's own per-user copy cannot cause ambiguity.
     ${If} $UpdateMode = 1
     ${AndIf} $ElevatedRelaunch = 1
-    ${AndIf} $InstallMode == "AllUsers"
-    ${AndIf} $CustomInstallDir != ""
-      ReadRegStr $R1 HKLM "${MANUPRODUCTKEY}" ""
-      Push $R1
-      Call NormalizePath
-      Pop $R1
-      Push $CustomInstallDir
-      Call NormalizePath
-      Pop $R6
-      ${If} $R1 == ""
-      ${OrIf} $R1 != $R6
+      ${If} $ExplicitInstallMode == "CurrentUser"
         !insertmacro FailWith "$(unregisteredUpdateDir)"
+      ${EndIf}
+      Call ReadLiveHklmDir
+      Pop $R5
+      ${If} $R5 == ""
+        !insertmacro FailWith "$(unregisteredUpdateDir)"
+      ${EndIf}
+      ${If} $CustomInstallDir != ""
+        Push $R5
+        Push $CustomInstallDir
+        Call DirsHaveSameIdentity
+        Pop $R0
+        ${If} $R0 != "1"
+          !insertmacro FailWith "$(unregisteredUpdateDir)"
+        ${EndIf}
+      ${Else}
+        StrCpy $CustomInstallDir $R5
+      ${EndIf}
+      StrCpy $InstallMode "AllUsers"
+    ${Else}
+      Call ReadLiveHkcuDir
+      Pop $R4
+      Call ReadLiveHklmDir
+      Pop $R5
+
+      ${If} $CustomInstallDir != ""
+        StrCpy $R7 0
+        ${If} $R4 != ""
+          Push $R4
+          Push $CustomInstallDir
+          Call DirsHaveSameIdentity
+          Pop $R7
+        ${EndIf}
+
+        StrCpy $R8 0
+        ${If} $R5 != ""
+          Push $R5
+          Push $CustomInstallDir
+          Call DirsHaveSameIdentity
+          Pop $R8
+        ${EndIf}
+
+        ${If} $R7 = 1
+        ${AndIf} $R8 = 0
+          StrCpy $InstallMode "CurrentUser"
+        ${ElseIf} $R8 = 1
+        ${AndIf} $R7 = 0
+          StrCpy $InstallMode "AllUsers"
+        ${ElseIf} $R7 = 1
+        ${AndIf} $R8 = 1
+          ${If} $UpdateMode = 1
+            !insertmacro FailWith "$(ambiguousUpdateInstall)"
+          ${EndIf}
+        ${ElseIf} $UpdateMode = 1
+          ; Never carry an unregistered /D= path into an elevated or silent update.
+          !insertmacro FailWith "$(unregisteredUpdateDir)"
+        ${EndIf}
+
+        ; Explicit scope switches must agree with the live destination identity during updates.
+        ${If} $UpdateMode = 1
+        ${AndIf} $ExplicitInstallMode != ""
+        ${AndIf} $ExplicitInstallMode != $InstallMode
+          !insertmacro FailWith "$(unregisteredUpdateDir)"
+        ${EndIf}
+      ${EndIf}
+
+      ${If} $InstallMode == ""
+        ${If} $ExplicitInstallMode != ""
+          ${If} $UpdateMode = 1
+            ${If} $ExplicitInstallMode == "CurrentUser"
+            ${AndIf} $R4 == ""
+              !insertmacro FailWith "$(unregisteredUpdateDir)"
+            ${EndIf}
+            ${If} $ExplicitInstallMode == "AllUsers"
+            ${AndIf} $R5 == ""
+              !insertmacro FailWith "$(unregisteredUpdateDir)"
+            ${EndIf}
+          ${EndIf}
+          StrCpy $InstallMode $ExplicitInstallMode
+        ${Else}
+          ${If} $UpdateMode = 1
+          ${AndIf} $R4 != ""
+          ${AndIf} $R5 != ""
+            ; Legacy updaters without /D= stop when both live HKCU and HKLM copies exist.
+            !insertmacro FailWith "$(ambiguousUpdateInstall)"
+          ${EndIf}
+          StrCpy $InstallMode "CurrentUser"
+          ${If} $R4 == ""
+          ${AndIf} $R5 != ""
+            StrCpy $InstallMode "AllUsers"
+          ${EndIf}
+        ${EndIf}
       ${EndIf}
     ${EndIf}
 
@@ -823,11 +1320,8 @@ Function .onInit
       Pop $R1
       ${If} $R1 != "Admin"
         StrCpy $R3 0
-        ${GetOptions} $CMDLINE "/AllUsers" $R0
-        ${IfNot} ${Errors}
-          StrCpy $R3 1
-        ${EndIf}
-        ${If} $PassiveMode = 1
+        ${If} $ExplicitInstallMode == "AllUsers"
+        ${OrIf} $PassiveMode = 1
         ${OrIf} $UpdateMode = 1
           StrCpy $R3 1
         ${EndIf}
@@ -844,6 +1338,31 @@ Function .onInit
             Quit
           ${EndIf}
           Abort
+        ${EndIf}
+      ${ElseIf} $UpdateMode = 1
+        ; Every elevated AllUsers update (whether relaunched via UAC or started already
+        ; elevated) must target the live HKLM directory and an administrator-controlled path.
+        Call ReadLiveHklmDir
+        Pop $R5
+        ${If} $R5 == ""
+          !insertmacro FailWith "$(unregisteredUpdateDir)"
+        ${EndIf}
+        ${If} $CustomInstallDir != ""
+          Push $R5
+          Push $CustomInstallDir
+          Call DirsHaveSameIdentity
+          Pop $R0
+          ${If} $R0 != "1"
+            !insertmacro FailWith "$(unregisteredUpdateDir)"
+          ${EndIf}
+        ${Else}
+          StrCpy $CustomInstallDir $R5
+        ${EndIf}
+        Push $CustomInstallDir
+        Call IsAdminControlledDir
+        Pop $R0
+        ${If} $R0 != "1"
+          !insertmacro FailWith "$(adminUpdateDirWritable)"
         ${EndIf}
       ${EndIf}
     ${EndIf}
@@ -1006,20 +1525,27 @@ Section Install
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
   ; Copy main executable
+  ClearErrors
   File "${MAINBINARYSRCPATH}"
+  ${If} ${Errors}
+    !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
 
   ; Copy resources
+  ClearErrors
   {{#each resources_dirs}}
     CreateDirectory "$INSTDIR\\{{this}}"
   {{/each}}
   {{#each resources}}
     File /a "/oname={{this.[1]}}" "{{no-escape @key}}"
   {{/each}}
-
   ; Copy external binaries
   {{#each binaries}}
     File /a "/oname={{this}}" "{{no-escape @key}}"
   {{/each}}
+  ${If} ${Errors}
+    !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
 
   ; Create file associations
   {{#each file_associations as |association| ~}}
@@ -1036,16 +1562,16 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
-  ; Create uninstaller
+  ; Create uninstaller and required registry entries, failing closed on any write error.
+  ClearErrors
   WriteUninstaller "$INSTDIR\uninstall.exe"
-
-  ; Save $INSTDIR in registry for future installations
   WriteRegStr SHCTX "${MANUPRODUCTKEY}" "" $INSTDIR
-
   !if "${INSTALLMODE}" == "both"
-    ; Save install mode to be selected by default for future updates or uninstalls
     WriteRegStr SHCTX "${UNINSTKEY}" $InstallMode 1
   !endif
+  ${If} ${Errors}
+    !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
 
   ; Remove old main binary if it doesn't match new main binary name
   ReadRegStr $OldMainBinaryName SHCTX "${UNINSTKEY}" "MainBinaryName"
@@ -1054,10 +1580,9 @@ Section Install
     Delete "$INSTDIR\$OldMainBinaryName"
   ${EndIf}
 
-  ; Save current MAINBINARYNAME for future updates
+  ; Save current MAINBINARYNAME and add/remove programs metadata
+  ClearErrors
   WriteRegStr SHCTX "${UNINSTKEY}" "MainBinaryName" "${MAINBINARYNAME}.exe"
-
-  ; Registry information for add/remove programs
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayName" "${PRODUCTNAME}"
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayIcon" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\""
   WriteRegStr SHCTX "${UNINSTKEY}" "DisplayVersion" "${VERSION}"
@@ -1066,6 +1591,9 @@ Section Install
   WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoModify" "1"
   WriteRegDWORD SHCTX "${UNINSTKEY}" "NoRepair" "1"
+  ${If} ${Errors}
+    !insertmacro FailWith "$(installWriteFailed)"
+  ${EndIf}
 
   ${GetSize} "$INSTDIR" "/M=uninstall.exe /S=0K /G=0" $0 $1 $2
   IntOp $0 $0 + ${ESTIMATEDSIZE}
@@ -1094,18 +1622,24 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  ; Record per-attempt completion only after every install step (including CUDA engine
-  ; extraction) succeeded, so a partial install is never confirmed by the next start.
+  ; Record independent completion evidence only after every install step (including
+  ; uninstaller, registry writes, and CUDA engine extraction) succeeded. Legacy 0.6.4
+  ; updaters without a token receive `version:${VERSION}` so partial upgrades never confirm.
   ${If} $UpdateMode = 1
+    ${IfNot} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${OrIfNot} ${FileExists} "$INSTDIR\uninstall.exe"
+      !insertmacro FailWith "$(installWriteFailed)"
+    ${EndIf}
     ${GetOptions} $CMDLINE "/LOCALSR_UPDATE_TOKEN=" $R0
-    ${IfNot} ${Errors}
-    ${AndIf} $R0 != ""
-      ClearErrors
-      FileOpen $R1 "$INSTDIR\.update-completed" w
-      ${IfNot} ${Errors}
-        FileWrite $R1 $R0
-        FileClose $R1
-      ${EndIf}
+    ${If} ${Errors}
+    ${OrIf} $R0 == ""
+      StrCpy $R0 "version:${VERSION}"
+    ${EndIf}
+    Push $R0
+    Call WriteUpdateCompletedMarker
+    Pop $R1
+    ${If} $R1 != "1"
+      !insertmacro FailWith "$(installWriteFailed)"
     ${EndIf}
   ${EndIf}
 
@@ -1125,8 +1659,18 @@ Function .onInstSuccess
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
       Pop $0
       ${If} $0 != "0"
-      ${AndIfNot} ${Silent}
-        MessageBox MB_OK|MB_ICONINFORMATION "$(relaunchFailed)" /SD IDOK
+        DetailPrint "$(relaunchFailed)"
+        ; Expose distinct status 3 when installation succeeded but relaunch failed.
+        SetErrorLevel 3
+        ${If} ${Silent}
+          System::Call 'kernel32::AttachConsole(i -1)i.r1'
+          ${If} $1 <> 0
+            System::Call 'kernel32::GetStdHandle(i -11)i.r1'
+            FileWrite $1 "$(relaunchFailed)$\n"
+          ${EndIf}
+        ${Else}
+          MessageBox MB_OK|MB_ICONINFORMATION "$(relaunchFailed)" /SD IDOK
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -1134,6 +1678,13 @@ FunctionEnd
 
 Function un.onInit
   !insertmacro SetContext
+
+  StrCpy $UninstallerElevated 0
+  UserInfo::GetAccountType
+  Pop $R1
+  ${If} $R1 == "Admin"
+    StrCpy $UninstallerElevated 1
+  ${EndIf}
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
@@ -1145,66 +1696,92 @@ Function un.onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
+  ${GetOptions} $CMDLINE "/ELEVATED" $ElevatedRelaunch
+  ${IfNot} ${Errors}
+    StrCpy $ElevatedRelaunch 1
+  ${EndIf}
+
   !if "${INSTALLMODE}" == "both"
     StrCpy $InstallMode ""
+    StrCpy $ExplicitInstallMode ""
+    StrCpy $R7 0
+    StrCpy $R8 0
     ${GetOptions} $CMDLINE "/CurrentUser" $R0
     ${IfNot} ${Errors}
-      StrCpy $InstallMode "CurrentUser"
+      StrCpy $ExplicitInstallMode "CurrentUser"
+      StrCpy $R7 1
     ${EndIf}
     ${GetOptions} $CMDLINE "/AllUsers" $R0
     ${IfNot} ${Errors}
-      StrCpy $InstallMode "AllUsers"
+      StrCpy $ExplicitInstallMode "AllUsers"
+      StrCpy $R8 1
+    ${EndIf}
+    ${If} $R7 = 1
+    ${AndIf} $R8 = 1
+      !insertmacro FailWith "$(unregisteredUninstallDir)"
     ${EndIf}
 
-    ${If} $InstallMode == ""
+    ; Elevated AllUsers uninstalls validate directly against HKLM before consulting HKCU
+    ; so an administrator's own HKCU registration never interferes during over-the-shoulder UAC.
+    ${If} $ElevatedRelaunch = 1
+    ${OrIf} $ExplicitInstallMode == "AllUsers"
+      Call un.ReadLiveHklmDir
+      Pop $R5
+      ${If} $R5 == ""
+        !insertmacro FailWith "$(unregisteredUninstallDir)"
+      ${EndIf}
+      Push $R5
       Push $INSTDIR
-      Call un.NormalizePath
-      Pop $R6
-
-      ReadRegStr $R0 HKCU "${MANUPRODUCTKEY}" ""
-      ${If} $R0 != ""
-        Push $R0
-        Call un.NormalizePath
-        Pop $R0
+      Call un.DirsHaveSameIdentity
+      Pop $R0
+      ${If} $R0 != "1"
+        !insertmacro FailWith "$(unregisteredUninstallDir)"
       ${EndIf}
-      ${If} $R0 != ""
-      ${AndIf} $R0 == $R6
-        StrCpy $InstallMode "CurrentUser"
-      ${Else}
-        ReadRegStr $R0 HKLM "${MANUPRODUCTKEY}" ""
-        ${If} $R0 != ""
-          Push $R0
-          Call un.NormalizePath
-          Pop $R0
-        ${EndIf}
-        ${If} $R0 != ""
-        ${AndIf} $R0 == $R6
-          StrCpy $InstallMode "AllUsers"
-        ${EndIf}
-      ${EndIf}
-    ${EndIf}
+      StrCpy $InstallMode "AllUsers"
+    ${Else}
+      Call un.ReadLiveHkcuDir
+      Pop $R4
+      Call un.ReadLiveHklmDir
+      Pop $R5
 
-    ${If} $InstallMode == ""
-      ReadRegStr $R0 HKCU "${UNINSTKEY}" "UninstallString"
-      ${If} $R0 != ""
+      StrCpy $R7 0
+      ${If} $R4 != ""
+        Push $R4
+        Push $INSTDIR
+        Call un.DirsHaveSameIdentity
+        Pop $R7
+      ${EndIf}
+
+      StrCpy $R8 0
+      ${If} $R5 != ""
+        Push $R5
+        Push $INSTDIR
+        Call un.DirsHaveSameIdentity
+        Pop $R8
+      ${EndIf}
+
+      ${If} $R7 = 1
+      ${AndIf} $R8 = 0
         StrCpy $InstallMode "CurrentUser"
+      ${ElseIf} $R8 = 1
+      ${AndIf} $R7 = 0
+        StrCpy $InstallMode "AllUsers"
       ${Else}
-        ReadRegStr $R0 HKLM "${UNINSTKEY}" "UninstallString"
-        ${If} $R0 != ""
-          StrCpy $InstallMode "AllUsers"
-        ${Else}
-          StrCpy $InstallMode "CurrentUser"
-        ${EndIf}
+        ; Refuse ambiguous dual registrations or an unregistered directory instead of
+        ; falling back to an unrelated copy's registry keys.
+        !insertmacro FailWith "$(unregisteredUninstallDir)"
+      ${EndIf}
+
+      ${If} $ExplicitInstallMode != ""
+      ${AndIf} $ExplicitInstallMode != $InstallMode
+        !insertmacro FailWith "$(unregisteredUninstallDir)"
       ${EndIf}
     ${EndIf}
 
     ${If} $InstallMode == "AllUsers"
-      UserInfo::GetAccountType
-      Pop $R1
-      ${If} $R1 != "Admin"
-        ${GetOptions} $CMDLINE "/ELEVATED" $R2
+      ${If} $UninstallerElevated <> 1
         ${If} ${Silent}
-        ${OrIfNot} ${Errors}
+        ${OrIf} $ElevatedRelaunch = 1
           !insertmacro FailWith "$(unAllUsersNeedsAdmin)"
         ${Else}
           ; Elevate this running copy (in %TEMP%), so the elevated run can delete
@@ -1245,17 +1822,26 @@ Section Uninstall
   ; using the host binary's reparse-point-safe cleanup before removing the binary.
   ${If} $UpdateMode <> 1
   ${AndIf} $InstallMode == "CurrentUser"
+  ${AndIf} $UninstallerElevated <> 1
     StrCpy $R0 "--uninstall-cleanup --bundle-id $\"${BUNDLEID}$\""
     ${If} $DeleteAppDataCheckboxState = 1
       StrCpy $R0 "$R0 --delete-app-data"
     ${EndIf}
-    ReadRegStr $R1 HKLM "${UNINSTKEY}" "UninstallString"
+    Call un.ReadLiveHklmDir
+    Pop $R1
     ${If} $R1 != ""
       StrCpy $R0 "$R0 --keep-shared"
     ${EndIf}
     nsExec::ExecToStack '"$INSTDIR\${MAINBINARYNAME}.exe" $R0'
     Pop $0
     Pop $1
+    ${If} $0 != 0
+      DetailPrint "$(uninstallCleanupIncomplete)"
+      SetErrorLevel 4
+      ${IfNot} ${Silent}
+        MessageBox MB_OK|MB_ICONINFORMATION "$(uninstallCleanupIncomplete)" /SD IDOK
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 
   ; Delete the app directory and its content from disk
@@ -1295,23 +1881,33 @@ Section Uninstall
   {{/each}}
   RMDir "$INSTDIR"
 
-  ; Remove shortcuts if not updating
+  ; Remove shortcuts if not updating; per-user shell calls (Jump List / taskbar unpin)
+  ; run only for a non-elevated CurrentUser uninstall so AllUsers / UAC never edits admin state.
   ${If} $UpdateMode <> 1
-    !insertmacro DeleteAppUserModelId
+    ${If} $InstallMode == "CurrentUser"
+    ${AndIf} $UninstallerElevated <> 1
+      !insertmacro DeleteAppUserModelId
+    ${EndIf}
 
     ; Remove start menu shortcut
     !insertmacro MUI_STARTMENU_GETFOLDER Application $AppStartMenuFolder
     !insertmacro IsShortcutTarget "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
     Pop $0
     ${If} $0 = 1
-      !insertmacro UnpinShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
+      ${If} $InstallMode == "CurrentUser"
+      ${AndIf} $UninstallerElevated <> 1
+        !insertmacro UnpinShortcut "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
+      ${EndIf}
       Delete "$SMPROGRAMS\$AppStartMenuFolder\${PRODUCTNAME}.lnk"
       RMDir "$SMPROGRAMS\$AppStartMenuFolder"
     ${EndIf}
     !insertmacro IsShortcutTarget "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
     Pop $0
     ${If} $0 = 1
-      !insertmacro UnpinShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      ${If} $InstallMode == "CurrentUser"
+      ${AndIf} $UninstallerElevated <> 1
+        !insertmacro UnpinShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      ${EndIf}
       Delete "$SMPROGRAMS\${PRODUCTNAME}.lnk"
     ${EndIf}
 
@@ -1319,7 +1915,10 @@ Section Uninstall
     !insertmacro IsShortcutTarget "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
     Pop $0
     ${If} $0 = 1
-      !insertmacro UnpinShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
+      ${If} $InstallMode == "CurrentUser"
+      ${AndIf} $UninstallerElevated <> 1
+        !insertmacro UnpinShortcut "$DESKTOP\${PRODUCTNAME}.lnk"
+      ${EndIf}
       Delete "$DESKTOP\${PRODUCTNAME}.lnk"
     ${EndIf}
   ${EndIf}
@@ -1334,9 +1933,10 @@ Section Uninstall
   !endif
 
   ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists
-  ; (CurrentUser uninstall only so an elevated AllUsers uninstall never edits admin HKCU).
+  ; (non-elevated CurrentUser uninstall only so elevated runs never edit admin HKCU).
   ${If} $UpdateMode <> 1
   ${AndIf} $InstallMode == "CurrentUser"
+  ${AndIf} $UninstallerElevated <> 1
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
   ${EndIf}
 
@@ -1350,6 +1950,7 @@ Section Uninstall
     DeleteRegKey /ifempty SHCTX "${MANUKEY}"
 
     ${If} $InstallMode == "CurrentUser"
+    ${AndIf} $UninstallerElevated <> 1
       ; Clear the install language from registry
       DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
       DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"

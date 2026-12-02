@@ -233,13 +233,15 @@ def _smoke_windows_install(
     uninstallers = sorted(install_dir.glob("[Uu]ninstall*.exe")) + sorted(
         install_dir.glob("unins*.exe")
     )
-    if uninstallers:
-        run(
-            [str(uninstallers[0]), "/S", f"_?={install_dir}"],
-            env=env,
-            timeout=timeout,
-            check=False,
-        )
+    if not uninstallers:
+        raise RuntimeError(f"installer did not create an uninstaller in {install_dir}")
+    run(
+        [str(uninstallers[0]), "/S", f"_?={install_dir}"],
+        env=env,
+        timeout=timeout,
+    )
+    if executable.exists():
+        raise RuntimeError(f"uninstaller left the installed executable behind: {executable}")
     shutil.rmtree(install_dir, ignore_errors=True)
 
 

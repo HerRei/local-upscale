@@ -109,7 +109,8 @@ def test_windows_smoke_uses_installed_host_without_starting_webview(
     report = tmp_path / "report.json"
     calls: list[list[str]] = []
 
-    def fake_run(command, **_kwargs):
+    def fake_run(command, **kwargs):
+        assert kwargs.get("check", True) is True
         calls.append(command)
         if "/S" in command and any(value.startswith("/D=") for value in command):
             install_argument = next(value for value in command if value.startswith("/D="))
@@ -125,6 +126,8 @@ def test_windows_smoke_uses_installed_host_without_starting_webview(
                 json.dumps({"passed": True, "worker": "ready", "worker_path": str(worker)}),
                 encoding="utf-8",
             )
+        elif Path(command[0]).name == "uninstall.exe":
+            (Path(command[0]).parent / "LocalSR.exe").unlink(missing_ok=True)
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(smoke, "run", fake_run)

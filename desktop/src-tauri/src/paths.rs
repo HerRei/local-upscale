@@ -116,34 +116,32 @@ impl AppPaths {
     }
 
     /// App-managed payloads, caches, and staged updates under `%LOCALAPPDATA%\LocalSR`
-    /// that uninstall removes without deleting user data.
+    /// that uninstall removes without deleting user data. When another installation copy
+    /// remains (`keep_shared`), the shared per-user profile is left completely untouched.
     pub(crate) fn uninstall_cleanup_paths(&self, keep_shared: bool) -> UninstallCleanup {
-        if self.is_portable_copy() {
+        if self.is_portable_copy() || keep_shared {
             return UninstallCleanup::default();
         }
         let Some(shared_root) = self.model_root.parent() else {
             return UninstallCleanup::default();
         };
         let cache_root = self.cache_base.join("LocalSR");
-        let mut recursive_dirs = vec![
+        let recursive_dirs = vec![
+            self.next_root.join("engines"),
+            self.next_root.join("updates"),
             self.work_root.clone(),
             self.preview_root.clone(),
             self.sections_root.clone(),
             cache_root.join("gpu-checks"),
             cache_root.join("coreml"),
         ];
-        let mut files = Vec::new();
-        if !keep_shared {
-            recursive_dirs.insert(0, self.next_root.join("updates"));
-            recursive_dirs.insert(0, self.next_root.join("engines"));
-            files.extend([
-                self.next_root.join("active-engine.txt"),
-                self.next_root.join("update-pending.json"),
-                self.next_root.join("swap-journal.json"),
-                self.next_root.join("engine-after-move.txt"),
-                self.next_root.join("gpu-verdict.json"),
-            ]);
-        }
+        let files = vec![
+            self.next_root.join("active-engine.txt"),
+            self.next_root.join("update-pending.json"),
+            self.next_root.join("swap-journal.json"),
+            self.next_root.join("engine-after-move.txt"),
+            self.next_root.join("gpu-verdict.json"),
+        ];
         let mut empty_dirs = vec![self.next_root.clone(), shared_root.to_path_buf()];
         if cache_root != shared_root {
             empty_dirs.push(cache_root);
@@ -163,24 +161,19 @@ pub(crate) struct UninstallCleanup {
     pub empty_dirs: Vec<PathBuf>,
 }
 
-/// Returns true if `path` is a symlink or (on Windows) any reparse point such as a directory
-/// junction or mount point. Never follows `path`.
-fn is_reparse_or_symlink(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
-    }
-    false
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct FileId {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct FileId {
+    volume_serial: u32,
+    index_high: u32,
+    index_low: u32,
 }
 
 /// Normalize path components lexically (without following symlinks) for containment checks.
@@ -221,118 +214,1179 @@ fn path_is_same_or_ancestor(candidate: &Path, target: &Path) -> bool {
     }
 }
 
-/// Verify that no component between `boundary` (exclusive) and `path` (inclusive) is a
-/// symlink or Windows reparse point.
-fn ancestors_inside_boundary_are_real(boundary: &Path, path: &Path) -> bool {
-    let Ok(rel) = path.strip_prefix(boundary) else {
-        return false;
-    };
-    let mut current = boundary.to_path_buf();
-    if is_reparse_or_symlink(&current) {
-        return false;
+#[derive(Default)]
+struct ProtectedSet {
+    lexical_paths: Vec<PathBuf>,
+    exact_ids: std::collections::HashSet<FileId>,
+    ancestor_ids: std::collections::HashSet<FileId>,
+}
+
+impl ProtectedSet {
+    fn insert(&mut self, path: PathBuf) {
+        let cleaned = lexical_clean(&path);
+        if cleaned.as_os_str().is_empty() {
+            return;
+        }
+        self.lexical_paths.push(cleaned.clone());
+        if let Ok(canon) = std::fs::canonicalize(&path) {
+            let canon_clean = lexical_clean(&canon);
+            if canon_clean != cleaned {
+                self.lexical_paths.push(canon_clean.clone());
+            }
+            if let Some(fid) = file_id_follow(&canon_clean) {
+                self.exact_ids.insert(fid);
+            }
+            let mut ancestor = canon_clean.parent();
+            while let Some(parent) = ancestor {
+                if let Some(fid) = file_id_follow(parent) {
+                    self.ancestor_ids.insert(fid);
+                }
+                ancestor = parent.parent();
+            }
+        } else {
+            // Even when a configured output/model folder does not exist yet, resolve its
+            // deepest existing ancestor so aliases to that parent cannot be wiped either.
+            let mut tail: Vec<std::ffi::OsString> = Vec::new();
+            let mut probe = cleaned.as_path();
+            while let Some(parent) = probe.parent() {
+                if let Some(name) = probe.file_name() {
+                    tail.push(name.to_os_string());
+                }
+                if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+                    let mut resolved = lexical_clean(&canon_parent);
+                    for part in tail.iter().rev() {
+                        resolved.push(part);
+                    }
+                    if resolved != cleaned {
+                        self.lexical_paths.push(resolved);
+                    }
+                    let mut ancestor = Some(canon_parent.as_path());
+                    while let Some(dir) = ancestor {
+                        if let Some(fid) = file_id_follow(dir) {
+                            self.ancestor_ids.insert(fid);
+                        }
+                        ancestor = dir.parent();
+                    }
+                    break;
+                }
+                probe = parent;
+            }
+        }
     }
-    for component in rel.components() {
-        current.push(component.as_os_str());
-        if is_reparse_or_symlink(&current) {
+
+    /// True if `candidate` is identical to or strictly inside any protected location.
+    fn is_protected_or_inside(&self, candidate: &Path, id: Option<FileId>) -> bool {
+        if id.is_some_and(|fid| self.exact_ids.contains(&fid)) {
+            return true;
+        }
+        self.lexical_paths
+            .iter()
+            .any(|keep| path_is_same_or_ancestor(keep, candidate))
+    }
+
+    /// True if `candidate` strictly contains a protected location (so we may descend to clean
+    /// unrelated siblings, but must never remove `candidate` itself).
+    fn is_ancestor_of_protected(&self, candidate: &Path, id: Option<FileId>) -> bool {
+        if id.is_some_and(|fid| self.ancestor_ids.contains(&fid)) {
+            return true;
+        }
+        self.lexical_paths.iter().any(|keep| {
+            path_is_same_or_ancestor(candidate, keep) && !path_is_same_or_ancestor(keep, candidate)
+        })
+    }
+}
+
+#[cfg(unix)]
+fn file_id_follow(path: &Path) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).ok()?;
+    Some(FileId {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+#[cfg(unix)]
+mod safe_cleanup {
+    use super::{FileId, ProtectedSet};
+    use std::ffi::{CStr, CString, OsStr};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Component, Path, PathBuf};
+
+    fn os_to_cstring(s: &OsStr) -> Result<CString, ()> {
+        CString::new(s.as_bytes()).map_err(|_| ())
+    }
+
+    fn fstat_fd(fd: RawFd) -> Result<libc::stat, ()> {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut st) } != 0 {
+            return Err(());
+        }
+        Ok(st)
+    }
+
+    fn stat_file_id(st: &libc::stat) -> FileId {
+        #[allow(clippy::unnecessary_cast)]
+        FileId {
+            dev: st.st_dev as u64,
+            ino: st.st_ino as u64,
+        }
+    }
+
+    enum OpenDir {
+        Opened(OwnedFd),
+        NotFound,
+        Protected,
+    }
+
+    /// Walk every directory component from `/` down to `target` using `openat(..., O_NOFOLLOW |
+    /// O_DIRECTORY)` so no ancestor symlink can redirect deletion and no path-based reopen occurs.
+    /// Fails closed on any metadata, symlink (`ELOOP`), or permission error.
+    fn open_verified_dir(target: &Path, protected: &ProtectedSet) -> Result<OpenDir, ()> {
+        if !target.is_absolute() {
+            return Err(());
+        }
+        let root_c = CString::new("/").map_err(|_| ())?;
+        let raw_root = unsafe {
+            libc::open(
+                root_c.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if raw_root < 0 {
+            return Err(());
+        }
+        let mut cur_fd = unsafe { OwnedFd::from_raw_fd(raw_root) };
+        let _ = fstat_fd(cur_fd.as_raw_fd())?;
+        let mut cur_path = PathBuf::from("/");
+
+        for comp in target.components() {
+            match comp {
+                Component::RootDir | Component::CurDir => continue,
+                Component::ParentDir | Component::Prefix(_) => return Err(()),
+                Component::Normal(part) => {
+                    let cname = os_to_cstring(part)?;
+                    let next_raw = unsafe {
+                        libc::openat(
+                            cur_fd.as_raw_fd(),
+                            cname.as_ptr(),
+                            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                        )
+                    };
+                    if next_raw < 0 {
+                        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                        if errno == libc::ENOENT {
+                            return Ok(OpenDir::NotFound);
+                        }
+                        return Err(());
+                    }
+                    let next_fd = unsafe { OwnedFd::from_raw_fd(next_raw) };
+                    let next_st = fstat_fd(next_fd.as_raw_fd())?;
+                    if (next_st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                        return Err(());
+                    }
+                    cur_path.push(part);
+                    let fid = stat_file_id(&next_st);
+                    if protected.is_protected_or_inside(&cur_path, Some(fid)) {
+                        return Ok(OpenDir::Protected);
+                    }
+                    cur_fd = next_fd;
+                }
+            }
+        }
+        Ok(OpenDir::Opened(cur_fd))
+    }
+
+    /// Recursively clean all non-protected, non-symlink contents of an already-verified open
+    /// directory descriptor. Returns `true` if the directory itself may be unlinked.
+    fn clean_dir_fd(
+        dir_fd: RawFd,
+        dir_fid: FileId,
+        dir_path: &Path,
+        protected: &ProtectedSet,
+        all_clean: &mut bool,
+    ) -> bool {
+        if protected.is_protected_or_inside(dir_path, Some(dir_fid)) {
             return false;
         }
-    }
-    true
-}
+        let keep_self = protected.is_ancestor_of_protected(dir_path, Some(dir_fid));
 
-fn overlaps_any_protected(candidate: &Path, protected: &[PathBuf]) -> bool {
-    protected
-        .iter()
-        .any(|keep| path_is_same_or_ancestor(candidate, keep))
-}
+        let dup_fd = unsafe { libc::fcntl(dir_fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if dup_fd < 0 {
+            *all_clean = false;
+            return false;
+        }
+        let dir_ptr = unsafe { libc::fdopendir(dup_fd) };
+        if dir_ptr.is_null() {
+            unsafe { libc::close(dup_fd) };
+            *all_clean = false;
+            return false;
+        }
 
-/// Remove a directory tree bottom-up without ever descending into a symlink or Windows
-/// reparse point (junction/mount point) and without removing any path that equals or contains
-/// a protected location.
-fn remove_tree_no_reparse(root: &Path, boundary: &Path, protected: &[PathBuf]) {
-    if !ancestors_inside_boundary_are_real(boundary, root) {
-        return;
+        let mut names: Vec<CString> = Vec::new();
+        loop {
+            let entry = unsafe { libc::readdir(dir_ptr) };
+            if entry.is_null() {
+                break;
+            }
+            let cname = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            let bytes = cname.to_bytes();
+            if bytes == b"." || bytes == b".." {
+                continue;
+            }
+            if let Ok(owned) = CString::new(bytes) {
+                names.push(owned);
+            } else {
+                *all_clean = false;
+            }
+        }
+        unsafe { libc::closedir(dir_ptr) };
+
+        let mut any_kept = false;
+        for cname in names {
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstatat(dir_fd, cname.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) }
+                != 0
+            {
+                let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                if errno != libc::ENOENT {
+                    *all_clean = false;
+                    any_kept = true;
+                }
+                continue;
+            }
+            let ftype = st.st_mode & libc::S_IFMT;
+            if ftype == libc::S_IFLNK {
+                *all_clean = false;
+                any_kept = true;
+                continue;
+            }
+            let child_fid = stat_file_id(&st);
+            let child_path = dir_path.join(OsStr::from_bytes(cname.as_bytes()));
+            if protected.is_protected_or_inside(&child_path, Some(child_fid)) {
+                any_kept = true;
+                continue;
+            }
+            if ftype == libc::S_IFDIR {
+                let child_raw = unsafe {
+                    libc::openat(
+                        dir_fd,
+                        cname.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if child_raw < 0 {
+                    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    if errno != libc::ENOENT {
+                        *all_clean = false;
+                        any_kept = true;
+                    }
+                    continue;
+                }
+                let child_fd = unsafe { OwnedFd::from_raw_fd(child_raw) };
+                let Ok(opened_st) = fstat_fd(child_fd.as_raw_fd()) else {
+                    *all_clean = false;
+                    any_kept = true;
+                    continue;
+                };
+                if (opened_st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                    *all_clean = false;
+                    any_kept = true;
+                    continue;
+                }
+                let opened_fid = stat_file_id(&opened_st);
+                let removable = clean_dir_fd(
+                    child_fd.as_raw_fd(),
+                    opened_fid,
+                    &child_path,
+                    protected,
+                    all_clean,
+                );
+                drop(child_fd);
+                if removable {
+                    if unsafe { libc::unlinkat(dir_fd, cname.as_ptr(), libc::AT_REMOVEDIR) } != 0 {
+                        let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                        if errno != libc::ENOENT {
+                            *all_clean = false;
+                            any_kept = true;
+                        }
+                    }
+                } else {
+                    any_kept = true;
+                }
+            } else {
+                if protected.is_ancestor_of_protected(&child_path, Some(child_fid)) {
+                    any_kept = true;
+                    continue;
+                }
+                if unsafe { libc::unlinkat(dir_fd, cname.as_ptr(), 0) } != 0 {
+                    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    if errno != libc::ENOENT {
+                        *all_clean = false;
+                        any_kept = true;
+                    }
+                }
+            }
+        }
+        !keep_self && !any_kept
     }
-    if overlaps_any_protected(root, protected) {
-        // Descend only when `root` itself is an ancestor of a protected path (e.g. cleaning
-        // `LocalSR` while keeping a user-configured output directory inside it).
-        let Ok(meta) = std::fs::symlink_metadata(root) else {
+
+    pub(super) fn remove_tree_no_reparse(
+        root: &Path,
+        boundary: &Path,
+        protected: &ProtectedSet,
+        all_clean: &mut bool,
+    ) {
+        if !root.starts_with(boundary) {
+            *all_clean = false;
+            return;
+        }
+        let (Some(parent), Some(name)) = (root.parent(), root.file_name()) else {
+            *all_clean = false;
             return;
         };
-        if !meta.file_type().is_dir() || is_reparse_or_symlink(root) {
+        let parent_fd = match open_verified_dir(parent, protected) {
+            Ok(OpenDir::Opened(fd)) => fd,
+            Ok(OpenDir::NotFound | OpenDir::Protected) => return,
+            Err(()) => {
+                *all_clean = false;
+                return;
+            }
+        };
+        let Ok(cname) = os_to_cstring(name) else {
+            *all_clean = false;
+            return;
+        };
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                parent_fd.as_raw_fd(),
+                cname.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if errno != libc::ENOENT {
+                *all_clean = false;
+            }
             return;
         }
-        if let Ok(entries) = std::fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let child = entry.path();
-                if is_reparse_or_symlink(&child) {
+        let ftype = st.st_mode & libc::S_IFMT;
+        if ftype == libc::S_IFLNK {
+            *all_clean = false;
+            return;
+        }
+        let root_fid = stat_file_id(&st);
+        if protected.is_protected_or_inside(root, Some(root_fid)) {
+            return;
+        }
+        if ftype == libc::S_IFDIR {
+            let raw = unsafe {
+                libc::openat(
+                    parent_fd.as_raw_fd(),
+                    cname.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if raw < 0 {
+                let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                if errno != libc::ENOENT {
+                    *all_clean = false;
+                }
+                return;
+            }
+            let dir_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+            let Ok(opened_st) = fstat_fd(dir_fd.as_raw_fd()) else {
+                *all_clean = false;
+                return;
+            };
+            if (opened_st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+                *all_clean = false;
+                return;
+            }
+            let removable = clean_dir_fd(
+                dir_fd.as_raw_fd(),
+                stat_file_id(&opened_st),
+                root,
+                protected,
+                all_clean,
+            );
+            drop(dir_fd);
+            if removable
+                && unsafe {
+                    libc::unlinkat(parent_fd.as_raw_fd(), cname.as_ptr(), libc::AT_REMOVEDIR)
+                } != 0
+            {
+                let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                if errno != libc::ENOENT {
+                    *all_clean = false;
+                }
+            }
+        } else if !protected.is_ancestor_of_protected(root, Some(root_fid))
+            && unsafe { libc::unlinkat(parent_fd.as_raw_fd(), cname.as_ptr(), 0) } != 0
+        {
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if errno != libc::ENOENT {
+                *all_clean = false;
+            }
+        }
+    }
+
+    pub(super) fn remove_file_no_reparse(
+        path: &Path,
+        boundary: &Path,
+        protected: &ProtectedSet,
+        all_clean: &mut bool,
+    ) {
+        if !path.starts_with(boundary) {
+            *all_clean = false;
+            return;
+        }
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            *all_clean = false;
+            return;
+        };
+        let parent_fd = match open_verified_dir(parent, protected) {
+            Ok(OpenDir::Opened(fd)) => fd,
+            Ok(OpenDir::NotFound | OpenDir::Protected) => return,
+            Err(()) => {
+                *all_clean = false;
+                return;
+            }
+        };
+        let Ok(cname) = os_to_cstring(name) else {
+            *all_clean = false;
+            return;
+        };
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                parent_fd.as_raw_fd(),
+                cname.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if errno != libc::ENOENT {
+                *all_clean = false;
+            }
+            return;
+        }
+        let ftype = st.st_mode & libc::S_IFMT;
+        if ftype == libc::S_IFLNK {
+            *all_clean = false;
+            return;
+        }
+        let fid = stat_file_id(&st);
+        if protected.is_protected_or_inside(path, Some(fid))
+            || protected.is_ancestor_of_protected(path, Some(fid))
+        {
+            return;
+        }
+        if ftype == libc::S_IFREG
+            && unsafe { libc::unlinkat(parent_fd.as_raw_fd(), cname.as_ptr(), 0) } != 0
+        {
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if errno != libc::ENOENT {
+                *all_clean = false;
+            }
+        }
+    }
+
+    pub(super) fn remove_empty_dir_no_reparse(
+        dir: &Path,
+        boundary: &Path,
+        protected: &ProtectedSet,
+        all_clean: &mut bool,
+    ) {
+        if !dir.starts_with(boundary) {
+            *all_clean = false;
+            return;
+        }
+        let (Some(parent), Some(name)) = (dir.parent(), dir.file_name()) else {
+            *all_clean = false;
+            return;
+        };
+        let parent_fd = match open_verified_dir(parent, protected) {
+            Ok(OpenDir::Opened(fd)) => fd,
+            Ok(OpenDir::NotFound | OpenDir::Protected) => return,
+            Err(()) => {
+                *all_clean = false;
+                return;
+            }
+        };
+        let Ok(cname) = os_to_cstring(name) else {
+            *all_clean = false;
+            return;
+        };
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                parent_fd.as_raw_fd(),
+                cname.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } != 0
+        {
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if errno != libc::ENOENT {
+                *all_clean = false;
+            }
+            return;
+        }
+        let ftype = st.st_mode & libc::S_IFMT;
+        if ftype == libc::S_IFLNK {
+            *all_clean = false;
+            return;
+        }
+        let fid = stat_file_id(&st);
+        if protected.is_protected_or_inside(dir, Some(fid))
+            || protected.is_ancestor_of_protected(dir, Some(fid))
+        {
+            return;
+        }
+        if ftype == libc::S_IFDIR {
+            let _ = unsafe {
+                libc::unlinkat(parent_fd.as_raw_fd(), cname.as_ptr(), libc::AT_REMOVEDIR)
+            };
+        }
+    }
+}
+
+#[cfg(windows)]
+fn file_id_follow(path: &Path) -> Option<FileId> {
+    safe_cleanup::file_id_follow(path)
+}
+
+#[cfg(windows)]
+mod safe_cleanup {
+    use super::{FileId, ProtectedSet};
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Component, Path, PathBuf};
+
+    type Handle = *mut c_void;
+    const INVALID_HANDLE_VALUE: Handle = -1isize as Handle;
+
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_LIST_DIRECTORY: u32 = 0x0001;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
+    const FILE_SHARE_READ: u32 = 0x0001;
+    const FILE_SHARE_WRITE: u32 = 0x0002;
+    const FILE_SHARE_DELETE: u32 = 0x0004;
+    const OPEN_EXISTING: u32 = 3;
+    const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_DISPOSITION_INFO: i32 = 4;
+
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_PATH_NOT_FOUND: u32 = 3;
+    const ERROR_NO_MORE_FILES: u32 = 18;
+    const ERROR_DIR_NOT_EMPTY: u32 = 145;
+
+    const TOKEN_QUERY: u32 = 0x0008;
+    const TOKEN_ELEVATION: u32 = 20;
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct ByHandleFileInformation {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        volume_serial_number: u32,
+        file_size_high: u32,
+        file_size_low: u32,
+        number_of_links: u32,
+        file_index_high: u32,
+        file_index_low: u32,
+    }
+
+    #[repr(C)]
+    struct FileDispositionInfo {
+        delete_file: u8,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct Win32FindDataW {
+        file_attributes: u32,
+        creation_time: FileTime,
+        last_access_time: FileTime,
+        last_write_time: FileTime,
+        file_size_high: u32,
+        file_size_low: u32,
+        reserved0: u32,
+        reserved1: u32,
+        file_name: [u16; 260],
+        alternate_file_name: [u16; 14],
+    }
+
+    #[repr(C)]
+    struct TokenElevation {
+        token_is_elevated: u32,
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateFileW(
+            file_name: *const u16,
+            desired_access: u32,
+            share_mode: u32,
+            security_attributes: *mut c_void,
+            creation_disposition: u32,
+            flags_and_attributes: u32,
+            template_file: Handle,
+        ) -> Handle;
+        fn CloseHandle(handle: Handle) -> i32;
+        fn GetFileInformationByHandle(handle: Handle, info: *mut ByHandleFileInformation) -> i32;
+        fn SetFileInformationByHandle(
+            handle: Handle,
+            class: i32,
+            info: *const c_void,
+            buffer_size: u32,
+        ) -> i32;
+        fn FindFirstFileW(file_name: *const u16, find_data: *mut Win32FindDataW) -> Handle;
+        fn FindNextFileW(find_file: Handle, find_data: *mut Win32FindDataW) -> i32;
+        fn FindClose(find_file: Handle) -> i32;
+        fn GetCurrentProcess() -> Handle;
+        fn GetLastError() -> u32;
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn OpenProcessToken(
+            process_handle: Handle,
+            desired_access: u32,
+            token_handle: *mut Handle,
+        ) -> i32;
+        fn GetTokenInformation(
+            token_handle: Handle,
+            token_information_class: u32,
+            token_information: *mut c_void,
+            token_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    struct OwnedHandle(Handle);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    fn to_wide(path: &Path) -> Vec<u16> {
+        path.as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    fn info_for_handle(handle: Handle) -> Result<ByHandleFileInformation, ()> {
+        let mut info: ByHandleFileInformation = unsafe { std::mem::zeroed() };
+        if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0 {
+            return Err(());
+        }
+        Ok(info)
+    }
+
+    fn file_id_from_info(info: &ByHandleFileInformation) -> FileId {
+        FileId {
+            volume_serial: info.volume_serial_number,
+            index_high: info.file_index_high,
+            index_low: info.file_index_low,
+        }
+    }
+
+    /// Returns true if the current Windows process holds an elevated token (or if elevation
+    /// cannot be verified — fail closed).
+    pub(super) fn is_current_process_elevated() -> bool {
+        let mut token: Handle = std::ptr::null_mut();
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+            return true;
+        }
+        let _guard = OwnedHandle(token);
+        let mut elevation = TokenElevation {
+            token_is_elevated: 0,
+        };
+        let mut returned = 0u32;
+        if unsafe {
+            GetTokenInformation(
+                token,
+                TOKEN_ELEVATION,
+                (&mut elevation as *mut TokenElevation).cast::<c_void>(),
+                std::mem::size_of::<TokenElevation>() as u32,
+                &mut returned,
+            )
+        } == 0
+        {
+            return true;
+        }
+        elevation.token_is_elevated != 0
+    }
+
+    pub(super) fn file_id_follow(path: &Path) -> Option<FileId> {
+        let wide = to_wide(path);
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let guard = OwnedHandle(handle);
+        info_for_handle(guard.0)
+            .ok()
+            .map(|info| file_id_from_info(&info))
+    }
+
+    enum VerifiedChain {
+        Ready(Vec<OwnedHandle>),
+        NotFound,
+        Protected,
+    }
+
+    /// Open and verify every ancestor directory from the volume root down to `dir` with
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`, rejecting any reparse point or metadata failure.
+    /// Ancestors inside `boundary` are pinned without `FILE_SHARE_DELETE` while held open so
+    /// they cannot be renamed or swapped for a junction while children are cleaned.
+    fn verify_dir_chain(
+        dir: &Path,
+        boundary: &Path,
+        protected: &ProtectedSet,
+    ) -> Result<VerifiedChain, ()> {
+        let mut cur = PathBuf::new();
+        let mut handles = Vec::new();
+        let mut reached_root = false;
+
+        for comp in dir.components() {
+            match comp {
+                Component::Prefix(prefix) => {
+                    cur.push(prefix.as_os_str());
+                }
+                Component::RootDir => {
+                    cur.push(comp.as_os_str());
+                    reached_root = true;
+                    let wide = to_wide(&cur);
+                    let handle = unsafe {
+                        CreateFileW(
+                            wide.as_ptr(),
+                            FILE_READ_ATTRIBUTES,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            std::ptr::null_mut(),
+                            OPEN_EXISTING,
+                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    if handle == INVALID_HANDLE_VALUE {
+                        return Err(());
+                    }
+                    let guard = OwnedHandle(handle);
+                    let info = info_for_handle(guard.0)?;
+                    if (info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                        || (info.file_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+                    {
+                        return Err(());
+                    }
+                    handles.push(guard);
+                }
+                Component::CurDir => continue,
+                Component::ParentDir => return Err(()),
+                Component::Normal(part) => {
+                    if !reached_root {
+                        return Err(());
+                    }
+                    cur.push(part);
+                    let inside_boundary = cur.starts_with(boundary) && cur != boundary;
+                    let access = if inside_boundary {
+                        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES
+                    } else {
+                        FILE_READ_ATTRIBUTES
+                    };
+                    let share = if inside_boundary {
+                        FILE_SHARE_READ | FILE_SHARE_WRITE
+                    } else {
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+                    };
+                    let wide = to_wide(&cur);
+                    let handle = unsafe {
+                        CreateFileW(
+                            wide.as_ptr(),
+                            access,
+                            share,
+                            std::ptr::null_mut(),
+                            OPEN_EXISTING,
+                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    if handle == INVALID_HANDLE_VALUE {
+                        let err = unsafe { GetLastError() };
+                        if err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
+                            return Ok(VerifiedChain::NotFound);
+                        }
+                        return Err(());
+                    }
+                    let guard = OwnedHandle(handle);
+                    let info = info_for_handle(guard.0)?;
+                    if (info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                        || (info.file_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
+                    {
+                        return Err(());
+                    }
+                    let fid = file_id_from_info(&info);
+                    if protected.is_protected_or_inside(&cur, Some(fid)) {
+                        return Ok(VerifiedChain::Protected);
+                    }
+                    handles.push(guard);
+                }
+            }
+        }
+        if handles.is_empty() {
+            return Err(());
+        }
+        Ok(VerifiedChain::Ready(handles))
+    }
+
+    /// Delete an exact file or empty directory by opening it with `FILE_FLAG_OPEN_REPARSE_POINT`,
+    /// verifying on the open handle that it is not a reparse point and not protected, and setting
+    /// `FileDispositionInfo` on that handle directly (eliminating check/use races).
+    fn delete_handle_no_reparse(
+        path: &Path,
+        expect_dir: bool,
+        protected: &ProtectedSet,
+        ignore_not_empty: bool,
+    ) -> Result<(), ()> {
+        let wide = to_wide(path);
+        let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
+        if expect_dir {
+            flags |= FILE_FLAG_BACKUP_SEMANTICS;
+        }
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                DELETE | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                flags,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
+                return Ok(());
+            }
+            return Err(());
+        }
+        let guard = OwnedHandle(handle);
+        let info = info_for_handle(guard.0)?;
+        if (info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return Err(());
+        }
+        let is_dir = (info.file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if is_dir != expect_dir {
+            return Err(());
+        }
+        let fid = file_id_from_info(&info);
+        if protected.is_protected_or_inside(path, Some(fid))
+            || protected.is_ancestor_of_protected(path, Some(fid))
+        {
+            return Ok(());
+        }
+        let disp = FileDispositionInfo { delete_file: 1 };
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                guard.0,
+                FILE_DISPOSITION_INFO,
+                (&disp as *const FileDispositionInfo).cast::<c_void>(),
+                std::mem::size_of::<FileDispositionInfo>() as u32,
+            )
+        };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            if ignore_not_empty && err == ERROR_DIR_NOT_EMPTY {
+                return Ok(());
+            }
+            return Err(());
+        }
+        Ok(())
+    }
+
+    fn list_children_no_follow(dir: &Path) -> Result<Vec<(OsString, u32)>, ()> {
+        let mut pattern = dir.as_os_str().encode_wide().collect::<Vec<u16>>();
+        if !pattern.ends_with(&[b'\\' as u16]) {
+            pattern.push(b'\\' as u16);
+        }
+        pattern.push(b'*' as u16);
+        pattern.push(0);
+
+        let mut data: Win32FindDataW = unsafe { std::mem::zeroed() };
+        let find = unsafe { FindFirstFileW(pattern.as_ptr(), &mut data) };
+        if find == INVALID_HANDLE_VALUE {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES {
+                return Ok(Vec::new());
+            }
+            return Err(());
+        }
+        let mut out = Vec::new();
+        loop {
+            let len = data
+                .file_name
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(data.file_name.len());
+            let name = OsString::from_wide(&data.file_name[..len]);
+            if name != "." && name != ".." {
+                out.push((name, data.file_attributes));
+            }
+            if unsafe { FindNextFileW(find, &mut data) } == 0 {
+                let err = unsafe { GetLastError() };
+                unsafe { FindClose(find) };
+                if err == ERROR_NO_MORE_FILES {
+                    return Ok(out);
+                }
+                return Err(());
+            }
+        }
+    }
+
+    fn clean_pinned_dir(
+        dir: &Path,
+        dir_fid: FileId,
+        protected: &ProtectedSet,
+        all_clean: &mut bool,
+    ) -> bool {
+        if protected.is_protected_or_inside(dir, Some(dir_fid)) {
+            return false;
+        }
+        let keep_self = protected.is_ancestor_of_protected(dir, Some(dir_fid));
+        let Ok(children) = list_children_no_follow(dir) else {
+            *all_clean = false;
+            return false;
+        };
+        let mut any_kept = false;
+        for (name, attrs) in children {
+            if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+                *all_clean = false;
+                any_kept = true;
+                continue;
+            }
+            let child = dir.join(&name);
+            if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+                let wide = to_wide(&child);
+                let handle = unsafe {
+                    CreateFileW(
+                        wide.as_ptr(),
+                        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        std::ptr::null_mut(),
+                        OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if handle == INVALID_HANDLE_VALUE {
+                    let err = unsafe { GetLastError() };
+                    if err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND {
+                        *all_clean = false;
+                        any_kept = true;
+                    }
                     continue;
                 }
-                if protected
-                    .iter()
-                    .any(|keep| path_is_same_or_ancestor(keep, &child))
+                let guard = OwnedHandle(handle);
+                let Ok(info) = info_for_handle(guard.0) else {
+                    *all_clean = false;
+                    any_kept = true;
+                    continue;
+                };
+                if (info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+                    || (info.file_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
                 {
-                    // Child is at or inside a protected directory: never delete.
+                    *all_clean = false;
+                    any_kept = true;
                     continue;
                 }
-                remove_tree_no_reparse(&child, boundary, protected);
-            }
-        }
-        return;
-    }
-    let Ok(meta) = std::fs::symlink_metadata(root) else {
-        return;
-    };
-    if is_reparse_or_symlink(root) {
-        return;
-    }
-    if meta.file_type().is_dir() {
-        if let Ok(entries) = std::fs::read_dir(root) {
-            for entry in entries.flatten() {
-                let child = entry.path();
-                if is_reparse_or_symlink(&child) {
+                let child_fid = file_id_from_info(&info);
+                if protected.is_protected_or_inside(&child, Some(child_fid)) {
+                    any_kept = true;
                     continue;
                 }
-                remove_tree_no_reparse(&child, boundary, protected);
+                let removable = clean_pinned_dir(&child, child_fid, protected, all_clean);
+                drop(guard);
+                if removable {
+                    if delete_handle_no_reparse(&child, true, protected, false).is_err() {
+                        *all_clean = false;
+                        any_kept = true;
+                    }
+                } else {
+                    any_kept = true;
+                }
+            } else if delete_handle_no_reparse(&child, false, protected, false).is_err() {
+                *all_clean = false;
+                any_kept = true;
             }
         }
-        let _ = std::fs::remove_dir(root);
-    } else {
-        let _ = std::fs::remove_file(root);
+        !keep_self && !any_kept
     }
-}
 
-fn remove_file_no_reparse(path: &Path, boundary: &Path, protected: &[PathBuf]) {
-    if !ancestors_inside_boundary_are_real(boundary, path) {
-        return;
-    }
-    if protected
-        .iter()
-        .any(|keep| path_is_same_or_ancestor(path, keep) || path_is_same_or_ancestor(keep, path))
-    {
-        return;
-    }
-    if let Ok(meta) = std::fs::symlink_metadata(path) {
-        if meta.file_type().is_file() && !is_reparse_or_symlink(path) {
-            let _ = std::fs::remove_file(path);
+    pub(super) fn remove_tree_no_reparse(
+        root: &Path,
+        boundary: &Path,
+        protected: &ProtectedSet,
+        all_clean: &mut bool,
+    ) {
+        if !root.starts_with(boundary) {
+            *all_clean = false;
+            return;
+        }
+        let Some(parent) = root.parent() else {
+            *all_clean = false;
+            return;
+        };
+        let _parent_handles = match verify_dir_chain(parent, boundary, protected) {
+            Ok(VerifiedChain::Ready(handles)) => handles,
+            Ok(VerifiedChain::NotFound | VerifiedChain::Protected) => return,
+            Err(()) => {
+                *all_clean = false;
+                return;
+            }
+        };
+        let wide = to_wide(root);
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            let err = unsafe { GetLastError() };
+            if err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND {
+                *all_clean = false;
+            }
+            return;
+        }
+        let guard = OwnedHandle(handle);
+        let Ok(info) = info_for_handle(guard.0) else {
+            *all_clean = false;
+            return;
+        };
+        if (info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            *all_clean = false;
+            return;
+        }
+        let fid = file_id_from_info(&info);
+        if protected.is_protected_or_inside(root, Some(fid)) {
+            return;
+        }
+        if (info.file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+            let removable = clean_pinned_dir(root, fid, protected, all_clean);
+            drop(guard);
+            if removable && delete_handle_no_reparse(root, true, protected, false).is_err() {
+                *all_clean = false;
+            }
+        } else {
+            drop(guard);
+            if delete_handle_no_reparse(root, false, protected, false).is_err() {
+                *all_clean = false;
+            }
         }
     }
-}
 
-fn remove_empty_dir_no_reparse(dir: &Path, boundary: &Path) {
-    if !ancestors_inside_boundary_are_real(boundary, dir) {
-        return;
+    pub(super) fn remove_file_no_reparse(
+        path: &Path,
+        boundary: &Path,
+        protected: &ProtectedSet,
+        all_clean: &mut bool,
+    ) {
+        if !path.starts_with(boundary) {
+            *all_clean = false;
+            return;
+        }
+        let Some(parent) = path.parent() else {
+            *all_clean = false;
+            return;
+        };
+        let _parent_handles = match verify_dir_chain(parent, boundary, protected) {
+            Ok(VerifiedChain::Ready(handles)) => handles,
+            Ok(VerifiedChain::NotFound | VerifiedChain::Protected) => return,
+            Err(()) => {
+                *all_clean = false;
+                return;
+            }
+        };
+        if delete_handle_no_reparse(path, false, protected, false).is_err() {
+            *all_clean = false;
+        }
     }
-    if let Ok(meta) = std::fs::symlink_metadata(dir) {
-        if meta.file_type().is_dir() && !is_reparse_or_symlink(dir) {
-            let _ = std::fs::remove_dir(dir);
+
+    pub(super) fn remove_empty_dir_no_reparse(
+        dir: &Path,
+        boundary: &Path,
+        protected: &ProtectedSet,
+        all_clean: &mut bool,
+    ) {
+        if !dir.starts_with(boundary) {
+            *all_clean = false;
+            return;
+        }
+        let Some(parent) = dir.parent() else {
+            *all_clean = false;
+            return;
+        };
+        let _parent_handles = match verify_dir_chain(parent, boundary, protected) {
+            Ok(VerifiedChain::Ready(handles)) => handles,
+            Ok(VerifiedChain::NotFound | VerifiedChain::Protected) => return,
+            Err(()) => {
+                *all_clean = false;
+                return;
+            }
+        };
+        if delete_handle_no_reparse(dir, true, protected, true).is_err() {
+            *all_clean = false;
         }
     }
 }
 
 /// Remove LocalSR's per-user runtime payloads and caches safely under the current user's
-/// account. Never traverses symlinks or Windows junctions, never deletes user-configured
-/// output or model directories, and preserves shared runtime state when `keep_shared` is set.
+/// account. Never traverses symlinks or Windows junctions (checked from the volume root down
+/// using directory handles), never deletes user-configured output or model directories (even
+/// when referenced through an alias), and leaves the shared profile untouched while another
+/// live installation remains (`keep_shared`). Returns `true` when cleanup completed without
+/// refusal or deletion errors.
 pub(crate) fn run_uninstall_cleanup(
     paths: &AppPaths,
     data_local_base: &Path,
@@ -340,80 +1394,111 @@ pub(crate) fn run_uninstall_cleanup(
     bundle_id: Option<&str>,
     delete_app_data: bool,
     keep_shared: bool,
-) {
-    if paths.is_portable_copy() {
-        return;
+) -> bool {
+    if paths.is_portable_copy() || keep_shared {
+        return true;
     }
     let Some(shared_root) = paths.model_root.parent() else {
-        return;
+        return true;
     };
     let cache_root = paths.cache_base.join("LocalSR");
 
-    // Collect configured output folder from settings.json (and legacy settings.json) if present
-    // so even a user who pointed outputs inside LocalSR's cache tree never loses finished media.
-    let mut protected = vec![paths.default_output.clone()];
+    // Collect configured output and model folders from settings (including any previous save
+    // copy and legacy settings) so finished media and custom model folders stay intact even
+    // when pointed inside LocalSR's profile tree or reached through an alias.
+    let mut protected = ProtectedSet::default();
+    protected.insert(paths.default_output.clone());
     let loaded = crate::settings::load(paths).0;
-    if !loaded.output_directory.trim().is_empty() {
-        protected.push(PathBuf::from(loaded.output_directory.trim()));
+    for dir in [&loaded.output_directory, &loaded.model_directory] {
+        if !dir.trim().is_empty() {
+            protected.insert(PathBuf::from(dir.trim()));
+        }
     }
-    for candidate_file in [&paths.settings, &paths.legacy_settings] {
+    let settings_previous = paths.settings.with_extension("json.previous");
+    for candidate_file in [&paths.settings, &settings_previous, &paths.legacy_settings] {
         if let Ok(raw) = std::fs::read_to_string(candidate_file) {
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
-                for dir in [
-                    json.get("output_directory").and_then(|v| v.as_str()),
-                    json.get("ui")
-                        .and_then(|ui| ui.get("output_directory"))
-                        .and_then(|v| v.as_str()),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    if !dir.trim().is_empty() {
-                        protected.push(PathBuf::from(dir.trim()));
+                for key in ["output_directory", "model_directory"] {
+                    for dir in [
+                        json.get(key).and_then(|v| v.as_str()),
+                        json.get("ui")
+                            .and_then(|ui| ui.get(key))
+                            .and_then(|v| v.as_str()),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    {
+                        if !dir.trim().is_empty() {
+                            protected.insert(PathBuf::from(dir.trim()));
+                        }
                     }
                 }
             }
         }
     }
-    if !delete_app_data || keep_shared {
-        protected.extend([
+    if !delete_app_data {
+        for keep in [
             paths.model_root.clone(),
             paths.settings.clone(),
+            settings_previous,
             paths.legacy_settings.clone(),
             paths.database.clone(),
             paths.next_root.join("backups"),
             paths.next_root.join("found"),
             paths.next_root.join("masks"),
-        ]);
+        ] {
+            protected.insert(keep);
+        }
     }
 
-    if delete_app_data && !keep_shared {
-        remove_tree_no_reparse(shared_root, data_local_base, &protected);
+    let mut all_clean = true;
+    if delete_app_data {
+        safe_cleanup::remove_tree_no_reparse(
+            shared_root,
+            data_local_base,
+            &protected,
+            &mut all_clean,
+        );
         if cache_root != shared_root {
-            remove_tree_no_reparse(&cache_root, &paths.cache_base, &protected);
+            safe_cleanup::remove_tree_no_reparse(
+                &cache_root,
+                &paths.cache_base,
+                &protected,
+                &mut all_clean,
+            );
         }
         if let Some(id) = bundle_id
             .filter(|id| !id.is_empty() && !id.contains(['/', '\\']) && *id != "." && *id != "..")
         {
-            remove_tree_no_reparse(&data_local_base.join(id), data_local_base, &protected);
+            safe_cleanup::remove_tree_no_reparse(
+                &data_local_base.join(id),
+                data_local_base,
+                &protected,
+                &mut all_clean,
+            );
             if let Some(roaming) = roaming_base {
-                remove_tree_no_reparse(&roaming.join(id), roaming, &protected);
+                safe_cleanup::remove_tree_no_reparse(
+                    &roaming.join(id),
+                    roaming,
+                    &protected,
+                    &mut all_clean,
+                );
             }
         }
-        return;
+        return all_clean;
     }
 
-    let cleanup = paths.uninstall_cleanup_paths(keep_shared);
+    let cleanup = paths.uninstall_cleanup_paths(false);
     for dir in &cleanup.recursive_dirs {
         let boundary = if dir.starts_with(shared_root) {
             data_local_base
         } else {
             &paths.cache_base
         };
-        remove_tree_no_reparse(dir, boundary, &protected);
+        safe_cleanup::remove_tree_no_reparse(dir, boundary, &protected, &mut all_clean);
     }
     for file in &cleanup.files {
-        remove_file_no_reparse(file, data_local_base, &protected);
+        safe_cleanup::remove_file_no_reparse(file, data_local_base, &protected, &mut all_clean);
     }
     for dir in &cleanup.empty_dirs {
         let boundary = if dir.starts_with(shared_root) {
@@ -421,8 +1506,9 @@ pub(crate) fn run_uninstall_cleanup(
         } else {
             &paths.cache_base
         };
-        remove_empty_dir_no_reparse(dir, boundary);
+        safe_cleanup::remove_empty_dir_no_reparse(dir, boundary, &protected, &mut all_clean);
     }
+    all_clean
 }
 
 /// Handle `localsr-next --uninstall-cleanup [--delete-app-data] [--keep-shared] [--bundle-id <id>]`
@@ -430,6 +1516,10 @@ pub(crate) fn run_uninstall_cleanup(
 pub(crate) fn run_uninstall_cleanup_arguments(args: &[std::ffi::OsString]) -> Option<i32> {
     if args.get(1).and_then(|arg| arg.to_str()) != Some("--uninstall-cleanup") {
         return None;
+    }
+    #[cfg(windows)]
+    if safe_cleanup::is_current_process_elevated() {
+        return Some(1);
     }
     let mut delete_app_data = false;
     let mut keep_shared = false;
@@ -450,7 +1540,7 @@ pub(crate) fn run_uninstall_cleanup_arguments(args: &[std::ffi::OsString]) -> Op
         index += 1;
     }
     let Some(base) = BaseDirs::new() else {
-        return Some(0);
+        return Some(1);
     };
     let default_output = UserDirs::new()
         .and_then(|dirs| dirs.desktop_dir().map(Path::to_path_buf))
@@ -460,22 +1550,23 @@ pub(crate) fn run_uninstall_cleanup_arguments(args: &[std::ffi::OsString]) -> Op
     if copy.is_some() {
         return Some(0);
     }
-    if let Ok(paths) = AppPaths::laid_out(
+    let Ok(paths) = AppPaths::laid_out(
         None,
         base.data_local_dir(),
         base.cache_dir(),
         default_output,
-    ) {
-        run_uninstall_cleanup(
-            &paths,
-            base.data_local_dir(),
-            Some(base.data_dir()),
-            bundle_id.as_deref(),
-            delete_app_data,
-            keep_shared,
-        );
-    }
-    Some(0)
+    ) else {
+        return Some(1);
+    };
+    let clean = run_uninstall_cleanup(
+        &paths,
+        base.data_local_dir(),
+        Some(base.data_dir()),
+        bundle_id.as_deref(),
+        delete_app_data,
+        keep_shared,
+    );
+    Some(if clean { 0 } else { 1 })
 }
 
 #[cfg(test)]
@@ -620,13 +1711,7 @@ mod tests {
         assert!(cleanup.empty_dirs.contains(&shared));
 
         let shared_kept = paths.uninstall_cleanup_paths(true);
-        assert!(!shared_kept
-            .recursive_dirs
-            .contains(&paths.next_root.join("engines")));
-        assert!(!shared_kept
-            .recursive_dirs
-            .contains(&paths.next_root.join("updates")));
-        assert!(shared_kept.files.is_empty());
+        assert_eq!(shared_kept, UninstallCleanup::default());
 
         let protected = [
             paths.settings.as_path(),
@@ -671,78 +1756,136 @@ mod tests {
     }
 
     #[test]
-    fn run_uninstall_cleanup_protects_configured_outputs_shared_state_and_user_data() {
-        let root = tempfile::tempdir().unwrap();
-        let data_local = root.path().join("AppData/Local");
-        let roaming = root.path().join("AppData/Roaming");
-        let paths = AppPaths::laid_out(None, &data_local, &data_local, root.path().join("Desktop"))
-            .unwrap();
+    fn run_uninstall_cleanup_protects_configured_outputs_models_aliases_and_shared_state() {
+        let root_tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_tmp.path()).unwrap();
+        let data_local = root.join("AppData/Local");
+        let roaming = root.join("AppData/Roaming");
+        let paths =
+            AppPaths::laid_out(None, &data_local, &data_local, root.join("Desktop")).unwrap();
         let nested_output = paths.preview_root.join("MySavedPhotos");
+        let nested_models = paths.sections_root.join("CustomModels");
         std::fs::create_dir_all(&nested_output).unwrap();
+        std::fs::create_dir_all(&nested_models).unwrap();
         std::fs::write(nested_output.join("photo.png"), b"keep-output").unwrap();
+        std::fs::write(nested_models.join("custom.pth"), b"keep-model").unwrap();
         std::fs::write(paths.preview_root.join("thumb.png"), b"cache").unwrap();
+        std::fs::create_dir_all(&paths.work_root).unwrap();
+        std::fs::write(paths.work_root.join("job.tmp"), b"active-work").unwrap();
         std::fs::create_dir_all(paths.next_root.join("engines/v1")).unwrap();
         std::fs::write(paths.next_root.join("engines/v1/worker"), b"bin").unwrap();
         std::fs::create_dir_all(&paths.model_root).unwrap();
         std::fs::write(paths.model_root.join("model.pth"), b"weights").unwrap();
         std::fs::write(&paths.database, b"db").unwrap();
         std::fs::write(paths.next_root.join("active-engine.txt"), b"v1").unwrap();
+
+        // Point output_directory through a filesystem alias on Unix to prove identity protection.
+        #[cfg(unix)]
+        let configured_output = {
+            let alias = root.join("AliasToMySavedPhotos");
+            std::os::unix::fs::symlink(&nested_output, &alias).unwrap();
+            alias
+        };
+        #[cfg(not(unix))]
+        let configured_output = nested_output.clone();
+
         std::fs::write(
             &paths.settings,
-            serde_json::json!({ "ui": { "output_directory": nested_output.to_string_lossy() } })
-                .to_string(),
+            serde_json::json!({
+                "ui": {
+                    "output_directory": configured_output.to_string_lossy(),
+                    "model_directory": nested_models.to_string_lossy(),
+                }
+            })
+            .to_string(),
         )
         .unwrap();
         std::fs::create_dir_all(roaming.join("com.localsr.app")).unwrap();
         std::fs::write(roaming.join("com.localsr.app/state.json"), b"{}").unwrap();
 
-        // With keep_shared=true (another copy installed), engines and active-engine.txt stay,
-        // cache files go, and nested user outputs stay untouched.
-        run_uninstall_cleanup(
+        // With keep_shared=true (another live copy exists), the shared profile — including
+        // next/work, previews, engines, and active-engine.txt — is left completely untouched.
+        assert!(run_uninstall_cleanup(
             &paths,
             &data_local,
             Some(&roaming),
             Some("com.localsr.app"),
             false,
             true,
-        );
+        ));
         assert!(paths.next_root.join("engines/v1/worker").is_file());
         assert!(paths.next_root.join("active-engine.txt").is_file());
-        assert!(!paths.preview_root.join("thumb.png").exists());
+        assert!(paths.work_root.join("job.tmp").is_file());
+        assert!(paths.preview_root.join("thumb.png").is_file());
         assert!(nested_output.join("photo.png").is_file());
+        assert!(nested_models.join("custom.pth").is_file());
         assert!(paths.model_root.join("model.pth").is_file());
 
-        // With keep_shared=false and delete_app_data=false, engines go while models/settings/db
-        // and the nested output folder remain.
-        run_uninstall_cleanup(
+        // With keep_shared=false and delete_app_data=false, engines/work/caches go while
+        // models, settings, db, configured output (via alias), and configured model_directory stay.
+        assert!(run_uninstall_cleanup(
             &paths,
             &data_local,
             Some(&roaming),
             Some("com.localsr.app"),
             false,
             false,
-        );
+        ));
         assert!(!paths.next_root.join("engines").exists());
         assert!(!paths.next_root.join("active-engine.txt").exists());
+        assert!(!paths.work_root.exists());
+        assert!(!paths.preview_root.join("thumb.png").exists());
         assert!(paths.model_root.join("model.pth").is_file());
         assert!(paths.settings.is_file());
         assert!(paths.database.is_file());
         assert!(nested_output.join("photo.png").is_file());
+        assert!(nested_models.join("custom.pth").is_file());
 
-        // With delete_app_data=true and keep_shared=false, models/settings/roaming bundle dir go,
-        // yet configured output_directory inside LocalSR\previews is STILL preserved.
-        run_uninstall_cleanup(
+        // With delete_app_data=true and keep_shared=false, default models/settings/roaming dir go,
+        // yet configured output_directory (resolved through alias) and model_directory stay.
+        assert!(run_uninstall_cleanup(
             &paths,
             &data_local,
             Some(&roaming),
             Some("com.localsr.app"),
             true,
             false,
-        );
+        ));
         assert!(!paths.model_root.exists());
         assert!(!paths.settings.exists());
         assert!(!roaming.join("com.localsr.app").exists());
         assert!(nested_output.join("photo.png").is_file());
+        assert!(nested_models.join("custom.pth").is_file());
+    }
+
+    #[test]
+    fn run_uninstall_cleanup_protects_descendants_when_output_dir_is_an_ancestor() {
+        let root_tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_tmp.path()).unwrap();
+        let data_local = root.join("AppData/Local");
+        let paths =
+            AppPaths::laid_out(None, &data_local, &data_local, root.join("Desktop")).unwrap();
+        let shared_root = data_local.join("LocalSR");
+        std::fs::create_dir_all(&paths.preview_root).unwrap();
+        std::fs::write(paths.preview_root.join("user.png"), b"keep").unwrap();
+        std::fs::create_dir_all(&paths.next_root).unwrap();
+        // User pointed output_directory at the parent LocalSR directory itself.
+        std::fs::write(
+            &paths.settings,
+            serde_json::json!({ "ui": { "output_directory": shared_root.to_string_lossy() } })
+                .to_string(),
+        )
+        .unwrap();
+
+        assert!(run_uninstall_cleanup(
+            &paths,
+            &data_local,
+            None,
+            None,
+            false,
+            false,
+        ));
+        assert!(paths.preview_root.join("user.png").is_file());
     }
 
     #[cfg(unix)]
@@ -750,37 +1893,72 @@ mod tests {
     fn run_uninstall_cleanup_never_traverses_symlinks_or_reparse_ancestors() {
         use std::os::unix::fs::symlink;
 
-        let root = tempfile::tempdir().unwrap();
-        let data_local = root.path().join("AppData/Local");
-        let victim = root.path().join("victim");
+        let root_tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_tmp.path()).unwrap();
+        let data_local = root.join("AppData/Local");
+        let victim = root.join("victim");
         std::fs::create_dir_all(&victim).unwrap();
         std::fs::write(victim.join("important.txt"), b"do-not-delete").unwrap();
 
-        let paths = AppPaths::laid_out(None, &data_local, &data_local, root.path().join("Desktop"))
-            .unwrap();
+        let paths =
+            AppPaths::laid_out(None, &data_local, &data_local, root.join("Desktop")).unwrap();
         std::fs::create_dir_all(paths.next_root.join("engines")).unwrap();
         symlink(&victim, paths.next_root.join("engines/escape")).unwrap();
         // Also plant a symlink as a cleanup root itself (`updates` -> victim).
         symlink(&victim, paths.next_root.join("updates")).unwrap();
 
-        run_uninstall_cleanup(&paths, &data_local, None, None, true, false);
+        // Refusing symlinks reports incomplete cleanup (`false`) and never touches victim.
+        assert!(!run_uninstall_cleanup(
+            &paths,
+            &data_local,
+            None,
+            None,
+            true,
+            false,
+        ));
         assert_eq!(
             std::fs::read_to_string(victim.join("important.txt")).unwrap(),
             "do-not-delete"
         );
+
+        // An ancestor symlink ABOVE data_local_base must also fail closed.
+        let real_appdata = root.join("RealAppData");
+        std::fs::create_dir_all(real_appdata.join("Local/LocalSR/previews")).unwrap();
+        std::fs::write(
+            real_appdata.join("Local/LocalSR/previews/stay.png"),
+            b"do-not-delete",
+        )
+        .unwrap();
+        let link_appdata = root.join("LinkedAppData");
+        symlink(&real_appdata, &link_appdata).unwrap();
+        let linked_local = link_appdata.join("Local");
+        let linked_paths =
+            AppPaths::laid_out(None, &linked_local, &linked_local, root.join("Desktop")).unwrap();
+        assert!(!run_uninstall_cleanup(
+            &linked_paths,
+            &linked_local,
+            None,
+            None,
+            false,
+            false,
+        ));
+        assert!(real_appdata
+            .join("Local/LocalSR/previews/stay.png")
+            .is_file());
     }
 
     #[cfg(windows)]
     #[test]
     fn run_uninstall_cleanup_never_traverses_windows_junctions() {
-        let root = tempfile::tempdir().unwrap();
-        let data_local = root.path().join("AppData\\Local");
-        let victim = root.path().join("victim");
+        let root_tmp = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(root_tmp.path()).unwrap();
+        let data_local = root.join("AppData\\Local");
+        let victim = root.join("victim");
         std::fs::create_dir_all(&victim).unwrap();
         std::fs::write(victim.join("important.txt"), b"do-not-delete").unwrap();
 
-        let paths = AppPaths::laid_out(None, &data_local, &data_local, root.path().join("Desktop"))
-            .unwrap();
+        let paths =
+            AppPaths::laid_out(None, &data_local, &data_local, root.join("Desktop")).unwrap();
         std::fs::create_dir_all(paths.next_root.join("engines")).unwrap();
         let nested_link = paths.next_root.join("engines\\escape");
         let root_link = paths.next_root.join("updates");
@@ -794,7 +1972,14 @@ mod tests {
             assert!(status.success(), "mklink /J failed for {}", link.display());
         }
 
-        run_uninstall_cleanup(&paths, &data_local, None, None, true, false);
+        assert!(!run_uninstall_cleanup(
+            &paths,
+            &data_local,
+            None,
+            None,
+            true,
+            false,
+        ));
         assert_eq!(
             std::fs::read_to_string(victim.join("important.txt")).unwrap(),
             "do-not-delete"
@@ -807,6 +1992,11 @@ mod tests {
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packaging/windows/common.nsh"),
         )
         .unwrap();
+        let payload = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../packaging/windows/engine-payload.nsh"),
+        )
+        .unwrap();
         let nsi = std::fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packaging/windows/installer.nsi"),
         )
@@ -816,12 +2006,18 @@ mod tests {
             "common.nsh must not use NSIS RMDir /r on profile folders"
         );
         assert!(
+            !payload.contains("RMDir /r"),
+            "engine-payload.nsh must not use link-following NSIS RMDir /r"
+        );
+        assert!(
             !nsi.contains(r#"RmDir /r "$LOCALAPPDATA"#) && !nsi.contains(r#"RmDir /r "$APPDATA"#),
             "installer.nsi must not use NSIS RmDir /r on profile folders"
         );
         assert!(common.contains(r#"${AndIf} $InstallMode == "CurrentUser""#));
+        assert!(common.contains("$UninstallerElevated <> 1"));
         assert!(nsi.contains("--uninstall-cleanup"));
         assert!(nsi.contains("--keep-shared"));
         assert!(nsi.contains("--delete-app-data"));
+        assert!(nsi.contains("un.RemoveDirNoReparse"));
     }
 }

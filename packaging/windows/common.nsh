@@ -6,11 +6,12 @@
 
 !macro NSIS_HOOK_POSTUNINSTALL
   ; Per-user Explorer shell entries are removed only during a non-elevated CurrentUser
-  ; uninstall so an elevated AllUsers uninstaller never touches another account's HKCU
-  ; or profile directories. Per-user profile cleanup runs before the host binary is deleted
-  ; via `localsr-next.exe --uninstall-cleanup` (reparse-point safe).
+  ; uninstall so an elevated AllUsers or elevated CurrentUser uninstaller never touches
+  ; an administrator's HKCU or profile directories. Per-user profile cleanup runs before
+  ; the host binary is deleted via `localsr-next.exe --uninstall-cleanup` (reparse-safe).
   ${If} $UpdateMode <> 1
   ${AndIf} $InstallMode == "CurrentUser"
+  ${AndIf} $UninstallerElevated <> 1
     DeleteRegKey HKCU "Software\Classes\*\shell\LocalSRNext"
     DeleteRegKey HKCU "Software\Classes\Directory\shell\LocalSRNext"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\CommandStore\shell\LocalSRNext.Active"

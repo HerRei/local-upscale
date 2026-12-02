@@ -647,31 +647,52 @@ def test_nsis_update_preserves_custom_install_dir_and_uninstall_cleans_appdata_c
     template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
     assert "GetFullPathNameW" in template
     assert "GetLongPathNameW" in template
+    assert "GetFileInformationByHandle" in template
+    assert "GetNamedSecurityInfoW" in template
+    assert "WriteUpdateCompletedMarker" in template
+    assert "un.RemoveDirNoReparse" in template
+    assert "ResolveEngineManagedFlag" in template
+
     on_init = template.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
-    assert 'ReadRegStr $R0 HKCU "${MANUPRODUCTKEY}" ""' in on_init
-    assert 'ReadRegStr $R1 HKLM "${MANUPRODUCTKEY}" ""' in on_init
+    assert "ReadLiveHkcuDir" in on_init
+    assert "ReadLiveHklmDir" in on_init
+    assert "DirsHaveSameIdentity" in on_init
+    assert "IsAdminControlledDir" in on_init
     assert "ambiguousUpdateInstall" in on_init
     assert "unregisteredUpdateDir" in on_init
+    assert "adminUpdateDirWritable" in on_init
 
     relaunch = template.split("Function BuildAllUsersRelaunchArgs", 1)[1].split("FunctionEnd", 1)[0]
     assert '"/LOCALSR_UPDATE_TOKEN="' in relaunch
     assert '"/ARGS"' not in relaunch
+    assert "ResolveEngineManagedFlag" in relaunch
 
     on_success = template.split("Function .onInstSuccess", 1)[1].split("FunctionEnd", 1)[0]
     assert 'RunAsUser "$INSTDIR\\${MAINBINARYNAME}.exe" ""' in on_success
     assert "Pop $0" in on_success
     assert "relaunchFailed" in on_success
+    assert "SetErrorLevel 3" in on_success
+
+    un_init = template.split("Function un.onInit", 1)[1].split("FunctionEnd", 1)[0]
+    assert "UninstallerElevated" in un_init
+    assert "un.DirsHaveSameIdentity" in un_init
+    assert "unregisteredUninstallDir" in un_init
 
     assert ".update-completed" in template
+    assert "version:${VERSION}" in template
     assert "--uninstall-cleanup" in template
     assert "--keep-shared" in template
     assert "--delete-app-data" in template
+    assert "$UninstallerElevated <> 1" in template
     assert 'RmDir /r "$LOCALAPPDATA' not in template
     assert 'RmDir /r "$APPDATA' not in template
 
     payload = (ROOT / "packaging/windows/engine-payload.nsh").read_text(encoding="utf-8")
-    assert "${StrLoc}" in payload
-    assert '"/LOCALSR_ENGINE_MANAGED=1"' in payload
+    assert "NSIS_HOOK_PREINSTALL" in payload
+    assert "ResolveEngineManagedFlag" in payload
+    assert "legacyUpdateArgsTruncated" in payload
+    assert "un.RemoveDirNoReparse" in payload
+    assert "RMDir /r" not in payload
 
 
 def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:
