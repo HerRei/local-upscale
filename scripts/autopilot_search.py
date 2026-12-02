@@ -58,11 +58,13 @@ ROOT = SCRIPTS.parent
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(SCRIPTS))
 
+import autopilot_blind_score as blind_score  # noqa: E402
 import diagnosis_eval as evaluation  # noqa: E402
 import export_autopilot as exporter  # noqa: E402
 
 from localsr.core import diagnosis  # noqa: E402
 from localsr.core.model_catalog import MODEL_CATALOG, CatalogModel, ModelStore  # noqa: E402
+from localsr.core.steps import DEFAULT_FIX_ORDER  # noqa: E402
 
 CROP = 256
 SCENE_FACTOR = 4
@@ -72,9 +74,13 @@ SIZES = exporter.SIZES
 STRENGTHS = exporter.STRENGTHS
 FIXES = exporter.FIXES
 LOG_NAME = "runs.jsonl"
+WHOLE_LOG_NAME = "whole-runs.jsonl"
 PICTURES_NAME = "pictures.jsonl"
 TABLE_NAME = "search-table.json"
 BASELINE = "baseline"
+DEFAULT_TWO_FIX_FRACTION = 0.25
+DEFAULT_MIN_BACKEND_SPEARMAN = 0.95
+DEFAULT_WHOLE_MIN_SPEARMAN = 0.80
 
 # The score (6.4), frozen once decided on tuning data. Each judge: its direction and the size of a
 # difference that counts as one full vote; a vote is clipped to -1..1 and the score is the mean of
@@ -509,6 +515,107 @@ class Plan:
     strength: float
 
 
+@dataclass(frozen=True)
+class TwoFixPlan:
+    plan_id: str
+    steps: tuple[Plan, ...]
+
+
+class WholeJobRunner:
+    """Runs a complete plan on a whole degraded picture through ImageJobRunner (the real job
+    pipeline with tiling, halos and whole-picture steps) and returns the saved RGB picture."""
+
+    def __init__(self, *, device: str, precision: str, verify_models: bool, scratch: Path) -> None:
+        from localsr.core.inference import InferenceEngine
+        from localsr.core.model_adapter import ModelAdapter
+
+        self.adapter = ModelAdapter(allow_unverified_checkpoints=not verify_models)
+        self.engine = InferenceEngine(self.adapter)
+        self.cancel = threading.Event()
+        self.device = device
+        self.precision = precision
+        self.scratch = scratch
+        self.scratch.mkdir(parents=True, exist_ok=True)
+        self.counter = 0
+
+    def run(
+        self,
+        image_path: Path,
+        stages: list[dict[str, Any]],
+        baseline_path: str,
+        output_scale: int,
+    ) -> np.ndarray:
+        from localsr.core.live_preview import LatestPreviewEncoder
+        from localsr.worker.image_job import ImageJobRunner
+
+        self.counter += 1
+        job_id = f"whole{self.counter}"
+        output_path = self.scratch / f"{job_id}.png"
+        messages: list[Any] = []
+        data = {
+            "job_id": job_id,
+            "image_path": str(image_path),
+            "model_path": baseline_path if output_scale > 1 else "",
+            "output_path": str(output_path),
+            "scratch_directory": str(self.scratch / f"work-{job_id}"),
+            "output_format": "png",
+            "device": self.device,
+            "precision": self.precision,
+            "tile_size": 256,
+            "halo": 16,
+            "jpeg_quality": 95,
+            "preserve_metadata": False,
+            "safe_memory": True,
+            "output_scale": output_scale,
+            "resample_only": not stages and output_scale == 1,
+            "preview_enabled": False,
+            "neural_engine": False,
+            "stages": stages,
+        }
+        ImageJobRunner(
+            engine=self.engine,
+            model_adapter=self.adapter,
+            cancel_event=self.cancel,
+            emit=messages.append,
+            emit_preview=lambda _packet: None,
+            preview_factory=LatestPreviewEncoder,
+        ).run(job_id, data)
+        if not any(type(m).__name__ == "JobCompleted" for m in messages):
+            raise RuntimeError(f"Whole-photo job did not finish: {messages}")
+        try:
+            with Image.open(output_path) as image:
+                return np.asarray(image.convert("RGB"))
+        finally:
+            output_path.unlink(missing_ok=True)
+
+
+def two_fix_menu(single_plans: list[Plan]) -> list[TwoFixPlan]:
+    """Pairs of first-release fixes ordered by DEFAULT_FIX_ORDER (jpeg before noise)."""
+    order = [fix for fix in DEFAULT_FIX_ORDER if fix in FIXES]
+    by_fix: dict[str, list[Plan]] = {}
+    for plan in single_plans:
+        by_fix.setdefault(plan.fix, []).append(plan)
+    if len(order) < 2 or not all(by_fix.get(fix) for fix in order):
+        return []
+    first_fix, second_fix = order[0], order[1]
+    out = []
+    for first in by_fix[first_fix]:
+        for second in by_fix[second_fix]:
+            out.append(TwoFixPlan(f"{first.plan_id}+{second.plan_id}", (first, second)))
+    return out
+
+
+def should_run_two_fix(crop_index: int, fraction: float) -> bool:
+    """Deterministic selection of `fraction` of crops (every 4th crop at 0.25)."""
+    if fraction <= 0.0:
+        return False
+    if fraction >= 1.0:
+        return True
+    return math.floor((crop_index + 1) * fraction + 1e-12) > math.floor(
+        crop_index * fraction + 1e-12
+    )
+
+
 def menu(catalog: tuple[CatalogModel, ...] = MODEL_CATALOG) -> tuple[list[Plan], list[dict]]:
     """Every complete plan of the first release's menu (6.1), and the models left out."""
     plans, left_out = [], []
@@ -592,6 +699,39 @@ def list_sources(directory: Path, limit: int | None) -> Iterator[Path]:
     yield from names[:limit]
 
 
+def _select_plans(only_fix: str | None, max_models: int | None) -> tuple[list[Plan], list[dict]]:
+    plans, left_out = menu()
+    only = set(only_fix.split(",")) if only_fix else set(FIXES)
+    plans = [p for p in plans if p.fix in only]
+    if max_models:
+        keep: dict[str, list[str]] = {}
+        for p in plans:
+            keep.setdefault(p.fix, [])
+            if p.model.model_id not in keep[p.fix] and len(keep[p.fix]) < max_models:
+                keep[p.fix].append(p.model.model_id)
+        plans = [p for p in plans if p.model.model_id in keep[p.fix]]
+    return plans, left_out
+
+
+def _path_resolver(
+    models_dir: Path | None, stand_in: bool, out: Path
+) -> Callable[[CatalogModel], str]:
+    store = ModelStore(models_dir) if models_dir else None
+    if not stand_in and store is None:
+        raise SystemExit("Name --models-dir (verified catalog files) or --stand-in.")
+    stand_dir = out / "stand-in-models"
+
+    def path_of(model: CatalogModel) -> str:
+        if stand_in:
+            return str(stand_in_checkpoint(stand_dir, model))
+        assert store is not None
+        if not store.is_installed(model):
+            raise SystemExit(f"{model.model_id} is not installed in {store.root}.")
+        return str(store.path_for(model))
+
+    return path_of
+
+
 def command_run(args: argparse.Namespace) -> int:
     out: Path = args.out
     out.mkdir(parents=True, exist_ok=True)
@@ -599,29 +739,9 @@ def command_run(args: argparse.Namespace) -> int:
     qualities = args.qualities.split(",")
     if not set(sizes) <= set(SIZES) or not set(qualities) <= set(QUALITIES):
         raise SystemExit(f"Sizes are {SIZES}, qualities {QUALITIES}.")
-    plans, left_out = menu()
-    only = set(args.only_fix.split(",")) if args.only_fix else set(FIXES)
-    plans = [p for p in plans if p.fix in only]
-    if args.max_models:
-        keep = {}
-        for p in plans:
-            keep.setdefault(p.fix, [])
-            if p.model.model_id not in keep[p.fix] and len(keep[p.fix]) < args.max_models:
-                keep[p.fix].append(p.model.model_id)
-        plans = [p for p in plans if p.model.model_id in keep[p.fix]]
-    store = ModelStore(args.models_dir) if args.models_dir else None
-    stand_dir = out / "stand-in-models"
-
-    def path_of(model: CatalogModel) -> str:
-        if args.stand_in:
-            return str(stand_in_checkpoint(stand_dir, model))
-        assert store is not None
-        if not store.is_installed(model):
-            raise SystemExit(f"{model.model_id} is not installed in {store.root}.")
-        return str(store.path_for(model))
-
-    if not args.stand_in and store is None:
-        raise SystemExit("Name --models-dir (verified catalog files) or --stand-in.")
+    plans, left_out = _select_plans(args.only_fix, args.max_models)
+    two_fix_plans = two_fix_menu(plans)
+    path_of = _path_resolver(args.models_dir, args.stand_in, out)
     diagnoser = Diagnoser(
         args.diagnoser,
         args.diag_model,
@@ -658,12 +778,14 @@ def command_run(args: argparse.Namespace) -> int:
         "crop": args.crop,
         "seeds": args.seeds,
         "scene_max": args.scene_max,
+        "two_fix_fraction": args.two_fix_fraction,
         "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
     }
     append(out / "header.jsonl", header)
     baselines = {(q, s): exporter.baseline(MODEL_CATALOG, q, s) for q in qualities for s in sizes}
     started = time.monotonic()
     runs = 0
+    crop_index = 0
     for source in sources:
         for recipe_name, recipe in recipes():
             if args.recipes and recipe_name not in args.recipes.split(","):
@@ -702,6 +824,12 @@ def command_run(args: argparse.Namespace) -> int:
                 with Image.open(picture.clean) as image:
                     clean = np.asarray(image.convert("RGB"))
                 for x, y in places:
+                    active_two_fix = (
+                        two_fix_plans
+                        if should_run_two_fix(crop_index, args.two_fix_fraction)
+                        else []
+                    )
+                    crop_index += 1
                     for quality in qualities:
                         for size in sizes:
                             runs += run_square(
@@ -719,6 +847,7 @@ def command_run(args: argparse.Namespace) -> int:
                                 baseline=baselines[(quality, size)],
                                 plans=plans,
                                 path_of=path_of,
+                                two_fix_plans=active_two_fix,
                             )
         print(f"{source.name}: {runs} runs, {time.monotonic() - started:.0f} s", flush=True)
     print(f"{runs} new runs in {log}")
@@ -741,6 +870,7 @@ def run_square(
     baseline: CatalogModel | None,
     plans: list[Plan],
     path_of: Callable[[CatalogModel], str],
+    two_fix_plans: list[TwoFixPlan] | tuple[TwoFixPlan, ...] = (),
 ) -> int:
     """The preset and every plan on one square at one Quality and Size; returns the runs made."""
     x, y = place
@@ -757,9 +887,14 @@ def run_square(
     }
     base_stages = [upscale_stage(baseline, path_of(baseline))] if baseline is not None else []
     made = 0
-    entries: list[tuple[str, list[dict[str, Any]], Plan | None]] = [(BASELINE, base_stages, None)]
+    entries: list[tuple[str, list[dict[str, Any]], Plan | TwoFixPlan | None]] = [
+        (BASELINE, base_stages, None)
+    ]
     for plan in plans:
         entries.append((plan.plan_id, [fix_stage(plan, path_of(plan.model)), *base_stages], plan))
+    for tf_plan in two_fix_plans:
+        tf_stages = [fix_stage(step, path_of(step.model)) for step in tf_plan.steps] + base_stages
+        entries.append((tf_plan.plan_id, tf_stages, tf_plan))
     for name, stages, plan in entries:
         row = {
             "picture": picture.picture_id,
@@ -778,13 +913,35 @@ def run_square(
                 output = np.asarray(image.convert("RGB"))[y : y + crop, x : x + crop]
         if output.shape != reference.shape:
             raise RuntimeError(f"{name}: output {output.shape} against reference {reference.shape}")
+        if isinstance(plan, TwoFixPlan):
+            meta: dict[str, Any] = {
+                "fix": "+".join(step.fix for step in plan.steps),
+                "model_id": "+".join(step.model.model_id for step in plan.steps),
+                "strength": plan.steps[-1].strength,
+                "steps": [
+                    {
+                        "fix": step.fix,
+                        "model_id": step.model.model_id,
+                        "strength": step.strength,
+                    }
+                    for step in plan.steps
+                ],
+            }
+        elif isinstance(plan, Plan):
+            meta = {
+                "fix": plan.fix,
+                "model_id": plan.model.model_id,
+                "strength": plan.strength,
+            }
+        else:
+            meta = {
+                "fix": "",
+                "model_id": baseline.model_id if baseline else "",
+                "strength": 1.0,
+            }
         row.update(
             {
-                "fix": plan.fix if plan else "",
-                "model_id": plan.model.model_id
-                if plan
-                else (baseline.model_id if baseline else ""),
-                "strength": plan.strength if plan else 1.0,
+                **meta,
                 "baseline": (baseline.model_id if baseline else ""),
                 "recipe": picture.recipe_name,
                 "diag": degraded_row,
@@ -801,12 +958,17 @@ def run_square(
 # The table ---------------------------------------------------------------------------------
 
 
-def aggregate(
-    runs: list[dict[str, Any]], pictures: dict[str, dict[str, Any]], tie_margin: float
-) -> list[dict[str, Any]]:
-    """Cells of the search table from the log: a picture's gain is the mean score over its
-    squares; a cell's gain is the mean over its pictures, `spread` their standard deviation,
-    `chance_helps` the share above the tie margin, `count` the pictures."""
+def _is_two_fix_row(row: dict[str, Any]) -> bool:
+    return "steps" in row or "+" in str(row.get("plan", "")) or row.get("fix") == "jpeg+noise"
+
+
+def _aggregate_grouped(
+    runs: list[dict[str, Any]],
+    pictures: dict[str, dict[str, Any]],
+    *,
+    two_fix: bool,
+    exclude_plans: set[str] | None = None,
+) -> tuple[dict[tuple, list[float]], dict[str, dict[str, Any]]]:
     baselines: dict[tuple, dict[str, float]] = {}
     for row in runs:
         if row["plan"] == BASELINE:
@@ -815,8 +977,11 @@ def aggregate(
             ] = row["judges"]
     per_picture: dict[tuple, list[float]] = {}
     plan_info: dict[str, dict[str, Any]] = {}
+    excluded = exclude_plans or set()
     for row in runs:
-        if row["plan"] == BASELINE:
+        if row["plan"] == BASELINE or row["plan"] in excluded:
+            continue
+        if _is_two_fix_row(row) != two_fix:
             continue
         key = (row["picture"], row["crop"]["x"], row["crop"]["y"], row["quality"], row["size"])
         base = baselines.get(key)
@@ -831,6 +996,22 @@ def aggregate(
         diag = pictures[picture]["defects"]
         key = (quality, size, plan, diag["noise"]["level"], diag["jpeg"]["level"])
         grouped.setdefault(key, []).append(float(np.mean(scores)))
+    return grouped, plan_info
+
+
+def aggregate(
+    runs: list[dict[str, Any]],
+    pictures: dict[str, dict[str, Any]],
+    tie_margin: float,
+    *,
+    exclude_plans: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Cells of the search table from the log: a picture's gain is the mean score over its
+    squares; a cell's gain is the mean over its pictures, `spread` their standard deviation,
+    `chance_helps` the share above the tie margin, `count` the pictures."""
+    grouped, plan_info = _aggregate_grouped(
+        runs, pictures, two_fix=False, exclude_plans=exclude_plans
+    )
     cells = []
     for (quality, size, plan, noise, jpeg), gains in sorted(grouped.items()):
         info = plan_info[plan]
@@ -848,6 +1029,45 @@ def aggregate(
                 "spread": round(float(np.std(gains)), 4),
                 "chance_helps": round(sum(g > tie_margin for g in gains) / len(gains), 4),
                 "count": len(gains),
+            }
+        )
+    return cells
+
+
+def aggregate_two_fix(
+    runs: list[dict[str, Any]],
+    pictures: dict[str, dict[str, Any]],
+    tie_margin: float,
+    *,
+    catalog_by_id: dict[str, CatalogModel] | None = None,
+    exclude_plans: set[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Two-fix cells reported beside the single-fix table for stage B; never exported to v1."""
+    by_id = catalog_by_id or {m.model_id: m for m in MODEL_CATALOG}
+    grouped, plan_info = _aggregate_grouped(
+        runs, pictures, two_fix=True, exclude_plans=exclude_plans
+    )
+    cells = []
+    for (quality, size, plan, noise, jpeg), gains in sorted(grouped.items()):
+        info = plan_info[plan]
+        steps = info.get("steps") or []
+        cost = round(
+            sum(by_id[s["model_id"]].relative_time for s in steps if s["model_id"] in by_id), 4
+        )
+        cells.append(
+            {
+                "quality": quality,
+                "content": exporter.CONTENT,
+                "size": size,
+                "plan": plan,
+                "steps": steps,
+                "noise": noise,
+                "jpeg": jpeg,
+                "gain": round(float(np.mean(gains)), 4),
+                "spread": round(float(np.std(gains)), 4),
+                "chance_helps": round(sum(g > tie_margin for g in gains) / len(gains), 4),
+                "count": len(gains),
+                "cost": cost,
             }
         )
     return cells
@@ -899,7 +1119,14 @@ def command_table(args: argparse.Namespace) -> int:
     pictures = {r["picture"]: r for r in read_log(out / PICTURES_NAME)}
     headers = read_log(out / "header.jsonl")
     header = headers[-1]
-    cells = aggregate(runs, pictures, args.tie_margin)
+    excluded: set[str] = set()
+    if args.exclude_plans:
+        excluded.update(p.strip() for p in args.exclude_plans.split(",") if p.strip())
+    if args.whole_report:
+        report_data = json.loads(args.whole_report.read_text(encoding="utf-8"))
+        excluded.update(report_data.get("excluded_plans", []))
+    cells = aggregate(runs, pictures, args.tie_margin, exclude_plans=excluded)
+    two_fix_cells = aggregate_two_fix(runs, pictures, args.tie_margin, exclude_plans=excluded)
     catalog_plans, left_out = menu()
     plan_costs = {p.plan_id: {"cost": p.model.relative_time} for p in catalog_plans}
     upscaler = exporter.baseline(MODEL_CATALOG, "quick", 4)
@@ -963,12 +1190,456 @@ def command_table(args: argparse.Namespace) -> int:
         "lambda": {"quick": lam, "best": 0.0},
         "baselines": baselines,
         "cells": cells,
+        "two_fix_cells": two_fix_cells,
         "left_out": sorted(left_out, key=lambda e: e["model_id"]),
     }
     destination = args.output or out / TABLE_NAME
     destination.write_text(json.dumps(table, indent=1) + "\n", encoding="utf-8")
-    print(f"Wrote {len(cells)} cells to {destination}; lambda.quick {lam}")
+    print(
+        f"Wrote {len(cells)} cells ({len(two_fix_cells)} two-fix) to {destination}; lambda.quick {lam}"
+    )
     return 0
+
+
+# Whole-photo subset check (6.4) -----------------------------------------------------------
+
+
+def whole_run_key(row: dict[str, Any]) -> tuple:
+    return (row["picture"], row["quality"], int(row["size"]), row["plan"])
+
+
+def _picture_files(out: Path, picture_id: str) -> tuple[Path, Path]:
+    clean = out / "pictures" / f"{picture_id}.clean.png"
+    for ext in (".jpg", ".png"):
+        candidate = out / "pictures" / f"{picture_id}{ext}"
+        if candidate.is_file():
+            return candidate, clean
+    raise SystemExit(f"Picture files for {picture_id} not found under {out / 'pictures'}.")
+
+
+def _sample_pictures(rows: list[dict[str, Any]], limit: int | None) -> list[dict[str, Any]]:
+    ordered = sorted(
+        rows,
+        key=lambda r: (
+            r.get("recipe_name", ""),
+            stable_seed(r["picture"], "whole-subset"),
+            r["picture"],
+        ),
+    )
+    if limit is None or limit >= len(ordered):
+        return ordered
+    # Spread across recipes evenly.
+    step = len(ordered) / limit
+    return [ordered[int(i * step)] for i in range(limit)]
+
+
+def _sample_plans(plans: list[Plan], plan_filter: str | None, limit: int | None) -> list[Plan]:
+    if plan_filter:
+        wanted = {p.strip() for p in plan_filter.split(",") if p.strip()}
+        return [p for p in plans if p.plan_id in wanted]
+    if limit is None or limit >= len(plans):
+        return plans
+    by_fix: dict[str, list[Plan]] = {}
+    for plan in plans:
+        by_fix.setdefault(plan.fix, []).append(plan)
+    picked: list[Plan] = []
+    fix_lists = [by_fix[f] for f in sorted(by_fix)]
+    idx = 0
+    while len(picked) < limit and any(idx < len(lst) for lst in fix_lists):
+        for lst in fix_lists:
+            if idx < len(lst) and len(picked) < limit:
+                picked.append(lst[idx])
+        idx += 1
+    return picked
+
+
+def check_whole_photo_agreement(
+    crop_runs: list[dict[str, Any]],
+    whole_runs: list[dict[str, Any]],
+    *,
+    tie_margin: float = DEFAULT_TIE_MARGIN,
+    min_spearman: float = DEFAULT_WHOLE_MIN_SPEARMAN,
+) -> dict[str, Any]:
+    """Compare crop-based vs whole-photo plan rankings on the shared subset (6.4)."""
+    crop_bases: dict[tuple, dict[str, float]] = {}
+    for row in crop_runs:
+        if row["plan"] == BASELINE:
+            crop_bases[
+                (
+                    row["picture"],
+                    row["crop"]["x"],
+                    row["crop"]["y"],
+                    row["quality"],
+                    int(row["size"]),
+                )
+            ] = row["judges"]
+    whole_bases: dict[tuple, dict[str, float]] = {}
+    for row in whole_runs:
+        if row["plan"] == BASELINE:
+            whole_bases[(row["picture"], row["quality"], int(row["size"]))] = row["judges"]
+
+    whole_scores: dict[tuple[str, str, int, str], float] = {}
+    for row in whole_runs:
+        if row["plan"] == BASELINE:
+            continue
+        base = whole_bases.get((row["picture"], row["quality"], int(row["size"])))
+        if base is not None:
+            whole_scores[(row["picture"], row["quality"], int(row["size"]), row["plan"])] = (
+                score_of(row["judges"], base)
+            )
+
+    crop_per_pic: dict[tuple[str, str, int, str], list[float]] = {}
+    for row in crop_runs:
+        if row["plan"] == BASELINE:
+            continue
+        base = crop_bases.get(
+            (row["picture"], row["crop"]["x"], row["crop"]["y"], row["quality"], int(row["size"]))
+        )
+        if base is None:
+            continue
+        key = (row["picture"], row["quality"], int(row["size"]), row["plan"])
+        if key in whole_scores:
+            crop_per_pic.setdefault(key, []).append(score_of(row["judges"], base))
+
+    shared_keys = sorted(set(whole_scores) & set(crop_per_pic))
+    by_qs_plan: dict[tuple[str, int, str], list[tuple[float, float]]] = {}
+    for key in shared_keys:
+        _, quality, size, plan = key
+        by_qs_plan.setdefault((quality, size, plan), []).append(
+            (float(np.mean(crop_per_pic[key])), whole_scores[key])
+        )
+
+    by_qs: dict[tuple[str, int], dict[str, tuple[float, float]]] = {}
+    for (quality, size, plan), pairs in by_qs_plan.items():
+        crop_gain = float(np.mean([c for c, _ in pairs]))
+        whole_gain = float(np.mean([w for _, w in pairs]))
+        by_qs.setdefault((quality, size), {})[plan] = (crop_gain, whole_gain)
+
+    flips: list[dict[str, Any]] = []
+    excluded: set[str] = set()
+    by_group: list[dict[str, Any]] = []
+    pooled_crop: list[float] = []
+    pooled_whole: list[float] = []
+
+    for (quality, size), plan_map in sorted(by_qs.items()):
+        plan_names = sorted(plan_map)
+        c_vals = [plan_map[p][0] for p in plan_names]
+        w_vals = [plan_map[p][1] for p in plan_names]
+        pooled_crop.extend(c_vals)
+        pooled_whole.extend(w_vals)
+        rho = evaluation.spearman(c_vals, w_vals) if len(plan_names) >= 3 else None
+        group_flips = []
+        for i, pa in enumerate(plan_names):
+            ca, wa = plan_map[pa]
+            for pb in plan_names[i + 1 :]:
+                cb, wb = plan_map[pb]
+                if (ca - cb > tie_margin and wb - wa > tie_margin) or (
+                    cb - ca > tie_margin and wa - wb > tie_margin
+                ):
+                    flip = {
+                        "quality": quality,
+                        "size": size,
+                        "a": pa,
+                        "b": pb,
+                        "crop_diff": round(ca - cb, 4),
+                        "whole_diff": round(wa - wb, 4),
+                    }
+                    flips.append(flip)
+                    group_flips.append(flip)
+        # Identify plans causing ranking flips beyond tie_margin: iteratively drop the plan
+        # participating in the most flips (tie-breaking by largest |whole - crop| shift; if
+        # completely tied on degree and shift, drop all tied plans).
+        remaining_flips = list(group_flips)
+        while remaining_flips:
+            counts: dict[str, int] = {}
+            for f in remaining_flips:
+                counts[f["a"]] = counts.get(f["a"], 0) + 1
+                counts[f["b"]] = counts.get(f["b"], 0) + 1
+            max_deg = max(counts.values())
+            candidates = [p for p, deg in counts.items() if deg == max_deg]
+            shifts = {p: abs(plan_map[p][1] - plan_map[p][0]) for p in candidates}
+            max_shift = max(shifts.values())
+            worst = [p for p in candidates if abs(shifts[p] - max_shift) <= 1e-9]
+            excluded.update(worst)
+            worst_set = set(worst)
+            remaining_flips = [
+                f for f in remaining_flips if f["a"] not in worst_set and f["b"] not in worst_set
+            ]
+        by_group.append(
+            {
+                "quality": quality,
+                "size": size,
+                "plans": len(plan_names),
+                "spearman": None if (rho is None or math.isnan(rho)) else round(rho, 4),
+                "flips": group_flips,
+                "entries": [
+                    {
+                        "plan": p,
+                        "crop_gain": round(plan_map[p][0], 4),
+                        "whole_gain": round(plan_map[p][1], 4),
+                    }
+                    for p in plan_names
+                ],
+            }
+        )
+
+    overall_rho = evaluation.spearman(pooled_crop, pooled_whole) if len(pooled_crop) >= 3 else None
+    overall_ok = overall_rho is None or math.isnan(overall_rho) or overall_rho >= min_spearman
+    groups_ok = all(g["spearman"] is None or g["spearman"] >= min_spearman for g in by_group)
+    passed = bool(shared_keys) and not flips and overall_ok and groups_ok
+    return {
+        "pass": passed,
+        "compared_pictures": len({k[0] for k in shared_keys}),
+        "compared_entries": len(shared_keys),
+        "tie_margin": tie_margin,
+        "min_spearman": min_spearman,
+        "spearman": None
+        if (overall_rho is None or math.isnan(overall_rho))
+        else round(overall_rho, 4),
+        "flips": flips,
+        "excluded_plans": sorted(excluded),
+        "by_group": by_group,
+    }
+
+
+def command_whole(args: argparse.Namespace) -> int:
+    out: Path = args.out
+    crop_runs = read_log(out / LOG_NAME)
+    if not crop_runs:
+        raise SystemExit(f"{out / LOG_NAME} holds no crop runs.")
+    pictures_rows = read_log(out / PICTURES_NAME)
+    if not pictures_rows:
+        raise SystemExit(f"{out / PICTURES_NAME} holds no pictures.")
+    whole_log = out / WHOLE_LOG_NAME
+    repair_log(whole_log)
+    whole_runs = read_log(whole_log)
+
+    if not args.check_only:
+        sizes = [int(s) for s in args.sizes.split(",")]
+        qualities = args.qualities.split(",")
+        if not set(sizes) <= set(SIZES) or not set(qualities) <= set(QUALITIES):
+            raise SystemExit(f"Sizes are {SIZES}, qualities {QUALITIES}.")
+        plans, _ = _select_plans(args.only_fix, args.max_models)
+        plans = _sample_plans(plans, args.plans, args.max_plans)
+        if not plans:
+            raise SystemExit("No plans selected for whole-photo subset check.")
+        selected_pics = _sample_pictures(pictures_rows, args.max_pictures)
+        path_of = _path_resolver(args.models_dir, args.stand_in, out)
+        judge = make_judge(args.judges, args.device)
+        runner = WholeJobRunner(
+            device=args.device,
+            precision=args.precision,
+            verify_models=not args.stand_in,
+            scratch=out / "whole-scratch",
+        )
+        done = {whole_run_key(r) for r in whole_runs}
+        baselines = {
+            (q, s): exporter.baseline(MODEL_CATALOG, q, s) for q in qualities for s in sizes
+        }
+        for pic_row in selected_pics:
+            picture_id = pic_row["picture"]
+            pic_path, clean_path = _picture_files(out, picture_id)
+            with Image.open(clean_path) as image:
+                clean = np.asarray(image.convert("RGB"))
+            for quality in qualities:
+                for size in sizes:
+                    baseline = baselines[(quality, size)]
+                    scale_factor = SCENE_FACTOR / size
+                    reference = reduce(clean, scale_factor)
+                    base_path = path_of(baseline) if baseline is not None else ""
+                    base_stages = (
+                        [upscale_stage(baseline, base_path)] if baseline is not None else []
+                    )
+                    entries: list[tuple[str, list[dict[str, Any]], Plan | None]] = [
+                        (BASELINE, base_stages, None)
+                    ]
+                    for plan in plans:
+                        entries.append(
+                            (
+                                plan.plan_id,
+                                [fix_stage(plan, path_of(plan.model)), *base_stages],
+                                plan,
+                            )
+                        )
+                    for name, stages, plan in entries:
+                        row = {
+                            "picture": picture_id,
+                            "quality": quality,
+                            "size": size,
+                            "plan": name,
+                        }
+                        if whole_run_key(row) in done:
+                            continue
+                        started = time.monotonic()
+                        output = runner.run(pic_path, stages, base_path, size)
+                        if output.shape != reference.shape:
+                            raise RuntimeError(
+                                f"{name}: whole output {output.shape} against reference {reference.shape}"
+                            )
+                        row.update(
+                            {
+                                "fix": plan.fix if plan else "",
+                                "model_id": plan.model.model_id
+                                if plan
+                                else (baseline.model_id if baseline else ""),
+                                "strength": plan.strength if plan else 1.0,
+                                "baseline": (baseline.model_id if baseline else ""),
+                                "recipe": pic_row.get("recipe_name", ""),
+                                "judges": judge(reference, output),
+                                "seconds": round(time.monotonic() - started, 3),
+                            }
+                        )
+                        append(whole_log, row)
+                        done.add(whole_run_key(row))
+        whole_runs = read_log(whole_log)
+
+    result = check_whole_photo_agreement(
+        crop_runs,
+        whole_runs,
+        tie_margin=args.tolerance,
+        min_spearman=args.min_spearman,
+    )
+    text = json.dumps(result, indent=1) + "\n"
+    print(text, end="")
+    if args.report:
+        args.report.write_text(text, encoding="utf-8")
+    return 0 if result["pass"] else 1
+
+
+# ROCm / CUDA ranking-agreement gate (6.4) -------------------------------------------------
+
+
+def _table_cell_map(table: dict[str, Any], *, include_two_fix: bool) -> dict[tuple, dict[str, Any]]:
+    mapped: dict[tuple, dict[str, Any]] = {}
+    for cell in table.get("cells", []):
+        plan = exporter.plan_id(cell["fix"], cell["model_id"], cell["strength"])
+        key = (
+            "single",
+            cell["quality"],
+            int(cell["size"]),
+            plan,
+            cell["noise"],
+            cell["jpeg"],
+        )
+        mapped[key] = cell
+    if include_two_fix:
+        for cell in table.get("two_fix_cells", []):
+            key = (
+                "two_fix",
+                cell["quality"],
+                int(cell["size"]),
+                cell["plan"],
+                cell["noise"],
+                cell["jpeg"],
+            )
+            mapped[key] = cell
+    return mapped
+
+
+def check_backend_agreement(
+    table_a: dict[str, Any],
+    table_b: dict[str, Any],
+    *,
+    min_spearman: float = DEFAULT_MIN_BACKEND_SPEARMAN,
+    tie_margin: float | None = None,
+    include_two_fix: bool = False,
+) -> dict[str, Any]:
+    """Gate mixing ROCm/CUDA search logs by rank correlation and pairwise agreement (6.4)."""
+    margin = (
+        tie_margin
+        if tie_margin is not None
+        else float(
+            max(
+                table_a.get("score", {}).get("tie_margin", DEFAULT_TIE_MARGIN),
+                table_b.get("score", {}).get("tie_margin", DEFAULT_TIE_MARGIN),
+            )
+        )
+    )
+    cells_a = _table_cell_map(table_a, include_two_fix=include_two_fix)
+    cells_b = _table_cell_map(table_b, include_two_fix=include_two_fix)
+    matched_keys = sorted(set(cells_a) & set(cells_b))
+
+    gains_a = [float(cells_a[k]["gain"]) for k in matched_keys]
+    gains_b = [float(cells_b[k]["gain"]) for k in matched_keys]
+    rho = evaluation.spearman(gains_a, gains_b) if len(matched_keys) >= 3 else float("nan")
+    max_diff = (
+        max(abs(a - b) for a, b in zip(gains_a, gains_b, strict=True)) if matched_keys else None
+    )
+
+    by_bin: dict[tuple, list[tuple[str, float, float]]] = {}
+    by_qs: dict[tuple[str, int], list[tuple[float, float]]] = {}
+    for key, ga, gb in zip(matched_keys, gains_a, gains_b, strict=True):
+        kind, quality, size, plan, noise, jpeg = key
+        by_bin.setdefault((kind, quality, size, noise, jpeg), []).append((plan, ga, gb))
+        by_qs.setdefault((quality, size), []).append((ga, gb))
+
+    flips: list[dict[str, Any]] = []
+    for (kind, quality, size, noise, jpeg), entries in sorted(by_bin.items()):
+        for i, (pa, ga1, gb1) in enumerate(entries):
+            for pb, ga2, gb2 in entries[i + 1 :]:
+                if (ga1 - ga2 > margin and gb2 - gb1 > margin) or (
+                    ga2 - ga1 > margin and gb1 - gb2 > margin
+                ):
+                    flips.append(
+                        {
+                            "kind": kind,
+                            "quality": quality,
+                            "size": size,
+                            "noise": noise,
+                            "jpeg": jpeg,
+                            "a": pa,
+                            "b": pb,
+                            "diff_a": round(ga1 - ga2, 4),
+                            "diff_b": round(gb1 - gb2, 4),
+                        }
+                    )
+
+    by_group = []
+    for (quality, size), pairs in sorted(by_qs.items()):
+        qs_rho = (
+            evaluation.spearman([a for a, _ in pairs], [b for _, b in pairs])
+            if len(pairs) >= 3
+            else float("nan")
+        )
+        by_group.append(
+            {
+                "quality": quality,
+                "size": size,
+                "matched_cells": len(pairs),
+                "spearman": None if math.isnan(qs_rho) else round(qs_rho, 4),
+            }
+        )
+
+    passed = len(matched_keys) >= 3 and not math.isnan(rho) and rho >= min_spearman and not flips
+    return {
+        "pass": bool(passed),
+        "matched_cells": len(matched_keys),
+        "only_in_a": len(cells_a) - len(matched_keys),
+        "only_in_b": len(cells_b) - len(matched_keys),
+        "min_spearman": min_spearman,
+        "tie_margin": margin,
+        "spearman": None if math.isnan(rho) else round(rho, 4),
+        "max_abs_gain_diff": None if max_diff is None else round(max_diff, 4),
+        "flips": flips,
+        "by_group": by_group,
+    }
+
+
+def command_backend_gate(args: argparse.Namespace) -> int:
+    table_a = json.loads(args.table_a.read_text(encoding="utf-8"))
+    table_b = json.loads(args.table_b.read_text(encoding="utf-8"))
+    result = check_backend_agreement(
+        table_a,
+        table_b,
+        min_spearman=args.min_spearman,
+        tie_margin=args.tie_margin,
+        include_two_fix=args.include_two_fix,
+    )
+    text = json.dumps(result, indent=1) + "\n"
+    print(text, end="")
+    if args.report:
+        args.report.write_text(text, encoding="utf-8")
+    return 0 if result["pass"] else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -991,6 +1662,12 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--crops", type=int, default=1, help="squares per degraded picture")
     run.add_argument("--crop", type=int, default=CROP)
     run.add_argument("--scene-max", type=int, default=1024)
+    run.add_argument(
+        "--two-fix-fraction",
+        type=float,
+        default=DEFAULT_TWO_FIX_FRACTION,
+        help="share of crops on which two-fix plans also run (6.1: default 0.25)",
+    )
     run.add_argument("--device", default="cpu")
     run.add_argument("--precision", default="fp32")
     run.add_argument("--threads", type=int, default=2)
@@ -1000,6 +1677,7 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--diag-sha256")
     run.add_argument("--diag-calibration")
     run.set_defaults(handler=command_run)
+
     table = sub.add_parser("table", help="score the log and write the search table")
     table.add_argument("--out", type=Path, required=True)
     table.add_argument("--output", type=Path)
@@ -1011,7 +1689,47 @@ def main(argv: list[str] | None = None) -> int:
     table.add_argument("--localsr-tag", default="")
     table.add_argument("--train-commit", default="")
     table.add_argument("--source")
+    table.add_argument("--exclude-plans", help="comma-separated plan ids to omit from cells")
+    table.add_argument("--whole-report", type=Path, help="omit excluded_plans from whole check")
     table.set_defaults(handler=command_table)
+
+    whole = sub.add_parser("whole", help="rerun a sample of plans on whole photos and gate (6.4)")
+    whole.add_argument("--out", type=Path, required=True)
+    whole.add_argument("--models-dir", type=Path)
+    whole.add_argument("--stand-in", action="store_true")
+    whole.add_argument("--qualities", default="quick,best")
+    whole.add_argument("--sizes", default="1,2,4")
+    whole.add_argument("--only-fix")
+    whole.add_argument("--max-models", type=int)
+    whole.add_argument("--plans", help="comma-separated plan ids to rerun")
+    whole.add_argument("--max-plans", type=int, help="sample at most N plans")
+    whole.add_argument("--max-pictures", type=int, help="sample at most N pictures")
+    whole.add_argument("--device", default="cpu")
+    whole.add_argument("--precision", default="fp32")
+    whole.add_argument("--judges", default="deep", choices=sorted(JUDGE_SETS))
+    whole.add_argument("--tolerance", type=float, default=DEFAULT_TIE_MARGIN)
+    whole.add_argument("--min-spearman", type=float, default=DEFAULT_WHOLE_MIN_SPEARMAN)
+    whole.add_argument(
+        "--check-only", action="store_true", help="only score existing whole-runs.jsonl"
+    )
+    whole.add_argument("--report", type=Path)
+    whole.set_defaults(handler=command_whole)
+
+    blind = sub.add_parser("blind-check", help="check the score against owner 2AFC picks (6.4)")
+    blind_score.add_arguments(blind)
+    blind.set_defaults(handler=blind_score.run_from_args)
+
+    gate = sub.add_parser(
+        "backend-gate", help="compare two runs' search tables (ROCm vs CUDA, 6.4)"
+    )
+    gate.add_argument("table_a", type=Path)
+    gate.add_argument("table_b", type=Path)
+    gate.add_argument("--min-spearman", type=float, default=DEFAULT_MIN_BACKEND_SPEARMAN)
+    gate.add_argument("--tie-margin", type=float)
+    gate.add_argument("--include-two-fix", action="store_true")
+    gate.add_argument("--report", type=Path)
+    gate.set_defaults(handler=command_backend_gate)
+
     args = parser.parse_args(argv)
     return args.handler(args)
 
