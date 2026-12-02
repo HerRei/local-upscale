@@ -3851,6 +3851,172 @@ fn snapshot_size_with_50_media_items_does_not_grow_with_preview_bytes() {
 }
 
 #[test]
+fn snapshot_size_with_region_crops_does_not_grow_with_png_bytes() {
+    use base64::Engine;
+    let _ = crate::gpu_notice::engine_recommendation();
+
+    let build_snapshot_size = |raw_bytes: usize| -> usize {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_root = std::fs::canonicalize(dir.path()).unwrap();
+        let state =
+            Arc::new(AppState::from_paths(crate::paths::AppPaths::under(&dir_root)).unwrap());
+        let src = dir_root.join("photo.png");
+        let out = dir_root.join("out.png");
+        std::fs::write(&src, b"photo").unwrap();
+        std::fs::write(&out, b"out").unwrap();
+        {
+            let db = lock(&state.database).unwrap();
+            db.insert_media("m1", src.to_str().unwrap(), "photo.png", "image")
+                .unwrap();
+            db.update_media_probe(
+                src.to_str().unwrap(),
+                "image",
+                1600,
+                1200,
+                1,
+                0.0,
+                0.0,
+                "asset://localhost/thumb.jpg",
+                "",
+                "",
+                false,
+                "",
+            )
+            .unwrap();
+            db.insert_job("j1", "m1", "{}").unwrap();
+            db.finish_job("j1", "completed", out.to_str().unwrap(), "")
+                .unwrap();
+        }
+        let region = crate::compare::Region {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 100,
+            target_width: 200,
+            target_height: 200,
+        };
+        let mut payload = vec![0u8; raw_bytes];
+        payload[0..4].copy_from_slice(b"\x89PNG");
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&payload);
+
+        let (pair_requests, compare_requests) = {
+            let db = lock(&state.database).unwrap();
+            let mut runtime = lock(&state.runtime).unwrap();
+            runtime.comparison_pair = crate::types::ComparisonPair {
+                media_id: "m1".into(),
+                generation: 1,
+                showing: crate::types::ComparisonSlot {
+                    target_id: "j1".into(),
+                    output_path: out.to_string_lossy().into_owned(),
+                    preview_data_url: "asset://localhost/showing.jpg".into(),
+                    width: 1600,
+                    height: 1200,
+                    preview_width: 800,
+                    preview_height: 600,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let crate::types::RuntimeStatus {
+                comparison_pair,
+                preview_original,
+                last_steps,
+                ..
+            } = &mut *runtime;
+            let pair_requests = crate::compare::plan_pair_regions(
+                &db,
+                last_steps.as_ref(),
+                comparison_pair,
+                preview_original,
+                "m1",
+                1,
+                &crate::compare::PairRegions {
+                    original: Some(region),
+                    showing: Some(region),
+                    against: None,
+                },
+            )
+            .unwrap();
+
+            let preview_reqs = crate::compare::plan(
+                &db,
+                &mut runtime.compare,
+                &[crate::compare::ComparePick::Original {
+                    media_id: "m1".into(),
+                }],
+            )
+            .unwrap();
+            let mut preview_ans = preview_reqs[0]["data"].clone();
+            preview_ans["jpeg_base64"] =
+                json!(base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8slot"));
+            preview_ans["width"] = json!(1600);
+            preview_ans["height"] = json!(1200);
+            crate::compare::apply(
+                &db,
+                &mut runtime.compare,
+                &state.paths.preview_root,
+                &preview_ans,
+                false,
+            )
+            .unwrap();
+            let compare_requests =
+                crate::compare::plan_regions(&db, &mut runtime.compare, &[Some(region)]).unwrap();
+            (pair_requests, compare_requests)
+        };
+
+        for mut req in pair_requests.into_iter().chain(compare_requests) {
+            req["data"]["png_base64"] = json!(encoded);
+            apply_worker_envelope(&state, &envelope("region_ready", req["data"].clone())).unwrap();
+        }
+
+        let snapshot = state.snapshot().unwrap();
+        let urls = [
+            snapshot
+                .runtime
+                .preview_original
+                .region
+                .as_ref()
+                .unwrap()
+                .data_url
+                .as_str(),
+            snapshot
+                .runtime
+                .comparison_pair
+                .showing
+                .region
+                .as_ref()
+                .unwrap()
+                .data_url
+                .as_str(),
+            snapshot.runtime.compare.slots[0]
+                .region
+                .as_ref()
+                .unwrap()
+                .data_url
+                .as_str(),
+        ];
+        for url in urls {
+            assert!(
+                !url.starts_with("data:"),
+                "expected file-backed region URL, got {}",
+                &url[..url.len().min(32)]
+            );
+            let path = crate::preview_cache::confined_preview_path(&state.paths.preview_root, url)
+                .expect("region URL must resolve inside preview_root");
+            assert_eq!(std::fs::read(path).unwrap(), payload);
+        }
+        serde_json::to_vec(&snapshot).unwrap().len()
+    };
+
+    let small_size = build_snapshot_size(64);
+    let large_size = build_snapshot_size(32 * 1024);
+    assert_eq!(
+        small_size, large_size,
+        "snapshot size must not grow with region PNG byte size"
+    );
+}
+
+#[test]
 fn media_info_stores_the_field_order() {
     let dir = tempfile::tempdir().unwrap();
     let state = Arc::new(AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap());

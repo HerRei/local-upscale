@@ -128,6 +128,12 @@ pub fn release_locked(
             let pair = std::mem::take(&mut runtime.comparison_pair);
             stale.push(pair.showing.preview_data_url);
             stale.push(pair.against.preview_data_url);
+            if let Some(region) = pair.showing.region {
+                stale.push(region.data_url);
+            }
+            if let Some(region) = pair.against.region {
+                stale.push(region.data_url);
+            }
         }
     }
     if running {

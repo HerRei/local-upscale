@@ -2224,30 +2224,47 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             crate::autopilot::apply_message(state, envelope)?;
         }
         "region_ready" | "region_failed" => {
-            let database = lock(&state.database)?;
-            let mut runtime = lock(&state.runtime)?;
-            let failed = envelope.message_type == "region_failed";
-            match data["slot"].as_str() {
-                Some("original" | "showing" | "against") => {
-                    let crate::types::RuntimeStatus {
-                        comparison_pair,
-                        preview_original,
-                        last_steps,
-                        ..
-                    } = &mut *runtime;
-                    crate::compare::apply_pair_region(
-                        &database,
-                        last_steps.as_ref(),
-                        comparison_pair,
-                        preview_original,
-                        data,
-                        failed,
-                    )?;
+            let stale = {
+                let database = lock(&state.database)?;
+                let mut runtime = lock(&state.runtime)?;
+                let failed = envelope.message_type == "region_failed";
+                match data["slot"].as_str() {
+                    Some("original" | "showing" | "against") => {
+                        let before = crate::compare::pair_region_urls(
+                            &runtime.comparison_pair,
+                            &runtime.preview_original,
+                        );
+                        let crate::types::RuntimeStatus {
+                            comparison_pair,
+                            preview_original,
+                            last_steps,
+                            ..
+                        } = &mut *runtime;
+                        crate::compare::apply_pair_region(
+                            &database,
+                            last_steps.as_ref(),
+                            comparison_pair,
+                            preview_original,
+                            &state.paths.preview_root,
+                            data,
+                            failed,
+                        )?;
+                        before
+                    }
+                    _ => {
+                        let before = crate::compare::compare_region_urls(&runtime.compare);
+                        crate::compare::apply_region(
+                            &database,
+                            &mut runtime.compare,
+                            &state.paths.preview_root,
+                            data,
+                            failed,
+                        )?;
+                        before
+                    }
                 }
-                _ => {
-                    crate::compare::apply_region(&database, &mut runtime.compare, data, failed)?;
-                }
-            }
+            };
+            cleanup_stale_previews(state, stale)?;
         }
         "preview_ready" => {
             let path = string(data, "image_path");

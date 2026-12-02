@@ -145,7 +145,8 @@ pub(crate) fn confined_preview_path(preview_root: &Path, url: &str) -> Option<Pa
 }
 
 pub(crate) fn runtime_preview_urls(runtime: &RuntimeStatus) -> Vec<&str> {
-    let mut urls = Vec::with_capacity(4 + runtime.compare.slots.len() + runtime.job_steps.len());
+    let mut urls =
+        Vec::with_capacity(8 + runtime.compare.slots.len() * 2 + runtime.job_steps.len());
     if let Some(patches) = &runtime.patches {
         for patch in [&patches.a, &patches.b] {
             urls.extend(patch.steps.iter().map(|step| step.url.as_str()));
@@ -155,8 +156,20 @@ pub(crate) fn runtime_preview_urls(runtime: &RuntimeStatus) -> Vec<&str> {
     urls.push(runtime.comparison_preview_data_url.as_str());
     urls.push(runtime.comparison_pair.showing.preview_data_url.as_str());
     urls.push(runtime.comparison_pair.against.preview_data_url.as_str());
+    if let Some(region) = &runtime.preview_original.region {
+        urls.push(region.data_url.as_str());
+    }
+    if let Some(region) = &runtime.comparison_pair.showing.region {
+        urls.push(region.data_url.as_str());
+    }
+    if let Some(region) = &runtime.comparison_pair.against.region {
+        urls.push(region.data_url.as_str());
+    }
     for slot in &runtime.compare.slots {
         urls.push(slot.preview_data_url.as_str());
+        if let Some(region) = &slot.region {
+            urls.push(region.data_url.as_str());
+        }
     }
     for step in &runtime.job_steps {
         urls.push(step.preview_url.as_str());
@@ -277,11 +290,24 @@ pub(crate) fn prune_missing_references(state: &AppState) -> AppResult<()> {
             }
         }
     }
+    let clear_region_if_missing = |region: &mut Option<crate::compare::RegionResult>| {
+        if region
+            .as_ref()
+            .and_then(|r| confined_preview_path(preview_root, &r.data_url))
+            .is_some_and(|path| !path.is_file())
+        {
+            *region = None;
+        }
+    };
+    clear_region_if_missing(&mut runtime.preview_original.region);
+    clear_region_if_missing(&mut runtime.comparison_pair.showing.region);
+    clear_region_if_missing(&mut runtime.comparison_pair.against.region);
     for slot in &mut runtime.compare.slots {
         if clear_if_missing(&mut slot.preview_data_url) {
             slot.status = crate::compare::CompareStatus::Error;
             slot.error = "Preview cache was cleared.".into();
         }
+        clear_region_if_missing(&mut slot.region);
     }
     Ok(())
 }
@@ -537,5 +563,113 @@ mod tests {
         assert_eq!(released, vec![step_url.clone()]);
         remove_if_unreferenced(&preview_root, &db, Some(&runtime), &[&step_url]).unwrap();
         assert!(!confined_preview_path(&preview_root, &step_url).is_some_and(|p| p.is_file()));
+    }
+
+    #[test]
+    fn active_region_crops_survive_sweep_and_missing_ones_are_pruned() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_root = fs::canonicalize(dir.path()).unwrap();
+        let state = AppState::from_paths(crate::paths::AppPaths::under(&dir_root)).unwrap();
+        let preview_root = &state.paths.preview_root;
+        let photo = dir_root.join("photo.png");
+        fs::write(&photo, b"photo").unwrap();
+        {
+            let db = lock(&state.database).unwrap();
+            db.insert_media("m1", photo.to_str().unwrap(), "photo.png", "image")
+                .unwrap();
+        }
+        let orig_url = save_png_base64(
+            preview_root,
+            &base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-orig"),
+        )
+        .unwrap();
+        let show_url = save_png_base64(
+            preview_root,
+            &base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-show"),
+        )
+        .unwrap();
+        let orphan_url = save_png_base64(
+            preview_root,
+            &base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-orphan"),
+        )
+        .unwrap();
+
+        let bounds = crate::compare::Region {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 10,
+            target_width: 20,
+            target_height: 20,
+        };
+        let slot_url = {
+            let db = lock(&state.database).unwrap();
+            let mut runtime = lock(&state.runtime).unwrap();
+            runtime.preview_original.region = Some(crate::compare::RegionResult {
+                bounds,
+                data_url: orig_url.clone(),
+            });
+            runtime.comparison_pair.showing.region = Some(crate::compare::RegionResult {
+                bounds,
+                data_url: show_url.clone(),
+            });
+            let preview_reqs = crate::compare::plan(
+                &db,
+                &mut runtime.compare,
+                &[crate::compare::ComparePick::Original {
+                    media_id: "m1".into(),
+                }],
+            )
+            .unwrap();
+            let mut preview_ans = preview_reqs[0]["data"].clone();
+            preview_ans["jpeg_base64"] = serde_json::json!(
+                base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8slot")
+            );
+            preview_ans["width"] = serde_json::json!(100);
+            preview_ans["height"] = serde_json::json!(100);
+            crate::compare::apply(&db, &mut runtime.compare, preview_root, &preview_ans, false)
+                .unwrap();
+            let region_reqs =
+                crate::compare::plan_regions(&db, &mut runtime.compare, &[Some(bounds)]).unwrap();
+            let mut region_ans = region_reqs[0]["data"].clone();
+            region_ans["png_base64"] = serde_json::json!(
+                base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-slot")
+            );
+            crate::compare::apply_region(
+                &db,
+                &mut runtime.compare,
+                preview_root,
+                &region_ans,
+                false,
+            )
+            .unwrap();
+            runtime.compare.slots[0]
+                .region
+                .as_ref()
+                .unwrap()
+                .data_url
+                .clone()
+        };
+
+        {
+            let db = lock(&state.database).unwrap();
+            let runtime = lock(&state.runtime).unwrap();
+            assert_eq!(
+                sweep_unreferenced(preview_root, &db, Some(&runtime)).unwrap(),
+                1
+            );
+        }
+        assert!(confined_preview_path(preview_root, &orig_url).is_some_and(|p| p.is_file()));
+        assert!(confined_preview_path(preview_root, &show_url).is_some_and(|p| p.is_file()));
+        assert!(confined_preview_path(preview_root, &slot_url).is_some_and(|p| p.is_file()));
+        assert!(!confined_preview_path(preview_root, &orphan_url).is_some_and(|p| p.is_file()));
+
+        // Deleting one region crop file on disk causes prune_missing_references to clear it.
+        fs::remove_file(confined_preview_path(preview_root, &orig_url).unwrap()).unwrap();
+        prune_missing_references(&state).unwrap();
+        let runtime = lock(&state.runtime).unwrap();
+        assert!(runtime.preview_original.region.is_none());
+        assert!(runtime.comparison_pair.showing.region.is_some());
+        assert!(runtime.compare.slots[0].region.is_some());
     }
 }

@@ -308,10 +308,12 @@ impl AppState {
         let model_root = effective_model_root(&self.paths, &settings);
         let model_directory_missing =
             !settings.model_directory.trim().is_empty() && !model_root.is_dir();
+        let (edit_models, edit_addons, edit_step_models) =
+            crate::editing::setup_entries_in(&model_root)?;
         let edit = crate::editing::EditSetup {
-            models: crate::editing::catalog_in(&model_root)?,
-            addons: crate::editing::addons_in(&model_root)?,
-            step_models: crate::editing::step_models_in(&model_root)?,
+            models: edit_models,
+            addons: edit_addons,
+            step_models: edit_step_models,
             runtime_path: lock(&self.edit_runtime)?.clone(),
             custom_model: crate::editing::custom_edit_model(&settings.custom_edit_model),
         };
@@ -740,5 +742,591 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = AppState::from_paths(AppPaths::under(directory.path())).unwrap();
         assert_eq!(state.snapshot().unwrap().runtime.cancel_grace_seconds, 8);
+    }
+
+    fn median_ms(samples: &[f64]) -> (f64, f64, f64) {
+        let mut sorted = samples.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let mid = sorted.len() / 2;
+        let median = if sorted.len() % 2 == 1 {
+            sorted[mid]
+        } else {
+            (sorted[mid - 1] + sorted[mid]) / 2.0
+        };
+        (median, sorted[0], sorted[sorted.len() - 1])
+    }
+
+    fn realistic_png_bytes(width: u32, height: u32) -> Vec<u8> {
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        // Deterministic pseudo-random textured RGB pixels so PNG compression yields
+        // realistic photographic crop sizes (~500-900 KB for 640x480).
+        let stride = 1 + (width as usize) * 3;
+        let mut raw = Vec::with_capacity(stride * (height as usize));
+        let mut s: u64 = 0x9e37_79b9_7f4a_7c15;
+        for y in 0..height {
+            raw.push(0); // filter type 0
+            for x in 0..width {
+                s = s
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let base = ((x.wrapping_mul(3) ^ y.wrapping_mul(5)) & 0xff) as u8;
+                let n1 = (s >> 56) as u8 & 0x3f;
+                let n2 = (s >> 48) as u8 & 0x3f;
+                let n3 = (s >> 40) as u8 & 0x3f;
+                raw.push(base.wrapping_add(n1));
+                raw.push(base.wrapping_add(n2));
+                raw.push(base.wrapping_add(n3));
+            }
+        }
+        let mut compressed = ZlibEncoder::new(Vec::new(), Compression::default());
+        compressed.write_all(&raw).unwrap();
+        let compressed = compressed.finish().unwrap();
+
+        fn crc32(tag: &[u8; 4], data: &[u8]) -> u32 {
+            let mut crc = 0xffff_ffffu32;
+            for &b in tag.iter().chain(data.iter()) {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xedb8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        fn chunk(out: &mut Vec<u8>, tag: &[u8; 4], data: &[u8]) {
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(data);
+            out.extend_from_slice(&crc32(tag, data).to_be_bytes());
+        }
+        let mut header = Vec::with_capacity(13);
+        header.extend_from_slice(&width.to_be_bytes());
+        header.extend_from_slice(&height.to_be_bytes());
+        header.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        chunk(&mut png, b"IHDR", &header);
+        chunk(&mut png, b"IDAT", &compressed);
+        chunk(&mut png, b"IEND", &[]);
+        png
+    }
+
+    fn setup_benchmark_state() -> (tempfile::TempDir, AppState, Vec<u8>) {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_root = std::fs::canonicalize(dir.path()).unwrap();
+        let paths = AppPaths::under(&dir_root);
+        std::fs::create_dir_all(&paths.model_root).unwrap();
+        std::fs::create_dir_all(&paths.preview_root).unwrap();
+
+        // Install a 4,411-file engine (matches the bundled engine size in REPORT.md).
+        let engine_id = "cpu";
+        let engine_dir = paths
+            .next_root
+            .join("engines")
+            .join(engine_id)
+            .join("engine");
+        std::fs::create_dir_all(&engine_dir).unwrap();
+        std::fs::write(
+            engine_dir.join(crate::updates::worker_executable_name()),
+            b"#!/bin/sh\n",
+        )
+        .unwrap();
+        for pkg in 0..22 {
+            let pkg_dir = engine_dir.join("lib").join(format!("pkg_{pkg:02}"));
+            std::fs::create_dir_all(&pkg_dir).unwrap();
+            let count = if pkg < 21 { 200 } else { 210 };
+            for file in 0..count {
+                std::fs::write(pkg_dir.join(format!("mod_{file:03}.py")), b"x = 1\n").unwrap();
+            }
+        }
+        let files = crate::updates::test_engine_files(&paths.next_root, engine_id);
+        assert_eq!(files.len(), 4411);
+        crate::updates::write_engine_meta(
+            &paths.next_root,
+            &crate::updates::EngineMeta {
+                id: engine_id.into(),
+                backend: "cpu".into(),
+                os: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+                protocol_version: PROTOCOL_VERSION,
+                handshake_passed: true,
+                verified_install: true,
+                version: String::new(),
+                files,
+            },
+        )
+        .unwrap();
+        crate::engine_files::test_signing::write_list_for_installed(&paths.next_root, engine_id);
+        std::fs::write(paths.next_root.join("active-engine.txt"), engine_id).unwrap();
+
+        let state = AppState::from_paths(paths).unwrap();
+        *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+            protocol_version: PROTOCOL_VERSION,
+            minimum_protocol_version: PROTOCOL_VERSION,
+            engine_id: engine_id.into(),
+            engine_version: APP_VERSION.into(),
+            features: vec![
+                "image_multi_fix".into(),
+                "compare_regions".into(),
+                "preview_regions".into(),
+                "patch_preview".into(),
+            ],
+            model_formats: vec!["pth".into(), "safetensors".into()],
+            video_engines: vec![],
+        });
+
+        let sample_photo = dir_root.join("photo_00.png");
+        let sample_out = dir_root.join("out_00.png");
+        std::fs::write(&sample_photo, b"photo").unwrap();
+        std::fs::write(&sample_out, b"out").unwrap();
+        let preview_url = crate::preview_cache::save_jpeg_bytes(
+            &state.paths.preview_root,
+            b"\xff\xd8\xff\xe0preview",
+        )
+        .unwrap();
+
+        {
+            let db = lock(&state.database).unwrap();
+            for i in 0..50 {
+                let id = format!("m{i:02}");
+                let (path, kind) = if i == 0 {
+                    (sample_photo.to_string_lossy().into_owned(), "image")
+                } else if i < 40 {
+                    (format!("/photos/item_{i:02}.png"), "image")
+                } else {
+                    (format!("/videos/clip_{i:02}.mp4"), "video")
+                };
+                db.insert_media(&id, &path, &format!("item_{i:02}"), kind)
+                    .unwrap();
+                db.update_media_probe(
+                    &path,
+                    kind,
+                    4000,
+                    3000,
+                    if kind == "video" { 120 } else { 1 },
+                    if kind == "video" { 30.0 } else { 0.0 },
+                    if kind == "video" { 4.0 } else { 0.0 },
+                    &preview_url,
+                    "",
+                    "",
+                    kind == "video",
+                    "",
+                )
+                .unwrap();
+            }
+            db.select_media("m00").unwrap();
+
+            let photo_req = serde_json::json!({
+                "type": "image_job_request",
+                "data": {
+                    "model_path": "/models/spanx4.pth",
+                    "output_scale": 4,
+                    "tile_size": 256,
+                    "stages": [{"kind": "upscale", "model_id": "span_x4"}]
+                }
+            })
+            .to_string();
+            let video_req = serde_json::json!({
+                "type": "video_job_request",
+                "data": {
+                    "model_path": "/models/realbasicvsr.pth",
+                    "model_kind": "realbasicvsr",
+                    "output_scale": 2,
+                    "tile_size": 256
+                }
+            })
+            .to_string();
+            for j in 0..250 {
+                let job_id = format!("job_{j:03}");
+                let media_id = format!("m{:02}", j % 50);
+                let req = if j % 50 >= 40 { &video_req } else { &photo_req };
+                db.insert_job(&job_id, &media_id, req).unwrap();
+                if j < 240 {
+                    let out = if j == 0 {
+                        sample_out.to_string_lossy().into_owned()
+                    } else {
+                        format!("/outputs/out_{j:03}.png")
+                    };
+                    db.finish_job(&job_id, "completed", &out, "").unwrap();
+                }
+            }
+        }
+
+        let png = realistic_png_bytes(640, 480);
+        (dir, state, png)
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_get_snapshot_baseline() {
+        use base64::Engine;
+        let (_dir, state, png) = setup_benchmark_state();
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        println!(
+            "fixture: 50 media, 250 jobs, 4411-file installed engine, crop PNG {} bytes (b64 {} bytes)",
+            png.len(),
+            png_b64.len()
+        );
+
+        let initial = state.snapshot().unwrap();
+        assert!(initial.jobs.len() >= 200, "got {} jobs", initial.jobs.len());
+        assert!(
+            initial
+                .engines
+                .installed
+                .iter()
+                .any(|e| !e.bundled && e.active && !e.needs_reinstall),
+            "expected verified active installed engine, got {:?}",
+            initial.engines.installed
+        );
+
+        let measure = |label: &str| {
+            for _ in 0..2 {
+                let snap = state.snapshot().unwrap();
+                let _ = serde_json::to_vec(&snap).unwrap();
+            }
+            let mut snap_ms = Vec::with_capacity(9);
+            let mut json_ms = Vec::with_capacity(9);
+            let mut total_ms = Vec::with_capacity(9);
+            let mut json_bytes = 0usize;
+            for _ in 0..9 {
+                let t0 = std::time::Instant::now();
+                let snap = state.snapshot().unwrap();
+                let t1 = std::time::Instant::now();
+                let bytes = serde_json::to_vec(&snap).unwrap();
+                let t2 = std::time::Instant::now();
+                json_bytes = bytes.len();
+                snap_ms.push((t1 - t0).as_secs_f64() * 1000.0);
+                json_ms.push((t2 - t1).as_secs_f64() * 1000.0);
+                total_ms.push((t2 - t0).as_secs_f64() * 1000.0);
+            }
+            let (sm, smin, smax) = median_ms(&snap_ms);
+            let (jm, jmin, jmax) = median_ms(&json_ms);
+            let (tm, tmin, tmax) = median_ms(&total_ms);
+            println!(
+                "{label}: snapshot={sm:.2} ms ({smin:.2}-{smax:.2}), json={jm:.2} ms ({jmin:.2}-{jmax:.2}), total={tm:.2} ms ({tmin:.2}-{tmax:.2}), json_bytes={json_bytes}"
+            );
+        };
+
+        // 1) No regions
+        measure("baseline_no_regions");
+
+        // Breakdown of state.snapshot() components (no regions)
+        let mut db_ms = Vec::with_capacity(9);
+        let mut edit_ms = Vec::with_capacity(9);
+        let mut eng_ms = Vec::with_capacity(9);
+        let model_root = state.model_root();
+        let config = crate::updates::UpdateConfig::load();
+        let rec = crate::gpu_notice::engine_recommendation_now().clone();
+        for _ in 0..2 {
+            let db = lock(&state.database).unwrap();
+            let _ = (db.list_media().unwrap(), db.list_jobs().unwrap());
+            drop(db);
+            let _ = (
+                crate::editing::catalog_in(&model_root).unwrap(),
+                crate::editing::addons_in(&model_root).unwrap(),
+                crate::editing::step_models_in(&model_root).unwrap(),
+            );
+            let _ = crate::engine_manager::snapshot_for(&state, &config, rec.clone());
+        }
+        for _ in 0..9 {
+            let t0 = std::time::Instant::now();
+            {
+                let db = lock(&state.database).unwrap();
+                let _ = (db.list_media().unwrap(), db.list_jobs().unwrap());
+            }
+            let t1 = std::time::Instant::now();
+            let _ = (
+                crate::editing::catalog_in(&model_root).unwrap(),
+                crate::editing::addons_in(&model_root).unwrap(),
+                crate::editing::step_models_in(&model_root).unwrap(),
+            );
+            let t2 = std::time::Instant::now();
+            let _ = crate::engine_manager::snapshot_for(&state, &config, rec.clone());
+            let t3 = std::time::Instant::now();
+            db_ms.push((t1 - t0).as_secs_f64() * 1000.0);
+            edit_ms.push((t2 - t1).as_secs_f64() * 1000.0);
+            eng_ms.push((t3 - t2).as_secs_f64() * 1000.0);
+        }
+        let (dm, dmin, dmax) = median_ms(&db_ms);
+        let (edm, edmin, edmax) = median_ms(&edit_ms);
+        let (enm, enmin, enmax) = median_ms(&eng_ms);
+        println!(
+            "breakdown: db={dm:.2} ms ({dmin:.2}-{dmax:.2}), edit_3x={edm:.2} ms ({edmin:.2}-{edmax:.2}), engines={enm:.2} ms ({enmin:.2}-{enmax:.2})"
+        );
+
+        // 2) Preview pair with 2 zoomed region crops (original + showing)
+        {
+            let db = lock(&state.database).unwrap();
+            let mut runtime = lock(&state.runtime).unwrap();
+            let preview_url =
+                crate::preview_cache::save_jpeg_bytes(&state.paths.preview_root, b"\xff\xd8pair")
+                    .unwrap();
+            let out_path = db.media_result_output("m00", "job_000").unwrap();
+            runtime.comparison_pair = crate::types::ComparisonPair {
+                media_id: "m00".into(),
+                generation: 1,
+                showing: crate::types::ComparisonSlot {
+                    target_id: "job_000".into(),
+                    output_path: out_path,
+                    preview_data_url: preview_url,
+                    width: 4000,
+                    height: 3000,
+                    preview_width: 1600,
+                    preview_height: 1200,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let region = crate::compare::Region {
+                x: 100,
+                y: 100,
+                width: 640,
+                height: 480,
+                target_width: 640,
+                target_height: 480,
+            };
+            let crate::types::RuntimeStatus {
+                comparison_pair,
+                preview_original,
+                last_steps,
+                ..
+            } = &mut *runtime;
+            let requests = crate::compare::plan_pair_regions(
+                &db,
+                last_steps.as_ref(),
+                comparison_pair,
+                preview_original,
+                "m00",
+                1,
+                &crate::compare::PairRegions {
+                    original: Some(region),
+                    showing: Some(region),
+                    against: None,
+                },
+            )
+            .unwrap();
+            for mut req in requests {
+                req["data"]["png_base64"] = serde_json::json!(png_b64);
+                crate::compare::apply_pair_region(
+                    &db,
+                    last_steps.as_ref(),
+                    comparison_pair,
+                    preview_original,
+                    &state.paths.preview_root,
+                    &req["data"],
+                    false,
+                )
+                .unwrap();
+            }
+        }
+        measure("baseline_2_pair_regions");
+
+        // 3) Compare 4-up with 4 zoomed region crops
+        {
+            let db = lock(&state.database).unwrap();
+            let mut runtime = lock(&state.runtime).unwrap();
+            runtime.preview_original = crate::types::PreviewOriginalRegion::default();
+            runtime.comparison_pair = crate::types::ComparisonPair::default();
+            let picks = vec![
+                crate::compare::ComparePick::Original {
+                    media_id: "m00".into(),
+                },
+                crate::compare::ComparePick::Output {
+                    media_id: "m00".into(),
+                    job_id: "job_000".into(),
+                },
+                crate::compare::ComparePick::Original {
+                    media_id: "m00".into(),
+                },
+                crate::compare::ComparePick::Output {
+                    media_id: "m00".into(),
+                    job_id: "job_000".into(),
+                },
+            ];
+            let preview_requests = crate::compare::plan(&db, &mut runtime.compare, &picks).unwrap();
+            let preview_b64 = base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8slot");
+            for mut req in preview_requests {
+                req["data"]["jpeg_base64"] = serde_json::json!(preview_b64);
+                req["data"]["width"] = serde_json::json!(4000);
+                req["data"]["height"] = serde_json::json!(3000);
+                req["data"]["preview_width"] = serde_json::json!(1600);
+                req["data"]["preview_height"] = serde_json::json!(1200);
+                crate::compare::apply(
+                    &db,
+                    &mut runtime.compare,
+                    &state.paths.preview_root,
+                    &req["data"],
+                    false,
+                )
+                .unwrap();
+            }
+            let region = crate::compare::Region {
+                x: 100,
+                y: 100,
+                width: 640,
+                height: 480,
+                target_width: 640,
+                target_height: 480,
+            };
+            let region_requests = crate::compare::plan_regions(
+                &db,
+                &mut runtime.compare,
+                &[Some(region), Some(region), Some(region), Some(region)],
+            )
+            .unwrap();
+            for mut req in region_requests {
+                req["data"]["png_base64"] = serde_json::json!(png_b64);
+                crate::compare::apply_region(
+                    &db,
+                    &mut runtime.compare,
+                    &state.paths.preview_root,
+                    &req["data"],
+                    false,
+                )
+                .unwrap();
+            }
+        }
+        measure("baseline_4_compare_regions");
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_edit_catalog_o1a() {
+        let (_dir, state, _png) = setup_benchmark_state();
+        let model_root = state.model_root();
+        let raw_catalog = include_str!("../../../src/localsr/core/edit_catalog.json");
+
+        let legacy_3x = |root: &Path| {
+            let one = || -> Vec<crate::editing::EditModel> {
+                let mut models: Vec<crate::editing::EditModel> =
+                    serde_json::from_str(raw_catalog).unwrap();
+                let root_present = root.is_dir();
+                for model in &mut models {
+                    model.total_size_bytes = model.files.iter().map(|f| f.size_bytes).sum();
+                    model.installed = root_present
+                        && model.files.iter().all(|f| {
+                            root.join(&model.family)
+                                .join(&f.filename)
+                                .metadata()
+                                .is_ok_and(|info| info.is_file() && info.len() == f.size_bytes)
+                        });
+                }
+                models
+            };
+            let models: Vec<_> = one().into_iter().filter(|m| m.kind.is_none()).collect();
+            let addons: Vec<_> = one()
+                .into_iter()
+                .filter(|m| m.kind.as_deref() == Some(crate::editing::SPEED_ADDON_KIND))
+                .collect();
+            let step_models: Vec<_> = one()
+                .into_iter()
+                .filter(|m| m.kind.as_deref() == Some(crate::editing::STEP_MODEL_KIND))
+                .collect();
+            (models, addons, step_models)
+        };
+
+        // Warmup
+        for _ in 0..5 {
+            let _ = legacy_3x(&model_root);
+            let _ = crate::editing::setup_entries_in(&model_root).unwrap();
+        }
+        let mut before_ms = Vec::with_capacity(25);
+        let mut after_ms = Vec::with_capacity(25);
+        for _ in 0..25 {
+            let t0 = std::time::Instant::now();
+            let a = legacy_3x(&model_root);
+            let t1 = std::time::Instant::now();
+            let b = crate::editing::setup_entries_in(&model_root).unwrap();
+            let t2 = std::time::Instant::now();
+            assert_eq!(a.0.len(), b.0.len());
+            assert_eq!(a.1.len(), b.1.len());
+            assert_eq!(a.2.len(), b.2.len());
+            before_ms.push((t1 - t0).as_secs_f64() * 1000.0);
+            after_ms.push((t2 - t1).as_secs_f64() * 1000.0);
+        }
+        let (bm, bmin, bmax) = median_ms(&before_ms);
+        let (am, amin, amax) = median_ms(&after_ms);
+        println!(
+            "o1a_edit_step: before_3x={bm:.3} ms ({bmin:.3}-{bmax:.3}), after_1x_cached={am:.3} ms ({amin:.3}-{amax:.3})"
+        );
+
+        // Full snapshot timing with O1a applied
+        for _ in 0..2 {
+            let snap = state.snapshot().unwrap();
+            let _ = serde_json::to_vec(&snap).unwrap();
+        }
+        let mut snap_ms = Vec::with_capacity(9);
+        for _ in 0..9 {
+            let t0 = std::time::Instant::now();
+            let snap = state.snapshot().unwrap();
+            let _ = serde_json::to_vec(&snap).unwrap();
+            snap_ms.push((std::time::Instant::now() - t0).as_secs_f64() * 1000.0);
+        }
+        let (sm, smin, smax) = median_ms(&snap_ms);
+        println!("o1a_full_snapshot_no_regions: total={sm:.2} ms ({smin:.2}-{smax:.2})");
+    }
+
+    #[test]
+    #[ignore]
+    fn benchmark_get_snapshot_o1b() {
+        use std::future::Future;
+        use tauri::Manager;
+        let (_dir, state, _png) = setup_benchmark_state();
+        let state = Arc::new(state);
+        let app = tauri::test::mock_app();
+        app.manage(state.clone());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        for _ in 0..2 {
+            let _ = state.snapshot().unwrap();
+            let _ = rt
+                .block_on(crate::commands::get_snapshot(app.state()))
+                .unwrap();
+        }
+
+        let mut sync_main_ms = Vec::with_capacity(9);
+        let mut async_main_ms = Vec::with_capacity(9);
+        let mut async_total_ms = Vec::with_capacity(9);
+
+        for _ in 0..9 {
+            let t0 = std::time::Instant::now();
+            let _ = state.snapshot().unwrap();
+            sync_main_ms.push((std::time::Instant::now() - t0).as_secs_f64() * 1000.0);
+
+            let (poll_ms, total_ms) = rt.block_on(async {
+                let start = std::time::Instant::now();
+                let mut fut = std::pin::pin!(crate::commands::get_snapshot(app.state()));
+                let mut first_poll = None;
+                let res = std::future::poll_fn(|cx| {
+                    let p0 = std::time::Instant::now();
+                    let poll = fut.as_mut().poll(cx);
+                    if first_poll.is_none() {
+                        first_poll = Some((std::time::Instant::now() - p0).as_secs_f64() * 1000.0);
+                    }
+                    poll
+                })
+                .await
+                .unwrap();
+                let _ = res.jobs.len();
+                (
+                    first_poll.unwrap(),
+                    (std::time::Instant::now() - start).as_secs_f64() * 1000.0,
+                )
+            });
+            async_main_ms.push(poll_ms);
+            async_total_ms.push(total_ms);
+        }
+
+        let (sm, smin, smax) = median_ms(&sync_main_ms);
+        let (am, amin, amax) = median_ms(&async_main_ms);
+        let (tm, tmin, tmax) = median_ms(&async_total_ms);
+        println!(
+            "o1b_async: sync_caller_block={sm:.2} ms ({smin:.2}-{smax:.2}), async_caller_dispatch={am:.3} ms ({amin:.3}-{amax:.3}), async_total={tm:.2} ms ({tmin:.2}-{tmax:.2})"
+        );
     }
 }

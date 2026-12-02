@@ -82,12 +82,12 @@ pub fn runs_on_cpu(model_id: &str) -> bool {
     static CPU_ONLY: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
     CPU_ONLY
         .get_or_init(|| {
-            serde_json::from_str::<Vec<EditModel>>(EDIT_CATALOG)
+            bundled_entries()
                 .map(|models| {
                     models
-                        .into_iter()
+                        .iter()
                         .filter(|model| model.cpu_only && model.kind.is_none())
-                        .map(|model| model.model_id)
+                        .map(|model| model.model_id.clone())
                         .collect()
                 })
                 .unwrap_or_default()
@@ -273,13 +273,53 @@ pub fn catalog(paths: &AppPaths) -> AppResult<Vec<EditModel>> {
     catalog_in(&paths.model_root)
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static EDIT_CATALOG_PARSE_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn record_edit_catalog_parse() {
+    EDIT_CATALOG_PARSE_COUNT.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(test)]
+fn reset_edit_catalog_parse_count() {
+    EDIT_CATALOG_PARSE_COUNT.with(|count| count.set(0));
+}
+
+#[cfg(test)]
+fn edit_catalog_parse_count() -> usize {
+    EDIT_CATALOG_PARSE_COUNT.with(std::cell::Cell::get)
+}
+
+fn bundled_entries() -> AppResult<&'static [EditModel]> {
+    static BUNDLED: std::sync::OnceLock<Result<Vec<EditModel>, String>> =
+        std::sync::OnceLock::new();
+    let parsed = BUNDLED.get_or_init(|| {
+        #[cfg(test)]
+        record_edit_catalog_parse();
+        let mut models: Vec<EditModel> =
+            serde_json::from_str(EDIT_CATALOG).map_err(|err| err.to_string())?;
+        for model in &mut models {
+            model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
+        }
+        Ok(models)
+    });
+    match parsed {
+        Ok(models) => Ok(models.as_slice()),
+        Err(message) => Err(crate::error::AppError::Config(format!(
+            "Invalid bundled edit catalog: {message}"
+        ))),
+    }
+}
+
 /// Every catalog entry, bundles and add-ons, with its install state under `model_root`:
 /// what the downloader, the model library's removal and a folder move work on.
 pub fn entries_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
-    let mut models: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG)?;
+    let mut models = bundled_entries()?.to_vec();
     let root_present = model_root.is_dir();
     for model in &mut models {
-        model.total_size_bytes = model.files.iter().map(|file| file.size_bytes).sum();
         model.installed = root_present
             && model.files.iter().all(|file| {
                 model_root
@@ -290,6 +330,24 @@ pub fn entries_in(model_root: &Path) -> AppResult<Vec<EditModel>> {
             });
     }
     Ok(models)
+}
+
+/// Split all catalog entries into `(models, addons, step_models)` in a single pass.
+pub fn setup_entries_in(
+    model_root: &Path,
+) -> AppResult<(Vec<EditModel>, Vec<EditModel>, Vec<EditModel>)> {
+    let mut models = Vec::new();
+    let mut addons = Vec::new();
+    let mut step_models = Vec::new();
+    for entry in entries_in(model_root)? {
+        match entry.kind.as_deref() {
+            None => models.push(entry),
+            Some(SPEED_ADDON_KIND) => addons.push(entry),
+            Some(STEP_MODEL_KIND) => step_models.push(entry),
+            Some(_) => {}
+        }
+    }
+    Ok((models, addons, step_models))
 }
 
 /// The editing bundles a user can choose; add-ons are left out.
@@ -331,8 +389,7 @@ pub fn step_model<'a>(
 
 /// Whether this build's catalog has the step model `model_id` for a step's `task`.
 pub fn is_step_model(task: &str, model_id: &str) -> bool {
-    serde_json::from_str::<Vec<EditModel>>(EDIT_CATALOG)
-        .is_ok_and(|models| step_model(&models, task, model_id).is_some())
+    bundled_entries().is_ok_and(|models| step_model(models, task, model_id).is_some())
 }
 
 /// The add-on that gives `speed` to a model family, if the catalog has one.
@@ -376,7 +433,7 @@ pub fn result_quality(model_id: &str, speed: Option<&str>) -> &'static str {
     if speed == Some(LIGHTNING_SPEED) {
         return "quick";
     }
-    let Ok(entries) = serde_json::from_str::<Vec<EditModel>>(EDIT_CATALOG) else {
+    let Ok(entries) = bundled_entries() else {
         return "";
     };
     let Some(model) = entries
@@ -385,7 +442,7 @@ pub fn result_quality(model_id: &str, speed: Option<&str>) -> &'static str {
     else {
         return "";
     };
-    if speed_addon(&entries, &model.family, LIGHTNING_SPEED).is_some() {
+    if speed_addon(entries, &model.family, LIGHTNING_SPEED).is_some() {
         "best"
     } else {
         ""
@@ -397,11 +454,11 @@ pub fn model_name(model_id: &str) -> Option<String> {
     if model_id == CUSTOM_EDIT_MODEL_ID {
         return Some("Your edit model".into());
     }
-    serde_json::from_str::<Vec<EditModel>>(EDIT_CATALOG)
+    bundled_entries()
         .ok()?
-        .into_iter()
+        .iter()
         .find(|model| model.model_id == model_id && model.kind.is_none())
-        .map(|model| model.name)
+        .map(|model| model.name.clone())
 }
 
 fn activation_memory(unified: bool, limit: u64) -> u64 {
@@ -1868,5 +1925,83 @@ mod tests {
             case["peak_unified_bytes"].as_u64().unwrap()
         );
         assert_eq!(model.peak_unified_quick_bytes, None);
+    }
+
+    #[test]
+    fn snapshot_parses_edit_catalog_at_most_once_and_tracks_installs() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::state::AppState::from_paths(AppPaths::under(dir.path())).unwrap();
+        let entries: Vec<EditModel> = serde_json::from_str(EDIT_CATALOG).unwrap();
+        let bundle = entries.iter().find(|m| m.kind.is_none()).unwrap();
+        let addon = entries
+            .iter()
+            .find(|m| m.kind.as_deref() == Some(SPEED_ADDON_KIND))
+            .unwrap();
+        let step_model = entries
+            .iter()
+            .find(|m| m.kind.as_deref() == Some(STEP_MODEL_KIND))
+            .unwrap();
+
+        // Warm once, then count parses on subsequent snapshots.
+        let _ = state.snapshot().unwrap();
+        reset_edit_catalog_parse_count();
+        let before = state.snapshot().unwrap();
+        let parses = edit_catalog_parse_count();
+        assert!(
+            parses <= 1,
+            "snapshot parsed edit catalog {parses} times (expected <= 1)"
+        );
+
+        let expected = |root: &Path| {
+            serde_json::to_value(EditSetup {
+                models: catalog_in(root).unwrap(),
+                addons: addons_in(root).unwrap(),
+                step_models: step_models_in(root).unwrap(),
+                runtime_path: String::new(),
+                custom_model: None,
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            serde_json::to_value(&before.edit).unwrap(),
+            expected(&state.model_root())
+        );
+
+        // Installing and removing a bundle, addon, and step model must be seen immediately.
+        install(&state.paths, bundle);
+        install(&state.paths, addon);
+        install(&state.paths, step_model);
+        let after_install = state.snapshot().unwrap();
+        assert_eq!(
+            serde_json::to_value(&after_install.edit).unwrap(),
+            expected(&state.model_root())
+        );
+        assert!(after_install
+            .edit
+            .models
+            .iter()
+            .any(|m| m.model_id == bundle.model_id && m.installed));
+        assert!(after_install
+            .edit
+            .addons
+            .iter()
+            .any(|m| m.model_id == addon.model_id && m.installed));
+        assert!(after_install
+            .edit
+            .step_models
+            .iter()
+            .any(|m| m.model_id == step_model.model_id && m.installed));
+
+        assert!(remove_bundle(&state.paths, &bundle.model_id).unwrap());
+        let after_remove = state.snapshot().unwrap();
+        assert_eq!(
+            serde_json::to_value(&after_remove.edit).unwrap(),
+            expected(&state.model_root())
+        );
+        assert!(!after_remove
+            .edit
+            .models
+            .iter()
+            .any(|m| m.model_id == bundle.model_id && m.installed));
     }
 }
