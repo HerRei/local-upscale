@@ -1385,7 +1385,7 @@ fn round4_a_missing_versioned_engine_is_fetched_again_not_replaced_by_the_bundle
     let root = tempfile::tempdir().unwrap();
     let downloads = root.path().join("downloads");
     fs::create_dir_all(&downloads).unwrap();
-    let (engine, _) = engine_fixture(&downloads);
+    let (engine, _) = engine_fixture_from(&host_release_fixture(), &id, &downloads);
     let contract = ReleaseContract {
         engine: Some(EngineUpdate {
             id: id.clone(),
@@ -3714,10 +3714,28 @@ fn windows_install_dir_detection_preserves_custom_and_default_locations_and_stri
             .as_deref(),
         Some(r"\\fileserver\apps\LocalSR")
     );
+    // Drive roots, volume-GUID paths, device paths, quotes, and overlong paths are rejected
+    // so NSIS never silently drops or misinterprets /D=.
     assert_eq!(
-        windows_install_dir_from_exe_str(r"D:\localsr-next.exe").as_deref(),
-        Some(r"D:\")
+        windows_install_dir_from_exe_str(r"D:\localsr-next.exe"),
+        None
     );
+    assert_eq!(
+        windows_install_dir_from_exe_str(
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\LocalSR\localsr-next.exe"
+        ),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\.\C:\LocalSR\localsr-next.exe"),
+        None
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str("D:\\Bad\"Dir\\localsr-next.exe"),
+        None
+    );
+    let overlong = format!(r"D:\{}\localsr-next.exe", "a".repeat(245));
+    assert_eq!(windows_install_dir_from_exe_str(&overlong), None);
     assert_eq!(windows_install_dir_from_exe_str("localsr-next.exe"), None);
     assert_eq!(windows_install_dir_from_exe_str(""), None);
 
@@ -3738,23 +3756,110 @@ fn windows_install_dir_detection_preserves_custom_and_default_locations_and_stri
 }
 
 #[test]
-fn windows_updater_installer_args_pass_engine_managed_and_unquoted_dir_last() {
-    let args = windows_updater_installer_args(Some(r"D:\Program Files\LocalSR"));
+fn windows_updater_installer_args_pass_restart_engine_managed_token_and_unquoted_dir_last() {
+    let args = windows_updater_installer_args(r"D:\Program Files\LocalSR", "tok-1234");
     assert_eq!(
         args,
         vec![
+            "/R".to_owned(),
             "/LOCALSR_ENGINE_MANAGED=1".to_owned(),
+            "/LOCALSR_UPDATE_TOKEN=tok-1234".to_owned(),
             r"/D=D:\Program Files\LocalSR".to_owned(),
         ]
     );
+    // Reject tokens with spaces/quotes so they cannot break NSIS option parsing.
+    let bad_token = windows_updater_installer_args(r"D:\LocalSR", "bad token'");
     assert_eq!(
-        windows_updater_installer_args(None),
-        vec!["/LOCALSR_ENGINE_MANAGED=1".to_owned()]
+        bad_token,
+        vec![
+            "/R".to_owned(),
+            "/LOCALSR_ENGINE_MANAGED=1".to_owned(),
+            r"/D=D:\LocalSR".to_owned(),
+        ]
     );
+}
+
+#[test]
+fn windows_pending_install_requires_matching_folder_and_token_and_restores_previous_engine() {
+    let root = tempfile::tempdir().unwrap();
+    let next = root.path().join("next");
+    let backup = next.join("backups/before-install");
+    let downloads = next.join("updates");
+    let intended_dir = root.path().join("Program Files/LocalSR");
+    let other_dir = root.path().join("Other/LocalSR");
+    fs::create_dir_all(&backup).unwrap();
+    fs::create_dir_all(&downloads).unwrap();
+    fs::create_dir_all(&intended_dir).unwrap();
+    fs::create_dir_all(&other_dir).unwrap();
+    fs::write(downloads.join(APPLICATION_FILE), b"installer").unwrap();
+    fs::write(next.join("active-engine.txt"), b"new-engine-id").unwrap();
+
+    record_pending_install_with_context(
+        &next,
+        "0.7.0-beta",
+        &downloads,
+        &backup,
+        Some(&intended_dir),
+        Some("attempt-42"),
+        Some(Some("prev-engine-id".into())),
+    )
+    .unwrap();
+
+    // Another copy running the target version must not confirm this pending update.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&other_dir)
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Partial install (executable copied, POSTINSTALL aborted before writing completion token)
+    // must not confirm either.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // If the old version restarts after UAC cancel/abort, restore the previous engine selection
+    // and keep downloads for retry.
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.6.4-beta",
+        Some(&intended_dir)
+    ));
     assert_eq!(
-        windows_updater_installer_args_os(Some(Path::new(""))),
-        vec![std::ffi::OsString::from("/LOCALSR_ENGINE_MANAGED=1")]
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "prev-engine-id"
     );
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Wrong completion token is rejected.
+    fs::write(intended_dir.join(UPDATE_COMPLETED_MARKER), b"wrong-token").unwrap();
+    assert!(!confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+
+    // Matching install folder + matching completion token confirms and cleans up downloads.
+    fs::write(
+        intended_dir.join(UPDATE_COMPLETED_MARKER),
+        b"attempt-42\r\n",
+    )
+    .unwrap();
+    assert!(confirm_pending_install_at(
+        &next,
+        "0.7.0-beta",
+        Some(&intended_dir)
+    ));
+    assert_eq!(
+        fs::read_to_string(backup.join("installed-version.txt")).unwrap(),
+        "0.7.0-beta"
+    );
+    assert!(!downloads.exists());
+    assert!(!next.join(PENDING_INSTALL).exists());
 }
 
 #[cfg(target_os = "windows")]
@@ -3771,24 +3876,24 @@ fn windows_install_dir_resolves_running_executable_folder_for_updater_args() {
     );
     assert!(fs2::available_space(&resolved).unwrap() > 0);
 
-    let args = windows_updater_installer_args_os(Some(&resolved));
-    assert_eq!(args.len(), 2);
-    assert_eq!(args[0], std::ffi::OsStr::new("/LOCALSR_ENGINE_MANAGED=1"));
+    let args = windows_updater_installer_args_os(&resolved, "tok-win");
+    assert_eq!(args.len(), 4);
+    assert_eq!(args[0], std::ffi::OsStr::new("/R"));
+    assert_eq!(args[1], std::ffi::OsStr::new("/LOCALSR_ENGINE_MANAGED=1"));
+    assert_eq!(
+        args[2],
+        std::ffi::OsStr::new("/LOCALSR_UPDATE_TOKEN=tok-win")
+    );
     let mut expected_dir_arg = std::ffi::OsString::from("/D=");
     expected_dir_arg.push(resolved.as_os_str());
-    assert_eq!(args[1], expected_dir_arg);
+    assert_eq!(args[3], expected_dir_arg);
 
-    // Non-UTF-8 paths fall back to Path::parent().
+    // Non-UTF-8 paths cannot be validated cleanly for NSIS /D= and return None.
     let wide_dir = [u16::from(b'D'), u16::from(b':'), u16::from(b'\\'), 0xD800];
     let mut wide_exe = wide_dir.to_vec();
     wide_exe.extend(r"\localsr-next.exe".encode_utf16());
     let non_utf8_exe = PathBuf::from(
         <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&wide_exe),
     );
-    assert_eq!(
-        windows_install_dir_from_exe(&non_utf8_exe),
-        Some(PathBuf::from(
-            <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&wide_dir),
-        ))
-    );
+    assert_eq!(windows_install_dir_from_exe(&non_utf8_exe), None);
 }

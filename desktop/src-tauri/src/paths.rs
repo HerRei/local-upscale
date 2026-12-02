@@ -116,9 +116,8 @@ impl AppPaths {
     }
 
     /// App-managed payloads, caches, and staged updates under `%LOCALAPPDATA%\LocalSR`
-    /// that the Windows uninstaller removes without deleting user data.
-    #[cfg(test)]
-    pub(crate) fn uninstall_cleanup_paths(&self) -> UninstallCleanup {
+    /// that uninstall removes without deleting user data.
+    pub(crate) fn uninstall_cleanup_paths(&self, keep_shared: bool) -> UninstallCleanup {
         if self.is_portable_copy() {
             return UninstallCleanup::default();
         }
@@ -126,38 +125,357 @@ impl AppPaths {
             return UninstallCleanup::default();
         };
         let cache_root = self.cache_base.join("LocalSR");
-        let mut empty_dirs = vec![self.next_root.clone(), shared_root.to_path_buf()];
-        if cache_root != shared_root {
-            empty_dirs.push(cache_root.clone());
-        }
-        UninstallCleanup {
-            recursive_dirs: vec![
-                self.next_root.join("engines"),
-                self.next_root.join("updates"),
-                self.work_root.clone(),
-                self.preview_root.clone(),
-                self.sections_root.clone(),
-                cache_root.join("gpu-checks"),
-                cache_root.join("coreml"),
-            ],
-            files: vec![
+        let mut recursive_dirs = vec![
+            self.work_root.clone(),
+            self.preview_root.clone(),
+            self.sections_root.clone(),
+            cache_root.join("gpu-checks"),
+            cache_root.join("coreml"),
+        ];
+        let mut files = Vec::new();
+        if !keep_shared {
+            recursive_dirs.insert(0, self.next_root.join("updates"));
+            recursive_dirs.insert(0, self.next_root.join("engines"));
+            files.extend([
                 self.next_root.join("active-engine.txt"),
                 self.next_root.join("update-pending.json"),
                 self.next_root.join("swap-journal.json"),
                 self.next_root.join("engine-after-move.txt"),
                 self.next_root.join("gpu-verdict.json"),
-            ],
+            ]);
+        }
+        let mut empty_dirs = vec![self.next_root.clone(), shared_root.to_path_buf()];
+        if cache_root != shared_root {
+            empty_dirs.push(cache_root);
+        }
+        UninstallCleanup {
+            recursive_dirs,
+            files,
             empty_dirs,
         }
     }
 }
 
-#[cfg(test)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct UninstallCleanup {
     pub recursive_dirs: Vec<PathBuf>,
     pub files: Vec<PathBuf>,
     pub empty_dirs: Vec<PathBuf>,
+}
+
+/// Returns true if `path` is a symlink or (on Windows) any reparse point such as a directory
+/// junction or mount point. Never follows `path`.
+fn is_reparse_or_symlink(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Normalize path components lexically (without following symlinks) for containment checks.
+fn lexical_clean(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Case-insensitive on Windows, exact on Unix.
+fn path_is_same_or_ancestor(candidate: &Path, target: &Path) -> bool {
+    let cand = lexical_clean(candidate);
+    let targ = lexical_clean(target);
+    #[cfg(windows)]
+    {
+        let c: Vec<String> = cand
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        let t: Vec<String> = targ
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
+            .collect();
+        !c.is_empty() && t.len() >= c.len() && t[..c.len()] == c[..]
+    }
+    #[cfg(not(windows))]
+    {
+        !cand.as_os_str().is_empty() && targ.starts_with(&cand)
+    }
+}
+
+/// Verify that no component between `boundary` (exclusive) and `path` (inclusive) is a
+/// symlink or Windows reparse point.
+fn ancestors_inside_boundary_are_real(boundary: &Path, path: &Path) -> bool {
+    let Ok(rel) = path.strip_prefix(boundary) else {
+        return false;
+    };
+    let mut current = boundary.to_path_buf();
+    if is_reparse_or_symlink(&current) {
+        return false;
+    }
+    for component in rel.components() {
+        current.push(component.as_os_str());
+        if is_reparse_or_symlink(&current) {
+            return false;
+        }
+    }
+    true
+}
+
+fn overlaps_any_protected(candidate: &Path, protected: &[PathBuf]) -> bool {
+    protected
+        .iter()
+        .any(|keep| path_is_same_or_ancestor(candidate, keep))
+}
+
+/// Remove a directory tree bottom-up without ever descending into a symlink or Windows
+/// reparse point (junction/mount point) and without removing any path that equals or contains
+/// a protected location.
+fn remove_tree_no_reparse(root: &Path, boundary: &Path, protected: &[PathBuf]) {
+    if !ancestors_inside_boundary_are_real(boundary, root) {
+        return;
+    }
+    if overlaps_any_protected(root, protected) {
+        // Descend only when `root` itself is an ancestor of a protected path (e.g. cleaning
+        // `LocalSR` while keeping a user-configured output directory inside it).
+        let Ok(meta) = std::fs::symlink_metadata(root) else {
+            return;
+        };
+        if !meta.file_type().is_dir() || is_reparse_or_symlink(root) {
+            return;
+        }
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let child = entry.path();
+                if is_reparse_or_symlink(&child) {
+                    continue;
+                }
+                if protected
+                    .iter()
+                    .any(|keep| path_is_same_or_ancestor(keep, &child))
+                {
+                    // Child is at or inside a protected directory: never delete.
+                    continue;
+                }
+                remove_tree_no_reparse(&child, boundary, protected);
+            }
+        }
+        return;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(root) else {
+        return;
+    };
+    if is_reparse_or_symlink(root) {
+        return;
+    }
+    if meta.file_type().is_dir() {
+        if let Ok(entries) = std::fs::read_dir(root) {
+            for entry in entries.flatten() {
+                let child = entry.path();
+                if is_reparse_or_symlink(&child) {
+                    continue;
+                }
+                remove_tree_no_reparse(&child, boundary, protected);
+            }
+        }
+        let _ = std::fs::remove_dir(root);
+    } else {
+        let _ = std::fs::remove_file(root);
+    }
+}
+
+fn remove_file_no_reparse(path: &Path, boundary: &Path, protected: &[PathBuf]) {
+    if !ancestors_inside_boundary_are_real(boundary, path) {
+        return;
+    }
+    if protected
+        .iter()
+        .any(|keep| path_is_same_or_ancestor(path, keep) || path_is_same_or_ancestor(keep, path))
+    {
+        return;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_file() && !is_reparse_or_symlink(path) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn remove_empty_dir_no_reparse(dir: &Path, boundary: &Path) {
+    if !ancestors_inside_boundary_are_real(boundary, dir) {
+        return;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(dir) {
+        if meta.file_type().is_dir() && !is_reparse_or_symlink(dir) {
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+/// Remove LocalSR's per-user runtime payloads and caches safely under the current user's
+/// account. Never traverses symlinks or Windows junctions, never deletes user-configured
+/// output or model directories, and preserves shared runtime state when `keep_shared` is set.
+pub(crate) fn run_uninstall_cleanup(
+    paths: &AppPaths,
+    data_local_base: &Path,
+    roaming_base: Option<&Path>,
+    bundle_id: Option<&str>,
+    delete_app_data: bool,
+    keep_shared: bool,
+) {
+    if paths.is_portable_copy() {
+        return;
+    }
+    let Some(shared_root) = paths.model_root.parent() else {
+        return;
+    };
+    let cache_root = paths.cache_base.join("LocalSR");
+
+    // Collect configured output folder from settings.json (and legacy settings.json) if present
+    // so even a user who pointed outputs inside LocalSR's cache tree never loses finished media.
+    let mut protected = vec![paths.default_output.clone()];
+    let loaded = crate::settings::load(paths).0;
+    if !loaded.output_directory.trim().is_empty() {
+        protected.push(PathBuf::from(loaded.output_directory.trim()));
+    }
+    for candidate_file in [&paths.settings, &paths.legacy_settings] {
+        if let Ok(raw) = std::fs::read_to_string(candidate_file) {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
+                for dir in [
+                    json.get("output_directory").and_then(|v| v.as_str()),
+                    json.get("ui")
+                        .and_then(|ui| ui.get("output_directory"))
+                        .and_then(|v| v.as_str()),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    if !dir.trim().is_empty() {
+                        protected.push(PathBuf::from(dir.trim()));
+                    }
+                }
+            }
+        }
+    }
+    if !delete_app_data || keep_shared {
+        protected.extend([
+            paths.model_root.clone(),
+            paths.settings.clone(),
+            paths.legacy_settings.clone(),
+            paths.database.clone(),
+            paths.next_root.join("backups"),
+            paths.next_root.join("found"),
+            paths.next_root.join("masks"),
+        ]);
+    }
+
+    if delete_app_data && !keep_shared {
+        remove_tree_no_reparse(shared_root, data_local_base, &protected);
+        if cache_root != shared_root {
+            remove_tree_no_reparse(&cache_root, &paths.cache_base, &protected);
+        }
+        if let Some(id) = bundle_id
+            .filter(|id| !id.is_empty() && !id.contains(['/', '\\']) && *id != "." && *id != "..")
+        {
+            remove_tree_no_reparse(&data_local_base.join(id), data_local_base, &protected);
+            if let Some(roaming) = roaming_base {
+                remove_tree_no_reparse(&roaming.join(id), roaming, &protected);
+            }
+        }
+        return;
+    }
+
+    let cleanup = paths.uninstall_cleanup_paths(keep_shared);
+    for dir in &cleanup.recursive_dirs {
+        let boundary = if dir.starts_with(shared_root) {
+            data_local_base
+        } else {
+            &paths.cache_base
+        };
+        remove_tree_no_reparse(dir, boundary, &protected);
+    }
+    for file in &cleanup.files {
+        remove_file_no_reparse(file, data_local_base, &protected);
+    }
+    for dir in &cleanup.empty_dirs {
+        let boundary = if dir.starts_with(shared_root) {
+            data_local_base
+        } else {
+            &paths.cache_base
+        };
+        remove_empty_dir_no_reparse(dir, boundary);
+    }
+}
+
+/// Handle `localsr-next --uninstall-cleanup [--delete-app-data] [--keep-shared] [--bundle-id <id>]`
+/// invoked by the non-elevated CurrentUser Windows uninstaller before removing the host binary.
+pub(crate) fn run_uninstall_cleanup_arguments(args: &[std::ffi::OsString]) -> Option<i32> {
+    if args.get(1).and_then(|arg| arg.to_str()) != Some("--uninstall-cleanup") {
+        return None;
+    }
+    let mut delete_app_data = false;
+    let mut keep_shared = false;
+    let mut bundle_id: Option<String> = None;
+    let mut index = 2;
+    while index < args.len() {
+        match args[index].to_str() {
+            Some("--delete-app-data") => delete_app_data = true,
+            Some("--keep-shared") => keep_shared = true,
+            Some("--bundle-id") => {
+                if let Some(value) = args.get(index + 1).and_then(|v| v.to_str()) {
+                    bundle_id = Some(value.to_owned());
+                    index += 1;
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    let Some(base) = BaseDirs::new() else {
+        return Some(0);
+    };
+    let default_output = UserDirs::new()
+        .and_then(|dirs| dirs.desktop_dir().map(Path::to_path_buf))
+        .unwrap_or_else(|| base.home_dir().to_path_buf());
+    // Do not create directories during uninstall: lay out paths directly without `discover()`.
+    let copy = crate::portable_copy::current().cloned();
+    if copy.is_some() {
+        return Some(0);
+    }
+    if let Ok(paths) = AppPaths::laid_out(
+        None,
+        base.data_local_dir(),
+        base.cache_dir(),
+        default_output,
+    ) {
+        run_uninstall_cleanup(
+            &paths,
+            base.data_local_dir(),
+            Some(base.data_dir()),
+            bundle_id.as_deref(),
+            delete_app_data,
+            keep_shared,
+        );
+    }
+    Some(0)
 }
 
 #[cfg(test)]
@@ -284,7 +602,7 @@ mod tests {
         let paths = AppPaths::laid_out(None, &data_local, &cache, user_output.clone()).unwrap();
         let shared = data_local.join("LocalSR");
 
-        let cleanup = paths.uninstall_cleanup_paths();
+        let cleanup = paths.uninstall_cleanup_paths(false);
         assert!(cleanup
             .recursive_dirs
             .contains(&paths.next_root.join("engines")));
@@ -300,6 +618,15 @@ mod tests {
             .contains(&paths.next_root.join("active-engine.txt")));
         assert!(cleanup.empty_dirs.contains(&paths.next_root));
         assert!(cleanup.empty_dirs.contains(&shared));
+
+        let shared_kept = paths.uninstall_cleanup_paths(true);
+        assert!(!shared_kept
+            .recursive_dirs
+            .contains(&paths.next_root.join("engines")));
+        assert!(!shared_kept
+            .recursive_dirs
+            .contains(&paths.next_root.join("updates")));
+        assert!(shared_kept.files.is_empty());
 
         let protected = [
             paths.settings.as_path(),
@@ -338,76 +665,163 @@ mod tests {
 
         let portable = AppPaths::portable_under(root.path());
         assert_eq!(
-            portable.uninstall_cleanup_paths(),
+            portable.uninstall_cleanup_paths(false),
             UninstallCleanup::default()
         );
     }
 
     #[test]
-    fn windows_uninstaller_hook_matches_cleanup_list_and_stays_inside_localsr() {
+    fn run_uninstall_cleanup_protects_configured_outputs_shared_state_and_user_data() {
         let root = tempfile::tempdir().unwrap();
         let data_local = root.path().join("AppData/Local");
+        let roaming = root.path().join("AppData/Roaming");
         let paths = AppPaths::laid_out(None, &data_local, &data_local, root.path().join("Desktop"))
             .unwrap();
-        let localsr_root = data_local.join("LocalSR");
-        let cleanup = paths.uninstall_cleanup_paths();
+        let nested_output = paths.preview_root.join("MySavedPhotos");
+        std::fs::create_dir_all(&nested_output).unwrap();
+        std::fs::write(nested_output.join("photo.png"), b"keep-output").unwrap();
+        std::fs::write(paths.preview_root.join("thumb.png"), b"cache").unwrap();
+        std::fs::create_dir_all(paths.next_root.join("engines/v1")).unwrap();
+        std::fs::write(paths.next_root.join("engines/v1/worker"), b"bin").unwrap();
+        std::fs::create_dir_all(&paths.model_root).unwrap();
+        std::fs::write(paths.model_root.join("model.pth"), b"weights").unwrap();
+        std::fs::write(&paths.database, b"db").unwrap();
+        std::fs::write(paths.next_root.join("active-engine.txt"), b"v1").unwrap();
+        std::fs::write(
+            &paths.settings,
+            serde_json::json!({ "ui": { "output_directory": nested_output.to_string_lossy() } })
+                .to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(roaming.join("com.localsr.app")).unwrap();
+        std::fs::write(roaming.join("com.localsr.app/state.json"), b"{}").unwrap();
 
+        // With keep_shared=true (another copy installed), engines and active-engine.txt stay,
+        // cache files go, and nested user outputs stay untouched.
+        run_uninstall_cleanup(
+            &paths,
+            &data_local,
+            Some(&roaming),
+            Some("com.localsr.app"),
+            false,
+            true,
+        );
+        assert!(paths.next_root.join("engines/v1/worker").is_file());
+        assert!(paths.next_root.join("active-engine.txt").is_file());
+        assert!(!paths.preview_root.join("thumb.png").exists());
+        assert!(nested_output.join("photo.png").is_file());
+        assert!(paths.model_root.join("model.pth").is_file());
+
+        // With keep_shared=false and delete_app_data=false, engines go while models/settings/db
+        // and the nested output folder remain.
+        run_uninstall_cleanup(
+            &paths,
+            &data_local,
+            Some(&roaming),
+            Some("com.localsr.app"),
+            false,
+            false,
+        );
+        assert!(!paths.next_root.join("engines").exists());
+        assert!(!paths.next_root.join("active-engine.txt").exists());
+        assert!(paths.model_root.join("model.pth").is_file());
+        assert!(paths.settings.is_file());
+        assert!(paths.database.is_file());
+        assert!(nested_output.join("photo.png").is_file());
+
+        // With delete_app_data=true and keep_shared=false, models/settings/roaming bundle dir go,
+        // yet configured output_directory inside LocalSR\previews is STILL preserved.
+        run_uninstall_cleanup(
+            &paths,
+            &data_local,
+            Some(&roaming),
+            Some("com.localsr.app"),
+            true,
+            false,
+        );
+        assert!(!paths.model_root.exists());
+        assert!(!paths.settings.exists());
+        assert!(!roaming.join("com.localsr.app").exists());
+        assert!(nested_output.join("photo.png").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_uninstall_cleanup_never_traverses_symlinks_or_reparse_ancestors() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let data_local = root.path().join("AppData/Local");
+        let victim = root.path().join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("important.txt"), b"do-not-delete").unwrap();
+
+        let paths = AppPaths::laid_out(None, &data_local, &data_local, root.path().join("Desktop"))
+            .unwrap();
+        std::fs::create_dir_all(paths.next_root.join("engines")).unwrap();
+        symlink(&victim, paths.next_root.join("engines/escape")).unwrap();
+        // Also plant a symlink as a cleanup root itself (`updates` -> victim).
+        symlink(&victim, paths.next_root.join("updates")).unwrap();
+
+        run_uninstall_cleanup(&paths, &data_local, None, None, true, false);
+        assert_eq!(
+            std::fs::read_to_string(victim.join("important.txt")).unwrap(),
+            "do-not-delete"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn run_uninstall_cleanup_never_traverses_windows_junctions() {
+        let root = tempfile::tempdir().unwrap();
+        let data_local = root.path().join("AppData\\Local");
+        let victim = root.path().join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::write(victim.join("important.txt"), b"do-not-delete").unwrap();
+
+        let paths = AppPaths::laid_out(None, &data_local, &data_local, root.path().join("Desktop"))
+            .unwrap();
+        std::fs::create_dir_all(paths.next_root.join("engines")).unwrap();
+        let nested_link = paths.next_root.join("engines\\escape");
+        let root_link = paths.next_root.join("updates");
+        for link in [&nested_link, &root_link] {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(&victim)
+                .status()
+                .expect("mklink /J should run on Windows");
+            assert!(status.success(), "mklink /J failed for {}", link.display());
+        }
+
+        run_uninstall_cleanup(&paths, &data_local, None, None, true, false);
+        assert_eq!(
+            std::fs::read_to_string(victim.join("important.txt")).unwrap(),
+            "do-not-delete"
+        );
+    }
+
+    #[test]
+    fn windows_uninstaller_never_runs_elevated_profile_rmdir_and_delegates_to_safe_cleanup() {
         let common = std::fs::read_to_string(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packaging/windows/common.nsh"),
         )
         .unwrap();
-        let post = common
-            .split("!macro NSIS_HOOK_POSTUNINSTALL")
-            .nth(1)
-            .unwrap()
-            .split("!macroend")
-            .next()
-            .unwrap();
-        assert!(post.contains(r#"${If} $LOCALAPPDATA != """#));
-        let keep_data_branch = post
-            .split("${Else}")
-            .nth(1)
-            .expect("common.nsh should clean app caches when DeleteAppData is unchecked");
-
-        let windows_rel = |path: &Path| -> String {
-            path.strip_prefix(&localsr_root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('/', r"\")
-        };
-        for dir in &cleanup.recursive_dirs {
-            let expected = format!(r#"RMDir /r "$LOCALAPPDATA\LocalSR\{}""#, windows_rel(dir));
-            assert!(
-                keep_data_branch.contains(&expected),
-                "missing in common.nsh: {expected}"
-            );
-        }
-        for file in &cleanup.files {
-            let expected = format!(r#"Delete "$LOCALAPPDATA\LocalSR\{}""#, windows_rel(file));
-            assert!(
-                keep_data_branch.contains(&expected),
-                "missing in common.nsh: {expected}"
-            );
-        }
-        for dir in &cleanup.empty_dirs {
-            let rel = windows_rel(dir);
-            let expected = if rel.is_empty() {
-                r#"RMDir "$LOCALAPPDATA\LocalSR""#.to_owned()
-            } else {
-                format!(r#"RMDir "$LOCALAPPDATA\LocalSR\{rel}""#)
-            };
-            assert!(
-                keep_data_branch.contains(&expected),
-                "missing in common.nsh: {expected}"
-            );
-        }
-
-        assert!(!keep_data_branch.contains(r#"RMDir /r "$LOCALAPPDATA\LocalSR""#));
-        assert!(!keep_data_branch.contains("models"));
-        assert!(!keep_data_branch.contains("settings.json"));
-        assert!(!keep_data_branch.contains("queue.sqlite3"));
-        assert!(!keep_data_branch.contains("backups"));
-        assert!(!keep_data_branch.contains("found"));
-        assert!(!keep_data_branch.contains("masks"));
+        let nsi = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packaging/windows/installer.nsi"),
+        )
+        .unwrap();
+        assert!(
+            !common.contains("RMDir /r"),
+            "common.nsh must not use NSIS RMDir /r on profile folders"
+        );
+        assert!(
+            !nsi.contains(r#"RmDir /r "$LOCALAPPDATA"#) && !nsi.contains(r#"RmDir /r "$APPDATA"#),
+            "installer.nsi must not use NSIS RmDir /r on profile folders"
+        );
+        assert!(common.contains(r#"${AndIf} $InstallMode == "CurrentUser""#));
+        assert!(nsi.contains("--uninstall-cleanup"));
+        assert!(nsi.contains("--keep-shared"));
+        assert!(nsi.contains("--delete-app-data"));
     }
 }

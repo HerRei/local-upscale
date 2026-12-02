@@ -33,3 +33,6 @@ LangString installModeAllUsers ${LANG_ENGLISH} "Everyone on this computer (UAC p
 LangString noLocalAppData ${LANG_ENGLISH} "Windows did not say where your user folder is, so ${PRODUCTNAME} was not installed. Sign in to your own Windows account and run the installer again, or choose a folder with /D=."
 LangString allUsersNeedsAdmin ${LANG_ENGLISH} "Installing ${PRODUCTNAME} for everyone on this computer needs administrator rights. Run the installer as an administrator, or add /CurrentUser to install it just for you."
 LangString unAllUsersNeedsAdmin ${LANG_ENGLISH} "${PRODUCTNAME} is installed for everyone on this computer, so removing it needs administrator rights."
+LangString ambiguousUpdateInstall ${LANG_ENGLISH} "${PRODUCTNAME} is installed both for your account and for everyone on this computer, so the updater cannot tell which copy to update. Download and run the installer directly for the copy you want to update."
+LangString unregisteredUpdateDir ${LANG_ENGLISH} "The update folder does not match a registered ${PRODUCTNAME} installation. Download and run the installer directly to update or move ${PRODUCTNAME}."
+LangString relaunchFailed ${LANG_ENGLISH} "${PRODUCTNAME} was updated, but could not reopen automatically. Please open ${PRODUCTNAME} from the Start menu."

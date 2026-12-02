@@ -212,6 +212,45 @@ FunctionEnd
   Quit
 !macroend
 
+; Normalize a directory path (resolve relative segments, 8.3 short aliases, and trailing
+; backslashes except drive roots) so registry and /D= comparisons match reliably.
+!macro DEFINE_NORMALIZE_PATH UN
+Function ${UN}NormalizePath
+  Exch $0
+  Push $1
+  Push $2
+  ${If} $0 != ""
+    System::Call 'kernel32::GetFullPathNameW(w r0, i ${NSIS_MAX_STRLEN}, w .r1, p 0) i .r2'
+    ${If} $2 > 0
+    ${AndIf} $2 < ${NSIS_MAX_STRLEN}
+      StrCpy $0 $1
+    ${EndIf}
+    System::Call 'kernel32::GetLongPathNameW(w r0, w .r1, i ${NSIS_MAX_STRLEN}) i .r2'
+    ${If} $2 > 0
+    ${AndIf} $2 < ${NSIS_MAX_STRLEN}
+      StrCpy $0 $1
+    ${EndIf}
+    ${Do}
+      StrLen $2 $0
+      ${If} $2 <= 3
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $1 $0 1 -1
+      ${If} $1 != "\"
+        ${ExitDo}
+      ${EndIf}
+      IntOp $2 $2 - 1
+      StrCpy $0 $0 $2
+    ${Loop}
+  ${EndIf}
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+!insertmacro DEFINE_NORMALIZE_PATH ""
+!insertmacro DEFINE_NORMALIZE_PATH "un."
+
 Function ApplyCurrentUserMode
   StrCpy $InstallMode "CurrentUser"
   SetShellVarContext current
@@ -275,17 +314,21 @@ Function BuildAllUsersRelaunchArgs
   ${GetOptions} $CMDLINE "/LOCALSR_ENGINE_MANAGED=" $R3
   ${IfNot} ${Errors}
     StrCpy $R2 "$R2 /LOCALSR_ENGINE_MANAGED=$R3"
+  ${ElseIf} $UpdateMode = 1
+    ${StrLoc} $R3 $CMDLINE "/LOCALSR_ENGINE_MANAGED=1" ">"
+    ${If} $R3 != ""
+      StrCpy $R2 "$R2 /LOCALSR_ENGINE_MANAGED=1"
+    ${EndIf}
   ${EndIf}
-  ; Restart after an in-app update, as the updater asked.
+  ${GetOptions} $CMDLINE "/LOCALSR_UPDATE_TOKEN=" $R3
+  ${IfNot} ${Errors}
+  ${AndIf} $R3 != ""
+    StrCpy $R2 "$R2 /LOCALSR_UPDATE_TOKEN=$R3"
+  ${EndIf}
+  ; Restart cleanly after an in-app update without replaying raw /ARGS across elevation.
   ${GetOptions} $CMDLINE "/R" $R3
   ${IfNot} ${Errors}
     StrCpy $R2 "$R2 /R"
-    ${GetOptions} $CMDLINE "/ARGS" $R3
-    ${IfNot} ${Errors}
-      ${If} $R3 != ""
-        StrCpy $R2 "$R2 /ARGS $R3"
-      ${EndIf}
-    ${EndIf}
   ${EndIf}
   ; NSIS requires /D= to come last.
   ${If} $CustomInstallDir != ""
@@ -592,7 +635,12 @@ Var DeleteAppDataCheckbox
 Var DeleteAppDataCheckboxState
 !define /ifndef WS_EX_LAYOUTRTL         0x00400000
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-Function un.ConfirmShow ; Add a `Delete app data` check box
+Function un.ConfirmShow ; Add a `Delete app data` check box for per-user uninstalls only
+  ${If} $InstallMode == "AllUsers"
+    StrCpy $DeleteAppDataCheckbox 0
+    StrCpy $DeleteAppDataCheckboxState 0
+    Return
+  ${EndIf}
   FindWindow $1 "#32770" "" $HWNDPARENT ; Find inner dialog
   System::Call "user32::GetDpiForWindow(p r1) i .r2"
   ${If} $(^RTL) = 1
@@ -616,6 +664,10 @@ Function un.ConfirmShow ; Add a `Delete app data` check box
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
 Function un.ConfirmLeave
+  ${If} $InstallMode == "AllUsers"
+    StrCpy $DeleteAppDataCheckboxState 0
+    Return
+  ${EndIf}
   SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
 FunctionEnd
 !define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
@@ -670,26 +722,68 @@ Function .onInit
 
   !if "${INSTALLMODE}" == "both"
     StrCpy $InstallMode ""
+    ReadRegStr $R4 HKCU "${UNINSTKEY}" "UninstallString"
+    ReadRegStr $R5 HKLM "${UNINSTKEY}" "UninstallString"
 
     ${If} $CustomInstallDir != ""
-      ReadRegStr $R0 HKCU "${MANUPRODUCTKEY}" ""
-      ${If} $R0 == $CustomInstallDir
-        StrCpy $InstallMode "CurrentUser"
-      ${Else}
-        ReadRegStr $R0 HKLM "${MANUPRODUCTKEY}" ""
-        ${If} $R0 == $CustomInstallDir
-          StrCpy $InstallMode "AllUsers"
+      Push $CustomInstallDir
+      Call NormalizePath
+      Pop $R6
+
+      StrCpy $R7 0
+      ${If} $R4 != ""
+        ReadRegStr $R0 HKCU "${MANUPRODUCTKEY}" ""
+        ${If} $R0 != ""
+          Push $R0
+          Call NormalizePath
+          Pop $R0
+          ${If} $R0 == $R6
+            StrCpy $R7 1
+          ${EndIf}
         ${EndIf}
+      ${EndIf}
+
+      StrCpy $R8 0
+      ${If} $R5 != ""
+        ReadRegStr $R1 HKLM "${MANUPRODUCTKEY}" ""
+        ${If} $R1 != ""
+          Push $R1
+          Call NormalizePath
+          Pop $R1
+          ${If} $R1 == $R6
+            StrCpy $R8 1
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+
+      ${If} $R7 = 1
+      ${AndIf} $R8 = 0
+        StrCpy $InstallMode "CurrentUser"
+      ${ElseIf} $R8 = 1
+      ${AndIf} $R7 = 0
+        StrCpy $InstallMode "AllUsers"
+      ${ElseIf} $R7 = 1
+      ${AndIf} $R8 = 1
+        ${If} $UpdateMode = 1
+          !insertmacro FailWith "$(ambiguousUpdateInstall)"
+        ${EndIf}
+      ${ElseIf} $UpdateMode = 1
+        ; Never carry an unregistered /D= path into an elevated or silent update.
+        !insertmacro FailWith "$(unregisteredUpdateDir)"
       ${EndIf}
     ${EndIf}
 
     ${If} $InstallMode == ""
+      ${If} $UpdateMode = 1
+      ${AndIf} $R4 != ""
+      ${AndIf} $R5 != ""
+        ; Legacy updaters without /D= stop when both HKCU and HKLM copies exist.
+        !insertmacro FailWith "$(ambiguousUpdateInstall)"
+      ${EndIf}
       StrCpy $InstallMode "CurrentUser"
 
-      ReadRegStr $R0 HKCU "${UNINSTKEY}" "UninstallString"
-      ${If} $R0 == ""
-        ReadRegStr $R0 HKLM "${UNINSTKEY}" "UninstallString"
-        ${If} $R0 != ""
+      ${If} $R4 == ""
+        ${If} $R5 != ""
           StrCpy $InstallMode "AllUsers"
         ${EndIf}
       ${EndIf}
@@ -703,6 +797,25 @@ Function .onInit
     ${GetOptions} $CMDLINE "/AllUsers" $R0
     ${IfNot} ${Errors}
       StrCpy $InstallMode "AllUsers"
+    ${EndIf}
+
+    ; Revalidate the registered HKLM destination after elevation during updates so an
+    ; unprivileged caller cannot redirect an elevated update to an unregistered folder.
+    ${If} $UpdateMode = 1
+    ${AndIf} $ElevatedRelaunch = 1
+    ${AndIf} $InstallMode == "AllUsers"
+    ${AndIf} $CustomInstallDir != ""
+      ReadRegStr $R1 HKLM "${MANUPRODUCTKEY}" ""
+      Push $R1
+      Call NormalizePath
+      Pop $R1
+      Push $CustomInstallDir
+      Call NormalizePath
+      Pop $R6
+      ${If} $R1 == ""
+      ${OrIf} $R1 != $R6
+        !insertmacro FailWith "$(unregisteredUpdateDir)"
+      ${EndIf}
     ${EndIf}
 
     ${If} $InstallMode == "AllUsers"
@@ -981,6 +1094,21 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
+  ; Record per-attempt completion only after every install step (including CUDA engine
+  ; extraction) succeeded, so a partial install is never confirmed by the next start.
+  ${If} $UpdateMode = 1
+    ${GetOptions} $CMDLINE "/LOCALSR_UPDATE_TOKEN=" $R0
+    ${IfNot} ${Errors}
+    ${AndIf} $R0 != ""
+      ClearErrors
+      FileOpen $R1 "$INSTDIR\.update-completed" w
+      ${IfNot} ${Errors}
+        FileWrite $R1 $R0
+        FileClose $R1
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
@@ -994,11 +1122,12 @@ Function .onInstSuccess
   ${OrIf} ${Silent}
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
-      ${GetOptions} $CMDLINE "/ARGS" $R0
-      ${If} ${Errors}
-        StrCpy $R0 ""
+      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+      Pop $0
+      ${If} $0 != "0"
+      ${AndIfNot} ${Silent}
+        MessageBox MB_OK|MB_ICONINFORMATION "$(relaunchFailed)" /SD IDOK
       ${EndIf}
-      nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
     ${EndIf}
   ${EndIf}
 FunctionEnd
@@ -1028,12 +1157,28 @@ Function un.onInit
     ${EndIf}
 
     ${If} $InstallMode == ""
+      Push $INSTDIR
+      Call un.NormalizePath
+      Pop $R6
+
       ReadRegStr $R0 HKCU "${MANUPRODUCTKEY}" ""
-      ${If} $R0 == $INSTDIR
+      ${If} $R0 != ""
+        Push $R0
+        Call un.NormalizePath
+        Pop $R0
+      ${EndIf}
+      ${If} $R0 != ""
+      ${AndIf} $R0 == $R6
         StrCpy $InstallMode "CurrentUser"
       ${Else}
         ReadRegStr $R0 HKLM "${MANUPRODUCTKEY}" ""
-        ${If} $R0 == $INSTDIR
+        ${If} $R0 != ""
+          Push $R0
+          Call un.NormalizePath
+          Pop $R0
+        ${EndIf}
+        ${If} $R0 != ""
+        ${AndIf} $R0 == $R6
           StrCpy $InstallMode "AllUsers"
         ${EndIf}
       ${EndIf}
@@ -1096,8 +1241,26 @@ Section Uninstall
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
 
+  ; Clean per-user payloads and caches only during a non-elevated CurrentUser uninstall,
+  ; using the host binary's reparse-point-safe cleanup before removing the binary.
+  ${If} $UpdateMode <> 1
+  ${AndIf} $InstallMode == "CurrentUser"
+    StrCpy $R0 "--uninstall-cleanup --bundle-id $\"${BUNDLEID}$\""
+    ${If} $DeleteAppDataCheckboxState = 1
+      StrCpy $R0 "$R0 --delete-app-data"
+    ${EndIf}
+    ReadRegStr $R1 HKLM "${UNINSTKEY}" "UninstallString"
+    ${If} $R1 != ""
+      StrCpy $R0 "$R0 --keep-shared"
+    ${EndIf}
+    nsExec::ExecToStack '"$INSTDIR\${MAINBINARYNAME}.exe" $R0'
+    Pop $0
+    Pop $1
+  ${EndIf}
+
   ; Delete the app directory and its content from disk
   Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+  Delete "$INSTDIR\.update-completed"
 
   ; Delete resources
   {{#each resources}}
@@ -1170,26 +1333,28 @@ Section Uninstall
     DeleteRegKey HKCU "${UNINSTKEY}"
   !endif
 
-  ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
+  ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists
+  ; (CurrentUser uninstall only so an elevated AllUsers uninstall never edits admin HKCU).
   ${If} $UpdateMode <> 1
+  ${AndIf} $InstallMode == "CurrentUser"
     DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
   ${EndIf}
 
-  ; Delete app data if the checkbox is selected and if not updating
+  ; Clear install location registry entries when removing app data (non-update).
+  ; Per-user AppData deletion runs via the reparse-safe CurrentUser helper above, never
+  ; via elevated NSIS RMDir /r.
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     ; Clear the install location $INSTDIR from registry
     DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty SHCTX "${MANUKEY}"
 
-    ; Clear the install language from registry
-    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
-    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty HKCU "${MANUKEY}"
-
-    SetShellVarContext current
-    RmDir /r "$APPDATA\${BUNDLEID}"
-    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
+    ${If} $InstallMode == "CurrentUser"
+      ; Clear the install language from registry
+      DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
+      DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
+      DeleteRegKey /ifempty HKCU "${MANUKEY}"
+    ${EndIf}
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL

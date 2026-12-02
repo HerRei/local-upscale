@@ -638,32 +638,40 @@ def test_nsis_shows_version_launch_and_optional_appdata_removal() -> None:
     assert "MUI_UNCONFIRMPAGE_TEXT_TOP" in common
     assert "${VERSION}" in common
     assert "!macro NSIS_HOOK_POSTUNINSTALL" in common
-    assert 'RMDir /r "$LOCALAPPDATA\\LocalSR"' in common
-    assert "$DeleteAppDataCheckboxState = 1" in common
     assert "$UpdateMode <> 1" in common
+    assert '$InstallMode == "CurrentUser"' in common
+    assert "RMDir /r" not in common
 
 
 def test_nsis_update_preserves_custom_install_dir_and_uninstall_cleans_appdata_caches() -> None:
     template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    assert "GetFullPathNameW" in template
+    assert "GetLongPathNameW" in template
     on_init = template.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
     assert 'ReadRegStr $R0 HKCU "${MANUPRODUCTKEY}" ""' in on_init
-    assert 'ReadRegStr $R0 HKLM "${MANUPRODUCTKEY}" ""' in on_init
-    assert "StrCmp $R0 $CustomInstallDir" in on_init or "${If} $R0 == $CustomInstallDir" in on_init
+    assert 'ReadRegStr $R1 HKLM "${MANUPRODUCTKEY}" ""' in on_init
+    assert "ambiguousUpdateInstall" in on_init
+    assert "unregisteredUpdateDir" in on_init
 
     relaunch = template.split("Function BuildAllUsersRelaunchArgs", 1)[1].split("FunctionEnd", 1)[0]
-    assert '${GetOptions} $CMDLINE "/ARGS" $R3' in relaunch
-    assert '${If} $R3 != ""' in relaunch
+    assert '"/LOCALSR_UPDATE_TOKEN="' in relaunch
+    assert '"/ARGS"' not in relaunch
 
     on_success = template.split("Function .onInstSuccess", 1)[1].split("FunctionEnd", 1)[0]
-    assert 'StrCpy $R0 ""' in on_success
+    assert 'RunAsUser "$INSTDIR\\${MAINBINARYNAME}.exe" ""' in on_success
+    assert "Pop $0" in on_success
+    assert "relaunchFailed" in on_success
 
-    common = (ROOT / "packaging/windows/common.nsh").read_text(encoding="utf-8")
-    assert '${If} $LOCALAPPDATA != ""' in common
-    assert 'RMDir /r "$LOCALAPPDATA\\LocalSR\\next\\engines"' in common
-    assert 'RMDir /r "$LOCALAPPDATA\\LocalSR\\next\\updates"' in common
-    assert 'RMDir /r "$LOCALAPPDATA\\LocalSR\\previews"' in common
-    keep_data = common.split("${Else}", 1)[1]
-    assert 'RMDir /r "$LOCALAPPDATA\\LocalSR"' not in keep_data
+    assert ".update-completed" in template
+    assert "--uninstall-cleanup" in template
+    assert "--keep-shared" in template
+    assert "--delete-app-data" in template
+    assert 'RmDir /r "$LOCALAPPDATA' not in template
+    assert 'RmDir /r "$APPDATA' not in template
+
+    payload = (ROOT / "packaging/windows/engine-payload.nsh").read_text(encoding="utf-8")
+    assert "${StrLoc}" in payload
+    assert '"/LOCALSR_ENGINE_MANAGED=1"' in payload
 
 
 def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:

@@ -5,6 +5,15 @@
 Var LocalSREngineManaged
 !macro NSIS_HOOK_POSTINSTALL
   ${GetOptions} $CMDLINE "/LOCALSR_ENGINE_MANAGED=" $LocalSREngineManaged
+  ; Legacy updaters (0.6.4-beta) replay app launch arguments under /ARGS; an apostrophe
+  ; in a filename can split NSIS option parsing before /LOCALSR_ENGINE_MANAGED=1.
+  ${If} $LocalSREngineManaged != "1"
+  ${AndIf} $UpdateMode = 1
+    ${StrLoc} $0 $CMDLINE "/LOCALSR_ENGINE_MANAGED=1" ">"
+    ${If} $0 != ""
+      StrCpy $LocalSREngineManaged "1"
+    ${EndIf}
+  ${EndIf}
   ${If} $LocalSREngineManaged == "1"
     DetailPrint "Using the updater's verified versioned inference engine."
     ; The flag does not prove ownership of an existing engine at the install
