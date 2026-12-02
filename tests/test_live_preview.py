@@ -683,9 +683,7 @@ def test_transparent_picture_keeps_png_step_files_even_when_disk_is_low(
     assert sorted(path.name for path in steps.iterdir()) == ["0.png", "1.png"]
 
 
-def test_low_disk_switches_between_jpeg_and_png_per_step_when_alpha_appears(
-    tmp_path, monkeypatch
-):
+def test_low_disk_switches_between_jpeg_and_png_per_step_when_alpha_appears(tmp_path, monkeypatch):
     from localsr.core import disk_space
     from localsr.worker.image_job import StepFiles
 
