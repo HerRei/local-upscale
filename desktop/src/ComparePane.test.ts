@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { tick as svelteTick } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import ComparePane from './ComparePane.svelte';
 import type { CompareItem } from './lib/compareOutputs';
@@ -874,4 +875,62 @@ it('renders comparison images from file-backed asset URLs', () => {
   });
   expect(container.querySelector('.source-image')?.getAttribute('src')).toBe(urlA);
   expect(container.querySelector('.result-image')?.getAttribute('src')).toBe(urlB);
+});
+
+it('shows Pause and starts the playback clock before video.play settles, stopping at kept frames', async () => {
+  let resolvePlay!: () => void;
+  let pausedState = true;
+  const rafQueue: FrameRequestCallback[] = [];
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockImplementation(
+    () =>
+      new Promise<void>((resolve) => {
+        pausedState = false;
+        resolvePlay = resolve;
+      }),
+  );
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {
+    pausedState = true;
+  });
+  const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+    rafQueue.push(cb);
+    return rafQueue.length;
+  });
+  try {
+    const { view, video } = await loadedVideos(
+      [
+        clip('original', 15),
+        {
+          ...clip('kept', 15),
+          unfinished: { label: 'Unfinished · 2 of 60 frames', frames: 2, seconds: 2 / 15 },
+        },
+      ],
+      [4, 2 / 15],
+      2 / 15,
+    );
+    Object.defineProperty(video, 'paused', { get: () => pausedState, configurable: true });
+    await fireEvent.click(screen.getByRole('button', { name: 'Play comparison' }));
+
+    // Even before video.play() resolves, the transport reflects playing and the clock is ticking.
+    expect(screen.getByRole('button', { name: 'Pause comparison' })).toBeTruthy();
+    expect(rafQueue.length).toBeGreaterThan(0);
+
+    // If playback reaches the last kept frame before play() settles, the clock still stops it.
+    video.currentTime = 0.08;
+    const frameTick = rafQueue.shift()!;
+    frameTick(16);
+    await svelteTick();
+    expect(video.paused).toBe(true);
+    expect(screen.getByRole('button', { name: 'Play comparison' })).toBeTruthy();
+
+    resolvePlay();
+    await svelteTick();
+    expect(video.paused).toBe(true);
+    view.unmount();
+  } finally {
+    raf.mockRestore();
+    pause.mockRestore();
+    play.mockRestore();
+    load.mockRestore();
+  }
 });

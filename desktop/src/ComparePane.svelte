@@ -248,10 +248,13 @@
   }
   async function start(): Promise<void> {
     wantedPlayback = true;
+    const pending = sync?.play();
+    updateTransport();
+    clock();
     try {
-      await sync?.play();
+      await pending;
     } catch (error) {
-      console.warn('Compare playback could not start', error);
+      if (wantedPlayback) console.warn('Compare playback could not start', error);
     }
     paintAll();
     updateTransport();
@@ -342,9 +345,11 @@
       // Linux WebKit (GStreamer) hands drawImage the previous frame for a moment after
       // a seek completes; paint again once the new frame has had time to arrive.
       repaintAfterSeek();
-      void sync
-        ?.ready(video)
-        .then(() => {
+      const pending = sync?.ready(video);
+      updateTransport();
+      clock();
+      void pending
+        ?.then(() => {
           updateTransport();
           clock();
         })
