@@ -26,7 +26,7 @@ from localsr.video_models.flashvsr.engine import (
     FlashVSREngine,
     plan_tiles,
 )
-from localsr.video_models.flashvsr.torch_flashvsr import rocm_attention
+from localsr.video_models.flashvsr.torch_flashvsr import rocm_attention, wan_video_dit
 from localsr.video_models.flashvsr.torch_flashvsr.lq_proj import (
     Causal_LQ4x_Proj,
     CausalConv3d,
@@ -329,9 +329,8 @@ def test_vendored_torch_pipeline_matches_fork_on_cpu_three_chunks(monkeypatch):
     assert max_diff <= 1e-4, f"max abs diff {max_diff} exceeded 1e-4"
 
 
-def test_vendored_torch_from_pretrained_loads_safetensors_and_ckpt_without_prompt_pickle(
-    tmp_path, monkeypatch
-):
+def _setup_tiny_pretrained_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Write a minimal WanModel/LQ_proj/TCDecoder bundle and patch pipeline factories to match."""
     small_cfg = {
         "dim": 48,
         "in_dim": 16,
@@ -367,7 +366,6 @@ def test_vendored_torch_from_pretrained_loads_safetensors_and_ckpt_without_promp
     )
     torch.save(tcd.state_dict(), tmp_path / "TCDecoder.ckpt")
 
-    # Swap constructors inside pipeline module to match tiny lq_proj / tcd channels.
     def tiny_lq_factory(in_dim, out_dim, layer_num=1):
         del in_dim
         with torch.device("meta"):
@@ -389,6 +387,12 @@ def test_vendored_torch_from_pretrained_loads_safetensors_and_ckpt_without_promp
             new_latent_channels=16 + 768,
         ),
     )
+
+
+def test_vendored_torch_from_pretrained_loads_safetensors_and_ckpt_without_prompt_pickle(
+    tmp_path, monkeypatch
+):
+    _setup_tiny_pretrained_bundle(tmp_path, monkeypatch)
 
     weights_only_flags: list[bool] = []
     real_torch_load = torch.load
@@ -792,3 +796,110 @@ def test_cuda_and_rocm_runtime_issue_and_server_device_guard(monkeypatch):
             {"model_kind": "flashvsr", "device": "cuda:0", "hdr_mode": "tone_map"},
         )
         assert reached == [("cuda:0", "FlashVSREngine")]
+
+
+def test_cpu_sdpa_capability_dispatch_and_fallbacks(monkeypatch):
+    monkeypatch.setattr(rocm_attention.sys, "platform", "linux")
+    monkeypatch.setattr(torch.cpu, "get_capabilities", lambda: {})
+    for cap in ("DEFAULT", "NO AVX", "AVX", "AVX2"):
+        monkeypatch.setattr(torch.backends.cpu, "get_cpu_capability", lambda c=cap: c)
+        assert rocm_attention.cpu_supports_low_precision_sdpa(torch.bfloat16) is False
+        assert rocm_attention.cpu_supports_low_precision_sdpa(torch.float16) is False
+        assert rocm_attention.cpu_supports_low_precision_sdpa(torch.float32) is True
+        assert (
+            rocm_attention.cpu_sdpa_compute_dtype(torch.bfloat16, torch.device("cpu"))
+            == torch.float32
+        )
+        assert (
+            rocm_attention.cpu_sdpa_compute_dtype(torch.bfloat16, torch.device("cuda:0"))
+            == torch.bfloat16
+        )
+
+    # AVX512 without avx512_bf16 (e.g. Skylake-X / Ice Lake) must still promote bf16 to fp32.
+    monkeypatch.setattr(torch.backends.cpu, "get_cpu_capability", lambda: "AVX512")
+    monkeypatch.setattr(torch.cpu, "get_capabilities", lambda: {"avx512_f": True})
+    assert rocm_attention.cpu_supports_low_precision_sdpa(torch.bfloat16) is False
+
+    # AVX512 + avx512_bf16 + Intel AMX (e.g. Xeon Platinum 8573C) must fall back to fp32 + MATH
+    # because AMX tile instructions trap with 0xc000001d when XCR0 AMX state is disabled.
+    monkeypatch.setattr(
+        torch.cpu,
+        "get_capabilities",
+        lambda: {"avx512_bf16": True, "amx_tile": True, "amx_bf16": True},
+    )
+    assert rocm_attention.cpu_supports_low_precision_sdpa(torch.bfloat16) is False
+    assert rocm_attention._cpu_supports_flash_sdpa() is False
+
+    # Linux AVX512-BF16 without AMX (e.g. AMD EPYC 9V74) supports native bf16; Windows CPU always
+    # falls back to fp32 + MATH so hypervisor-masked AVX512/AMX states cannot trap.
+    monkeypatch.setattr(
+        torch.cpu,
+        "get_capabilities",
+        lambda: {"avx512_bf16": True, "amx_tile": False, "amx_bf16": False},
+    )
+    assert rocm_attention.cpu_supports_low_precision_sdpa(torch.bfloat16) is True
+    assert rocm_attention._cpu_supports_flash_sdpa() is True
+
+    monkeypatch.setattr(rocm_attention.sys, "platform", "win32")
+    assert rocm_attention.cpu_supports_low_precision_sdpa(torch.bfloat16) is False
+    assert rocm_attention._cpu_supports_flash_sdpa() is False
+    assert (
+        rocm_attention.cpu_sdpa_compute_dtype(torch.bfloat16, torch.device("cuda:0"))
+        == torch.bfloat16
+    )
+
+
+def test_flashvsr_cpu_attention_falls_back_to_fp32_math_on_unsupported_cpu(monkeypatch):
+    from torch.nn.attention import SDPBackend, _cur_sdpa_kernel_backends
+
+    real_sdpa = rocm_attention.F.scaled_dot_product_attention
+    recorded: list[tuple[torch.dtype, list[SDPBackend]]] = []
+
+    def spy_sdpa(q, k, v, *args, **kwargs):
+        recorded.append((q.dtype, list(_cur_sdpa_kernel_backends())))
+        return real_sdpa(q, k, v, *args, **kwargs)
+
+    monkeypatch.setattr(rocm_attention.F, "scaled_dot_product_attention", spy_sdpa)
+    monkeypatch.setattr(torch.backends.cpu, "get_cpu_capability", lambda: "AVX512")
+    monkeypatch.setattr(
+        torch.cpu,
+        "get_capabilities",
+        lambda: {"avx512_bf16": True, "amx_tile": True, "amx_bf16": True},
+    )
+
+    torch.manual_seed(19)
+    q_bf = torch.randn(1, 2, 128, 32, dtype=torch.bfloat16)
+    k_bf = torch.randn(1, 2, 128, 32, dtype=torch.bfloat16)
+    v_bf = torch.randn(1, 2, 128, 32, dtype=torch.bfloat16)
+    mask = torch.ones(1, 2, 1, 1, dtype=torch.bool)
+
+    out_gather = rocm_attention.gather_attention(q_bf, k_bf, v_bf, mask, precision="native")
+    assert out_gather.dtype == torch.bfloat16
+    assert torch.isfinite(out_gather).all()
+
+    out_ref = rocm_attention.reference_attention(q_bf, k_bf, v_bf, mask)
+    assert out_ref.dtype == torch.bfloat16
+
+    q_dense = torch.randn(1, 32, 64, dtype=torch.bfloat16)
+    k_dense = torch.randn(1, 32, 64, dtype=torch.bfloat16)
+    v_dense = torch.randn(1, 32, 64, dtype=torch.bfloat16)
+    out_dense = wan_video_dit.flash_attention(q_dense, k_dense, v_dense, num_heads=2)
+    assert out_dense.dtype == torch.bfloat16
+    assert torch.isfinite(out_dense).all()
+
+    assert len(recorded) == 4
+    for dtype_seen, backends_seen in recorded:
+        assert dtype_seen == torch.float32
+        assert backends_seen == [SDPBackend.MATH]
+
+
+def test_vendored_torch_from_pretrained_promotes_cpu_bfloat16_on_unsupported_cpu(
+    tmp_path, monkeypatch
+):
+    _setup_tiny_pretrained_bundle(tmp_path, monkeypatch)
+
+    monkeypatch.setattr(rocm_attention.sys, "platform", "win32")
+    pipe = VendoredTorchPipeline.from_pretrained(tmp_path, device="cpu", dtype=torch.bfloat16)
+    assert pipe.torch_dtype == torch.float32
+    assert pipe.dit is not None
+    assert next(pipe.dit.parameters()).dtype == torch.float32
