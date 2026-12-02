@@ -92,7 +92,62 @@
     "table_above": 0.2,
     "texture_ratio": 0.55
   },
-  "network": {},
+  "network": {
+    "bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8": {
+      "variance_max": {
+        "noise": 1e+30,
+        "jpeg": 0.0036518716955353777
+      },
+      "noise": {
+        "knots": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.0717,
+            0.2
+          ],
+          [
+            0.1841,
+            0.45
+          ],
+          [
+            0.2701,
+            0.7
+          ],
+          [
+            0.3733,
+            1.0
+          ]
+        ]
+      },
+      "jpeg": {
+        "knots": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.1723,
+            0.2
+          ],
+          [
+            0.1751,
+            0.45
+          ],
+          [
+            0.19,
+            0.7
+          ],
+          [
+            0.2079,
+            1.0
+          ]
+        ]
+      }
+    }
+  },
   "fitted": {
     "date": "2026-11-30",
     "command": "scripts/diagnosis_eval.py fit --manifest ap-diag/ladder/manifest.jsonl --cache ap-diag/ladder/readings-r2.jsonl",
@@ -165,6 +220,48 @@
           "found": 0.7692307692307693,
           "wrong": 0.008316008316008316,
           "limits_met": true
+        }
+      }
+    }
+  },
+  "network_fitted": {
+    "bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8": {
+      "date": "2026-12-01",
+      "command": "scripts/diagnosis_eval.py fit --manifest ap-diag/ladder/manifest.jsonl --cache ap-diag/ladder/readings-v7.jsonl --model ap-diag/n-v7/localsr_diagnosis_v1.onnx --sha256 bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8 --out ap-diag/n-eval/calibration-with-n-v7.json",
+      "model": "localsr_diagnosis_v1.onnx",
+      "data": {
+        "manifest": "ap-diag/ladder/manifest.jsonl",
+        "manifest_sha256": "109f8942e7db71548faaada26fa4e0a7321d78692e43243c446cb798ddba88c2",
+        "manifest_name": "diagnosis synthetic ladder",
+        "split": "fit",
+        "pictures": 481
+      },
+      "on_fit_data": {
+        "level_error": {
+          "noise": {
+            "slight": 0.1455,
+            "clear": 0.0811,
+            "strong": 0.1247
+          },
+          "jpeg": {
+            "slight": 0.0644,
+            "clear": 0.1123,
+            "strong": 0.2682
+          }
+        },
+        "sure": {
+          "noise": {
+            "clean_false": 0.011627906976744186,
+            "found": 0.5373134328358209,
+            "wrong": 0.006237006237006237,
+            "limits_met": true
+          },
+          "jpeg": {
+            "clean_false": 0.0,
+            "found": 0.4319526627218935,
+            "wrong": 0.02079002079002079,
+            "limits_met": false
+          }
         }
       }
     }

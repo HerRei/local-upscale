@@ -1054,10 +1054,12 @@ MODEL_CATALOG = (
 )
 
 # Candidate N of the photo check (docs/design/autopilot.md, 5.3 and 5.4): LocalSR's own small
-# network, trained from scratch on CC0 photos. Its file is not published yet, so the entry has no
-# size, SHA-256 or address and stays out of MODEL_CATALOG: nothing offers, downloads or loads it,
-# and the engine checks with the rules, which need no file. Publishing the file means filling in
-# those three fields; `released_diagnosis_models` then adds it to the catalog by itself.
+# network (v7, 1,415,777 parameters, 5,686,948 bytes), trained only on CC0 lucid-cc0-v2-hc-512
+# (its card's `licence_note`). Its file is not uploaded yet, so `download_url` stays empty and
+# `released_diagnosis_models` keeps it out of MODEL_CATALOG while `scripts/check_beta_readiness.py`
+# blocks release (`hosted-diagnosis-model`). On release day, upload localsr_diagnosis_v1 (onnx +
+# card + calibration) and fill `download_url`; `released_diagnosis_models` then adds it to the
+# catalog by itself.
 PENDING_DIAGNOSIS_MODEL = CatalogModel(
     model_id="localsr_diagnosis_v1",
     name="LocalSR Photo Check",
@@ -1065,11 +1067,12 @@ PENDING_DIAGNOSIS_MODEL = CatalogModel(
     stage="diagnosis",
     filename="localsr_diagnosis_v1.onnx",
     description=(
-        "Looks at nine places of a photo at its own pixels and says how clear its JPEG damage "
-        "and noise are, for Suggestions. Runs on the CPU in well under a second."
+        "Looks at nine places of a photo at its own pixels and says how clear its noise is for "
+        "Suggestions (trained only on CC0 lucid-cc0-v2-hc-512; paired with pixel/table rules for "
+        "JPEG damage). Runs on the CPU in well under a second."
     ),
-    size_bytes=0,
-    sha256="",
+    size_bytes=5_686_948,
+    sha256="bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8",
     download_url="",
     architecture="LocalSR Diagnosis",
     native_scale=1,

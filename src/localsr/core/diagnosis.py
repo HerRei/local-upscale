@@ -11,16 +11,19 @@ Two ways to measure the crops share everything else:
 - **Rules** (candidate R, no model): the brightness step across the 8-pixel JPEG grid against
   the steps beside it, and a robust noise estimate in the crop's flat areas
   (`diagnosis_measures`).
-- **A small network** (candidate N): an ONNX model on the CPU, two intra-op threads and one
-  inter-op thread unless told otherwise, one input of all crops. Its SHA-256 is checked against
-  the value the caller gives before it is loaded.
+- **Hybrid with a small network** (candidate N for noise, candidate R for JPEG): when a model is
+  passed, an ONNX model on the CPU (two intra-op threads and one inter-op thread unless told
+  otherwise, one input of all crops) measures noise and its variance, while the rules still
+  measure the 8-pixel JPEG grid step. Its SHA-256 is checked against the value the caller gives
+  before it is loaded.
 
     input   `crops`         float32 [n, 3, 224, 224], RGB from 0 to 1 (preprocessing `p1`:
                             sRGB, orientation applied, the photo's own pixels; a crop smaller
                             than 224 px is mirrored out to 224). n is 1 to 9; a model with a
                             fixed batch of 9 gets the crops repeated in order to fill it.
     output  `severity`      float32 [n, 2]: noise, JPEG; the model's raw scale (trained on
-                            sqrt(1 - SSIM) of the brightness, leave-one-out)
+                            sqrt(1 - SSIM) of the brightness, leave-one-out). In hybrid mode
+                            only the noise column is used; JPEG comes from the rules.
     output  `log_variance`  float32 [n, 2], optional: its uncertainty per crop
     `aux` [n, 13] (the recipe heads of training) and any other output are not read.
 
@@ -32,7 +35,8 @@ SHA-256 in the same file; one that is not listed there is refused.
 JPEG tables raise or lower the JPEG finding but never make one alone: their weight is below the
 `slight` boundary. A finding is `sure` when its severity is not within `margin` of a level
 boundary, the crops agree (`spread`), the tables agree with the pixels (JPEG), the residual looks
-like noise rather than texture (noise, rules), and the network's own variance is low (network).
+like noise rather than texture (noise, rules), and the network's own variance is low (noise,
+network).
 
 Nothing is written to disk and nothing leaves the computer. On macOS a HEIC, HEIF or JPEG XL
 photo is decoded by the system (`image_io`), which uses a temporary file of its own.
@@ -523,9 +527,12 @@ class _Reading:
     jpeg: list[float]
     texture: list[float] | None = None  # rules only
     variance: dict[str, list[float]] | None = None  # network only
+    rules_jpeg: list[float] | None = None  # grid step for hybrid (network noise + rules JPEG)
 
 
-def _rules(crops: list[np.ndarray], places: list[measures.Crop], threads: int) -> _Reading:
+def _grid_steps(
+    crops: list[np.ndarray], places: list[measures.Crop]
+) -> tuple[tuple[int, int], list[float]]:
     from localsr.core import diagnosis_measures as measures
 
     lumas = [measures.luma_of(crop) for crop in crops]
@@ -534,6 +541,13 @@ def _rules(crops: list[np.ndarray], places: list[measures.Crop], threads: int) -
         for luma, place in zip(lumas, places, strict=True)
     ]
     phase = measures.grid_phase(profiles)
+    return phase, [measures.grid_step(p, phase) for p in profiles]
+
+
+def _rules(crops: list[np.ndarray], places: list[measures.Crop], threads: int) -> _Reading:
+    from localsr.core import diagnosis_measures as measures
+
+    phase, jpeg = _grid_steps(crops, places)
 
     def offset(place: measures.Crop) -> tuple[int, int]:
         # Boundary of phase p lies before photo column c with c % 8 == p.
@@ -549,7 +563,7 @@ def _rules(crops: list[np.ndarray], places: list[measures.Crop], threads: int) -
         readings = [noise(i) for i in range(len(crops))]
     return _Reading(
         noise=[r.mean_sigma for r in readings],
-        jpeg=[measures.grid_step(p, phase) for p in profiles],
+        jpeg=jpeg,
         texture=[r.texture_ratio for r in readings],
     )
 
@@ -687,7 +701,11 @@ def _defects(
     per_crop: dict[str, list[float]] = {}
     defects: dict[str, Any] = {}
     for name in DEFECTS:
-        raws = list(getattr(reading, name))
+        raws = list(
+            reading.rules_jpeg
+            if name == "jpeg" and reading.rules_jpeg is not None
+            else getattr(reading, name)
+        )
         pixels = [curve(name, raw) for raw in raws]
         combined_pixels = curve(name, float(np.median(raws)))
         if name == "jpeg":
@@ -706,7 +724,7 @@ def _defects(
             )
         if name == "noise" and reading.texture is not None and level != "none":
             sure = sure and float(np.median(reading.texture)) <= calibration.sure["texture_ratio"]
-        if reading.variance is not None and variance_max is not None:
+        if reading.variance is not None and variance_max is not None and name in variance_max:
             sure = sure and float(np.median(reading.variance[name])) <= variance_max[name]
         over = sum(1 for p in pixels if p >= boundary)
         evidence = (
@@ -789,7 +807,14 @@ def measure_photo(
         sha256 = model_id = None
     else:
         sha256 = str(model_sha256).lower()
-        reading = _network(crops, os.fspath(model_path), sha256, threads)
+        net = _network(crops, os.fspath(model_path), sha256, threads)
+        _, rules_jpeg = _grid_steps(crops, places)
+        reading = _Reading(
+            noise=net.noise,
+            jpeg=net.jpeg,
+            variance=net.variance,
+            rules_jpeg=rules_jpeg,
+        )
         model_id = Path(model_path).stem
     stop()
     return Measurement(
@@ -807,7 +832,13 @@ def assess(measurement: Measurement, calibration: Calibration) -> dict[str, Any]
             raise DiagnosisUnsupported(
                 "model", "This version of LocalSR has no calibration for the check's model."
             )
-        curves, variance_max = entry["curves"], entry["variance_max"]
+        # Hybrid mode: the network reads noise, the rules read JPEG. Cached network-only
+        # measurements (diagnosis_eval) lack `rules_jpeg` and keep the network's curves.
+        if measurement.reading.rules_jpeg is not None:
+            curves = {"noise": entry["curves"]["noise"], "jpeg": calibration.curves["jpeg"]}
+            variance_max = {"noise": entry["variance_max"]["noise"]}
+        else:
+            curves, variance_max = entry["curves"], entry["variance_max"]
     defects, per_crop = _defects(
         measurement.reading,
         calibration,

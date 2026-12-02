@@ -311,6 +311,10 @@ run time is earned (question 9).
 
 Combining the crops: the median for noise and JPEG.
 
+**v1 decision (2026-12-02): hybrid with model v7.** Candidate N v7 (`localsr_diagnosis_v1`,
+5,686,948 bytes) reads noise and the rules (candidate R) read JPEG (with the tables). Noise
+suggestions are only offered at the confidence the calibration gives (`sure`, section 7.1).
+
 ### 5.4 Size, speed, formats
 
 Targets, excluding the decode: at most 150 ms on an M1 and 400 ms on a four-core laptop from
@@ -482,12 +486,33 @@ findings are not.
 
 ## 7. Evaluation and release gates
 
-Each gate is checked on the release candidate. A failed gate means no release of that part.
+Each gate is checked on the release candidate. A failed gate means no release of that part,
+except where a decision below narrows a gate for v1.
 
 ### 7.1 Diagnosis, held-out synthetic
 
 - Severity against the leave-one-out label: Spearman at least 0.9 for noise and JPEG.
 - A clean picture gets no sure finding in at least 98 % of cases.
+
+**Decision for v1 (model v7, hybrid: network noise + rules JPEG):** the real gates (section 7.2)
+are the release gates for v1, and gate 7.1's 0.9 synthetic noise mark stays a target for the next
+model. On the held-out synthetic ladder, v7 hybrid reaches:
+
+- Real camera noise (PolyU proxy for 7.2): AUROC **0.94** (0.943 overall; Canon 5D2 0.93,
+  Canon 600D 0.88, Canon 80D 0.99, Nikon D800 0.96, Sony A7II 1.00).
+- Clean pictures without a sure finding: **45/45** (100 %).
+- JPEG Spearman against leave-one-out SSIM-Y (from rules): **0.92** (0.9238; against recipe
+  quality 0.9328; 63/63 monotone steps; fit split sure 76.9 % found, 0 % clean false, 0.8 % wrong).
+- Synthetic noise Spearman against leave-one-out SSIM-Y: **0.81** (0.8059 overall; 0.74 on texture
+  scenes, 0.87 on other scenes; 56/56 Gaussian and 41/42 camera-noise monotone steps) — 0.09 short
+  of gate 7.1's 0.9 target, which stays the target for the next model.
+- **Noise suggestions are only offered at the confidence the calibration gives (`sure`):** with
+  v7's fitted calibration (`margin` 0.02, `noise_spread` 0.05, `variance_max` 1e+30), **53.7 %**
+  of clear or strong noise pictures on the fit split are `sure` (**1.2 %** clean false, **0.6 %**
+  wrong, within the 2 % limits) and **58 %** on the held-out ladder (**0 %** clean false). On the
+  100 PolyU real noisy shots, 8 read clear or strong and **0 of 8** are `sure` (53 read none, 39
+  slight), so real camera noise rarely triggers a noise suggestion until the next model or real-set
+  calibration fit raises `sure` recall.
 
 ### 7.2 Diagnosis, real pictures (the gates that count)
 

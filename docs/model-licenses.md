@@ -207,6 +207,20 @@ checkpoint rights.
   [PULSE](https://huggingface.co/Phips/PULSE) specification (`src/localsr/image_models/pulse/NOTICE.md`).
   The weights come from LocalSR's own training runs, not Philip Hofmann's checkpoints.
 
+### LocalSR Photo Check (`localsr_diagnosis_v1`)
+
+- Exact asset: `localsr_diagnosis_v1.onnx` (v7, 1,415,777 parameters, opset 17, fp32), `5,686,948`
+  bytes, SHA-256 `bb12a54f75a5f38cae825986e0d310f1b082be8dc47cf77decd10e96f5a8f2d8`, hosted in
+  [`HerRei/localsr-models`](https://github.com/HerRei/localsr-models) on release day
+  (`scripts/check_beta_readiness.py`, item `hosted-diagnosis-model`, blocks until `download_url`
+  is filled).
+- Weights: [CC BY 4.0](https://github.com/HerRei/localsr-models/blob/main/LICENSE-WEIGHTS);
+  commercial use allowed with attribution.
+- Training data (`licence_note` from the model card): `trained only on CC0 lucid-cc0-v2-hc-512`
+  (`cc0_only: true`, no pretrained weights, no upstream checkpoints, no loss networks).
+- Use in LocalSR: runs on CPU via ONNX Runtime (`CPUExecutionProvider`) in hybrid mode for
+  Suggestions (the network reads noise; pixel/table rules read JPEG damage).
+
 ### SPAN NomosUni and RealPLKSR Denoise (`span_photo_x4`, `denoise_realplksr_1x`)
 
 - Exact assets: `4xNomosUni_span_multijpg.pth` and `1xDeNoise_realplksr_otf.pth` from Philip
