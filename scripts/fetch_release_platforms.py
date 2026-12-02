@@ -43,6 +43,8 @@ REPORT_SUFFIXES = (
     ".engine-payload.json",
     ".engine-update.json",
     ".engine-files.json",
+    ".engine-chunks.report.json",
+    ".app-chunks.report.json",
     ".sha256",
     ".json",
 )

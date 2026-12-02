@@ -264,7 +264,12 @@ build/release-<version>/beta.json --commit <sha> --files build/release-<version>
 target with the right backend, kind, protocol and engine id, an engine package and
 files below the size limit, and verifies both statements of every entry (including that the sizes and part lists match the entry) and every signature against
 the updater public key over the local copies of the files. The engine manifest must
-list the engine parts the feed names, and `unpacked_size` must cover the engine. All
+list the engine parts the feed names, and `unpacked_size` must cover the engine. The engine
+inside the Mac app archive must be exactly the signed file list, by the rules the app reads
+it with ([The Mac engine from the app package](#the-mac-engine-from-the-app-package)), and
+must be plain regular files with the same permission bits as the engine package's (the
+list has none, and the engine installs with those of the archive it comes from), so no Mac
+update downloads its engine twice. All
 files must be at the release's own GitHub download URL, or at the prefix named with
 `--host`. The channel of the Windows and Linux entries is `beta` for a version with
 a prerelease suffix and `stable` otherwise. Serve immutable files over HTTPS
@@ -354,6 +359,105 @@ backups and the engine listing) checks the list's signature with the key compile
 the host and compares the engine's files with the list; the file list in `meta.json` is
 still written, for older versions after a downgrade, but no check reads it.
 
+### The Mac engine from the app package
+
+From 0.7.0 a Mac update whose engine changed takes that engine from the app package it
+downloads anyway (`app_archive_engine.rs`; [design](design/delta-updates.md), step 0).
+`release_macos_beta.sh` builds the engine package from the signed app's
+`Contents/Resources/engine`, so both hold the same files (0.6.4: 4,308 of 4,308). The update
+downloads the app package, the engine manifest and the signed file list, not the parts:
+468 MB instead of 986 MB for 0.6.4, and Software Update shows that size.
+
+- **Download.** After the app package, the manifest and the list have downloaded and verified,
+  the app package is read once more as a stream; its size, SHA-256 and signature are checked
+  over the bytes read, and nothing counts unless they pass. The files under
+  `<bundle>/Contents/Resources/engine/` must be exactly the signed list: the same paths,
+  sizes and SHA-256, none more or less. Only plain regular files and folders may be there: a
+  link of either kind (wherever it points), a special file, a contiguous or sparse entry
+  (including bsdtar's sparse form under a made-up name), a name that repeats in any case or
+  an unsafe path is refused, and so are a second bundle and anything but a folder at the
+  bundle, `Contents`, `Resources` or `engine`. The list must pass the checks it passes for
+  the parts (signed with the update key, naming this engine, host and protocol, describing
+  the manifest), and the manifest's parts must be the ones the signed release statement
+  statement names. The size of the engine read and the number of its files are bounded by the
+  list's, and `BoundedTarStream` caps GNU long-name/linkname and PAX extension headers at
+  1 MiB before the tar reader buffers them, rejects sparse entries and PAX `GNU.sparse.*`
+  records, and rejects case- or Unicode NFD-equivalent parent directories and filenames.
+- **Fallback.** If anything differs, the update checks the room for the parts and downloads
+  them as before (the size shown grows by them), and takes the parts for that engine id
+  until LocalSR quits.
+- **Install.** The app package is read and verified once (`read_verified`). The engine is
+  unpacked from those bytes into the staging folder (`engines/.import-<uuid>/engine`) after
+  a check for the room it needs, never beyond the manifest's file count and size; every file
+  is synced, hashed where it lies and the files must be the signed list. Then
+  `stage_engine_with` checks the code files again and runs the handshake, and
+  `StagedEngine::publish` swaps the engine in, exactly as for the parts. The same verified
+  bytes then go to the Tauri updater.
+- **A failed copy.** The folders of the copy are made one at a time and never through a
+  link, and the copy only creates new files (it never replaces one it wrote). If the copy
+  fails before the handshake, nothing is published, the staging folder is removed and the
+  installed engines and app stay as they were. If the app package does not hold the signed
+  engine (a file differs, an unusable layout or archive), the download is dropped from the
+  install, the engine id takes the parts until LocalSR quits, and Software Update offers the
+  download again, which fetches the parts (the app package is kept). A failure of the disk (a
+  full volume, a failed write or sync) only stops the update with its error: the package may
+  be fine, and the next attempt starts from it again. A crash during the copy leaves only the
+  staging folder, which the next start removes. A failed handshake stops the update as it
+  does for the parts.
+
+Windows and Linux (an installer and an AppImage, whose engine is not read), a Mac engine of
+another backend, and every release in `OLDER_RELEASES` download the parts as before. The
+release still publishes them, and the feed, the release statement, the update manifest and
+the file list do not change.
+
+### Engine chunk delta updates
+
+From 0.7.0, release builds also publish a content-defined chunk store beside the full engine
+parts (`engine_chunks.rs`, `src/bin/engine_chunks.rs`; [design](design/delta-updates.md), step 1):
+one signed zstd-compressed chunk index (`<package>.engine-chunks.json.zst`, named by
+`engine.chunks` in the feed) and one or more `<package>.engine-chunks.pack-NNNN` files (named
+by `engine.packs`), each below GitHub's 2 GiB asset limit.
+
+- **Local reuse and HTTP Range fetching.** When installing or updating an engine whose feed
+  entry names `chunks` and `packs`, LocalSR verifies the minisign-signed chunk index against
+  the signed `engine-files.json` list (matching `engine_id`, `os`, `arch`, `backend`,
+  `protocol_version`, `file_list_sha256`, every file's path, size, and SHA-256, and strict
+  case/Unicode-NFD alias checks). It scans any existing installed or bundled engines of the
+  same platform read-only to index reusable FastCDC chunks (64 KiB–512 KiB, 256 KiB target),
+  merges missing chunks into bounded HTTP `Range` requests against the pack URLs (checking
+  exact `206 Partial Content` offsets and both stored zstd and decompressed SHA-256 digests),
+  and writes fetched chunks into a private verified cache under `LocalSR/next/updates/chunk-cache`.
+- **Reassembly, verification and fallback.** Every target file is rebuilt into a fresh staging
+  directory using strict plain-file writes (or copy-on-write reflinks when an entire unchanged
+  local file matches) and verified against the signed `engine-files.json` before running the
+  worker protocol handshake and atomic engine activation. If the server does not serve valid
+  byte ranges, a pack is unreachable, or the chunk store fails validation, the update falls back
+  to the full signed engine `parts` for that session; older updaters ignore `chunks` and `packs`
+  and continue using `parts`.
+
+### macOS app bundle delta updates
+
+From 0.7.0, macOS releases also publish a content-defined bundle chunk store beside the signed
+`.app.tar.gz` (`macos_bundle_installer.rs`, `src/bin/engine_chunks.rs`; [design](design/delta-updates.md),
+step 2): one signed zstd-compressed bundle index (`<package>.app-chunks.json.zst`, named by
+`app_chunks` in the feed) and one or more `<package>.app-chunks.pack-NNNN` files (`app_packs`).
+
+- **Cryptographic binding and local reuse.** `app_chunks` is minisign-signed and bound by
+  `archive_sha256` to the signed `ReleaseStatement` (and by `engine_files_sha256` to the signed
+  `engine-files.json`). LocalSR scans the running `.app` bundle and any installed engines
+  read-only, fetches only missing FastCDC chunks over HTTPS `Range` requests, clones unchanged
+  files via APFS reflinks, and re-verifies every file, permission bit, and internal relative
+  symlink (refusing any escaping symlink or any link inside `Contents/Resources/engine/`).
+- **Atomic swap, signature checks and rollback.** Before swapping, LocalSR stages the verified
+  candidate `.app` beside the running bundle, checks `codesign --verify --deep --strict`,
+  matching `TeamIdentifier` and Gatekeeper (`spctl --assess --type execute`) for Developer ID
+  builds, verifies `--headless-update-version`, writes a durable swap journal
+  (`macos-bundle-swap-journal.json`), exchanges the bundles atomically via
+  `renamex_np(..., RENAME_SWAP)`, re-checks the swapped bundle, and rolls back automatically on
+  failure or on next launch after a crash. When the bundle parent folder is not writable without
+  administrator rights or the app runs under App Translocation, LocalSR falls back cleanly to
+  the full `.app.tar.gz` (step 0) with no privilege escalation.
+
 An engine installed by an earlier version has no list. It stays installed and selected
 but is not started until it has one; until then the bundled engine runs. On Windows CUDA
 the engine beside the app is not part of the package (`external_engine` in
@@ -432,8 +536,10 @@ What the updater guards against is installing bytes it has not verified: a feed 
 cannot trust, a download changed in transit, or a file swapped in its own folders
 after the check. It installs and runs only bytes it verified where they are installed
 from: Windows and macOS verify the package in memory and hand over those bytes, an
-AppImage or portable update verifies the copy it then renames into place, and an
-engine package is installed from the manifest bytes that were verified. Temporary
+AppImage or portable update verifies the copy it then renames into place, an
+engine package is installed from the manifest bytes that were verified, and a Mac engine
+taken from the app package is unpacked from the app package bytes that were verified and
+then go to the updater. Temporary
 files are created exclusively, never through an existing file or link. A process
 running as the same user can still replace the installed app directly; the updater
 does not defend against that.
@@ -485,7 +591,17 @@ channel, backend and protocol matching, missing engine payloads, invalid
 signatures with a recomputed checksum, interrupted transfers, split packages,
 release statements, files swapped after their check, planted links at temporary
 names, insufficient disk space, settings preservation, the AppImage swap with its
-lock, startup rollback after a crash, and the Windows confirmation at the next start. The production candidate test downloads a real signed archive through
+lock, startup rollback after a crash, the Windows confirmation at the next start, and the
+Mac engine from the app package (`app_archive_engine/tests.rs` and
+`updates/tests.rs`, `engine_from_app_archive`: taken when it is the listed engine; the parts
+for a changed, missing or extra file, a link, a strange layout, an app package that is not the
+signed one, a list that is not this release's, long (GNU and PAX) names, sparse and
+contiguous entries; no refusal for a full disk or a failed write, which stop the update, and
+a crash at every file; the parts as before on every other edition). With
+`LOCALSR_REAL_MAC_RELEASE` naming a folder with a published Mac app package, engine
+manifest and part, the ignored test `a_published_mac_app_archive_holds_its_engine_package`
+checks a real release (a release checklist step, run on the built folder before publishing:
+[Releasing](releasing.md)). The production candidate test downloads a real signed archive through
 the app's own downloader and checks that truncation and substituted content are
 rejected.
 

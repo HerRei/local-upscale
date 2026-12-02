@@ -14,6 +14,9 @@
   $: status = $updateState;
   $: error = $updateError;
   $: inProgress = working || ['checking', 'downloading', 'installing'].includes(status.stage);
+  $: recoveryPending =
+    Boolean(status.recovery_restart_required) ||
+    (status.stage === 'error' && status.message.includes('restart LocalSR'));
   $: sizeText = status.size ? `${(status.size / 1024 ** 2).toFixed(1)} MB` : '';
   $: downloadDetailText = downloadLine.update(
     status.stage === 'downloading',
@@ -109,7 +112,7 @@
           id="update-channel"
           bind:value={channel}
           on:change={() => run(api.discardUpdate)}
-          disabled={inProgress || status.stage === 'downloaded'}
+          disabled={inProgress || status.stage === 'downloaded' || recoveryPending}
           ><option value="stable">Stable</option><option value="beta">Beta</option></select
         >
       {/if}
@@ -182,7 +185,7 @@
           >
         {:else}<button
             class="button primary"
-            disabled={!status.configured || inProgress}
+            disabled={!status.configured || inProgress || recoveryPending}
             on:click={() => run(() => api.checkUpdate(channel))}
             >{working ? 'Checking…' : 'Check for updates'}</button
           >{/if}

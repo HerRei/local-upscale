@@ -99,6 +99,7 @@ jobs:
             files=(assets/*.AppImage assets/*.AppImage.part-* assets/*.deb assets/*.exe \
               assets/*-portable.zip assets/*.sha256 \
               assets/*.engine.tar.gz.part-* assets/*.engine-payload.json assets/*.engine-update.json assets/*.engine-files.json \
+              assets/*.engine-chunks.json.zst assets/*.engine-chunks.pack-* \
               assets/*-source-and-notices.tar.gz)
           fi
           test "${#files[@]}" -gt 0

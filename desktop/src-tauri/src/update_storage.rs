@@ -242,14 +242,23 @@ pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
     fault::note_sync(path);
     match fs::OpenOptions::new().write(true).open(path) {
         Ok(file) => file.sync_all(),
-        // Written read-only (a mode of the archive): on Windows such a handle cannot
-        // flush, elsewhere it can.
-        Err(_) => {
-            let flushed = fs::File::open(path)?.sync_all();
-            if cfg!(windows) {
-                Ok(())
-            } else {
-                flushed
+        Err(open_err) => {
+            // On Unix, read-only file descriptors can still be fsync'd. On Windows,
+            // FlushFileBuffers requires write access, so skip only when the file is
+            // genuinely marked read-only (never suppressing sharing/I/O/flush failures).
+            #[cfg(windows)]
+            {
+                if open_err.kind() == std::io::ErrorKind::PermissionDenied
+                    && fs::metadata(path).is_ok_and(|meta| meta.permissions().readonly())
+                {
+                    return Ok(());
+                }
+                Err(open_err)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = open_err;
+                fs::File::open(path)?.sync_all()
             }
         }
     }
@@ -257,7 +266,7 @@ pub(crate) fn sync_file(path: &Path) -> std::io::Result<()> {
 
 /// One swap per folder at a time, across processes and sessions: an advisory lock on
 /// the folder itself, released when the returned handle drops.
-fn lock_folder(directory: &Path) -> AppResult<fs::File> {
+pub(crate) fn lock_folder(directory: &Path) -> AppResult<fs::File> {
     #[cfg(unix)]
     {
         use fs2::FileExt;
@@ -460,6 +469,7 @@ pub fn replace_executable(
 
 /// Roll back a swap that a crash interrupted: the previous executable takes its name
 /// back and the staged file goes. Returns the path it restored, if any.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn recover_swap(journal: &Path) -> AppResult<Option<PathBuf>> {
     let journal_parent = journal
         .parent()

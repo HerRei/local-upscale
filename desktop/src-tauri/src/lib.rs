@@ -1,3 +1,4 @@
+pub mod app_archive_engine;
 #[cfg(target_os = "linux")]
 mod appimage_gstreamer;
 mod autopilot;
@@ -14,6 +15,7 @@ mod disk_room;
 mod distribution;
 mod downloads;
 mod editing;
+pub mod engine_chunks;
 mod engine_files;
 mod engine_manager;
 mod engine_payload;
@@ -26,6 +28,7 @@ mod headless_smoke;
 mod integrations;
 mod job_plan;
 mod launch;
+pub mod macos_bundle_installer;
 #[cfg(any(target_os = "linux", test))]
 mod media_server;
 mod model_speeds;

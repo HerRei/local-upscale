@@ -221,10 +221,10 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     /// Pretend the engine's volume has this much free space.
-    static FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    pub(crate) static FREE_SPACE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
-fn free_space(folder: &Path) -> io::Result<u64> {
+pub(crate) fn free_space(folder: &Path) -> io::Result<u64> {
     #[cfg(test)]
     if let Some(bytes) = FREE_SPACE.with(|bytes| bytes.get()) {
         return Ok(bytes);
@@ -453,6 +453,9 @@ fn install_parts(
             current: None,
         };
         let mut archive = tar::Archive::new(GzDecoder::new(reader));
+        // Only new files: an entry must never delete a file already unpacked and hashed
+        // (two names the volume holds as one, such as an accent composed and decomposed).
+        archive.set_overwrite(false);
         let mut count = 0u64;
         let mut bytes = 0u64;
         let mut paths = HashSet::new();

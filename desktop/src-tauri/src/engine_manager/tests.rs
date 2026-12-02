@@ -1,5 +1,5 @@
 use super::*;
-use crate::updates::{worker_executable_name, write_engine_meta};
+use crate::updates::{worker_executable_name, worker_executable_name_for_os, write_engine_meta};
 use base64::Engine;
 use std::io::Read;
 
@@ -13,7 +13,7 @@ fn use_rejects_engine_without_verified_install_metadata() {
     let executable = paths
         .next_root
         .join("engines/linux-x86_64-rocm-test/engine")
-        .join(worker_executable_name());
+        .join(worker_executable_name_for_os("linux"));
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
     fs::write(&executable, b"unverified").unwrap();
     let installed = list_installed_engines_for(&paths, &config, None, "linux", "x86_64");
@@ -458,6 +458,8 @@ fn fixture_engine_files_from(
         manifest: manifest_file,
         parts: vec![part_file],
         files: Some(list_file),
+        chunks: None,
+        packs: Vec::new(),
     };
     let contract = ReleaseContract {
         channel: "beta".into(),
@@ -472,6 +474,8 @@ fn fixture_engine_files_from(
         statement_v2: value["statement_v2"].as_str().unwrap().into(),
         statement_v2_signature: value["statement_v2_signature"].as_str().unwrap().into(),
         engine: Some(engine_update.clone()),
+        app_chunks: None,
+        app_packs: Vec::new(),
     };
     let config = UpdateConfig {
         public_key,
@@ -756,7 +760,7 @@ fn host_runs_active_installed_engine_with_different_id_when_os_arch_and_handshak
         .join("engines")
         .join(id)
         .join("engine")
-        .join(worker_executable_name());
+        .join(worker_executable_name_for_os("windows"));
     fs::create_dir_all(exe.parent().unwrap()).unwrap();
     fs::write(&exe, b"cuda-worker").unwrap();
     fs::write(paths.next_root.join("active-engine.txt"), id).unwrap();
@@ -1232,7 +1236,7 @@ fn use_engine_and_remove_engine_switch_protect_active_and_remove_inactive() {
         .join("engines")
         .join(rocm_id)
         .join("engine")
-        .join(worker_executable_name());
+        .join(worker_executable_name_for_os("linux"));
     fs::create_dir_all(rocm_exe.parent().unwrap()).unwrap();
     fs::write(&rocm_exe, b"rocm").unwrap();
     write_engine_meta(
@@ -1582,7 +1586,7 @@ fn app_updates_keep_the_users_chosen_backend() {
         .join("engines")
         .join(old_rocm)
         .join("engine")
-        .join(worker_executable_name());
+        .join(worker_executable_name_for_os("linux"));
     fs::create_dir_all(old_exe.parent().unwrap()).unwrap();
     fs::write(&old_exe, b"old-rocm").unwrap();
     write_engine_meta(
@@ -1774,7 +1778,7 @@ fn explicit_use_allows_previously_failed_engine() {
         .join("engines")
         .join(id)
         .join("engine")
-        .join(worker_executable_name());
+        .join(worker_executable_name_for_os("windows"));
     fs::create_dir_all(exe.parent().unwrap()).unwrap();
     fs::write(&exe, b"worker").unwrap();
     write_engine_meta(
@@ -2997,7 +3001,8 @@ fn staging_leaves_recovery_to_callers_that_hold_engine_files() {
 fn engine_from_an_earlier_version(next_root: &Path, id: &str, os: &str) -> PathBuf {
     let engine = next_root.join("engines").join(id).join("engine");
     fs::create_dir_all(engine.join("_internal")).unwrap();
-    fs::write(engine.join(worker_executable_name()), b"worker").unwrap();
+    let worker_name = worker_executable_name_for_os(os);
+    fs::write(engine.join(worker_name), b"worker").unwrap();
     fs::write(engine.join("_internal/library.so"), b"library").unwrap();
     write_engine_meta(
         next_root,
@@ -3015,7 +3020,7 @@ fn engine_from_an_earlier_version(next_root: &Path, id: &str, os: &str) -> PathB
     )
     .unwrap();
     fs::write(next_root.join("active-engine.txt"), id).unwrap();
-    engine.join(worker_executable_name())
+    engine.join(worker_name)
 }
 
 fn catalog_entry_with_list(id: &str, list: DownloadFile) -> VerifiedCatalogEntry {
@@ -3037,6 +3042,8 @@ fn catalog_entry_with_list(id: &str, list: DownloadFile) -> VerifiedCatalogEntry
             manifest: unused,
             parts: Vec::new(),
             files: Some(list),
+            chunks: None,
+            packs: Vec::new(),
         },
     }
 }

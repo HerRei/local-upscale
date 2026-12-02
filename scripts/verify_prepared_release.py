@@ -6,7 +6,9 @@ with its edition's backend, kind, engine identity and an engine package, files b
 GitHub's size limit, and AppImage parts that add up to the package. Every signature is
 verified against the updater public key, over the local copies of the files (--files)
 and over each entry's two signed release statements (format 1 and format 2). Each
-engine file list must name exactly the files its engine package unpacks.
+engine file list must name exactly the files its engine package unpacks, and the engine
+inside the Mac app archive must be exactly that list, as the app requires before it takes
+the engine from there instead of downloading the engine package.
 """
 
 from __future__ import annotations
@@ -14,9 +16,14 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import gzip
 import hashlib
 import json
+import os
 import re
+import subprocess
+import tarfile
+import unicodedata
 from collections.abc import Iterable, Iterator
 from pathlib import Path, PurePath
 
@@ -24,6 +31,7 @@ from prepare_engine_payload import (
     BACKENDS,
     LEGACY_PART_FIELDS,
     LEGACY_UPDATE_FIELDS,
+    _JoinedParts,
     engine_files_document,
     inspect_payload,
     legacy_update_manifest,
@@ -447,6 +455,195 @@ def _engine_file_list(
         )
 
 
+# Where a Mac update reads its engine in the app archive, below the bundle's own folder.
+ENGINE_IN_APP = ("Contents", "Resources", "engine")
+MAX_TRAILING_BYTES = 1024 * 1024
+
+
+def _filesystem_component_key(component: str) -> str:
+    return unicodedata.normalize("NFD", component).lower()
+
+
+def _check_no_filesystem_aliases(paths: Iterable[str], label: str) -> None:
+    """Reject case/NFD-equivalent parent directories, duplicate files, or file/dir collisions."""
+    dirs: dict[tuple[str, str], str] = {}
+    files: set[str] = set()
+    for path in paths:
+        parts = path.split("/")
+        if not parts or any(part in ("", ".", "..") for part in parts):
+            raise ValueError(f"{label} has an unsafe path: {path!r}")
+        parent_key = ""
+        for component in parts[:-1]:
+            key = _filesystem_component_key(component)
+            existing = dirs.get((parent_key, key))
+            if existing is not None and existing != component:
+                raise ValueError(
+                    f"{label} has conflicting directory spellings on case/NFD filesystems: {path}"
+                )
+            dirs.setdefault((parent_key, key), component)
+            parent_key = f"{parent_key}/{key}" if parent_key else key
+        file_key = _filesystem_component_key(parts[-1])
+        if (parent_key, file_key) in dirs:
+            raise ValueError(f"{label} has a file colliding with a directory: {path}")
+        full_key = f"{parent_key}/{file_key}" if parent_key else file_key
+        if full_key in files:
+            raise ValueError(f"{label} names a file twice (case/NFD collision): {path}")
+        files.add(full_key)
+    for parent_key, dir_key in dirs:
+        dir_full = f"{parent_key}/{dir_key}" if parent_key else dir_key
+        if dir_full in files:
+            raise ValueError(f"{label} has a directory colliding with a file: {dir_full}")
+
+
+def _find_engine_chunks_binary() -> Path | None:
+    env_bin = os.environ.get("LOCALSR_ENGINE_CHUNKS_BIN")
+    if env_bin:
+        candidate = Path(env_bin)
+        if candidate.is_file():
+            return candidate
+    suffix = ".exe" if os.name == "nt" else ""
+    for profile in ("release", "debug"):
+        candidate = ROOT / "desktop/src-tauri/target" / profile / f"engine-chunks{suffix}"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _run_engine_chunks_cli(args: list[str], label: str) -> None:
+    binary = _find_engine_chunks_binary()
+    if binary is None:
+        if os.environ.get("LOCALSR_REQUIRE_ENGINE_CHUNKS") == "1":
+            raise ValueError(
+                f"{label}: engine-chunks verifier binary is required but was not found"
+            )
+        return
+    result = subprocess.run(
+        [str(binary), *args],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip()
+        raise ValueError(f"{label}: engine-chunks check failed: {detail}")
+
+
+def app_archive_engine(archive: Path) -> list[tuple[str, int, str, int]]:
+    """The engine in a Mac app archive, read by the app's rules
+    (``desktop/src-tauri/src/app_archive_engine.rs``): path, size, SHA-256 and permission bits
+    of every file under ``<bundle>/Contents/Resources/engine``, sorted by path. Raises
+    ValueError for what the app refuses there: a second bundle, an unsafe path, anything but
+    a folder above the engine, anything but a plain regular file in it (no link, special
+    file, contiguous or sparse entry of any kind), trailing excess bytes, and a path that
+    repeats or aliases in case or Unicode NFD form."""
+    bundle = None
+    seen: set[str] = set()
+    found = []
+    with gzip.GzipFile(archive, mode="rb") as decoded:
+        with tarfile.open(fileobj=decoded, mode="r|") as stream:
+            for member in stream:
+                names = member.name.rstrip("/").split("/")
+                if member.name.startswith("/") or any(name in ("", ".", "..") for name in names):
+                    raise ValueError(f"the app archive has an unsafe path: {member.name!r}")
+                if bundle is None:
+                    bundle = names[0]
+                elif names[0] != bundle:
+                    raise ValueError("the app archive holds more than one bundle")
+                rest = names[1:]
+                shared = 0
+                for name, folder in zip(rest, ENGINE_IN_APP, strict=False):
+                    if name != folder:
+                        break
+                    shared += 1
+                if shared == len(rest):
+                    if not member.isdir():
+                        raise ValueError(f"the app archive's {member.name} is not a plain folder")
+                    continue
+                if shared < len(ENGINE_IN_APP) or member.isdir():
+                    continue
+                relative = "/".join(rest[len(ENGINE_IN_APP) :])
+                if "\\" in relative or ":" in relative:
+                    raise ValueError(f"the app archive's engine has an unsafe path: {relative}")
+                normalized = "/".join(
+                    _filesystem_component_key(part) for part in relative.split("/")
+                )
+                if normalized in seen:
+                    raise ValueError(f"the app archive names an engine file twice: {relative}")
+                seen.add(normalized)
+                # The app reads only a plain regular file (type 0 or NUL). Python's isreg() also
+                # takes contiguous ("7") and GNU sparse ("S") entries, and decodes PAX sparse
+                # files back to their real name, which the app (tar crate) does not.
+                if (
+                    member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                    or member.issparse()
+                    or any(key.startswith("GNU.sparse.") for key in member.pax_headers)
+                ):
+                    raise ValueError(
+                        "the app archive's engine holds a link or special file, or a sparse or "
+                        f"contiguous entry: {relative}"
+                    )
+                digest = hashlib.sha256()
+                size = 0
+                data = stream.extractfile(member)
+                while chunk := data.read(4 * 1024 * 1024):
+                    digest.update(chunk)
+                    size += len(chunk)
+                found.append((relative, size, digest.hexdigest(), member.mode & 0o777))
+        trailing = decoded.read(MAX_TRAILING_BYTES + 1)
+        if len(trailing) > MAX_TRAILING_BYTES:
+            raise ValueError("the app archive has excess data after its end")
+    _check_no_filesystem_aliases([item[0] for item in found], "the app archive's engine")
+    return sorted(found)
+
+
+def engine_package_modes(manifest: dict, parts_folder: Path) -> dict[str, int]:
+    """The permission bits of every file the engine package unpacks (``parts_folder`` holds
+    its parts, which ``inspect_payload`` has already checked)."""
+    modes = {}
+    joined = _JoinedParts([parts_folder / part["filename"] for part in manifest["parts"]])
+    with (
+        gzip.GzipFile(fileobj=joined, mode="rb") as decoded,
+        tarfile.open(fileobj=decoded, mode="r|") as archive,
+    ):
+        for member in archive:
+            modes[member.name] = member.mode & 0o777
+    return modes
+
+
+def _app_archive_engine(key: str, archive: Path, list_path: Path, modes: dict[str, int]) -> None:
+    """The Mac update takes its engine from the app archive when it is exactly the listed
+    one (step 0 of docs/design/delta-updates.md); otherwise every Mac update downloads the
+    engine package again, which works but costs about 500 MB, so a release must not.
+    The signed list has no permission bits, so they are compared with the engine package's:
+    the engine installs with the modes of whichever archive it comes from, and a worker
+    that starts from one and not the other would never fall back."""
+    listed = sorted(
+        (file["path"], file["size"], file["sha256"])
+        for file in json.loads(list_path.read_bytes())["files"]
+    )
+    try:
+        found = app_archive_engine(archive)
+    except (ValueError, tarfile.TarError, OSError, EOFError) as error:
+        raise ValueError(f"{key}: the app archive's engine cannot be read: {error}") from error
+    if [file[:3] for file in found] != listed:
+        differing = sorted(set(file[:3] for file in found) ^ set(listed))[:3]
+        raise ValueError(
+            f"{key}: the engine in {archive.name} is not the engine its file list names "
+            f"(first differences: {differing})"
+        )
+    different = sorted(path for path, *_, mode in found if modes.get(path) != mode)
+    if different:
+        raise ValueError(
+            f"{key}: the engine in {archive.name} has other file modes than the engine package "
+            f"(first differences: {different[:3]})"
+        )
+    _run_engine_chunks_cli(
+        ["verify-app-archive", "--archive", str(archive), "--engine-files", str(list_path)],
+        f"{key} app archive",
+    )
+
+
 def verify_feed(
     feed_path: Path,
     commit: str,
@@ -541,6 +738,67 @@ def verify_feed(
         if engine.get("files") is None:
             raise ValueError(f"{key} names no signed engine file list")
         _download(engine["files"], base, files["engine_files"], f"{key} engine file list")
+        has_chunks = "chunks" in engine and engine["chunks"] is not None
+        has_packs = "packs" in engine and engine["packs"] is not None
+        if has_chunks != has_packs:
+            raise ValueError(f"{key}: engine.chunks and engine.packs must appear together")
+        chunk_packs: list[dict] = []
+        if has_chunks:
+            _download(engine["chunks"], base, files["engine_chunks"], f"{key} engine chunk index")
+            raw_packs = engine["packs"]
+            if not isinstance(raw_packs, list) or not 0 < len(raw_packs) <= 64:
+                raise ValueError(f"{key} must list between 1 and 64 engine chunk packs")
+            for index, pack in enumerate(raw_packs, start=1):
+                expected_pack = f"{files['engine_chunks_pack_prefix']}{index:04d}"
+                if not isinstance(pack, dict) or pack.get("name") != expected_pack:
+                    raise ValueError(f"{key} chunk pack {index} must be {expected_pack}")
+                _https_under(pack.get("url"), base, expected_pack, f"{key} chunk pack {index}")
+            chunk_packs = raw_packs
+        has_app_chunks = "app_chunks" in contract and contract["app_chunks"] is not None
+        has_app_packs = "app_packs" in contract and contract["app_packs"] is not None
+        if has_app_chunks != has_app_packs:
+            raise ValueError(f"{key}: app_chunks and app_packs must appear together")
+        app_chunk_packs: list[dict] = []
+        if has_app_chunks:
+            if target["platform"] != "macos":
+                raise ValueError(f"{key}: app_chunks is only valid for macOS targets")
+            _download(
+                contract["app_chunks"],
+                base,
+                files["app_chunks"],
+                f"{key} macOS app chunk index",
+            )
+            raw_app_packs = contract["app_packs"]
+            if not isinstance(raw_app_packs, list) or not 0 < len(raw_app_packs) <= 64:
+                raise ValueError(f"{key} must list between 1 and 64 macOS app chunk packs")
+            for index, pack in enumerate(raw_app_packs, start=1):
+                expected_pack = f"{files['app_chunks_pack_prefix']}{index:04d}"
+                if not isinstance(pack, dict) or pack.get("name") != expected_pack:
+                    raise ValueError(f"{key} macOS app chunk pack {index} must be {expected_pack}")
+                _https_under(
+                    pack.get("url"), base, expected_pack, f"{key} macOS app chunk pack {index}"
+                )
+            app_chunk_packs = raw_app_packs
+        elif target["platform"] == "macos" and os.environ.get("LOCALSR_REQUIRE_APP_CHUNKS") == "1":
+            raise ValueError(f"{key}: macOS feed entry is missing required app_chunks/app_packs")
+        # Reject filesystem-equivalent download names within one feed entry (case/NFD).
+        download_names = [
+            name,
+            *(part["name"] for part in (parts or [])),
+            *([contract["app_chunks"]["name"]] if has_app_chunks else []),
+            *(pack["name"] for pack in app_chunk_packs),
+            engine["manifest"]["name"],
+            *(part["name"] for part in engine_parts),
+            engine["files"]["name"],
+            *([engine["chunks"]["name"]] if has_chunks else []),
+            *(pack["name"] for pack in chunk_packs),
+        ]
+        seen_names: set[str] = set()
+        for dl_name in download_names:
+            norm_name = _filesystem_component_key(dl_name)
+            if norm_name in seen_names:
+                raise ValueError(f"{key}: colliding download filename {dl_name}")
+            seen_names.add(norm_name)
         # The shape is right; now the signatures, over the bytes that will be published.
         _statement(key, contract, release_version, channel, public_key)
         _engine_manifest(
@@ -569,8 +827,69 @@ def verify_feed(
             public_key,
             key,
         )
-        for item in [*(parts or []), engine["manifest"], *engine_parts, engine["files"]]:
+        signed_items = [*(parts or []), engine["manifest"], *engine_parts, engine["files"]]
+        if has_chunks:
+            signed_items.append(engine["chunks"])
+        if has_app_chunks:
+            signed_items.append(contract["app_chunks"])
+        for item in signed_items:
             _signed_file(item, [local(item["name"])], public_key, f"{key}: {item['name']}")
+        if has_app_chunks:
+            app_pack_paths = [local(pack["name"]) for pack in app_chunk_packs]
+            for pack_path in app_pack_paths:
+                pack_size = pack_path.stat().st_size
+                if pack_size <= 0 or pack_size >= MAX_PUBLIC_ASSET_BYTES:
+                    raise ValueError(
+                        f"{key}: macOS app chunk pack {pack_path.name} exceeds GitHub's 2 GiB file limit"
+                    )
+            if len({pack_path.parent for pack_path in app_pack_paths}) != 1:
+                raise ValueError(f"{key}: macOS app chunk packs must reside in one folder")
+            _run_engine_chunks_cli(
+                [
+                    "verify-app",
+                    "--index",
+                    str(local(contract["app_chunks"]["name"])),
+                    "--archive",
+                    str(local(name)),
+                    "--engine-files",
+                    str(local(files["engine_files"])),
+                    "--packs-dir",
+                    str(app_pack_paths[0].parent),
+                ],
+                f"{key} macOS app chunks",
+            )
+        if has_chunks:
+            pack_paths = [local(pack["name"]) for pack in chunk_packs]
+            for pack_path in pack_paths:
+                pack_size = pack_path.stat().st_size
+                if pack_size <= 0 or pack_size >= MAX_PUBLIC_ASSET_BYTES:
+                    raise ValueError(
+                        f"{key}: chunk pack {pack_path.name} exceeds GitHub's 2 GiB file limit"
+                    )
+            if len({pack_path.parent for pack_path in pack_paths}) != 1:
+                raise ValueError(f"{key}: chunk packs must reside in one folder")
+            _run_engine_chunks_cli(
+                [
+                    "verify",
+                    "--index",
+                    str(local(engine["chunks"]["name"])),
+                    "--engine-files",
+                    str(local(files["engine_files"])),
+                    "--packs-dir",
+                    str(pack_paths[0].parent),
+                ],
+                f"{key} engine chunks",
+            )
+        if target["platform"] == "macos":
+            _app_archive_engine(
+                key,
+                local(name),
+                local(files["engine_files"]),
+                engine_package_modes(
+                    json.loads(local(files["engine_manifest"]).read_bytes()),
+                    local(engine_parts[0]["name"]).parent,
+                ),
+            )
 
 
 def main() -> int:

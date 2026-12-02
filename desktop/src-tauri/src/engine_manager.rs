@@ -31,7 +31,7 @@ use crate::{
     },
     update_storage,
     updates::{
-        self, acquire, active_engine_id, channel, engine_executable_path,
+        self, acquire, active_engine_id, channel, engine_executable_path_for_os,
         engine_meta_valid_for_host, invalid, key, read_engine_meta, require_space, safe_file_name,
         safe_id, signature, validate_contract_for_backend, verify_file, verify_statement_for_entry,
         DownloadFile, EngineMeta, EngineUpdate, ReleaseContract, UpdateConfig,
@@ -415,7 +415,7 @@ fn list_installed_engines_with(
             if !safe_id(&id) {
                 continue;
             }
-            let executable = engine_executable_path(&paths.next_root, &id);
+            let executable = engine_executable_path_for_os(&paths.next_root, &id, os);
             let meta = read_engine_meta(&paths.next_root, &id);
             let verified = executable.is_some()
                 && meta.as_ref().is_some_and(|meta| {
@@ -1009,18 +1009,21 @@ pub(crate) async fn install_engine_for(
         .join(&engine_id);
     fs::create_dir_all(&cache_dir)?;
 
+    let delta_eligible = engine.has_delta_store();
     let already_present = engine
         .downloads()
         .map(|file| file_on_disk_progress(&cache_dir, file))
         .sum::<u64>();
     let total = entry.size;
     let remaining_download = total.saturating_sub(already_present);
-    require_space(
-        available_space(&cache_dir)?,
-        remaining_download
-            .checked_add(256 * 1024 * 1024)
-            .ok_or_else(|| invalid("Engine download size overflow"))?,
-    )?;
+    if !delta_eligible {
+        require_space(
+            available_space(&cache_dir)?,
+            remaining_download
+                .checked_add(256 * 1024 * 1024)
+                .ok_or_else(|| invalid("Engine download size overflow"))?,
+        )?;
+    }
 
     let mut status = EngineDownloadStatus {
         stage: "downloading".into(),
@@ -1095,33 +1098,114 @@ pub(crate) async fn install_engine_for(
                     "The engine file list does not belong to this engine package or host",
                 ));
             }
-            let parts_remaining = engine
-                .parts
-                .iter()
-                .map(|p| p.size.saturating_sub(file_on_disk_progress(&cache_dir, p)))
-                .sum::<u64>();
-            require_space(
-                available_space(&state.paths.next_root)?,
-                parts_remaining
-                    .checked_add(parsed_manifest.unpacked_bytes)
-                    .and_then(|s| s.checked_add(256 * 1024 * 1024))
-                    .ok_or_else(|| invalid("Engine unpacked size overflow"))?,
-            )?;
-            for part in &engine.parts {
-                download_file_resumable(
-                    part,
-                    &cache_dir,
-                    config,
-                    &state.engines.cancel,
-                    &mut on_progress,
-                )
-                .await?;
+            let delta_build_dir = cache_dir.join("delta-build").join("engine");
+            let mut built_with_delta = false;
+            if let Some(chunks_file) = engine.chunks.as_ref().filter(|_| engine.has_delta_store()) {
+                let delta_attempt: AppResult<()> = async {
+                    download_file_resumable(
+                        chunks_file,
+                        &cache_dir,
+                        config,
+                        &state.engines.cancel,
+                        &mut on_progress,
+                    )
+                    .await?;
+                    let index_bytes = updates::read_verified(
+                        &cache_dir.join(&chunks_file.name),
+                        chunks_file,
+                        &config.public_key,
+                    )?;
+                    let bundled_dir = lock(&state.bundled_engine_path).ok().and_then(|p| {
+                        p.as_ref()
+                            .and_then(|exe| exe.parent().map(Path::to_path_buf))
+                    });
+                    let local_sources = updates::collect_local_engine_sources(
+                        &state.paths.next_root,
+                        config,
+                        bundled_dir.as_deref(),
+                    );
+                    let delta_cache = cache_dir.join("delta-cache");
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let progress_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
+                    let progress_writer = progress_bytes.clone();
+                    let policy = updates::delta_fetch_policy(config);
+                    let mut fut = Box::pin(crate::engine_chunks::download_and_build_delta_engine(
+                        &index_bytes,
+                        &list,
+                        &engine.packs,
+                        &local_sources,
+                        &delta_cache,
+                        &delta_build_dir,
+                        parsed_manifest.unpacked_bytes,
+                        &policy,
+                        stop.clone(),
+                        Arc::new(move |n| {
+                            progress_writer.fetch_add(n, Ordering::SeqCst);
+                        }),
+                    ));
+                    let outcome = loop {
+                        if state.engines.cancel.load(Ordering::SeqCst) {
+                            stop.store(true, Ordering::SeqCst);
+                        }
+                        let flushed = progress_bytes.swap(0, Ordering::SeqCst);
+                        if flushed > 0 {
+                            on_progress(flushed as i64);
+                        }
+                        match tokio::time::timeout(Duration::from_millis(200), &mut fut).await {
+                            Err(_) => continue,
+                            Ok(res) => break res,
+                        }
+                    };
+                    let flushed = progress_bytes.swap(0, Ordering::SeqCst);
+                    if flushed > 0 {
+                        on_progress(flushed as i64);
+                    }
+                    outcome.map(|_| ())
+                }
+                .await;
+                if state.engines.cancel.load(Ordering::SeqCst) {
+                    return Err(invalid("Engine download cancelled"));
+                }
+                match delta_attempt {
+                    Ok(()) => built_with_delta = true,
+                    Err(error) => {
+                        eprintln!(
+                            "LocalSR: delta engine install failed ({error}); \
+                             falling back to full engine parts"
+                        );
+                        let _ = fs::remove_dir_all(&delta_build_dir);
+                    }
+                }
             }
-            Ok::<_, AppError>(())
+            if !built_with_delta {
+                let parts_remaining = engine
+                    .parts
+                    .iter()
+                    .map(|p| p.size.saturating_sub(file_on_disk_progress(&cache_dir, p)))
+                    .sum::<u64>();
+                require_space(
+                    available_space(&state.paths.next_root)?,
+                    parts_remaining
+                        .checked_add(parsed_manifest.unpacked_bytes)
+                        .and_then(|s| s.checked_add(256 * 1024 * 1024))
+                        .ok_or_else(|| invalid("Engine unpacked size overflow"))?,
+                )?;
+                for part in &engine.parts {
+                    download_file_resumable(
+                        part,
+                        &cache_dir,
+                        config,
+                        &state.engines.cancel,
+                        &mut on_progress,
+                    )
+                    .await?;
+                }
+            }
+            Ok::<_, AppError>(built_with_delta)
         }
         .await;
 
-        download_result?;
+        let built_with_delta = download_result?;
 
         status.stage = "installing".into();
         status.downloaded = total;
@@ -1142,16 +1226,52 @@ pub(crate) async fn install_engine_for(
         let version_owned = entry.version;
         tauri::async_runtime::spawn_blocking(move || -> AppResult<()> {
             recover_before_staging(&state_for_commit, &engine_id_for_install)?;
-            let staged = updates::stage_verified_engine(
-                &next_root,
-                &engine_id_for_install,
-                &cache_dir_clone,
-                &engine_clone,
-                &public_key,
-                &os_owned,
-                &arch_owned,
-                handshake,
-            )?;
+            let staged = if built_with_delta {
+                let build_dir = cache_dir_clone.join("delta-build").join("engine");
+                updates::stage_engine_with(
+                    &next_root,
+                    &engine_id_for_install,
+                    |staged_dir| {
+                        let (_, _, list) = updates::verified_engine_list(
+                            &cache_dir_clone,
+                            &engine_clone,
+                            &public_key,
+                            &os_owned,
+                            &arch_owned,
+                        )?;
+                        let chunks_file = engine_clone
+                            .chunks
+                            .as_ref()
+                            .ok_or_else(|| invalid("Delta engine install missing chunk index"))?;
+                        let index_bytes = updates::read_verified(
+                            &cache_dir_clone.join(&chunks_file.name),
+                            chunks_file,
+                            &public_key,
+                        )?;
+                        let index =
+                            crate::engine_chunks::parse_and_verify_index(&index_bytes, &list)?;
+                        let files = crate::engine_chunks::adopt_built_engine(
+                            &build_dir,
+                            staged_dir,
+                            &list,
+                            Some(&index),
+                        )?;
+                        Ok((files, list))
+                    },
+                    handshake,
+                )?
+            } else {
+                updates::stage_verified_engine(
+                    &next_root,
+                    &engine_id_for_install,
+                    &cache_dir_clone,
+                    &engine_clone,
+                    &public_key,
+                    &os_owned,
+                    &arch_owned,
+                    handshake,
+                )?
+            };
             let meta = EngineMeta {
                 id: engine_id_for_install,
                 backend: backend_owned,
@@ -1862,7 +1982,7 @@ pub(crate) fn recover_engine_files_at_startup(state: &AppState) {
     }
 }
 
-fn remove_abandoned_engine_staging(next_root: &Path) {
+pub(crate) fn remove_abandoned_engine_staging(next_root: &Path) {
     let engines = next_root.join("engines");
     let Ok(entries) =
         updates::real_engine_directory(&engines).and_then(|()| fs::read_dir(&engines))

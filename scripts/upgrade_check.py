@@ -109,6 +109,19 @@ def candidate_feed(
             release_version=release_version,
             commit=commit,
         )
+        # Carry adjacent chunk store files (if built) into the candidate folder via hard links
+        # so older releases' updaters are also checked against a feed carrying chunks + packs.
+        source_chunks = payload.parent / files["engine_chunks"]
+        if source_chunks.is_file():
+            shutil.copyfile(source_chunks, folder / source_chunks.name)
+            pack_prefix = files["engine_chunks_pack_prefix"]
+            for source_pack in sorted(payload.parent.glob(f"{pack_prefix}*")):
+                if source_pack.name.endswith((".sig", ".sha256")):
+                    continue
+                try:
+                    os.link(source_pack, folder / source_pack.name)
+                except OSError:
+                    shutil.copyfile(source_pack, folder / source_pack.name)
     else:
         prepare_for_target(
             target_id, folder, engine=engine, release_version=release_version, commit=commit
@@ -133,6 +146,27 @@ def candidate_feed(
     package = work / files["update_package"]
     package.write_bytes(b"stands in for the application package")
     identity = engine_id(entry, commit)
+    engine_block: dict = {
+        "id": identity,
+        # --as-in-0.5.2 names the full manifest, as the 0.5.2 feed did: the check must fail.
+        "manifest": download(folder / files["engine_manifest"] if as_in_052 else update),
+        "parts": [download(part) for part in parts],
+        # Named as a release names it; older updaters must ignore the field.
+        "files": download(folder / files["engine_files"]),
+    }
+    candidate_chunks = folder / files["engine_chunks"]
+    if candidate_chunks.is_file():
+        pack_prefix = files["engine_chunks_pack_prefix"]
+        pack_paths = sorted(
+            path
+            for path in folder.iterdir()
+            if path.name.startswith(pack_prefix) and not path.name.endswith((".sig", ".sha256"))
+        )
+        if pack_paths:
+            engine_block["chunks"] = download(candidate_chunks)
+            engine_block["packs"] = [
+                {"name": pack.name, "url": f"{host}/{pack.name}"} for pack in pack_paths
+            ]
     contract: dict = {
         "channel": "beta" if "-" in release_version else "stable",
         "backend": entry["update"]["backend"],
@@ -142,14 +176,7 @@ def candidate_feed(
         "size": package.stat().st_size,
         "unpacked_size": package.stat().st_size + 2 * manifest["unpacked_bytes"],
         "sha256": _sha256([package])[0],
-        "engine": {
-            "id": identity,
-            # --as-in-0.5.2 names the full manifest, as the 0.5.2 feed did: the check must fail.
-            "manifest": download(folder / files["engine_manifest"] if as_in_052 else update),
-            "parts": [download(part) for part in parts],
-            # Named as a release names it; older updaters must ignore the field.
-            "files": download(folder / files["engine_files"]),
-        },
+        "engine": engine_block,
     }
     feed_key = expected_update_identity(entry, commit)["target"]
     statements = work / "statements"

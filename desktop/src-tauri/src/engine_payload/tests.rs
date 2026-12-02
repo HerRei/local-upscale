@@ -152,6 +152,31 @@ fn installs_multiple_verified_parts_and_replaces_previous_engine() {
     assert!(!destination.join("old.exe").exists());
 }
 
+/// Two names one volume holds as one file (the composed and decomposed forms of an accent,
+/// as APFS does) must not let the second entry replace the first after it was hashed.
+#[test]
+fn a_second_name_for_a_file_already_unpacked_does_not_replace_it() {
+    let root = tempfile::tempdir().unwrap();
+    let (composed, decomposed) = ("caf\u{e9}.txt", "cafe\u{301}.txt");
+    fs::write(root.path().join(composed), b"").unwrap();
+    if !root.path().join(decomposed).exists() {
+        eprintln!("skipped: this volume keeps the two forms apart");
+        return;
+    }
+    fs::remove_file(root.path().join(composed)).unwrap();
+    let manifest = payload_files(
+        root.path(),
+        &[
+            ("localsr-worker.exe", b"exe"),
+            (composed, b"first"),
+            (decomposed, b"second"),
+        ],
+    );
+    let destination = root.path().join("engine");
+    assert!(install(&manifest, root.path(), &destination).is_err());
+    assert!(!destination.exists());
+}
+
 /// The engine folder after a failure or a crash: missing, or a whole engine; never
 /// the unpacked half of one. Returns the worker's content.
 fn engine_content(folder: &Path) -> Option<Vec<u8>> {

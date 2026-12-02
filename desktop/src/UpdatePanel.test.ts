@@ -220,3 +220,27 @@ it('shows size and time left while an update downloads without MB downloaded', a
   expect(await screen.findByText('112 of 310 MB · about 1 min left')).toBeTruthy();
   expect(screen.queryByText(/MB downloaded/)).toBeNull();
 });
+
+it('locks channel switching and update checks while swap recovery restart is pending', async () => {
+  api.updateStatus.mockResolvedValue({
+    configured: true,
+    managed_by_store: false,
+    managed_by_package_manager: false,
+    channel: 'beta',
+    target: 'macos-arm64-mps',
+    stage: 'error',
+    version: '0.7.1',
+    notes: '',
+    size: 0,
+    downloaded: 0,
+    message:
+      'Update was interrupted during bundle swap; restart LocalSR to finish recovery. io error',
+    settings_recovery: false,
+    recovery_restart_required: true,
+  });
+  render(UpdatePanel);
+  await screen.findByText(/restart LocalSR to finish recovery/i);
+  expect(screen.getByLabelText('Release channel').matches(':disabled')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Check for updates' }).matches(':disabled')).toBe(true);
+  expect(api.discardUpdate).not.toHaveBeenCalled();
+});

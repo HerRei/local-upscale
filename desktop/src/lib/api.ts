@@ -646,6 +646,7 @@ export interface UpdateStatus {
   downloaded: number;
   message: string;
   settings_recovery: boolean;
+  recovery_restart_required?: boolean;
 }
 export const updateStatus = (): Promise<UpdateStatus> => invoke('update_status');
 export const skipUpdate = (): Promise<UpdateStatus> => invoke('skip_update');

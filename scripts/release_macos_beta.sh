@@ -12,7 +12,8 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
 export PATH="$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PWD/.venv/bin:$PATH"
 VERSION=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
 SHORT_VERSION=${VERSION%%-*}
-IDENTITY="Developer ID Application: Hermes Reisner (Z2TU844D84)"
+TEAM_ID="Z2TU844D84"
+IDENTITY="Developer ID Application: Hermes Reisner ($TEAM_ID)"
 PROFILE=LocalSR-Z2TU844D84-notary
 OUT="$PWD/build/release-$VERSION"
 mkdir -p "$OUT"
@@ -104,8 +105,11 @@ UPDATE="$OUT/LocalSR-v$VERSION-macOS-arm64.app.tar.gz"
 rm -f "$UPDATE" "$UPDATE.sig"
 # macOS tar stores extended attributes as hidden AppleDouble "._" entries by default.
 # The updater strips the bundle name from every entry, so the top-level "._<app>" entry
-# became an empty path and unpacking failed (0.1.0/0.1.1). Write plain entries only.
-COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags -C "$OUT" -czf "$UPDATE" "$APP_NAME"
+# became an empty path and unpacking failed (0.1.0/0.1.1). Write plain entries only. For the
+# same reason bsdtar must not read sparse files as sparse: it would write such a file under a
+# made-up name ("GNUSparseFile.0/..."), which the app's engine reader (and Tauri's installer)
+# takes at its word.
+COPYFILE_DISABLE=1 tar --no-mac-metadata --no-xattrs --no-acls --no-fflags --no-read-sparse -C "$OUT" -czf "$UPDATE" "$APP_NAME"
 python3 - "$UPDATE" "$APP_NAME" <<'PY'
 import sys, tarfile
 archive, app = sys.argv[1:]
@@ -128,10 +132,35 @@ ENGINE_MANIFEST="LocalSR-v$VERSION-macOS-arm64.engine-payload.json"
 ENGINE_UPDATE="LocalSR-v$VERSION-macOS-arm64.engine-update.json"
 # Every file the engine unpacks; the app checks an installed engine against this signed list.
 ENGINE_FILES="LocalSR-v$VERSION-macOS-arm64.engine-files.json"
+ENGINE_STEM="LocalSR-v$VERSION-macOS-arm64"
+ENGINE_CHUNKS="$ENGINE_STEM.engine-chunks.json.zst"
+APP_CHUNKS="$ENGINE_STEM.app-chunks.json.zst"
 python scripts/prepare_engine_payload.py --target macos-arm64-mps --output "$ENGINE_OUT" \
   --engine "$APP/Contents/Resources/engine" --version "$VERSION" --commit "$COMMIT" \
   --engine-id "$LOCALSR_ENGINE_ID"
-for file in "$ENGINE_OUT/$ENGINE_MANIFEST" "$ENGINE_OUT/$ENGINE_UPDATE" "$ENGINE_OUT/$ENGINE_FILES" "$ENGINE_OUT"/*.part-*; do
+cargo build --manifest-path desktop/src-tauri/Cargo.toml --release --bin engine-chunks
+ENGINE_CHUNKS_BIN="desktop/src-tauri/target/release/engine-chunks"
+# Verify the signed Mac app archive with the app's own Rust reader (step 0 release gate).
+"$ENGINE_CHUNKS_BIN" verify-app-archive --archive "$UPDATE" --engine-files "$ENGINE_OUT/$ENGINE_FILES"
+# Build and verify the content-defined engine chunk store (step 1).
+"$ENGINE_CHUNKS_BIN" build --engine-dir "$APP/Contents/Resources/engine" \
+  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$ENGINE_OUT" --stem "$ENGINE_STEM" \
+  > "$ENGINE_OUT/$ENGINE_STEM.engine-chunks.report.json"
+"$ENGINE_CHUNKS_BIN" verify --index "$ENGINE_OUT/$ENGINE_CHUNKS" \
+  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$ENGINE_OUT"
+# Build and verify the content-defined macOS .app bundle chunk store (step 2).
+rm -f "$OUT/$APP_CHUNKS" "$OUT/$APP_CHUNKS.sig" "$OUT/$ENGINE_STEM.app-chunks.pack-"* "$OUT/$ENGINE_STEM.app-chunks.report.json"
+"$ENGINE_CHUNKS_BIN" build-app --app "$APP" --archive "$UPDATE" \
+  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --out-dir "$OUT" --stem "$ENGINE_STEM" \
+  --version "$VERSION" --channel "beta" --target "darwin-aarch64-mps-native" \
+  --backend "mps" --kind "native" --engine-id "$LOCALSR_ENGINE_ID" \
+  --executable-relpath "Contents/MacOS/localsr-next" \
+  > "$OUT/$ENGINE_STEM.app-chunks.report.json"
+"$ENGINE_CHUNKS_BIN" verify-app --index "$OUT/$APP_CHUNKS" --archive "$UPDATE" \
+  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$OUT" \
+  --verify-signing --expected-team-id "$TEAM_ID"
+python scripts/beta_update_signing.py sign "$OUT/$APP_CHUNKS"
+for file in "$ENGINE_OUT/$ENGINE_MANIFEST" "$ENGINE_OUT/$ENGINE_UPDATE" "$ENGINE_OUT/$ENGINE_FILES" "$ENGINE_OUT/$ENGINE_CHUNKS" "$ENGINE_OUT"/*.part-*; do
   python scripts/beta_update_signing.py sign "$file"
 done
 
@@ -153,11 +182,11 @@ python scripts/build_source_bundle.py --inventory "$APP" --output "$OUT/source" 
 tar -C "$OUT" -czf "$OUT/LocalSR-v$VERSION-source-and-notices.tar.gz" source
 
 step "checksums and feed entry"
-(cd "$OUT" && shasum -a 256 "LocalSR-v$VERSION-macOS-arm64.dmg" "LocalSR-v$VERSION-macOS-arm64.app.tar.gz" "LocalSR-v$VERSION-macOS-arm64-portable.zip" "LocalSR-v$VERSION-source-and-notices.tar.gz" > SHA256SUMS)
-(cd "$ENGINE_OUT" && shasum -a 256 "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" *.part-* >> "$OUT/SHA256SUMS")
-python3 - "$OUT" "$VERSION" "$COMMIT" "$LOCALSR_ENGINE_ID" "$HOST_BASE" "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" <<'PY'
+(cd "$OUT" && shasum -a 256 "LocalSR-v$VERSION-macOS-arm64.dmg" "LocalSR-v$VERSION-macOS-arm64.app.tar.gz" "LocalSR-v$VERSION-macOS-arm64-portable.zip" "LocalSR-v$VERSION-source-and-notices.tar.gz" "$APP_CHUNKS" *.app-chunks.pack-* > SHA256SUMS)
+(cd "$ENGINE_OUT" && shasum -a 256 "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" "$ENGINE_CHUNKS" *.engine-chunks.pack-* *.part-* >> "$OUT/SHA256SUMS")
+python3 - "$OUT" "$VERSION" "$COMMIT" "$LOCALSR_ENGINE_ID" "$HOST_BASE" "$ENGINE_MANIFEST" "$ENGINE_UPDATE" "$ENGINE_FILES" "$ENGINE_CHUNKS" "$ENGINE_STEM.engine-chunks.pack-" "$APP_CHUNKS" "$ENGINE_STEM.app-chunks.pack-" <<'PY'
 import datetime, hashlib, json, os, sys, tarfile
-out, version, commit, engine_id, host, manifest_name, update_name, files_name = sys.argv[1:]
+out, version, commit, engine_id, host, manifest_name, update_name, files_name, chunks_name, pack_prefix, app_chunks_name, app_pack_prefix = sys.argv[1:]
 
 def sha256(path):
     digest = hashlib.sha256()
@@ -181,6 +210,14 @@ with tarfile.open(update) as archive:
 manifest_path = f"{out}/engine/{manifest_name}"
 manifest = json.load(open(manifest_path))
 parts = [download_file(f"{out}/engine/{part['filename']}", part["filename"]) for part in manifest["parts"]]
+pack_names = sorted(
+    name for name in os.listdir(f"{out}/engine")
+    if name.startswith(pack_prefix) and not name.endswith((".sig", ".sha256"))
+)
+app_pack_names = sorted(
+    name for name in os.listdir(out)
+    if name.startswith(app_pack_prefix) and not name.endswith((".sig", ".sha256"))
+)
 contract = {
     "channel": "beta",
     "backend": "mps",
@@ -190,11 +227,15 @@ contract = {
     "size": os.path.getsize(update),
     "unpacked_size": app_unpacked + manifest["unpacked_bytes"],
     "sha256": sha256(update),
+    "app_chunks": download_file(f"{out}/{app_chunks_name}", app_chunks_name),
+    "app_packs": [{"name": pack, "url": f"{host}/{pack}"} for pack in app_pack_names],
     "engine": {
         "id": engine_id,
         "manifest": download_file(f"{out}/engine/{update_name}", update_name),
         "parts": parts,
         "files": download_file(f"{out}/engine/{files_name}", files_name),
+        "chunks": download_file(f"{out}/engine/{chunks_name}", chunks_name),
+        "packs": [{"name": pack, "url": f"{host}/{pack}"} for pack in pack_names],
     },
 }
 feed = {

@@ -242,6 +242,18 @@ def update_files(entry: dict, release_version: str) -> dict[str, str]:
         # Every file the engine package unpacks, signed: what the app checks an installed
         # engine against (prepare_engine_payload.engine_files_document).
         "engine_files": f"{stem}.engine-files.json",
+        # Optional step-1 content-defined chunk store for delta engine updates.
+        "engine_chunks": f"{stem}.engine-chunks.json.zst",
+        "engine_chunks_pack_prefix": f"{stem}.engine-chunks.pack-",
+        # Optional step-2 content-defined chunk store for macOS .app bundle delta updates.
+        **(
+            {
+                "app_chunks": f"{stem}.app-chunks.json.zst",
+                "app_chunks_pack_prefix": f"{stem}.app-chunks.pack-",
+            }
+            if entry["platform"] == "macos"
+            else {}
+        ),
         "payload_backend": entry["update"]["backend"].upper(),
         "worker": "localsr-worker.exe" if entry["platform"] == "windows" else "localsr-worker",
         # The portable zip of the edition, when it has one; not an updater file.
