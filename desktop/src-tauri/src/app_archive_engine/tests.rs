@@ -650,3 +650,98 @@ fn a_published_mac_app_archive_holds_its_engine_package() {
         100.0 * (today - now) as f64 / today as f64
     );
 }
+
+#[test]
+fn archive_wide_decompression_budget_and_entry_limits_stop_oversized_skipped_members() {
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Cursor;
+
+    let build_archive = |entries: Vec<(&str, Vec<u8>)>| -> Vec<u8> {
+        let mut tar_buf = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_buf);
+            for (path, data) in entries {
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_size(data.len() as u64);
+                hdr.set_mode(0o644);
+                hdr.set_cksum();
+                builder
+                    .append_data(&mut hdr, path, Cursor::new(data))
+                    .unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        let mut gz = GzEncoder::new(Vec::new(), Compression::default());
+        std::io::Write::write_all(&mut gz, &tar_buf).unwrap();
+        gz.finish().unwrap()
+    };
+
+    let worker = b"fake-worker";
+    let list_doc = serde_json::json!({
+        "schema_version": 1,
+        "engine_id": "test_mps",
+        "version": "0.7.0-beta.1",
+        "os": "macos",
+        "arch": "aarch64",
+        "backend": "MPS",
+        "protocol_version": crate::types::PROTOCOL_VERSION,
+        "parts": [{ "filename": "engine.part-0001", "size": 64, "sha256": "0".repeat(64) }],
+        "files": [{
+            "path": "localsr-worker",
+            "size": worker.len(),
+            "sha256": crate::engine_chunks::hex_sha256(worker),
+        }],
+    });
+    let list = EngineFileList::parse_unsigned(&serde_json::to_vec(&list_doc).unwrap()).unwrap();
+    let cancel = AtomicBool::new(false);
+
+    // 1. Oversized skipped host-app member exceeds decompressed byte budget immediately.
+    let bloated = build_archive(vec![
+        ("LocalSR.app/Contents/MacOS/bloat", vec![0u8; 64 * 1024]),
+        (
+            "LocalSR.app/Contents/Resources/engine/localsr-worker",
+            worker.to_vec(),
+        ),
+    ]);
+    let err = verify_tar_gz_stream_with_budget(
+        Cursor::new(&bloated),
+        &list,
+        &cancel,
+        16 * 1024,
+        MAX_ARCHIVE_ENTRIES,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("decompressed size budget"),
+        "expected budget error, got: {err}"
+    );
+
+    // 2. Entry count budget rejects excess skipped app members.
+    let many: Vec<(String, Vec<u8>)> = (0..12)
+        .map(|i| {
+            (
+                format!("LocalSR.app/Contents/Resources/f{i}.txt"),
+                vec![b'x'],
+            )
+        })
+        .collect();
+    let mut refs: Vec<(&str, Vec<u8>)> =
+        many.iter().map(|(p, b)| (p.as_str(), b.clone())).collect();
+    refs.push((
+        "LocalSR.app/Contents/Resources/engine/localsr-worker",
+        worker.to_vec(),
+    ));
+    let many_archive = build_archive(refs);
+    let err = verify_tar_gz_stream_with_budget(
+        Cursor::new(&many_archive),
+        &list,
+        &cancel,
+        1024 * 1024,
+        5,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("entry count limit"),
+        "expected entry count limit error, got: {err}"
+    );
+}

@@ -19,7 +19,7 @@
 //! escalation.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
@@ -30,6 +30,7 @@ use std::{
 };
 
 use fastcdc::v2020::StreamCDC;
+use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -37,15 +38,16 @@ use crate::{
     engine_chunks::{
         self, apply_file_mode, check_no_filesystem_aliases, clone_or_copy_into_new,
         collect_plain_files, decompress_chunk_exact, decompress_zstd_bounded, file_mode_of,
-        hex_sha256, is_reparse_or_symlink, is_valid_sha256, plain_folder, prepare_new_file_path,
-        validate_packs_and_chunks, AssembleError, ChunkRecord, ChunkingParams, LocalChunkRef,
-        LocalInventory, LocalSource, PackMeta, PackRange, PackUrl, COMPRESSION_ZSTD, MAX_CHUNKS,
-        MAX_FILES, MAX_INDEX_COMPRESSED, MAX_INDEX_DECOMPRESSED, MAX_PACKS, MAX_PACK_BYTES,
+        filesystem_component_key, hex_sha256, is_reparse_or_symlink, is_valid_sha256, plain_folder,
+        prepare_new_file_path, validate_packs_and_chunks, AssembleError, ChunkRecord,
+        ChunkingParams, FetchPolicy, LocalChunkRef, LocalInventory, LocalSource, PackMeta,
+        PackRange, PackUrl, VerifiedCacheDir, COMPRESSION_ZSTD, MAX_CHUNKS, MAX_FILES,
+        MAX_INDEX_COMPRESSED, MAX_INDEX_DECOMPRESSED, MAX_PACKS, MAX_PACK_BYTES,
         MAX_STORED_OVERHEAD, MODE_EXEC, MODE_FILE, SPACE_MARGIN_BYTES,
     },
     engine_files::EngineFileList,
     engine_payload::{self, InstalledEngineFile},
-    error::AppResult,
+    error::{AppError, AppResult},
     types::PROTOCOL_VERSION,
     update_storage,
     updates::{self, invalid, safe_file_name, safe_id, ReleaseContract},
@@ -55,6 +57,7 @@ pub const APP_BUNDLE_INDEX_SCHEMA_VERSION: u32 = 1;
 pub const MAX_APP_SYMLINKS: usize = 4_096;
 pub const MAX_APP_EMPTY_DIRS: usize = 4_096;
 pub const MAX_SYMLINK_TARGET_LEN: usize = 512;
+pub const MAX_SYMLINK_EXPANSIONS: usize = 32;
 pub const MACOS_SWAP_JOURNAL: &str = "macos-bundle-swap-journal.json";
 
 const ENGINE_PREFIX: &str = "Contents/Resources/engine/";
@@ -211,6 +214,89 @@ pub fn validate_bundle_symlink_target(link_path: &str, target: &str) -> AppResul
     Ok(())
 }
 
+fn normalized_relpath_key(components: &[String]) -> String {
+    components
+        .iter()
+        .map(|c| filesystem_component_key(c))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Resolve the complete bundle symlink graph using POSIX intermediate-symlink expansion with
+/// cycle/depth limits (`MAX_SYMLINK_EXPANSIONS`), guaranteeing that no symlink or chain of
+/// symlinks can escape `Contents/` (even when an intermediate symlink points to a shallower
+/// directory before subsequent `..` segments).
+pub fn validate_bundle_symlink_graph(symlinks: &[AppBundleSymlink]) -> AppResult<()> {
+    let mut link_map: HashMap<String, &str> = HashMap::with_capacity(symlinks.len());
+    for link in symlinks {
+        validate_bundle_symlink_target(&link.path, &link.target)?;
+        let comps: Vec<String> = link.path.split('/').map(str::to_owned).collect();
+        let key = normalized_relpath_key(&comps);
+        if link_map.insert(key, link.target.as_str()).is_some() {
+            return Err(invalid(format!(
+                "Duplicate or colliding symlink path in bundle: {}",
+                link.path
+            )));
+        }
+    }
+
+    for link in symlinks {
+        let mut current: Vec<String> = link.path.split('/').map(str::to_owned).collect();
+        current.pop(); // start from parent directory of link
+        let mut queue: VecDeque<String> = link.target.split('/').map(str::to_owned).collect();
+        let mut expansions = 0usize;
+        let mut steps = 0usize;
+        const MAX_STEPS: usize = 512;
+
+        while let Some(seg) = queue.pop_front() {
+            steps += 1;
+            if steps > MAX_STEPS {
+                return Err(invalid(format!(
+                    "Symlink resolution exceeded step limit for {}",
+                    link.path
+                )));
+            }
+            if seg == "." {
+                continue;
+            }
+            if seg == ".." {
+                // Depth 1 is `Contents/`; popping from depth <= 1 reaches bundle root or escapes.
+                if current.len() <= 1 {
+                    return Err(invalid(format!(
+                        "Symlink chain escapes app bundle for {}: {}",
+                        link.path, link.target
+                    )));
+                }
+                current.pop();
+                continue;
+            }
+            current.push(seg);
+            let key = normalized_relpath_key(&current);
+            if let Some(&next_target) = link_map.get(&key) {
+                expansions += 1;
+                if expansions > MAX_SYMLINK_EXPANSIONS {
+                    return Err(invalid(format!(
+                        "Symlink chain exceeds expansion limit or forms a cycle for {}",
+                        link.path
+                    )));
+                }
+                current.pop();
+                for part in next_target.split('/').rev() {
+                    queue.push_front(part.to_owned());
+                }
+            }
+        }
+
+        if current.is_empty() || filesystem_component_key(&current[0]) != "contents" {
+            return Err(invalid(format!(
+                "Symlink chain resolves outside Contents/ for {}: {}",
+                link.path, link.target
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Validate structural invariants of `index` independently of a live release contract (used by
 /// both the release verifier CLI and the runtime contract validator).
 pub(crate) fn validate_app_bundle_structure(
@@ -292,6 +378,7 @@ pub(crate) fn validate_app_bundle_structure(
         validate_bundle_symlink_target(&l.path, &l.target)?;
         all_paths.push(l.path.as_str());
     }
+    validate_bundle_symlink_graph(&index.symlinks)?;
     for d in &index.empty_dirs {
         if !is_safe_bundle_relpath(d) {
             return Err(invalid(format!("Unsafe empty_dir path in app bundle: {d}")));
@@ -762,16 +849,210 @@ pub fn build_app_bundle_chunk_store(
     })
 }
 
+struct HashingReader<R> {
+    inner: R,
+    hasher: Sha256,
+}
+
+impl<R: Read> HashingReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    fn finish(mut self) -> io::Result<String> {
+        io::copy(&mut self.inner, &mut io::sink())?;
+        Ok(self
+            .hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect())
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.hasher.update(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ArchiveFileMeta {
+    path: String,
+    size: u64,
+    sha256: String,
+    mode: u32,
+}
+
+struct ArchiveInventory {
+    archive_sha256: String,
+    bundle_name: String,
+    files: Vec<ArchiveFileMeta>,
+    symlinks: Vec<AppBundleSymlink>,
+    empty_dirs: Vec<String>,
+}
+
+/// Stream a `.app.tar.gz` archive once, computing its raw SHA-256 and extracting the complete
+/// bundle inventory (regular files with size/SHA-256/normalized mode, symlinks, and empty dirs)
+/// so `verify-app` proves true archive equivalence rather than index self-consistency alone.
+fn inspect_app_archive_inventory(archive_path: &Path) -> AppResult<ArchiveInventory> {
+    let file = File::open(archive_path)?;
+    let hashing = HashingReader::new(file);
+    let gz = GzDecoder::new(hashing);
+    let mut archive = tar::Archive::new(gz);
+
+    let mut bundle_name: Option<String> = None;
+    let mut files: Vec<ArchiveFileMeta> = Vec::new();
+    let mut symlinks: Vec<AppBundleSymlink> = Vec::new();
+    let mut declared_dirs: HashSet<String> = HashSet::new();
+    let mut non_empty_dirs: HashSet<String> = HashSet::new();
+
+    let mark_ancestors_non_empty = |rel: &str, non_empty: &mut HashSet<String>| {
+        let mut cur = rel;
+        while let Some((parent, _)) = cur.rsplit_once('/') {
+            non_empty.insert(parent.to_owned());
+            cur = parent;
+        }
+    };
+
+    for entry in archive
+        .entries()
+        .map_err(|e| invalid(format!("Could not read app archive entries: {e}")))?
+    {
+        let mut entry =
+            entry.map_err(|e| invalid(format!("Could not read app archive entry: {e}")))?;
+        let kind = entry.header().entry_type();
+        if kind.is_pax_global_extensions() {
+            continue;
+        }
+        if kind.is_gnu_sparse() {
+            return Err(invalid("Sparse entries are not allowed in app archive"));
+        }
+        let raw_path = entry
+            .path()
+            .map_err(|e| invalid(format!("Invalid tar path in app archive: {e}")))?
+            .into_owned();
+        let components: Vec<String> = raw_path
+            .components()
+            .map(|c| match c {
+                Component::Normal(s) => s.to_str().map(str::to_owned),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| invalid("Unsafe path inside app archive"))?;
+
+        match &bundle_name {
+            Some(existing) if existing != &components[0] => {
+                return Err(invalid(
+                    "App archive contains more than one top-level bundle",
+                ));
+            }
+            Some(_) => {}
+            None => {
+                if !safe_file_name(&components[0]) || !components[0].ends_with(".app") {
+                    return Err(invalid("App archive top-level folder is not a valid .app"));
+                }
+                bundle_name = Some(components[0].clone());
+            }
+        }
+        if components.len() == 1 {
+            if !kind.is_dir() {
+                return Err(invalid("App archive top-level entry is not a directory"));
+            }
+            continue;
+        }
+        let rel = components[1..].join("/");
+        if !is_safe_bundle_relpath(&rel) {
+            return Err(invalid(format!("Unsafe path inside app archive: {rel}")));
+        }
+
+        if kind.is_dir() {
+            declared_dirs.insert(rel.clone());
+            mark_ancestors_non_empty(&rel, &mut non_empty_dirs);
+        } else if kind.is_symlink() {
+            let link_name = entry
+                .link_name()
+                .map_err(|e| invalid(format!("Invalid symlink target in app archive: {e}")))?
+                .ok_or_else(|| invalid(format!("Missing symlink target in app archive: {rel}")))?;
+            let target = link_name
+                .to_str()
+                .ok_or_else(|| invalid(format!("Non-UTF-8 symlink target in app archive: {rel}")))?
+                .to_owned();
+            validate_bundle_symlink_target(&rel, &target)?;
+            mark_ancestors_non_empty(&rel, &mut non_empty_dirs);
+            symlinks.push(AppBundleSymlink { path: rel, target });
+        } else if kind.is_file() {
+            let raw_mode = entry
+                .header()
+                .mode()
+                .map_err(|e| invalid(format!("Invalid file mode in app archive: {e}")))?;
+            let mode = if (raw_mode & 0o111) != 0 {
+                MODE_EXEC
+            } else {
+                MODE_FILE
+            };
+            let (size, sha256) = engine_payload::sha256_reader(&mut entry)?;
+            mark_ancestors_non_empty(&rel, &mut non_empty_dirs);
+            files.push(ArchiveFileMeta {
+                path: rel,
+                size,
+                sha256,
+                mode,
+            });
+        } else {
+            return Err(invalid(format!(
+                "Unsupported tar entry type in app archive: {rel}"
+            )));
+        }
+    }
+
+    let mut gz = archive.into_inner();
+    const TRAILING_LIMIT: u64 = 1024 * 1024;
+    if io::copy(&mut (&mut gz).take(TRAILING_LIMIT + 1), &mut io::sink())? > TRAILING_LIMIT {
+        return Err(invalid("App archive has excess trailing data"));
+    }
+    let archive_sha256 = gz.into_inner().finish()?;
+    let bundle_name =
+        bundle_name.ok_or_else(|| invalid("App archive does not contain an .app bundle"))?;
+
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    symlinks.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut empty_dirs: Vec<String> = declared_dirs
+        .into_iter()
+        .filter(|d| !non_empty_dirs.contains(d))
+        .collect();
+    empty_dirs.sort();
+
+    Ok(ArchiveInventory {
+        archive_sha256,
+        bundle_name,
+        files,
+        symlinks,
+        empty_dirs,
+    })
+}
+
 /// Verify an existing built app bundle chunk store (`<stem>.app-chunks.json.zst` + packs)
-/// against `archive_path` (`.app.tar.gz`) and optional `engine_files_path` by decoding every
-/// chunk, verifying both stored and data SHA-256 digests, and reconstructing every file's digest.
+/// against `archive_path` (`.app.tar.gz`) and optional `engine_files_path` by:
+/// 1. Checking raw `archive_sha256` AND full tar inventory equivalence (bundle name, every file's
+///    path/size/SHA-256/Unix mode, every symlink, and every empty directory) against `.app.tar.gz`.
+/// 2. Decoding every chunk from packs, verifying stored & decoded digests, and reconstructing
+///    every file's digest.
 pub fn verify_app_bundle_chunk_store(
     index_zst_path: &Path,
     archive_path: &Path,
     engine_files_path: Option<&Path>,
     packs_dir: &Path,
 ) -> AppResult<AppBundleChunkIndex> {
-    let expected_archive_sha = sha256_file_streaming(archive_path)?;
+    let archive_inv = inspect_app_archive_inventory(archive_path)?;
     let expected_engine_list = match engine_files_path {
         Some(path) => {
             let raw = fs::read(path)?;
@@ -789,12 +1070,45 @@ pub fn verify_app_bundle_chunk_store(
     let json_bytes = decompress_zstd_bounded(&compressed, MAX_INDEX_DECOMPRESSED)?;
     let index: AppBundleChunkIndex = serde_json::from_slice(&json_bytes)
         .map_err(|e| invalid(format!("App bundle chunk index JSON is invalid: {e}")))?;
-    if index.archive_sha256 != expected_archive_sha {
+    if index.archive_sha256 != archive_inv.archive_sha256 {
         return Err(invalid(
             "App bundle chunk index archive_sha256 does not match the .app.tar.gz archive",
         ));
     }
+    if index.bundle_name != archive_inv.bundle_name {
+        return Err(invalid(format!(
+            "App bundle chunk index bundle_name ({}) does not match archive ({})",
+            index.bundle_name, archive_inv.bundle_name
+        )));
+    }
     validate_app_bundle_structure(&index, expected_engine_list.as_ref())?;
+
+    // Verify complete 1-to-1 equivalence between the chunk index and `.app.tar.gz` inventory.
+    let index_files: Vec<ArchiveFileMeta> = index
+        .files
+        .iter()
+        .map(|f| ArchiveFileMeta {
+            path: f.path.clone(),
+            size: f.size,
+            sha256: f.sha256.clone(),
+            mode: f.mode,
+        })
+        .collect();
+    if index_files != archive_inv.files {
+        return Err(invalid(
+            "App bundle chunk index files/modes/digests do not match the .app.tar.gz archive",
+        ));
+    }
+    if index.symlinks != archive_inv.symlinks {
+        return Err(invalid(
+            "App bundle chunk index symlinks do not match the .app.tar.gz archive",
+        ));
+    }
+    if index.empty_dirs != archive_inv.empty_dirs {
+        return Err(invalid(
+            "App bundle chunk index empty directories do not match the .app.tar.gz archive",
+        ));
+    }
 
     let mut pack_files: Vec<File> = Vec::with_capacity(index.packs.len());
     for pack in &index.packs {
@@ -854,6 +1168,58 @@ pub fn verify_app_bundle_chunk_store(
     }
 
     Ok(index)
+}
+
+/// Reconstruct a complete `.app` bundle from `packs_dir` into a temporary directory, run
+/// `verify_built_app_bundle`, and optionally verify production macOS code signing, Gatekeeper
+/// assessment, and `--headless-update-version` (used by `release_macos_beta.sh`).
+pub fn verify_reconstructed_app_bundle_from_packs(
+    index: &AppBundleChunkIndex,
+    packs_dir: &Path,
+    verify_signing_and_headless: bool,
+) -> AppResult<()> {
+    let temp = tempfile::tempdir()?;
+    let bundle_dir = temp.path().join(&index.bundle_name);
+    fs::create_dir(&bundle_dir)?;
+    let mut created_dirs = HashSet::from([bundle_dir.clone()]);
+    let mut pack_files: Vec<File> = Vec::with_capacity(index.packs.len());
+    for pack in &index.packs {
+        pack_files.push(File::open(packs_dir.join(&pack.name))?);
+    }
+    for entry in &index.files {
+        let dest = prepare_new_file_path(&bundle_dir, &entry.path, &mut created_dirs)?;
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dest)?;
+        for &cid in &entry.chunks {
+            let chunk = &index.chunks[cid as usize];
+            let pack = &mut pack_files[chunk.pack_index()];
+            pack.seek(SeekFrom::Start(chunk.offset()))?;
+            let mut stored = vec![0u8; chunk.stored_size() as usize];
+            pack.read_exact(&mut stored)?;
+            let data = decompress_chunk_exact(
+                &stored,
+                chunk.stored_sha256(),
+                chunk.data_size(),
+                chunk.data_sha256(),
+            )?;
+            out.write_all(&data)?;
+        }
+        drop(out);
+        apply_file_mode(&dest, entry.mode)?;
+    }
+    for empty_dir in &index.empty_dirs {
+        create_bundle_empty_dir(&bundle_dir, empty_dir, &mut created_dirs)?;
+    }
+    for link in &index.symlinks {
+        create_bundle_symlink(&bundle_dir, link, &mut created_dirs)?;
+    }
+    verify_built_app_bundle(&bundle_dir, index)?;
+    if verify_signing_and_headless {
+        default_pre_swap_check(&bundle_dir, &bundle_dir, index)?;
+    }
+    Ok(())
 }
 
 /// Locate the `.app` bundle directory containing `current_exe`, refusing symlinks and macOS
@@ -1154,6 +1520,7 @@ pub(crate) fn assemble_app_bundle(
     let mut created_dirs = HashSet::new();
     created_dirs.insert(build_bundle_dir.to_path_buf());
 
+    let verified_cache = VerifiedCacheDir::open_existing(cache_dir).ok();
     let mut open_caches: HashMap<usize, File> = HashMap::new();
     let mut missing_from_changed_local: Vec<usize> = Vec::new();
 
@@ -1167,15 +1534,21 @@ pub(crate) fn assemble_app_bundle(
         let mut built_whole = false;
         if let Some(src_path) = inventory.whole_files.get(&entry.sha256) {
             if clone_or_copy_into_new(src_path, &dest).is_ok() {
-                let _ = apply_file_mode(&dest, entry.mode);
-                let _ = update_storage::sync_file(&dest);
-                if let Ok((size, sha)) = engine_payload::sha256_file(&dest) {
-                    if size == entry.size && sha == entry.sha256 {
-                        built_whole = true;
+                let whole_res = (|| -> AppResult<bool> {
+                    apply_file_mode(&dest, entry.mode)?;
+                    update_storage::sync_file(&dest)?;
+                    let (size, sha) = engine_payload::sha256_file(&dest)?;
+                    Ok(size == entry.size && sha == entry.sha256)
+                })();
+                match whole_res {
+                    Ok(true) => built_whole = true,
+                    Ok(false) => {
+                        let _ = fs::remove_file(&dest);
                     }
-                }
-                if !built_whole {
-                    let _ = fs::remove_file(&dest);
+                    Err(err) => {
+                        let _ = fs::remove_file(&dest);
+                        return Err(AssembleError::Other(err));
+                    }
                 }
             }
         }
@@ -1210,13 +1583,12 @@ pub(crate) fn assemble_app_bundle(
 
             if !wrote {
                 let pack_idx = chunk.pack_index();
-                let cache_path = cache_dir.join(format!("{}.cache", index.packs[pack_idx].name));
-                if !open_caches.contains_key(&pack_idx)
-                    && !is_reparse_or_symlink(&cache_path)
-                    && cache_path.is_file()
+                if let std::collections::hash_map::Entry::Vacant(slot) = open_caches.entry(pack_idx)
                 {
-                    if let Ok(f) = File::open(&cache_path) {
-                        open_caches.insert(pack_idx, f);
+                    if let Some(vc) = verified_cache.as_ref() {
+                        if let Ok(Some(f)) = vc.open_pack_ro(&index.packs[pack_idx].name) {
+                            slot.insert(f);
+                        }
                     }
                 }
                 if let Some(cache_file) = open_caches.get_mut(&pack_idx) {
@@ -1334,6 +1706,42 @@ pub fn verify_built_app_bundle(bundle_dir: &Path, index: &AppBundleChunkIndex) -
             "Built app bundle symlinks do not match signed index",
         ));
     }
+    validate_bundle_symlink_graph(&found_symlinks)?;
+    // Verify real on-volume symlink resolution stays strictly inside `<bundle>/Contents/`.
+    let canon_bundle = fs::canonicalize(bundle_dir)?;
+    let canon_contents = canon_bundle.join("Contents");
+    for link in &found_symlinks {
+        let link_full = bundle_dir.join(&link.path);
+        match fs::canonicalize(&link_full) {
+            Ok(resolved) => {
+                if !resolved.starts_with(&canon_contents) {
+                    return Err(invalid(format!(
+                        "Built app bundle symlink resolves outside Contents/: {}",
+                        link.path
+                    )));
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                // Dangling internal symlink (graph validation already verified lexical + chained
+                // resolution stays inside Contents/); still confirm parent sits inside Contents/.
+                let parent = link_full
+                    .parent()
+                    .ok_or_else(|| invalid("Symlink has no parent"))?;
+                if !fs::canonicalize(parent)?.starts_with(&canon_contents) {
+                    return Err(invalid(format!(
+                        "Built app bundle symlink parent lies outside Contents/: {}",
+                        link.path
+                    )));
+                }
+            }
+            Err(err) => {
+                return Err(invalid(format!(
+                    "Built app bundle symlink {} failed on-volume resolution: {err}",
+                    link.path
+                )));
+            }
+        }
+    }
     if found_empty_dirs != index.empty_dirs {
         return Err(invalid(
             "Built app bundle empty directories do not match signed index",
@@ -1362,7 +1770,7 @@ pub(crate) async fn download_and_build_app_bundle(
     engine_sources: &[LocalSource],
     cache_dir: &Path,
     build_bundle_root: &Path,
-    allow_loopback_http: bool,
+    policy: &FetchPolicy,
     cancel: Arc<AtomicBool>,
     on_planned_bytes: impl FnOnce(u64),
     on_progress: Arc<dyn Fn(u64) + Send + Sync>,
@@ -1422,7 +1830,7 @@ pub(crate) async fn download_and_build_app_bundle(
         pack_urls,
         &ranges,
         cache_dir,
-        allow_loopback_http,
+        policy,
         cancel.clone(),
         on_progress.clone(),
     )
@@ -1441,7 +1849,7 @@ pub(crate) async fn download_and_build_app_bundle(
                 pack_urls,
                 &extra_ranges,
                 cache_dir,
-                allow_loopback_http,
+                policy,
                 cancel.clone(),
                 on_progress,
             )
@@ -1515,6 +1923,33 @@ enum MacosSwapPhase {
     Cleaning,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct BundleFileId {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(unix)]
+fn bundle_file_id(path: &Path) -> AppResult<BundleFileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_dir() || is_reparse_or_symlink(path) {
+        return Err(invalid("Bundle path is not a plain directory"));
+    }
+    Ok(BundleFileId {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+#[cfg(not(unix))]
+fn bundle_file_id(_path: &Path) -> AppResult<BundleFileId> {
+    Err(invalid(
+        "Bundle identity tracking is supported only on Unix",
+    ))
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct MacosSwapJournal {
@@ -1522,7 +1957,31 @@ struct MacosSwapJournal {
     staged: PathBuf,
     expected_version: String,
     executable_relpath: String,
+    old_bundle_id: BundleFileId,
+    new_bundle_id: Option<BundleFileId>,
     phase: MacosSwapPhase,
+}
+
+/// Outcome of a committed macOS `.app` bundle swap. Both variants mean the new `.app` bundle is
+/// installed and committed; callers MUST NOT roll back the engine after either variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacosSwapOutcome {
+    /// New bundle committed and backup + journal removed cleanly.
+    Committed,
+    /// New bundle committed (`Cleaning` reached disk), but trailing cleanup/sync was interrupted
+    /// and will finish automatically on the next startup.
+    CommittedNeedsCleanup,
+}
+
+/// Failure outcome of a macOS `.app` bundle swap distinguishing guaranteed rollback from an
+/// unrecovered swap that requires startup recovery (so engine rollback stays aligned).
+#[derive(Debug)]
+pub enum MacosSwapError {
+    /// Guaranteed: original `.app` bundle is in place and the swap journal has been cleared.
+    RolledBack(AppError),
+    /// The exchange occurred and rollback could not complete; swap journal remains on disk and
+    /// startup recovery must reconcile both app and engine before resuming.
+    RecoveryRequired(AppError),
 }
 
 fn write_macos_swap_journal(journal: &Path, record: &MacosSwapJournal) -> AppResult<()> {
@@ -1764,14 +2223,15 @@ pub fn default_post_swap_check(
 }
 
 /// Transactionally swap `current_bundle` with `built_bundle` using a sibling staging copy,
-/// durable swap journal, pre-swap and post-swap verification, atomic `renamex_np(RENAME_SWAP)`,
-/// and immediate rollback on any post-swap check failure.
+/// durable swap journal with filesystem `(dev, ino)` identities, pre-swap and post-swap
+/// verification, atomic `renamex_np(RENAME_SWAP)`, and immediate rollback on any post-swap
+/// failure.
 pub fn swap_macos_app_bundle(
     current_bundle: &Path,
     built_bundle: &Path,
     index: &AppBundleChunkIndex,
     journal: &Path,
-) -> AppResult<()> {
+) -> Result<MacosSwapOutcome, MacosSwapError> {
     swap_macos_app_bundle_with(
         current_bundle,
         built_bundle,
@@ -1792,64 +2252,71 @@ pub(crate) fn swap_macos_app_bundle_with(
     check_newer: impl FnOnce(&Path, &str) -> AppResult<()>,
     pre_swap_check: impl FnOnce(&Path, &Path, &AppBundleChunkIndex) -> AppResult<()>,
     post_swap_check: impl FnOnce(&Path, &AppBundleChunkIndex) -> AppResult<()>,
-) -> AppResult<()> {
+) -> Result<MacosSwapOutcome, MacosSwapError> {
+    let rb = MacosSwapError::RolledBack;
     if is_reparse_or_symlink(current_bundle)
-        || !fs::symlink_metadata(current_bundle)?.file_type().is_dir()
+        || !fs::symlink_metadata(current_bundle)
+            .map_err(|e| rb(e.into()))?
+            .file_type()
+            .is_dir()
     {
-        return Err(invalid(
+        return Err(rb(invalid(
             "Installed .app bundle is a link or not a directory",
-        ));
+        )));
     }
     if current_bundle
         .to_string_lossy()
         .contains("/AppTranslocation/")
     {
-        return Err(invalid("Refused to swap an App Translocation bundle"));
+        return Err(rb(invalid("Refused to swap an App Translocation bundle")));
     }
     let parent = current_bundle
         .parent()
-        .ok_or_else(|| invalid("Installed .app bundle has no parent directory"))?;
+        .ok_or_else(|| rb(invalid("Installed .app bundle has no parent directory")))?;
     let name = current_bundle
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or_else(|| invalid("Installed .app bundle has no valid filename"))?;
+        .ok_or_else(|| rb(invalid("Installed .app bundle has no valid filename")))?;
     if !safe_file_name(name) || !name.ends_with(".app") {
-        return Err(invalid("Installed .app bundle has an invalid name"));
+        return Err(rb(invalid("Installed .app bundle has an invalid name")));
     }
     if !can_write_bundle_parent(parent) {
-        return Err(invalid(
+        return Err(rb(invalid(
             "App bundle parent folder is not writable without administrator rights",
-        ));
+        )));
     }
     let journal_parent = journal
         .parent()
-        .ok_or_else(|| invalid("macOS swap journal has no parent directory"))?;
+        .ok_or_else(|| rb(invalid("macOS swap journal has no parent directory")))?;
 
-    let _journal_lock = update_storage::lock_folder(journal_parent)?;
-    let _app_lock = if journal_parent.canonicalize()? != parent.canonicalize()? {
-        Some(update_storage::lock_folder(parent)?)
+    let _journal_lock = update_storage::lock_folder(journal_parent).map_err(rb)?;
+    let _app_lock = if journal_parent.canonicalize().map_err(|e| rb(e.into()))?
+        != parent.canonicalize().map_err(|e| rb(e.into()))?
+    {
+        Some(update_storage::lock_folder(parent).map_err(rb)?)
     } else {
         None
     };
 
     if fs::symlink_metadata(journal).is_ok() {
-        return Err(invalid(
+        return Err(rb(invalid(
             "An interrupted macOS bundle update requires recovery first",
-        ));
+        )));
     }
 
     // Re-verify the downloaded build before staging onto the target volume.
-    verify_built_app_bundle(built_bundle, index)?;
+    verify_built_app_bundle(built_bundle, index).map_err(rb)?;
     let bundle_bytes: u64 = index.files.iter().map(|f| f.size).sum();
     let required = bundle_bytes
         .checked_add(SPACE_MARGIN_BYTES)
-        .ok_or_else(|| invalid("Target volume space calculation overflow"))?;
-    if engine_payload::free_space(parent)? < required {
-        return Err(invalid(
+        .ok_or_else(|| rb(invalid("Target volume space calculation overflow")))?;
+    if engine_payload::free_space(parent).map_err(|e| rb(e.into()))? < required {
+        return Err(rb(invalid(
             "Not enough free disk space on the application volume to swap the update",
-        ));
+        )));
     }
 
+    let old_bundle_id = bundle_file_id(current_bundle).map_err(rb)?;
     let id = uuid::Uuid::new_v4();
     let mut record = MacosSwapJournal {
         current: current_bundle.to_path_buf(),
@@ -1858,18 +2325,21 @@ pub(crate) fn swap_macos_app_bundle_with(
         staged: parent.join(format!(".{name}.new-{id}.app")),
         expected_version: index.version.clone(),
         executable_relpath: index.executable_relpath.clone(),
+        old_bundle_id,
+        new_bundle_id: None,
         phase: MacosSwapPhase::Preparing,
     };
 
     // Under the lock, prevent a surviving old process from downgrading a newer installed copy.
     let current_exe = current_bundle.join(&index.executable_relpath);
-    check_newer(&current_exe, &index.version)?;
+    check_newer(&current_exe, &index.version).map_err(rb)?;
 
     let mut swapped = false;
     let swap_result = (|| -> AppResult<()> {
         write_macos_swap_journal(journal, &record)?;
         update_storage::fault("macos-stage")?;
         stage_bundle_beside_target(built_bundle, &record.staged, index)?;
+        record.new_bundle_id = Some(bundle_file_id(&record.staged)?);
         update_storage::fault("macos-pre-swap-check")?;
         pre_swap_check(current_bundle, &record.staged, index)?;
         update_storage::sync_dir(parent)?;
@@ -1887,51 +2357,81 @@ pub(crate) fn swap_macos_app_bundle_with(
         Ok(())
     })();
 
-    if let Err(error) = swap_result {
-        if swapped {
-            // Roll back atomically; keep journal + backup intact if rollback itself fails.
-            atomic_swap_bundles(&record.staged, current_bundle)?;
-            update_storage::sync_dir(parent)?;
+    let rollback_after_swap = |error: AppError| -> MacosSwapError {
+        if let Err(rb_err) = atomic_swap_bundles(&record.staged, current_bundle)
+            .and_then(|()| update_storage::sync_dir(parent))
+        {
+            eprintln!("LocalSR: macOS bundle rollback failed ({rb_err}); leaving journal for startup recovery");
+            return MacosSwapError::RecoveryRequired(error);
         }
         let _ = remove_staged_bundle_safely(&record.staged, current_bundle);
         let _ = fs::remove_file(journal);
         let _ = update_storage::sync_dir(journal_parent);
-        return Err(error);
+        MacosSwapError::RolledBack(error)
+    };
+
+    if let Err(error) = swap_result {
+        if swapped {
+            return Err(rollback_after_swap(error));
+        }
+        let _ = remove_staged_bundle_safely(&record.staged, current_bundle);
+        let _ = fs::remove_file(journal);
+        let _ = update_storage::sync_dir(journal_parent);
+        return Err(MacosSwapError::RolledBack(error));
     }
 
     // Commit point: mark journal Cleaning so any crash during old-bundle deletion finishes
-    // cleanup rather than rolling back an accepted installation.
+    // cleanup rather than rolling back an accepted installation. If writing/syncing Cleaning
+    // fails, inspect the on-disk journal: if Cleaning already reached disk, the new app is
+    // committed (never roll back the engine); otherwise roll back atomically now.
     record.phase = MacosSwapPhase::Cleaning;
-    write_macos_swap_journal(journal, &record)?;
+    if let Err(error) = write_macos_swap_journal(journal, &record) {
+        let committed_on_disk = fs::read(journal)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<MacosSwapJournal>(&bytes).ok())
+            .is_some_and(|on_disk| on_disk.phase == MacosSwapPhase::Cleaning);
+        if committed_on_disk {
+            touch_bundle(current_bundle);
+            return Ok(MacosSwapOutcome::CommittedNeedsCleanup);
+        }
+        return Err(rollback_after_swap(error));
+    }
     touch_bundle(current_bundle);
 
-    update_storage::fault("macos-cleanup-old")?;
-    let _ = remove_staged_bundle_safely(&record.staged, current_bundle);
-    update_storage::fault("macos-cleanup-journal")?;
-    let _ = fs::remove_file(journal);
-    let _ = update_storage::sync_dir(journal_parent);
-    Ok(())
+    if update_storage::fault("macos-cleanup-old").is_err()
+        || remove_staged_bundle_safely(&record.staged, current_bundle).is_err()
+        || update_storage::fault("macos-cleanup-journal").is_err()
+        || fs::remove_file(journal).is_err()
+        || update_storage::sync_dir(journal_parent).is_err()
+    {
+        return Ok(MacosSwapOutcome::CommittedNeedsCleanup);
+    }
+    Ok(MacosSwapOutcome::Committed)
 }
 
 /// Recover an interrupted macOS `.app` bundle swap at startup before anything else runs.
+/// Bound strictly to `running_bundle` (the actual `.app` bundle containing `current_exe`) and
+/// verified filesystem `(dev, ino)` identities — never executes any journal-selected path and
+/// no-ops on non-macOS platforms.
+///
 /// Returns `Ok(Some(restored_executable))` if a rollback restored the previous `.app` bundle
-/// (so the caller can relaunch it if this process is running the unaccepted copy).
-pub fn recover_interrupted_macos_swap(journal: &Path) -> AppResult<Option<PathBuf>> {
-    recover_interrupted_macos_swap_with(journal, updates::read_executable_update_version)
-}
-
-pub(crate) fn recover_interrupted_macos_swap_with(
+/// so the caller can relaunch it when this process is running the unaccepted copy.
+#[cfg(target_os = "macos")]
+pub fn recover_interrupted_macos_swap(
     journal: &Path,
-    read_version: impl Fn(&Path) -> AppResult<String>,
+    running_bundle: &Path,
 ) -> AppResult<Option<PathBuf>> {
+    let journal_parent = journal
+        .parent()
+        .ok_or_else(|| invalid("macOS swap journal has no parent directory"))?;
+    if !journal_parent.is_dir() {
+        return Ok(None);
+    }
+    let _journal_lock = update_storage::lock_folder(journal_parent)?;
     update_storage::remove_stale_temporaries(journal);
     if fs::symlink_metadata(journal).is_err() {
         return Ok(None);
     }
-    let journal_parent = journal
-        .parent()
-        .ok_or_else(|| invalid("macOS swap journal has no parent directory"))?;
-    let _journal_lock = update_storage::lock_folder(journal_parent)?;
     let Ok(bytes) = fs::read(journal) else {
         return Ok(None);
     };
@@ -1945,17 +2445,27 @@ pub(crate) fn recover_interrupted_macos_swap_with(
         .is_some_and(|n| safe_file_name(n) && n.ends_with(".app"));
     if !cur_name_ok
         || is_reparse_or_symlink(&record.current)
-        || !is_our_staged_bundle(&record.staged, &record.current)
+        || is_reparse_or_symlink(running_bundle)
+        || !is_our_staged_bundle(&record.staged, running_bundle)
         || !is_safe_bundle_relpath(&record.executable_relpath)
     {
         return Err(invalid(
             "macOS swap journal contains an invalid bundle path",
         ));
     }
-    let parent = record
-        .current
+
+    // Bind strictly to the actual running bundle (canonical parent + exact bundle name).
+    let canon_running = fs::canonicalize(running_bundle)?;
+    let canon_record = fs::canonicalize(&record.current)?;
+    if canon_running != canon_record {
+        return Err(invalid(
+            "macOS swap journal does not match the running application bundle",
+        ));
+    }
+
+    let parent = running_bundle
         .parent()
-        .ok_or_else(|| invalid("Journalled .app bundle has no parent directory"))?;
+        .ok_or_else(|| invalid("Running .app bundle has no parent directory"))?;
     let _app_lock = if journal_parent.canonicalize()? != parent.canonicalize()? {
         Some(update_storage::lock_folder(parent)?)
     } else {
@@ -1968,48 +2478,80 @@ pub(crate) fn recover_interrupted_macos_swap_with(
     };
     let record: MacosSwapJournal = serde_json::from_slice(&bytes)
         .map_err(|e| invalid(format!("Corrupt macOS swap journal: {e}")))?;
+    if fs::canonicalize(&record.current)? != canon_running
+        || !is_our_staged_bundle(&record.staged, running_bundle)
+    {
+        return Err(invalid(
+            "macOS swap journal changed unexpectedly under lock",
+        ));
+    }
+
+    let cur_id = bundle_file_id(&record.current).ok();
+    let staged_id = bundle_file_id(&record.staged).ok();
 
     match record.phase {
-        MacosSwapPhase::Preparing | MacosSwapPhase::Cleaning => {
-            remove_staged_bundle_safely(&record.staged, &record.current)?;
+        MacosSwapPhase::Preparing => {
+            if cur_id == Some(record.old_bundle_id)
+                && staged_id.is_some()
+                && (record.new_bundle_id.is_none() || staged_id == record.new_bundle_id)
+            {
+                remove_staged_bundle_safely(&record.staged, running_bundle)?;
+            }
+            fs::remove_file(journal)?;
+            update_storage::sync_dir(journal_parent)?;
+            Ok(None)
+        }
+        MacosSwapPhase::Cleaning => {
+            if cur_id.is_some()
+                && cur_id == record.new_bundle_id
+                && staged_id == Some(record.old_bundle_id)
+            {
+                remove_staged_bundle_safely(&record.staged, running_bundle)?;
+            }
             fs::remove_file(journal)?;
             update_storage::sync_dir(journal_parent)?;
             Ok(None)
         }
         MacosSwapPhase::Swapping => {
-            let staged_present = fs::symlink_metadata(&record.staged)
-                .is_ok_and(|m| m.file_type().is_dir() && !is_reparse_or_symlink(&record.staged));
-            if !staged_present {
-                fs::remove_file(journal)?;
-                update_storage::sync_dir(journal_parent)?;
-                return Ok(None);
-            }
-            let current_exe = record.current.join(&record.executable_relpath);
-            let staged_exe = record.staged.join(&record.executable_relpath);
-            let current_is_new = read_version(&current_exe)
-                .map(|v| v == record.expected_version)
-                .unwrap_or_else(|_| {
-                    // If the new binary crashed/failed to report, check whether staged holds a
-                    // working older version (meaning swap already occurred!).
-                    read_version(&staged_exe).is_ok_and(|v| v != record.expected_version)
-                });
-            if current_is_new {
+            let Some(new_id) = record.new_bundle_id else {
+                return Err(invalid(
+                    "macOS swap journal in swapping phase is missing staged bundle identity",
+                ));
+            };
+            if cur_id == Some(new_id) && staged_id == Some(record.old_bundle_id) {
+                // Exchange completed before the crash: restore the exact original bundle.
                 atomic_swap_bundles(&record.staged, &record.current)?;
                 update_storage::sync_dir(parent)?;
                 touch_bundle(&record.current);
-                remove_staged_bundle_safely(&record.staged, &record.current)?;
+                remove_staged_bundle_safely(&record.staged, running_bundle)?;
                 fs::remove_file(journal)?;
                 update_storage::sync_dir(journal_parent)?;
-                Ok(Some(record.current.join(&record.executable_relpath)))
-            } else {
+                Ok(Some(running_bundle.join(&record.executable_relpath)))
+            } else if cur_id == Some(record.old_bundle_id) && staged_id == Some(new_id) {
                 // Crash occurred before renamex_np ran: current is still the working old bundle.
-                remove_staged_bundle_safely(&record.staged, &record.current)?;
+                remove_staged_bundle_safely(&record.staged, running_bundle)?;
                 fs::remove_file(journal)?;
                 update_storage::sync_dir(journal_parent)?;
                 Ok(None)
+            } else if staged_id.is_none() {
+                fs::remove_file(journal)?;
+                update_storage::sync_dir(journal_parent)?;
+                Ok(None)
+            } else {
+                Err(invalid(
+                    "macOS swap journal bundle identities do not match directories on disk",
+                ))
             }
         }
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn recover_interrupted_macos_swap(
+    _journal: &Path,
+    _running_bundle: &Path,
+) -> AppResult<Option<PathBuf>> {
+    Ok(None)
 }
 
 #[cfg(test)]

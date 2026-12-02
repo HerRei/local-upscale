@@ -583,6 +583,7 @@ async fn delta_download_reuses_local_files_and_chunks_and_adopts_verified_engine
     let progress = Arc::new(AtomicUsize::new(0));
     let progress_cb = progress.clone();
 
+    let policy = FetchPolicy::loopback_test();
     let fetched = download_and_build_delta_engine(
         &index_zst,
         &new_list,
@@ -594,7 +595,7 @@ async fn delta_download_reuses_local_files_and_chunks_and_adopts_verified_engine
         &cache_dir,
         &build_dir,
         new_list.files.iter().map(|f| f.size).sum(),
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(move |n| {
             progress_cb.fetch_add(n as usize, Ordering::SeqCst);
@@ -611,7 +612,8 @@ async fn delta_download_reuses_local_files_and_chunks_and_adopts_verified_engine
     assert!(progress.load(Ordering::SeqCst) > 0);
 
     // Adopt built engine into staging and confirm exact files & executable mode.
-    let adopted = adopt_built_engine(&build_dir, &staging_dir, &new_list).unwrap();
+    let adopted =
+        adopt_built_engine(&build_dir, &staging_dir, &new_list, Some(&built.index)).unwrap();
     assert_eq!(adopted, new_list.files);
     assert!(!build_dir.exists());
     #[cfg(unix)]
@@ -642,7 +644,7 @@ async fn delta_download_reuses_local_files_and_chunks_and_adopts_verified_engine
         &cache_dir,
         &build_dir2,
         new_list.files.iter().map(|f| f.size).sum(),
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -658,7 +660,7 @@ async fn delta_download_reuses_local_files_and_chunks_and_adopts_verified_engine
         &cache_dir,
         &build_dir3,
         new_list.files.iter().map(|f| f.size).sum(),
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -674,6 +676,7 @@ async fn range_fetcher_handles_http_errors_corrupt_retries_and_403_redirect_refr
     let (_engine_dir, _list_path, _list, built) = build_small_store(tmp.path());
     let all_chunks: Vec<usize> = (0..built.index.chunks.len()).collect();
     let ranges = plan_ranges(&built.index, &all_chunks);
+    let policy = FetchPolicy::loopback_test();
 
     // 1. Server ignoring Range (`200 OK`) must be rejected immediately.
     let (addr, _st) = start_pack_server(&built, ServerMode::IgnoreRangeReturn200).await;
@@ -682,7 +685,7 @@ async fn range_fetcher_handles_http_errors_corrupt_retries_and_403_redirect_refr
         &pack_urls_for(addr, &built),
         &ranges,
         &tmp.path().join("c200"),
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -697,7 +700,7 @@ async fn range_fetcher_handles_http_errors_corrupt_retries_and_403_redirect_refr
         &pack_urls_for(addr, &built),
         &ranges,
         &tmp.path().join("crange"),
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -711,7 +714,7 @@ async fn range_fetcher_handles_http_errors_corrupt_retries_and_403_redirect_refr
         &pack_urls_for(addr, &built),
         &ranges,
         &tmp.path().join("ctrunc"),
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -726,7 +729,7 @@ async fn range_fetcher_handles_http_errors_corrupt_retries_and_403_redirect_refr
         &pack_urls_for(addr, &built),
         &ranges,
         &tmp.path().join("cretry"),
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -740,7 +743,7 @@ async fn range_fetcher_handles_http_errors_corrupt_retries_and_403_redirect_refr
         &pack_urls_for(addr, &built),
         &ranges,
         &tmp.path().join("cbad"),
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -760,7 +763,7 @@ async fn range_fetcher_handles_http_errors_corrupt_retries_and_403_redirect_refr
         &pack_urls_for(addr, &built),
         &ranges,
         &tmp.path().join("c403"),
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -815,12 +818,13 @@ async fn changed_local_source_mid_build_triggers_targeted_refetch_and_succeeds()
     // Fetch ONLY the missing chunks and reassemble using the same `inv` for all intact files.
     let (addr, _st) = start_pack_server(&built, ServerMode::Normal).await;
     let extra_ranges = plan_ranges(&built.index, &missing_ids);
+    let policy = FetchPolicy::loopback_test();
     fetch_ranges_into_cache(
         &built.index,
         &pack_urls_for(addr, &built),
         &extra_ranges,
         &cache_dir,
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
@@ -833,11 +837,11 @@ async fn changed_local_source_mid_build_triggers_targeted_refetch_and_succeeds()
 
 #[cfg(unix)]
 #[test]
-fn adopt_built_engine_rejects_planted_symlinks_and_corrupted_bytes() {
-    use std::os::unix::fs::symlink;
+fn adopt_built_engine_rejects_planted_symlinks_corrupted_bytes_and_mode_mismatch() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     let tmp = tempfile::tempdir().unwrap();
-    let (engine_dir, _list_path, list, _built) = build_small_store(tmp.path());
+    let (engine_dir, _list_path, list, built) = build_small_store(tmp.path());
 
     // Plant a symlink inside a staged copy -> adopt must refuse.
     let bad_build = tmp.path().join("bad_build");
@@ -848,7 +852,7 @@ fn adopt_built_engine_rejects_planted_symlinks_and_corrupted_bytes() {
     }
     symlink("/etc/hosts", bad_build.join("lib/escape")).unwrap();
     let staging = tmp.path().join("staging_symlink");
-    assert!(adopt_built_engine(&bad_build, &staging, &list).is_err());
+    assert!(adopt_built_engine(&bad_build, &staging, &list, Some(&built.index)).is_err());
 
     // Corrupt a file byte -> adopt must re-hash and refuse.
     let bad_bytes = tmp.path().join("bad_bytes");
@@ -863,7 +867,22 @@ fn adopt_built_engine_rejects_planted_symlinks_and_corrupted_bytes() {
     )
     .unwrap();
     let staging2 = tmp.path().join("staging_tampered");
-    assert!(adopt_built_engine(&bad_bytes, &staging2, &list).is_err());
+    assert!(adopt_built_engine(&bad_bytes, &staging2, &list, Some(&built.index)).is_err());
+
+    // Strip execute bit from worker binary -> adopt must reject indexed mode mismatch.
+    let bad_mode = tmp.path().join("bad_mode");
+    fs::create_dir_all(bad_mode.join("bin")).unwrap();
+    fs::create_dir_all(bad_mode.join("lib")).unwrap();
+    for f in &list.files {
+        fs::copy(engine_dir.join(&f.path), bad_mode.join(&f.path)).unwrap();
+    }
+    fs::set_permissions(
+        bad_mode.join(updates::worker_executable_name()),
+        fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    let staging3 = tmp.path().join("staging_bad_mode");
+    assert!(adopt_built_engine(&bad_mode, &staging3, &list, Some(&built.index)).is_err());
 }
 
 #[tokio::test]
@@ -875,6 +894,7 @@ async fn delta_fault_injection_points_fail_cleanly_and_retry_succeeds() {
     let (addr, _st) = start_pack_server(&built, ServerMode::Normal).await;
     let urls = pack_urls_for(addr, &built);
     let index_zst = fs::read(&built.index_path).unwrap();
+    let policy = FetchPolicy::loopback_test();
 
     // First discover the fault points reached in a complete delta download + adopt run.
     let cache = tmp.path().join("fault_discover/cache");
@@ -889,13 +909,13 @@ async fn delta_fault_injection_points_fail_cleanly_and_retry_succeeds() {
         &cache,
         &build,
         list.files.iter().map(|f| f.size).sum(),
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         Arc::new(|_| {}),
     )
     .await
     .unwrap();
-    adopt_built_engine(&build, &stage, &list).unwrap();
+    adopt_built_engine(&build, &stage, &list, Some(&built.index)).unwrap();
     let seen = fault::seen();
     for expected in [
         "delta-cache-write",
@@ -936,7 +956,7 @@ async fn delta_fault_injection_points_fail_cleanly_and_retry_succeeds() {
                     &cdir,
                     &bdir,
                     list.files.iter().map(|f| f.size).sum(),
-                    true,
+                    &policy,
                     Arc::new(AtomicBool::new(false)),
                     Arc::new(|_| {}),
                 )
@@ -953,12 +973,12 @@ async fn delta_fault_injection_points_fail_cleanly_and_retry_succeeds() {
                     &cdir,
                     &bdir,
                     list.files.iter().map(|f| f.size).sum(),
-                    true,
+                    &policy,
                     Arc::new(AtomicBool::new(false)),
                     Arc::new(|_| {}),
                 )
                 .await?;
-                adopt_built_engine(&bdir, &sdir, &list)?;
+                adopt_built_engine(&bdir, &sdir, &list, Some(&built.index))?;
                 AppResult::Ok(())
             }
             .await;
@@ -979,13 +999,122 @@ async fn delta_fault_injection_points_fail_cleanly_and_retry_succeeds() {
             &cdir,
             &bdir,
             list.files.iter().map(|f| f.size).sum(),
-            true,
+            &policy,
             Arc::new(AtomicBool::new(false)),
             Arc::new(|_| {}),
         )
         .await
         .unwrap();
-        let adopted = adopt_built_engine(&bdir, &sdir, &list).unwrap();
+        let adopted = adopt_built_engine(&bdir, &sdir, &list, Some(&built.index)).unwrap();
         assert_eq!(adopted, list.files);
     }
+}
+
+#[test]
+fn cross_host_windows_engine_file_list_and_chunk_store_verify_on_any_host() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine_dir = tmp.path().join("win_engine");
+    fs::create_dir_all(&engine_dir).unwrap();
+    let worker_bytes = b"MZ-fake-windows-worker-payload";
+    fs::write(engine_dir.join("localsr-worker.exe"), worker_bytes).unwrap();
+    let list_doc = serde_json::json!({
+        "schema_version": 1,
+        "engine_id": "win_cuda_v1",
+        "version": "0.7.0-beta.1",
+        "os": "windows",
+        "arch": "x86_64",
+        "backend": "CUDA",
+        "protocol_version": PROTOCOL_VERSION,
+        "parts": [{ "filename": "engine.part-0001", "size": 1024, "sha256": "0".repeat(64) }],
+        "files": [{
+            "path": "localsr-worker.exe",
+            "size": worker_bytes.len(),
+            "sha256": hex_sha256(worker_bytes),
+        }],
+    });
+    let list_path = tmp.path().join("win.engine-files.json");
+    fs::write(&list_path, serde_json::to_vec(&list_doc).unwrap()).unwrap();
+
+    let out_dir = tmp.path().join("out");
+    let built = build_chunk_store(
+        &engine_dir,
+        &list_path,
+        &out_dir,
+        "LocalSR-v0.7.0-beta.1-Windows-x64",
+        ChunkingParams::default(),
+        3,
+        DEFAULT_PACK_TARGET_BYTES,
+    )
+    .unwrap();
+    verify_chunk_store_files(&built.index_path, &list_path, &out_dir).unwrap();
+}
+
+#[tokio::test]
+async fn fetch_policy_blocks_disallowed_hosts_redirects_budgets_and_hardlinked_cache() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (_engine_dir, _list_path, _list, built) = build_small_store(tmp.path());
+    let all_chunks: Vec<usize> = (0..built.index.chunks.len()).collect();
+    let ranges = plan_ranges(&built.index, &all_chunks);
+
+    // 1. Disallowed HTTPS host rejected on initial URL.
+    let prod_policy = FetchPolicy::for_release(&[], false);
+    let evil_urls: Vec<PackUrl> = built
+        .index
+        .packs
+        .iter()
+        .map(|p| PackUrl {
+            name: p.name.clone(),
+            url: format!("https://evil.example.invalid/packs/{}", p.name),
+        })
+        .collect();
+    assert!(fetch_ranges_into_cache(
+        &built.index,
+        &evil_urls,
+        &ranges,
+        &tmp.path().join("c_evil"),
+        &prod_policy,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(|_| {}),
+    )
+    .await
+    .is_err());
+
+    // 2. Request budget enforced before spawning HTTP requests.
+    let mut tight_budget = FetchPolicy::loopback_test();
+    tight_budget.max_range_requests = 0;
+    let (addr, _st) = start_pack_server(&built, ServerMode::Normal).await;
+    assert!(fetch_ranges_into_cache(
+        &built.index,
+        &pack_urls_for(addr, &built),
+        &ranges,
+        &tmp.path().join("c_budget"),
+        &tight_budget,
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(|_| {}),
+    )
+    .await
+    .is_err());
+
+    // 3. Hardlinked pack-cache file rejected before writing.
+    let hl_cache = tmp.path().join("c_hardlink");
+    fs::create_dir_all(&hl_cache).unwrap();
+    let victim = tmp.path().join("victim.txt");
+    fs::write(&victim, b"do not overwrite").unwrap();
+    fs::hard_link(
+        &victim,
+        hl_cache.join(format!("{}.cache", built.index.packs[0].name)),
+    )
+    .unwrap();
+    assert!(fetch_ranges_into_cache(
+        &built.index,
+        &pack_urls_for(addr, &built),
+        &ranges,
+        &hl_cache,
+        &FetchPolicy::loopback_test(),
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(|_| {}),
+    )
+    .await
+    .is_err());
+    assert_eq!(fs::read(&victim).unwrap(), b"do not overwrite");
 }

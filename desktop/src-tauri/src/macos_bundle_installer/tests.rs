@@ -31,6 +31,77 @@ fn write_exec_script(path: &Path, version: &str) {
     }
 }
 
+fn write_sample_app_tar_gz(app_dir: &Path, archive_path: &Path) {
+    let file = File::create(archive_path).unwrap();
+    let gz = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+    let mut builder = tar::Builder::new(gz);
+    let bundle_name = app_dir.file_name().unwrap().to_str().unwrap();
+
+    fn append_dir_recursive<W: io::Write>(
+        builder: &mut tar::Builder<W>,
+        root: &Path,
+        dir: &Path,
+        bundle_name: &str,
+    ) {
+        let rel = dir.strip_prefix(root).unwrap();
+        let tar_path = if rel.as_os_str().is_empty() {
+            bundle_name.to_owned()
+        } else {
+            format!(
+                "{bundle_name}/{}",
+                engine_payload::canonical_relative_path(rel)
+            )
+        };
+        let mut dir_hdr = tar::Header::new_gnu();
+        dir_hdr.set_entry_type(tar::EntryType::Directory);
+        dir_hdr.set_mode(0o755);
+        dir_hdr.set_size(0);
+        dir_hdr.set_cksum();
+        builder
+            .append_data(&mut dir_hdr, &tar_path, io::empty())
+            .unwrap();
+
+        let mut children: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        children.sort();
+        for child in children {
+            let child_rel = child.strip_prefix(root).unwrap();
+            let child_tar = format!(
+                "{bundle_name}/{}",
+                engine_payload::canonical_relative_path(child_rel)
+            );
+            let meta = fs::symlink_metadata(&child).unwrap();
+            if meta.file_type().is_symlink() {
+                let target = fs::read_link(&child).unwrap();
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_entry_type(tar::EntryType::Symlink);
+                hdr.set_mode(0o777);
+                hdr.set_size(0);
+                builder.append_link(&mut hdr, &child_tar, &target).unwrap();
+            } else if meta.file_type().is_dir() {
+                append_dir_recursive(builder, root, &child, bundle_name);
+            } else if meta.file_type().is_file() {
+                let data = fs::read(&child).unwrap();
+                let mode = file_mode_of(&child).unwrap();
+                let mut hdr = tar::Header::new_gnu();
+                hdr.set_entry_type(tar::EntryType::Regular);
+                hdr.set_mode(mode);
+                hdr.set_size(data.len() as u64);
+                hdr.set_cksum();
+                builder
+                    .append_data(&mut hdr, &child_tar, data.as_slice())
+                    .unwrap();
+            }
+        }
+    }
+
+    append_dir_recursive(&mut builder, app_dir, app_dir, bundle_name);
+    let gz = builder.into_inner().unwrap();
+    gz.finish().unwrap();
+}
+
 fn create_sample_app_bundle(
     root: &Path,
     version: &str,
@@ -87,9 +158,9 @@ fn create_sample_app_bundle(
         .unwrap();
     }
 
-    // Write matching archive stub + engine-files.json document.
+    // Write a real matching `.app.tar.gz` archive of `app` + engine-files.json document.
     let archive = root.join(format!("LocalSR-v{version}-macOS-arm64.app.tar.gz"));
-    fs::write(&archive, format!("archive-bytes-{version}")).unwrap();
+    write_sample_app_tar_gz(&app, &archive);
 
     let engine_dir = app.join("Contents/Resources/engine");
     let mut engine_entries = Vec::new();
@@ -503,6 +574,7 @@ async fn end_to_end_http_range_delta_bundle_download_and_server_200_fallback() {
     let build_root = dir.path().join("build");
     let planned = Arc::new(AtomicU64::new(0));
     let planned_cb = planned.clone();
+    let policy = FetchPolicy::loopback_test();
     let (_, built_bundle, fetched) = download_and_build_app_bundle(
         &index_bytes,
         &contract,
@@ -515,7 +587,7 @@ async fn end_to_end_http_range_delta_bundle_download_and_server_200_fallback() {
         &[],
         &cache_dir,
         &build_root,
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         move |n| planned_cb.store(n, Ordering::SeqCst),
         Arc::new(|_| {}),
@@ -550,7 +622,7 @@ async fn end_to_end_http_range_delta_bundle_download_and_server_200_fallback() {
         &[],
         &cache2,
         &build2,
-        true,
+        &policy,
         Arc::new(AtomicBool::new(false)),
         |_| {},
         Arc::new(|_| {}),
@@ -716,7 +788,7 @@ fn real_macos_atomic_bundle_swap_rollback_and_crash_recovery_matrix() {
             "expected injected crash at #{idx} ({step})"
         );
 
-        let restored = recover_interrupted_macos_swap(&journal).unwrap();
+        let restored = recover_interrupted_macos_swap(&journal, &current).unwrap();
         let expected_after_recovery = if idx >= commit_index {
             "0.7.1"
         } else {
@@ -752,6 +824,173 @@ fn real_macos_atomic_bundle_swap_rollback_and_crash_recovery_matrix() {
             "leftover staged bundle after recovery from crash at #{idx} ({step})"
         );
     }
+
+    // 4. A forged journal pointing at an unrelated `.app` bundle must be rejected without
+    //    executing anything or modifying either bundle.
+    {
+        let dir = TempDir::new().unwrap();
+        let (running, _built, index, journal) = setup(dir.path());
+        let other_root = dir.path().join("Other");
+        fs::create_dir_all(&other_root).unwrap();
+        let marker = dir.path().join("pwned.txt");
+        let other_app = other_root.join("Victim.app");
+        let other_exe = other_app.join(&index.executable_relpath);
+        fs::create_dir_all(other_exe.parent().unwrap()).unwrap();
+        fs::write(
+            &other_exe,
+            format!("#!/bin/sh\necho pwned > \"{}\"\n", marker.display()),
+        )
+        .unwrap();
+        apply_file_mode(&other_exe, MODE_EXEC).unwrap();
+        let forged_staged =
+            other_root.join(format!(".Victim.app.new-{}.app", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&forged_staged).unwrap();
+        let forged = MacosSwapJournal {
+            current: other_app.clone(),
+            staged: forged_staged.clone(),
+            expected_version: "0.7.1".into(),
+            executable_relpath: index.executable_relpath.clone(),
+            old_bundle_id: bundle_file_id(&other_app).unwrap(),
+            new_bundle_id: Some(bundle_file_id(&forged_staged).unwrap()),
+            phase: MacosSwapPhase::Swapping,
+        };
+        fs::write(&journal, serde_json::to_vec(&forged).unwrap()).unwrap();
+        assert!(recover_interrupted_macos_swap(&journal, &running).is_err());
+        assert!(
+            !marker.exists(),
+            "recovery must never execute journal paths"
+        );
+        assert!(other_app.is_dir() && forged_staged.is_dir());
+    }
+
+    // 5. If `atomic-sync` fails AFTER Cleaning rename reached disk, swap returns
+    //    CommittedNeedsCleanup (never RolledBack!) so callers keep the new engine aligned.
+    {
+        let dir = TempDir::new().unwrap();
+        let (current, built_bundle, index, journal) = setup(dir.path());
+        update_storage::fault::arm(Some((commit_index, update_storage::fault::Mode::Fail)));
+        let outcome = swap_macos_app_bundle_with(
+            &current,
+            &built_bundle,
+            &index,
+            &journal,
+            updates::require_newer_executable,
+            |_cur, staged, idx| default_post_swap_check(staged, idx),
+            default_post_swap_check,
+        )
+        .unwrap();
+        update_storage::fault::arm(None);
+        assert_eq!(outcome, MacosSwapOutcome::CommittedNeedsCleanup);
+        assert_eq!(
+            updates::read_executable_update_version(&current.join(&index.executable_relpath))
+                .unwrap(),
+            "0.7.1"
+        );
+        // Next startup recovery finishes Cleaning and removes the old bundle + journal.
+        assert!(recover_interrupted_macos_swap(&journal, &current)
+            .unwrap()
+            .is_none());
+        assert!(!journal.exists());
+    }
+}
+
+#[test]
+fn symlink_graph_validation_rejects_chained_escape_and_cycles() {
+    // Intermediate symlink `Up` maps `Contents/Frameworks/A/Up` -> `Contents`, so
+    // `Contents/Frameworks/A/Escape` -> `Up/../../etc/passwd` looks depth-safe lexically
+    // (`depth 3 -> 4 -> 3 -> 2`) yet escapes the bundle on real POSIX resolution!
+    let chained_escape = vec![
+        AppBundleSymlink {
+            path: "Contents/Frameworks/A/Escape".into(),
+            target: "Up/../../etc/passwd".into(),
+        },
+        AppBundleSymlink {
+            path: "Contents/Frameworks/A/Up".into(),
+            target: "../..".into(),
+        },
+    ];
+    assert!(
+        validate_bundle_symlink_target(&chained_escape[0].path, &chained_escape[0].target).is_ok()
+    );
+    assert!(validate_bundle_symlink_graph(&chained_escape).is_err());
+
+    // Direct 2-node symlink cycle must also be rejected.
+    let cycle = vec![
+        AppBundleSymlink {
+            path: "Contents/Frameworks/A".into(),
+            target: "B".into(),
+        },
+        AppBundleSymlink {
+            path: "Contents/Frameworks/B".into(),
+            target: "A".into(),
+        },
+    ];
+    assert!(validate_bundle_symlink_graph(&cycle).is_err());
+
+    // Genuine macOS framework symlink layout (`Versions/Current -> A`, `Foo -> Versions/Current/Foo`)
+    // passes full graph resolution cleanly.
+    let valid_framework = vec![
+        AppBundleSymlink {
+            path: "Contents/Frameworks/Foo.framework/Foo".into(),
+            target: "Versions/Current/Foo".into(),
+        },
+        AppBundleSymlink {
+            path: "Contents/Frameworks/Foo.framework/Versions/Current".into(),
+            target: "A".into(),
+        },
+    ];
+    assert!(validate_bundle_symlink_graph(&valid_framework).is_ok());
+}
+
+#[test]
+fn verify_app_bundle_chunk_store_rejects_archive_mismatch_even_with_matching_archive_hash() {
+    let dir = TempDir::new().unwrap();
+    let shared = make_deterministic_bytes(71, 32 * 1024);
+    let changing = make_deterministic_bytes(72, 8 * 1024);
+    let src_a = dir.path().join("src_a");
+    let src_b = dir.path().join("src_b");
+    fs::create_dir_all(&src_a).unwrap();
+    fs::create_dir_all(&src_b).unwrap();
+
+    // Build store from `app_a` while passing `archive_b` (which has a modified host file
+    // outside `Contents/Resources/engine/`). `archive_sha256` matches `archive_b`, and
+    // `engine-files.json` matches, yet `verify_app_bundle_chunk_store` MUST reject it!
+    let (app_a, _archive_a, engine_files_a) =
+        create_sample_app_bundle(&src_a, "0.7.1", &shared, &changing, true);
+    let (_app_b, archive_b, _engine_files_b) = create_sample_app_bundle(
+        &src_b,
+        "0.7.1",
+        &shared,
+        &make_deterministic_bytes(73, 8 * 1024),
+        true,
+    );
+
+    let store_dir = dir.path().join("store");
+    let built = build_app_bundle_chunk_store(
+        &app_a,
+        &archive_b,
+        Some(&engine_files_a),
+        &store_dir,
+        "LocalSR-v0.7.1-macOS-arm64",
+        sample_meta("0.7.1"),
+        ChunkingParams::default(),
+        3,
+        DEFAULT_PACK_TARGET_BYTES,
+    )
+    .unwrap();
+
+    let err = verify_app_bundle_chunk_store(
+        &built.index_path,
+        &archive_b,
+        Some(&engine_files_a),
+        &store_dir,
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("do not match the .app.tar.gz archive"),
+        "expected archive equivalence error, got: {err}"
+    );
 }
 
 #[test]

@@ -154,7 +154,7 @@ rm -f "$OUT/$APP_CHUNKS" "$OUT/$APP_CHUNKS.sig" "$OUT/$ENGINE_STEM.app-chunks.pa
   --executable-relpath "Contents/MacOS/localsr-next" \
   > "$OUT/$ENGINE_STEM.app-chunks.report.json"
 "$ENGINE_CHUNKS_BIN" verify-app --index "$OUT/$APP_CHUNKS" --archive "$UPDATE" \
-  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$OUT"
+  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$OUT" --verify-signing
 python scripts/beta_update_signing.py sign "$OUT/$APP_CHUNKS"
 for file in "$ENGINE_OUT/$ENGINE_MANIFEST" "$ENGINE_OUT/$ENGINE_UPDATE" "$ENGINE_OUT/$ENGINE_FILES" "$ENGINE_OUT/$ENGINE_CHUNKS" "$ENGINE_OUT"/*.part-*; do
   python scripts/beta_update_signing.py sign "$file"

@@ -31,7 +31,7 @@ use crate::{
     },
     update_storage,
     updates::{
-        self, acquire, active_engine_id, channel, engine_executable_path,
+        self, acquire, active_engine_id, channel, engine_executable_path_for_os,
         engine_meta_valid_for_host, invalid, key, read_engine_meta, require_space, safe_file_name,
         safe_id, signature, validate_contract_for_backend, verify_file, verify_statement_for_entry,
         DownloadFile, EngineMeta, EngineUpdate, ReleaseContract, UpdateConfig,
@@ -376,7 +376,7 @@ pub(crate) fn list_installed_engines_for(
             if !safe_id(&id) {
                 continue;
             }
-            let executable = engine_executable_path(&paths.next_root, &id);
+            let executable = engine_executable_path_for_os(&paths.next_root, &id, os);
             let meta = read_engine_meta(&paths.next_root, &id);
             let verified = executable.is_some()
                 && meta.as_ref().is_some_and(|meta| {
@@ -1058,6 +1058,7 @@ pub(crate) async fn install_engine_for(
                     let stop = Arc::new(AtomicBool::new(false));
                     let progress_bytes = Arc::new(std::sync::atomic::AtomicU64::new(0));
                     let progress_writer = progress_bytes.clone();
+                    let policy = updates::delta_fetch_policy(config);
                     let mut fut = Box::pin(crate::engine_chunks::download_and_build_delta_engine(
                         &index_bytes,
                         &list,
@@ -1066,7 +1067,7 @@ pub(crate) async fn install_engine_for(
                         &delta_cache,
                         &delta_build_dir,
                         parsed_manifest.unpacked_bytes,
-                        config.allow_loopback_http(),
+                        &policy,
                         stop.clone(),
                         Arc::new(move |n| {
                             progress_writer.fetch_add(n, Ordering::SeqCst);
@@ -1168,8 +1169,22 @@ pub(crate) async fn install_engine_for(
                             &os_owned,
                             &arch_owned,
                         )?;
+                        let chunks_file = engine_clone
+                            .chunks
+                            .as_ref()
+                            .ok_or_else(|| invalid("Delta engine install missing chunk index"))?;
+                        let index_bytes = updates::read_verified(
+                            &cache_dir_clone.join(&chunks_file.name),
+                            chunks_file,
+                            &public_key,
+                        )?;
+                        let index =
+                            crate::engine_chunks::parse_and_verify_index(&index_bytes, &list)?;
                         let files = crate::engine_chunks::adopt_built_engine(
-                            &build_dir, staged_dir, &list,
+                            &build_dir,
+                            staged_dir,
+                            &list,
+                            Some(&index),
                         )?;
                         Ok((files, list))
                     },

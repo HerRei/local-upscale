@@ -708,7 +708,13 @@ def write_app_archive(archive: Path, engine: Path) -> None:
             tar.addfile(tar.gettarinfo(str(engine), arcname=f"LocalSR.app/{folder}"))
         host = tarfile.TarInfo("LocalSR.app/Contents/MacOS/LocalSR")
         host.size = 4
+        host.mode = 0o755
         tar.addfile(host, io.BytesIO(b"host"))
+        plist = tarfile.TarInfo("LocalSR.app/Contents/Info.plist")
+        plist_bytes = b"<plist/>"
+        plist.size = len(plist_bytes)
+        plist.mode = 0o644
+        tar.addfile(plist, io.BytesIO(plist_bytes))
         tar.add(str(engine), arcname="LocalSR.app/Contents/Resources/engine")
 
 
@@ -2191,28 +2197,22 @@ def test_macos_app_bundle_chunk_store_build_verify_and_feed_gate(
         verify_feed(feed_path, [downloads, mac])
     monkeypatch.delenv("LOCALSR_REQUIRE_APP_CHUNKS")
 
-    # Build a real macOS .app bundle matching mac_feed's engine-files.json and .app.tar.gz.
-    app_dir = tmp_path / "LocalSR.app"
-    (app_dir / "Contents/MacOS").mkdir(parents=True)
-    (app_dir / "Contents/Resources").mkdir(parents=True)
-    (app_dir / "Contents/Info.plist").write_text("<plist/>", encoding="utf-8")
-    host_bin = app_dir / "Contents/MacOS/localsr-next"
-    host_bin.write_bytes(b"#!/bin/sh\necho 1.2.3-beta\n")
-    host_bin.chmod(0o755)
+    # Extract the real macOS .app bundle from mac_feed's .app.tar.gz so archive equivalence matches.
     archive_path = mac / mac_files["update_package"]
+    extracted_root = tmp_path / "extracted_app"
+    extracted_root.mkdir()
     with tarfile.open(archive_path, "r:gz") as tar:
         for member in tar.getmembers():
-            if not member.isfile():
-                continue
-            prefix = "LocalSR.app/Contents/Resources/engine/"
-            if member.name.startswith(prefix):
-                rel = member.name.removeprefix(prefix)
-                dest = app_dir / "Contents/Resources/engine" / rel
+            dest = extracted_root / member.name
+            if member.isdir():
+                dest.mkdir(parents=True, exist_ok=True)
+            elif member.isfile():
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 extracted = tar.extractfile(member)
                 assert extracted is not None
                 dest.write_bytes(extracted.read())
                 dest.chmod(0o755 if (member.mode & 0o111) else 0o644)
+    app_dir = extracted_root / "LocalSR.app"
 
     binary = verify_prepared._find_engine_chunks_binary()
     stem = mac_files["app_chunks"].removesuffix(".app-chunks.json.zst")
@@ -2245,7 +2245,7 @@ def test_macos_app_bundle_chunk_store_build_verify_and_feed_gate(
                 "--engine-id",
                 mac_identity["engine_id"],
                 "--executable-relpath",
-                "Contents/MacOS/localsr-next",
+                "Contents/MacOS/LocalSR",
             ],
             check=True,
             capture_output=True,

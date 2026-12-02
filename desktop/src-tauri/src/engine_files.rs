@@ -133,7 +133,7 @@ impl EngineFileList {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
             && parsed.protocol_version > 0
             && !parsed.parts.is_empty()
-            && crate::updates::valid_engine_file_list(&files);
+            && crate::updates::valid_engine_file_list_for_os(&files, &parsed.os);
         if !valid {
             return Err(invalid("The engine file list is invalid"));
         }

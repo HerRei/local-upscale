@@ -31,7 +31,7 @@ fn usage() -> &'static str {
      \x20   [--engine-files <json>] [--executable-relpath <rel>] [--arch <arch>] \\\n\
      \x20   [--pack-target-bytes <n>] [--zstd-level <n>] [--min <n> --avg <n> --max <n>]\n\
      \x20 engine-chunks verify-app --index <file.app-chunks.json.zst> --archive <app.tar.gz> \\\n\
-     \x20   --packs-dir <dir> [--engine-files <json>]"
+     \x20   --packs-dir <dir> [--engine-files <json>] [--verify-reconstructed] [--verify-signing]"
 }
 
 fn take_flag(args: &[String], index: &mut usize, name: &str) -> Result<String, String> {
@@ -371,6 +371,8 @@ fn cmd_verify_app(args: &[String]) -> Result<(), String> {
     let mut archive: Option<PathBuf> = None;
     let mut engine_files: Option<PathBuf> = None;
     let mut packs_dir: Option<PathBuf> = None;
+    let mut verify_reconstructed = false;
+    let mut verify_signing = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -381,6 +383,15 @@ fn cmd_verify_app(args: &[String]) -> Result<(), String> {
             }
             "--packs-dir" => {
                 packs_dir = Some(PathBuf::from(take_flag(args, &mut i, "--packs-dir")?))
+            }
+            "--verify-reconstructed" => {
+                verify_reconstructed = true;
+                i += 1;
+            }
+            "--verify-signing" => {
+                verify_reconstructed = true;
+                verify_signing = true;
+                i += 1;
             }
             other => return Err(format!("unknown flag: {other}")),
         }
@@ -396,6 +407,14 @@ fn cmd_verify_app(args: &[String]) -> Result<(), String> {
         &packs_dir,
     )
     .map_err(|e| e.to_string())?;
+    if verify_reconstructed {
+        macos_bundle_installer::verify_reconstructed_app_bundle_from_packs(
+            &index,
+            &packs_dir,
+            verify_signing,
+        )
+        .map_err(|e| e.to_string())?;
+    }
     let summary = serde_json::json!({
         "ok": true,
         "version": index.version,
@@ -404,6 +423,8 @@ fn cmd_verify_app(args: &[String]) -> Result<(), String> {
         "chunks": index.chunks.len(),
         "files": index.files.len(),
         "symlinks": index.symlinks.len(),
+        "verified_reconstructed": verify_reconstructed,
+        "verified_signing": verify_signing,
     });
     println!(
         "{}",

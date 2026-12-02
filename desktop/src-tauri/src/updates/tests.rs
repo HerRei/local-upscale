@@ -3310,7 +3310,7 @@ fn whats_new_opens_the_offered_versions_release_notes() {
 fn engine_from_a_0_6_update(next_root: &Path, id: &str, backend: &str, os: &str) {
     let engine = next_root.join("engines").join(id).join("engine");
     fs::create_dir_all(engine.join("_internal")).unwrap();
-    fs::write(engine.join(worker_executable_name()), b"worker").unwrap();
+    fs::write(engine.join(worker_executable_name_for_os(os)), b"worker").unwrap();
     fs::write(engine.join("_internal/library.dll"), b"library").unwrap();
     write_engine_meta(
         next_root,
@@ -4333,5 +4333,87 @@ mod engine_from_app_archive {
         );
         assert!(reasons.is_empty());
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn macos_app_delta_accepts_production_semver_beta_versions_and_encodes_safely() {
+        let mut seen = HashSet::new();
+        for version in [
+            "0.7.0",
+            "0.7.0-beta.1",
+            "0.7.0-beta.1+build.42",
+            "1.2.3-rc.1",
+        ] {
+            let encoded = safe_version_dir_name(version)
+                .unwrap_or_else(|| panic!("expected valid version dir for {version}"));
+            assert!(safe_id(&encoded), "encoded dir not safe_id: {encoded}");
+            assert!(!encoded.contains('.'), "dots must be encoded: {encoded}");
+            assert!(seen.insert(encoded), "encoding collision for {version}");
+        }
+        for bad in ["", "not-semver", "../0.7.0", "0.7", "0.7.0/evil"] {
+            assert!(
+                safe_version_dir_name(bad).is_none(),
+                "expected rejection for {bad}"
+            );
+        }
+
+        // Verify updater-level eligibility (`use_macos_app_delta_for_exe`) accepts a real
+        // SemVer beta version `0.7.0-beta.1` for a writable macOS `.app` bundle.
+        #[cfg(target_os = "macos")]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let bundle = dir.path().join("LocalSR.app");
+            let exe = bundle.join("Contents/MacOS/localsr-next");
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::write(&exe, b"bin").unwrap();
+            let mut contract = ReleaseContract {
+                channel: "beta".into(),
+                backend: "mps".into(),
+                engine_id: "mps_test".into(),
+                kind: "native".into(),
+                protocol: PROTOCOL_VERSION,
+                size: 1024,
+                unpacked_size: 2048,
+                sha256: "a".repeat(64),
+                parts: Vec::new(),
+                engine: None,
+                statement_v2: String::new(),
+                statement_v2_signature: String::new(),
+                app_chunks: Some(DownloadFile {
+                    name: "LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.json.zst".into(),
+                    url: "https://github.com/HerRei/local-upscale/releases/download/v0.7.0-beta.1/LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.json.zst".into(),
+                    size: 128,
+                    sha256: "b".repeat(64),
+                    signature: "sig".into(),
+                }),
+                app_packs: vec![crate::engine_chunks::PackUrl {
+                    name: "LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.pack-0001".into(),
+                    url: "https://github.com/HerRei/local-upscale/releases/download/v0.7.0-beta.1/LocalSR-v0.7.0-beta.1-macOS-arm64.app-chunks.pack-0001".into(),
+                }],
+            };
+            let config = UpdateConfig {
+                public_key: "key".into(),
+                feed: "https://localsr.com/updates".into(),
+                backend: "mps".into(),
+                engine_id: "mps_test".into(),
+                kind: "native".into(),
+            };
+            let state = AppState::from_paths(crate::paths::AppPaths::under(dir.path())).unwrap();
+            let canonical_bundle = fs::canonicalize(&bundle).unwrap();
+            assert_eq!(
+                use_macos_app_delta_for_exe(&state, &config, &contract, "0.7.0-beta.1", &exe),
+                Some(canonical_bundle)
+            );
+            refuse_app_delta(&state, "0.7.0-beta.1");
+            assert_eq!(
+                use_macos_app_delta_for_exe(&state, &config, &contract, "0.7.0-beta.1", &exe),
+                None
+            );
+            contract.app_chunks = None;
+            assert_eq!(
+                use_macos_app_delta_for_exe(&state, &config, &contract, "0.7.0-beta.2", &exe),
+                None
+            );
+        }
     }
 }

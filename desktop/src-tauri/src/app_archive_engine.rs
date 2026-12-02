@@ -40,7 +40,22 @@ const TRAILING: u64 = 1024 * 1024;
 /// Maximum size of a single GNU long-name/link or PAX extended header record buffered by `tar`.
 /// Capped at stream level before `tar::Archive` allocates memory for the extension payload.
 const MAX_TAR_EXTENSION_BYTES: u64 = 1024 * 1024;
+/// Hard ceiling on total decoded bytes across the entire `.app.tar.gz` (including skipped host
+/// app members and tar headers) to stop gzip bombs before streamed signature completion.
+const MAX_ARCHIVE_DECOMPRESSED_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+/// Slack above the signed engine's unpacked bytes for host app files and tar headers.
+const HOST_APP_BUDGET_SLACK: u64 = 2 * 1024 * 1024 * 1024;
+/// Maximum total tar entries across the archive (and tracked directory spellings).
+const MAX_ARCHIVE_ENTRIES: usize = 100_000;
+/// Maximum UTF-8 byte length of any tar member path in the archive.
+const MAX_ARCHIVE_PATH_BYTES: usize = 4096;
 const CANCELLED: &str = "Update download cancelled";
+
+fn archive_decompressed_budget(listed_bytes: u64) -> u64 {
+    listed_bytes
+        .saturating_add(HOST_APP_BUDGET_SLACK)
+        .min(MAX_ARCHIVE_DECOMPRESSED_BYTES)
+}
 
 /// Offline release-gate verification: stream a macOS `.app.tar.gz` through the exact same
 /// bounded tar + gzip trailer + alias + list checks that the desktop updater executes.
@@ -52,20 +67,34 @@ pub fn verify_app_archive_against_list_file(
     let list = EngineFileList::parse_unsigned(&list_bytes)?;
     let cancel = AtomicBool::new(false);
     let file = fs::File::open(archive_path)?;
-    verify_tar_gz_stream(file, &list, &cancel)
+    let listed_bytes: u64 = list.files.iter().map(|f| f.size).sum();
+    verify_tar_gz_stream_with_budget(
+        file,
+        &list,
+        &cancel,
+        archive_decompressed_budget(listed_bytes),
+        MAX_ARCHIVE_ENTRIES,
+    )
 }
 
-fn verify_tar_gz_stream<R: Read>(
+fn verify_tar_gz_stream_with_budget<R: Read>(
     reader: R,
     list: &EngineFileList,
     cancel: &AtomicBool,
+    max_decompressed_bytes: u64,
+    max_entries: usize,
 ) -> AppResult<()> {
-    let bounded = BoundedTarStream::new(GzDecoder::new(reader), cancel);
+    let bounded = BoundedTarStream::with_limits(
+        GzDecoder::new(reader),
+        cancel,
+        max_decompressed_bytes,
+        max_entries,
+    );
     let mut archive = tar::Archive::new(bounded);
     let mut files: HashMap<String, (u64, String)> = HashMap::new();
     let listed_bytes: u64 = list.files.iter().map(|file| file.size).sum();
     let mut read = 0u64;
-    walk(&mut archive, cancel, |relative, entry| {
+    walk(&mut archive, cancel, max_entries, |relative, entry| {
         read = read
             .checked_add(entry.size())
             .filter(|read| *read <= listed_bytes)
@@ -118,27 +147,37 @@ pub(crate) fn check(
         size: 0,
         limit: application.size,
     };
-    let bounded = BoundedTarStream::new(GzDecoder::new(reader), cancel);
+    let listed_bytes: u64 = list.files.iter().map(|file| file.size).sum();
+    let bounded = BoundedTarStream::with_limits(
+        GzDecoder::new(reader),
+        cancel,
+        archive_decompressed_budget(listed_bytes),
+        MAX_ARCHIVE_ENTRIES,
+    );
     let mut archive = tar::Archive::new(bounded);
     let mut files: HashMap<String, (u64, String)> = HashMap::new();
-    let listed_bytes: u64 = list.files.iter().map(|file| file.size).sum();
     let mut read = 0u64;
-    walk(&mut archive, cancel, |relative, entry| {
-        // The engine cannot hold more than its list: stop early on anything larger.
-        read = read
-            .checked_add(entry.size())
-            .filter(|read| *read <= listed_bytes)
-            .ok_or_else(|| invalid("The app archive's engine is larger than its file list"))?;
-        // Nor more files, however small: an archive of empty files would otherwise be noted
-        // and held name by name without end.
-        if files.len() >= list.files.len() {
-            return Err(invalid(
-                "The app archive's engine holds more files than its file list",
-            ));
-        }
-        files.insert(relative.to_owned(), engine_payload::sha256_reader(entry)?);
-        Ok(())
-    })?;
+    walk(
+        &mut archive,
+        cancel,
+        MAX_ARCHIVE_ENTRIES,
+        |relative, entry| {
+            // The engine cannot hold more than its list: stop early on anything larger.
+            read = read
+                .checked_add(entry.size())
+                .filter(|read| *read <= listed_bytes)
+                .ok_or_else(|| invalid("The app archive's engine is larger than its file list"))?;
+            // Nor more files, however small: an archive of empty files would otherwise be noted
+            // and held name by name without end.
+            if files.len() >= list.files.len() {
+                return Err(invalid(
+                    "The app archive's engine holds more files than its file list",
+                ));
+            }
+            files.insert(relative.to_owned(), engine_payload::sha256_reader(entry)?);
+            Ok(())
+        },
+    )?;
     // Read to the end, so the digest and the signature cover every byte.
     let mut decoder = archive.into_inner().into_inner();
     if io::copy(&mut (&mut decoder).take(TRAILING + 1), &mut io::sink())? > TRAILING {
@@ -184,27 +223,36 @@ pub(crate) fn unpack(
     let mut files = Vec::new();
     let mut written = 0u64;
     let never_cancel = AtomicBool::new(false);
-    let mut archive =
-        tar::Archive::new(BoundedTarStream::new(GzDecoder::new(bytes), &never_cancel));
+    let mut archive = tar::Archive::new(BoundedTarStream::with_limits(
+        GzDecoder::new(bytes),
+        &never_cancel,
+        archive_decompressed_budget(manifest.unpacked_bytes),
+        MAX_ARCHIVE_ENTRIES,
+    ));
     // Only ever new files: the unpacking must never delete one it wrote (two names that the
     // volume holds as one, such as the composed and decomposed forms of an accent on APFS).
     archive.set_overwrite(false);
-    walk(&mut archive, &never_cancel, |relative, entry| {
-        // Never more than the manifest, whose size the free space was checked for.
-        written = written
-            .checked_add(entry.size())
-            .filter(|written| *written <= manifest.unpacked_bytes)
-            .ok_or_else(|| invalid("The app archive's engine exceeds its manifest"))?;
-        if files.len() as u64 >= manifest.file_count {
-            return Err(invalid("The app archive's engine exceeds its manifest"));
-        }
-        let destination = new_file(engine_dir, relative, &mut folders)?;
-        update_storage::fault("app-engine-entry")?;
-        // As `engine_payload::install_parts` unpacks: a new file, its mode and nothing else.
-        entry.unpack(&destination)?;
-        files.push(written_file(&destination, relative, entry.size())?);
-        Ok(())
-    })?;
+    walk(
+        &mut archive,
+        &never_cancel,
+        MAX_ARCHIVE_ENTRIES,
+        |relative, entry| {
+            // Never more than the manifest, whose size the free space was checked for.
+            written = written
+                .checked_add(entry.size())
+                .filter(|written| *written <= manifest.unpacked_bytes)
+                .ok_or_else(|| invalid("The app archive's engine exceeds its manifest"))?;
+            if files.len() as u64 >= manifest.file_count {
+                return Err(invalid("The app archive's engine exceeds its manifest"));
+            }
+            let destination = new_file(engine_dir, relative, &mut folders)?;
+            update_storage::fault("app-engine-entry")?;
+            // As `engine_payload::install_parts` unpacks: a new file, its mode and nothing else.
+            entry.unpack(&destination)?;
+            files.push(written_file(&destination, relative, entry.size())?);
+            Ok(())
+        },
+    )?;
     // The engine is durable before the swap renames it into place.
     for folder in &folders {
         update_storage::sync_dir(folder)?;
@@ -401,15 +449,21 @@ fn place(path: &Path, bundle: &mut Option<String>) -> AppResult<Place> {
 fn walk<R: Read>(
     archive: &mut tar::Archive<R>,
     cancel: &AtomicBool,
+    max_entries: usize,
     mut file: impl FnMut(&str, &mut tar::Entry<'_, R>) -> AppResult<()>,
 ) -> AppResult<()> {
     let mut bundle = None;
     let mut seen_paths: Vec<String> = Vec::new();
     let mut dir_spellings: HashMap<(String, String), String> = HashMap::new();
     let mut file_keys: HashSet<String> = HashSet::new();
+    let mut total_entries = 0usize;
     for entry in archive.entries().map_err(unreadable)? {
         if cancel.load(Ordering::SeqCst) {
             return Err(invalid(CANCELLED));
+        }
+        total_entries += 1;
+        if total_entries > max_entries {
+            return Err(invalid("The app archive exceeds the entry count limit"));
         }
         let mut entry = entry.map_err(unreadable)?;
         let kind = entry.header().entry_type();
@@ -418,6 +472,9 @@ fn walk<R: Read>(
             continue;
         }
         let path = entry.path().map_err(unreadable)?.into_owned();
+        if path.as_os_str().len() > MAX_ARCHIVE_PATH_BYTES {
+            return Err(invalid("The app archive has a path exceeding length limit"));
+        }
         let relative = match place(&path, &mut bundle)? {
             Place::App => continue,
             Place::Above if kind.is_dir() => continue,
@@ -441,6 +498,11 @@ fn walk<R: Read>(
                         )));
                     }
                     None => {
+                        if dir_spellings.len() >= max_entries {
+                            return Err(invalid(
+                                "The app archive exceeds the directory count limit",
+                            ));
+                        }
                         dir_spellings
                             .insert((parent_key.clone(), key.clone()), component.to_owned());
                     }
@@ -465,6 +527,9 @@ fn walk<R: Read>(
                     )));
                 }
                 None => {
+                    if dir_spellings.len() >= max_entries {
+                        return Err(invalid("The app archive exceeds the directory count limit"));
+                    }
                     dir_spellings
                         .insert((parent_key.clone(), key.clone()), (*component).to_owned());
                 }
@@ -500,6 +565,8 @@ fn walk<R: Read>(
 
 /// Inspect tar headers as bytes flow from `GzDecoder` into `tar::Archive`:
 /// - checks cancellation on every read,
+/// - enforces an archive-wide decompressed byte budget and header entry limit across ALL
+///   members (including skipped host-app entries and extension records),
 /// - caps GNU long-name/link (`L`/`K`) and PAX (`x`/`g`) extension headers at
 ///   `MAX_TAR_EXTENSION_BYTES` before `tar` buffers them,
 /// - rejects GNU sparse (`S`) and PAX `GNU.sparse.*` headers deterministically even if the raw
@@ -514,10 +581,19 @@ struct BoundedTarStream<'a, R> {
     inspect_pax: bool,
     pax_bytes: Vec<u8>,
     pending_pax_size: Option<u64>,
+    total_decompressed: u64,
+    max_decompressed: u64,
+    header_entries: usize,
+    max_header_entries: usize,
 }
 
 impl<'a, R: Read> BoundedTarStream<'a, R> {
-    fn new(inner: R, cancel: &'a AtomicBool) -> Self {
+    fn with_limits(
+        inner: R,
+        cancel: &'a AtomicBool,
+        max_decompressed: u64,
+        max_entries: usize,
+    ) -> Self {
         Self {
             inner,
             cancel,
@@ -528,11 +604,27 @@ impl<'a, R: Read> BoundedTarStream<'a, R> {
             inspect_pax: false,
             pax_bytes: Vec::new(),
             pending_pax_size: None,
+            total_decompressed: 0,
+            max_decompressed,
+            header_entries: 0,
+            // Allow up to 3x `max_entries` header blocks to cover GNU longname / PAX prefixes.
+            max_header_entries: max_entries.saturating_mul(3),
         }
     }
 
     fn into_inner(self) -> R {
         self.inner
+    }
+
+    fn account_decompressed(&mut self, n: usize) -> io::Result<()> {
+        self.total_decompressed = self.total_decompressed.saturating_add(n as u64);
+        if self.total_decompressed > self.max_decompressed {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The app archive exceeds the decompressed size budget",
+            ));
+        }
+        Ok(())
     }
 
     fn read_header_block(&mut self) -> io::Result<usize> {
@@ -545,6 +637,7 @@ impl<'a, R: Read> BoundedTarStream<'a, R> {
             if n == 0 {
                 break;
             }
+            self.account_decompressed(n)?;
             filled += n;
         }
         self.block_pos = 0;
@@ -552,6 +645,13 @@ impl<'a, R: Read> BoundedTarStream<'a, R> {
         if filled < 512 || self.block.iter().all(|&b| b == 0) {
             self.pending_pax_size = None;
             return Ok(filled);
+        }
+        self.header_entries += 1;
+        if self.header_entries > self.max_header_entries {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "The app archive exceeds the header entry count limit",
+            ));
         }
         let typeflag = self.block[156];
         let header_size = parse_tar_size(&self.block[124..136])?;
@@ -651,6 +751,7 @@ impl<R: Read> Read for BoundedTarStream<'_, R> {
         if self.payload_remaining > 0 {
             let want = (self.payload_remaining as usize).min(buf.len());
             let n = self.inner.read(&mut buf[..want])?;
+            self.account_decompressed(n)?;
             self.payload_remaining -= n as u64;
             if self.inspect_pax && n > 0 {
                 self.pax_bytes.extend_from_slice(&buf[..n]);
