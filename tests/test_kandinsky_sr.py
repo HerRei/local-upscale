@@ -1202,6 +1202,11 @@ def _run_noise_kandinsky_pair(
     monkeypatch.setattr(
         torch.mps, "recommended_max_memory", lambda: int(11.84 * GIB), raising=False
     )
+    monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: 0, raising=False)
+    monkeypatch.setattr(torch.mps, "current_allocated_memory", lambda: 0, raising=False)
+    monkeypatch.setattr(
+        torch.mps, "set_per_process_memory_fraction", lambda _f: None, raising=False
+    )
     monkeypatch.setattr(
         torch.mps, "empty_cache", lambda: events.append("empty_cache"), raising=False
     )
