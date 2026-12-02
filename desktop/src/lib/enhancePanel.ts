@@ -18,6 +18,7 @@ import type { StepDefinition } from './steps';
 import type { Workflow } from './workflows';
 import type {
   AppSnapshot,
+  AutopilotPlan,
   CatalogModel,
   CatalogVideoModel,
   DeviceInfo,
@@ -280,6 +281,10 @@ export interface EnhancePanelView {
   interpolationSupported: boolean;
   /** What the fix popover offers for the preview patch; empty when there is none. */
   patchLink: 'photo' | 'example' | '';
+  /** Whether a suggestion comparison is open in the preview. */
+  suggestionPreviewing: boolean;
+  /** Incremented when `Use B` on a suggestion is refused with `CHANGED`. */
+  suggestionUseRefused: number;
   /** Measured run time of what Start would process; null until there is an honest number. */
   startSeconds: number | null;
   /** How many edits the time is for; shown on the cost line for an Edit batch (more than one). */
@@ -364,6 +369,7 @@ export interface EnhancePanelActions {
   cancelCheckDownload: (modelId: string) => Promise<void>;
   useSuggestion: (planId: string) => Promise<void>;
   undoSuggestion: () => Promise<void>;
+  previewSuggestion: (plan: AutopilotPlan) => void;
   /** This computer's measured speeds, for the time a suggestion adds. */
   loadSpeeds: (device: string) => Promise<import('./modelTime').ModelSpeedsAnswer>;
 }

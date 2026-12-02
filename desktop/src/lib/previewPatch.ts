@@ -354,6 +354,49 @@ export function shownStep(steps: PatchStep[], picked: string | null): number {
   return -1;
 }
 
+/** Whether a slot has settled with a picture of every step for this photo and square. */
+export function sideComplete(
+  state: PatchState | null | undefined,
+  mediaId: string,
+  region: PatchRegion | null | undefined,
+  pending: boolean,
+): boolean {
+  if (pending || !state || state.state !== 'ready') return false;
+  if (state.media_id !== mediaId || !state.region || !region) return false;
+  if (
+    state.region.x !== region.x ||
+    state.region.y !== region.y ||
+    state.region.width !== region.width ||
+    state.region.height !== region.height
+  ) {
+    return false;
+  }
+  return state.steps.every((step) => step.state === 'done' || step.state === 'skipped');
+}
+
+/**
+ * The segment's `title` when a settled side is not complete, or empty while it is complete,
+ * still running, idle or busy.
+ */
+export function sideMark(
+  state: PatchState | null | undefined,
+  pending: boolean,
+  modelName: (modelId: string) => string = (id) => id,
+): string {
+  if (!state || state.state === 'idle' || state.state === 'running' || state.state === 'busy') {
+    return '';
+  }
+  if (state.state === 'failed') return 'The preview failed.';
+  const missing = state.steps.find((step) => step.state === 'missing');
+  if (missing) {
+    const name = missing.model_id ? modelName(missing.model_id) : '';
+    return `${name || missing.fix || missing.kind || 'A model'} is not downloaded.`;
+  }
+  if (state.state === 'stale') return 'Waits for Update preview.';
+  if (pending) return 'Made with earlier settings.';
+  return '';
+}
+
 /** What a patch request depends on; the same key means the same picture. */
 export function patchRequestKey(request: {
   mediaId: string;
@@ -361,6 +404,7 @@ export function patchRequestKey(request: {
   region: PatchRegion;
   input: Partial<StartBatchInput>;
   replace?: { slot: 'a' | 'b'; fix: string; model_id: string } | null;
+  alternative?: string | null;
   stageLimit?: number | null;
   /** The photo's `repair_rev`: new paint is a new mask, so the same plan asks again. */
   repairRev?: number;
@@ -390,6 +434,7 @@ export function patchRequestKey(request: {
     input.neural_engine,
     input.safe_memory,
     request.replace ?? null,
+    request.alternative ?? null,
     request.stageLimit ?? null,
     request.repairRev ?? 0,
   ]);

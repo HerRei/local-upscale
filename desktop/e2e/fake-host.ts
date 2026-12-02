@@ -230,6 +230,8 @@ export interface Scenario {
     delayMs?: number;
     /** The seconds the plan's change adds. */
     seconds?: number;
+    /** Checked regions to return instead of the default (0, 0) grid. */
+    regions?: { x: number; y: number; size: number; noise: number; jpeg: number }[];
   };
   /** Dust & scratches painted on photo n: the strokes the host keeps, kept per media in the page. */
   marks?: Record<number, { mode: 'paint' | 'erase'; size: number; points: number[] }[]>;
@@ -1409,13 +1411,15 @@ function hostScript(scenario: Scenario): void {
       finding('noise', kind === 'noise' || kind === 'both' ? 'strong' : 'none'),
       finding('jpeg', kind === 'jpeg' || kind === 'both' ? 'strong' : 'none'),
     ];
-    plan.regions = Array.from({ length: 9 }, () => ({
-      x: 0,
-      y: 0,
-      size: 224,
-      noise: 0.8,
-      jpeg: 0.1,
-    }));
+    plan.regions =
+      config.regions ??
+      Array.from({ length: 9 }, () => ({
+        x: 0,
+        y: 0,
+        size: 224,
+        noise: 0.8,
+        jpeg: 0.1,
+      }));
     if (kind === 'none') {
       plan.reason = { code: 'no_confident_finding', args: {} };
       plan.plan_id = `ap-none-${plan.media_id}`;
@@ -1850,8 +1854,45 @@ function hostScript(scenario: Scenario): void {
         stopPatch(slot);
         const run = patchRuns[slot];
         const setting = snapshot.settings.preview_patch ?? 'auto';
-        const scale = Math.max(1, args.input?.output_scale ?? 1);
-        const plan = patchSteps(args.input ?? {}, args.replace ?? null, slot, args.stageLimit);
+        let effectiveInput = args.input ?? {};
+        if (args.alternative) {
+          if (args.replace || slot !== 'b') {
+            throw 'The suggested plan is previewed in slot b, on its own.';
+          }
+          const altPlan = autopilotPlan();
+          if (
+            !altPlan ||
+            altPlan.plan_id !== args.alternative ||
+            altPlan.media_id !== args.mediaId ||
+            !['suggest', 'matches'].includes(altPlan.state) ||
+            !altPlan.change
+          ) {
+            throw 'The photo or the settings changed.';
+          }
+          const FIX_ORDER = ['blur', 'jpeg', 'noise', 'colour'];
+          const next = structuredClone(effectiveInput);
+          const stages: Json[] = (next.fix_stages ??= []);
+          const change = altPlan.change;
+          const existing = stages.find((stage: Json) => stage.fix === change.fix);
+          const params = change.strength < 1 - 0.005 ? { strength: change.strength } : undefined;
+          if (existing) {
+            existing.model_id = change.model_id;
+            if (params) existing.params = { ...(existing.params ?? {}), ...params };
+            else if (existing.params) delete existing.params.strength;
+          } else {
+            const rank = FIX_ORDER.indexOf(change.fix);
+            const at = stages.findIndex((stage: Json) => FIX_ORDER.indexOf(stage.fix) > rank);
+            const stage: Json = { fix: change.fix, model_id: change.model_id };
+            if (params) stage.params = params;
+            stages.splice(at < 0 ? stages.length : at, 0, stage);
+          }
+          if (next.task === 'denoise') {
+            next.model_id = stages.at(-1)?.model_id ?? '';
+          }
+          effectiveInput = next;
+        }
+        const scale = Math.max(1, effectiveInput.output_scale ?? 1);
+        const plan = patchSteps(effectiveInput, args.replace ?? null, slot, args.stageLimit);
         const before = patches[slot];
         const samePlace =
           before?.media_id === args.mediaId &&
@@ -1888,6 +1929,10 @@ function hostScript(scenario: Scenario): void {
                 ...step,
                 state:
                   scenario.patch?.missing === index ||
+                  (args.alternative &&
+                    snapshot.catalog.models.some(
+                      (model: Json) => model.model_id === step.model_id && !model.installed,
+                    )) ||
                   (step.kind === 'upscale' &&
                     isBundle(step.model_id) &&
                     !bundleInstalled(step.model_id)) ||

@@ -17,13 +17,15 @@
     patchChips,
     resultZoom,
     shownStep,
+    sideComplete,
+    sideMark,
     viewInsideFrame,
     type PatchArrow,
     type PatchPlanEntry,
   } from './lib/previewPatch';
   import type { PatchRegion, PatchState } from './lib/types';
 
-  export let media: { width: number; height: number };
+  export let media: { id?: string; width: number; height: number };
   /** The viewer's own stage transform, so the frame zooms and pans with the photo. */
   export let stageStyle: string;
   export let zoom = 1;
@@ -45,12 +47,19 @@
   /** Per slot: the picture is of earlier settings, and the host has not reported the new run. */
   export let pending = { a: false, b: false };
   export let compare: {
+    kind?: 'model' | 'plan';
     label?: string;
+    groupLabel?: string;
     aName: string;
     bName: string;
     /** The plan slot B replaces (`noise`, `upscale`) and the model it runs there. */
     fix?: string;
     modelId?: string;
+    bEntries?: PatchPlanEntry[];
+    useTitle?: string;
+    keepTitle?: string;
+    error?: string;
+    tip?: string;
   } | null = null;
   /** The side the frame shows. */
   export let side: 'a' | 'b' = 'a';
@@ -88,17 +97,27 @@
   let runningSince = 0;
   let runningKey = '';
   let clock: ReturnType<typeof setInterval> | undefined;
+  let bar: PatchBar | undefined;
 
-  // Both sides draw the same plan; B differs in one model. The side shown owns the chips, the
-  // picture and the state text.
+  export function focusSquare(): void {
+    bar?.focusSquare();
+  }
+
+  // Both sides compare one square of the photo; the side shown owns the chips, the picture and
+  // the state text.
   $: current = compare && side === 'b' ? patchB : patch;
-  // B runs the same plan with one model replaced: its picture there is B's, not A's.
-  $: slotPlan =
-    compare && side === 'b' && compare.fix && compare.modelId
-      ? plan.map((entry) =>
-          entry.key === compare.fix ? { ...entry, modelId: compare.modelId } : entry,
-        )
-      : plan;
+  $: bEntries = compare
+    ? compare.bEntries
+      ? compare.bEntries
+      : compare.fix && compare.modelId
+        ? plan.map((entry) =>
+            entry.key === compare.fix
+              ? { ...entry, modelId: compare.modelId, modelName: compare.bName }
+              : entry,
+          )
+        : plan
+    : plan;
+  $: slotPlan = compare && side === 'b' ? bEntries : plan;
   $: image = { width: Math.max(1, media.width), height: Math.max(1, media.height) };
   $: shown = moving ?? region;
   // A picture belongs to the position it was made for: while the patch moves, or the host has
@@ -142,7 +161,7 @@
   $: nextIndex =
     runningIndex >= 0 ? runningIndex : steps.findIndex((step) => step.state === 'waiting');
   $: missingIndex = steps.findIndex((step) => step.state === 'missing');
-  $: missingEntry = missingIndex >= 0 ? plan[missingIndex] : undefined;
+  $: missingEntry = missingIndex >= 0 ? slotPlan[missingIndex] : undefined;
 
   $: stepChips = chips.map((chip): StepChip => {
     const missing = chip.state === 'missing';
@@ -158,7 +177,7 @@
     };
   });
   // Loading, a failed request and an empty plan have nothing to show but the original.
-  $: onlyOriginal = loadingPhoto || failed || plan.length === 0;
+  $: onlyOriginal = loadingPhoto || failed || slotPlan.length === 0;
   $: barChips = onlyOriginal ? stepChips.slice(0, 1) : stepChips;
 
   // Whole seconds of the running step, counted here because the host reports a time only at
@@ -182,8 +201,8 @@
     Math.floor((now - runningSince) / 1000),
   );
   $: runningText =
-    current?.state === 'running' && nextIndex >= 0 && plan[nextIndex]
-      ? `${plan[nextIndex].name} · ${elapsed} s`
+    current?.state === 'running' && nextIndex >= 0 && slotPlan[nextIndex]
+      ? `${slotPlan[nextIndex].name} · ${elapsed} s`
       : '';
   $: staleSeconds = current?.estimate_seconds
     ? Math.max(1, Math.round(current.estimate_seconds))
@@ -223,7 +242,7 @@
   $: barState = ((): PatchBarState => {
     if (loadingPhoto) return { kind: 'idle' };
     if (failed) return { kind: 'failed', error: current?.error ?? '' };
-    if (plan.length === 0) return { kind: 'empty', reason: emptyReason };
+    if (slotPlan.length === 0) return { kind: 'empty', reason: emptyReason };
     if (missingIndex >= 0 && current?.state !== 'running') {
       return missingEntry?.needsPanel
         ? { kind: 'needsFile', name: missingEntry.name, openEnhance }
@@ -234,14 +253,31 @@
     return { kind: 'idle' };
   })();
 
+  const nameIn = (entries: readonly PatchPlanEntry[]) => (id: string) =>
+    entries.find((entry) => entry.modelId === id)?.modelName ?? id;
+
+  $: aMark = compare && plan.length > 0 ? sideMark(patch, pending.a, nameIn(plan)) : '';
+  $: bMark = compare ? sideMark(patchB, pending.b, nameIn(bEntries)) : '';
+  $: aComplete =
+    !compare ||
+    plan.length === 0 ||
+    sideComplete(patch, media.id ?? patch?.media_id ?? '', region, pending.a);
+  $: bComplete =
+    !compare || sideComplete(patchB, media.id ?? patchB?.media_id ?? '', region, pending.b);
   $: barCompare = compare
     ? {
         label: compare.label ?? 'Compare models',
+        groupLabel: compare.groupLabel,
         aName: compare.aName,
         bName: compare.bName,
         side,
-        // Use B waits for B's own picture in task 3.1.
-        bReady: true,
+        bReady: aComplete && bComplete,
+        aMark,
+        bMark,
+        useTitle: compare.useTitle,
+        keepTitle: compare.keepTitle,
+        error: compare.error,
+        tip: compare.tip,
       }
     : null;
 
@@ -281,6 +317,7 @@
   </div>
 {/if}
 <PatchBar
+  bind:this={bar}
   chips={barChips}
   state={barState}
   {outOfDate}

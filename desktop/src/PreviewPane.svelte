@@ -144,18 +144,27 @@
   /** Two models: variant B's state, the two names, and which side the frame shows. */
   export let patchB: PatchState | null = null;
   export let patchCompare: {
+    kind?: 'model' | 'plan';
     label?: string;
+    groupLabel?: string;
     aName: string;
     bName: string;
     /** The plan slot B replaces (`noise`, `upscale`) and the model it runs there. */
     fix?: string;
     modelId?: string;
+    bEntries?: PatchPlanEntry[];
+    useTitle?: string;
+    keepTitle?: string;
+    error?: string;
+    tip?: string;
   } | null = null;
   export let patchSide: 'a' | 'b' = 'a';
   /** The picture on a slot is of settings that have since changed; its new run is not reported yet. */
   export let patchPending: { a: boolean; b: boolean } = { a: false, b: false };
   export let useCandidate: () => void = () => {};
   export let endCandidate: () => void = () => {};
+  export let useSuggestedB: () => void = () => {};
+  export let keepA: () => void = () => {};
   /** The plan line's names, one per step; empty when nothing would run. */
   export let patchPlan: PatchPlanEntry[] = [];
   export let patchDownloadSize = '';
@@ -525,7 +534,7 @@
   // Nor while a saved result in its own framing is shown: its pixels are not the photo's.
   $: patchOffered =
     patchAvailable && !editing && selectedMedia?.kind === 'image' && !pairShown && !singleFrame;
-  $: patchEmpty = patchPlan.length === 0;
+  $: patchEmpty = patchPlan.length === 0 && !patchCompare?.bEntries?.length;
   $: patchBlocked = processing || patchJobBusy;
   // Pressed exactly while the bar is on screen.
   $: patchPressed = patchBar;
@@ -656,6 +665,11 @@
     if (region) openingView(region);
   }
 
+  /** Moves focus to `Show square` after `Use B` or `Keep A` closes the comparison row. */
+  export function focusPatchSquare(): void {
+    patchLayer?.focusSquare();
+  }
+
   // What to put back when the user closes the preview: the file, its zoom and pan, the
   // comparison view, and the element that had focus. A close the app makes does not use it.
   let patchReturn: {
@@ -677,10 +691,14 @@
   }
 
   /** Turning it on shows the Original, with the whole square in view, and focus on its chip. */
-  export function showPatch(): void {
+  export function showPatch(point?: { x: number; y: number } | null): void {
     if (!patchOffered || patchBlocked || patchEmpty || painting || !selectedMedia) return;
     let region: PatchRegion | null = patchPositions[selectedMedia.id] ?? null;
-    if (!region) {
+    if (!patchPressed && point) {
+      region = placeRegion(point, { width: selectedMedia.width, height: selectedMedia.height });
+      patchPositions = { ...patchPositions, [selectedMedia.id]: region };
+      patchMoved(selectedMedia.id, region);
+    } else if (!region) {
       region = startingPatchPosition(selectedMedia);
       if (region) {
         patchPositions = { ...patchPositions, [selectedMedia.id]: region };
@@ -699,7 +717,9 @@
         focus: document.activeElement,
       };
       comparisonView = 'original';
-      if (region) openingView(region);
+      openingView(region);
+    } else if (point !== undefined) {
+      openingView(region);
     }
     setPatchShown(true);
     void focusPressedChip();
@@ -2095,7 +2115,7 @@
     {#if patchBar && patchRegion && selectedMedia}
       <PreviewPatch
         bind:this={patchLayer}
-        media={{ width: selectedMedia.width, height: selectedMedia.height }}
+        media={{ id: selectedMedia.id, width: selectedMedia.width, height: selectedMedia.height }}
         stageStyle={`width:${stageWidth}px;height:${stageHeight}px;left:50%;top:50%;transform:translate(calc(-50% + ${panX}px), calc(-50% + ${panY}px)) scale(${zoom})`}
         {zoom}
         canvas={{ width: canvasWidth, height: canvasHeight }}
@@ -2110,8 +2130,8 @@
         pending={patchPending}
         compare={patchCompare}
         bind:side={patchSide}
-        onUseB={useCandidate}
-        onKeepA={endCandidate}
+        onUseB={patchCompare?.kind === 'plan' ? useSuggestedB : useCandidate}
+        onKeepA={patchCompare?.kind === 'plan' ? keepA : endCandidate}
         plan={patchPlan}
         bind:picked={patchPicked}
         {holdingOriginal}

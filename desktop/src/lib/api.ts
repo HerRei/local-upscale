@@ -673,6 +673,7 @@ export const requestPatchPreview = (request: {
   region: import('./types').PatchRegion;
   input: import('./types').StartBatchInput;
   replace?: import('./types').PatchReplace | null;
+  alternative?: string | null;
   stageLimit?: number | null;
   force?: boolean;
 }): Promise<void> =>
@@ -682,6 +683,7 @@ export const requestPatchPreview = (request: {
     region: request.region,
     input: request.input,
     replace: request.replace ?? null,
+    alternative: request.alternative ?? null,
     stageLimit: request.stageLimit ?? null,
     force: request.force ?? false,
   });

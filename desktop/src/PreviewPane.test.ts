@@ -3161,6 +3161,137 @@ describe('Patch', () => {
       }
     });
   });
+
+  describe('Plan comparison and incomplete marks (W3.10 - W3.12)', () => {
+    const planA = [{ name: '4×', key: 'upscale', modelId: 'm_up' }];
+    const bEntries = [
+      { name: 'Noise', key: 'noise', modelId: 'm_noise', modelName: 'NAFNet SIDD Width64' },
+      { name: '4×', key: 'upscale', modelId: 'm_up' },
+    ];
+    const compare = {
+      kind: 'plan' as const,
+      label: 'Plan',
+      groupLabel: 'Compare plans',
+      aName: 'As set',
+      bName: 'Suggested',
+      bEntries,
+      useTitle: 'Uses the suggestion: Tick Noise · NAFNet SIDD Width64 · Full',
+      keepTitle: 'Closes the comparison and changes nothing',
+      tip: 'Plan flips between your settings and the suggested ones; X flips too.',
+    };
+    const stepA = {
+      kind: 'upscale',
+      fix: '',
+      model_id: 'm_up',
+      state: 'done' as const,
+      url: 'asset://a-up.png',
+      width: 1536,
+      height: 1536,
+      seconds: 1.5,
+      note: '',
+    };
+    const stepBNoise = {
+      kind: 'restore',
+      fix: 'noise',
+      model_id: 'm_noise',
+      state: 'done' as const,
+      url: 'asset://b-noise.png',
+      width: 384,
+      height: 384,
+      seconds: 2.0,
+      note: '',
+    };
+    const stepBUpscale = { ...stepA, url: 'asset://b-up.png' };
+
+    it('side B shows the Noise chip, side A does not, and X falls back on a missing chip', async () => {
+      const view = await open({
+        patchPlan: planA,
+        patch: patchState('ready', [stepA]),
+        patchB: patchState('ready', [stepBNoise, stepBUpscale]),
+        patchCompare: compare,
+        patchSide: 'b',
+      });
+      expect(
+        [...chipsGroup().querySelectorAll('.step-chip')].map((c) => c.textContent?.trim()),
+      ).toEqual(['Original', 'Noise', '4×']);
+      await fireEvent.click(within(chipsGroup(), 'Noise'));
+      expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+        'asset://b-noise.png',
+      );
+
+      // Flipping to A lacks Noise, so it falls back to A's newest step (4×).
+      await fireEvent.keyDown(window, { key: 'x' });
+      expect(
+        [...chipsGroup().querySelectorAll('.step-chip')].map((c) => c.textContent?.trim()),
+      ).toEqual(['Original', '4×']);
+      expect(within(chipsGroup(), '4×').getAttribute('aria-pressed')).toBe('true');
+      expect(frame(view.container)?.querySelector('img')?.getAttribute('src')).toBe(
+        'asset://a-up.png',
+      );
+    });
+
+    it('missing B marks B Suggested · not complete with model name and disables Use B', async () => {
+      const view = await open({
+        patchPlan: planA,
+        patch: patchState('ready', [stepA]),
+        patchB: patchState('ready', [
+          { ...stepBNoise, state: 'missing', url: '' },
+          { ...stepBUpscale, state: 'waiting', url: '' },
+        ]),
+        patchCompare: compare,
+        patchSide: 'b',
+      });
+      const switcher = screen.getByRole('group', { name: 'Compare plans' });
+      const [a, b] = [...switcher.querySelectorAll('button')];
+      expect(a.textContent?.replace(/\s+/g, ' ').trim()).toBe('A As set');
+      expect(b.textContent?.replace(/\s+/g, ' ').trim()).toBe('B Suggested · not complete');
+      expect(b.getAttribute('title')).toBe('NAFNet SIDD Width64 is not downloaded.');
+      const useB = screen.getByRole('button', { name: 'Use B' }) as HTMLButtonElement;
+      expect(useB.disabled).toBe(true);
+      expect(useB.title).toBe('Available when both sides show their last step.');
+      expect((screen.getByRole('button', { name: 'Keep A' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+
+      // A running side has no mark, and an out-of-date side A is marked.
+      await view.rerender({
+        patch: patchState('ready', [stepA]),
+        patchPending: { a: true, b: false },
+        patchB: patchState('running', [
+          { ...stepBNoise, state: 'running', url: '' },
+          { ...stepBUpscale, state: 'waiting', url: '' },
+        ]),
+      });
+      expect(a.textContent?.replace(/\s+/g, ' ').trim()).toBe('A As set · not complete');
+      expect(a.getAttribute('title')).toBe('Made with earlier settings.');
+      expect(b.textContent?.replace(/\s+/g, ' ').trim()).toBe('B Suggested');
+      expect(useB.disabled).toBe(true);
+    });
+
+    it('Use B calls useSuggestedB and never useCandidate for kind plan; Keep A calls keepA', async () => {
+      const useCandidate = vi.fn();
+      const endCandidate = vi.fn();
+      const useSuggestedB = vi.fn();
+      const keepA = vi.fn();
+      await open({
+        patchPlan: planA,
+        patch: patchState('ready', [stepA]),
+        patchB: patchState('ready', [stepBNoise, stepBUpscale]),
+        patchCompare: compare,
+        patchSide: 'b',
+        useCandidate,
+        endCandidate,
+        useSuggestedB,
+        keepA,
+      });
+      await fireEvent.click(screen.getByRole('button', { name: 'Use B' }));
+      expect(useSuggestedB).toHaveBeenCalledTimes(1);
+      expect(useCandidate).not.toHaveBeenCalled();
+      await fireEvent.click(screen.getByRole('button', { name: 'Keep A' }));
+      expect(keepA).toHaveBeenCalledTimes(1);
+      expect(endCandidate).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('Patch, video', () => {

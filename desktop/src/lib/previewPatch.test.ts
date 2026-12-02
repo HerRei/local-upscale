@@ -13,6 +13,8 @@ import {
   pickPatchRegion,
   placeRegion,
   shownStep,
+  sideComplete,
+  sideMark,
   snapRegion,
 } from './previewPatch';
 import { demoSnapshot } from './demo';
@@ -684,5 +686,89 @@ describe('frameOnScreen and viewInsideFrame', () => {
     expect(viewInsideFrame({ ...covers, bottom: 590 }, canvas)).toBe(false);
     // A frame beside the canvas is not "inside" either.
     expect(viewInsideFrame({ left: 1000, top: 0, right: 1400, bottom: 400 }, canvas)).toBe(false);
+  });
+});
+
+describe('sideComplete, sideMark and alternative request key (W3.8)', () => {
+  const region = { x: 0, y: 0, width: 384, height: 384 };
+
+  it('a ready slot with every step done or skipped and not pending is complete', () => {
+    const ready: PatchState = {
+      state: 'ready',
+      media_id: 'p1',
+      region,
+      estimate_seconds: 0,
+      error: '',
+      steps: [step({ state: 'skipped' }), step({ state: 'done' })],
+    };
+    expect(sideComplete(ready, 'p1', region, false)).toBe(true);
+    expect(sideMark(ready, false)).toBe('');
+    expect(sideComplete(ready, 'p1', region, true)).toBe(false);
+    expect(sideMark(ready, true)).toBe('Made with earlier settings.');
+    expect(sideComplete(ready, 'other', region, false)).toBe(false);
+    expect(sideComplete(ready, 'p1', { ...region, x: 16 }, false)).toBe(false);
+  });
+
+  it('a side with a missing step is not complete and its mark names the model', () => {
+    const missing: PatchState = {
+      state: 'ready',
+      media_id: 'p1',
+      region,
+      estimate_seconds: 0,
+      error: '',
+      steps: [
+        step({ state: 'missing', model_id: 'nafnet_sidd_width64' }),
+        step({ state: 'waiting' }),
+      ],
+    };
+    expect(sideComplete(missing, 'p1', region, false)).toBe(false);
+    expect(
+      sideMark(missing, false, (id) => (id === 'nafnet_sidd_width64' ? 'NAFNet SIDD Width64' : id)),
+    ).toBe('NAFNet SIDD Width64 is not downloaded.');
+  });
+
+  it('a running side has no mark and is not complete', () => {
+    const running: PatchState = {
+      state: 'running',
+      media_id: 'p1',
+      region,
+      estimate_seconds: 0,
+      error: '',
+      steps: [step({ state: 'running' })],
+    };
+    expect(sideComplete(running, 'p1', region, false)).toBe(false);
+    expect(sideMark(running, false)).toBe('');
+    expect(sideMark(running, true)).toBe('');
+  });
+
+  it('stale reads Waits for Update preview. and failed reads The preview failed.', () => {
+    const stale: PatchState = {
+      state: 'stale',
+      media_id: 'p1',
+      region,
+      estimate_seconds: 12,
+      error: '',
+      steps: [step({ state: 'waiting' })],
+    };
+    expect(sideComplete(stale, 'p1', region, false)).toBe(false);
+    expect(sideMark(stale, false)).toBe('Waits for Update preview.');
+    expect(sideMark({ ...stale, state: 'failed', error: 'oom' }, false)).toBe(
+      'The preview failed.',
+    );
+    expect(sideMark({ ...stale, state: 'busy' }, false)).toBe('');
+    expect(sideMark({ ...stale, state: 'idle' }, true)).toBe('');
+  });
+
+  it('patchRequestKey changes with alternative', () => {
+    const base = {
+      mediaId: 'p1',
+      slot: 'b' as const,
+      region,
+      input: { task: 'upscale' as const, output_scale: 4 },
+    };
+    expect(patchRequestKey({ ...base, alternative: 'ap-1' })).not.toBe(patchRequestKey(base));
+    expect(patchRequestKey({ ...base, alternative: 'ap-1' })).not.toBe(
+      patchRequestKey({ ...base, alternative: 'ap-2' }),
+    );
   });
 });

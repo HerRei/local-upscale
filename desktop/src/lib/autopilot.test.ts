@@ -1,13 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CHANGED_SENTENCE,
+  carriesOn,
   confident,
   evidenceSentences,
   findingWords,
+  runUse,
+  sameChange,
+  strongestPlace,
+  suggestedEntries,
   suggestionView,
   type CheckDownload,
   type SuggestionContext,
 } from './autopilot';
-import type { AutopilotFinding, AutopilotPlan } from './types';
+import type { PatchPlanEntry } from './previewPatch';
+import type { AutopilotFinding, AutopilotPlan, PatchStep } from './types';
 
 const noise = (level: AutopilotFinding['level'], sure = true): AutopilotFinding => ({
   defect: 'noise',
@@ -446,5 +453,156 @@ describe("the check's model is missing (section 6)", () => {
       context(),
     )!;
     expect(view.found.title).toBe('The check stopped.');
+  });
+});
+
+describe('suggestion preview comparison (W3.8)', () => {
+  it('the strongest place is the highest noise for a Noise suggestion and the highest jpeg for a JPEG one', () => {
+    const regions = [
+      { x: 100, y: 200, size: 224, noise: 0.3, jpeg: 0.9 },
+      { x: 800, y: 400, size: 224, noise: 0.85, jpeg: 0.2 },
+    ];
+    expect(strongestPlace(regions, 'noise')).toEqual({ x: 912, y: 512 });
+    expect(strongestPlace(regions, 'jpeg')).toEqual({ x: 212, y: 312 });
+  });
+
+  it('no regions gives no place', () => {
+    expect(strongestPlace([], 'noise')).toBeNull();
+    expect(strongestPlace([], 'jpeg')).toBeNull();
+  });
+
+  it('a new plan id with the same change carries on and another strength does not', () => {
+    const change = { fix: 'noise' as const, model_id: 'nafnet_sidd_width64', strength: 0.7 };
+    expect(sameChange(change, { ...change, strength: 0.704 })).toBe(true);
+    expect(sameChange(change, { ...change, strength: 0.5 })).toBe(false);
+
+    const previewed = { mediaId: 'a', change };
+    expect(
+      carriesOn(previewed, plan({ plan_id: 'p2', change: { ...change, strength: 0.702 } })),
+    ).toBe(true);
+    expect(
+      carriesOn(previewed, plan({ plan_id: 'p2', change: { ...change, strength: 0.5 } })),
+    ).toBe(false);
+    expect(carriesOn(previewed, plan({ media_id: 'other', change }))).toBe(false);
+    expect(carriesOn(previewed, plan({ state: 'matches', change }))).toBe(false);
+    expect(carriesOn(previewed, undefined)).toBe(false);
+  });
+
+  it("B's chips add fixes by registry order and follow the host's steps once reported", () => {
+    const entriesA: PatchPlanEntry[] = [
+      { name: 'Low light', key: 'lowlight', modelId: 'cidnet' },
+      { name: 'Noise', key: 'noise', modelId: 'old_noise' },
+      { name: '4×', key: 'upscale', modelId: 'span_x4' },
+    ];
+    const jpegChange = { fix: 'jpeg' as const, model_id: 'fbcnn_color', strength: 1 };
+    // Before host reports: JPEG artifacts (order 20) sits before Noise (order 30).
+    expect(suggestedEntries(entriesA, undefined, jpegChange, 'FBCNN Color')).toEqual([
+      { name: 'Low light', key: 'lowlight', modelId: 'cidnet' },
+      { name: 'JPEG artifacts', modelName: 'FBCNN Color', key: 'jpeg', modelId: 'fbcnn_color' },
+      { name: 'Noise', key: 'noise', modelId: 'old_noise' },
+      { name: '4×', key: 'upscale', modelId: 'span_x4' },
+    ]);
+
+    // Noise (order 30) added after JPEG (order 20) and before Colour (order 40).
+    const withJpegAndColour: PatchPlanEntry[] = [
+      { name: 'JPEG', key: 'jpeg', modelId: 'fbcnn_color' },
+      { name: 'Colour', key: 'colour', modelId: 'ddcolor' },
+      { name: '4×', key: 'upscale', modelId: 'span_x4' },
+    ];
+    const noiseChange = { fix: 'noise' as const, model_id: 'nafnet_sidd_width64', strength: 1 };
+    expect(
+      suggestedEntries(withJpegAndColour, undefined, noiseChange, 'NAFNet SIDD Width64').map(
+        (entry) => entry.name,
+      ),
+    ).toEqual(['JPEG', 'Noise', 'Colour', '4×']);
+
+    // Once the host reports slot b's steps, their order wins and matching keys keep side A's names.
+    const stepsB: PatchStep[] = [
+      {
+        kind: 'deblock',
+        fix: 'jpeg',
+        model_id: 'fbcnn_color',
+        state: 'done',
+        url: '',
+        width: 0,
+        height: 0,
+        seconds: 1,
+        note: '',
+      },
+      {
+        kind: 'restore',
+        fix: 'noise',
+        model_id: 'nafnet_sidd_width64',
+        state: 'waiting',
+        url: '',
+        width: 0,
+        height: 0,
+        seconds: 0,
+        note: '',
+      },
+      {
+        kind: 'upscale',
+        fix: '',
+        model_id: 'span_x4',
+        state: 'waiting',
+        url: '',
+        width: 0,
+        height: 0,
+        seconds: 0,
+        note: '',
+      },
+    ];
+    expect(suggestedEntries(withJpegAndColour, stepsB, noiseChange, 'NAFNet SIDD Width64')).toEqual(
+      [
+        { name: 'JPEG', key: 'jpeg', modelId: 'fbcnn_color' },
+        {
+          name: 'Noise',
+          modelName: 'NAFNet SIDD Width64',
+          needsPanel: undefined,
+          key: 'noise',
+          modelId: 'nafnet_sidd_width64',
+        },
+        { name: '4×', key: 'upscale', modelId: 'span_x4' },
+      ],
+    );
+  });
+
+  it('a changed model keeps the chip count', () => {
+    const entriesA: PatchPlanEntry[] = [
+      { name: 'JPEG', key: 'jpeg', modelId: 'old_jpeg', modelName: 'Old JPEG' },
+      { name: '4×', key: 'upscale', modelId: 'span_x4' },
+    ];
+    const change = { fix: 'jpeg' as const, model_id: 'fbcnn_color', strength: 0.7 };
+    const entriesB = suggestedEntries(entriesA, undefined, change, 'FBCNN Color');
+    expect(entriesB).toHaveLength(2);
+    expect(entriesB[0]).toEqual({
+      name: 'JPEG',
+      key: 'jpeg',
+      modelId: 'fbcnn_color',
+      modelName: 'FBCNN Color',
+    });
+  });
+
+  it('Found ? adds the Preview sentence only when state is suggest and preview is offered', () => {
+    const withPreview = suggestionView(plan(), context({ previewOffered: true }))!;
+    expect(withPreview.found.tip).toContain(
+      'Nothing else changes. Preview shows a square of the photo with and without it.',
+    );
+    const matches = suggestionView(plan({ state: 'matches' }), context({ previewOffered: true }))!;
+    expect(matches.found.tip).not.toContain('Preview shows a square');
+  });
+
+  it('runUse classifies success, CHANGED refusal, and other failures', async () => {
+    expect(await runUse(async () => {}, 'p1')).toEqual({ ok: true });
+    expect(
+      await runUse(async () => {
+        throw new Error(CHANGED_SENTENCE);
+      }, 'p1'),
+    ).toEqual({ ok: false, refused: true, message: CHANGED_SENTENCE });
+    expect(
+      await runUse(async () => {
+        throw new Error('The settings file is locked.');
+      }, 'p1'),
+    ).toEqual({ ok: false, refused: false, message: 'The settings file is locked.' });
   });
 });

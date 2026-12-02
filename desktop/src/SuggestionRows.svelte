@@ -9,6 +9,7 @@
   import {
     CHANGED_SENTENCE,
     MODEL_MISSING_SENTENCE,
+    runUse,
     suggestionView,
     type CheckDownload,
   } from './lib/autopilot';
@@ -17,7 +18,13 @@
   import { modelTime, NO_SPEEDS, type ModelSpeedsAnswer, type SpeedEntry } from './lib/modelTime';
   import { displayName } from './lib/plan';
   import { strengthOf } from './lib/fixRows';
-  import type { AppSnapshot, MediaItem, ModelDownloadStatus, UiSettings } from './lib/types';
+  import type {
+    AppSnapshot,
+    AutopilotPlan,
+    MediaItem,
+    ModelDownloadStatus,
+    UiSettings,
+  } from './lib/types';
 
   export let snapshot: AppSnapshot;
   export let settings: UiSettings;
@@ -35,6 +42,13 @@
   export let downloadFailures: Record<string, DownloadFailure> = {};
   export let use: (planId: string) => Promise<void>;
   export let undo: () => Promise<void>;
+  /** Whether Preview in the Suggested block is offered for the open photo. */
+  export let previewOffered = false;
+  /** Whether this suggestion's comparison is open in the preview. */
+  export let previewing = false;
+  export let preview: (plan: AutopilotPlan) => void = () => {};
+  /** Incremented by the parent when `Use B` is refused with `CHANGED`. */
+  export let useRefused = 0;
   /** This computer's measured speeds, for the time a change adds. */
   export let loadSpeeds: (device: string) => Promise<ModelSpeedsAnswer> = async () => NO_SPEEDS;
 
@@ -58,6 +72,17 @@
   $: if ((plan?.plan_id ?? '') !== seenPlan) {
     seenPlan = plan?.plan_id ?? '';
     problem = null;
+  }
+  let seenUseRefused = 0;
+  $: if (useRefused !== seenUseRefused) {
+    seenUseRefused = useRefused;
+    if (useRefused > 0) {
+      problem = {
+        where: 'use',
+        message: CHANGED_SENTENCE,
+        retry: () => doUse(plan?.plan_id ?? ''),
+      };
+    }
   }
 
   // The first click on `Check this photo · … download` asks for the model and, once it has
@@ -178,12 +203,20 @@
     formatBytes,
     formatTime: formatRoughDuration,
     download: checkDownload,
+    previewOffered,
   });
 
   $: suggested = view?.suggested;
   $: refused = problem?.where === 'use' && problem.message === CHANGED_SENTENCE;
 
-  async function run(where: 'check' | 'use' | 'undo', task: () => Promise<void>): Promise<void> {
+  async function doUse(planId: string): Promise<void> {
+    problem = null;
+    const outcome = await runUse(use, planId);
+    if (outcome.ok) return;
+    problem = { where: 'use', message: outcome.message, retry: () => doUse(planId) };
+  }
+
+  async function run(where: 'check' | 'undo', task: () => Promise<void>): Promise<void> {
     problem = null;
     try {
       await task();
@@ -254,12 +287,22 @@
             <span class="suggestion-text">{suggested.change}</span>
             {#if suggested.cost}<span class="suggestion-cost">{suggested.cost}</span>{/if}
             <div class="suggestion-buttons">
+              {#if previewOffered}<button
+                  type="button"
+                  class="button compact"
+                  disabled={locked}
+                  aria-pressed={previewing}
+                  title={locked
+                    ? 'Available when the job finishes.'
+                    : 'Shows the photo with and without the suggested fix, side by side in the preview'}
+                  on:click={() => plan && preview(plan)}>Preview</button
+                >{/if}
               <button
                 type="button"
                 class="button compact primary"
                 disabled={locked}
                 title={locked ? lockedTitle : undefined}
-                on:click={() => void run('use', () => use(plan?.plan_id ?? ''))}>Use</button
+                on:click={() => void doUse(plan?.plan_id ?? '')}>Use</button
               >
             </div>
           {:else}

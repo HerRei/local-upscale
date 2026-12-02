@@ -388,5 +388,81 @@ describe('PatchBar', () => {
       render(PatchBar, { chips: done(), compare: { ...compare, label: 'Upscaler' } });
       expect(bar().textContent).toContain('Upscaler');
     });
+
+    it('the bar tip does not mention Plan for a model comparison', () => {
+      render(PatchBar, { chips: done(), compare });
+      expect(bar().textContent).not.toContain('Plan flips between');
+    });
+  });
+
+  describe('Plan row (W3.10 - W3.12)', () => {
+    const planCompare = {
+      label: 'Plan',
+      groupLabel: 'Compare plans',
+      aName: 'As set',
+      bName: 'Suggested',
+      side: 'b' as const,
+      bReady: true,
+      useTitle: 'Uses the suggestion: Tick Noise · NAFNet SIDD Width64 · Full',
+      keepTitle: 'Closes the comparison and changes nothing',
+      tip: 'Plan flips between your settings and the suggested ones; X flips too.',
+    };
+
+    it('the row reads Plan, A As set, B Suggested, and adds the Plan tip sentence', () => {
+      render(PatchBar, { chips: done(), compare: planCompare });
+      expect(bar().textContent).toContain('Plan');
+      const switcher = within(bar()).getByRole('group', { name: 'Compare plans' });
+      expect(switcher.getAttribute('title')).toBe('Press X to flip');
+      const [a, b] = within(switcher).getAllByRole('button');
+      expect(a.textContent?.replace(/\s+/g, ' ').trim()).toBe('A As set');
+      expect(b.textContent?.replace(/\s+/g, ' ').trim()).toBe('B Suggested');
+      expect(screen.getByRole('button', { name: 'Use B' }).getAttribute('title')).toBe(
+        'Uses the suggestion: Tick Noise · NAFNet SIDD Width64 · Full',
+      );
+      expect(screen.getByRole('button', { name: 'Keep A' }).getAttribute('title')).toBe(
+        'Closes the comparison and changes nothing',
+      );
+      expect(bar().textContent).toContain(
+        'Plan flips between your settings and the suggested ones; X flips too.',
+      );
+    });
+
+    it('marked sides read not complete with their mark title, and disabled Use B explains why', () => {
+      render(PatchBar, {
+        chips: done(),
+        compare: {
+          ...planCompare,
+          bReady: false,
+          aMark: 'Made with earlier settings.',
+          bMark: 'NAFNet SIDD Width64 is not downloaded.',
+        },
+      });
+      const switcher = within(bar()).getByRole('group', { name: 'Compare plans' });
+      const [a, b] = within(switcher).getAllByRole('button');
+      expect(a.textContent?.replace(/\s+/g, ' ').trim()).toBe('A As set · not complete');
+      expect(a.getAttribute('title')).toBe('Made with earlier settings.');
+      expect(b.textContent?.replace(/\s+/g, ' ').trim()).toBe('B Suggested · not complete');
+      expect(b.getAttribute('title')).toBe('NAFNet SIDD Width64 is not downloaded.');
+      const useB = screen.getByRole('button', { name: 'Use B' }) as HTMLButtonElement;
+      expect(useB.disabled).toBe(true);
+      expect(useB.title).toBe('Available when both sides show their last step.');
+      expect((screen.getByRole('button', { name: 'Keep A' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+    });
+
+    it('another failure on Use B shows Could not use the suggestion. with Try again in the row', async () => {
+      const onUseB = vi.fn();
+      render(PatchBar, {
+        chips: done(),
+        compare: { ...planCompare, error: 'The settings file is locked.' },
+        onUseB,
+      });
+      const row = bar().querySelector('.patch-bar-compare') as HTMLElement;
+      const err = within(row).getByText('Could not use the suggestion.');
+      expect(err.getAttribute('title')).toBe('The settings file is locked.');
+      await fireEvent.click(within(row).getByRole('button', { name: 'Try again' }));
+      expect(onUseB).toHaveBeenCalledTimes(1);
+    });
   });
 });

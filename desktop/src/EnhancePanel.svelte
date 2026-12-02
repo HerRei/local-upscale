@@ -149,6 +149,7 @@
     cancelCheckDownload,
     useSuggestion,
     undoSuggestion,
+    previewSuggestion,
     loadSpeeds,
   } = actions;
 
@@ -215,6 +216,8 @@
     acceleratorFailure,
     interpolationSupported,
     patchLink,
+    suggestionPreviewing,
+    suggestionUseRefused,
     startSeconds,
     costCount,
     repairFacts,
@@ -1012,6 +1015,10 @@
                 {downloadFailures}
                 use={useSuggestion}
                 undo={undoSuggestion}
+                previewOffered={patchLink === 'photo'}
+                previewing={suggestionPreviewing}
+                preview={previewSuggestion}
+                useRefused={suggestionUseRefused}
                 {loadSpeeds}
               />{/if}
           </section>

@@ -173,6 +173,54 @@ describe('Suggestions in YOUR PHOTO', () => {
     expect(screen.queryByText('Could not use the suggestion.')).toBeNull();
   });
 
+  describe('Preview in Suggested (W3.9)', () => {
+    it('Preview is drawn only for a suggestion and only where the preview is offered', () => {
+      render(SuggestionRows, { ...props(plan(found)), previewOffered: false });
+      expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+      cleanup();
+
+      render(SuggestionRows, {
+        ...props(plan({ ...found, state: 'matches' })),
+        previewOffered: true,
+      });
+      expect(screen.queryByRole('button', { name: 'Preview' })).toBeNull();
+      cleanup();
+
+      render(SuggestionRows, { ...props(plan(found)), previewOffered: true });
+      const button = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+      expect(button.getAttribute('title')).toBe(
+        'Shows the photo with and without the suggested fix, side by side in the preview',
+      );
+      expect(button.getAttribute('aria-pressed')).toBe('false');
+      // Left of Use.
+      const use = screen.getByRole('button', { name: 'Use' });
+      expect(button.compareDocumentPosition(use) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      const tip = document.querySelector('.help-tip-text') as HTMLElement;
+      expect(tip.textContent).toContain('Preview shows a square of the photo with and without it.');
+    });
+
+    it('Preview is disabled while the queue is locked, with its reason, and pressed while open', async () => {
+      const user = userEvent.setup();
+      const preview = vi.fn();
+      const view = render(SuggestionRows, {
+        ...props(plan(found)),
+        previewOffered: true,
+        locked: true,
+        lockedTitle: 'Finish or cancel the run to change settings.',
+        preview,
+      });
+      const button = screen.getByRole('button', { name: 'Preview' }) as HTMLButtonElement;
+      expect(button.disabled).toBe(true);
+      expect(button.title).toBe('Available when the job finishes.');
+
+      await view.rerender({ locked: false, previewing: true });
+      expect(button.disabled).toBe(false);
+      expect(button.getAttribute('aria-pressed')).toBe('true');
+      await user.click(button);
+      expect(preview).toHaveBeenCalledOnce();
+    });
+  });
+
   it('an Undo that failed says so with Try again', async () => {
     const user = userEvent.setup();
     const start = props(

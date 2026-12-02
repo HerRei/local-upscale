@@ -1250,4 +1250,49 @@ test.describe('screens @visual', () => {
     await page.mouse.move(0, 0);
     await shoot(page, 'patch-two-models');
   });
+
+  test('the preview patch comparing a suggestion', async ({ page }) => {
+    await openApp(page, {
+      ...patchScenario,
+      features: [...patchScenario.features, 'diagnosis', 'fix_strength', 'stage_params_and_masks'],
+      installed: ['localsr_quick_x4_v1', 'nafnet_sidd_width64'],
+      settings: { ...ready.settings, quality: 'best', output_scale: 4, suggestions: true },
+      suggestions: { download: 464_000_000 },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Check this photo' }).click();
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await showPane(page, 'preview');
+    await expect(page.getByRole('group', { name: 'Compare plans' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Use B' })).toBeEnabled();
+    await patchSettled(page);
+    await page.mouse.move(0, 0);
+    await shoot(page, 'patch-suggestion');
+  });
+
+  test('the preview patch comparing a suggestion with a missing model', async ({ page }) => {
+    await openApp(page, {
+      ...patchScenario,
+      features: [...patchScenario.features, 'diagnosis', 'fix_strength', 'stage_params_and_masks'],
+      installed: ['localsr_quick_x4_v1'],
+      settings: { ...ready.settings, quality: 'best', output_scale: 4, suggestions: true },
+      suggestions: { download: 464_000_000 },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: 'Check this photo' }).click();
+    await page.getByRole('button', { name: 'Preview', exact: true }).click();
+    await showPane(page, 'preview');
+    await expect(page.getByRole('group', { name: 'Compare plans' })).toBeVisible();
+    await page.getByRole('button', { name: /A As set/ }).click();
+    await expect(page.getByTestId('patch-frame').locator('img')).toHaveCount(1);
+    await patchSettled(page);
+    await expect(page.getByRole('button', { name: 'A As set' })).toHaveText('A As set');
+    await page.getByRole('button', { name: /B Suggested/ }).click();
+    await expect(page.getByRole('button', { name: 'Download 464 MB and preview' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Use B' })).toBeDisabled();
+    await page.mouse.move(0, 0);
+    await shoot(page, 'patch-suggestion-incomplete');
+  });
 });

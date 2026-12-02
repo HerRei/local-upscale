@@ -4,9 +4,17 @@
  * numbers; this turns them into the lines `Found` and `Suggested` and their buttons.
  */
 import { strengthLabel } from './fixRows';
-import { FIX_LABELS, STEPS } from './steps';
-import type { AutopilotFinding, AutopilotPlan, AutopilotReason } from './types';
-import type { FixKind } from './types';
+import type { PatchPlanEntry } from './previewPatch';
+import { FIX_LABELS, PHASES, STEPS } from './steps';
+import type {
+  AutopilotChange,
+  AutopilotFinding,
+  AutopilotPlan,
+  AutopilotReason,
+  AutopilotRegion,
+  FixKind,
+  PatchStep,
+} from './types';
 
 /** The sentence the host refuses `Use` with when the photo or the settings changed (`CHANGED`). */
 export const CHANGED_SENTENCE = 'The photo or the settings changed.';
@@ -100,6 +108,8 @@ export interface SuggestionContext {
   formatTime: (seconds: number) => string;
   /** The download of the check's model, when one was asked for or is running. */
   download?: CheckDownload;
+  /** Whether Preview in the Suggested block is offered for the open photo. */
+  previewOffered?: boolean;
 }
 
 export type FoundAction = 'check' | 'retry' | 'download' | 'cancel' | 'retry_download';
@@ -193,15 +203,26 @@ function notSuggested(reason: AutopilotReason, context: SuggestionContext): stri
 const NOT_SUGGESTED_CODES = new Set(['other_steps', 'two_fixes', 'upscaler_not_measured', 'size']);
 
 /** The change a plan would make, as 4.1 writes it: `Tick Noise · NAFNet SIDD Width64 · Full`. */
+export function suggestionChangeText(
+  change: Pick<AutopilotChange, 'fix' | 'model_id' | 'strength'>,
+  ticked: boolean,
+  modelName: string,
+): string {
+  const row = fixLabel(change.fix);
+  const strength = strengthLabel(change.strength);
+  return ticked
+    ? `Change ${row} to ${modelName} · ${strength}`
+    : `Tick ${row} · ${modelName} · ${strength}`;
+}
+
 function changeLine(plan: AutopilotPlan, context: SuggestionContext): string {
   const change = plan.change;
   if (!change) return '';
-  const row = fixLabel(change.fix);
-  const model = context.modelName(change.model_id);
-  const strength = strengthLabel(change.strength);
-  return context.ticked.has(change.fix)
-    ? `Change ${row} to ${model} · ${strength}`
-    : `Tick ${row} · ${model} · ${strength}`;
+  return suggestionChangeText(
+    change,
+    context.ticked.has(change.fix),
+    context.modelName(change.model_id),
+  );
 }
 
 function costLine(plan: AutopilotPlan, context: SuggestionContext): string {
@@ -248,6 +269,9 @@ function checkedTip(plan: AutopilotPlan, context: SuggestionContext): string {
     sentences.push(
       `Use ${verb} ${row} ${joiner} ${context.modelName(change.model_id)} at ${strengthLabel(change.strength)} strength. Nothing else changes.`,
     );
+    if (context.previewOffered) {
+      sentences.push('Preview shows a square of the photo with and without it.');
+    }
     if (context.addedSeconds === undefined)
       sentences.push('No time is shown because this model has not been timed on this computer.');
   }
@@ -399,4 +423,176 @@ export function suggestionView(
       return view(found, text ? { text, undo: false } : undefined);
     }
   }
+}
+
+/** The outcome of calling `use_suggestion`, classified into success, refusal or other failure. */
+export type UseOutcome = { ok: true } | { ok: false; refused: boolean; message: string };
+
+/** Calls `use_suggestion` once and classifies `CHANGED` as `refused`. */
+export async function runUse(
+  use: (planId: string) => Promise<void>,
+  planId: string,
+): Promise<UseOutcome> {
+  try {
+    await use(planId);
+    return { ok: true };
+  } catch (failure) {
+    const message = failure instanceof Error ? failure.message : String(failure);
+    return { ok: false, refused: message === CHANGED_SENTENCE, message };
+  }
+}
+
+/** Strengths closer than this are the same stop (`SAME_STRENGTH` in autopilot.rs). */
+const SAME_STRENGTH = 0.005;
+
+/** The centre of the checked place with the highest score for the suggested fix, or null without regions. */
+export function strongestPlace(
+  regions: readonly AutopilotRegion[],
+  fix: AutopilotChange['fix'],
+): { x: number; y: number } | null {
+  if (regions.length === 0) return null;
+  let best = regions[0];
+  let bestScore = best[fix];
+  for (let index = 1; index < regions.length; index++) {
+    const candidate = regions[index];
+    const score = candidate[fix];
+    if (score > bestScore) {
+      best = candidate;
+      bestScore = score;
+    }
+  }
+  return { x: best.x + best.size / 2, y: best.y + best.size / 2 };
+}
+
+/** Whether two suggestion changes name the same fix, model and strength stop. */
+export function sameChange(
+  a: Pick<AutopilotChange, 'fix' | 'model_id' | 'strength'> | null | undefined,
+  b: Pick<AutopilotChange, 'fix' | 'model_id' | 'strength'> | null | undefined,
+): boolean {
+  if (!a || !b) return false;
+  return (
+    a.fix === b.fix &&
+    a.model_id === b.model_id &&
+    Math.abs(a.strength - b.strength) < SAME_STRENGTH
+  );
+}
+
+/** Whether a comparison opened from a suggestion carries on under a refreshed plan. */
+export function carriesOn(
+  previewed:
+    | { mediaId: string; change: Pick<AutopilotChange, 'fix' | 'model_id' | 'strength'> }
+    | null
+    | undefined,
+  plan: AutopilotPlan | undefined,
+): boolean {
+  if (!previewed || !plan) return false;
+  return (
+    plan.media_id === previewed.mediaId &&
+    plan.state === 'suggest' &&
+    sameChange(previewed.change, plan.change)
+  );
+}
+
+function stepDefForKey(key: string | undefined) {
+  if (!key) return undefined;
+  return STEPS.find((step) => step.id === key || step.fix_kind === key);
+}
+
+function isFixKey(key: string | undefined): boolean {
+  return Boolean(stepDefForKey(key)?.is_fix_stage);
+}
+
+function fixOrder(key: string | undefined): number {
+  return stepDefForKey(key)?.order ?? Number.MAX_SAFE_INTEGER;
+}
+
+function phaseOrder(key: string | undefined): number {
+  const phase = stepDefForKey(key)?.phase;
+  const index = phase ? PHASES.indexOf(phase) : -1;
+  return index >= 0 ? index : PHASES.indexOf('primary');
+}
+
+/**
+ * Side B's preview chip entries for a suggested plan: once the host has reported slot b's steps,
+ * it follows their order; until then, it inserts or replaces the suggested fix where `apply_fix`
+ * puts it.
+ */
+export function suggestedEntries(
+  entriesA: readonly PatchPlanEntry[],
+  stepsB: readonly PatchStep[] | null | undefined,
+  change: AutopilotChange,
+  modelName?: string,
+): PatchPlanEntry[] {
+  if (stepsB && stepsB.length > 0) {
+    return stepsB.map((step) => {
+      const key = step.fix || step.kind;
+      const fromA = entriesA.find((entry) => entry.key === key);
+      if (key === change.fix) {
+        return {
+          name: fromA?.name ?? fixLabel(change.fix),
+          modelName: modelName ?? fromA?.modelName,
+          needsPanel: fromA?.needsPanel,
+          key: change.fix,
+          modelId: change.model_id,
+        };
+      }
+      if (fromA) {
+        return {
+          ...fromA,
+          key: fromA.key ?? key,
+          modelId: fromA.modelId ?? (step.model_id || undefined),
+        };
+      }
+      return {
+        name: stepLabel(key),
+        modelName: step.model_id || undefined,
+        key,
+        modelId: step.model_id || undefined,
+      };
+    });
+  }
+
+  const existing = entriesA.findIndex((entry) => entry.key === change.fix);
+  if (existing >= 0) {
+    return entriesA.map((entry, index) =>
+      index === existing
+        ? {
+            ...entry,
+            modelId: change.model_id,
+            modelName: modelName ?? entry.modelName,
+          }
+        : entry,
+    );
+  }
+
+  const added: PatchPlanEntry = {
+    name: fixLabel(change.fix),
+    modelName,
+    key: change.fix,
+    modelId: change.model_id,
+  };
+  const rank = fixOrder(change.fix);
+  let lastFix = -1;
+  let insertAt = -1;
+  for (let index = 0; index < entriesA.length; index++) {
+    const key = entriesA[index].key;
+    if (isFixKey(key)) {
+      lastFix = index;
+      if (insertAt < 0 && fixOrder(key) > rank) {
+        insertAt = index;
+      }
+    }
+  }
+  if (insertAt < 0) {
+    if (lastFix >= 0) {
+      insertAt = lastFix + 1;
+    } else {
+      const primaryPhase = PHASES.indexOf('primary');
+      const afterFixes = entriesA.findIndex((entry) => phaseOrder(entry.key) >= primaryPhase);
+      insertAt = afterFixes >= 0 ? afterFixes : entriesA.length;
+    }
+  }
+  const next = [...entriesA];
+  next.splice(insertAt, 0, added);
+  return next;
 }

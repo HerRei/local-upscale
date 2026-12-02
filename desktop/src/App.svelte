@@ -193,6 +193,13 @@
   import { buildStartInput } from './lib/startInput';
   import { createEditEstimate, createStartEstimate } from './lib/startEstimate';
   import { patchPlanEntries, patchRequestKey } from './lib/previewPatch';
+  import {
+    carriesOn,
+    runUse,
+    strongestPlace,
+    suggestedEntries,
+    suggestionChangeText,
+  } from './lib/autopilot';
   import { demoSnapshot } from './lib/demo';
   import { modal } from './lib/modal';
   import {
@@ -206,6 +213,8 @@
   import { cpuHint, deviceLabel, groupedHardware } from './lib/hardwareRoutes';
   import type {
     AppSnapshot,
+    AutopilotChange,
+    AutopilotPlan,
     ComparePick,
     BenchmarkDeviceResult,
     BenchmarkRender,
@@ -4423,6 +4432,18 @@
     const differs = patchWantedKey[slot] !== '' && patchWantedKey[slot] !== patchAnsweredKey[slot];
     if (differs || !patchSettleTimers[slot]) setPatchPending(slot, differs);
   }
+  $: for (const slot of ['a', 'b'] as const) {
+    const state = snapshot.runtime.patches?.[slot]?.state;
+    if (
+      patchSettleTimers[slot] &&
+      patchWantedKey[slot] === patchAnsweredKey[slot] &&
+      (state === 'running' || state === 'stale' || state === 'failed')
+    ) {
+      clearTimeout(patchSettleTimers[slot]);
+      patchSettleTimers[slot] = undefined;
+      setPatchPending(slot, false);
+    }
+  }
   type PatchSlot = 'a' | 'b';
   type PatchWanted = {
     mediaId: string;
@@ -4430,6 +4451,7 @@
     region: PatchRegion;
     input: StartBatchInput;
     replace?: PatchReplace;
+    alternative?: string;
     repairRev?: number;
     /** A slider is moving: only the stages up to and including this many are mixed again. */
     stageLimit?: number | null;
@@ -4438,6 +4460,10 @@
   // the fix it replaces, or `upscale` for the size step. It outlives a running job, which only
   // hides the patch, and ends with Done, Use B, or when the plan no longer has that slot.
   let patchBPick: PatchReplace | null = null;
+  type SuggestionPick = { planId: string; mediaId: string; change: AutopilotChange };
+  let suggestionPick: SuggestionPick | null = null;
+  let patchCompareError = '';
+  let suggestionUseRefused = 0;
   let patchSide: PatchSlot = 'a';
   const patchSeen = { pick: '', shown: false };
   // The preview is a tool that is opened and left: it is window state, never saved, and it is
@@ -4647,17 +4673,44 @@
       !stage.installed &&
       stage.canDownload,
   );
-  $: patchDownloadSize =
-    patchMissingStage && patchMissingStage.sizeBytes > 0
+  $: patchActiveAnswer =
+    (patchBPick || suggestionPick) && patchSide === 'b' ? patchAnswerB : patchAnswerA;
+  $: patchMissingStepId =
+    patchActiveAnswer?.steps.find((step) => step.state === 'missing')?.model_id ?? '';
+  $: patchMissingModel =
+    patchMissingStepId && snapshot ? findDownloadModel(patchMissingStepId) : undefined;
+  $: patchMissingTarget =
+    (patchMissingModel &&
+    !patchMissingModel.installed &&
+    patchMissingModel.automated_download_allowed
+      ? patchMissingModel
+      : undefined) ??
+    patchMissingStage?.model ??
+    patchMissingStage?.photoModel ??
+    patchMissingStage?.editModel;
+  $: patchDownloadSize = (() => {
+    if (
+      patchMissingModel &&
+      !patchMissingModel.installed &&
+      patchMissingModel.automated_download_allowed
+    ) {
+      const bytes =
+        'size_bytes' in patchMissingModel
+          ? patchMissingModel.size_bytes
+          : patchMissingModel.total_size_bytes;
+      return bytes > 0 ? formatBytes(bytes) : '';
+    }
+    return patchMissingStage && patchMissingStage.sizeBytes > 0
       ? formatBytes(patchMissingStage.sizeBytes)
       : '';
+  })();
   $: patchRegion = patchMedia ? (patchRegions[patchMedia.id] ?? null) : null;
   $: patchActive =
     patchAvailable &&
     patchOn &&
     !patchJobBusy &&
     patchMedia?.probe_status === 'ready' &&
-    patchPlan.length > 0 &&
+    (patchPlan.length > 0 || Boolean(suggestionPick)) &&
     patchRegion !== null &&
     !paintingRepair &&
     $planState.status === 'ready';
@@ -4713,12 +4766,23 @@
   // request goes out for a plan that is about to be replaced.
   $: if ($planState.status !== 'loading') {
     const installed = plan.map((stage) => (stage.installed ? '1' : '0')).join('');
-    const pickKey = patchBPick ? `${patchBPick.fix}|${patchBPick.model_id}` : '';
+    const pickKey = patchBPick
+      ? `replace:${patchBPick.fix}|${patchBPick.model_id}`
+      : suggestionPick
+        ? `alt:${suggestionPick.planId}`
+        : '';
     const renewed = Boolean(pickKey) && pickKey !== patchSeen.pick;
     patchSeen.pick = pickKey;
+    const bInstalled = suggestionPick
+      ? snapshot.catalog.models.some(
+          (model) => model.model_id === suggestionPick?.change.model_id && model.installed,
+        )
+        ? '1'
+        : '0'
+      : '';
     syncPatch(
       'a',
-      patchInput && patchMedia && patchRegion
+      patchInput && patchMedia && patchRegion && patchPlan.length > 0
         ? {
             mediaId: patchMedia.id,
             slot: 'a',
@@ -4734,18 +4798,18 @@
     );
     syncPatch(
       'b',
-      patchInput && patchMedia && patchRegion && patchBPick
+      patchInput && patchMedia && patchRegion && (patchBPick || suggestionPick)
         ? {
             mediaId: patchMedia.id,
             slot: 'b',
             region: patchRegion,
             input: patchInput,
-            replace: patchBPick,
+            ...(patchBPick ? { replace: patchBPick } : { alternative: suggestionPick!.planId }),
             repairRev: patchMedia.repair_rev ?? 0,
             stageLimit: patchStageLimit,
           }
         : null,
-      installed,
+      `${installed}|${bInstalled}`,
       renewed,
       patchDragReady.b,
     );
@@ -4788,13 +4852,45 @@
   }
   $: if (patchShown !== patchSeen.shown) {
     // Turning the patch off ends a comparison; a candidate chosen while it was off waits for it.
-    if (!patchShown && patchSeen.shown) patchBPick = null;
+    if (!patchShown && patchSeen.shown) {
+      patchBPick = null;
+      suggestionPick = null;
+    }
     patchSeen.shown = patchShown;
   }
-  $: if (!patchBPick) patchSide = 'a';
+  $: if (
+    suggestionPick &&
+    (!patchAvailable ||
+      patchMedia?.id !== suggestionPick.mediaId ||
+      !carriesOn(suggestionPick, snapshot.runtime.autopilot))
+  ) {
+    suggestionPick = null;
+  } else if (
+    suggestionPick &&
+    snapshot.runtime.autopilot &&
+    snapshot.runtime.autopilot.plan_id !== suggestionPick.planId &&
+    snapshot.runtime.autopilot.change
+  ) {
+    suggestionPick = {
+      ...suggestionPick,
+      planId: snapshot.runtime.autopilot.plan_id,
+      change: { ...snapshot.runtime.autopilot.change },
+    };
+  }
+  $: if (!suggestionPick) patchCompareError = '';
+  $: if (!patchBPick && !suggestionPick) patchSide = 'a';
+  $: suggestionModelName = suggestionPick
+    ? (() => {
+        const model = snapshot.catalog.models.find(
+          (entry) => entry.model_id === suggestionPick?.change.model_id,
+        );
+        return model ? displayName(model) : suggestionPick.change.model_id;
+      })()
+    : '';
   $: patchCompare =
     patchBPick && patchBModel
       ? {
+          kind: 'model' as const,
           label:
             patchBPick.fix === 'upscale'
               ? 'Upscaler'
@@ -4806,7 +4902,29 @@
           fix: patchBPick.fix,
           modelId: patchBPick.model_id,
         }
-      : null;
+      : suggestionPick
+        ? {
+            kind: 'plan' as const,
+            label: 'Plan',
+            groupLabel: 'Compare plans',
+            aName: 'As set',
+            bName: 'Suggested',
+            bEntries: suggestedEntries(
+              patchPlan,
+              patchAnswerB?.steps,
+              suggestionPick.change,
+              suggestionModelName,
+            ),
+            useTitle: `Uses the suggestion: ${suggestionChangeText(
+              suggestionPick.change,
+              settings.fix_stages.some((stage) => stage.fix === suggestionPick?.change.fix),
+              suggestionModelName,
+            )}`,
+            keepTitle: 'Closes the comparison and changes nothing',
+            error: patchCompareError,
+            tip: 'Plan flips between your settings and the suggested ones; X flips too.',
+          }
+        : null;
 
   // Below 1280 px each pane is a page of its own. The preview then offers a way back to the
   // row that opened it, and to the panel for a step that needs a file.
@@ -4863,6 +4981,7 @@
     patchOn = false;
     patchOpener = '';
     patchBPick = null;
+    suggestionPick = null;
     patchForceNext = false;
     for (const slot of ['a', 'b'] as const) syncPatch(slot, null, '');
     if (wasOn) void queuePatchShown(false);
@@ -4917,6 +5036,7 @@
   /** The library's `Try on this photo`: the candidate for the slot the library was opened for. */
   async function tryOnPhoto(model: CatalogModel, fix: string): Promise<void> {
     if (!patchMedia || !patchAvailable) return;
+    suggestionPick = null;
     patchBPick = { slot: 'b', fix, model_id: model.model_id };
     patchSide = 'b';
     libraryOpen = false;
@@ -4926,13 +5046,67 @@
     if (patchOn) patchOpener = fix;
   }
 
+  /** Suggestions' `Preview`: opens slot b with the suggested plan on the strongest place. */
+  async function previewSuggestion(plan: AutopilotPlan): Promise<void> {
+    if (!patchMedia || !patchAvailable || patchJobBusy) return;
+    if (plan.state !== 'suggest' || !plan.change) return;
+    const place = strongestPlace(plan.regions, plan.change.fix);
+    if (suggestionPick && suggestionPick.planId === plan.plan_id) {
+      page = 'preview';
+      await tick();
+      previewPane?.showPatch(place);
+      return;
+    }
+    patchBPick = null;
+    suggestionPick = {
+      planId: plan.plan_id,
+      mediaId: plan.media_id,
+      change: { ...plan.change },
+    };
+    patchSide = 'b';
+    page = 'preview';
+    await tick();
+    previewPane?.showPatch(place);
+  }
+
+  async function focusShowSquare(): Promise<void> {
+    await tick();
+    previewPane?.focusPatchSquare();
+  }
+
   function useCandidate(): void {
     const pick = patchBPick;
     const model = patchBModel;
     patchBPick = null;
+    void focusShowSquare();
     if (!pick || !model) return;
     if (pick.fix === 'upscale') useModelForJob(model);
     else rememberFixModel(model, pick.fix as Exclude<FixKind, 'faces'>);
+  }
+
+  function keepA(): void {
+    suggestionPick = null;
+    patchCompareError = '';
+    void focusShowSquare();
+  }
+
+  async function useSuggestedB(): Promise<void> {
+    const pick = suggestionPick;
+    if (!pick) return;
+    patchCompareError = '';
+    const outcome = await runUse(api.useSuggestion, pick.planId);
+    if (outcome.ok) {
+      suggestionPick = null;
+      void focusShowSquare();
+      return;
+    }
+    if (outcome.refused) {
+      suggestionPick = null;
+      suggestionUseRefused += 1;
+      void focusShowSquare();
+      return;
+    }
+    patchCompareError = outcome.message;
   }
 
   let patchLinkOffer: 'photo' | 'example' | '';
@@ -4980,6 +5154,14 @@
     const sentAt = ++patchSentCount[slot];
     const sentKey = patchRequestKey(request);
     if (patchErrors[slot]) patchErrors = { ...patchErrors, [slot]: '' };
+    const before = snapshot.runtime.patches?.[slot];
+    const hadPicture = Boolean(
+      before &&
+      before.media_id === request.mediaId &&
+      before.region?.x === request.region.x &&
+      before.region?.y === request.region.y &&
+      before.steps.some((step) => step.url !== ''),
+    );
     api
       .requestPatchPreview({
         mediaId: request.mediaId,
@@ -4987,14 +5169,21 @@
         region: request.region,
         input: request.input,
         replace: request.replace ?? null,
+        alternative: request.alternative ?? null,
         stageLimit: request.stageLimit ?? null,
         force: forced,
       })
       .then(() => {
         if (sentAt !== patchSentCount[slot]) return;
         patchAnsweredKey[slot] = sentKey;
-        // The host reports the run a moment after it has answered.
+        // The host reports the run a moment after it has answered; only an older picture at this
+        // place needs to stay marked while waiting for that report.
         clearTimeout(patchSettleTimers[slot]);
+        if (!hadPicture) {
+          patchSettleTimers[slot] = undefined;
+          markPatchPending(slot);
+          return;
+        }
         patchSettleTimers[slot] = setTimeout(() => {
           patchSettleTimers[slot] = undefined;
           markPatchPending(slot);
@@ -5094,8 +5283,7 @@
   }
 
   async function downloadPatchModel(): Promise<void> {
-    const target =
-      patchMissingStage?.model ?? patchMissingStage?.photoModel ?? patchMissingStage?.editModel;
+    const target = patchMissingTarget;
     if (!target) return;
     patchForceNext = true;
     await runDownload(target);
@@ -6566,6 +6754,7 @@
     cancelCheckDownload: cancelDownloadById,
     useSuggestion: api.useSuggestion,
     undoSuggestion: api.undoSuggestion,
+    previewSuggestion: (plan) => void previewSuggestion(plan),
     loadSpeeds: api.modelSpeeds,
     pickFixModel,
     pickUpscaler,
@@ -6676,6 +6865,8 @@
     acceleratorFailure,
     interpolationSupported,
     patchLink: patchLinkOffer,
+    suggestionPreviewing: Boolean(suggestionPick && patchOn),
+    suggestionUseRefused,
     startSeconds: settings.task === 'edit' ? $editSeconds : $startSeconds,
     costCount: settings.task === 'edit' ? queueSelection.length : 0,
     repairFacts,
@@ -6963,7 +7154,12 @@
           {patchCompare}
           bind:patchSide
           {useCandidate}
-          endCandidate={() => (patchBPick = null)}
+          endCandidate={() => {
+            patchBPick = null;
+            void focusShowSquare();
+          }}
+          useSuggestedB={() => void useSuggestedB()}
+          {keepA}
           {patchPlan}
           {patchDownloadSize}
           patchEmptyReason={nothingToRunReason}
