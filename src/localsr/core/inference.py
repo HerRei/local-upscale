@@ -210,6 +210,21 @@ def _apply_gpu_memory_limit(device: torch.device, safe_memory: bool) -> float | 
     return None
 
 
+def _clear_gpu_memory_limit(device: torch.device) -> None:
+    """Restore PyTorch's default allocator ceiling on ``device``."""
+    if device.type == "mps":
+        setter = getattr(torch.mps, "set_per_process_memory_fraction", None)
+        if callable(setter):
+            setter(0.0)
+    elif device.type in {"cuda", "xpu"}:
+        backend = torch.cuda if device.type == "cuda" else getattr(torch, "xpu", None)
+        if backend is None or _integrated_gpu(backend, device):
+            return
+        setter = getattr(backend, "set_per_process_memory_fraction", None)
+        if callable(setter):
+            setter(1.0, device)
+
+
 def _onnx_route(device_str: str):
     """The ONNX Runtime route for a DirectML or OpenVINO device id, or None for PyTorch."""
     kind, _, key = device_str.partition(":")
@@ -633,6 +648,15 @@ class InferenceEngine:
     def loaded_entry(self, path: str) -> tuple[object, torch.device, torch.dtype] | None:
         """The cached (model, device, precision) under ``path``, or None."""
         return self._loaded_models.get(path)
+
+    def release_gpu_memory_limit(self, device: torch.device) -> None:
+        """Lift a Spandrel allocator ceiling set for ``device`` before a self-admitted model
+        runs; the next ``load_model`` call applies it again."""
+        key = str(device)
+        if key not in self._memory_cap_safe:
+            return
+        _clear_gpu_memory_limit(device)
+        self._memory_cap_safe.pop(key, None)
 
     def _attach_status(self, model) -> None:
         setter = getattr(model, "set_status_callback", None)
