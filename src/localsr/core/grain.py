@@ -64,6 +64,44 @@ def _noise(
     return out
 
 
+def _add_soft_grain(
+    grained: torch.Tensor,
+    generator: np.random.Generator,
+    sigma: float,
+    size: float,
+    colour: bool,
+) -> None:
+    """Add size > 1 grain in row bands, keeping the same RNG stream and blur result as ``_noise``."""
+    channels, height, width = grained.shape
+    blur_sigma = _blur_sigma(size)
+    margin = int(np.ceil(_BLUR_RADIUS_FACTOR * blur_sigma))
+    norm = np.float32(_soft_norm(size))
+    padded_width = width + 2 * margin
+    noise_channels = channels if colour else 1
+    for index in range(noise_channels):
+        target = grained[index : index + 1] if colour else grained
+        overlap: np.ndarray | None = None
+        for top in range(0, height, _BAND_ROWS):
+            rows = min(_BAND_ROWS, height - top)
+            if overlap is None:
+                white_band = generator.standard_normal(
+                    (rows + 2 * margin, padded_width), dtype=np.float32
+                )
+            else:
+                fresh = generator.standard_normal((rows, padded_width), dtype=np.float32)
+                white_band = np.concatenate((overlap, fresh), axis=0)
+            overlap = white_band[rows:].copy()
+            blurred = cv2.GaussianBlur(
+                white_band, (0, 0), blur_sigma, borderType=cv2.BORDER_REFLECT
+            )
+            cropped = np.ascontiguousarray(
+                blurred[margin : margin + rows, margin : margin + width] * norm
+            )
+            noise = torch.from_numpy(cropped)
+            band = target[:, top : top + rows, :]
+            band.add_(noise.mul_(sigma)).clamp_(0.0, 1.0)
+
+
 def add_grain(
     pixels: torch.Tensor,
     *,
@@ -86,9 +124,18 @@ def add_grain(
     sigma = MAX_GRAIN_SIGMA * strength / 100.0
     generator = _generator(seed, frame)
     channels, height, width = grained.shape
-    if size > 1.0 or frame is not None:
-        noise = torch.from_numpy(_noise(generator, height, width, channels if colour else 1, size))
-        grained.add_(noise.mul_(sigma)).clamp_(0.0, 1.0)
+    if size > 1.0:
+        _add_soft_grain(grained, generator, sigma, size, colour)
+        return grained
+    if frame is not None:
+        noise_channels = channels if colour else 1
+        for index in range(noise_channels):
+            target = grained[index : index + 1] if colour else grained
+            for top in range(0, height, _BAND_ROWS):
+                rows = min(_BAND_ROWS, height - top)
+                noise = torch.from_numpy(generator.standard_normal((rows, width), dtype=np.float32))
+                band = target[:, top : top + rows, :]
+                band.add_(noise.mul_(sigma)).clamp_(0.0, 1.0)
         return grained
     for top in range(0, height, _BAND_ROWS):
         rows = min(_BAND_ROWS, height - top)

@@ -587,7 +587,23 @@ class ImageManager:
                 raise _unreadable(path) from error
             raise
 
-    def _load(self, path: str, *, bit_depth: int = 8, preview_dimension: int | None = None) -> dict:
+    def load_pixels(self, path: str) -> np.ndarray:
+        """Load an 8-bit sRGB picture as uint8 (height, width, 3) without building a float tensor."""
+        try:
+            return self._load(path, as_pixels=True)["pixels"]
+        except Exception as error:
+            if _is_decode_failure(error):
+                raise _unreadable(path) from error
+            raise
+
+    def _load(
+        self,
+        path: str,
+        *,
+        bit_depth: int = 8,
+        preview_dimension: int | None = None,
+        as_pixels: bool = False,
+    ) -> dict:
         require_ordinary_source(path)
         self.notes = []
         self.alpha_channel = None
@@ -728,7 +744,7 @@ class ImageManager:
             img = ImageOps.exif_transpose(metadata_img)
             if img.mode == "F":
                 img, float_range = _float_grey_to_16_bit(
-                    img, in_strips=preview_dimension is not None
+                    img, in_strips=preview_dimension is not None or as_pixels
                 )
                 if float_range is not None:
                     self.notes.append(
@@ -753,7 +769,7 @@ class ImageManager:
                     maximum = (1 << sample_bits) - 1
                     if img.mode == "I" and source.max() <= 255:
                         maximum = 255
-                    step = 256 if preview_dimension is not None else img.height
+                    step = 256 if (preview_dimension is not None or as_pixels) else img.height
                     wide = np.empty(source.shape, dtype=np.uint16)
                     for top in range(0, img.height, step):
                         values = source[top : top + step].astype(np.float64)
@@ -771,13 +787,16 @@ class ImageManager:
                 warnings.warn(f"Invalid ICC profile: {e}", RuntimeWarning, stacklevel=2)
 
         if img.mode in WIDE_GREY_MODES:
-            img = _narrow_wide_grey(img, sample_bits, in_strips=preview_dimension is not None)
+            img = _narrow_wide_grey(
+                img, sample_bits, in_strips=preview_dimension is not None or as_pixels
+            )
 
         # Handle Alpha. Palette and grey images (GIF, PNG) keep their transparency.
         if img.mode in ("LA", "PA") or (img.mode == "P" and "transparency" in img.info):
             img = img.convert("RGBA")
         if img.mode == "RGBA":
-            self.alpha_channel = img.getchannel("A")
+            if not as_pixels:
+                self.alpha_channel = img.getchannel("A")
             img = img.convert("RGB")
         elif img.mode != "RGB":
             img = img.convert("RGB")
@@ -789,6 +808,11 @@ class ImageManager:
             return {"pixels": np.asarray(img), "width": full_width, "height": full_height}
 
         pixels = np.array(img)
+        if as_pixels:
+            img.close()
+            if metadata_img is not None and metadata_img is not img:
+                metadata_img.close()
+            return {"pixels": pixels}
         # Grey modes, grey palettes and RGB files whose channels are all equal.
         self.grayscale = grey_source or bool(
             (pixels[..., 0] == pixels[..., 1]).all() and (pixels[..., 1] == pixels[..., 2]).all()

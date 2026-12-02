@@ -24,11 +24,7 @@ def photo_pixels(path: str) -> np.ndarray:
     """The photo as a job decodes it, as 8-bit RGB (height x width x 3)."""
     from localsr.core.image_io import ImageManager
 
-    tensor = ImageManager().load(path)["tensor"]
-    planes = tensor.detach().cpu().clamp(0, 1).mul(255).round().byte().numpy()
-    if planes.shape[0] == 1:
-        planes = np.repeat(planes, 3, axis=0)
-    return np.ascontiguousarray(planes[:3].transpose(1, 2, 0))
+    return ImageManager().load_pixels(path)
 
 
 def find_marks(
@@ -37,9 +33,12 @@ def find_marks(
     started = time.monotonic()
     pixels = photo_pixels(data["image_path"])
     check_cancelled()
+    grey = dust_detect.luminance(pixels)
+    del pixels
     detection = dust_detect.detect_marks(
-        pixels, float(data["sensitivity"]), check_cancelled=check_cancelled
+        grey, float(data["sensitivity"]), check_cancelled=check_cancelled
     )
+    del grey
     height, width = detection.mask.shape
     dust_detect.write_found(data["output_path"], detection.mask)
     marks = [

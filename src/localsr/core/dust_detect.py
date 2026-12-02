@@ -175,7 +175,21 @@ def luminance(pixels: np.ndarray) -> np.ndarray:
     import cv2
 
     if pixels.dtype != np.uint8:
-        pixels = np.clip(np.rint(pixels.astype(np.float32) / 257.0), 0, 255).astype(np.uint8)
+        height, width = pixels.shape[:2]
+        out = np.empty((height, width), dtype=np.uint8)
+        for top in range(0, height, 256):
+            strip = np.clip(
+                np.rint(pixels[top : top + 256].astype(np.float32) / 257.0), 0, 255
+            ).astype(np.uint8)
+            if strip.ndim == 2:
+                out[top : top + 256] = strip
+            elif strip.shape[2] == 1:
+                out[top : top + 256] = strip[..., 0]
+            else:
+                out[top : top + 256] = cv2.cvtColor(
+                    np.ascontiguousarray(strip[..., :3]), cv2.COLOR_RGB2GRAY
+                )
+        return out
     if pixels.ndim == 2:
         return pixels
     if pixels.shape[2] == 1:
@@ -202,13 +216,12 @@ def _scaled(grey: np.ndarray, scale: int) -> np.ndarray:
     )
 
 
-def _residual_size(small: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The 7 x 7 median, the signed residual and its size (float32)."""
+def _median_and_size(small: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The 7 x 7 median and the uint8 absolute residual."""
     import cv2
 
     background = cv2.medianBlur(small, MEDIAN)
-    residual = small.astype(np.int16) - background.astype(np.int16)
-    return background, residual, np.abs(residual).astype(np.float32)
+    return background, cv2.absdiff(small, background)
 
 
 def _noise_level(size: np.ndarray) -> float:
@@ -222,9 +235,25 @@ def _scatter(size: np.ndarray, global_sigma: float) -> np.ndarray:
     import cv2
 
     capped = np.minimum(size, 4.0 * global_sigma + 2.0)
-    return np.maximum(
-        cv2.blur(capped, (SCATTER_WINDOW, SCATTER_WINDOW)) * 1.25, max(0.8 * global_sigma, 1.5)
-    )
+    blurred = cv2.blur(capped, (SCATTER_WINDOW, SCATTER_WINDOW))
+    del capped
+    blurred *= 1.25
+    np.maximum(blurred, max(0.8 * global_sigma, 1.5), out=blurred)
+    return blurred
+
+
+def _edge_structure(small: np.ndarray) -> np.ndarray:
+    import cv2
+
+    wide = cv2.medianBlur(small, EDGE_MEDIAN)
+    sx = cv2.Sobel(wide, cv2.CV_32F, 1, 0, ksize=3)
+    sy = cv2.Sobel(wide, cv2.CV_32F, 0, 1, ksize=3)
+    del wide
+    np.hypot(sx, sy, out=sx)
+    del sy
+    edges = (sx > EDGE_GRADIENT * 8.0).astype(np.uint8)
+    del sx
+    return cv2.dilate(edges, np.ones((EDGE_REACH, EDGE_REACH), np.uint8))
 
 
 def picture_statistics(grey: np.ndarray) -> dict[int, tuple[float, float]] | None:
@@ -244,7 +273,7 @@ def picture_statistics(grey: np.ndarray) -> dict[int, tuple[float, float]] | Non
     result: dict[int, tuple[float, float]] = {}
     for scale in SCALES:
         sizes = [
-            _residual_size(small)[2]
+            _median_and_size(small)[1].astype(np.float32)
             for small in (_scaled(np.ascontiguousarray(grey[a:b]), scale) for a, b in spans)
             if min(small.shape) >= MEDIAN
         ]
@@ -272,23 +301,23 @@ def _scale_candidates(
     h, w = small.shape
     if min(h, w) < MEDIAN:
         return [], []
-    background, residual, size = _residual_size(small)
+    structure = _edge_structure(small)
+    background, abs_diff = _median_and_size(small)
+    size = abs_diff.astype(np.float32)
     global_sigma = statistics[0] if statistics else _noise_level(size)
     scatter = _scatter(size, global_sigma)
-    z = size / scatter
+    np.divide(size, scatter, out=size)
     calm = statistics[1] if statistics else max(float(np.percentile(scatter[::4, ::4], 20)), 1.0)
-    wide = cv2.medianBlur(small, EDGE_MEDIAN)
-    slope = np.hypot(
-        cv2.Sobel(wide, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(wide, cv2.CV_32F, 0, 1, ksize=3)
-    )
-    structure = cv2.dilate(
-        (slope > EDGE_GRADIENT * 8.0).astype(np.uint8), np.ones((EDGE_REACH, EDGE_REACH), np.uint8)
-    )
+    above = size > GROW_Z
+    del size
     out: list[dict[str, Any]] = []
     labelled: list[Any] = []
     for sign in (-1, 1):
-        grown = ((z > GROW_Z) & (residual * sign > 0)).astype(np.uint8)
-        count, labels, stats, centres = cv2.connectedComponentsWithStats(grown, connectivity=8)
+        sign_mask = small < background if sign < 0 else small > background
+        grown = (above & sign_mask).astype(np.uint8)
+        del sign_mask
+        count, labels, _stats, centres = cv2.connectedComponentsWithStats(grown, connectivity=8)
+        del grown
         if count <= 1:
             continue
         ys, xs = np.nonzero(labels)
@@ -303,10 +332,11 @@ def _scale_candidates(
         trace = sxx + syy
         spread = np.sqrt(np.maximum(trace * trace / 4.0 - (sxx * syy - sxy * sxy), 0.0))
         length = 4.0 * np.sqrt(trace / 2.0 + spread) + 1.0
+        size_vals = abs_diff[ys, xs].astype(np.float32)
         zmax = np.zeros(count)
-        np.maximum.at(zmax, ids, z[ys, xs])
+        np.maximum.at(zmax, ids, size_vals / scatter[ys, xs])
         peak = np.zeros(count)
-        np.maximum.at(peak, ids, size[ys, xs])
+        np.maximum.at(peak, ids, size_vals)
         brightness = np.bincount(ids, background[ys, xs].astype(np.float64), count) / n
         local = np.bincount(ids, scatter[ys, xs].astype(np.float64), count) / n / calm
         on_edge = np.bincount(ids, structure[ys, xs].astype(np.float64), count) / n
@@ -315,6 +345,20 @@ def _scale_candidates(
         index = np.nonzero(keep)[0]
         if not len(index):
             continue
+        # Only candidates passing the permissive floor can ever be drawn into the band mask, so
+        # shrink the label array to those IDs instead of holding full-band int32 maps per scale.
+        if len(index) < 256:
+            remap = np.zeros(count, dtype=np.uint8)
+            remap[index] = np.arange(1, len(index) + 1, dtype=np.uint8)
+            labels = remap[labels]
+            stored_index = np.arange(1, len(index) + 1)
+        elif len(index) < 65536:
+            remap = np.zeros(count, dtype=np.uint16)
+            remap[index] = np.arange(1, len(index) + 1, dtype=np.uint16)
+            labels = remap[labels]
+            stored_index = np.arange(1, len(index) + 1)
+        else:
+            stored_index = index
         out.append(
             {
                 "area": pixels[index] * scale * scale,
@@ -328,7 +372,7 @@ def _scale_candidates(
                 "cx": centres[index, 0] * scale,
                 "cy": centres[index, 1] * scale,
                 "label_index": len(labelled),
-                "index": index,
+                "index": stored_index,
                 "scale": scale,
             }
         )
@@ -469,8 +513,9 @@ def detect_marks(
         mask[top:bottom] |= band[top - lo : top - lo + (bottom - top)]
         candidates += found
         top = bottom
-    mask = cv2.dilate(mask, np.ones((3, 3), np.uint8))
+    cv2.dilate(mask, np.ones((3, 3), np.uint8), dst=mask)
     count, _labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    del _labels
     marks: list[Mark] = []
     for index in range(1, count):
         left, top_, w, h, area = (int(v) for v in stats[index])
@@ -480,7 +525,7 @@ def detect_marks(
         marks.append(Mark(left, top_, left + w, top_ + h, kind, area))
     marks.sort(key=lambda mark: (mark.top, mark.left))
     return Detection(
-        mask=mask.astype(bool),
+        mask=mask.view(bool),
         marks=tuple(marks[:MAX_LISTED]),
         count=count - 1,
         candidates=candidates,
