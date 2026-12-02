@@ -622,6 +622,67 @@ def _engine_model(stage: PipelineStage) -> bool:
     )
 
 
+def _resident_kandinsky_key(
+    engine: Any, pipeline: ImagePipeline, data: Mapping[str, Any]
+) -> str | None:
+    """The cache key of an already-loaded Kandinsky bundle if it may stay resident across
+    ``pipeline.preprocess_stages``, else None."""
+    primary = pipeline.primary
+    if primary is None:
+        return None
+    model = kandinsky_sr.photo_model(primary.model_id)
+    if model is None:
+        return None
+    for stage in pipeline.preprocess_stages:
+        step = step_registry.STEPS_BY_ID.get(stage.step_id)
+        if step is not None and (
+            step.native_bundle or (stage.step_id == "remove" and bool(stage.model_path))
+        ):
+            return None
+        if _engine_model(stage) and step is not None and not step.is_fix_stage:
+            return None
+    loaded_entry_fn = getattr(engine, "loaded_entry", None)
+    if not callable(loaded_entry_fn):
+        return None
+    candidates = [primary.model_path]
+    try:
+        resolved = str(Path(primary.model_path).resolve())
+        if resolved != primary.model_path:
+            candidates.append(resolved)
+    except OSError:
+        pass
+    key: str | None = None
+    entry: Any = None
+    for candidate in candidates:
+        found = loaded_entry_fn(candidate)
+        if found is not None:
+            key, entry = candidate, found
+            break
+    if key is None or entry is None:
+        return None
+    loaded_module, loaded_device, loaded_dtype = entry
+    estimates = [
+        CATALOG_BY_ID[stage.model_id].vram_estimate_mb * 1024**2
+        for stage in pipeline.preprocess_stages
+        if _engine_model(stage)
+        and stage.model_id in CATALOG_BY_ID
+        and CATALOG_BY_ID[stage.model_id].vram_estimate_mb > 0
+    ]
+    preprocess_peak = max(estimates) if estimates else kandinsky_sr.GIB
+    if kandinsky_sr.can_keep_resident(
+        model,
+        str(data["device"]),
+        str(data.get("precision") or "auto"),
+        loaded_device=loaded_device,
+        loaded_compute_dtype=loaded_dtype,
+        loaded_vae_dtype=getattr(loaded_module, "vae_dtype", None),
+        preprocess_peak_bytes=preprocess_peak,
+        safe_memory=bool(data.get("safe_memory", True)),
+    ):
+        return key
+    return None
+
+
 def _display_pixels(tensor: Any) -> np.ndarray:
     """The working picture as 8-bit channel-height-width pixels, as the previews show it."""
     return tensor.detach().cpu().clamp(0, 1).mul(255).round().byte().numpy()
@@ -1434,16 +1495,20 @@ class ImageJobRunner:
             resample_only=bool(data.get("resample_only")),
         )
         # The engine cache otherwise keeps every upscaler used since the engine started. A
-        # fix runs alone: the upscaler is loaded after it, not kept beside it.
+        # fix runs alone: the upscaler is loaded after it, not kept beside it, unless it is an
+        # already-loaded Kandinsky ImageSR bundle and memory allows keeping it resident.
         first_preprocess_model = next(
             (stage.model_path for stage in pipeline.preprocess_stages if _engine_model(stage)),
             None,
         )
-        self.engine.release_models_except(
-            {first_preprocess_model}
-            if first_preprocess_model is not None
-            else {stage.model_path for stage in pipeline.stages if _engine_model(stage)}
-        )
+        if first_preprocess_model is not None:
+            keep = {first_preprocess_model}
+            resident_key = _resident_kandinsky_key(self.engine, pipeline, data)
+            if resident_key is not None:
+                keep.add(resident_key)
+        else:
+            keep = {stage.model_path for stage in pipeline.stages if _engine_model(stage)}
+        self.engine.release_models_except(keep)
         scratch = data.get("scratch_directory")
         if scratch:
             cleanup_stale_work_files(scratch)
@@ -2191,6 +2256,8 @@ class ImageJobRunner:
                 model, primary.model_path, cancel_event=self.cancel_event, status=status
             )
             loaded = self.engine.loaded_entry(str(directory))
+            if loaded is not None and pipeline.preprocess_stages:
+                kandinsky_sr.empty_device_cache(str(data["device"]))
             admission = kandinsky_sr.admit(
                 model,
                 str(data["device"]),

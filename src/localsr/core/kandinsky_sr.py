@@ -8,6 +8,7 @@ The model itself lives in ``localsr.image_models.kandinsky_sr``.
 
 from __future__ import annotations
 
+import gc
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -118,8 +119,6 @@ def _release_cuda_cache(device: str) -> None:
     that reads the free memory would refuse a job that fits (a second job after one that ran
     another model, on a 16 GB card, saw about 7 GiB free of the 11.5 GiB it needs).
     """
-    import gc
-
     import torch
 
     gc.collect()
@@ -129,6 +128,109 @@ def _release_cuda_cache(device: str) -> None:
     else:
         with torch.cuda.device(index):
             torch.cuda.empty_cache()
+
+
+def empty_device_cache(device: str) -> None:
+    """Collect unreachable Python objects and flush PyTorch's allocator cache for ``device``."""
+    import torch
+
+    gc.collect()
+    kind = device.split(":", 1)[0]
+    if kind == "cuda" and torch.cuda.is_available():
+        _release_cuda_cache(device)
+    elif kind == "mps" and torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+    elif kind == "xpu":
+        xpu = getattr(torch, "xpu", None)
+        if xpu is not None and xpu.is_available():
+            xpu.empty_cache()
+
+
+def bundle_weights_bytes(model: CatalogPhotoModel) -> int:
+    """On-disk weight bytes of ``model`` (matches its resident footprint in memory)."""
+    return sum(file.size_bytes for file in model.files)
+
+
+def bundle_peak_bytes(model: CatalogPhotoModel, device_kind: str) -> int:
+    """Measured peak memory for ``model`` on ``device_kind``."""
+    return model.peak_vram_bytes if device_kind == "cuda" else model.peak_memory_bytes
+
+
+def can_keep_resident(
+    model: CatalogPhotoModel,
+    device: str,
+    precision: str,
+    *,
+    loaded_device: Any,
+    loaded_compute_dtype: Any = None,
+    loaded_vae_dtype: Any = None,
+    preprocess_peak_bytes: int = 0,
+    safe_memory: bool = True,
+    free_memory: int | None = None,
+    mps_cap_bytes: int | None = None,
+    cuda_bf16: bool | None = None,
+    empty_cache: Callable[[str], None] | None = None,
+) -> bool:
+    """Whether an already-loaded bundle may stay resident while preprocess fix stages run.
+
+    Flushes the device allocator cache before reading free memory, then checks that free
+    memory covers at least the larger of the bundle's peak headroom above its resident
+    weights (``bundle_peak - bundle_weights``) and the fix step's peak, and on Apple GPUs
+    that the resident bundle plus the fix fit inside the Spandrel Metal cap.
+    """
+    import psutil
+    import torch
+
+    from localsr.core.edit_memory import read_host_memory
+    from localsr.core.inference import mps_memory_fraction
+    from localsr.image_models.kandinsky_sr.engine import COMPUTE_DTYPES
+
+    kind = device.split(":", 1)[0]
+    if kind not in SUPPORTED_DEVICES or (kind == "cpu" and model.gpu_only):
+        return False
+    target_device = torch.device(device)
+    if loaded_device != target_device:
+        return False
+    compute_name, vae_name = _dtypes(kind, precision, model.quantized)
+    if kind == "cuda" and compute_name == "bf16":
+        supported = torch.cuda.is_bf16_supported() if cuda_bf16 is None else cuda_bf16
+        if not supported:
+            compute_name, vae_name = "fp16", "fp16"
+    if loaded_compute_dtype is not None and loaded_compute_dtype != COMPUTE_DTYPES[compute_name]:
+        return False
+    if loaded_vae_dtype is not None and loaded_vae_dtype != COMPUTE_DTYPES[vae_name]:
+        return False
+
+    (empty_cache or empty_device_cache)(device)
+
+    if free_memory is None:
+        if kind == "cuda":
+            free_memory = int(torch.cuda.mem_get_info(target_device)[0])
+        elif kind == "mps":
+            host_memory = read_host_memory(unified=True)
+            if host_memory.pressure == "critical":
+                return False
+            free_memory = host_memory.free_ram
+        else:
+            free_memory = int(psutil.virtual_memory().available)
+
+    resident = bundle_weights_bytes(model)
+    peak = bundle_peak_bytes(model, kind)
+    required_free = max(max(0, peak - resident), max(0, int(preprocess_peak_bytes)))
+    if free_memory < required_free:
+        return False
+
+    if kind == "mps" and preprocess_peak_bytes > 0:
+        if mps_cap_bytes is None:
+            recommended: Callable[[], int] | None = getattr(
+                torch.mps, "recommended_max_memory", None
+            )
+            if callable(recommended):
+                mps_cap_bytes = int(int(recommended()) * mps_memory_fraction(safe_memory))
+        if mps_cap_bytes is not None and resident + preprocess_peak_bytes > mps_cap_bytes:
+            return False
+
+    return True
 
 
 def admit(
@@ -279,6 +381,9 @@ def load(
 ):
     """The loaded bundle: the engine's cached one when it runs on the same device and dtype,
     else a fresh load that replaces it in the cache."""
+    release_limit = getattr(engine, "release_gpu_memory_limit", None)
+    if callable(release_limit):
+        release_limit(admission.device)
     key = str(directory)
     cached = engine.loaded_entry(key)
     if (

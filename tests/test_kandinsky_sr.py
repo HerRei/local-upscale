@@ -13,6 +13,7 @@ import threading
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -1113,3 +1114,355 @@ def test_a_refusal_reaches_the_status_line_without_the_stage_prefix(tmp_path, mo
     assert str(failed.value) == sentence
     assert failure_fields(failed.value, data["output_path"])["error_message"] == sentence
     assert failed.value.stage.model_id == Q8.model_id  # the job's log still knows the stage
+
+
+def test_kandinsky_load_lifts_a_prior_spandrel_memory_limit(tmp_path, monkeypatch):
+    """A Spandrel fix or earlier job caps PyTorch's MPS allocator at 0.52 (6.16 GiB on a 16 GB
+    Mac); Kandinsky must clear that cap before loading or reusing its bundle, and clear the
+    engine's cached cap record so the next Spandrel fix restores it."""
+    from localsr.image_models.kandinsky_sr import engine as k_engine
+
+    fractions: list[tuple[str, float]] = []
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.mps, "set_per_process_memory_fraction", lambda f: fractions.append(("mps", f))
+    )
+    monkeypatch.setattr(
+        torch.cuda,
+        "set_per_process_memory_fraction",
+        lambda f, _d=None: fractions.append(("cuda", f)),
+    )
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _d=None: (10 * GIB, 12 * GIB))
+
+    info = NormalizedModelInfo("RealPLKSR", 1, 3, 3, True, False, 1, 1, "denoise.pth", [])
+    adapter = SimpleNamespace(
+        load=lambda _p, _d, _pr, **_k: (torch.nn.Identity(), None),
+        release=lambda: None,
+        status_callback=None,
+        cancel_event=None,
+    )
+    engine = InferenceEngine(adapter)
+    engine.neural_engine_enabled = False
+    monkeypatch.setattr(engine, "_attach_status", lambda _m: None)
+
+    fix_path = str(tmp_path / "denoise.pth")
+    engine.load_model(fix_path, "mps", "auto", info, safe_memory=True)
+    assert fractions == [("mps", 0.52)]
+    engine.release_model(fix_path)
+
+    stub = StubPipeline()
+    monkeypatch.setattr(k_engine, "load_bundle", lambda *_a, **_k: stub)
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    admission = kandinsky_sr.Admission(
+        torch.device("mps"), torch.bfloat16, torch.bfloat16, "kandinsky-mps"
+    )
+    kandinsky_sr.load(engine, Q8, bundle_dir, admission)
+    assert fractions[-1] == ("mps", 0.0)
+
+    # Next fix step re-applies the Spandrel limit, and a cache hit lifts it again.
+    engine.load_model(fix_path, "mps", "auto", info, safe_memory=True)
+    assert fractions[-1] == ("mps", 0.52)
+    engine.release_model(fix_path)
+    kandinsky_sr.load(engine, Q8, bundle_dir, admission)
+    assert fractions[-1] == ("mps", 0.0)
+
+    # CUDA limits are lifted back to 1.0 as well.
+    engine.load_model(fix_path, "cuda:0", "auto", info, safe_memory=True)
+    assert fractions[-1][0] == "cuda" and fractions[-1][1] < 1.0
+    engine.release_model(fix_path)
+    cuda_admission = kandinsky_sr.Admission(
+        torch.device("cuda:0"), torch.bfloat16, torch.bfloat16, "kandinsky-cuda"
+    )
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda: True)
+    kandinsky_sr.load(engine, Q8, bundle_dir, cuda_admission)
+    assert fractions[-1] == ("cuda", 1.0)
+
+
+def _run_noise_kandinsky_pair(
+    tmp_path, monkeypatch, *, obtainable_ram: int
+) -> tuple[int, list[str]]:
+    """Run two Noise + Kandinsky jobs on mocked MPS and return (load_bundle calls, event log)."""
+    import psutil
+
+    from localsr.core import edit_memory
+    from localsr.core.output_writer import OutputWriter
+    from localsr.image_models.kandinsky_sr import engine as k_engine
+
+    source = tmp_path / "in.png"
+    write_photo(source)
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    fix_path = tmp_path / "1xDeNoise_realplksr_otf.pth"
+    fix_path.write_bytes(b"fix")
+
+    events: list[str] = []
+    monkeypatch.setattr(kandinsky_sr, "verify_bundle", lambda model, supplied, **_: Path(supplied))
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.mps, "recommended_max_memory", lambda: int(11.84 * GIB), raising=False
+    )
+    monkeypatch.setattr(torch.mps, "driver_allocated_memory", lambda: 0, raising=False)
+    monkeypatch.setattr(torch.mps, "current_allocated_memory", lambda: 0, raising=False)
+    monkeypatch.setattr(
+        torch.mps, "set_per_process_memory_fraction", lambda _f: None, raising=False
+    )
+    monkeypatch.setattr(
+        torch.mps, "empty_cache", lambda: events.append("empty_cache"), raising=False
+    )
+    monkeypatch.setattr(
+        psutil, "virtual_memory", lambda: SimpleNamespace(total=16 * GIB, available=6 * GIB)
+    )
+    monkeypatch.setattr(
+        edit_memory,
+        "read_host_memory",
+        lambda unified=False: edit_memory.EditMemory(
+            total_ram=16 * GIB,
+            available_ram=min(obtainable_ram, 6 * GIB),
+            obtainable_ram=obtainable_ram,
+            unified=unified,
+            pressure="low",
+        ),
+    )
+
+    pipeline = StubPipeline()
+    pipeline.vae_dtype = torch.bfloat16
+    load_calls = 0
+
+    def fake_load_bundle(*_args, **_kwargs):
+        nonlocal load_calls
+        load_calls += 1
+        events.append(f"load_bundle:{load_calls}")
+        return pipeline
+
+    monkeypatch.setattr(k_engine, "load_bundle", fake_load_bundle)
+    fix_info = NormalizedModelInfo("RealPLKSR", 1, 3, 3, True, False, 1, 1, str(fix_path), [])
+    adapter: Any = SimpleNamespace(
+        inspect=lambda _p: fix_info, release=lambda: None, status_callback=None, cancel_event=None
+    )
+    engine = InferenceEngine(adapter)
+
+    def fake_process_image(**kwargs):
+        events.append("fix")
+        arr = kwargs["img_data"]["tensor"].clamp(0, 1).mul(255).round().byte().numpy()
+        writer = OutputWriter(
+            arr.shape, dtype=np.uint8, temporary_directory=kwargs["temporary_directory"]
+        )
+        assert writer.mmap is not None
+        writer.mmap[:] = arr
+        writer.mmap.flush()
+        return writer
+
+    monkeypatch.setattr(engine, "process_image", fake_process_image)
+
+    def make_preview(*_a, **_k) -> Any:
+        return SimpleNamespace(close=lambda: None, submit=lambda **_: False, flush=lambda: None)
+
+    runner = ImageJobRunner(
+        engine=engine,
+        model_adapter=adapter,
+        cancel_event=threading.Event(),
+        emit=lambda _m: None,
+        emit_preview=lambda _p: None,
+        preview_factory=make_preview,
+    )
+    for idx in (1, 2):
+        data = job_data(tmp_path, source, scale=2)
+        data["job_id"] = f"k{idx}"
+        data["device"] = "mps"
+        data["model_path"] = str(bundle_dir)
+        data["output_path"] = str(tmp_path / f"out-{idx}.png")
+        data["stages"] = [
+            {
+                "kind": "restore",
+                "role": "fix",
+                "fix": "noise",
+                "model_id": "denoise_realplksr_1x",
+                "model_path": str(fix_path),
+            },
+            {
+                "kind": "upscale",
+                "role": "primary",
+                "model_id": Q8.model_id,
+                "model_path": str(bundle_dir),
+                "params": {"creativity": 4},
+            },
+        ]
+        runner.run(f"k{idx}", data)
+    return load_calls, events
+
+
+def test_a_batch_with_a_fix_keeps_kandinsky_resident_when_memory_allows(tmp_path, monkeypatch):
+    """In a multi-photo Noise + Kandinsky job sequence, Kandinsky stays resident across the
+    second photo's fix step when free memory after empty_cache() allows it."""
+    load_calls, events = _run_noise_kandinsky_pair(tmp_path, monkeypatch, obtainable_ram=10 * GIB)
+    assert load_calls == 1
+    assert "empty_cache" in events
+    assert events.index("empty_cache") < events.index("fix", events.index("fix") + 1)
+
+
+def test_can_keep_resident_checks_empty_cache_free_memory_peak_and_mps_cap(monkeypatch):
+    """Admission empties the allocator cache first, then checks free memory against the
+    bundle's peak headroom above its weights (plus the fix's peak and Metal cap)."""
+    from localsr.core import edit_memory
+
+    cache_calls: list[str] = []
+    mps = torch.device("mps")
+    cuda0 = torch.device("cuda:0")
+    q8_headroom = Q8.peak_memory_bytes - kandinsky_sr.bundle_weights_bytes(Q8)
+
+    # MPS: enough free memory and inside the 6.16 GiB Spandrel cap -> keep.
+    assert kandinsky_sr.can_keep_resident(
+        Q8,
+        "mps",
+        "auto",
+        loaded_device=mps,
+        loaded_compute_dtype=torch.bfloat16,
+        loaded_vae_dtype=torch.bfloat16,
+        preprocess_peak_bytes=1000 * 1024**2,
+        free_memory=q8_headroom,
+        mps_cap_bytes=int(6.16 * GIB),
+        empty_cache=cache_calls.append,
+    )
+    assert cache_calls == ["mps"]
+
+    # MPS: free memory below bundle headroom -> evict.
+    assert not kandinsky_sr.can_keep_resident(
+        Q8,
+        "mps",
+        "auto",
+        loaded_device=mps,
+        loaded_compute_dtype=torch.bfloat16,
+        loaded_vae_dtype=torch.bfloat16,
+        preprocess_peak_bytes=1000 * 1024**2,
+        free_memory=q8_headroom - 1,
+        mps_cap_bytes=int(6.16 * GIB),
+        empty_cache=cache_calls.append,
+    )
+
+    # MPS: heavy fix (4 GB NAFNet) + 4.11 GiB Q8 exceeds 6.16 GiB Spandrel cap -> evict.
+    assert not kandinsky_sr.can_keep_resident(
+        Q8,
+        "mps",
+        "auto",
+        loaded_device=mps,
+        loaded_compute_dtype=torch.bfloat16,
+        loaded_vae_dtype=torch.bfloat16,
+        preprocess_peak_bytes=4000 * 1024**2,
+        free_memory=9 * GIB,
+        mps_cap_bytes=int(6.16 * GIB),
+        empty_cache=cache_calls.append,
+    )
+
+    # MPS: critical kernel memory pressure -> evict even if obtainable looks large.
+    monkeypatch.setattr(
+        edit_memory,
+        "read_host_memory",
+        lambda unified=False: edit_memory.EditMemory(
+            total_ram=16 * GIB,
+            available_ram=2 * GIB,
+            obtainable_ram=9 * GIB,
+            unified=unified,
+            pressure="critical",
+        ),
+    )
+    assert not kandinsky_sr.can_keep_resident(
+        Q8,
+        "mps",
+        "auto",
+        loaded_device=mps,
+        loaded_compute_dtype=torch.bfloat16,
+        loaded_vae_dtype=torch.bfloat16,
+        preprocess_peak_bytes=1000 * 1024**2,
+        mps_cap_bytes=int(6.16 * GIB),
+        empty_cache=cache_calls.append,
+    )
+
+    # CUDA: checks empty_cache before reading free VRAM against (peak_vram - weights) / fix.
+    cuda_headroom = Q8.peak_vram_bytes - kandinsky_sr.bundle_weights_bytes(Q8)
+    assert kandinsky_sr.can_keep_resident(
+        Q8,
+        "cuda:0",
+        "auto",
+        loaded_device=cuda0,
+        loaded_compute_dtype=torch.bfloat16,
+        loaded_vae_dtype=torch.bfloat16,
+        preprocess_peak_bytes=1000 * 1024**2,
+        free_memory=cuda_headroom,
+        cuda_bf16=True,
+        empty_cache=cache_calls.append,
+    )
+    assert not kandinsky_sr.can_keep_resident(
+        Q8,
+        "cuda:0",
+        "auto",
+        loaded_device=cuda0,
+        loaded_compute_dtype=torch.bfloat16,
+        loaded_vae_dtype=torch.bfloat16,
+        preprocess_peak_bytes=1000 * 1024**2,
+        free_memory=cuda_headroom - 1,
+        cuda_bf16=True,
+        empty_cache=cache_calls.append,
+    )
+    # Device or dtype mismatch -> evict without reading memory.
+    assert not kandinsky_sr.can_keep_resident(
+        Q8,
+        "cuda:1",
+        "auto",
+        loaded_device=cuda0,
+        loaded_compute_dtype=torch.bfloat16,
+        loaded_vae_dtype=torch.bfloat16,
+        free_memory=16 * GIB,
+        cuda_bf16=True,
+        empty_cache=cache_calls.append,
+    )
+    assert not kandinsky_sr.can_keep_resident(
+        Q8,
+        "mps",
+        "fp16",
+        loaded_device=mps,
+        loaded_compute_dtype=torch.bfloat16,
+        loaded_vae_dtype=torch.bfloat16,
+        free_memory=16 * GIB,
+        empty_cache=cache_calls.append,
+    )
+
+
+def test_a_batch_with_a_fix_evicts_kandinsky_when_free_memory_is_low(tmp_path, monkeypatch):
+    """When obtainable memory on a 16 GB Mac is below the bundle's peak headroom, Kandinsky
+    is released before the second photo's fix step and reloaded afterwards."""
+    load_calls, _ = _run_noise_kandinsky_pair(tmp_path, monkeypatch, obtainable_ram=5 * GIB)
+    assert load_calls == 2
+
+
+def test_heavy_non_fix_preprocess_step_does_not_keep_kandinsky_resident(tmp_path):
+    """Steps like Remove background hold several GiB on their own and must run alone."""
+    from localsr.core.pipeline import resolve_image_pipeline
+    from localsr.worker.image_job import _resident_kandinsky_key
+
+    bundle_dir = tmp_path / "bundle"
+    bundle_dir.mkdir()
+    bg_path = tmp_path / "birefnet.safetensors"
+    bg_path.write_bytes(b"bg")
+    pipeline = resolve_image_pipeline(
+        raw_stages=[
+            {
+                "kind": "remove_background",
+                "model_id": "birefnet_general",
+                "model_path": str(bg_path),
+            },
+            {
+                "kind": "upscale",
+                "role": "primary",
+                "model_id": Q8.model_id,
+                "model_path": str(bundle_dir),
+            },
+        ],
+        model_path=str(bundle_dir),
+        output_scale=2,
+    )
+    engine = InferenceEngine(None)
+    stub = StubPipeline()
+    stub.vae_dtype = torch.bfloat16
+    engine.keep_loaded(str(bundle_dir), stub, torch.device("mps"), torch.bfloat16, "kandinsky-mps")
+    assert _resident_kandinsky_key(engine, pipeline, {"device": "mps", "precision": "auto"}) is None
