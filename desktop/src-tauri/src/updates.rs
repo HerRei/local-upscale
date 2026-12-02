@@ -4226,7 +4226,7 @@ fn live_registered_windows_install_dirs() -> Vec<PathBuf> {
                 &mut bytes,
             )
         };
-        if status != ERROR_SUCCESS || bytes < 2 || bytes > 65_536 {
+        if status != ERROR_SUCCESS || !(2..=65_536).contains(&bytes) {
             return None;
         }
         let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];

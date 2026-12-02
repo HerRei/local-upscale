@@ -279,8 +279,7 @@ def _run_windows_normal_user(
             ("dwThreadId", wintypes.DWORD),
         ]
 
-    si = STARTUPINFOW()
-    si.cb = ctypes.sizeof(STARTUPINFOW)
+    si = STARTUPINFOW(cb=ctypes.sizeof(STARTUPINFOW))
     pi = PROCESS_INFORMATION()
     cmdline = subprocess.list2cmdline(command)
     env_block = "\0".join(f"{k}={v}" for k, v in env.items()) + "\0\0"
