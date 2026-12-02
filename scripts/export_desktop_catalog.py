@@ -47,8 +47,6 @@ def build_manifest() -> dict:
     models = []
     for model in MODEL_CATALOG:
         entry = asdict(model)
-        # An engine detail the window does not use.
-        entry.pop("shared_tile_statistics")
         entry["purposes"] = [purpose.value for purpose in model.purposes]
         entry["quality_tier"] = int(model.quality_tier)
         entry["speed_tier"] = int(model.speed_tier)

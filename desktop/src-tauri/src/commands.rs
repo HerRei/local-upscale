@@ -2065,6 +2065,9 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
             "Paint over the marks on a photo first.".into(),
         ));
     }
+    for (_, photo_input, photo_selection) in &mut runnable {
+        apply_effective_tile_size(state, photo_input, photo_selection)?;
+    }
     refuse_when_disk_is_short(&input, &selection, &runnable[0].0, &output_directory)?;
     let engine = lock(&state.engine)?.clone();
     let ui_json = ui_json(input.ui.as_ref())?;
@@ -3126,6 +3129,7 @@ fn trial_candidates(
         }
         input.step_stages.clone_from(&photo.step_stages);
         let selection = selection_with_step_models(&selection, step_models.clone());
+        apply_effective_tile_size(state, &mut input, &selection)?;
         candidates.push(TrialCandidate { input, selection });
     }
     Ok(candidates)
@@ -3305,7 +3309,7 @@ pub(crate) fn estimate_start_checked(
     for media in media {
         // As Start queues it: a step that needs paint only on a painted photo, and a photo
         // left with nothing to run is not queued. Reading the paint takes the database lock.
-        let photo_input = input_for_photo(state, &input, &media, false)?;
+        let mut photo_input = input_for_photo(state, &input, &media, false)?;
         if !photo_has_work(&photo_input) {
             continue;
         }
@@ -3321,6 +3325,7 @@ pub(crate) fn estimate_start_checked(
             )?;
             selection_with_step_models(&selection, extra)
         };
+        apply_effective_tile_size(state, &mut photo_input, &photo_selection)?;
         // The work profile ignores paths and ids; these placeholders never run.
         let message = build_job_message_for_engine(
             "estimate",
@@ -7295,6 +7300,98 @@ fn build_job_message(
         selection,
         None,
     )
+}
+
+fn apply_effective_tile_size(
+    state: &AppState,
+    input: &mut StartBatchInput,
+    selection: &ModelSelection,
+) -> AppResult<()> {
+    const DEFAULT_TILE_SIZE: u32 = 256;
+    const AUTO_LARGE_TILE_SIZE: u32 = 512;
+    const MIN_FREE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    const VRAM_MULTIPLIER: u64 = 4;
+    const COREML_MAX_SIDE: u32 = 576;
+    const COREML_ESRGAN_MAX_SIDE: u32 = 544;
+
+    if input.tile_size != DEFAULT_TILE_SIZE || input.safe_memory {
+        return Ok(());
+    }
+    let ModelSelection::Image {
+        model_id,
+        preprocess,
+        step_models,
+        skip_upscale,
+        ..
+    } = selection
+    else {
+        return Ok(());
+    };
+
+    let free_memory = {
+        let capabilities = lock(&state.capabilities)?;
+        capabilities
+            .devices
+            .iter()
+            .find(|device| device.id == input.device)
+            .map(|device| device.free_memory)
+            .unwrap_or(0)
+    };
+    if free_memory == 0 {
+        return Ok(());
+    }
+
+    let catalog = lock(&state.catalog)?;
+    let find_model = |id: &str| catalog.models.iter().find(|model| model.model_id == id);
+
+    // Custom checkpoints and bundle upscalers lack a catalog VRAM estimate here; keep 256 px.
+    let mut stage_models = Vec::new();
+    if !*skip_upscale && !model_id.is_empty() {
+        let Some(primary) = find_model(model_id) else {
+            return Ok(());
+        };
+        stage_models.push(primary);
+    }
+    for stage in preprocess {
+        let Some(model) = find_model(&stage.model_id) else {
+            return Ok(());
+        };
+        stage_models.push(model);
+    }
+    for step in step_models {
+        if let Some(model) = find_model(&step.model_id) {
+            stage_models.push(model);
+        }
+    }
+    if stage_models.is_empty() {
+        return Ok(());
+    }
+
+    let mut max_vram_mb = 0u64;
+    let is_coreml = input.neural_engine && input.device == "mps";
+    for model in stage_models {
+        if model.shared_tile_statistics || model.vram_estimate_mb == 0 {
+            return Ok(());
+        }
+        if is_coreml {
+            let eff_halo = input.halo.max(model.recommended_halo);
+            let tile_side = AUTO_LARGE_TILE_SIZE.saturating_add(eff_halo.saturating_mul(2));
+            let is_esrgan = matches!(model.architecture.as_str(), "ESRGAN" | "RealESRGAN");
+            if (is_esrgan && tile_side > COREML_ESRGAN_MAX_SIDE) || tile_side > COREML_MAX_SIDE {
+                return Ok(());
+            }
+        }
+        max_vram_mb = max_vram_mb.max(model.vram_estimate_mb);
+    }
+
+    let required_bytes = max_vram_mb
+        .saturating_mul(1024 * 1024)
+        .saturating_mul(VRAM_MULTIPLIER)
+        .max(MIN_FREE_BYTES);
+    if free_memory >= required_bytes {
+        input.tile_size = AUTO_LARGE_TILE_SIZE;
+    }
+    Ok(())
 }
 
 fn build_job_message_for_engine(

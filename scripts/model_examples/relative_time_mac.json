@@ -52,21 +52,12 @@
     },
     "denoise_realplksr_1x": {
       "mps": {
-        "ratio": 11.6,
-        "median_s_per_mp": 9.6559,
+        "ratio": 14.6,
+        "median_s_per_mp": 10.7756,
         "runs": [
-          9.6527,
-          9.6652,
-          9.6559
-        ]
-      },
-      "mps+coreml": {
-        "ratio": 19.6,
-        "median_s_per_mp": 7.5841,
-        "runs": [
-          7.5841,
-          7.7858,
-          7.5454
+          10.7663,
+          10.7756,
+          10.823
         ]
       }
     },

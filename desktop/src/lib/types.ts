@@ -26,6 +26,7 @@ export interface CatalogModel {
   quality_tier: number;
   speed_tier: number;
   recommended_halo: number;
+  shared_tile_statistics?: boolean;
   source_url: string;
   license_name: string;
   license_url: string;

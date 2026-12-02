@@ -30,9 +30,9 @@
     {"id": "noise/scunet_color_real_psnr/0.4", "fix": "noise", "model_id": "scunet_color_real_psnr", "sha256": "fa78899ba2caec9d235a900e91d96c689da71c42029230c2028b00f09f809c2e", "strength": 0.4, "cost": 6.7},
     {"id": "noise/scunet_color_real_psnr/0.7", "fix": "noise", "model_id": "scunet_color_real_psnr", "sha256": "fa78899ba2caec9d235a900e91d96c689da71c42029230c2028b00f09f809c2e", "strength": 0.7, "cost": 6.7},
     {"id": "noise/scunet_color_real_psnr/1", "fix": "noise", "model_id": "scunet_color_real_psnr", "sha256": "fa78899ba2caec9d235a900e91d96c689da71c42029230c2028b00f09f809c2e", "strength": 1.0, "cost": 6.7},
-    {"id": "noise/denoise_realplksr_1x/0.4", "fix": "noise", "model_id": "denoise_realplksr_1x", "sha256": "f4774fbe13ceaa9df390343c2baaa980061458ef27292fa6aca6740d87608a8e", "strength": 0.4, "cost": 9.4},
-    {"id": "noise/denoise_realplksr_1x/0.7", "fix": "noise", "model_id": "denoise_realplksr_1x", "sha256": "f4774fbe13ceaa9df390343c2baaa980061458ef27292fa6aca6740d87608a8e", "strength": 0.7, "cost": 9.4},
-    {"id": "noise/denoise_realplksr_1x/1", "fix": "noise", "model_id": "denoise_realplksr_1x", "sha256": "f4774fbe13ceaa9df390343c2baaa980061458ef27292fa6aca6740d87608a8e", "strength": 1.0, "cost": 9.4}
+    {"id": "noise/denoise_realplksr_1x/0.4", "fix": "noise", "model_id": "denoise_realplksr_1x", "sha256": "f4774fbe13ceaa9df390343c2baaa980061458ef27292fa6aca6740d87608a8e", "strength": 0.4, "cost": 14.0},
+    {"id": "noise/denoise_realplksr_1x/0.7", "fix": "noise", "model_id": "denoise_realplksr_1x", "sha256": "f4774fbe13ceaa9df390343c2baaa980061458ef27292fa6aca6740d87608a8e", "strength": 0.7, "cost": 14.0},
+    {"id": "noise/denoise_realplksr_1x/1", "fix": "noise", "model_id": "denoise_realplksr_1x", "sha256": "f4774fbe13ceaa9df390343c2baaa980061458ef27292fa6aca6740d87608a8e", "strength": 1.0, "cost": 14.0}
   ],
   "cells": [
     {"quality": "quick", "size": 1, "plan": "jpeg/fbcnn_color/0.4", "noise": "none", "jpeg": "clear", "gain": 0.7, "spread": 0.0, "chance_helps": 0.7, "count": 30},
