@@ -2020,8 +2020,13 @@ fn apply_background_photo(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> A
                 (true, notes) => format!("{}. {notes}", stopped_title(data)),
             };
             let database = lock(&state.database)?;
-            database.finish_job(&id, "completed", &output, &notes)?;
-            database.record_output_sha256(&id, &string(data, "output_sha256"))?;
+            database.finish_job_with_sha256(
+                &id,
+                "completed",
+                &output,
+                &notes,
+                &string(data, "output_sha256"),
+            )?;
             database.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
             if partial {
                 database.record_partial(&id, &partial_record(data))?;
@@ -2883,11 +2888,19 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                     format!("{stopped}. {notes}")
                 };
             }
-            lock(&state.database)?.finish_job(&id, "completed", &output, &notes)?;
-            lock(&state.database)?.record_output_sha256(&id, &string(data, "output_sha256"))?;
-            lock(&state.database)?.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
-            if partial {
-                lock(&state.database)?.record_partial(&id, &partial_record(data))?;
+            {
+                let database = lock(&state.database)?;
+                database.finish_job_with_sha256(
+                    &id,
+                    "completed",
+                    &output,
+                    &notes,
+                    &string(data, "output_sha256"),
+                )?;
+                database.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
+                if partial {
+                    database.record_partial(&id, &partial_record(data))?;
+                }
             }
             let (stale, unkept) = {
                 let mut runtime = lock(&state.runtime)?;

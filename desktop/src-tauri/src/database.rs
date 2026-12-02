@@ -1307,11 +1307,32 @@ impl Database {
     }
 
     pub fn finish_job(&self, id: &str, status: &str, output: &str, error: &str) -> AppResult<()> {
+        self.finish_job_with_sha256(id, status, output, error, "")
+    }
+
+    pub fn finish_job_with_sha256(
+        &self,
+        id: &str,
+        status: &str,
+        output: &str,
+        error: &str,
+        sha256: &str,
+    ) -> AppResult<()> {
         let progress = if status == "completed" { 100.0 } else { 0.0 };
+        let valid_sha = if status == "completed"
+            && sha256.len() == 64
+            && sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            sha256
+        } else {
+            ""
+        };
         self.connection.execute(
-            "UPDATE jobs SET status=?2, progress=?3, output_path=?4, error=?5, updated_at=?6 WHERE id=?1
+            "UPDATE jobs SET status=?2, progress=?3, output_path=?4, error=?5, output_sha256=?6, updated_at=?7 WHERE id=?1
              AND status NOT IN ('completed','failed','cancelled','interrupted')",
-            params![id, status, progress, output, error, now_millis()],
+            params![id, status, progress, output, error, valid_sha, now_millis()],
         )?;
         Ok(())
     }
@@ -1330,20 +1351,6 @@ impl Database {
             self.connection.execute(
                 "UPDATE jobs SET elapsed_seconds=?2 WHERE id=?1 AND status='completed'",
                 params![id, seconds],
-            )?;
-        }
-        Ok(())
-    }
-
-    pub fn record_output_sha256(&self, id: &str, sha256: &str) -> AppResult<()> {
-        if sha256.len() == 64
-            && sha256
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-        {
-            self.connection.execute(
-                "UPDATE jobs SET output_sha256=?2 WHERE id=?1 AND status='completed'",
-                params![id, sha256],
             )?;
         }
         Ok(())

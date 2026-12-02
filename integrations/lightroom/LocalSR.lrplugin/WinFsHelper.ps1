@@ -209,6 +209,47 @@ public static class LocalSrFs {
         }
     }
 
+    public static bool ReadVerifiedPlainFileUtf8(string path, string expectedSha256, int maxBytes, out string content) {
+        content = "";
+        string parent = Path.GetDirectoryName(path);
+        string pid, pfin;
+        if (!VerifyCleanChain(parent, out pid, out pfin)) return false;
+        IntPtr h = CreateFileW(
+            path, GENERIC_READ, SHARE_ALL, IntPtr.Zero, OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero);
+        if (h == new IntPtr(-1) || h == IntPtr.Zero) return false;
+        using (SafeFileHandle sfh = new SafeFileHandle(h, true)) {
+            BY_HANDLE_FILE_INFORMATION info;
+            if (!GetFileInformationByHandle(h, out info)) return false;
+            if (!HasNonZeroIdentity(info)) return false;
+            if ((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) return false;
+            if ((info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) return false;
+            if (info.NumberOfLinks != 1) return false;
+            ulong size = ((ulong)info.FileSizeHigh << 32) | info.FileSizeLow;
+            if (size > (ulong)maxBytes) return false;
+            using (FileStream fs = new FileStream(sfh, FileAccess.Read)) {
+                byte[] buf = new byte[(int)size];
+                int offset = 0;
+                while (offset < buf.Length) {
+                    int n = fs.Read(buf, offset, buf.Length - offset);
+                    if (n <= 0) break;
+                    offset += n;
+                }
+                if (offset != buf.Length) return false;
+                if (!string.IsNullOrEmpty(expectedSha256)) {
+                    using (SHA256 sha = SHA256.Create()) {
+                        byte[] hash = sha.ComputeHash(buf);
+                        StringBuilder hex = new StringBuilder(64);
+                        foreach (byte b in hash) hex.Append(b.ToString("x2"));
+                        if (!string.Equals(hex.ToString(), expectedSha256, StringComparison.Ordinal)) return false;
+                    }
+                }
+                content = new UTF8Encoding(false, true).GetString(buf);
+                return true;
+            }
+        }
+    }
+
     public static bool WriteExclusivePlainFile(string filePath, string content) {
         IntPtr h = CreateFileW(
             filePath, GENERIC_WRITE, 0, IntPtr.Zero, CREATE_NEW,
@@ -234,13 +275,19 @@ public static class LocalSrFs {
 
 switch ($Action) {
     'write-private' {
-        if (-not $HexArgs -or $HexArgs.Count -lt 4) { exit 2 }
+        if (-not $HexArgs -or $HexArgs.Count -lt 5) { exit 2 }
         $dir = Decode-HexUtf8 $HexArgs[0]
         $file = Decode-HexUtf8 $HexArgs[1]
-        $token = $HexArgs[2]
+        $tokenPath = Decode-HexUtf8 $HexArgs[2]
         $bodyPath = Decode-HexUtf8 $HexArgs[3]
-        if ($token -notmatch '^[0-9a-f]{64}$') { exit 2 }
-        $body = [IO.File]::ReadAllText($bodyPath, [Text.UTF8Encoding]::new($false))
+        $bodySha = $HexArgs[4]
+        if ($bodySha -notmatch '^[0-9a-f]{64}$') { exit 2 }
+        $rawToken = ''
+        if (-not [LocalSrFs]::ReadVerifiedPlainFileUtf8($tokenPath, '', 1024, [ref]$rawToken)) { exit 5 }
+        $token = $rawToken.Trim()
+        if ($token -notmatch '^[0-9a-f]{64}$') { exit 5 }
+        $body = ''
+        if (-not [LocalSrFs]::ReadVerifiedPlainFileUtf8($bodyPath, $bodySha, 4194304, [ref]$body)) { exit 6 }
         if (-not $body.Contains('__LOCALSR_TOKEN__')) { exit 2 }
         $payload = $body.Replace('__LOCALSR_TOKEN__', $token)
         $id = ''; $fin = ''

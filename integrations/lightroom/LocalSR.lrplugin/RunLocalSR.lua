@@ -16,6 +16,7 @@ local LrTasks = import 'LrTasks'
 local LrUUID = import 'LrUUID'
 local LrView = import 'LrView'
 
+local Hmac = require 'Hmac'
 local Paths = require 'Paths'
 local Recipes = require 'Recipes'
 local RunFile = require 'RunFile'
@@ -224,40 +225,11 @@ local function writePrivateRequest(requestId, text)
   if not dir or not path then
     return false, 'LocalSR\'s profile folder could not be resolved.'
   end
-  if not WIN_ENV then
-    local quotedDir = Paths.quote(dir, 'mac')
-    local quotedPath = Paths.quote(path, 'mac')
-    local quotedText = Paths.quote(text, 'mac')
-    if not quotedDir or not quotedPath or not quotedText then
-      return false, 'LocalSR\'s private request payload could not be quoted.'
-    end
-    -- Verify `plugin-requests` and every original ancestor are non-symlink directories, that
-    -- `plugin-requests` is mode 0700 owned by this user, atomically create and write `path`
-    -- exclusively in one open (`umask 077; set -C`) without reopening by pathname, and verify its
-    -- resulting mode/link-count/ownership.
-    local writeScript = table.concat({
-      'set -e; set -f;',
-      MAC_CHECK_CLEAN_CHAIN,
-      'check_clean_chain "$1";',
-      '[ "$(stat -f %Lp "$1")" = "700" ];',
-      '[ "$(stat -f %u "$1")" = "$(id -u)" ];',
-      'umask 077; set -C; printf "%s" "$3" > "$2";',
-      'test ! -L "$2"; test -f "$2";',
-      '[ "$(stat -f %l "$2")" = "1" ];',
-      '[ "$(stat -f %Lp "$2")" = "600" ];',
-      '[ "$(stat -f %u "$2")" = "$(id -u)" ]',
-    }, ' ')
-    if LrTasks.execute('sh -c ' .. Paths.quote(writeScript, 'mac') .. ' _ ' .. quotedDir .. ' ' .. quotedPath .. ' ' .. quotedText) ~= 0 then
-      deleteFile(path)
-      return false, 'LocalSR\'s private request folder is missing or not private, or the request file could not be written exclusively.'
-    end
-    return true
+  local home = LrPathUtils.getStandardFilePath('home')
+  local tokenPath = Recipes.tokenPath(platform, home, localAppData)
+  if not tokenPath then
+    return false, 'LocalSR\'s plug-in token path could not be resolved.'
   end
-
-  -- Windows: strip `plugin_token` into a temporary non-secret body file and hand `plugin_token`
-  -- directly to `WinFsHelper.ps1 write-private`, which creates `path` exclusively (`CREATE_NEW`,
-  -- `FILE_FLAG_OPEN_REPARSE_POINT`) and writes the combined JSON directly to that open handle
-  -- without ever reopening `path` by pathname or writing the token to any non-private file.
   local token = text:match('"plugin_token":"([0-9a-f]+)"')
   if not token or #token ~= 64 then
     return false, 'LocalSR\'s private request is missing a valid plug-in token.'
@@ -266,14 +238,74 @@ local function writePrivateRequest(requestId, text)
   if replaced ~= 1 then
     return false, 'LocalSR\'s private request could not separate the plug-in token.'
   end
-  LrFileUtils.createAllDirectories(dir)
+  local bodySha = Hmac.sha256Hex(sanitized)
   local temp = LrPathUtils.getStandardFilePath('temp')
   local bodyFile = LrPathUtils.child(temp, 'localsr-reqbody-' .. randomHex(24) .. '.tmp')
   local okBody, errBody = writeText(bodyFile, sanitized)
   if not okBody then
     return false, errBody or 'The temporary request body could not be written.'
   end
-  local writeRc = runWinHelper('write-private', toHex(dir), toHex(path), token, toHex(bodyFile))
+
+  if not WIN_ENV then
+    local quotedDir = Paths.quote(dir, 'mac')
+    local quotedPath = Paths.quote(path, 'mac')
+    local quotedTokenPath = Paths.quote(tokenPath, 'mac')
+    local quotedBodyFile = Paths.quote(bodyFile, 'mac')
+    local quotedBodySha = Paths.quote(bodySha, 'mac')
+    if not (quotedDir and quotedPath and quotedTokenPath and quotedBodyFile and quotedBodySha) then
+      deleteFile(bodyFile)
+      return false, 'LocalSR\'s private request paths could not be quoted.'
+    end
+    -- Never pass `plugin_token` on any command line: read it directly inside the shell from
+    -- LocalSR's verified `0600` token file, verify `bodyFile`'s SHA-256, substitute in shell
+    -- memory (builtin parameter expansion + builtin `printf`), and write `path` in one exclusive
+    -- `umask 077; set -C` open without reopening by pathname.
+    local writeScript = table.concat({
+      'set -e; set -f;',
+      MAC_CHECK_CLEAN_CHAIN,
+      'check_clean_chain "$1";',
+      '[ "$(stat -f %Lp "$1")" = "700" ];',
+      '[ "$(stat -f %u "$1")" = "$(id -u)" ];',
+      'tokDir=$(dirname "$3"); check_clean_chain "$tokDir";',
+      'test ! -L "$3"; test -f "$3";',
+      '[ "$(stat -f %l "$3")" = "1" ];',
+      '[ "$(stat -f %Lp "$3")" = "600" ];',
+      '[ "$(stat -f %u "$3")" = "$(id -u)" ];',
+      'tok=$(tr -d "\\r\\n " < "$3");',
+      'case "$tok" in *[!0-9a-f]*) exit 11 ;; esac;',
+      '[ "${#tok}" -eq 64 ];',
+      'test ! -L "$4"; test -f "$4";',
+      '[ "$(stat -f %l "$4")" = "1" ];',
+      '[ "$(stat -f %u "$4")" = "$(id -u)" ];',
+      '[ "$(/usr/bin/shasum -a 256 "$4" | awk \'{print $1}\')" = "$5" ];',
+      'body=$(cat "$4");',
+      'prefix=${body%%__LOCALSR_TOKEN__*};',
+      'suffix=${body#*__LOCALSR_TOKEN__};',
+      '[ "$prefix" != "$body" ];',
+      'umask 077; set -C; printf "%s%s%s" "$prefix" "$tok" "$suffix" > "$2";',
+      'test ! -L "$2"; test -f "$2";',
+      '[ "$(stat -f %l "$2")" = "1" ];',
+      '[ "$(stat -f %Lp "$2")" = "600" ];',
+      '[ "$(stat -f %u "$2")" = "$(id -u)" ]',
+    }, ' ')
+    local rc = LrTasks.execute(
+      'sh -c ' .. Paths.quote(writeScript, 'mac') .. ' _ '
+      .. quotedDir .. ' ' .. quotedPath .. ' ' .. quotedTokenPath .. ' ' .. quotedBodyFile .. ' ' .. quotedBodySha
+    )
+    deleteFile(bodyFile)
+    if rc ~= 0 then
+      deleteFile(path)
+      return false, 'LocalSR\'s private request folder is missing or not private, or the request file could not be written exclusively.'
+    end
+    return true
+  end
+
+  -- Windows: pass only the paths and the body's SHA-256 (never `plugin_token`) to
+  -- `WinFsHelper.ps1 write-private`, which reads `plugin_token` directly from LocalSR's verified
+  -- token file, verifies `bodyFile`'s SHA-256 on its open handle, and writes the combined JSON
+  -- directly to a single `CREATE_NEW` handle without ever reopening `path` by pathname.
+  LrFileUtils.createAllDirectories(dir)
+  local writeRc = runWinHelper('write-private', toHex(dir), toHex(path), toHex(tokenPath), toHex(bodyFile), bodySha)
   deleteFile(bodyFile)
   if writeRc ~= 0 then
     deleteFile(path)
