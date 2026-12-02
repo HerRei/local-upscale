@@ -561,18 +561,31 @@ Function ${UN}CheckObjectAdminOnly
           ; ACE_HEADER + ACCESS_MASK: Byte AceType, Byte AceFlags, Word AceSize, DWORD Mask
           System::Call '*$9(&i1 .R0, &i1 .R1, &i2, i .R2)'
           ${If} $R0 = 0
-            ; Ignore INHERIT_ONLY_ACE (0x08), which does not grant access to this object.
-            IntOp $R1 $R1 & 0x08
-            ${If} $R1 = 0
-              IntOp $R2 $R2 & $1
-              ${If} $R2 <> 0
-                IntPtrOp $R0 $9 + 8
+            IntOp $R2 $R2 & $1
+            ${If} $R2 <> 0
+              IntPtrOp $R0 $9 + 8
+              ; INHERIT_ONLY_ACE(0x08) | CONTAINER_INHERIT_ACE(0x02) | OBJECT_INHERIT_ACE(0x01) = 0x0B.
+              ; Effective ACEs require a trusted admin SID. Inherit-only ACEs that propagate
+              ; to new children (OI or CI) allow trusted admin SIDs or CREATOR OWNER
+              ; (WinCreatorOwnerSid=3, standard on Program Files) and reject any other
+              ; non-admin inheritable write/delete/ACL grant.
+              IntOp $R1 $R1 & 0x0B
+              ${If} $R1 <> 0x08
                 Push $R0
                 Call ${UN}IsTrustedAdminSid
                 Pop $6
                 ${If} $6 != "1"
-                  StrCpy $R3 "0"
-                  ${ExitDo}
+                  IntOp $R2 $R1 & 0x08
+                  ${If} $R2 <> 0
+                    System::Call 'advapi32::IsWellKnownSid(p R0, i 3) i .r6'
+                    ${If} $6 <> 0
+                      StrCpy $6 "1"
+                    ${EndIf}
+                  ${EndIf}
+                  ${If} $6 != "1"
+                    StrCpy $R3 "0"
+                    ${ExitDo}
+                  ${EndIf}
                 ${EndIf}
               ${EndIf}
             ${EndIf}
@@ -1603,8 +1616,12 @@ Function PageInstallMode
   ${NSD_OnClick} $InstallModeRadioAllUsers UpdateInstallModeShield
 
   ${If} $InstallMode == "AllUsers"
+  ${OrIf} $InstallerElevated <> 0
     SendMessage $InstallModeRadioAllUsers ${BM_SETCHECK} ${BST_CHECKED} 0
     ${NSD_SetFocus} $InstallModeRadioAllUsers
+    ${If} $InstallerElevated <> 0
+      EnableWindow $InstallModeRadioCurrentUser 0
+    ${EndIf}
   ${Else}
     SendMessage $InstallModeRadioCurrentUser ${BM_SETCHECK} ${BST_CHECKED} 0
     ${NSD_SetFocus} $InstallModeRadioCurrentUser
@@ -1636,6 +1653,9 @@ Function PageLeaveInstallMode
     ${EndIf}
     Call ApplyAllUsersMode
   ${Else}
+    ${If} $InstallerElevated <> 0
+      !insertmacro FailWith "$(unCurrentUserNoAdmin)"
+    ${EndIf}
     Call ApplyCurrentUserMode
   ${EndIf}
 FunctionEnd
@@ -1786,6 +1806,10 @@ Function PageLeaveReinstall
       ReadRegStr $R1 HKLM "$R6" "UninstallString"
       ExecWait '$R1' $0
     ${Else}
+      ${If} $InstallMode != "AllUsers"
+      ${AndIf} $InstallerElevated <> 0
+        !insertmacro FailWith "$(unCurrentUserNoAdmin)"
+      ${EndIf}
       ReadRegStr $4 SHCTX "${MANUPRODUCTKEY}" ""
       ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE
@@ -1959,7 +1983,6 @@ Function .onInit
     ${EndIf}
   ${EndIf}
 
-  StrCpy $InstallerElevated 0
   Call QueryTokenElevation
   Pop $R0
   UserInfo::GetAccountType
@@ -1967,6 +1990,11 @@ Function .onInit
   ${If} $R0 == "1"
   ${OrIf} $R1 == "Admin"
     StrCpy $InstallerElevated 1
+  ${ElseIf} $R0 == "0"
+    StrCpy $InstallerElevated 0
+  ${Else}
+    ; Preserve indeterminate elevation (-1) so CurrentUser paths fail closed.
+    StrCpy $InstallerElevated -1
   ${EndIf}
 
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
@@ -2122,10 +2150,15 @@ Function .onInit
               !insertmacro FailWith "$(unregisteredUpdateDir)"
             ${EndIf}
           ${Else}
-            StrCpy $InstallMode "CurrentUser"
-            ${If} $R4 == ""
-            ${AndIf} $R5 != ""
+            ${If} $InstallerElevated = 1
+            ${AndIf} $CustomInstallDir == ""
               StrCpy $InstallMode "AllUsers"
+            ${Else}
+              StrCpy $InstallMode "CurrentUser"
+              ${If} $R4 == ""
+              ${AndIf} $R5 != ""
+                StrCpy $InstallMode "AllUsers"
+              ${EndIf}
             ${EndIf}
           ${EndIf}
         ${EndIf}
@@ -2181,10 +2214,10 @@ Function .onInit
         ${EndIf}
       ${EndIf}
     ${Else}
-      ; Refuse elevated or indeterminate tokens for CurrentUser updates so an elevated
-      ; installer never writes into or executes payloads from a user-controlled directory.
-      ${If} $UpdateMode = 1
-      ${AndIf} $InstallerElevated <> 0
+      ; Require confirmed non-elevation before applying CurrentUser scope so an elevated or
+      ; indeterminate installer never writes into or executes from a user-controlled directory
+      ; or HKCU UninstallString.
+      ${If} $InstallerElevated <> 0
         !insertmacro FailWith "$(unCurrentUserNoAdmin)"
       ${EndIf}
     ${EndIf}
@@ -2338,9 +2371,8 @@ Section WebView2
 SectionEnd
 
 Section Install
-  ; Defense in depth: refuse elevated/indeterminate CurrentUser updates before any write.
-  ${If} $UpdateMode = 1
-  ${AndIf} $InstallMode != "AllUsers"
+  ; Defense in depth: require confirmed non-elevation for any CurrentUser install/update.
+  ${If} $InstallMode != "AllUsers"
   ${AndIf} $InstallerElevated <> 0
     !insertmacro FailWith "$(unCurrentUserNoAdmin)"
   ${EndIf}
@@ -2389,14 +2421,17 @@ Section Install
       !insertmacro FailWith "$(adminUpdateDirWritable)"
     ${EndIf}
     {{#each resources_dirs}}
-      Push $INSTDIR
-      Push "{{this}}"
-      Push "1"
-      Push "0"
-      Call CheckAdminTargetChain
-      Pop $R0
-      ${If} $R0 != "1"
-        !insertmacro FailWith "$(adminUpdateDirWritable)"
+      StrCpy $R1 "{{this}}"
+      ${If} $R1 != ""
+        Push $INSTDIR
+        Push $R1
+        Push "1"
+        Push "0"
+        Call CheckAdminTargetChain
+        Pop $R0
+        ${If} $R0 != "1"
+          !insertmacro FailWith "$(adminUpdateDirWritable)"
+        ${EndIf}
       ${EndIf}
     {{/each}}
     {{#each resources}}
@@ -2896,6 +2931,35 @@ Section Uninstall
       ${EndIf}
     {{/each}}
 
+    {{#each resources_ancestors}}
+      StrCpy $R1 "{{this}}"
+      ${If} $R1 != ""
+        Push $UninstallRootHandle
+        Push $R1
+        Push "1"
+        Push "0"
+        Call un.DeleteRelativeInRoot
+        Pop $R0
+        ${If} $R0 != "1"
+          StrCpy $UninstallCleanupFailed 1
+        ${EndIf}
+      ${EndIf}
+    {{/each}}
+
+    ; Verify engine, binary, resource, and directory cleanup succeeded BEFORE removing
+    ; uninstall.exe so a failed uninstall keeps its retry entry point intact.
+    ${If} $UninstallCleanupFailed = 1
+      StrCpy $0 $UninstallRootHandle
+      System::Call 'kernel32::CloseHandle(p r0)'
+      StrCpy $UninstallRootHandle 0
+      DetailPrint "$(uninstallFilesIncomplete)"
+      SetErrorLevel 2
+      ${IfNot} ${Silent}
+        MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
+      ${EndIf}
+      Abort
+    ${EndIf}
+
     Push $UninstallRootHandle
     Push "uninstall.exe"
     Push "0"
@@ -2906,27 +2970,15 @@ Section Uninstall
       StrCpy $UninstallCleanupFailed 1
     ${EndIf}
 
-    {{#each resources_ancestors}}
-      Push $UninstallRootHandle
-      Push "{{this}}"
-      Push "1"
-      Push "0"
-      Call un.DeleteRelativeInRoot
-      Pop $R0
-      ${If} $R0 != "1"
-        StrCpy $UninstallCleanupFailed 1
-      ${EndIf}
-    {{/each}}
-
     StrCpy $0 $UninstallRootHandle
     System::Call 'kernel32::CloseHandle(p r0)'
     StrCpy $UninstallRootHandle 0
 
     ${If} $UninstallCleanupFailed = 1
-      DetailPrint "$(uninstallCleanupIncomplete)"
+      DetailPrint "$(uninstallFilesIncomplete)"
       SetErrorLevel 2
       ${IfNot} ${Silent}
-        MessageBox MB_OK|MB_ICONSTOP "$(uninstallCleanupIncomplete)" /SD IDOK
+        MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
       ${EndIf}
       Abort
     ${EndIf}
@@ -2935,8 +2987,17 @@ Section Uninstall
     ${If} $UninstallSelfLocked = 1
     ${AndIf} $ElevatedRelaunch = 1
       ${IfNot} ${Silent}
-        Delete /REBOOTOK "$INSTDIR\uninstall.exe"
-        RMDir /REBOOTOK "$INSTDIR"
+        ; Rename the locked running image to a unique protected sibling before scheduling
+        ; reboot deletion so a reinstall before reboot cannot lose its new uninstall.exe.
+        System::Call 'kernel32::GetCurrentProcessId() i .r0'
+        System::Call 'kernel32::GetTickCount() i .r1'
+        StrCpy $2 "$INSTDIR\uninstall.exe"
+        StrCpy $3 "$INSTDIR\.uninstall-old-$0-$1.exe"
+        System::Call 'kernel32::MoveFileExW(w r2, w r3, i 0) i .r4'
+        ${If} $4 <> 0
+          Delete /REBOOTOK "$3"
+          RMDir /REBOOTOK "$INSTDIR"
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${Else}
@@ -2953,22 +3014,23 @@ Section Uninstall
       Delete "$INSTDIR\\{{this}}"
     {{/each}}
 
-    ; Delete uninstaller
-    Delete "$INSTDIR\uninstall.exe"
-
     {{#each resources_ancestors}}
     RMDir /REBOOTOK "$INSTDIR\\{{this}}"
     {{/each}}
-    RMDir "$INSTDIR"
 
+    ; Check engine cleanup before deleting uninstall.exe so retries remain possible.
     ${If} $UninstallCleanupFailed = 1
-      DetailPrint "$(uninstallCleanupIncomplete)"
+      DetailPrint "$(uninstallFilesIncomplete)"
       SetErrorLevel 2
       ${IfNot} ${Silent}
-        MessageBox MB_OK|MB_ICONSTOP "$(uninstallCleanupIncomplete)" /SD IDOK
+        MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
       ${EndIf}
       Abort
     ${EndIf}
+
+    ; Delete uninstaller
+    Delete "$INSTDIR\uninstall.exe"
+    RMDir "$INSTDIR"
   ${EndIf}
 
   ; Delete app associations

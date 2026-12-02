@@ -184,6 +184,9 @@ def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_fil
     def fake_run(command, **kwargs):
         elevated_calls.append(command)
         if isinstance(command, str) and " /D=" in command:
+            if kwargs.get("check", True) is False:
+                # Elevated CurrentUser install refuses cleanly with exit code 2.
+                return subprocess.CompletedProcess(command, 2)
             install_dir = Path(command.split(" /D=", 1)[1])
             install_dir.mkdir(parents=True)
             write_pe(install_dir / "LocalSR.exe", 0x8664)
@@ -208,18 +211,26 @@ def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_fil
 
     def fake_normal(command, **_kwargs):
         normal_calls.append(command)
-        assert isinstance(command, str) and " _?=" in command
-        install_dir = Path(command.split(" _?=", 1)[1])
-        (install_dir / "LocalSR.exe").unlink(missing_ok=True)
+        assert isinstance(command, str)
+        if " /D=" in command:
+            install_dir = Path(command.split(" /D=", 1)[1])
+            install_dir.mkdir(parents=True)
+            write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_pe(install_dir / "uninstall.exe", 0x014C)
+            write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
+        else:
+            assert " _?=" in command
+            install_dir = Path(command.split(" _?=", 1)[1])
+            (install_dir / "LocalSR.exe").unlink(missing_ok=True)
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(smoke, "run", fake_run)
     monkeypatch.setattr(smoke, "_run_windows_normal_user", fake_normal)
     smoke.smoke_windows(artifact, report, {}, 240)
 
-    assert len(normal_calls) == 1
-    assert isinstance(normal_calls[0], str)
-    assert "uninstall.exe" in normal_calls[0]
+    assert len(normal_calls) == 2
+    assert isinstance(normal_calls[0], str) and " /D=" in normal_calls[0]
+    assert isinstance(normal_calls[1], str) and "uninstall.exe" in normal_calls[1]
     all_users_installs = [
         c for c in elevated_calls if isinstance(c, str) and "/AllUsers" in c and " /D=" in c
     ]
@@ -245,13 +256,8 @@ def test_windows_smoke_elevated_rejects_non_refusal_exit_code(tmp_path: Path, mo
     monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: True)
 
     def fake_run(command, **kwargs):
-        if isinstance(command, str) and " /D=" in command:
-            install_dir = Path(command.split(" /D=", 1)[1])
-            install_dir.mkdir(parents=True)
-            write_pe(install_dir / "LocalSR.exe", 0x8664)
-            write_pe(install_dir / "uninstall.exe", 0x014C)
-            write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
-            return subprocess.CompletedProcess(command, 0)
+        if isinstance(command, str) and " /D=" in command and kwargs.get("check", True) is False:
+            return subprocess.CompletedProcess(command, 2)
         if isinstance(command, list) and command[1:] == ["--headless-smoke-test"]:
             worker = Path(command[0]).parent / "engine" / "localsr-worker.exe"
             report.write_text(
@@ -263,7 +269,16 @@ def test_windows_smoke_elevated_rejects_non_refusal_exit_code(tmp_path: Path, mo
             return subprocess.CompletedProcess(command, 1)
         return subprocess.CompletedProcess(command, 0)
 
+    def fake_normal(command, **_kwargs):
+        install_dir = Path(command.split(" /D=", 1)[1])
+        install_dir.mkdir(parents=True)
+        write_pe(install_dir / "LocalSR.exe", 0x8664)
+        write_pe(install_dir / "uninstall.exe", 0x014C)
+        write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
+        return subprocess.CompletedProcess(command, 0)
+
     monkeypatch.setattr(smoke, "run", fake_run)
+    monkeypatch.setattr(smoke, "_run_windows_normal_user", fake_normal)
     with pytest.raises(RuntimeError, match="exit code 2"):
         smoke._smoke_windows_install(artifact, tmp_path / "user", report, {}, 240)
 

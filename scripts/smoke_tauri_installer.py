@@ -339,11 +339,21 @@ def _smoke_windows_install(
     install_args: tuple[str, ...] = (),
 ) -> None:
     report.unlink(missing_ok=True)
-    run(
-        _build_windows_cmdline([str(artifact), "/S", *install_args], raw_tail=f"/D={install_dir}"),
-        env=env,
-        timeout=timeout,
+    elevated_current_user = "/AllUsers" not in install_args and _windows_is_elevated()
+    install_cmd = _build_windows_cmdline(
+        [str(artifact), "/S", *install_args], raw_tail=f"/D={install_dir}"
     )
+    if elevated_current_user:
+        # Elevated CurrentUser installs must fail closed with exit code 2 without writing files.
+        refused_install = run(install_cmd, env=env, timeout=timeout, check=False)
+        if refused_install.returncode != 2 or install_dir.exists():
+            raise RuntimeError(
+                f"elevated CurrentUser installer did not refuse with exit code 2 "
+                f"(got {refused_install.returncode})"
+            )
+        _run_windows_normal_user(install_cmd, env=env, timeout=timeout)
+    else:
+        run(install_cmd, env=env, timeout=timeout)
     executable = installed_windows_executable(install_dir)
     # A Windows service or CI runner may run in Session 0, with no
     # interactive desktop. Exercise the installed Rust host and bundled worker before
@@ -367,7 +377,7 @@ def _smoke_windows_install(
     uninstall_cmd = _build_windows_cmdline(
         [str(uninstallers[0]), "/S"], raw_tail=f"_?={install_dir}"
     )
-    if "/AllUsers" not in install_args and _windows_is_elevated():
+    if elevated_current_user:
         # Elevated CurrentUser uninstall must fail closed with exit code 2 without touching HKCU/files.
         refused = run(uninstall_cmd, env=env, timeout=timeout, check=False)
         if refused.returncode != 2 or not executable.exists():

@@ -41,4 +41,5 @@ LangString adminUpdateDirWritable ${LANG_ENGLISH} "The all-users update folder i
 LangString legacyUpdateArgsTruncated ${LANG_ENGLISH} "The update launch arguments were too long to verify safely, so the update stopped before changing any files. Download the installer from https://localsr.com/download/ and run it directly."
 LangString installWriteFailed ${LANG_ENGLISH} "${PRODUCTNAME} could not finish writing its installation files or registry entries. No partial update was confirmed."
 LangString uninstallCleanupIncomplete ${LANG_ENGLISH} "${PRODUCTNAME} was removed, but some per-user cache or app-data entries were skipped because they could not be verified or deleted."
+LangString uninstallFilesIncomplete ${LANG_ENGLISH} "Some ${PRODUCTNAME} installation files could not be removed. Close any running ${PRODUCTNAME} processes and try uninstalling again."
 LangString relaunchFailed ${LANG_ENGLISH} "${PRODUCTNAME} was updated, but could not reopen automatically. Please open ${PRODUCTNAME} from the Start menu."
