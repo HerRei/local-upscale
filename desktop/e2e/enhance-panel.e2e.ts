@@ -1376,10 +1376,9 @@ test('the plan line names Text right after the upscale', async ({ page }) => {
   await finishRow(page, 'Natural sharpen').getByRole('checkbox').check();
   await finishRow(page, 'Text').getByRole('checkbox').check();
   await expect(finishRow(page, 'Text').locator('.fix-tag')).toHaveText('Labs');
-  // Text is a tick and nothing else.
-  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveCount(0);
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveText('Check…');
   await expect(page.locator('.foot-plan')).toHaveText(/^Upscale 4× → Text → Natural sharpen\s*$/);
-  // Same size has no enlargement: the row says so and stays ticked.
+  // Same size has no enlargement: the row and its Check… button say so and stay ticked.
   await page.getByRole('radio', { name: 'Same size' }).click();
   await expect(finishRow(page, 'Text')).toHaveAttribute(
     'title',
@@ -1387,4 +1386,21 @@ test('the plan line names Text right after the upscale', async ({ page }) => {
   );
   await expect(finishRow(page, 'Text').getByRole('checkbox')).toBeChecked();
   await expect(finishRow(page, 'Text').getByRole('checkbox')).toBeEnabled();
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toBeDisabled();
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveAttribute(
+    'title',
+    'Needs an enlargement: at Same size the text is not redrawn.',
+  );
+});
+
+test('Text has no Check… value when text_detect or text_mask is missing', async ({ page }) => {
+  await openApp(page, {
+    ...lettered,
+    features: lettered.features!.filter((feature) => feature !== 'text_detect'),
+  });
+  await showPane(page, 'enhance');
+  await page.getByRole('button', { name: 'Not now' }).click();
+  await page.getByRole('button', { name: 'More (3)' }).click();
+  await finishRow(page, 'Text').getByRole('checkbox').check();
+  await expect(finishRow(page, 'Text').locator('.fix-value')).toHaveCount(0);
 });

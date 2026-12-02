@@ -389,6 +389,65 @@ describe('FinishList', () => {
       ).map((name) => name.textContent);
       expect(names).toEqual(['Text', 'Dehalo', 'Natural sharpen']);
     });
+
+    it('offers Check… / Edited only with text_mask and text_detect, disables when empty or Same size, and opens paintText', async () => {
+      const user = userEvent.setup();
+      const paintText = vi.fn();
+      const baseStages: StepStageSelection[] = [{ step: 'text' }];
+
+      // Without text_mask or text_detect the value is absent.
+      for (const features of [
+        ['image_text'],
+        ['image_text', 'text_mask'],
+        ['image_text', 'text_detect'],
+      ]) {
+        render(FinishList, props('image', baseStages, { features, paintText }));
+        expect(document.querySelector('[data-paints="text"]')).toBeNull();
+        expect(document.getElementById('help-finish')?.textContent).not.toContain(
+          'Its value shows the lines',
+        );
+        cleanup();
+      }
+
+      const fullFeatures = ['image_text', 'text_mask', 'text_detect'];
+      const view = render(
+        FinishList,
+        props('image', baseStages, {
+          features: fullFeatures,
+          textFacts: { marks: 0, marked: 0, photos: 1, open: true },
+          paintText,
+        }),
+      );
+      expect(document.getElementById('help-finish')?.textContent).toContain(
+        'Its value shows the lines found on the open photo and lets you add or take out text.',
+      );
+      const btn = document.querySelector('[data-paints="text"]') as HTMLButtonElement;
+      expect(btn.textContent?.trim()).toBe('Check…');
+      expect(btn.disabled).toBe(false);
+      await user.click(btn);
+      expect(paintText).toHaveBeenCalledTimes(1);
+
+      // With strokes it reads Edited.
+      await view.rerender({
+        textFacts: { marks: 2, marked: 1, photos: 1, open: true },
+      });
+      expect(btn.textContent?.trim()).toBe('Edited');
+
+      // Disabled with no photo open.
+      await view.rerender({
+        textFacts: { marks: 0, marked: 0, photos: 0, open: false },
+      });
+      expect(btn.disabled).toBe(true);
+      expect(btn.title).toBe('Open a photo first.');
+
+      // Disabled at Same size with the row's own reason.
+      await view.rerender({
+        enlarges: false,
+        textFacts: { marks: 0, marked: 0, photos: 1, open: true },
+      });
+      expect(btn.disabled).toBe(true);
+      expect(btn.title).toBe('Needs an enlargement: at Same size the text is not redrawn.');
+    });
   });
 
   describe('the area of a step', () => {

@@ -26,8 +26,10 @@ import {
   exportBenchmark,
   importEngine,
   cancelFindMarks,
+  cancelTextDetect,
   clearFoundMarks,
   findMarks,
+  textDetect,
   getFoundMarks,
   getFoundMask,
   getRepairStrokes,
@@ -395,4 +397,17 @@ it('looks for marks with a sensitivity, stops the search, clears and reads what 
   invoke.mockResolvedValueOnce(null);
   expect(await getFoundMask('m1')).toBeNull();
   expect(invoke).toHaveBeenLastCalledWith('get_found_mask', { mediaId: 'm1' });
+});
+
+it('finds lines of text with optional sensitivity and cancels the search', async () => {
+  const answer = { lines: [[1, 2, 10, 2, 10, 8, 1, 8]], width: 100, height: 80 };
+  invoke.mockResolvedValueOnce(answer);
+  expect(await textDetect('m1')).toEqual(answer);
+  expect(invoke).toHaveBeenLastCalledWith('text_detect', { mediaId: 'm1' });
+  invoke.mockResolvedValueOnce(answer);
+  expect(await textDetect('m1', 0.75)).toEqual(answer);
+  expect(invoke).toHaveBeenLastCalledWith('text_detect', { mediaId: 'm1', sensitivity: 0.75 });
+  invoke.mockResolvedValueOnce(undefined);
+  await cancelTextDetect();
+  expect(invoke).toHaveBeenLastCalledWith('cancel_text_detect');
 });

@@ -120,6 +120,7 @@
     showCropGuide,
     paintRepair,
     paintRemove,
+    paintText,
     paintArea,
     clearArea,
     setSequenceRate,
@@ -219,6 +220,7 @@
     costCount,
     repairFacts,
     removeFacts,
+    textFacts,
     areaFacts,
   } = view);
 
@@ -1382,6 +1384,8 @@
                 areas={areaFacts}
                 {paintArea}
                 {clearArea}
+                {textFacts}
+                {paintText}
                 models={snapshot.catalog.models}
                 {downloadMap}
                 {activeDevice}

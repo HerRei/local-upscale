@@ -11151,8 +11151,8 @@ mod step_areas {
     fn every_step_that_takes_a_mask_keeps_paint_and_the_others_refuse_it() {
         let (_directory, state) = areas_state();
         for step in [
-            "noise", "blur", "jpeg", "colour", "lowlight", "dehalo", "sharpen", "grain", "repair",
-            "remove",
+            "noise", "blur", "jpeg", "colour", "lowlight", "dehalo", "text", "sharpen", "grain",
+            "repair", "remove",
         ] {
             set_step_strokes_checked(&state, "a", step, &[paint(10.0, 10.0)])
                 .unwrap_or_else(|error| panic!("{step}: {error}"));
@@ -11161,7 +11161,7 @@ mod step_areas {
                 1
             );
         }
-        for step in ["text", "dereflect", "upscale", "deinterlace", "nothing"] {
+        for step in ["dereflect", "upscale", "deinterlace", "nothing"] {
             let error = set_step_strokes_checked(&state, "a", step, &[paint(1.0, 1.0)])
                 .unwrap_err()
                 .to_string();
@@ -11407,6 +11407,7 @@ mod step_areas {
         let (_directory, state) = areas_state();
         let features = |state: &AppState| state.snapshot().unwrap().engine.unwrap().features;
         assert!(features(&state).contains(&"step_areas".to_owned()));
+        assert!(features(&state).contains(&"text_mask".to_owned()));
         lock(&state.engine)
             .unwrap()
             .as_mut()
@@ -11414,5 +11415,64 @@ mod step_areas {
             .features
             .retain(|feature| feature != "image_step_areas");
         assert!(!features(&state).contains(&"step_areas".to_owned()));
+    }
+
+    #[test]
+    fn text_strokes_support_exclude_count_in_step_areas_and_draw_edit_mask_on_start() {
+        let (_directory, state) = areas_state();
+        lock(&state.engine)
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .features
+            .push("image_text".into());
+        let exclude = RepairStroke {
+            mode: StrokeMode::Exclude,
+            ..paint(600.0, 400.0)
+        };
+        // Other steps refuse exclude strokes.
+        for other in ["noise", "repair", "remove", "sharpen"] {
+            let error =
+                set_step_strokes_checked(&state, "a", other, std::slice::from_ref(&exclude))
+                    .unwrap_err()
+                    .to_string();
+            assert!(error.contains("Text"), "{other}: {error}");
+        }
+        // Text accepts paint and exclude, and both count in step_areas.text.
+        set_step_strokes_checked(&state, "a", "text", &[paint(100.0, 100.0), exclude]).unwrap();
+        let media = lock(&state.database)
+            .unwrap()
+            .get_media("a")
+            .unwrap()
+            .unwrap();
+        assert_eq!(media.step_areas.get("text"), Some(&2));
+        // Starting a job with Text gives photo `a` its edit mask and leaves photo `b` with none.
+        let mut input = sharpened(&["a", "b"]);
+        input.step_stages = vec![StepStageSelection {
+            step: "text".into(),
+            ..StepStageSelection::default()
+        }];
+        let requests = started(&state, input);
+        let mask_path = stage_of(&requests[0], "text")["mask_path"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(mask_path.contains("paint-a-text-1.png"), "{mask_path}");
+        assert!(stage_of(&requests[1], "text")["mask_path"].is_null());
+        // Check the drawn grey PNG has ground 128, paint 255, exclude 0.
+        let bytes = fs::read(&mask_path).unwrap();
+        assert_eq!(u32::from_be_bytes(bytes[16..20].try_into().unwrap()), 2000);
+        assert_eq!(u32::from_be_bytes(bytes[20..24].try_into().unwrap()), 1500);
+        let idat_len = u32::from_be_bytes(bytes[33..37].try_into().unwrap()) as usize;
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(
+            &mut flate2::read::ZlibDecoder::new(&bytes[41..41 + idat_len]),
+            &mut raw,
+        )
+        .unwrap();
+        let stride = 2001_usize;
+        assert_eq!(raw[1], 128);
+        assert!(raw[100 * stride + 1 + 100] >= 250);
+        assert!(raw[400 * stride + 1 + 600] <= 5);
     }
 }

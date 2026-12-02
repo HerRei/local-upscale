@@ -600,9 +600,12 @@ pub fn start_worker(state: Arc<AppState>, app: AppHandle) -> AppResult<()> {
             .map(|s| s.clone())
             .unwrap_or_default();
         record_engine_exit_report(&state, &status, stopped_by_app, &last_error);
-        // A search for dust that waits for this engine will never be answered.
+        // A search for dust or text that waits for this engine will never be answered.
         state
             .found_marks
+            .fail_all("The engine stopped before it answered.");
+        state
+            .text_detect
             .fail_all("The engine stopped before it answered.");
         if supervisor_should_return(&state.worker, generation) {
             state.worker.pid.store(0, Ordering::SeqCst);
@@ -2216,6 +2219,9 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
         "dust_found" | "dust_find_failed" => state
             .found_marks
             .deliver(data, envelope.message_type == "dust_find_failed")?,
+        "text_detected" | "text_detect_failed" => state
+            .text_detect
+            .deliver(data, envelope.message_type == "text_detect_failed")?,
         "patch_started" | "patch_stage" | "patch_completed" | "patch_failed"
         | "patch_cancelled" => {
             crate::patch_preview::apply_message(state, envelope)?;

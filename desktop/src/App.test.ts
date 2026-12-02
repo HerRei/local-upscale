@@ -276,6 +276,14 @@ const api = vi.hoisted(() => ({
   getFoundMask: vi.fn(async (_id: string): Promise<string | null> => null),
   getFoundMarks: vi.fn(async (_id: string): Promise<import('./lib/types').FoundMark[]> => []),
   clearFoundMarks: vi.fn(async (_id: string) => undefined),
+  textDetect: vi.fn(
+    async (_id: string, _sensitivity?: number): Promise<import('./lib/types').TextLines> => ({
+      lines: [],
+      width: 640,
+      height: 480,
+    }),
+  ),
+  cancelTextDetect: vi.fn(async () => undefined),
   setImageSequenceFps: vi.fn(async (_mediaId: string, _fps: number | null) => undefined),
   openUserGuide: vi.fn(async () => undefined),
   useResultAsInput: vi.fn(async (): Promise<string> => 'new-input'),
@@ -1447,6 +1455,8 @@ beforeEach(() => {
   api.takeLaunchIntents.mockResolvedValue([]);
   api.chooseMediaFolder.mockReset().mockResolvedValue(null);
   api.importImageSequence.mockReset().mockResolvedValue(undefined);
+  api.textDetect.mockReset().mockResolvedValue({ lines: [], width: 640, height: 480 });
+  api.cancelTextDetect.mockReset().mockResolvedValue(undefined);
   api.cancelFindMarks.mockReset().mockResolvedValue(undefined);
   api.getFoundMask.mockReset().mockResolvedValue(null);
   api.getFoundMarks.mockReset().mockResolvedValue([]);
@@ -18498,5 +18508,152 @@ describe('Find marks', () => {
     const alert = await within(popover()).findByRole('alert');
     expect(alert.textContent).toBe('Marks can be changed when the queue is done.');
     expect(within(popover()).getByRole('button', { name: 'Find marks' })).toBeTruthy();
+  });
+});
+
+describe('Text lines and sensitivity', () => {
+  const twoLines = (width = 640, height = 480) => ({
+    lines: [
+      [40, 60, 240, 60, 240, 100, 40, 100],
+      [40, 140, 200, 140, 200, 180, 40, 180],
+    ],
+    width,
+    height,
+  });
+
+  function textSnapshot(extraMedia: MediaItem[] = []): AppSnapshot {
+    const media = extraMedia.length > 0 ? extraMedia : [image('photo', true)];
+    const snapshot = readySnapshot(media);
+    snapshot.engine!.features.push('image_text', 'text_mask', 'text_detect');
+    Object.assign(snapshot.settings, {
+      task: 'upscale',
+      quality: 'quick',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 2,
+      step_stages: [{ step: 'text' }],
+    });
+    return snapshot;
+  }
+
+  const toolbar = () => screen.queryByRole('toolbar', { name: 'Text' });
+  const textValue = () => document.querySelector<HTMLButtonElement>('[data-paints="text"]');
+
+  async function mountForPaint(snapshot: AppSnapshot) {
+    const user = await mountWith(snapshot);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      width: 800,
+      height: 600,
+      top: 0,
+      left: 0,
+      right: 800,
+      bottom: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const picture = await waitFor(() => {
+      const element = document.querySelector<HTMLImageElement>('.source-image');
+      expect(element).toBeTruthy();
+      return element!;
+    });
+    Object.defineProperty(picture, 'naturalWidth', { value: 640, configurable: true });
+    Object.defineProperty(picture, 'naturalHeight', { value: 480, configurable: true });
+    await fireEvent.load(picture);
+    return user;
+  }
+
+  it('checks the open photo once, draws outlines, and reuses the kept answer on re-entry', async () => {
+    api.textDetect.mockResolvedValue(twoLines());
+    const user = await mountForPaint(textSnapshot());
+    expect(textValue()?.textContent?.trim()).toBe('Check…');
+    await user.click(textValue()!);
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    await waitFor(() => expect(api.textDetect).toHaveBeenCalledWith('photo', 0.5));
+    await waitFor(() => expect(screen.getByRole('button', { name: /2 lines/ })).toBeTruthy());
+    expect(document.querySelectorAll('.text-line-outline')).toHaveLength(2);
+
+    await user.click(within(toolbar()!).getByRole('button', { name: 'Done' }));
+    await waitFor(() => expect(toolbar()).toBeNull());
+    await user.click(textValue()!);
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    expect(api.textDetect).toHaveBeenCalledTimes(1);
+    expect(document.querySelectorAll('.text-line-outline')).toHaveLength(2);
+  });
+
+  it('ignores a late answer from another photo', async () => {
+    let resolveFirst: (value: ReturnType<typeof twoLines>) => void = () => undefined;
+    let resolveSecond: (value: ReturnType<typeof twoLines>) => void = () => undefined;
+    api.textDetect
+      .mockImplementationOnce(() => new Promise((done) => (resolveFirst = done)))
+      .mockImplementationOnce(() => new Promise((done) => (resolveSecond = done)));
+
+    const first = image('first', true);
+    const second = image('second', false);
+    const current = textSnapshot([first, second]);
+    const user = await mountForPaint(current);
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    await user.click(textValue()!);
+    await waitFor(() => expect(api.textDetect).toHaveBeenCalledWith('first', 0.5));
+
+    await user.click(within(toolbar()!).getByRole('button', { name: 'Done' }));
+    await user.click(screen.getByText(second.name).closest('button')!);
+    await waitFor(() => expect(api.selectMedia).toHaveBeenCalledWith('second'));
+    await waitFor(() => expect(textValue()).toBeTruthy());
+    await user.click(textValue()!);
+    await waitFor(() => expect(api.textDetect).toHaveBeenCalledWith('second', 0.5));
+
+    // Late answer from the first photo must not draw on the second.
+    resolveFirst(twoLines());
+    await new Promise((done) => setTimeout(done, 20));
+    expect(document.querySelectorAll('.text-line-outline')).toHaveLength(0);
+
+    resolveSecond({ lines: [twoLines().lines[0]], width: 640, height: 480 });
+    await waitFor(() => expect(document.querySelectorAll('.text-line-outline')).toHaveLength(1));
+  });
+
+  it('lets you paint and undo while Finding text… runs, then pick sensitivity without losing strokes', async () => {
+    let resolveSearch: (value: ReturnType<typeof twoLines>) => void = () => undefined;
+    api.textDetect.mockImplementationOnce(() => new Promise((done) => (resolveSearch = done)));
+    const user = await mountForPaint(textSnapshot());
+    await user.click(textValue()!);
+    await waitFor(() => expect(toolbar()).toBeTruthy());
+    expect(screen.getByRole('status').textContent).toContain('Finding text…');
+
+    await user.click(within(toolbar()!).getByRole('radio', { name: 'Not text' }));
+    const canvas = screen.getByRole('application', { name: 'Media comparison canvas' });
+    // Two strokes, then Undo leaves one stroke while the search is still pending.
+    await fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 400, clientY: 300 });
+    await fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 440, clientY: 300 });
+    await fireEvent.pointerUp(canvas, { pointerId: 1, clientX: 440, clientY: 300 });
+    await fireEvent.pointerDown(canvas, { pointerId: 2, button: 0, clientX: 400, clientY: 340 });
+    await fireEvent.pointerMove(canvas, { pointerId: 2, clientX: 440, clientY: 340 });
+    await fireEvent.pointerUp(canvas, { pointerId: 2, clientX: 440, clientY: 340 });
+    await user.click(within(toolbar()!).getByRole('button', { name: 'Undo' }));
+    expect(api.getStepStrokes).toHaveBeenCalled();
+
+    resolveSearch(twoLines());
+    await waitFor(() => expect(screen.getByRole('button', { name: /2 lines/ })).toBeTruthy());
+
+    // Changing sensitivity writes text_sensitivity into step_stages and searches again, keeping strokes.
+    api.textDetect.mockResolvedValueOnce({
+      lines: [...twoLines().lines, [40, 200, 180, 200, 180, 240, 40, 240]],
+      width: 640,
+      height: 480,
+    });
+    const savedStages = () => (api.saveSettings.mock.calls.at(-1)?.[0] as UiSettings).step_stages;
+    await user.click(screen.getByRole('button', { name: /2 lines/ }));
+    await user.click(screen.getByRole('radio', { name: 'Thorough' }));
+    await waitFor(() => expect(api.textDetect).toHaveBeenLastCalledWith('photo', 0.75));
+    expect(savedStages()).toEqual([{ step: 'text', params: { text_sensitivity: 0.75 } }]);
+    await waitFor(() => expect(screen.getByRole('button', { name: /3 lines/ })).toBeTruthy());
+    expect(document.querySelectorAll('.exclude-tint')).toHaveLength(1);
+
+    // Back to Normal omits text_sensitivity from step_stages.
+    await user.click(screen.getByRole('radio', { name: 'Normal' }));
+    expect(savedStages()).toEqual([{ step: 'text' }]);
+    await waitFor(() => expect(document.querySelectorAll('.text-line-outline')).toHaveLength(2));
   });
 });

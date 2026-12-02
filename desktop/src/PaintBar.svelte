@@ -6,8 +6,10 @@
    */
   import { onMount } from 'svelte';
   import HelpTip from './HelpTip.svelte';
+  import { brushModes, type BrushModeOption, type RepairStroke } from './lib/maskPaint';
 
-  export let mode: 'paint' | 'erase';
+  export let mode: RepairStroke['mode'];
+  export let modes: readonly BrushModeOption[] = brushModes({ kind: 'repair' });
   /** Brush width in source pixels. */
   export let size: number;
   export let limits: { min: number; max: number };
@@ -15,7 +17,7 @@
   export let canClear = false;
   /** The Mac names ⌘ in the Undo title; other systems Ctrl. */
   export let mac = false;
-  export let onMode: (mode: 'paint' | 'erase') => void;
+  export let onMode: (mode: RepairStroke['mode']) => void;
   export let onSize: (size: number) => void;
   export let onUndo: () => void;
   export let onClear: () => void;
@@ -34,12 +36,22 @@
   onMount(() => paintButton?.focus());
 
   function modeKey(event: KeyboardEvent): void {
-    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
+    const step =
+      event.key === 'ArrowRight' || event.key === 'ArrowDown'
+        ? 1
+        : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+          ? -1
+          : 0;
+    if (!step) return;
     event.preventDefault();
-    const next = mode === 'paint' ? 'erase' : 'paint';
-    onMode(next);
+    const at = Math.max(
+      0,
+      modes.findIndex((option) => option.mode === mode),
+    );
+    const next = modes[(at + step + modes.length) % modes.length];
+    onMode(next.mode);
     const group = (event.currentTarget as HTMLElement).closest('[role="radiogroup"]');
-    group?.querySelector<HTMLButtonElement>(`[data-mode="${next}"]`)?.focus();
+    group?.querySelector<HTMLButtonElement>(`[data-mode="${next.mode}"]`)?.focus();
   }
 </script>
 
@@ -52,27 +64,32 @@
   on:wheel|stopPropagation
 >
   <div class="seg-inline paint-mode" role="radiogroup" aria-label="Brush">
-    <button
-      bind:this={paintButton}
-      type="button"
-      role="radio"
-      data-mode="paint"
-      aria-checked={mode === 'paint'}
-      class:active={mode === 'paint'}
-      title="Paint over a mark · B"
-      on:keydown={modeKey}
-      on:click={() => onMode('paint')}>Paint</button
-    >
-    <button
-      type="button"
-      role="radio"
-      data-mode="erase"
-      aria-checked={mode === 'erase'}
-      class:active={mode === 'erase'}
-      title="Take paint away · E"
-      on:keydown={modeKey}
-      on:click={() => onMode('erase')}>Erase</button
-    >
+    {#each modes as option, index (option.mode)}
+      {#if index === 0}
+        <button
+          bind:this={paintButton}
+          type="button"
+          role="radio"
+          data-mode={option.mode}
+          aria-checked={mode === option.mode}
+          class:active={mode === option.mode}
+          title={option.title}
+          on:keydown={modeKey}
+          on:click={() => onMode(option.mode)}>{option.label}</button
+        >
+      {:else}
+        <button
+          type="button"
+          role="radio"
+          data-mode={option.mode}
+          aria-checked={mode === option.mode}
+          class:active={mode === option.mode}
+          title={option.title}
+          on:keydown={modeKey}
+          on:click={() => onMode(option.mode)}>{option.label}</button
+        >
+      {/if}
+    {/each}
   </div>
   <span class="paint-size">
     <input
@@ -110,12 +127,14 @@
       on:click={onInvert}>Invert</button
     >
   {/if}
-  <slot />
-  <HelpTip label={name} text={tip} />
-  <button
-    type="button"
-    class="button primary compact paint-done"
-    title="Finish painting · Esc"
-    on:click={onDone}>Done</button
-  >
+  <span class="paint-slot"><slot /></span>
+  <span class="paint-tail">
+    <HelpTip label={name} text={tip} />
+    <button
+      type="button"
+      class="button primary compact paint-done"
+      title="Finish painting · Esc"
+      on:click={onDone}>Done</button
+    >
+  </span>
 </div>

@@ -5,7 +5,8 @@
    * sharp; a tinted rectangle shows through a mask made of them. The brush ring stays in screen
    * space so it keeps its line width at every zoom.
    */
-  import { addPoint, roomFor, strokePath, type RepairStroke } from './lib/maskPaint';
+  import { addPoint, roomFor, strokeMode, strokePath, type RepairStroke } from './lib/maskPaint';
+  import { linePath } from './lib/textLines';
   import type { Point, Size } from './lib/viewport';
 
   /** The photo's size in source pixels, as the host draws the mask. */
@@ -20,7 +21,8 @@
   export let strokes: readonly RepairStroke[] = [];
   /** Brush width in source pixels. */
   export let size: number;
-  export let mode: 'paint' | 'erase' = 'paint';
+  export let mode: RepairStroke['mode'] = 'paint';
+  export let allowExclude = false;
   /** `M` is held: the paint hides. */
   export let hidden = false;
   /** Where the ring is, in canvas pixels; null hides it (the pointer is elsewhere, or Space is held). */
@@ -28,19 +30,26 @@
   export let onStroke: (stroke: RepairStroke) => void;
   /** The marks the engine found, as a PNG data URL the photo's size (white where a mark is). */
   export let found = '';
+  /** Found lines of text (`[[x0, y0, ...], ...]`), drawn as closed outlines. */
+  export let textLines: readonly number[][] = [];
 
   // Under this width on screen the ring becomes a crosshair.
   const RING_MIN = 6;
   let current: RepairStroke | null = null;
   const maskId = `mask-paint-${Math.random().toString(36).slice(2)}`;
+  const excludeId = `${maskId}-exclude`;
+  const hatchId = `${maskId}-hatch`;
   const foundId = `${maskId}-found`;
   const darkId = `${maskId}-dark`;
   const lightId = `${maskId}-light`;
 
   $: image = { width: Math.max(1, media.width), height: Math.max(1, media.height) };
-  $: screenScale = (stage.width / image.width) * zoom;
+  $: screenScale = Math.max(0.01, (stage.width / image.width) * zoom);
   $: ringWidth = size * screenScale;
+  $: hatchStep = 8 / screenScale;
+  $: hatchStroke = 1.8 / screenScale;
   $: shown = current ? [...strokes, current] : strokes;
+  $: hasExclude = shown.some((stroke) => stroke.mode === 'exclude');
   // An erase stroke takes found marks off at once; paint strokes draw their own tint.
   $: erased = shown.filter((stroke) => stroke.mode === 'erase');
   // The halo is drawn whenever the found layer is.
@@ -59,11 +68,11 @@
     };
   }
 
-  /** A press starts a stroke; Alt held makes it an erase stroke. */
+  /** A press starts a stroke; Alt held erases (or swaps Text ↔ Not text when exclude is allowed). */
   export function begin(event: PointerEvent): void {
     const point = toSource(event);
     current = addPoint(
-      { mode: event.altKey ? 'erase' : mode, size, points: [] },
+      { mode: strokeMode(mode, event.altKey, allowExclude), size, points: [] },
       point.x,
       point.y,
       image,
@@ -110,6 +119,44 @@
         />
       {/each}
     </mask>
+    {#if hasExclude}
+      <mask id={excludeId}>
+        {#each shown as stroke, index (index)}
+          <path
+            d={strokePath(stroke)}
+            fill="none"
+            stroke={stroke.mode === 'exclude' ? 'white' : 'black'}
+            stroke-width={stroke.size}
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        {/each}
+      </mask>
+      <pattern
+        id={hatchId}
+        patternUnits="userSpaceOnUse"
+        width={hatchStep}
+        height={hatchStep}
+        patternTransform="rotate(45)"
+      >
+        <line
+          class="exclude-hatch-edge"
+          x1={hatchStep / 2}
+          y1="0"
+          x2={hatchStep / 2}
+          y2={hatchStep}
+          stroke-width={hatchStroke * 1.7}
+        />
+        <line
+          class="exclude-hatch"
+          x1={hatchStep / 2}
+          y1="0"
+          x2={hatchStep / 2}
+          y2={hatchStep}
+          stroke-width={hatchStroke}
+        />
+      </pattern>
+    {/if}
     {#if found}
       <mask id={foundId} class="found-mask">
         <image
@@ -183,7 +230,23 @@
       </g>
     {/if}
   {/if}
+  {#if hasExclude}
+    <rect
+      class="exclude-tint"
+      width={image.width}
+      height={image.height}
+      fill={`url(#${hatchId})`}
+      mask={`url(#${excludeId})`}
+    />
+  {/if}
   <rect class="mask-tint" width={image.width} height={image.height} mask={`url(#${maskId})`} />
+  {#if textLines.length > 0}
+    <g class="text-outlines">
+      {#each textLines as corners, index (index)}
+        <path class="text-line-outline" d={linePath(corners)} vector-effect="non-scaling-stroke" />
+      {/each}
+    </g>
+  {/if}
 </svg>
 {#if ring}
   {#if ringWidth < RING_MIN}

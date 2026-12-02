@@ -521,3 +521,29 @@ def test_text_then_a_finish_step_at_a_smaller_output_scale(tmp_path) -> None:
     assert out.shape[:2] == (HEIGHT, WIDTH)
     assert np.all(out[25:35, 30:110] == 10)  # inside the bar: the photo's own level
     assert abs(float(out[105:, 80:].mean()) - 149) <= 1  # flat grey, within one level of the model
+
+
+def test_an_edit_mask_of_all_128_leaves_the_jobs_detection_alone(tmp_path) -> None:
+    """The host draws unpainted pixels as 128 in an 8-bit grey PNG; that must read as leave
+    alone (windows and job output match running without an edit mask)."""
+    source = _write(tmp_path, "in.png", _photo())
+    neutral = np.full((HEIGHT, WIDTH), 128, dtype=np.uint8)
+    mask_path = _write(tmp_path, "neutral.png", neutral)
+    auto_only, _ = _run(tmp_path, source, [_stage()], name="auto")
+    with_128, _ = _run(tmp_path, source, [{**_stage(), "mask_path": str(mask_path)}], name="m128")
+    assert np.array_equal(_read(with_128), _read(auto_only))
+
+    # On a photo with no detected text, all 128 does not create any window (below MASK_FLOOR).
+    blank = _write(tmp_path, "blank.png", np.full((HEIGHT, WIDTH, 3), 200, dtype=np.uint8))
+    blank_128, _ = _run(
+        tmp_path, blank, [{**_stage(), "mask_path": str(mask_path)}], name="blank128"
+    )
+    assert np.all(_read(blank_128) == 199)
+    # Also confirm merge_edit + plan_windows directly for 128/255.
+    edit = np.full((HEIGHT, WIDTH), 128.0 / 255.0, dtype=np.float32)
+    auto = text_recovery.boxes_mask(
+        text_recovery.detect_text(DarkIsText(), _photo()), HEIGHT, WIDTH, grow=2
+    )
+    assert text_recovery.plan_windows(text_recovery.merge_edit(auto, edit)) == (
+        text_recovery.plan_windows(auto)
+    )

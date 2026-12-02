@@ -1685,6 +1685,17 @@ input:focus-visible {
 .mask-paint .mask-tint {
   fill: var(--mask-tint);
 }
+.mask-paint .exclude-hatch-edge {
+  stroke: var(--found-halo-light);
+}
+.mask-paint .exclude-hatch {
+  stroke: var(--found-halo-dark);
+}
+.mask-paint .text-line-outline {
+  fill: none;
+  stroke: var(--warning);
+  stroke-width: 1.5;
+}
 /* Found marks: the warning colour at the paint's strength with a two-tone halo (paint is a flat
    fill without one), so the two layers differ by shape and not only by colour. */
 .mask-paint .found-tint {
@@ -1745,6 +1756,13 @@ input:focus-visible {
 .paint-bar .paint-mode {
   min-width: 128px;
 }
+.paint-bar .paint-mode:has(button:nth-child(3)) {
+  grid-template-columns: repeat(3, auto);
+}
+.paint-bar .paint-mode:has(button:nth-child(3)) button {
+  padding: 0 8px;
+  white-space: nowrap;
+}
 .paint-bar .paint-mode button {
   min-height: 26px;
 }
@@ -1766,6 +1784,34 @@ input:focus-visible {
   min-height: 28px;
   padding-top: 0;
   padding-bottom: 0;
+}
+.paint-bar .paint-slot,
+.paint-bar .paint-tail {
+  display: contents;
+}
+.text-find-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--secondary);
+  white-space: nowrap;
+}
+@media (max-width: 1180px) {
+  .paint-bar:has(.text-find-status) .paint-tail {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px 10px;
+    order: 1;
+    margin-left: auto;
+  }
+  .paint-bar:has(.text-find-status) .paint-slot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    order: 2;
+    flex-basis: 100%;
+    justify-content: center;
+  }
 }
 .paint-action {
   min-height: 26px;

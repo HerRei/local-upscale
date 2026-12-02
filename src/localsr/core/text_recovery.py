@@ -196,6 +196,7 @@ def tile_probability_map(
     overlap: int = TILE_OVERLAP,
     mean: np.ndarray = _MEAN,
     std: np.ndarray = _STD,
+    check_cancelled: Callable[[], None] = lambda: None,
 ) -> np.ndarray:
     """The text probability of a large photo read at its own resolution (float32, height x
     width): overlapping tiles, each pixel keeping the largest of its values, so that a line
@@ -204,6 +205,7 @@ def tile_probability_map(
     prob = np.zeros((height, width), dtype=np.float32)
     for top in _tile_starts(height, tile, overlap):
         for left in _tile_starts(width, tile, overlap):
+            check_cancelled()
             crop = np.ascontiguousarray(rgb[top : top + tile, left : left + tile])
             part = probability_map(
                 session, crop, long_side=tile, min_short_side=0, mean=mean, std=std
@@ -331,6 +333,7 @@ def detect_text(
     box_threshold: float = BOX_THRESHOLD,
     unclip_ratio: float = UNCLIP_RATIO,
     tile_above: int | None = TILE_ABOVE,
+    check_cancelled: Callable[[], None] = lambda: None,
 ) -> list[TextBox]:
     """The lines of text in ``rgb`` (uint8, height x width x 3), in the photo's pixels. A photo
     with a side above ``tile_above`` (None: never) is read a second time at its own resolution,
@@ -341,11 +344,15 @@ def detect_text(
         "box_threshold": box_threshold,
         "unclip_ratio": unclip_ratio,
     }
+    check_cancelled()
     prob = probability_map(session, rgb, long_side=long_side, min_short_side=min_short_side)
     boxes = boxes_from_probability(prob, **post) if prob.shape == (height, width) else []
     del prob
     if tile_above is not None and max(height, width) > tile_above:
-        tiled = boxes_from_probability(tile_probability_map(session, rgb), **post)
+        check_cancelled()
+        tiled = boxes_from_probability(
+            tile_probability_map(session, rgb, check_cancelled=check_cancelled), **post
+        )
         boxes += _not_yet_covered(_small_lines(tiled), boxes, height, width)
     return boxes
 

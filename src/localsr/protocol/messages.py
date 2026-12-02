@@ -876,6 +876,40 @@ class DustFindFailed:
 
 
 @dataclass
+class TextDetectRequest:
+    """Asks the engine to find the lines of text in one photo (engine feature text_detect)."""
+
+    request_id: int
+    image_path: str
+    sensitivity: float
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "text_detect_request", "data": asdict(self)})
+
+
+@dataclass
+class TextDetected:
+    """The answer to a `text_detect_request`: photo size and line corners, top to bottom."""
+
+    request_id: int
+    width: int
+    height: int
+    lines: list[list[float]]
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "text_detected", "data": asdict(self)})
+
+
+@dataclass
+class TextDetectFailed:
+    request_id: int
+    error_message: str
+
+    def to_json(self) -> str:
+        return json.dumps({"type": "text_detect_failed", "data": asdict(self)})
+
+
+@dataclass
 class RegionRequest:
     image_path: str
     slot: str

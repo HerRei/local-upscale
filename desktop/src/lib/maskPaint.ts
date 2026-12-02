@@ -1,19 +1,20 @@
 import { STEPS, type StepDefinition } from './steps';
 import type { Size } from './viewport';
 
-/** One stroke of Dust & scratches, as the host keeps it (`repair_mask.rs`). */
+/** One stroke of Dust & scratches, Remove objects, Text, or a step's area, as the host keeps it (`repair_mask.rs`). */
 export interface RepairStroke {
-  mode: 'paint' | 'erase';
+  mode: 'paint' | 'exclude' | 'erase';
   /** Brush width in source pixels, 1 to 1024. */
   size: number;
   /** x0, y0, x1, y1, … in source pixels with one decimal; two numbers are a dot. */
   points: number[];
 }
 
-/** What is painted: Dust & scratches, Remove objects, or the area a step works on. */
+/** What is painted: Dust & scratches, Remove objects, Text, or the area a step works on. */
 export type PaintTarget =
   | { kind: 'repair' }
   | { kind: 'remove' }
+  | { kind: 'text' }
   /** `step` is the step's id; `label` the row's name. */
   | { kind: 'area'; step: string; label: string };
 
@@ -41,16 +42,58 @@ export function targetStep(target: PaintTarget): string {
   return target.kind === 'area' ? target.step : target.kind;
 }
 
-/** The bar's accessible name: `Dust & scratches`, `Remove objects`, `Noise: area`. */
+/** The bar's accessible name: `Dust & scratches`, `Remove objects`, `Text`, `Noise: area`. */
 export function targetName(target: PaintTarget): string {
   switch (target.kind) {
     case 'repair':
       return 'Dust & scratches';
     case 'remove':
       return 'Remove objects';
+    case 'text':
+      return 'Text';
     case 'area':
       return `${target.label}: area`;
   }
+}
+
+export interface BrushModeOption {
+  mode: RepairStroke['mode'];
+  label: string;
+  title: string;
+}
+
+/** The brush mode segments for a paint target. */
+export function brushModes(target: PaintTarget, mac = false): readonly BrushModeOption[] {
+  if (target.kind === 'text') {
+    const alt = mac ? 'Option' : 'Alt';
+    return [
+      { mode: 'paint', label: 'Text', title: 'Mark lettering that was missed (B)' },
+      {
+        mode: 'exclude',
+        label: 'Not text',
+        title: `Mark a place that is no lettering (hold ${alt} while painting)`,
+      },
+      { mode: 'erase', label: 'Erase', title: 'Take your paint off again (E)' },
+    ];
+  }
+  return [
+    { mode: 'paint', label: 'Paint', title: 'Paint over a mark · B' },
+    { mode: 'erase', label: 'Erase', title: 'Take paint away · E' },
+  ];
+}
+
+/**
+ * The stroke mode when a stroke begins with `pressed` selected and `alt` held. For Text, Alt
+ * swaps `paint` ↔ `exclude` and leaves `erase` alone; for other targets, Alt erases.
+ */
+export function strokeMode(
+  pressed: RepairStroke['mode'],
+  alt: boolean,
+  allowExclude = true,
+): RepairStroke['mode'] {
+  if (!allowExclude) return alt ? 'erase' : pressed;
+  if (!alt || pressed === 'erase') return pressed;
+  return pressed === 'paint' ? 'exclude' : 'paint';
 }
 
 /** The key one photo's paint for one target is kept under in the window. */
@@ -77,6 +120,12 @@ export function removeTip(missingSize: string): string {
 /** The `?` of the bar while the area of a step is painted. */
 export function areaTip(label: string): string {
   return `Paint where ${label} should work. Everywhere else the photo stays as it was before this step, and the edge of the paint is soft. Each photo keeps its own area; a photo without paint gets the step everywhere. B paints, E erases, [ and ] change the brush, and holding M hides the paint.`;
+}
+
+/** The `?` of the bar for Text. */
+export function textTip(mac: boolean, stops = false): string {
+  const alt = mac ? 'Option' : 'Alt';
+  return `The outlined lines are the text LocalSR finds on this photo. When you start, each one is made again from the photo instead of being redrawn by the upscaler. Paint Text over lettering that was missed. Paint Not text over an outline that is no lettering, such as a fence or a pattern. Erase takes your paint off again, and your paint always wins over what is found. The lines are found again when the job runs, after the fixes, so an outline can sit a little differently. B paints Text, holding ${alt} paints Not text, E erases, [ and ] change the brush, and holding M hides the paint and the outlines. Each photo keeps its own paint.${stops ? ' Careful, Normal and Thorough set how readily lettering is found, for every photo.' : ''}`;
 }
 
 /** What the rows need to show the area line: the host offers it, a photo is open, its stroke counts. */
@@ -147,9 +196,22 @@ export function strokePath(stroke: RepairStroke): string {
   return `M${pairs[0]} L${pairs.slice(1).join(' ')}`;
 }
 
+/** The initial brush size when painting opens for a target on an image. */
+export function defaultBrushSize(target: PaintTarget, image: Size): number {
+  const limits = brushLimits(image);
+  return target.kind === 'text' ? Math.min(limits.max, limits.first * 4) : limits.first;
+}
+
 /** The marks the photo has: its paint strokes, as the host counts them. */
 export function paintMarks(strokes: readonly RepairStroke[]): number {
   return strokes.filter((stroke) => stroke.mode === 'paint').length;
+}
+
+/** Stroke count for a step (`text` counts both `paint` and `exclude`). */
+export function stepMarks(step: string, strokes: readonly RepairStroke[]): number {
+  return step === 'text'
+    ? strokes.filter((stroke) => stroke.mode === 'paint' || stroke.mode === 'exclude').length
+    : paintMarks(strokes);
 }
 
 /** Another stroke still fits the host's limits. */

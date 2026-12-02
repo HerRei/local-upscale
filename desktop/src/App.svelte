@@ -130,6 +130,17 @@
     searchOf,
     startSearch,
   } from './lib/foundMarks';
+  import { TEXT_DETECT_FEATURE, TEXT_MASK_FEATURE, TEXT_STEP } from './lib/finishRows';
+  import {
+    answerTextSearch,
+    DEFAULT_TEXT_SENSITIVITY,
+    emptyTextLines,
+    failTextSearch,
+    keptTextLines,
+    startTextSearch,
+    textSearchState,
+    textSensitivityOf,
+  } from './lib/textLines';
   import {
     fillBlock,
     paintedSteps,
@@ -140,8 +151,8 @@
     type RemoveMethod,
   } from './lib/fixRows';
   import {
-    brushLimits,
     commit,
+    defaultBrushSize,
     emptyHistory,
     paintKey,
     targetStep,
@@ -5113,6 +5124,7 @@
   let paintingId = '';
   let paintHistories: Record<string, PaintHistory> = {};
   let paintBrush = 0;
+  let paintBrushes: Record<string, number> = {};
   const paintSaves = new Map<string, ReturnType<typeof setTimeout>>();
   $: repairTicked = (settings.step_stages ?? []).some(
     (selection) => selection.step === REPAIR_STEP,
@@ -5149,6 +5161,13 @@
     photos: photosInQueue.length,
     open: repairFacts.open,
   } as MediaFacts;
+  let textFacts: MediaFacts;
+  $: textFacts = {
+    marks: selectedImage?.step_areas?.text ?? 0,
+    marked: photosInQueue.filter((media) => (media.step_areas?.text ?? 0) > 0).length,
+    photos: photosInQueue.length,
+    open: repairFacts.open,
+  };
   $: removeEntry = (settings.step_stages ?? []).find((selection) => selection.step === REMOVE_STEP);
   $: removeMethod = removeMethodOf(removeEntry);
   $: removeGan = removeFillModel(snapshot.catalog.models, snapshot.engine?.features ?? []);
@@ -5183,11 +5202,16 @@
     const photo = selectedImage;
     if (!photo || settingsLocked || !repairFacts.open) return;
     if (paintTarget && targetStep(paintTarget) !== targetStep(target)) await endPainting(false);
-    if (!paintBrush) paintBrush = brushLimits(photo).first;
+    const step = targetStep(target);
+    if (!paintBrushes[step]) {
+      paintBrushes = { ...paintBrushes, [step]: defaultBrushSize(target, photo) };
+    }
+    paintBrush = paintBrushes[step];
     paintingId = photo.id;
     paintTarget = target;
     page = 'preview';
     await loadPaint(target, photo.id);
+    if (target.kind === 'text') void ensureTextLines(photo.id, textSensitivity);
   }
 
   async function paintRepair(): Promise<void> {
@@ -5196,6 +5220,10 @@
 
   async function paintRemove(): Promise<void> {
     await paint({ kind: 'remove' });
+  }
+
+  async function paintText(): Promise<void> {
+    await paint({ kind: 'text' });
   }
 
   async function paintArea(step: string, label: string): Promise<void> {
@@ -5249,6 +5277,7 @@
     }
     paintingId = id;
     if (paintTarget) void loadPaint(paintTarget, id);
+    if (paintTarget?.kind === 'text') void ensureTextLines(id, textSensitivity);
   }
 
   function paintChanged(history: PaintHistory): void {
@@ -5275,6 +5304,51 @@
   const heldSaves = new Set<string>();
   $: findOffered = Boolean(snapshot.engine?.features.includes('dust_find'));
   $: openSearch = selectedImage ? searchOf(searches, selectedImage.id) : searchOf(searches, '');
+
+  // Found lines of text (`text_detect`): kept in memory per photo and sensitivity for the session.
+  let textLines = emptyTextLines();
+  $: textEntry = (settings.step_stages ?? []).find((selection) => selection.step === TEXT_STEP);
+  $: textSensitivity = textSensitivityOf(textEntry);
+  $: textOffered = Boolean(
+    snapshot.engine?.features.includes(TEXT_MASK_FEATURE) &&
+    snapshot.engine?.features.includes(TEXT_DETECT_FEATURE),
+  );
+  $: openTextSearch = selectedImage
+    ? textSearchState(textLines, selectedImage.id, textSensitivity)
+    : ({ status: 'idle' } as const);
+  $: openTextLines = openTextSearch.status === 'found' ? openTextSearch.result.lines : [];
+
+  async function ensureTextLines(id: string, sensitivity: number, force = false): Promise<void> {
+    if (!id || !textOffered) return;
+    if (!force && keptTextLines(textLines, id, sensitivity)) return;
+    if (textSearchState(textLines, id, sensitivity).status === 'searching') return;
+    textLines = startTextSearch(textLines, id, sensitivity);
+    try {
+      const answer = await api.textDetect(id, sensitivity);
+      textLines = answerTextSearch(textLines, id, sensitivity, answer);
+    } catch (error) {
+      textLines = failTextSearch(textLines, id, sensitivity, String(error));
+    }
+  }
+
+  function setTextSensitivity(value: number): void {
+    const entry = textEntry ?? { step: TEXT_STEP };
+    const params = { ...entry.params };
+    if (Math.abs(value - DEFAULT_TEXT_SENSITIVITY) <= 0.005) {
+      delete params.text_sensitivity;
+    } else {
+      params.text_sensitivity = value;
+    }
+    updateSettings({
+      step_stages: withStepStage(settings.step_stages, TEXT_STEP, {
+        step: TEXT_STEP,
+        ...(Object.keys(params).length > 0 ? { params } : {}),
+      }),
+    });
+    if (paintTarget?.kind === 'text' && selectedImage) {
+      void ensureTextLines(selectedImage.id, value);
+    }
+  }
 
   async function findMarksOpen(): Promise<void> {
     const photo = selectedImage;
@@ -6576,6 +6650,7 @@
     setSequenceRate: (mediaId, fps) => void setSequenceRate(mediaId, fps),
     paintRepair: () => void paintRepair(),
     paintRemove: () => void paintRemove(),
+    paintText: () => void paintText(),
     paintArea: (step, label) => void paintArea(step, label),
     clearArea: (step) => void clearArea(step),
     setSize,
@@ -6680,6 +6755,7 @@
     costCount: settings.task === 'edit' ? queueSelection.length : 0,
     repairFacts,
     removeFacts,
+    textFacts,
     areaFacts,
   };
 </script>
@@ -6866,7 +6942,10 @@
           paintHistory={openPaint}
           paintSize={paintBrush}
           onPaint={paintChanged}
-          onPaintSize={(size) => (paintBrush = size)}
+          onPaintSize={(size) => {
+            paintBrush = size;
+            if (paintTarget) paintBrushes = { ...paintBrushes, [targetStep(paintTarget)]: size };
+          }}
           onPaintDone={() => void endPainting(true)}
           {findOffered}
           found={foundMask}
@@ -6881,6 +6960,14 @@
           onFind={() => void findMarksOpen()}
           onStopFind={() => void stopFind()}
           onClearFound={() => void clearFound()}
+          textLines={openTextLines}
+          textFindStatus={openTextSearch.status}
+          textFindMessage={openTextSearch.status === 'failed' ? openTextSearch.message : ''}
+          {textSensitivity}
+          onTextSensitivity={setTextSensitivity}
+          onRetryTextFind={() => {
+            if (selectedImage) void ensureTextLines(selectedImage.id, textSensitivity, true);
+          }}
           {removeMethod}
           removeBlocked={removeFillBlocked}
           onRemoveMethod={chooseRemoveMethod}

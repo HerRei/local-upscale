@@ -2,23 +2,28 @@ import { describe, expect, it } from 'vitest';
 import {
   addPoint,
   areaTip,
-  inverted,
   brushLimits,
+  brushModes,
   commit,
+  defaultBrushSize,
   emptyHistory,
+  inverted,
   MAX_NUMBERS,
   MAX_STROKES,
   paintKey,
   paintMarks,
+  redo,
   removeTip,
   repairTip,
-  targetName,
-  targetStep,
-  redo,
   roomFor,
   stepBrush,
+  stepMarks,
+  strokeMode,
   strokePath,
   takesArea,
+  targetName,
+  targetStep,
+  textTip,
   undo,
   type PaintTarget,
   type RepairStroke,
@@ -259,5 +264,34 @@ describe('the area of a step', () => {
     expect(areaTip('Noise')).toBe(
       'Paint where Noise should work. Everywhere else the photo stays as it was before this step, and the edge of the paint is soft. Each photo keeps its own area; a photo without paint gets the step everywhere. B paints, E erases, [ and ] change the brush, and holding M hides the paint.',
     );
+  });
+
+  it('the text target reads and writes strokes under text, with Text/Not text/Erase and Alt', () => {
+    const textTarget: PaintTarget = { kind: 'text' };
+    expect(targetStep(textTarget)).toBe('text');
+    expect(targetName(textTarget)).toBe('Text');
+    expect(paintKey(textTarget, 'a')).not.toBe(paintKey({ kind: 'repair' }, 'a'));
+    expect(defaultBrushSize(textTarget, big)).toBe(96);
+    expect(defaultBrushSize(textTarget, { width: 400, height: 30_000 })).toBe(256);
+    expect(stepMarks('text', [stroke('paint'), stroke('exclude'), stroke('erase')])).toBe(2);
+
+    expect(brushModes(textTarget, false).map((m) => m.label)).toEqual([
+      'Text',
+      'Not text',
+      'Erase',
+    ]);
+    expect(brushModes(textTarget, true)[1].title).toContain('Option');
+    expect(brushModes({ kind: 'repair' }).map((m) => m.label)).toEqual(['Paint', 'Erase']);
+
+    expect(strokeMode('paint', false)).toBe('paint');
+    expect(strokeMode('paint', true)).toBe('exclude');
+    expect(strokeMode('exclude', true)).toBe('paint');
+    expect(strokeMode('erase', true)).toBe('erase');
+    expect(strokeMode('paint', true, false)).toBe('erase');
+
+    expect(textTip(false, false)).toContain('holding Alt paints Not text');
+    expect(textTip(false, false)).not.toContain('Careful, Normal and Thorough');
+    expect(textTip(true, true)).toContain('holding Option paints Not text');
+    expect(textTip(true, true)).toContain('Careful, Normal and Thorough');
   });
 });

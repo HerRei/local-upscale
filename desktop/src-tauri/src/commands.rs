@@ -899,7 +899,7 @@ pub(crate) fn set_step_strokes_checked(
     if !crate::repair_mask::keeps_paint(step) {
         return Err(AppError::Validation(format!("{step} keeps no paint")));
     }
-    crate::repair_mask::validate_strokes(strokes).map_err(AppError::Validation)?;
+    crate::repair_mask::validate_strokes_for_step(step, strokes).map_err(AppError::Validation)?;
     // Start reads every step's paint under this lock; a save in between would give a job
     // marks that never existed together.
     let _scheduler = lock(&state.scheduler)?;
@@ -926,7 +926,7 @@ pub(crate) fn set_step_strokes_checked(
         media_id,
         step,
         &json,
-        crate::repair_mask::count_marks(strokes),
+        crate::repair_mask::count_marks_for_step(step, strokes),
     )?;
     Ok(())
 }
@@ -961,9 +961,9 @@ pub(crate) fn step_mask_path(
     if paint.marks == 0 && found_marks == 0 {
         return Ok(None);
     }
-    let area = crate::steps::registry()
-        .step(step)
-        .is_some_and(crate::steps::StepDefinition::takes_area);
+    let step_def = crate::steps::registry().step(step);
+    let area = step_def.is_some_and(crate::steps::StepDefinition::takes_area);
+    let edit_mask = step_def.is_some_and(|definition| definition.mask_edits_detection);
     let root = crate::repair_mask::masks_root(&state.paths.next_root);
     let name = crate::repair_mask::step_mask_file_name(step, media_id, paint.rev);
     let path = root.join(&name);
@@ -976,7 +976,16 @@ pub(crate) fn step_mask_path(
         } else {
             serde_json::from_str(&stored)?
         };
-        if area {
+        if edit_mask {
+            if !crate::repair_mask::write_text_edit_mask(
+                &path,
+                &strokes,
+                media.width,
+                media.height,
+            )? {
+                return Ok(None);
+            }
+        } else if area {
             // The area a step works on, with a soft edge; paint that covers nothing is no area.
             if !crate::repair_mask::write_area_mask(&path, &strokes, media.width, media.height)? {
                 return Ok(None);
@@ -2137,6 +2146,10 @@ fn input_for_photo(
             if let Some(mask) = step_mask_path(state, &media.id, &selection.step, draw)? {
                 selection.mask_path = Some(mask.to_string_lossy().into_owned());
                 painted_area = true;
+            }
+        } else if step.is_some_and(|definition| definition.mask_edits_detection) {
+            if let Some(mask) = step_mask_path(state, &media.id, &selection.step, draw)? {
+                selection.mask_path = Some(mask.to_string_lossy().into_owned());
             }
         }
         kept.push(selection);

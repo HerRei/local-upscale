@@ -52,6 +52,7 @@ mod step_results;
 mod steps;
 mod system_accent;
 mod target_size;
+mod text_detect;
 mod tray;
 mod types;
 mod update_storage;
@@ -390,6 +391,8 @@ fn build_application(initial_intent: LaunchIntent, smoke_test: bool) -> tauri::R
             found_marks::clear_found_marks,
             found_marks::get_found_marks,
             found_marks::get_found_mask,
+            text_detect::text_detect,
+            text_detect::cancel_text_detect,
             commands::clear_results,
             commands::save_settings,
             commands::set_preference,

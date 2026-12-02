@@ -179,6 +179,81 @@ test.describe('screens @visual', () => {
     await shoot(page, 'panel-finish-grain');
   });
 
+  test('the Finish list with Text ticked and Check… shown', async ({ page }) => {
+    await openApp(page, lettered);
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.getByRole('button', { name: /^More \(/ }).click();
+    await page.getByRole('checkbox', { name: 'Text', exact: true }).check();
+    await expect(page.locator('.fix-value[data-paints="text"]')).toHaveText('Check…');
+    await expect(page.locator('.foot-plan')).toContainText('Text');
+    await shoot(page, 'panel-finish-text');
+  });
+
+  test('painting Text in the viewer with outlines, Text paint, and Not text hatch', async ({
+    page,
+  }) => {
+    await openApp(page, {
+      ...lettered,
+      settings: { ...lettered.settings, step_stages: [{ step: 'text' }] },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.fix-value[data-paints="text"]').click();
+    const bar = page.getByRole('toolbar', { name: 'Text' });
+    await expect(bar.getByRole('button', { name: /2 lines/ })).toBeVisible();
+    await expect(page.locator('.text-outlines .text-line-outline')).toHaveCount(2);
+    const stage = (await page.locator('.image-stage').boundingBox())!;
+    await page.mouse.move(stage.x + stage.width * 0.2, stage.y + stage.height * 0.25);
+    await page.mouse.down();
+    await page.mouse.move(stage.x + stage.width * 0.45, stage.y + stage.height * 0.25, {
+      steps: 6,
+    });
+    await page.mouse.up();
+    await bar.getByRole('radio', { name: 'Not text' }).click();
+    await page.mouse.move(stage.x + stage.width * 0.55, stage.y + stage.height * 0.6);
+    await page.mouse.down();
+    await page.mouse.move(stage.x + stage.width * 0.8, stage.y + stage.height * 0.6, { steps: 6 });
+    await page.mouse.up();
+    await expect(page.locator('.mask-paint .exclude-tint')).toBeVisible();
+    await page.mouse.move(0, 0, { steps: 8 });
+    await expect(page.locator('.brush-ring')).toHaveCount(0);
+    await expect(page.locator('.zoom-hud')).not.toHaveClass(/shown/);
+    await shoot(page, 'paint-text');
+  });
+
+  test('painting Text when detection failed with Try again', async ({ page }) => {
+    await openApp(page, {
+      ...lettered,
+      textDetect: { fail: 'The text detector could not be installed.' },
+      settings: { ...lettered.settings, step_stages: [{ step: 'text' }] },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.fix-value[data-paints="text"]').click();
+    const bar = page.getByRole('toolbar', { name: 'Text' });
+    await expect(bar.getByRole('status')).toContainText('Could not find the text.');
+    await page.mouse.move(0, 0, { steps: 8 });
+    await expect(page.locator('.zoom-hud')).not.toHaveClass(/shown/);
+    await shoot(page, 'paint-text-failed');
+  });
+
+  test('Text bar with the sensitivity stops popover open', async ({ page }) => {
+    await openApp(page, {
+      ...lettered,
+      settings: { ...lettered.settings, step_stages: [{ step: 'text' }] },
+    });
+    await showPane(page, 'enhance');
+    await page.getByRole('button', { name: 'Not now' }).click();
+    await page.locator('.fix-value[data-paints="text"]').click();
+    const bar = page.getByRole('toolbar', { name: 'Text' });
+    await bar.getByRole('button', { name: /2 lines/ }).click();
+    await expect(page.getByRole('radiogroup', { name: 'Sensitivity' })).toBeVisible();
+    await page.mouse.move(0, 0, { steps: 8 });
+    await expect(page.locator('.zoom-hud')).not.toHaveClass(/shown/);
+    await shoot(page, 'paint-text-find');
+  });
+
   test('the Custom size popover for a size in pixels, and for a print size', async ({ page }) => {
     await openApp(page, ready);
     await showPane(page, 'enhance');

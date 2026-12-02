@@ -17,6 +17,8 @@ import {
   finishValue,
   sharpenLabel,
   splitFinishRows,
+  textValue,
+  textValueTitle,
   type FinishContext,
 } from './finishRows';
 import type { DeviceInfo } from './types';
@@ -261,5 +263,26 @@ describe("the Faces row's model", () => {
     expect(
       finishBlock({ id: 'faces' }, context({ media: 'video', hdrSource: true, faceHeavy: heavy })),
     ).toBe(heavy);
+  });
+
+  it('Finish tip gains the Text value sentence only with text_mask', () => {
+    expect(finishTip('image', ['text'], false)).not.toContain('Its value shows the lines');
+    expect(finishTip('image', ['text'], true)).toContain(
+      'Its value shows the lines found on the open photo and lets you add or take out text.',
+    );
+  });
+
+  it('textValue and textValueTitle reflect strokes and queue counts', () => {
+    expect(textValue(0)).toBe('Check…');
+    expect(textValue(2)).toBe('Edited');
+    expect(textValueTitle({ marks: 0, marked: 0, photos: 1, open: true })).toBe(
+      'See the text LocalSR finds on this photo, and correct it',
+    );
+    expect(textValueTitle({ marks: 1, marked: 1, photos: 1, open: true })).toBe(
+      'You corrected the text on this photo. Click to change it.',
+    );
+    expect(textValueTitle({ marks: 0, marked: 1, photos: 3, open: true })).toBe(
+      'See the text LocalSR finds on this photo, and correct it. 1 of 3 photos has marks.',
+    );
   });
 });

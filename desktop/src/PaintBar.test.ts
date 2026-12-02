@@ -3,6 +3,7 @@ import { cleanup, render, screen } from '@testing-library/svelte';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import PaintBar from './PaintBar.svelte';
+import { brushModes } from './lib/maskPaint';
 
 afterEach(cleanup);
 
@@ -55,5 +56,20 @@ describe('PaintBar', () => {
     expect((screen.getByRole('button', { name: 'Invert' }) as HTMLButtonElement).disabled).toBe(
       true,
     );
+  });
+
+  it('offers Text, Not text and Erase for text and Paint and Erase for the others', async () => {
+    const user = userEvent.setup();
+    const base = props('Text', 'x');
+    const view = render(PaintBar, { ...base, modes: brushModes({ kind: 'text' }) });
+    for (const label of ['Text', 'Not text', 'Erase']) {
+      expect(screen.getByRole('radio', { name: label })).toBeTruthy();
+    }
+    expect(screen.queryByRole('button', { name: 'Invert' })).toBeNull();
+    await user.click(screen.getByRole('radio', { name: 'Not text' }));
+    expect(base.onMode).toHaveBeenCalledWith('exclude');
+    await view.rerender({ ...base, mode: 'exclude', modes: brushModes({ kind: 'text' }) });
+    await user.keyboard('{ArrowRight}');
+    expect(base.onMode).toHaveBeenCalledWith('erase');
   });
 });

@@ -22,9 +22,15 @@
     grainSizeLabel,
     GRAIN_STEP,
     splitFinishRows,
+    TEXT_DETECT_FEATURE,
+    TEXT_MASK_FEATURE,
+    TEXT_STEP,
+    textValue,
+    textValueTitle,
     type FinishRow,
     type FinishStep,
   } from './lib/finishRows';
+  import type { MediaFacts } from './lib/fixRows';
   import { formatBytes } from './lib/format';
   import { NO_AREAS, takesArea, type AreaFacts } from './lib/maskPaint';
   import { displayName } from './lib/plan';
@@ -59,6 +65,8 @@
   export let areas: AreaFacts = NO_AREAS;
   export let paintArea: EnhancePanelActions['paintArea'] = () => {};
   export let clearArea: EnhancePanelActions['clearArea'] = () => {};
+  export let textFacts: MediaFacts = { marks: 0, marked: 0, photos: 0, open: false };
+  export let paintText: EnhancePanelActions['paintText'] = () => {};
   export let moreOpen = false;
   /** The catalog: Faces is offered when it lists a model of purpose `face_recovery`. */
   export let models: readonly CatalogModel[] = [];
@@ -86,10 +94,22 @@
   $: rows = finishRows(mediaKind, features, storedIds, facesModel ? [FACES_STEP] : []).filter(
     (row) => BUILT.includes(row.id),
   );
+  $: textMaskOffered =
+    mediaKind === 'image' &&
+    features.includes(TEXT_MASK_FEATURE) &&
+    features.includes(TEXT_DETECT_FEATURE);
   $: tip = finishTip(
     mediaKind,
     rows.map((row) => row.id),
+    textMaskOffered,
   );
+
+  function textButtonTitle(facts: MediaFacts, locked: boolean, why: string): string {
+    if (locked) return 'Available when the job finishes.';
+    if (why) return why;
+    if (!facts.open) return 'Open a photo first.';
+    return textValueTitle(facts);
+  }
 
   function entryOf(row: FinishRow): StepStageSelection | undefined {
     return stages.find((selection) => selection.step === row.id);
@@ -286,6 +306,19 @@
           </label>
           {#if row.tag}
             <span class="fix-tag">{row.tag}</span>
+          {/if}
+          {#if ticked && row.id === TEXT_STEP && textMaskOffered}
+            <button
+              type="button"
+              class="fix-value"
+              data-paints={TEXT_STEP}
+              disabled={settingsLocked || why !== '' || !textFacts.open}
+              title={textButtonTitle(textFacts, settingsLocked, why)}
+              on:click={paintText}
+              ><span class="fix-value-text"
+                >{textFacts.open ? textValue(textFacts.marks) : 'Check…'}</span
+              ></button
+            >
           {/if}
           {#if ticked && row.choice}
             {@const current = finishStrength(row.id, entry)}

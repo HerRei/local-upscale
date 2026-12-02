@@ -24,6 +24,7 @@ const REACH: f64 = 1.0e6;
 #[serde(rename_all = "lowercase")]
 pub enum StrokeMode {
     Paint,
+    Exclude,
     Erase,
 }
 
@@ -39,6 +40,18 @@ pub struct RepairStroke {
 /// The folder the host keeps the drawn masks in.
 pub fn masks_root(next_root: &Path) -> PathBuf {
     next_root.join("masks")
+}
+
+/// Checks a photo's whole list of strokes for one step; `exclude` is accepted only for `text`.
+pub fn validate_strokes_for_step(step: &str, strokes: &[RepairStroke]) -> Result<(), String> {
+    if step != "text"
+        && strokes
+            .iter()
+            .any(|stroke| stroke.mode == StrokeMode::Exclude)
+    {
+        return Err("Exclude strokes are only for Text.".into());
+    }
+    validate_strokes(strokes)
 }
 
 /// Checks a photo's whole list of strokes.
@@ -65,13 +78,23 @@ pub fn validate_strokes(strokes: &[RepairStroke]) -> Result<(), String> {
     Ok(())
 }
 
-/// The strokes that paint, which is what the window counts as marks.
-pub fn count_marks(strokes: &[RepairStroke]) -> u32 {
+/// The strokes that paint (or for `text`, also exclude), which is what the window counts.
+pub fn count_marks_for_step(step: &str, strokes: &[RepairStroke]) -> u32 {
     let marks = strokes
         .iter()
-        .filter(|stroke| stroke.mode == StrokeMode::Paint)
+        .filter(|stroke| match stroke.mode {
+            StrokeMode::Paint => true,
+            StrokeMode::Exclude => step == "text",
+            StrokeMode::Erase => false,
+        })
         .count();
     u32::try_from(marks).unwrap_or(u32::MAX)
+}
+
+/// The strokes that paint, which is what the window counts as marks.
+#[cfg(test)]
+pub fn count_marks(strokes: &[RepairStroke]) -> u32 {
+    count_marks_for_step("repair", strokes)
 }
 
 /// The mask of `strokes` for a photo of `width` x `height`: 255 where the centre of a pixel is
@@ -94,12 +117,22 @@ pub fn draw_mask_over(
     let mut pixels = base
         .filter(|base| base.len() == w * h)
         .unwrap_or_else(|| vec![0_u8; w * h]);
+    rasterize_strokes(&mut pixels, strokes, w, h, |mode| match mode {
+        StrokeMode::Paint => 255,
+        StrokeMode::Exclude | StrokeMode::Erase => 0,
+    });
+    pixels
+}
+
+fn rasterize_strokes(
+    pixels: &mut [u8],
+    strokes: &[RepairStroke],
+    w: usize,
+    h: usize,
+    value_of: impl Fn(StrokeMode) -> u8,
+) {
     for stroke in strokes {
-        let value = if stroke.mode == StrokeMode::Paint {
-            255
-        } else {
-            0
-        };
+        let value = value_of(stroke.mode);
         let radius = stroke.size / 2.0;
         let points: Vec<(f64, f64)> = stroke
             .points
@@ -108,15 +141,14 @@ pub fn draw_mask_over(
             .collect();
         match points.as_slice() {
             [] => {}
-            [only] => fill_capsule(&mut pixels, w, h, *only, *only, radius, value),
+            [only] => fill_capsule(pixels, w, h, *only, *only, radius, value),
             _ => {
                 for pair in points.windows(2) {
-                    fill_capsule(&mut pixels, w, h, pair[0], pair[1], radius, value);
+                    fill_capsule(pixels, w, h, pair[0], pair[1], radius, value);
                 }
             }
         }
     }
-    pixels
 }
 
 /// Sets `value` on every pixel whose centre is within `radius` of the segment `a`-`b`. Each
@@ -430,6 +462,97 @@ pub fn write_area_mask(
     }
     let pixels = draw_area_mask(strokes, width, height);
     if pixels.iter().all(|value| *value == 0) {
+        return Ok(false);
+    }
+    write_png_atomically(path, &encode_grey_png(&pixels, width, height)?)?;
+    Ok(true)
+}
+
+/// The edit mask for Text (`mask_edits_detection`): ground 128 (leave detection alone), `paint`
+/// 255 (add text), `exclude` 0 (not text), `erase` back to 128, drawn in stroke order with the
+/// soft edge of an area mask (`draw_area_mask`).
+pub fn draw_text_edit_mask(strokes: &[RepairStroke], width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let len = w * h;
+    let mut pixels = vec![128_u8; len];
+    rasterize_strokes(&mut pixels, strokes, w, h, |mode| match mode {
+        StrokeMode::Paint => 255,
+        StrokeMode::Exclude => 0,
+        StrokeMode::Erase => 128,
+    });
+    let mut added: Vec<u8> = pixels
+        .iter()
+        .map(|&value| if value == 255 { 255 } else { 0 })
+        .collect();
+    let mut excluded: Vec<u8> = pixels
+        .iter()
+        .map(|&value| if value == 0 { 255 } else { 0 })
+        .collect();
+    let has_erase = strokes
+        .iter()
+        .any(|stroke| stroke.mode == StrokeMode::Erase);
+    let mut holes = if has_erase {
+        let mut erased = vec![0_u8; len];
+        rasterize_strokes(&mut erased, strokes, w, h, |mode| match mode {
+            StrokeMode::Erase => 255,
+            StrokeMode::Paint | StrokeMode::Exclude => 0,
+        });
+        for (hole, &state) in erased.iter_mut().zip(&pixels) {
+            if state != 128 {
+                *hole = 0;
+            }
+        }
+        erased
+    } else {
+        Vec::new()
+    };
+    if added.iter().any(|&value| value != 0) {
+        soften(&mut added, w, h, sigma_of_brush(strokes, StrokeMode::Paint));
+    }
+    if excluded.iter().any(|&value| value != 0) {
+        soften(
+            &mut excluded,
+            w,
+            h,
+            sigma_of_brush(strokes, StrokeMode::Exclude),
+        );
+    }
+    if holes.iter().any(|&hole| hole != 0) {
+        soften(&mut holes, w, h, erase_feather_sigma(strokes));
+        for ((add, sub), &hole) in added.iter_mut().zip(&mut excluded).zip(&holes) {
+            let keep = u32::from(255 - hole);
+            *add = ((u32::from(*add) * keep + 127) / 255) as u8;
+            *sub = ((u32::from(*sub) * keep + 127) / 255) as u8;
+        }
+    }
+    for ((out, &add), &sub) in pixels.iter_mut().zip(&added).zip(&excluded) {
+        let (add_eff, sub_eff) = if sub >= add {
+            let keep = ((255_u32.saturating_sub(u32::from(sub))) * 255 / 127).min(255);
+            ((u32::from(add) * keep + 127) / 255, u32::from(sub))
+        } else {
+            let keep = ((255_u32.saturating_sub(u32::from(add))) * 255 / 127).min(255);
+            (u32::from(add), (u32::from(sub) * keep + 127) / 255)
+        };
+        let up = ((add_eff * 127 + 127) / 255) as i32;
+        let down = ((sub_eff * 128 + 127) / 255) as i32;
+        *out = (128 + up - down).clamp(0, 255) as u8;
+    }
+    pixels
+}
+
+/// Writes the Text edit mask (`draw_text_edit_mask`) to `path` as an 8-bit grey PNG; returns
+/// `false` without writing when every pixel stays at 128 ("leave alone").
+pub fn write_text_edit_mask(
+    path: &Path,
+    strokes: &[RepairStroke],
+    width: u32,
+    height: u32,
+) -> AppResult<bool> {
+    if width == 0 || height == 0 {
+        return Err(AppError::Validation("the photo has no size".into()));
+    }
+    let pixels = draw_text_edit_mask(strokes, width, height);
+    if pixels.iter().all(|value| *value == 128) {
         return Ok(false);
     }
     write_png_atomically(path, &encode_grey_png(&pixels, width, height)?)?;
@@ -891,13 +1014,81 @@ mod tests {
     #[test]
     fn the_steps_that_keep_paint_are_the_ones_that_take_a_mask() {
         for step in [
-            "repair", "remove", "noise", "blur", "jpeg", "colour", "dehalo", "sharpen", "grain",
+            "repair", "remove", "noise", "blur", "jpeg", "colour", "dehalo", "text", "sharpen",
+            "grain",
         ] {
             assert!(keeps_paint(step), "{step}");
         }
-        // Text's mask edits a detection; the others take none.
-        for step in ["text", "upscale", "dereflect", "deinterlace", "unknown"] {
+        for step in ["upscale", "dereflect", "deinterlace", "unknown"] {
             assert!(!keeps_paint(step), "{step}");
         }
+    }
+
+    #[test]
+    fn exclude_strokes_are_accepted_only_for_text_and_counted_there() {
+        let strokes = [
+            stroke(StrokeMode::Paint, 10.0, &[1.0, 2.0]),
+            stroke(StrokeMode::Exclude, 10.0, &[3.0, 4.0]),
+            stroke(StrokeMode::Erase, 10.0, &[5.0, 6.0]),
+        ];
+        assert!(validate_strokes_for_step("text", &strokes).is_ok());
+        assert_eq!(count_marks_for_step("text", &strokes), 2);
+        for other in ["repair", "remove", "noise", "sharpen"] {
+            let error = validate_strokes_for_step(other, &strokes).unwrap_err();
+            assert!(error.contains("Text"), "{other}: {error}");
+        }
+    }
+
+    #[test]
+    fn the_text_edit_mask_has_ground_128_paint_255_exclude_0_and_soft_edges() {
+        let width = 400_usize;
+        let strokes = [
+            stroke(StrokeMode::Paint, 120.0, &[100.0, 150.0]),
+            stroke(StrokeMode::Exclude, 120.0, &[300.0, 150.0]),
+        ];
+        let mask = draw_text_edit_mask(&strokes, 400, 300);
+        // Untouched ground stays at 128.
+        assert_eq!(at(&mask, width, 200, 20), 128);
+        assert_eq!(at(&mask, width, 0, 0), 128);
+        // Paint middle is 255, exclude middle is 0.
+        assert!(at(&mask, width, 100, 150) >= 250);
+        assert!(at(&mask, width, 300, 150) <= 5);
+        // Soft edge transitions between 128 and 255 / 0.
+        assert!((140..250).contains(&at(&mask, width, 160, 150)));
+        assert!((6..115).contains(&at(&mask, width, 240, 150)));
+
+        // Stroke order wins, and erase returns a hole to 128 cleanly.
+        let ordered = [
+            stroke(StrokeMode::Paint, 160.0, &[0.0, 150.0, 220.0, 150.0]),
+            stroke(StrokeMode::Exclude, 100.0, &[220.0, 150.0]),
+            stroke(StrokeMode::Erase, 40.0, &[110.0, 150.0]),
+        ];
+        let mask = draw_text_edit_mask(&ordered, 400, 300);
+        // Erased centre returns close to 128; exclude stays near 0; outer paint near 255.
+        assert!((120..=136).contains(&at(&mask, width, 110, 150)));
+        assert!(at(&mask, width, 225, 150) <= 5);
+        assert!(at(&mask, width, 20, 150) >= 245);
+
+        // A narrow Exclude stroke inside wide Paint stays near 0.
+        let narrow_exclude = [
+            stroke(StrokeMode::Paint, 300.0, &[200.0, 150.0]),
+            stroke(StrokeMode::Exclude, 60.0, &[200.0, 150.0]),
+        ];
+        let mask = draw_text_edit_mask(&narrow_exclude, 400, 300);
+        assert!(at(&mask, width, 200, 150) <= 5);
+
+        // A mask with nothing painted (off photo or fully erased) writes no file.
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("masks").join("paint-m-text-1.png");
+        let off = [stroke(StrokeMode::Exclude, 20.0, &[-500.0, -500.0])];
+        assert!(!write_text_edit_mask(&path, &off, 50, 50).unwrap());
+        assert!(!path.exists());
+        let erased = [
+            stroke(StrokeMode::Exclude, 20.0, &[25.0, 25.0]),
+            stroke(StrokeMode::Erase, 60.0, &[25.0, 25.0]),
+        ];
+        assert!(!write_text_edit_mask(&path, &erased, 50, 50).unwrap());
+        assert!(write_text_edit_mask(&path, &strokes, 400, 300).unwrap());
+        assert!(path.is_file());
     }
 }
