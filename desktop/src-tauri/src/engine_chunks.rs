@@ -1864,15 +1864,23 @@ impl FetchBudget {
         if tokio::time::Instant::now() >= self.deadline {
             return Err(invalid("Delta pack fetch exceeded overall time budget"));
         }
-        let prev =
-            self.remaining_requests
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |rem| rem.checked_sub(1));
-        if prev.is_err() {
-            return Err(invalid(
-                "Delta pack fetch exceeded maximum HTTP request budget",
-            ));
+        let mut current = self.remaining_requests.load(Ordering::SeqCst);
+        loop {
+            let Some(next) = current.checked_sub(1) else {
+                return Err(invalid(
+                    "Delta pack fetch exceeded maximum HTTP request budget",
+                ));
+            };
+            match self.remaining_requests.compare_exchange_weak(
+                current,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return Ok(()),
+                Err(actual) => current = actual,
+            }
         }
-        Ok(())
     }
 }
 
