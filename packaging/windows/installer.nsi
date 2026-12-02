@@ -87,6 +87,9 @@ Var UninstallerElevated
 Var ExplicitInstallMode
 Var InstallModeRadioCurrentUser
 Var InstallModeRadioAllUsers
+Var UninstallCleanupFailed
+Var UninstallRootHandle
+Var UninstallSelfLocked
 
 Name "${PRODUCTNAME}"
 BrandingText "${COPYRIGHT}"
@@ -573,11 +576,13 @@ Function ${UN}CheckObjectAdminOnly
                 ${EndIf}
               ${EndIf}
             ${EndIf}
-          ${ElseIf} $R0 = 5
-          ${OrIf} $R0 = 9
-          ${OrIf} $R0 = 13
-          ${OrIf} $R0 = 15
-            ; Fail closed on unexpected object/callback ALLOW ACE types.
+          ${ElseIf} $R0 = 1
+          ${OrIf} $R0 = 6
+          ${OrIf} $R0 = 10
+          ${OrIf} $R0 = 12
+            ; Known ACCESS_DENIED{,_OBJECT,_CALLBACK,_CALLBACK_OBJECT}_ACE_TYPE entries never grant access.
+          ${Else}
+            ; Fail closed on every other ACE type (including object/callback allow ACEs 5, 9, 11, 13, 15).
             StrCpy $R3 "0"
             ${ExitDo}
           ${EndIf}
@@ -665,37 +670,43 @@ Function ${UN}IsAdminControlledDir
 FunctionEnd
 
 ; Verify an existing file or directory write target under an elevated AllUsers update:
-; if absent and `require_exists` is "0", returns "1"; if present, rejects reparse points,
+; if absent (ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND) and `require_exists` is "0",
+; returns "1"; any other attribute error fails closed. If present, rejects reparse points,
 ; type mismatches, untrusted owners, or non-admin write/delete/ACL-change ACEs.
 ; Stack: (top) require_exists ("0"|"1"), expect_dir ("0"|"1"), path -> pushes "1"|"0".
 Function ${UN}CheckAdminTarget
   Exch $2 ; require_exists
-  Exch
+  Exch 1
   Exch $1 ; expect_dir
   Exch 2
   Exch $0 ; path
   Push $3
   Push $4
+  Push $5
   StrCpy $4 "0"
   ${If} $0 != ""
-    System::Call 'kernel32::GetFileAttributesW(w r0) i .r3'
+    System::Call 'kernel32::GetFileAttributesW(w r0) i .r3 ?e'
+    Pop $5
     ${If} $3 = -1
       ${If} $2 == "0"
-        StrCpy $4 "1"
+        ${If} $5 = 2 ; ERROR_FILE_NOT_FOUND
+        ${OrIf} $5 = 3 ; ERROR_PATH_NOT_FOUND
+          StrCpy $4 "1"
+        ${EndIf}
       ${EndIf}
     ${Else}
-      IntOp $2 $3 & 0x0400 ; FILE_ATTRIBUTE_REPARSE_POINT
-      ${If} $2 = 0
-        IntOp $2 $3 & 0x0010 ; FILE_ATTRIBUTE_DIRECTORY
+      IntOp $5 $3 & 0x0400 ; FILE_ATTRIBUTE_REPARSE_POINT
+      ${If} $5 = 0
+        IntOp $5 $3 & 0x0010 ; FILE_ATTRIBUTE_DIRECTORY
         ${If} $1 == "1"
-          ${If} $2 <> 0
+          ${If} $5 <> 0
             Push $0
             Push 0x500D0156
             Call ${UN}CheckObjectAdminOnly
             Pop $4
           ${EndIf}
         ${Else}
-          ${If} $2 = 0
+          ${If} $5 = 0
             Push $0
             Push 0x500D0156
             Call ${UN}CheckObjectAdminOnly
@@ -706,23 +717,134 @@ Function ${UN}CheckAdminTarget
     ${EndIf}
   ${EndIf}
   StrCpy $0 $4
+  Pop $5
   Pop $4
   Pop $3
-  Pop $2
-  Pop $1
   Exch $0
+  Exch 2
+  Pop $1
+  Pop $2
+FunctionEnd
+
+; Validate every intermediate directory component under `root_dir` along `rel_path` (each as
+; an optional non-reparse admin-controlled directory) and then the final target with
+; `(expect_dir, require_exists)`. Rejects traversal segments (`..`, `.`) and colons (`:`).
+; Stack: (top) require_exists ("0"|"1"), expect_dir ("0"|"1"), rel_path, root_dir -> pushes "1"|"0".
+Function ${UN}CheckAdminTargetChain
+  Exch $3 ; require_exists
+  Exch 1
+  Exch $2 ; expect_dir
+  Exch 2
+  Exch $1 ; rel_path
+  Exch 3
+  Exch $0 ; root_dir
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  StrCpy $9 "0"
+  ${If} $0 != ""
+  ${AndIf} $1 != ""
+    StrCpy $4 $0
+    StrCpy $5 0
+    StrLen $6 $1
+    StrCpy $8 0
+    StrCpy $9 "1"
+    ; Skip any leading separator (rejects empty/root-only strings via $8=0).
+    ${DoWhile} $5 < $6
+      StrCpy $R0 $1 1 $5
+      ${If} $R0 == "\"
+      ${OrIf} $R0 == "/"
+        StrCpy $9 "0"
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $7 $5
+      ${DoWhile} $7 < $6
+        StrCpy $R0 $1 1 $7
+        ${If} $R0 == "\"
+        ${OrIf} $R0 == "/"
+          ${ExitDo}
+        ${EndIf}
+        ${If} $R0 == ":"
+          StrCpy $9 "0"
+          ${ExitDo}
+        ${EndIf}
+        IntOp $7 $7 + 1
+      ${Loop}
+      ${If} $9 != "1"
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R0 $7 - $5
+      StrCpy $R1 $1 $R0 $5
+      StrCpy $5 $7
+      ${DoWhile} $5 < $6
+        StrCpy $R0 $1 1 $5
+        ${If} $R0 != "\"
+        ${AndIf} $R0 != "/"
+          ${ExitDo}
+        ${EndIf}
+        IntOp $5 $5 + 1
+      ${Loop}
+      ${If} $R1 == ""
+      ${OrIf} $R1 == "."
+      ${OrIf} $R1 == ".."
+        StrCpy $9 "0"
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $4 "$4\$R1"
+      StrCpy $8 1
+      ${If} $5 < $6
+        Push $4
+        Push "1"
+        Push "0"
+        Call ${UN}CheckAdminTarget
+        Pop $9
+      ${Else}
+        Push $4
+        Push $2
+        Push $3
+        Call ${UN}CheckAdminTarget
+        Pop $9
+      ${EndIf}
+      ${If} $9 != "1"
+        ${ExitDo}
+      ${EndIf}
+    ${Loop}
+    ${If} $8 = 0
+      StrCpy $9 "0"
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $9
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Exch $0
+  Exch 3
+  Pop $1
+  Pop $3
+  Pop $2
 FunctionEnd
 !macroend
 !insertmacro DEFINE_ADMIN_CONTROL_CHECKS ""
 !insertmacro DEFINE_ADMIN_CONTROL_CHECKS "un."
 
 ; Launch an elevated child via ShellExecuteExW(runas) with SEE_MASK_NOCLOSEPROCESS, wait for
-; it to exit, relay its exit code via SetErrorLevel, and quit. Returns only if UAC failed or
-; was cancelled. Stack: (top) params, exe_path, hwnd.
+; it to exit, relay its exit code via SetErrorLevel, and quit. Requires a valid process handle,
+; WAIT_OBJECT_0, and a successful GetExitCodeProcess call (failing closed with 1 otherwise).
+; Returns only if UAC failed or was cancelled. Stack: (top) params, exe_path, hwnd.
 !macro DEFINE_ELEVATE_AND_WAIT UN
 Function ${UN}ElevateAndWait
   Exch $2 ; params
-  Exch
+  Exch 1
   Exch $1 ; exe_path
   Exch 2
   Exch $0 ; hwnd
@@ -736,10 +858,15 @@ Function ${UN}ElevateAndWait
   ${If} $4 <> 0
     System::Call '*$3(i,i,p,p,p,p,p,i,p,p,p,p,i,p,p .r5)'
     System::Free $3
-    StrCpy $6 0
+    StrCpy $6 1
     ${If} $5 != 0
-      System::Call 'kernel32::WaitForSingleObject(p r5, i -1)'
-      System::Call 'kernel32::GetExitCodeProcess(p r5, *i .r6)'
+      System::Call 'kernel32::WaitForSingleObject(p r5, i -1) i .r4'
+      ${If} $4 = 0
+        System::Call 'kernel32::GetExitCodeProcess(p r5, *i .r4) i .r3'
+        ${If} $3 <> 0
+          StrCpy $6 $4
+        ${EndIf}
+      ${EndIf}
       System::Call 'kernel32::CloseHandle(p r5)'
     ${EndIf}
     SetErrorLevel $6
@@ -750,9 +877,9 @@ Function ${UN}ElevateAndWait
   Pop $5
   Pop $4
   Pop $3
+  Pop $0
   Pop $2
   Pop $1
-  Pop $0
 FunctionEnd
 !macroend
 !insertmacro DEFINE_ELEVATE_AND_WAIT ""
@@ -865,7 +992,7 @@ FunctionEnd
 ; enumeration (`GetFileInformationByHandleEx(FileFullDirectoryInfo)`), relative opens
 ; (`NtOpenFile` with `RootDirectory` + `FILE_OPEN_REPARSE_POINT`), and handle-based
 ; deletion (`SetFileInformationByHandle(FileDispositionInfo)`). Never traverses junctions,
-; symlinks, or replaceable pathnames.
+; symlinks, or replaceable pathnames. Returns "1" iff all entries were cleanly removed, else "0".
 Function un.RemoveDirHandleInner
   Exch $0 ; verified open directory HANDLE
   Push $1
@@ -884,14 +1011,22 @@ Function un.RemoveDirHandleInner
   Push $R4
   Push $R5
   Push $R6
+  Push $R7
+  StrCpy $R7 "0"
   System::Alloc 16384
   Pop $1
   ${If} $1 != 0
+    StrCpy $R7 "1"
     StrCpy $2 15 ; FileFullDirectoryRestartInfo (15), then FileFullDirectoryInfo (14)
     ${Do}
-      System::Call 'kernel32::GetFileInformationByHandleEx(p r0, i r2, p r1, i 16384) i .r3'
+      System::Call 'kernel32::GetFileInformationByHandleEx(p r0, i r2, p r1, i 16384) i .r3 ?e'
+      Pop $R6
       StrCpy $2 14
       ${If} $3 = 0
+        ; Only ERROR_NO_MORE_FILES (18) represents clean end-of-enumeration.
+        ${If} $R6 <> 18
+          StrCpy $R7 "0"
+        ${EndIf}
         ${ExitDo}
       ${EndIf}
       StrCpy $4 $1
@@ -905,6 +1040,7 @@ Function un.RemoveDirHandleInner
         ${If} $7 = 0
         ${OrIf} $7 > 65534
           StrCpy $9 1
+          StrCpy $R7 "0"
         ${ElseIf} $7 = 2
           System::Call '*$8(&i2 .R0)'
           ${If} $R0 = 46 ; "."
@@ -919,7 +1055,10 @@ Function un.RemoveDirHandleInner
         ${EndIf}
         ${If} $9 = 0
           IntOp $9 $6 & 0x0400 ; FILE_ATTRIBUTE_REPARSE_POINT
-          ${If} $9 = 0
+          ${If} $9 <> 0
+            ; Refuse reparse points and report cleanup incomplete.
+            StrCpy $R7 "0"
+          ${Else}
             ; UNICODE_STRING { Length, MaximumLength, Buffer }
             System::Call '*(&i2 r7, &i2 r7, p r8) p .R0'
             ; 32-bit OBJECT_ATTRIBUTES (24 bytes): OBJ_CASE_INSENSITIVE = 0x40
@@ -941,12 +1080,22 @@ Function un.RemoveDirHandleInner
                   IntOp $R6 $R6 & 0x0410
                   ${If} $R6 = 0
                     System::Call '*(&i1 1) p .R6'
-                    System::Call 'kernel32::SetFileInformationByHandle(p R3, i 4, p R6, i 1)'
+                    System::Call 'kernel32::SetFileInformationByHandle(p R3, i 4, p R6, i 1) i .R4'
                     System::Free $R6
+                    ${If} $R4 = 0
+                      StrCpy $R7 "0"
+                    ${EndIf}
+                  ${Else}
+                    StrCpy $R7 "0"
                   ${EndIf}
+                ${Else}
+                  StrCpy $R7 "0"
                 ${EndIf}
                 System::Free $R5
                 System::Call 'kernel32::CloseHandle(p R3)'
+              ${ElseIf} $R4 <> 0xC0000034 ; STATUS_OBJECT_NAME_NOT_FOUND
+              ${AndIf} $R4 <> 0xC000003A ; STATUS_OBJECT_PATH_NOT_FOUND
+                StrCpy $R7 "0"
               ${EndIf}
             ${Else}
               ; DELETE|FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES|SYNCHRONIZE=0x00110081, share=3 (no delete),
@@ -962,13 +1111,27 @@ Function un.RemoveDirHandleInner
                   ${If} $R6 = 0x0010
                     Push $R3
                     Call un.RemoveDirHandleInner
+                    Pop $R4
+                    ${If} $R4 != "1"
+                      StrCpy $R7 "0"
+                    ${EndIf}
                     System::Call '*(&i1 1) p .R6'
-                    System::Call 'kernel32::SetFileInformationByHandle(p R3, i 4, p R6, i 1)'
+                    System::Call 'kernel32::SetFileInformationByHandle(p R3, i 4, p R6, i 1) i .R4'
                     System::Free $R6
+                    ${If} $R4 = 0
+                      StrCpy $R7 "0"
+                    ${EndIf}
+                  ${Else}
+                    StrCpy $R7 "0"
                   ${EndIf}
+                ${Else}
+                  StrCpy $R7 "0"
                 ${EndIf}
                 System::Free $R5
                 System::Call 'kernel32::CloseHandle(p R3)'
+              ${ElseIf} $R4 <> 0xC0000034 ; STATUS_OBJECT_NAME_NOT_FOUND
+              ${AndIf} $R4 <> 0xC000003A ; STATUS_OBJECT_PATH_NOT_FOUND
+                StrCpy $R7 "0"
               ${EndIf}
             ${EndIf}
             System::Free $R2
@@ -984,6 +1147,8 @@ Function un.RemoveDirHandleInner
     ${Loop}
     System::Free $1
   ${EndIf}
+  StrCpy $0 $R7
+  Pop $R7
   Pop $R6
   Pop $R5
   Pop $R4
@@ -1000,16 +1165,29 @@ Function un.RemoveDirHandleInner
   Pop $3
   Pop $2
   Pop $1
-  Pop $0
+  Exch $0
 FunctionEnd
 
+; Safely remove a directory tree without following reparse points. Returns "1" if removed
+; or already absent, and "0" on trust failure or incomplete removal.
 Function un.RemoveDirNoReparse
   Exch $0
   Push $1
   Push $2
   Push $3
   Push $4
+  Push $5
+  StrCpy $5 "0"
   ${If} $0 != ""
+    System::Call 'kernel32::GetFileAttributesW(w r0) i .r1 ?e'
+    Pop $2
+    ${If} $1 = -1
+      ${If} $2 = 2 ; ERROR_FILE_NOT_FOUND
+      ${OrIf} $2 = 3 ; ERROR_PATH_NOT_FOUND
+        StrCpy $5 "1"
+      ${EndIf}
+      Goto remove_dir_done
+    ${EndIf}
     ${If} $UninstallerElevated <> 0
       Push $0
       Call un.IsAdminControlledDir
@@ -1028,9 +1206,15 @@ Function un.RemoveDirNoReparse
     ; Open pinned root directory handle without FILE_SHARE_DELETE and without following reparse points.
     ; DELETE|FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES|SYNCHRONIZE=0x00110081, share=READ|WRITE(3),
     ; OPEN_EXISTING=3, FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT=0x02200000
-    System::Call 'kernel32::CreateFileW(w r0, i 0x00110081, i 3, p 0, i 3, i 0x02200000, p 0) p .r1'
-    ${If} $1 != -1
-    ${AndIf} $1 != 0
+    System::Call 'kernel32::CreateFileW(w r0, i 0x00110081, i 3, p 0, i 3, i 0x02200000, p 0) p .r1 ?e'
+    Pop $2
+    ${If} $1 = -1
+    ${OrIf} $1 = 0
+      ${If} $2 = 2 ; ERROR_FILE_NOT_FOUND
+      ${OrIf} $2 = 3 ; ERROR_PATH_NOT_FOUND
+        StrCpy $5 "1"
+      ${EndIf}
+    ${Else}
       System::Call '*(i 0, i 0) p .r2'
       System::Call 'kernel32::GetFileInformationByHandleEx(p r1, i 9, p r2, i 8) i .r3'
       ${If} $3 <> 0
@@ -1039,9 +1223,15 @@ Function un.RemoveDirNoReparse
         ${If} $4 = 0x0010
           Push $1
           Call un.RemoveDirHandleInner
-          System::Call '*(&i1 1) p .r4'
-          System::Call 'kernel32::SetFileInformationByHandle(p r1, i 4, p r4, i 1)'
-          System::Free $4
+          Pop $3
+          ${If} $3 == "1"
+            System::Call '*(&i1 1) p .r4'
+            System::Call 'kernel32::SetFileInformationByHandle(p r1, i 4, p r4, i 1) i .r3'
+            System::Free $4
+            ${If} $3 <> 0
+              StrCpy $5 "1"
+            ${EndIf}
+          ${EndIf}
         ${EndIf}
       ${EndIf}
       System::Free $2
@@ -1049,11 +1239,242 @@ Function un.RemoveDirNoReparse
     ${EndIf}
   ${EndIf}
   remove_dir_done:
+  StrCpy $0 $5
+  Pop $5
   Pop $4
   Pop $3
   Pop $2
   Pop $1
-  Pop $0
+  Exch $0
+FunctionEnd
+
+; Delete a single relative file or empty directory under an already verified, pinned open
+; `$INSTDIR` handle by walking every intermediate directory component through `NtOpenFile`
+; with `RootDirectory` + `FILE_OPEN_REPARSE_POINT`, verifying `FileAttributeTagInfo` at every
+; hop, and marking the leaf deleted via `SetFileInformationByHandle(FileDispositionInfo)`.
+; Stack: (top) allow_in_use ("0"|"1"), expect_dir ("0"|"1"), rel_path, root_handle -> pushes "1"|"0".
+Function un.DeleteRelativeInRoot
+  Exch $3 ; allow_in_use
+  Exch 1
+  Exch $2 ; expect_dir
+  Exch 2
+  Exch $1 ; rel_path
+  Exch 3
+  Exch $0 ; root_handle
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  StrCpy $R8 "0"
+  StrCpy $4 $0 ; current open directory handle
+  ${If} $0 != 0
+  ${AndIf} $0 != -1
+  ${AndIf} $1 != ""
+    StrCpy $5 0
+    StrLen $6 $1
+    StrCpy $R8 "1"
+    StrCpy $8 0
+    ${DoWhile} $5 < $6
+      StrCpy $R0 $1 1 $5
+      ${If} $R0 == "\"
+      ${OrIf} $R0 == "/"
+        StrCpy $R8 "0"
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $7 $5
+      ${DoWhile} $7 < $6
+        StrCpy $R0 $1 1 $7
+        ${If} $R0 == "\"
+        ${OrIf} $R0 == "/"
+          ${ExitDo}
+        ${EndIf}
+        ${If} $R0 == ":"
+          StrCpy $R8 "0"
+          ${ExitDo}
+        ${EndIf}
+        IntOp $7 $7 + 1
+      ${Loop}
+      ${If} $R8 != "1"
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R0 $7 - $5
+      StrCpy $R1 $1 $R0 $5
+      StrCpy $5 $7
+      ${DoWhile} $5 < $6
+        StrCpy $R0 $1 1 $5
+        ${If} $R0 != "\"
+        ${AndIf} $R0 != "/"
+          ${ExitDo}
+        ${EndIf}
+        IntOp $5 $5 + 1
+      ${Loop}
+      ${If} $R1 == ""
+      ${OrIf} $R1 == "."
+      ${OrIf} $R1 == ".."
+        StrCpy $R8 "0"
+        ${ExitDo}
+      ${EndIf}
+      StrLen $R2 $R1
+      ${If} $R2 = 0
+      ${OrIf} $R2 > 255
+        StrCpy $R8 "0"
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $8 1
+      ; Inline UTF-16LE buffer (260 WCHARs) + UNICODE_STRING + OBJECT_ATTRIBUTES + IO_STATUS_BLOCK
+      IntOp $R2 $R2 * 2
+      IntOp $R3 $R2 + 2
+      System::Call '*(&w260 R1) p .R4'
+      System::Call '*(&i2 R2, &i2 R3, p R4) p .R5'
+      System::Call '*(i 24, p r4, p R5, i 0x40, p 0, p 0) p .R6'
+      System::Call '*(p 0, p 0) p .R7'
+      ${If} $5 < $6
+        ; Intermediate ancestor directory: open relative without following reparse points.
+        System::Call 'ntdll::NtOpenFile(*p .r9, i 0x00100081, p R6, p R7, i 3, i 0x00200021) i .R0'
+        System::Free $R7
+        System::Free $R6
+        System::Free $R5
+        System::Free $R4
+        ${If} $R0 = 0xC0000034 ; STATUS_OBJECT_NAME_NOT_FOUND
+        ${OrIf} $R0 = 0xC000003A ; STATUS_OBJECT_PATH_NOT_FOUND
+          ${ExitDo}
+        ${EndIf}
+        ${If} $R0 <> 0
+        ${OrIf} $9 = 0
+          StrCpy $R8 "0"
+          ${ExitDo}
+        ${EndIf}
+        System::Call '*(i 0, i 0) p .R4'
+        System::Call 'kernel32::GetFileInformationByHandleEx(p r9, i 9, p R4, i 8) i .R0'
+        StrCpy $R2 0
+        ${If} $R0 <> 0
+          System::Call '*$R4(i .R2)'
+        ${EndIf}
+        System::Free $R4
+        IntOp $R2 $R2 & 0x0410
+        ${If} $R0 = 0
+        ${OrIf} $R2 <> 0x0010
+          System::Call 'kernel32::CloseHandle(p r9)'
+          StrCpy $R8 "0"
+          ${ExitDo}
+        ${EndIf}
+        ${If} $4 != $0
+          System::Call 'kernel32::CloseHandle(p r4)'
+        ${EndIf}
+        StrCpy $4 $9
+      ${Else}
+        ; Final target component under verified parent handle `$4`.
+        ${If} $2 == "1"
+          System::Call 'ntdll::NtOpenFile(*p .r9, i 0x00110081, p R6, p R7, i 3, i 0x00200021) i .R0'
+        ${Else}
+          System::Call 'ntdll::NtOpenFile(*p .r9, i 0x00110080, p R6, p R7, i 3, i 0x00200060) i .R0'
+        ${EndIf}
+        System::Free $R7
+        System::Free $R6
+        System::Free $R5
+        System::Free $R4
+        ${If} $R0 = 0xC0000034 ; STATUS_OBJECT_NAME_NOT_FOUND
+        ${OrIf} $R0 = 0xC000003A ; STATUS_OBJECT_PATH_NOT_FOUND
+          ${ExitDo}
+        ${EndIf}
+        ${If} $3 == "1"
+          ${If} $R0 = 0xC0000043 ; STATUS_SHARING_VIOLATION
+          ${OrIf} $R0 = 0xC0000121 ; STATUS_CANNOT_DELETE
+            StrCpy $UninstallSelfLocked 1
+            ${ExitDo}
+          ${EndIf}
+        ${EndIf}
+        ${If} $R0 <> 0
+        ${OrIf} $9 = 0
+          StrCpy $R8 "0"
+          ${ExitDo}
+        ${EndIf}
+        System::Call '*(i 0, i 0) p .R4'
+        System::Call 'kernel32::GetFileInformationByHandleEx(p r9, i 9, p R4, i 8) i .R0'
+        StrCpy $R2 0
+        ${If} $R0 <> 0
+          System::Call '*$R4(i .R2)'
+        ${EndIf}
+        System::Free $R4
+        IntOp $R2 $R2 & 0x0410
+        StrCpy $R3 0
+        ${If} $2 == "1"
+          ${If} $R0 <> 0
+          ${AndIf} $R2 = 0x0010
+            StrCpy $R3 1
+          ${EndIf}
+        ${Else}
+          ${If} $R0 <> 0
+          ${AndIf} $R2 = 0
+            StrCpy $R3 1
+          ${EndIf}
+        ${EndIf}
+        ${If} $R3 = 0
+          StrCpy $R8 "0"
+        ${Else}
+          System::Call '*(&i1 1) p .R4'
+          System::Call 'kernel32::SetFileInformationByHandle(p r9, i 4, p R4, i 1) i .R0 ?e'
+          Pop $R2
+          System::Free $R4
+          ${If} $R0 = 0
+            ${If} $2 == "1"
+            ${AndIf} $R2 = 145 ; ERROR_DIR_NOT_EMPTY
+              ; Leave non-empty parent directories intact (matches RMDir semantics).
+            ${ElseIf} $3 == "1"
+            ${AndIf} $R2 = 5 ; ERROR_ACCESS_DENIED (running uninstall.exe image)
+              StrCpy $UninstallSelfLocked 1
+            ${ElseIf} $3 == "1"
+            ${AndIf} $R2 = 32 ; ERROR_SHARING_VIOLATION
+              StrCpy $UninstallSelfLocked 1
+            ${Else}
+              StrCpy $R8 "0"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        System::Call 'kernel32::CloseHandle(p r9)'
+      ${EndIf}
+    ${Loop}
+    ${If} $8 = 0
+      StrCpy $R8 "0"
+    ${EndIf}
+  ${EndIf}
+  ${If} $4 != $0
+  ${AndIf} $4 != 0
+  ${AndIf} $4 != -1
+    System::Call 'kernel32::CloseHandle(p r4)'
+  ${EndIf}
+  StrCpy $0 $R8
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Exch $0
+  Exch 3
+  Pop $1
+  Pop $3
+  Pop $2
 FunctionEnd
 
 Function ApplyCurrentUserMode
@@ -1220,6 +1641,11 @@ Function PageLeaveInstallMode
 FunctionEnd
 
 Function PageReinstall
+  ; Never show maintenance/reinstall choices or run WiX uninstall during /UPDATE.
+  ${If} $UpdateMode = 1
+    Abort
+  ${EndIf}
+
   ; Uninstall previous WiX installation if exists.
   Call FindWixInstall
   ${If} $R6 != ""
@@ -1276,7 +1702,6 @@ Function PageReinstall
   ${EndIf}
 
   ${If} $PassiveMode = 1
-  ${OrIf} $UpdateMode = 1
     Call PageLeaveReinstall
   ${Else}
     nsDialogs::Create 1018
@@ -1755,6 +2180,13 @@ Function .onInit
           !insertmacro FailWith "$(adminUpdateDirWritable)"
         ${EndIf}
       ${EndIf}
+    ${Else}
+      ; Refuse elevated or indeterminate tokens for CurrentUser updates so an elevated
+      ; installer never writes into or executes payloads from a user-controlled directory.
+      ${If} $UpdateMode = 1
+      ${AndIf} $InstallerElevated <> 0
+        !insertmacro FailWith "$(unCurrentUserNoAdmin)"
+      ${EndIf}
     ${EndIf}
 
     ${If} $InstallMode == "AllUsers"
@@ -1906,8 +2338,16 @@ Section WebView2
 SectionEnd
 
 Section Install
-  ; Re-validate final AllUsers update destination and existing overwrite targets (trusted
-  ; ownership, admin-only DACL, no reparse points) immediately before the first write.
+  ; Defense in depth: refuse elevated/indeterminate CurrentUser updates before any write.
+  ${If} $UpdateMode = 1
+  ${AndIf} $InstallMode != "AllUsers"
+  ${AndIf} $InstallerElevated <> 0
+    !insertmacro FailWith "$(unCurrentUserNoAdmin)"
+  ${EndIf}
+
+  ; Re-validate final AllUsers update destination, full resource ancestor chains, and
+  ; existing overwrite targets (trusted ownership, admin-only DACL, no reparse points)
+  ; immediately before the first write.
   ${If} $UpdateMode = 1
   ${AndIf} $InstallMode == "AllUsers"
     Push $INSTDIR
@@ -1940,31 +2380,42 @@ Section Install
     ${If} $R0 != "1"
       !insertmacro FailWith "$(adminUpdateDirWritable)"
     ${EndIf}
+    Push "$INSTDIR\engine"
+    Push "1"
+    Push "0"
+    Call CheckAdminTarget
+    Pop $R0
+    ${If} $R0 != "1"
+      !insertmacro FailWith "$(adminUpdateDirWritable)"
+    ${EndIf}
     {{#each resources_dirs}}
-      Push "$INSTDIR\\{{this}}"
+      Push $INSTDIR
+      Push "{{this}}"
       Push "1"
       Push "0"
-      Call CheckAdminTarget
+      Call CheckAdminTargetChain
       Pop $R0
       ${If} $R0 != "1"
         !insertmacro FailWith "$(adminUpdateDirWritable)"
       ${EndIf}
     {{/each}}
     {{#each resources}}
-      Push "$INSTDIR\\{{this.[1]}}"
+      Push $INSTDIR
+      Push "{{this.[1]}}"
       Push "0"
       Push "0"
-      Call CheckAdminTarget
+      Call CheckAdminTargetChain
       Pop $R0
       ${If} $R0 != "1"
         !insertmacro FailWith "$(adminUpdateDirWritable)"
       ${EndIf}
     {{/each}}
     {{#each binaries}}
-      Push "$INSTDIR\\{{this}}"
+      Push $INSTDIR
+      Push "{{this}}"
       Push "0"
       Push "0"
-      Call CheckAdminTarget
+      Call CheckAdminTargetChain
       Pop $R0
       ${If} $R0 != "1"
         !insertmacro FailWith "$(adminUpdateDirWritable)"
@@ -2277,9 +2728,9 @@ Function un.onInit
           !insertmacro FailWith "$(unAllUsersNeedsAdmin)"
         ${Else}
           ; Elevate ONLY the registered uninstaller inside the verified admin-controlled
-          ; HKLM directory — never the unprivileged %TEMP% copy ($EXEPATH). Omit _?= so
-          ; the elevated uninstaller copies itself into the administrator's own %TEMP%
-          ; and can delete both uninstall.exe and the install directory.
+          ; HKLM directory — never the unprivileged %TEMP% copy ($EXEPATH). Pass _?=$R5
+          ; unquoted and last so the elevated worker runs synchronously in place and
+          ; un.ElevateAndWait relays the real worker exit code rather than the bootstrap's.
           ${If} $R5 == ""
             Call un.ReadLiveHklmDir
             Pop $R5
@@ -2305,6 +2756,7 @@ Function un.onInit
           ${If} $UpdateMode = 1
             StrCpy $R2 "$R2 /UPDATE"
           ${EndIf}
+          StrCpy $R2 "$R2 _?=$R5"
           Push 0
           Push "$R5\uninstall.exe"
           Push $R2
@@ -2327,6 +2779,20 @@ Function un.onInit
 FunctionEnd
 
 Section Uninstall
+  StrCpy $UninstallCleanupFailed 0
+  StrCpy $UninstallRootHandle 0
+  StrCpy $UninstallSelfLocked 0
+
+  ${If} $InstallMode == "AllUsers"
+  ${OrIf} $UninstallerElevated <> 0
+    ; Re-verify the admin-controlled install root immediately before any elevated deletion.
+    Push $INSTDIR
+    Call un.IsAdminControlledDir
+    Pop $R0
+    ${If} $R0 != "1"
+      !insertmacro FailWith "$(adminUpdateDirWritable)"
+    ${EndIf}
+  ${EndIf}
 
   !ifmacrodef NSIS_HOOK_PREUNINSTALL
     !insertmacro NSIS_HOOK_PREUNINSTALL
@@ -2360,19 +2826,150 @@ Section Uninstall
     ${EndIf}
   ${EndIf}
 
-  ; Delete the app directory and its content from disk
-  Delete "$INSTDIR\${MAINBINARYNAME}.exe"
-  Delete "$INSTDIR\.update-completed"
+  ; Delete the app directory and its content from disk. Elevated AllUsers uninstalls walk
+  ; every relative path strictly through a pinned open $INSTDIR handle with NtOpenFile +
+  ; FILE_OPEN_REPARSE_POINT so nested resources cannot traverse symlinks or junctions.
+  ${If} $InstallMode == "AllUsers"
+  ${OrIf} $UninstallerElevated <> 0
+    StrCpy $1 $INSTDIR
+    System::Call 'kernel32::CreateFileW(w r1, i 0x00100081, i 3, p 0, i 3, i 0x02200000, p 0) p .r0'
+    ${If} $0 = -1
+    ${OrIf} $0 = 0
+      !insertmacro FailWith "$(adminUpdateDirWritable)"
+    ${EndIf}
+    System::Call '*(i 0, i 0) p .r1'
+    System::Call 'kernel32::GetFileInformationByHandleEx(p r0, i 9, p r1, i 8) i .r2'
+    StrCpy $3 0
+    ${If} $2 <> 0
+      System::Call '*$1(i .r3)'
+    ${EndIf}
+    System::Free $1
+    IntOp $3 $3 & 0x0410
+    ${If} $2 = 0
+    ${OrIf} $3 <> 0x0010
+      System::Call 'kernel32::CloseHandle(p r0)'
+      !insertmacro FailWith "$(adminUpdateDirWritable)"
+    ${EndIf}
+    StrCpy $UninstallRootHandle $0
 
-  ; Delete resources
-  {{#each resources}}
-    Delete "$INSTDIR\\{{this.[1]}}"
-  {{/each}}
+    Push $UninstallRootHandle
+    Push "${MAINBINARYNAME}.exe"
+    Push "0"
+    Push "0"
+    Call un.DeleteRelativeInRoot
+    Pop $R0
+    ${If} $R0 != "1"
+      StrCpy $UninstallCleanupFailed 1
+    ${EndIf}
 
-  ; Delete external binaries
-  {{#each binaries}}
-    Delete "$INSTDIR\\{{this}}"
-  {{/each}}
+    Push $UninstallRootHandle
+    Push ".update-completed"
+    Push "0"
+    Push "0"
+    Call un.DeleteRelativeInRoot
+    Pop $R0
+    ${If} $R0 != "1"
+      StrCpy $UninstallCleanupFailed 1
+    ${EndIf}
+
+    {{#each resources}}
+      Push $UninstallRootHandle
+      Push "{{this.[1]}}"
+      Push "0"
+      Push "0"
+      Call un.DeleteRelativeInRoot
+      Pop $R0
+      ${If} $R0 != "1"
+        StrCpy $UninstallCleanupFailed 1
+      ${EndIf}
+    {{/each}}
+
+    {{#each binaries}}
+      Push $UninstallRootHandle
+      Push "{{this}}"
+      Push "0"
+      Push "0"
+      Call un.DeleteRelativeInRoot
+      Pop $R0
+      ${If} $R0 != "1"
+        StrCpy $UninstallCleanupFailed 1
+      ${EndIf}
+    {{/each}}
+
+    Push $UninstallRootHandle
+    Push "uninstall.exe"
+    Push "0"
+    Push "1"
+    Call un.DeleteRelativeInRoot
+    Pop $R0
+    ${If} $R0 != "1"
+      StrCpy $UninstallCleanupFailed 1
+    ${EndIf}
+
+    {{#each resources_ancestors}}
+      Push $UninstallRootHandle
+      Push "{{this}}"
+      Push "1"
+      Push "0"
+      Call un.DeleteRelativeInRoot
+      Pop $R0
+      ${If} $R0 != "1"
+        StrCpy $UninstallCleanupFailed 1
+      ${EndIf}
+    {{/each}}
+
+    StrCpy $0 $UninstallRootHandle
+    System::Call 'kernel32::CloseHandle(p r0)'
+    StrCpy $UninstallRootHandle 0
+
+    ${If} $UninstallCleanupFailed = 1
+      DetailPrint "$(uninstallCleanupIncomplete)"
+      SetErrorLevel 2
+      ${IfNot} ${Silent}
+        MessageBox MB_OK|MB_ICONSTOP "$(uninstallCleanupIncomplete)" /SD IDOK
+      ${EndIf}
+      Abort
+    ${EndIf}
+
+    RMDir "$INSTDIR"
+    ${If} $UninstallSelfLocked = 1
+    ${AndIf} $ElevatedRelaunch = 1
+      ${IfNot} ${Silent}
+        Delete /REBOOTOK "$INSTDIR\uninstall.exe"
+        RMDir /REBOOTOK "$INSTDIR"
+      ${EndIf}
+    ${EndIf}
+  ${Else}
+    Delete "$INSTDIR\${MAINBINARYNAME}.exe"
+    Delete "$INSTDIR\.update-completed"
+
+    ; Delete resources
+    {{#each resources}}
+      Delete "$INSTDIR\\{{this.[1]}}"
+    {{/each}}
+
+    ; Delete external binaries
+    {{#each binaries}}
+      Delete "$INSTDIR\\{{this}}"
+    {{/each}}
+
+    ; Delete uninstaller
+    Delete "$INSTDIR\uninstall.exe"
+
+    {{#each resources_ancestors}}
+    RMDir /REBOOTOK "$INSTDIR\\{{this}}"
+    {{/each}}
+    RMDir "$INSTDIR"
+
+    ${If} $UninstallCleanupFailed = 1
+      DetailPrint "$(uninstallCleanupIncomplete)"
+      SetErrorLevel 2
+      ${IfNot} ${Silent}
+        MessageBox MB_OK|MB_ICONSTOP "$(uninstallCleanupIncomplete)" /SD IDOK
+      ${EndIf}
+      Abort
+    ${EndIf}
+  ${EndIf}
 
   ; Delete app associations
   {{#each file_associations as |association| ~}}
@@ -2388,14 +2985,6 @@ Section Uninstall
       DeleteRegKey SHCTX "Software\Classes\\{{protocol}}"
     ${EndIf}
   {{/each}}
-
-  ; Delete uninstaller
-  Delete "$INSTDIR\uninstall.exe"
-
-  {{#each resources_ancestors}}
-  RMDir /REBOOTOK "$INSTDIR\\{{this}}"
-  {{/each}}
-  RMDir "$INSTDIR"
 
   ; Remove shortcuts if not updating; per-user shell calls (Jump List / taskbar unpin)
   ; run only for a non-elevated CurrentUser uninstall so AllUsers / UAC never edits admin state.

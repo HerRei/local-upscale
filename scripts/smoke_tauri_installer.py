@@ -36,13 +36,13 @@ def temporary_directory(prefix: str, dir: Path | str | None = None) -> Iterator[
 
 
 def run(
-    command: list[str],
+    command: list[str] | str,
     *,
     env: dict[str, str],
     timeout: float,
     check: bool = True,
 ) -> subprocess.CompletedProcess[bytes]:
-    print("+", " ".join(command), flush=True)
+    print("+", command if isinstance(command, str) else " ".join(command), flush=True)
     try:
         result = subprocess.run(
             command,
@@ -224,8 +224,18 @@ def _windows_is_elevated() -> bool:
         kernel32.CloseHandle(token)
 
 
+def _build_windows_cmdline(args: list[str], *, raw_tail: str | None = None) -> str:
+    """Build a Windows command line, appending NSIS /D= or _?= unquoted and last."""
+    cmdline = subprocess.list2cmdline(args)
+    if raw_tail is None:
+        return cmdline
+    if any(ch in raw_tail for ch in ("\0", "\r", "\n")):
+        raise ValueError(f"invalid control character in Windows raw switch: {raw_tail!r}")
+    return f"{cmdline} {raw_tail}"
+
+
 def _run_windows_normal_user(
-    command: list[str],
+    command: list[str] | str,
     *,
     env: dict[str, str],
     timeout: float,
@@ -234,7 +244,8 @@ def _run_windows_normal_user(
     import ctypes
     from ctypes import wintypes
 
-    print("+ [normal-user]", " ".join(command), flush=True)
+    cmdline = command if isinstance(command, str) else subprocess.list2cmdline(command)
+    print("+ [normal-user]", cmdline, flush=True)
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
@@ -281,7 +292,6 @@ def _run_windows_normal_user(
 
     si = STARTUPINFOW(cb=ctypes.sizeof(STARTUPINFOW))
     pi = PROCESS_INFORMATION()
-    cmdline = subprocess.list2cmdline(command)
     env_block = "\0".join(f"{k}={v}" for k, v in env.items()) + "\0\0"
     env_buf = ctypes.create_unicode_buffer(env_block)
     # CREATE_UNICODE_ENVIRONMENT = 0x00000400
@@ -330,7 +340,7 @@ def _smoke_windows_install(
 ) -> None:
     report.unlink(missing_ok=True)
     run(
-        [str(artifact), "/S", *install_args, f"/D={install_dir}"],
+        _build_windows_cmdline([str(artifact), "/S", *install_args], raw_tail=f"/D={install_dir}"),
         env=env,
         timeout=timeout,
     )
@@ -354,12 +364,17 @@ def _smoke_windows_install(
     )
     if not uninstallers:
         raise RuntimeError(f"installer did not create an uninstaller in {install_dir}")
-    uninstall_cmd = [str(uninstallers[0]), "/S", f"_?={install_dir}"]
+    uninstall_cmd = _build_windows_cmdline(
+        [str(uninstallers[0]), "/S"], raw_tail=f"_?={install_dir}"
+    )
     if "/AllUsers" not in install_args and _windows_is_elevated():
-        # Elevated CurrentUser uninstall must fail closed without touching HKCU/files.
+        # Elevated CurrentUser uninstall must fail closed with exit code 2 without touching HKCU/files.
         refused = run(uninstall_cmd, env=env, timeout=timeout, check=False)
-        if refused.returncode == 0 or not executable.exists():
-            raise RuntimeError("elevated CurrentUser uninstaller did not refuse execution")
+        if refused.returncode != 2 or not executable.exists():
+            raise RuntimeError(
+                f"elevated CurrentUser uninstaller did not refuse with exit code 2 "
+                f"(got {refused.returncode})"
+            )
         _run_windows_normal_user(uninstall_cmd, env=env, timeout=timeout)
     else:
         run(uninstall_cmd, env=env, timeout=timeout)

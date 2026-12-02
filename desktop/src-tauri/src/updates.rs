@@ -4185,27 +4185,12 @@ fn normalized_dir_equal(left: &Path, right: &Path) -> bool {
 fn live_registered_windows_install_dirs() -> Vec<PathBuf> {
     use std::ffi::{c_void, OsString};
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ,
+    };
 
-    type HKey = *mut c_void;
-    const HKEY_CURRENT_USER: HKey = 0x8000_0001usize as HKey;
-    const HKEY_LOCAL_MACHINE: HKey = 0x8000_0002usize as HKey;
-    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
-    const ERROR_SUCCESS: i32 = 0;
-
-    #[link(name = "advapi32")]
-    extern "system" {
-        fn RegGetValueW(
-            hkey: HKey,
-            sub_key: *const u16,
-            value: *const u16,
-            flags: u32,
-            pdw_type: *mut u32,
-            pv_data: *mut c_void,
-            pcb_data: *mut u32,
-        ) -> i32;
-    }
-
-    fn read_reg_sz(root: HKey, sub_key: &str, value_name: &str) -> Option<String> {
+    fn read_reg_sz(root: HKEY, sub_key: &str, value_name: &str) -> Option<String> {
         let sub_w: Vec<u16> = std::ffi::OsStr::new(sub_key)
             .encode_wide()
             .chain(std::iter::once(0))

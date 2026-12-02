@@ -44,4 +44,8 @@ Var LocalSREngineManaged
   ; Never follow junctions or directory symlinks while removing the bundled engine.
   Push "$INSTDIR\engine"
   Call un.RemoveDirNoReparse
+  Pop $R0
+  ${If} $R0 != "1"
+    StrCpy $UninstallCleanupFailed 1
+  ${EndIf}
 !macroend

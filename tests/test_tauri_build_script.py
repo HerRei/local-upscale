@@ -600,6 +600,8 @@ def test_nsis_editions_offer_both_modes_with_per_user_default_and_preserve_insta
     assert "GetCommandLineW" in template
     assert "NtOpenFile" in template
     assert "GetFileInformationByHandleEx" in template
+    assert "CheckAdminTargetChain" in template
+    assert "un.DeleteRelativeInRoot" in template
     assert "SkipIfPassiveOrUpdate" in template
     assert "/AllUsers" in template
     assert "!insertmacro NSIS_HOOK_POSTINSTALL" in template
