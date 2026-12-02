@@ -4,20 +4,24 @@
 
 - **A smaller size of Qwen Image Edit 2511.** The model library lists **Small** beside Compact
   (Q2_K): our own quantisation of the same model, with the same picture quality in our blind
-  comparison and about 0.5 GB less memory while it edits. Compact stays what Edit offers and
-  starts with. Small shares the text encoder, vision file and VAE with it, so it adds a single
-  6.9 GB download, and Quick works with it. If an edit with Compact cannot start because too
+  comparison and about 0.5 GB less memory while it edits. Compact stays the starting 2-bit Qwen
+  size (never Small). Small shares the text encoder, vision file and VAE with it, so it adds a
+  single 6.9 GB download, and Quick works with it. If an edit with Compact cannot start because too
   little memory is free but Small would fit, the message says so and points to **Change…**.
 - **Paint the area of a step.** Noise, Blur, JPEG, Low light,
-  Dehalo and Natural sharpen (as Film grain already did) can take a painted area: the step works
-  there, with a soft edge, and the rest of the photo stays as it was before the step. Each photo
-  keeps its own paint per step, and a photo without paint for a step runs it on the whole photo.
-  The preview on the photo shows the step inside its area too. Measured on tiny test models and
-  edge photos: inside the area the result equals the step's unmasked result, outside it is the
-  input, and in the soft edge it is the linear mix, all within one 8-bit level. The paint of Dust &
-  scratches and Remove objects is copied into one table when the queue file is opened, unchanged.
-- **Preview a part of a video.** `start_jobs` takes a frame range for a single video; the
-  clip goes to LocalSR's cache, not the output folder, and is cleared with the cache.
+  Dehalo, Natural sharpen and Film grain can take a painted area: the step works there, with a soft
+  edge, and the rest of the photo stays as it was before the step. The paint bar adds **Invert** and
+  the step's popover offers **Whole photo**. Each photo keeps its own paint per step, and a photo
+  without paint for a step runs it on the whole photo. The preview on the photo shows the step
+  inside its area too. Measured on tiny test models and edge photos: inside the area the result
+  equals the step's unmasked result, outside it is the input, and in the soft edge it is the
+  linear mix, all within one 8-bit level. The paint of Dust & scratches and Remove objects is
+  copied into one table when the queue file is opened, unchanged.
+- **Preview a part of a video.** In the viewer for a video, **Preview section** lets you mark a
+  1 to 60 s range with the timeline handles or the `I` and `O` keys, run it (`start_jobs` with a
+  frame range), and compare the looped result beside the original (**Original**, **Split**,
+  **Result**). The clip goes to LocalSR's cache (with its own cache budget so it does not evict
+  compiled Core ML models), not the output folder, and is cleared with the cache.
 - **A smaller Mac download.** The Mac engine held PyTorch's and NumPy's largest libraries twice
   (once where the package keeps them and once at the top of the engine folder), so every
   installed copy took about 500 MB more disk and every download about 150 MB more. Each
@@ -35,61 +39,66 @@
   stock HAT model, because we could not verify the rights to their weights. A copy you downloaded
   earlier stays where it is, untouched, and is ignored. A face model with clear rights will return
   later.
-- **Text keeps lettering as it was (engine only so far).** A new Text step finds the lines of text
-  in a photo (a small PP-OCRv4 detector that downloads on first use, 4.7 MB, and runs on the CPU)
-  and, after the main model, puts the photo's own lettering back into the result, enlarged by plain
-  resampling, so a model that redraws the picture (Kandinsky ImageSR at Creative) cannot turn "903-A"
-  into "9035A". The mask can be edited (text added or taken out), a strength mixes the lettering
-  back toward the main model's result, and nothing outside the mask changes. In our measurement
-  every upscaler of the model library read back worse than plain resampling on lettering enlarged
-  four times from a small size, which is why the step uses resampling and no model.
+- **Text keeps lettering as it was.** Under **Finish**, **Text** (Labs) finds the lines of text
+  in a photo (a small PP-OCRv4 detector that downloads on first use before the main model starts,
+  4.7 MB, and runs on the CPU; photos larger than 2500 px are also scanned in 1920 px tiles so
+  small lettering is not missed) and, after the main model, puts the photo's own lettering back
+  into the result, enlarged by plain resampling, so a model that redraws the picture (Kandinsky
+  ImageSR at Creative) cannot turn "903-A" into "9035A". It stays off at Same size and for a
+  resize-only target, keeps Colour's hue when Colour runs as the main step, blends in bands with
+  per-box feathering, and leaves everything outside the mask unchanged. The mask can be edited
+  (text added or taken out) in the engine, and a strength mixes the lettering back toward the main
+  model's result. In our measurement every upscaler of the model library read back worse than
+  plain resampling on lettering enlarged four times from a small size, which is why the step uses
+  resampling and no model.
 - **Save a camera RAW photo as a DNG.** Under Output, DNG saves a RAW photo (CR2, CR3, NEF,
   ARW, RAF, ORF, RW2 and the other RAW files LocalSR opens) as a Linear DNG, 16-bit, in the
-  camera's own colours with its white balance, so Lightroom, Capture One or darktable keep
-  editing the enhanced photo as a RAW file: exposure, white balance and tone stay free. The
-  file carries the camera, lens, exposure, date, author and copyright (never GPS or serial
-  numbers), is uncompressed (about 6 bytes per pixel, 145 MB for 24 megapixels) and holds at
+  camera's own colours with its white balance, designed so RAW editors (Lightroom, Capture One or
+  darktable) keep editing the enhanced photo as a RAW file: exposure, white balance and tone stay
+  free. The file carries valid dates, camera, lens, exposure, author and copyright (never GPS or
+  serial numbers; non-ASCII author, copyright and lens text stay UTF-8 in XMP beside ASCII-safe
+  TIFF tags), is uncompressed (about 6 bytes per pixel, 145 MB for 24 megapixels) and holds at
   most 4 GB. A photo that is not a camera RAW is saved as a 16-bit TIFF instead, and a result
-  with a transparent background is saved as PNG. What the DNG keeps is the picture LocalSR
+  with a transparent background is saved as a 16-bit PNG. Compare shows DNG results up to 179 MP
+  at full size and says so above that. What the DNG keeps is the picture LocalSR
   worked on, so the highlights LibRaw clipped when it brightened the photo (about 1 % of the
   pixels) and colours outside sRGB are not in it. `localsr process --format dng` does the same
   from the command line.
 - **RAW photos keep their date and author.** A CR3, ARW, RAF, ORF or RW2 photo now keeps its
   date, author and copyright in every output format, as a DNG always did; they were lost before.
-- **A clearly licensed face detector.** The face detector earlier builds downloaded on first use
-  (YuNet) was trained on a dataset with non-commercial terms. It is replaced by Google's
-  BlazeFace detector and 478-point face mesh (Apache-2.0, trained on consented smartphone images,
-  3.8 MB), read with the OpenCV that LocalSR already ships. It finds faces down to about 40 px
-  across, follows them from frame to frame in a video, and gives the five points a face is
-  aligned by. The Faces step that uses it (a photo or video step after the main model, with a
-  strength) runs with LocalSR's own face model. Until the trained model is hosted the catalog
-  lists the pilot model as a stand-in, and the release check refuses to ship it.
-- **The old Faces option is gone.** The face companion of an upscaler (a switch and a fidelity
-  stored in the settings and in recipes) is no longer offered: settings and recipes saved with it
-  load and run without it. Faces is now a row of the Finish list, with a strength, a Labs tag and
-  the face model named in its popover (3.8 MB face detector with the first job, not for HDR video).
-- **Preview on your photo.** Under the viewer's header, Preview shows what the ticked
-  fixes and the upscale will do on a square of the open photo, before you start. The
-  square sits over the photo with a tab above it: one chip for Original and one for each
-  step, so you can see what each step adds. Drag the tab, or move it with the arrow
-  keys, to look at another part. The preview follows your ticks, models and size, runs
-  by itself when it is quick, and otherwise waits for Update preview (with the time it
-  expects). In Settings > General, Preview fixes on your photo can be Automatic, Always
-  update by itself, Update when I click, or Off. A fix's popover has See it on this
-  photo. It downloads a model only when you click Download … and preview, and it pauses
-  while a job runs or waits. In the Model library, Try on this photo puts a second model
-  on the same square: the tab shows A and B, X flips between them, and Use B takes the
-  second one over. For a video with a frame-by-frame engine, the same preview works on
-  the first frame (This frame), without de-flicker, added frames or audio.
+- **A clearly licensed face detector and a new Faces step.** The face detector earlier builds
+  downloaded on first use (YuNet) was trained on a dataset with non-commercial terms. It is
+  replaced by Google's BlazeFace detector and 478-point face mesh (Apache-2.0, trained on consented
+  smartphone images, 3.8 MB), read with the OpenCV that LocalSR already ships. It finds faces
+  down to about 40 px across, follows them from frame to frame in a video, and gives the five
+  points a face is aligned by. The old face companion of an upscaler (a switch and a fidelity
+  stored in the settings and in recipes) is gone: settings and recipes saved with it load and run
+  without it. In its place, **Faces** is now a row of the **Finish** list (after Text, with a
+  strength slider, a Labs tag and the face model named in its popover; 3.8 MB face detector
+  downloaded on first use, not for HDR video) and runs with LocalSR's own face model. Until the
+  trained model is hosted the catalog lists the pilot model as a stand-in, and the release check
+  refuses to ship it.
+- **Preview on your photo.** Under the viewer's header (or with `P` and `Esc`), **Preview on photo**
+  shows what the ticked fixes and the upscale will do on a square of the open photo, before you
+  start. A bar at the top of the viewer holds chips for **Original** and each step, **Show square**,
+  **Zoom to N%** (one result pixel per screen pixel), **Inside the square** when zoomed past the
+  frame, and **Back to …** on narrow screens. Click anywhere on the photo to place the square
+  (drag to pan), or move it with the arrow keys while **Show square** is focused. The preview
+  follows your ticks, models and size, runs by itself when it is quick (about 5 seconds or less),
+  and otherwise waits for **Update preview** (with the time it expects). In **Settings > General**,
+  **Preview on photo** can be **Automatic** or **When I click**. A fix's or upscaler's popover has
+  **See it on this photo**. It downloads a model only when you click **Download … and preview**,
+  and pauses while a job runs or waits. In the Model library, **Try on this photo** puts a second
+  model on the same square: the bar shows **A** and **B**, `X` flips between them, and **Use B**
+  takes the second one over.
 - **Remove a photo's background.** Under Result, the new Backgr. row has Keep and
   Remove. Remove makes everything behind the main subject transparent, using BiRefNet,
   which downloads (444 MB) the first time you start. The subject is found after Dust &
   scratches, Reflections and Low light, before the other fixes and the upscale, and its
-  outline is enlarged with the picture. The result is a PNG (TIFF and WebP keep transparency too); a JPEG or HEIC
-  choice is saved as PNG, and the Output line says so. With Same size and nothing
-  ticked, the cut-out is the whole job and the file ends in `_cutout`. In the preview
-  patch the Background chip is struck through, because the patch cannot show
-  transparency.
+  outline is enlarged with the picture. The result is a PNG (TIFF and WebP keep transparency too);
+  a JPEG, HEIC or DNG choice is saved as PNG (16-bit for DNG), and the Output line says so. With
+  Same size and nothing ticked, the cut-out is the whole job and the file ends in `_cutout`. In the
+  preview patch the Background chip is struck through, because the patch cannot show transparency.
 - **Quick or Best for Qwen edits.** Edit has a Quality row under the model, Quick and
   Best. Quick runs Qwen Image Edit 2511 in 4 steps with the Lightning add-on (850 MB,
   downloaded with the first Quick edit or from the Model library) and takes about a
@@ -111,17 +120,17 @@
   photo batch. The cost line says "about 28 min for 12 edits" once each photo size has
   been measured twice. After a stop or a failed photo, Edit the other 3 edits only the
   photos that have no result yet (#199).
-- **Remove objects (engine and host).** A photo step that fills the places painted over an
-  object with what could be behind it, before Dust & scratches, the other fixes and the
-  upscale. Each object is filled in a window about twice its size around it and faded into the
-  photo, which keeps its full resolution everywhere else. Methods: Classic (no model: patches
-  copied from the photo at full resolution, for thin objects such as cables and posts), GAN
+- **Remove objects.** A photo gets a **Remove objects** row in the Fix list (`Paint…` or the area
+  count), which opens a paint bar with a **Fill** selector (**Automatic**, **Classic**, **GAN**)
+  and fills the painted places with what could be behind them before Dust & scratches, the other
+  fixes and the upscale. Each object is filled in a window about twice its size around it and
+  faded into the photo, which keeps its full resolution everywhere else. Methods: Classic (no model:
+  patches copied from the photo at full resolution, for thin objects such as cables and posts), GAN
   (MI-GAN, the 28 MB Dust & scratches model, at 512 px) and Automatic (Classic up to about 48 px
-  thick, the learned fill above). The engine can also run a generative fill from the editing
-  catalog with up to three variations, which the step's result lists by seed; no fill model is
-  in the catalog yet. Each photo keeps its Remove objects paint apart from its Dust & scratches
-  paint. With nothing else ticked at Same size the file ends in `_removed`. The window does not
-  offer the step yet.
+  thick, the learned fill above). The engine also carries code for a generative fill with up to
+  three variations, but no fill model is in the catalog for 0.7.0. Each photo keeps its Remove
+  objects paint apart from its Dust & scratches paint. With nothing else ticked at Same size the
+  file ends in `_removed`, and the preview patch chip is struck through.
 - **Dust & scratches on photos.** A photo gets a Dust & scratches row, first in the Fix
   list. Its value, `Paint…` or the number of marks, opens a paint bar in the viewer:
   paint over each speck, scratch or spot (Paint and Erase, a brush size, Undo, Clear,
@@ -134,17 +143,19 @@
   preview patch shows the repair on its region, and Start shows how long it will take.
   A mark across a face, lettering or other fine detail can still come out wrong. Marks
   are not saved in recipes.
-- **Dust & scratches can find the marks itself.** The engine and the host can now look for
-  dust, hairs, fibres and scratches on a photo (`find_marks`, engine feature `dust_find`) and
-  keep what they find apart from your own strokes; the step fills the found marks with your
-  strokes drawn over them, so you can paint what was missed and erase what should stay.
-  Searching again replaces the found marks and keeps your strokes. There is no model to
-  download: the search is classical image processing that takes seconds on a 24 megapixel scan.
-  Its sensitivity runs from 0 to 1 (0.15, 0.35 and 0.6 are the stops; the default is 0.35). On
-  ten photos with composited marks the default found 0.54 of the marks that change the picture
-  by 25 grey levels or more on smooth photos with about 16 false marks per megapixel, and 0.10 on
-  fine texture, where it stays quiet on purpose; a star looks like dust to it. The window has no
-  control for it yet.
+- **Dust & scratches can find the marks itself.** The **Find marks** control in the Dust &
+  scratches paint bar looks for dust, hairs, fibres and scratches on a photo (`find_marks`),
+  cancellable with **Stop** and running off the engine's main loop, and keeps what it finds apart
+  from your own strokes in a two-tone outline. `N` and `Shift+N` step through the found marks at
+  full size, and **Remove found marks** clears them while keeping your strokes. Searching again
+  replaces the found marks and keeps your strokes; the step fills the found marks with your
+  strokes drawn over them, so you can paint what was missed and erase what should stay. There is no
+  model to download: the search is classical image processing that takes seconds on a 24 megapixel
+  scan. Its sensitivity stops are **Careful** (0.15), **Default** (0.35) and **Thorough** (0.6). On
+  ten photos with composited marks the default found 0.54 of the marks that change the picture by
+  25 grey levels or more on smooth photos with about 16 false marks per megapixel, and 0.10 on fine
+  texture, where it stays quiet on purpose; a star looks like dust to it, and **Many marks. Check
+  them first.** warns above 50 marks per megapixel (from 20 marks on).
 - **Remove reflections (Labs).** A photo gets a Reflections row in the Fix list, after
   Dust & scratches. Tick it for a photo taken through glass (a shop window, a car window,
   a museum case, a picture frame): what the glass reflects is removed before Low light,
@@ -216,19 +227,26 @@
   `_30x20cm`). It is for photos only; a video is sized by its model's factor or its target
   resolution. A model that enlarges less than the size asks for (a ×2 model for 3×) gives a
   softer result than a ×4 model, which keeps more detail when the picture is reduced.
-- **Fix strength.** A ticked Blur, JPEG artifacts (Compression on a video) or Noise row
-  now shows how strongly its fix is applied: Full, Medium or Light. Click the value to
+- **Fix strength and a second Blur model.** A ticked Blur, JPEG artifacts (Compression on a video)
+  or Noise row now shows how strongly its fix is applied: Full, Medium or Light. Click the value to
   choose. Light and Medium mix the fixed picture with the picture before the fix, so
   more of its grain and texture stays. Full, the default, is the whole fix and changes
   nothing for existing recipes and workflows. The plan line names it (`Noise (light)`),
   recipes keep it, and the preview patch mixes again without running the model. The
-  model you use is in the same popover, under the three choices.
-- **Deinterlace old camcorder, TV and DVD video.** A video whose file says it is
+  model you use is in the same popover, under the three choices; Blur adds **NAFNet REDS Deblur**
+  (271.8 MB, MIT) beside NAFNet GoPro Deblur.
+- **Dehalo and Natural sharpen.** Under **Finish** for photos and frame-by-frame video (after Text
+  and Faces, at the final output size; SDR only, refused on preserved HDR video). **Dehalo**
+  (`Light`, `Medium`, `Full`) removes bright and dark edge rims; **Natural sharpen** (`Light`,
+  `Medium`, `Full`, default `Medium`) crisps edges without adding halos while leaving noise alone.
+- **Deinterlace and inverse telecine (Film) for video.** A video whose file says it is
   interlaced, or does not say, gets a Scan row between Content and Fix. Automatic keeps
   the frame rate; Double rate makes a frame from every half-picture, so 25 fps becomes
-  50 and motion is as smooth as on a TV (twice the frames to process). When stripes
-  remain, or motion jumps back and forth, set the field order by hand. Scan is not saved
-  in recipes and is left out of the preview patch.
+  50 and motion is as smooth as on a TV (twice the frames to process). For 29.97 and 30 fps
+  video, **Film** undoes 3:2 pulldown to 23.976 fps and **Find out when it starts** checks the
+  first 120 frames to choose Film, deinterlacing or pass-through. When stripes remain, or motion
+  jumps back and forth, set the field order by hand. Scan is not saved in recipes and is left out
+  of the preview patch.
 - **Stabilise shaky video (Labs).** A video on the frame-by-frame engine gets a
   Stabilise row, first in the Fix list. It follows how the camera moves from frame to
   frame, evens that path out over 0.5 s (Light), 1 s (Medium) or 2 s (Strong), and
@@ -247,13 +265,25 @@
   footage, runs on the decoded frames before the fixes and the upscale, and keeps pixels
   that moved or were uncovered as they are. The strength (0 to 100, 75 at first) sets how
   many frames count on each side, from 1 up to 4. It holds back a few frames while it looks
-  ahead, never averages across a cut, is not available while HDR is kept, and is left out
-  of the preview patch, which shows one picture.
-- **Film grain for video.** Film grain runs on video after the upscale, after De-flicker and
-  added frames, on the frames that are written. Every
-  frame gets a new grain pattern with the same strength, so the grain moves like film grain
-  and never sits still like dirt on the screen. Strength, size (1 to 8 px) and mono or
-  colour grain are set per job.
+  ahead, never averages across a cut (and measures noise per shot, past duplicated frames,
+  choosing neighbours by time under a variable frame rate), is not available while HDR is kept,
+  and is left out of the preview patch, which shows one picture.
+- **Film grain for photos and video.** Under **Finish**, **Film grain** runs after the main model
+  (and after De-flicker and added frames on video) at the final output size. Amount (5 to 100 %),
+  size (1 to 8 px) and mono or colour grain are set per job; photos preview changes live while
+  dragging, videos get a fresh grain pattern with the same strength on every frame, and preserved
+  HDR video refuses it.
+- **10-bit SDR export, ProRes 422 HQ and image sequences.** Video Output adds a **Bit depth** row
+  (8-bit or 10-bit SDR for HEVC, AV1, VP9 and FFV1 on the frame-by-frame engine; 10-bit locks
+  De-flicker, added frames and Colour), **Apple ProRes 422 HQ** (10-bit in MOV via macOS or a
+  user-installed FFmpeg), and **PNG / TIFF 16-bit image sequences** (`.frames` folder with
+  `sequence.json` and 48 kHz PCM WAV audio). **File > Open image sequence…** (and
+  `localsr process --image-sequence`) opens a numbered PNG or TIFF sequence as a video with a
+  **Source rate** row.
+- **SDR to HDR conversion for video.** Under Video Output, **Colour output** offers **HDR10 (PQ)**
+  and **HLG** for SDR video on the frame-by-frame engine (Report ITU-R BT.2446-1 Method C, in
+  10-bit HEVC, AV1, VP9 or FFV1), with an **HDR strength** slider from 0 to 100 (default 50,
+  about 330 to 1000 nits).
 - **Slow motion for video.** Under Result, the Frames select has a new group, Slow
   motion (no sound), with 2× slower and 4× slower and the length your clip then has. It
   adds the same frames as 2× and 4× after upscaling, but plays them at the clip's own
@@ -261,16 +291,19 @@
   subtitles: the Output line says no sound, Clean up audio is off while it is chosen,
   and the file name ends in `_slow`. A slow-motion result opens in Enhanced only,
   because it cannot play on one clock with the original.
-- **SeedVR2 Light (Labs).** SeedVR2-3B has a third size, Light, the Q4_K_M GGUF of the
-  model: a 2.0 GB download, against the FP8 size's 3.4 GB, that needs 8 GB of graphics
+- **SeedVR2 Light and 7B sizes (Labs).** SeedVR2-3B has a third size, Light, the Q4_K_M GGUF of
+  the model: a 2.0 GB download, against the FP8 size's 3.4 GB, that needs 8 GB of graphics
   memory or a Mac with 16 GB, the least of the three, and shares the other sizes' VAE, so
-  that file is downloaded once. It runs on NVIDIA, AMD and Apple GPUs and gave the same
-  result as Full detail in our tests. On a 5-frame 1080p clip it peaked at 6.6 GiB on a
-  16 GB M1 Pro, at about 59 seconds per frame, and took about 22 seconds per new frame on
-  a 16 GB RX 9060 XT with 5.6 GiB of graphics memory and 6.6 GiB of system memory (Full
-  detail 15.4 GiB, FP8 9.1 GiB of system memory there). Those are single measurements of
-  one clip length and output size. Video jobs can still take hours, and on AMD the first
-  run at a new size compiles GPU kernels for several minutes. SDR output only.
+  that file is downloaded once. SeedVR2-7B Q4 and 7B Sharp Q4 (4.8 GB each, listed for 24 GB Macs
+  or 8 GB graphics cards) join as the larger SeedVR2 family. All run on NVIDIA, AMD and Apple GPUs;
+  3B Light gave the same result as Full detail in our tests. On a 5-frame 1080p clip 3B Light
+  peaked at 6.6 GiB on a 16 GB M1 Pro, at about 59 seconds per frame, and took about 22 seconds per
+  new frame on a 16 GB RX 9060 XT with 5.6 GiB of graphics memory and 6.6 GiB of system memory
+  (Full detail 15.4 GiB, FP8 9.1 GiB of system memory there; 7B Q4 took 5.8 GiB VRAM and 11.3 GiB
+  system memory at 22.4 s per new frame on a 29-frame 1080p clip, and ran out of memory at 1080p
+  on the 16 GB M1 Pro). Those are single measurements of one clip length and output size. Video
+  jobs can still take hours, and on AMD the first run at a new size compiles GPU kernels for
+  several minutes. SDR output only.
 - **Videos start right away on a Mac.** H.264, HEVC and ProRes videos that macOS decodes
   are read as they are decoded instead of being copied to a lossless file first, so the
   first frame is enhanced within seconds (a 1-minute 1080p clip used to wait about 2
@@ -295,17 +328,17 @@
   with the models your Quality choice picks, and starts nothing. Pin one to keep it in
   the menu, or Duplicate it to My recipes. The empty start screen links to them with "or
   start from a workflow…".
-- **Example pictures in the Model library.** Every model that runs on a Mac, and the video
-  and frame interpolation models, show a before and after picture, made with the model itself
-  from a CC0 or public-domain source. Before and After switch between them (hold the picture
-  for Before). A model that comes in several sizes, such as HAT-S and HAT-L or LocalSR Photo S
-  and M, gets a third button that flips to the other size on the same picture. Colour, Low
+- **Example pictures in the Model library.** Every photo, fix, video (3B and FlashVSR), frame
+  interpolation, editing and Reflections model shows a before and after picture, made with the
+  model itself from a CC0 or public-domain source. Before and After switch between them (hold the
+  picture for Before). A model that comes in several sizes, such as HAT-S and HAT-L or LocalSR
+  Photo S and M, gets a third button that flips to the other size on the same picture. Colour, Low
   light and Remove background also show the whole photo, with Whole and Detail; a cut-out lies
   on the checkered background. About this picture names the source, author and licence, the
-  settings, and what we did to the picture; Source opens its page. The models still waiting
-  for a picture (SeedVR2, the editing models, Reflections) show a size's picture where one
-  exists, and none otherwise. The recommended workflows show theirs on their card. The
-  sources are credited in THIRD_PARTY_NOTICES.md.
+  settings, and what we did to the picture; Source opens its page. Larger Qwen and Kandinsky sizes
+  and NAFNet REDS Deblur borrow a matching size's or fix's picture; SeedVR2 7B, the pilot Faces
+  model and the audio models have no picture yet. The recommended workflows show theirs on their
+  card. The sources are credited in THIRD_PARTY_NOTICES.md.
 - **Ratings that say what a model takes on your computer.** The Model library no longer shows
   Quality and Speed dots. A row says what the model is for, how long one job takes here, and
   whether it fits: a time such as `≈ 25 s`, with `measured here` when it comes from your own
@@ -321,10 +354,18 @@
 - **Prompt examples for Edit.** With FLUX.2 klein 4B and Qwen Image Edit 2511, Examples
   beside What to change offers the prompts that passed our tests on them; today that is
   Colour. Choosing one replaces your text, and ⌘Z brings it back.
-- **A clearer Enhance panel.** Pick fixes in a list, see the plan and output at a
-  glance, and open settings where you need them. Once the same kind of job has run
-  twice, the panel shows about how long Start will take. The new blue accent follows
-  your Mac’s accent colour, and the colour-blind palette is easier to distinguish.
+- **A clearer Enhance panel.** **Quality** sits second under **Task** (for photos, video and in
+  Edit, greyed with a reason when an edit model has one step count), pick fixes in a list (ticked
+  rows name their model and strength, with a model picker inside the popover), see the
+  **Upscaler** row's model and short picker (**All … models…**), reset session model overrides with
+  **N changed by you · Reset**, configure post-upscale steps under **Finish**, and see the plan and
+  output at a glance. Once the same kind of job has run twice, the panel shows about how long
+  Start will take. The new blue accent follows your Mac’s accent colour, and the colour-blind
+  palette is easier to distinguish.
+- **Suggestions (Labs).** Turn on **Suggestions** under **Settings > Labs** to add **Check this
+  photo** (**Found** and **Suggested** under Content): LocalSR checks up to nine 224 px crops of
+  a photo for noise and JPEG damage and suggests at most one fix (**Use** applies it, **Undo**
+  reverts it; currently rule-based, with a catalog slot ready for a check model).
 - **Downloads show in one place, with size and time left.** Model downloads live in the
   status bar (and the library’s tray) with how much has arrived and how long is left,
   without repeating percentages across the panel. Interrupted downloads stay in the
@@ -383,9 +424,10 @@
   colour on a black-and-white picture. On Linux and Windows, Edit no longer stops with
   "the system swapped 0.5 GiB" while plenty of memory is free; it stops when memory
   really runs short or the system stalls on it, and a stopped edit says why instead of
-  "Not enough memory for this size". Mac exports with sound in HEVC, H.264 or ProRes no
-  longer fail at the end (broken since 0.5.2), a stopped one keeps its part with sound,
-  and HEVC files keep the tag Apple's players need.
+  "Not enough memory for this size". RealPLKSR Denoise now shares its group-norm statistics
+  across photo tiles so noisy photos no longer show a tone step at tile borders, and the engine
+  clears its device memory cache before step models and after jobs so Remove background fits
+  after Low light on a 16 GB Mac.
 - **NAFNet and SPAN retry a failing region mirrored.** NAFNet can produce wrong values on
   a few pixels of a region, depending on how the picture is cut and turned. When a wider
   crop does not help, LocalSR now runs the region mirrored left-right, then turned 180
