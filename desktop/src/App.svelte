@@ -263,6 +263,7 @@
   } from './lib/types';
   import { strengthOf } from './lib/fixRows';
 
+  const emptyBatchJobIds: string[] = [];
   let snapshot: AppSnapshot = demoSnapshot();
   let booting = true;
   let editPrompt = '';
@@ -7061,7 +7062,7 @@
       items={snapshot.media}
       jobs={snapshot.jobs}
       activeJobId={snapshot.runtime.active_job_id}
-      engineJobIds={snapshot.runtime.active_batch_job_ids ?? []}
+      engineJobIds={snapshot.runtime.active_batch_job_ids ?? emptyBatchJobIds}
       compactHidden={page !== 'media'}
       scopeWarning={Boolean(selectedMedia) && !mediaMatchesTask}
       {scopeHint}

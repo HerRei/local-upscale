@@ -570,18 +570,20 @@ class ImageManager:
         # A grey source has no colour, so save() keeps only the luma a model returns.
         self.grayscale = False
 
-    def load(self, path: str, *, bit_depth: int = 8) -> dict:
+    def load(self, path: str, *, bit_depth: int = 8, keep_pixels: bool = False) -> dict:
         """
         Loads an image safely.
         - Applies EXIF orientation.
         - Checks ICC profile. If present, converts to sRGB.
         - If RGBA, extracts alpha channel.
-        - Returns a dict containing the tensor and metadata.
+        - Returns a dict containing the tensor and metadata. With ``keep_pixels`` the dict also
+          holds ``pixels``, the (height, width, 3) uint8 array the 8-bit tensor was made from
+          (absent when the file was read at 16 bits).
         A file that cannot be decoded raises UnreadableImageError, whatever library it came
         from; the library's own message stays as the chained cause.
         """
         try:
-            return self._load(path, bit_depth=bit_depth)
+            return self._load(path, bit_depth=bit_depth, keep_pixels=keep_pixels)
         except Exception as error:
             if _is_decode_failure(error):
                 raise _unreadable(path) from error
@@ -595,7 +597,6 @@ class ImageManager:
             if _is_decode_failure(error):
                 raise _unreadable(path) from error
             raise
-
     def _load(
         self,
         path: str,
@@ -603,6 +604,7 @@ class ImageManager:
         bit_depth: int = 8,
         preview_dimension: int | None = None,
         as_pixels: bool = False,
+        keep_pixels: bool = False,
     ) -> dict:
         require_ordinary_source(path)
         self.notes = []
@@ -820,7 +822,7 @@ class ImageManager:
         arr = pixels.astype(np.float32) / 255.0
         tensor = torch.from_numpy(arr).permute(2, 0, 1)
 
-        return {
+        loaded = {
             "tensor": tensor,
             "icc_profile": converted_icc,
             "safe_exif": safe_exif,
@@ -829,6 +831,9 @@ class ImageManager:
             "alpha_image": self.alpha_channel,
             "grayscale": self.grayscale,
         }
+        if keep_pixels:
+            loaded["pixels"] = pixels
+        return loaded
 
     def _try_load_16bit(
         self,

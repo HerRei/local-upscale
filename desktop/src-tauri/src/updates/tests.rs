@@ -2378,6 +2378,266 @@ fn setup_cached_check_engine(root: &Path, id: &str) -> (crate::paths::AppPaths, 
 }
 
 #[test]
+fn the_window_reuses_the_size_check_of_an_unchanged_install_for_a_few_seconds() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    let meta = read_engine_meta(&paths.next_root, id).unwrap();
+    let ttl = Duration::from_secs(5);
+    let start = Instant::now();
+    let walks = Cell::new(0);
+    let at = |seconds: u64, after: &Cell<usize>| {
+        display_check_at(
+            &paths.next_root,
+            id,
+            &meta,
+            start + Duration::from_secs(seconds),
+            ttl,
+            || {
+                after.set(after.get() + 1);
+                quick_verify_engine_files(&paths.next_root, id, &meta)
+            },
+        )
+    };
+    assert!(at(0, &walks));
+    assert!(at(1, &walks));
+    assert!(at(4, &walks));
+    assert_eq!(walks.get(), 1, "an unchanged install is not walked again");
+    assert!(at(5, &walks));
+    assert_eq!(walks.get(), 2, "after the time it is checked again");
+
+    // A file of the engine changed in place: not seen until the time is up, and then seen.
+    fs::write(engine.join("model.safetensors"), b"other weights, longer").unwrap();
+    assert!(at(6, &walks), "inside the time the earlier answer shows");
+    assert_eq!(walks.get(), 2);
+    assert!(!at(10, &walks));
+    assert_eq!(walks.get(), 3);
+    // What decides (start, switch, import) never reads the earlier answer.
+    assert!(!quick_verify_engine_files(&paths.next_root, id, &meta));
+}
+
+#[test]
+fn a_replaced_or_changed_install_is_checked_at_once_whatever_the_time() {
+    use std::cell::Cell;
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    let install = paths.next_root.join("engines").join(id);
+    let meta = read_engine_meta(&paths.next_root, id).unwrap();
+    let ttl = Duration::from_secs(3600);
+    let now = Instant::now();
+    let walks = Cell::new(0);
+    let check = |meta: &EngineMeta| {
+        display_check_at(&paths.next_root, id, meta, now, ttl, || {
+            walks.set(walks.get() + 1);
+            quick_verify_engine_files(&paths.next_root, id, meta)
+        })
+    };
+    assert!(check(&meta));
+    assert!(check(&meta));
+    assert_eq!(walks.get(), 1);
+
+    // A new signed file list (an install or a repair writes one) with the same files.
+    let list = install.join(crate::engine_files::SIGNED_LIST_FILE);
+    let bytes = fs::read(&list).unwrap();
+    fs::remove_file(&list).unwrap();
+    fs::write(&list, &bytes).unwrap();
+    assert!(check(&meta));
+    assert_eq!(walks.get(), 2, "a rewritten list is checked again");
+
+    // The list is lost: the engine no longer verifies, and the window learns it at once.
+    fs::remove_file(&list).unwrap();
+    assert!(!check(&meta));
+    assert_eq!(walks.get(), 3);
+    fs::write(&list, &bytes).unwrap();
+    assert!(check(&meta));
+    assert_eq!(walks.get(), 4, "a restored list is checked again");
+
+    // Rewritten metadata.
+    write_test_engine_meta(&paths.next_root, id);
+    assert!(check(&meta));
+    assert_eq!(walks.get(), 5, "rewritten metadata is checked again");
+
+    // A file added to the engine's top folder, and a file removed from it.
+    fs::write(engine.join("extra.bin"), b"x").unwrap();
+    assert!(
+        !check(&meta),
+        "a new file in the engine folder shows at once"
+    );
+    assert_eq!(walks.get(), 6);
+    fs::remove_file(engine.join("extra.bin")).unwrap();
+    assert!(check(&meta));
+    assert_eq!(walks.get(), 7);
+
+    // The whole install replaced by a copy of it: another folder with the same contents.
+    fn copy(from: &Path, to: &Path) {
+        fs::create_dir_all(to).unwrap();
+        for entry in fs::read_dir(from).unwrap() {
+            let entry = entry.unwrap();
+            let target = to.join(entry.file_name());
+            if entry.path().is_dir() {
+                copy(&entry.path(), &target);
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+    let copied = root.path().join("copy");
+    copy(&install, &copied);
+    fs::rename(&install, root.path().join("old")).unwrap();
+    assert!(!check(&meta), "a missing install is not shown as intact");
+    fs::rename(&copied, &install).unwrap();
+    let before = walks.get();
+    assert!(check(&meta));
+    assert_eq!(
+        walks.get(),
+        before + 1,
+        "a reinstalled folder is checked again"
+    );
+}
+
+#[test]
+fn the_snapshot_lists_and_chooses_engines_as_the_exact_checks_do() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    let config = UpdateConfig {
+        public_key: String::new(),
+        feed: String::new(),
+        backend: "cpu".into(),
+        engine_id: String::new(),
+        kind: String::new(),
+    };
+    let host = compiled_host();
+    let failed = HashSet::new();
+    let listed = |display: bool| {
+        let list = if display {
+            crate::engine_manager::list_installed_engines_for_display
+        } else {
+            crate::engine_manager::list_installed_engines_for
+        };
+        list(
+            &paths,
+            &config,
+            None,
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+        )
+        .into_iter()
+        .map(|engine| (engine.id, engine.needs_reinstall, engine.active))
+        .collect::<Vec<_>>()
+    };
+    let chosen = |display: bool| {
+        if display {
+            worker_engine_choice_for_display(&paths, None, &failed, &host)
+        } else {
+            worker_engine_choice_for(&paths, None, &failed, &host)
+        }
+    };
+    assert_eq!(listed(true), listed(false));
+    assert_eq!(chosen(true), chosen(false));
+    assert!(chosen(true).is_some());
+    // A file that is not on the list, in a nested folder of a changed install: both see it
+    // once the earlier answer is not used (a changed top folder here).
+    fs::write(engine.join("stray.bin"), b"stray").unwrap();
+    assert_eq!(listed(true), listed(false));
+    assert!(listed(true)
+        .iter()
+        .any(|(id, reinstall, _)| id == "gpu" && *reinstall));
+    assert_eq!(chosen(true), chosen(false));
+    assert!(chosen(true).is_none());
+}
+
+/// The engine checks one window refresh makes: the installed-engine list and the worker
+/// choice each check every installed engine's files against its signed list (sizes only).
+#[test]
+#[ignore = "manual timing benchmark; run with --ignored --nocapture"]
+fn benchmark_engine_snapshot_checks() {
+    let root = tempfile::tempdir().unwrap();
+    let id = "gpu";
+    let (paths, engine) = setup_cached_check_engine(root.path(), id);
+    for dir in 0..300 {
+        fs::create_dir_all(engine.join(format!("_internal/pkg{dir}"))).unwrap();
+    }
+    for i in 0..4_411 {
+        fs::write(
+            engine.join(format!("_internal/pkg{}/resource-{i}", i % 300)),
+            b"x",
+        )
+        .unwrap();
+    }
+    write_test_engine_meta(&paths.next_root, id);
+    let config = UpdateConfig {
+        public_key: String::new(),
+        feed: String::new(),
+        backend: "cpu".into(),
+        engine_id: String::new(),
+        kind: String::new(),
+    };
+    let host = compiled_host();
+    let failed = HashSet::new();
+    let run = |display: bool| {
+        let start = std::time::Instant::now();
+        let listed = if display {
+            crate::engine_manager::list_installed_engines_for_display(
+                &paths,
+                &config,
+                None,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            )
+        } else {
+            crate::engine_manager::list_installed_engines_for(
+                &paths,
+                &config,
+                None,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            )
+        };
+        let choice = if display {
+            worker_engine_choice_for_display(&paths, None, &failed, &host)
+        } else {
+            worker_engine_choice_for(&paths, None, &failed, &host)
+        };
+        assert!(listed
+            .iter()
+            .any(|engine| engine.id == id && !engine.needs_reinstall));
+        assert!(choice.is_some());
+        start.elapsed().as_secs_f64() * 1000.0
+    };
+    run(true);
+    for _ in 0..9 {
+        let exact = run(false);
+        let display = run(true);
+        println!("exact_ms={exact:.3} display_ms={display:.3}");
+    }
+    // Where the exact time goes, for one engine.
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let meta = read_engine_meta(&paths.next_root, id).unwrap();
+        let meta_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = std::time::Instant::now();
+        let root = engine_install_root(&paths.next_root, id).unwrap();
+        let files = signed_engine_files(&root, id, &meta.os, &meta.arch).unwrap();
+        let list_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let start = std::time::Instant::now();
+        assert!(check_engine_directory_files(
+            &root.join("engine"),
+            &files,
+            false
+        ));
+        let walk_ms = start.elapsed().as_secs_f64() * 1000.0;
+        println!("meta_ms={meta_ms:.3} signed_list_ms={list_ms:.3} walk_ms={walk_ms:.3}");
+    }
+}
+
+#[test]
 fn second_start_check_of_unchanged_engine_does_not_hash_again() {
     let root = tempfile::tempdir().unwrap();
     let id = "gpu";

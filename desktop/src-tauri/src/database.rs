@@ -1050,6 +1050,7 @@ impl Database {
     /// A run time for a request that is not queued yet: the typical speed of recent
     /// completed jobs with the same work profile, scaled to this media. None until two
     /// such jobs were measured.
+    #[cfg(test)]
     pub fn estimate_request_seconds(
         &self,
         request: &str,
@@ -1057,6 +1058,23 @@ impl Database {
     ) -> AppResult<Option<f64>> {
         let runs = self.completed_runs()?;
         Ok(estimate_from_runs(&runs, request, media))
+    }
+
+    /// `estimate_request_seconds` for each request of one media, in order. The measured
+    /// runs are read once for all of them, not once per request.
+    pub fn estimate_each_seconds(
+        &self,
+        requests: &[String],
+        media: &MediaItem,
+    ) -> AppResult<Vec<Option<f64>>> {
+        if requests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let runs = self.completed_runs()?;
+        Ok(requests
+            .iter()
+            .map(|request| estimate_from_runs(&runs, request, media))
+            .collect())
     }
 
     /// The time of everything one Start would queue: the sum of each item's estimate, or

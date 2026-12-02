@@ -3246,12 +3246,11 @@ pub fn estimate_model_trials(
     let media = database
         .get_media(&media_id)?
         .ok_or_else(|| AppError::Validation("The selected image is no longer queued.".into()))?;
-    candidates
+    // The work profile ignores paths and ids; these placeholders never run.
+    let requests = candidates
         .iter()
-        .zip(labels)
-        .map(|(candidate, model_label)| -> AppResult<TrialEstimate> {
-            // The work profile ignores paths and ids; these placeholders never run.
-            let message = build_job_message_for_engine(
+        .map(|candidate| {
+            Ok(build_job_message_for_engine(
                 "estimate",
                 &media,
                 Path::new(""),
@@ -3259,14 +3258,22 @@ pub fn estimate_model_trials(
                 &candidate.input,
                 &candidate.selection,
                 engine.as_ref(),
-            )?;
-            Ok(TrialEstimate {
-                model_label,
-                model_id: candidate.input.model_id.clone(),
-                seconds: database.estimate_request_seconds(&message.to_string(), &media)?,
-            })
+            )?
+            .to_string())
         })
-        .collect()
+        .collect::<AppResult<Vec<String>>>()?;
+    // One read of the measured runs serves every candidate.
+    let seconds = database.estimate_each_seconds(&requests, &media)?;
+    Ok(candidates
+        .iter()
+        .zip(labels)
+        .zip(seconds)
+        .map(|((candidate, model_label), seconds)| TrialEstimate {
+            model_label,
+            model_id: candidate.input.model_id.clone(),
+            seconds,
+        })
+        .collect())
 }
 
 /// The run time of what Start would queue now, for the cost line: built from the same
