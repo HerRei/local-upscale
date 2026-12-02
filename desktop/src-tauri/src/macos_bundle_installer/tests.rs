@@ -144,6 +144,8 @@ fn create_sample_app_bundle(
     )
     .unwrap();
 
+    #[cfg(not(unix))]
+    let _ = with_symlinks;
     #[cfg(unix)]
     if with_symlinks {
         std::os::unix::fs::symlink(
@@ -788,7 +790,8 @@ fn real_macos_atomic_bundle_swap_rollback_and_crash_recovery_matrix() {
             "expected injected crash at #{idx} ({step})"
         );
 
-        let restored = recover_interrupted_macos_swap(&journal, &current).unwrap();
+        let restored =
+            recover_interrupted_macos_swap_with(&journal, &current, |_, _| Ok(())).unwrap();
         let expected_after_recovery = if idx >= commit_index {
             "0.7.1"
         } else {
@@ -796,7 +799,10 @@ fn real_macos_atomic_bundle_swap_rollback_and_crash_recovery_matrix() {
         };
         let expect_rollback = idx > swap_index && idx < commit_index;
         assert_eq!(
-            restored.is_some(),
+            matches!(
+                restored,
+                MacosSwapRecovery::RolledBack | MacosSwapRecovery::RolledBackNeedsCleanup
+            ),
             expect_rollback,
             "unexpected rollback flag after crash at #{idx} ({step})"
         );
@@ -861,14 +867,63 @@ fn real_macos_atomic_bundle_swap_rollback_and_crash_recovery_matrix() {
             "recovery must never execute journal paths"
         );
         assert!(other_app.is_dir() && forged_staged.is_dir());
+
+        // Even for the real running bundle, an unauthenticated/unsigned sibling bundle must be
+        // refused by production `recover_interrupted_macos_swap` without swapping.
+        let unauth_staged = running
+            .parent()
+            .unwrap()
+            .join(format!(".LocalSR.app.new-{}.app", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&unauth_staged).unwrap();
+        let unauth = MacosSwapJournal {
+            current: running.clone(),
+            staged: unauth_staged.clone(),
+            expected_version: "0.7.1".into(),
+            executable_relpath: index.executable_relpath.clone(),
+            old_bundle_id: bundle_file_id(&unauth_staged).unwrap(),
+            new_bundle_id: Some(bundle_file_id(&running).unwrap()),
+            phase: MacosSwapPhase::Swapping,
+        };
+        fs::write(&journal, serde_json::to_vec(&unauth).unwrap()).unwrap();
+        assert!(recover_interrupted_macos_swap(&journal, &running).is_err());
     }
 
-    // 5. If `atomic-sync` fails AFTER Cleaning rename reached disk, swap returns
-    //    CommittedNeedsCleanup (never RolledBack!) so callers keep the new engine aligned.
+    // 5. If `atomic-sync` fails AFTER Cleaning rename, commit durability is NOT established so
+    //    swap returns RecoveryRequired (keeping downloads & journal for startup reconciliation);
+    //    whereas a failure AFTER Cleaning is durably synced (`macos-cleanup-old`) returns
+    //    CommittedNeedsCleanup!
     {
         let dir = TempDir::new().unwrap();
         let (current, built_bundle, index, journal) = setup(dir.path());
         update_storage::fault::arm(Some((commit_index, update_storage::fault::Mode::Fail)));
+        let err = swap_macos_app_bundle_with(
+            &current,
+            &built_bundle,
+            &index,
+            &journal,
+            updates::require_newer_executable,
+            |_cur, staged, idx| default_post_swap_check(staged, idx),
+            default_post_swap_check,
+        )
+        .unwrap_err();
+        update_storage::fault::arm(None);
+        assert!(matches!(err, MacosSwapError::RecoveryRequired(_)));
+        assert!(journal.exists());
+        // Startup recovery sees durable Cleaning journal and cleans up cleanly.
+        assert_eq!(
+            recover_interrupted_macos_swap_with(&journal, &current, |_, _| Ok(())).unwrap(),
+            MacosSwapRecovery::CleanedCommitted
+        );
+        assert!(!journal.exists());
+    }
+    {
+        let dir = TempDir::new().unwrap();
+        let (current, built_bundle, index, journal) = setup(dir.path());
+        let cleanup_old_index = recorded_steps
+            .iter()
+            .position(|&s| s == "macos-cleanup-old")
+            .unwrap();
+        update_storage::fault::arm(Some((cleanup_old_index, update_storage::fault::Mode::Fail)));
         let outcome = swap_macos_app_bundle_with(
             &current,
             &built_bundle,
@@ -886,10 +941,10 @@ fn real_macos_atomic_bundle_swap_rollback_and_crash_recovery_matrix() {
                 .unwrap(),
             "0.7.1"
         );
-        // Next startup recovery finishes Cleaning and removes the old bundle + journal.
-        assert!(recover_interrupted_macos_swap(&journal, &current)
-            .unwrap()
-            .is_none());
+        assert_eq!(
+            recover_interrupted_macos_swap_with(&journal, &current, |_, _| Ok(())).unwrap(),
+            MacosSwapRecovery::CleanedCommitted
+        );
         assert!(!journal.exists());
     }
 }

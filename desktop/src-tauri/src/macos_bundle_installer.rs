@@ -902,10 +902,64 @@ struct ArchiveInventory {
 /// Stream a `.app.tar.gz` archive once, computing its raw SHA-256 and extracting the complete
 /// bundle inventory (regular files with size/SHA-256/normalized mode, symlinks, and empty dirs)
 /// so `verify-app` proves true archive equivalence rather than index self-consistency alone.
+/// Bounds enforced while streaming `.app.tar.gz` during release inventory verification
+/// (aligned with `app_archive_engine.rs` limits so a crafted archive cannot exhaust memory/CPU).
+const MAX_ARCHIVE_COMPRESSED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_ARCHIVE_DECOMPRESSED_BYTES: u64 = 6 * 1024 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 100_000;
+const MAX_ARCHIVE_PATH_BYTES: usize = 4096;
+
+struct BoundedDecompressedReader<R> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R> BoundedDecompressedReader<R> {
+    fn new(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            remaining: limit,
+        }
+    }
+
+    fn into_inner(self) -> R {
+        self.inner
+    }
+}
+
+impl<R: Read> Read for BoundedDecompressedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            let mut probe = [0u8; 1];
+            if self.inner.read(&mut probe)? > 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "App archive exceeds maximum decompressed size budget",
+                ));
+            }
+            return Ok(0);
+        }
+        let max_now = (buf.len() as u64).min(self.remaining) as usize;
+        let n = self.inner.read(&mut buf[..max_now])?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+
 fn inspect_app_archive_inventory(archive_path: &Path) -> AppResult<ArchiveInventory> {
+    let meta = fs::symlink_metadata(archive_path)?;
+    if !meta.file_type().is_file() || meta.len() > MAX_ARCHIVE_COMPRESSED_BYTES {
+        return Err(invalid(
+            "App archive is not a regular file or exceeds compressed size limit",
+        ));
+    }
     let file = File::open(archive_path)?;
     let hashing = HashingReader::new(file);
-    let gz = GzDecoder::new(hashing);
+    let gz =
+        BoundedDecompressedReader::new(GzDecoder::new(hashing), MAX_ARCHIVE_DECOMPRESSED_BYTES);
     let mut archive = tar::Archive::new(gz);
 
     let mut bundle_name: Option<String> = None;
@@ -913,6 +967,7 @@ fn inspect_app_archive_inventory(archive_path: &Path) -> AppResult<ArchiveInvent
     let mut symlinks: Vec<AppBundleSymlink> = Vec::new();
     let mut declared_dirs: HashSet<String> = HashSet::new();
     let mut non_empty_dirs: HashSet<String> = HashSet::new();
+    let mut entry_count: usize = 0;
 
     let mark_ancestors_non_empty = |rel: &str, non_empty: &mut HashSet<String>| {
         let mut cur = rel;
@@ -926,6 +981,10 @@ fn inspect_app_archive_inventory(archive_path: &Path) -> AppResult<ArchiveInvent
         .entries()
         .map_err(|e| invalid(format!("Could not read app archive entries: {e}")))?
     {
+        entry_count += 1;
+        if entry_count > MAX_ARCHIVE_ENTRIES {
+            return Err(invalid("App archive exceeds maximum entry count"));
+        }
         let mut entry =
             entry.map_err(|e| invalid(format!("Could not read app archive entry: {e}")))?;
         let kind = entry.header().entry_type();
@@ -939,6 +998,9 @@ fn inspect_app_archive_inventory(archive_path: &Path) -> AppResult<ArchiveInvent
             .path()
             .map_err(|e| invalid(format!("Invalid tar path in app archive: {e}")))?
             .into_owned();
+        if raw_path.as_os_str().len() > MAX_ARCHIVE_PATH_BYTES {
+            return Err(invalid("App archive entry path exceeds maximum length"));
+        }
         let components: Vec<String> = raw_path
             .components()
             .map(|c| match c {
@@ -1014,12 +1076,16 @@ fn inspect_app_archive_inventory(archive_path: &Path) -> AppResult<ArchiveInvent
         }
     }
 
-    let mut gz = archive.into_inner();
+    let mut bounded = archive.into_inner();
     const TRAILING_LIMIT: u64 = 1024 * 1024;
-    if io::copy(&mut (&mut gz).take(TRAILING_LIMIT + 1), &mut io::sink())? > TRAILING_LIMIT {
+    if io::copy(
+        &mut (&mut bounded).take(TRAILING_LIMIT + 1),
+        &mut io::sink(),
+    )? > TRAILING_LIMIT
+    {
         return Err(invalid("App archive has excess trailing data"));
     }
-    let archive_sha256 = gz.into_inner().finish()?;
+    let archive_sha256 = bounded.into_inner().into_inner().finish()?;
     let bundle_name =
         bundle_name.ok_or_else(|| invalid("App archive does not contain an .app bundle"))?;
 
@@ -1171,12 +1237,13 @@ pub fn verify_app_bundle_chunk_store(
 }
 
 /// Reconstruct a complete `.app` bundle from `packs_dir` into a temporary directory, run
-/// `verify_built_app_bundle`, and optionally verify production macOS code signing, Gatekeeper
-/// assessment, and `--headless-update-version` (used by `release_macos_beta.sh`).
+/// `verify_built_app_bundle`, and when `expected_team_id` is supplied verify production macOS
+/// code signing against that independent Team ID + Gatekeeper BEFORE running
+/// `--headless-update-version` (used by `release_macos_beta.sh`).
 pub fn verify_reconstructed_app_bundle_from_packs(
     index: &AppBundleChunkIndex,
     packs_dir: &Path,
-    verify_signing_and_headless: bool,
+    expected_team_id: Option<&str>,
 ) -> AppResult<()> {
     let temp = tempfile::tempdir()?;
     let bundle_dir = temp.path().join(&index.bundle_name);
@@ -1216,8 +1283,11 @@ pub fn verify_reconstructed_app_bundle_from_packs(
         create_bundle_symlink(&bundle_dir, link, &mut created_dirs)?;
     }
     verify_built_app_bundle(&bundle_dir, index)?;
-    if verify_signing_and_headless {
-        default_pre_swap_check(&bundle_dir, &bundle_dir, index)?;
+    if let Some(team_id) = expected_team_id {
+        // Verify independent release TeamIdentifier + Gatekeeper strictly BEFORE execution.
+        verify_macos_bundle_codesign_with_team(&bundle_dir, team_id)?;
+        let exe = bundle_dir.join(&index.executable_relpath);
+        updates::require_newer_executable(&exe, &index.version)?;
     }
     Ok(())
 }
@@ -1533,7 +1603,7 @@ pub(crate) fn assemble_app_bundle(
 
         let mut built_whole = false;
         if let Some(src_path) = inventory.whole_files.get(&entry.sha256) {
-            if clone_or_copy_into_new(src_path, &dest).is_ok() {
+            if clone_or_copy_into_new(src_path, &dest, entry.size).is_ok() {
                 let whole_res = (|| -> AppResult<bool> {
                     apply_file_mode(&dest, entry.mode)?;
                     update_storage::sync_file(&dest)?;
@@ -1823,14 +1893,16 @@ pub(crate) async fn download_and_build_app_bundle(
     let ranges = engine_chunks::plan_ranges_for(&index.packs, &index.chunks, &missing);
     let fetched_bytes: u64 = ranges.iter().map(PackRange::len).sum();
     on_planned_bytes(fetched_bytes);
+    let budget = engine_chunks::FetchBudget::new(policy);
 
-    engine_chunks::fetch_ranges_into_cache_for(
+    engine_chunks::fetch_ranges_into_cache_for_with_budget(
         &index.packs,
         &index.chunks,
         pack_urls,
         &ranges,
         cache_dir,
         policy,
+        budget.clone(),
         cancel.clone(),
         on_progress.clone(),
     )
@@ -1843,13 +1915,14 @@ pub(crate) async fn download_and_build_app_bundle(
             let extra_ranges =
                 engine_chunks::plan_ranges_for(&index.packs, &index.chunks, &extra_missing);
             let extra_bytes: u64 = extra_ranges.iter().map(PackRange::len).sum();
-            engine_chunks::fetch_ranges_into_cache_for(
+            engine_chunks::fetch_ranges_into_cache_for_with_budget(
                 &index.packs,
                 &index.chunks,
                 pack_urls,
                 &extra_ranges,
                 cache_dir,
                 policy,
+                budget,
                 cancel.clone(),
                 on_progress,
             )
@@ -1889,14 +1962,27 @@ pub(crate) fn adopt_engine_from_bundle_dir(
     let mut created_dirs = HashSet::new();
     created_dirs.insert(staging_engine_dir.to_path_buf());
 
+    let expected_sizes: HashMap<&str, u64> = list
+        .files
+        .iter()
+        .map(|f| (f.path.as_str(), f.size))
+        .collect();
     let mut files = Vec::with_capacity(raw_paths.len());
     for full in raw_paths {
         let rel = full
             .strip_prefix(bundle_engine_dir)
             .map_err(|_| invalid("Bundle engine file escaped root"))?;
         let relative = engine_payload::canonical_relative_path(rel);
+        let expected_size = expected_sizes
+            .get(relative.as_str())
+            .copied()
+            .ok_or_else(|| {
+                invalid(format!(
+                    "Unexpected engine file inside built bundle: {relative}"
+                ))
+            })?;
         let dest = prepare_new_file_path(staging_engine_dir, &relative, &mut created_dirs)?;
-        clone_or_copy_into_new(&full, &dest)?;
+        clone_or_copy_into_new(&full, &dest, expected_size)?;
         let mode = file_mode_of(&full)?;
         apply_file_mode(&dest, mode)?;
         update_storage::sync_file(&dest)?;
@@ -2048,7 +2134,7 @@ fn stage_bundle_beside_target(
     for entry in &index.files {
         let src = built_bundle.join(&entry.path);
         let dest = prepare_new_file_path(staged, &entry.path, &mut created_dirs)?;
-        clone_or_copy_into_new(&src, &dest)?;
+        clone_or_copy_into_new(&src, &dest, entry.size)?;
         apply_file_mode(&dest, entry.mode)?;
         update_storage::sync_file(&dest)?;
     }
@@ -2132,12 +2218,75 @@ fn read_codesign_team_id(bundle: &Path) -> AppResult<Option<String>> {
     Ok(None)
 }
 
+/// Verify macOS code signature (`codesign --verify --deep --strict`), an explicit non-empty
+/// `TeamIdentifier`, and Gatekeeper assessment (`spctl --assess --type execute`).
+#[cfg(target_os = "macos")]
+pub fn verify_macos_bundle_codesign_with_team(
+    staged_bundle: &Path,
+    expected_team: &str,
+) -> AppResult<()> {
+    use std::process::{Command, Stdio};
+    let expected_team = expected_team.trim();
+    if expected_team.is_empty() || expected_team == "not set" {
+        return Err(invalid(
+            "Expected macOS TeamIdentifier must be non-empty for signed verification",
+        ));
+    }
+    let verify = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict", "--verbose=2"])
+        .arg(staged_bundle)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()?;
+    if !verify.status.success() {
+        let detail = String::from_utf8_lossy(&verify.stderr);
+        return Err(invalid(format!(
+            "App bundle failed macOS code signature verification: {}",
+            detail.trim()
+        )));
+    }
+    let staged_team = read_codesign_team_id(staged_bundle)?;
+    if staged_team.as_deref() != Some(expected_team) {
+        return Err(invalid(
+            "App bundle TeamIdentifier does not match the expected release signer",
+        ));
+    }
+    let assess = Command::new("/usr/sbin/spctl")
+        .args(["--assess", "--type", "execute", "--verbose=2"])
+        .arg(staged_bundle)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()?;
+    if !assess.status.success() {
+        let detail = String::from_utf8_lossy(&assess.stderr);
+        return Err(invalid(format!(
+            "App bundle failed macOS Gatekeeper assessment: {}",
+            detail.trim()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn verify_macos_bundle_codesign_with_team(
+    _staged_bundle: &Path,
+    _expected_team: &str,
+) -> AppResult<()> {
+    Err(invalid("macOS codesign verification runs only on macOS"))
+}
+
 /// Verify macOS code signature (`codesign --verify --deep --strict`), matching `TeamIdentifier`
 /// against the running bundle (for Developer ID signed builds), and Gatekeeper assessment
 /// (`spctl --assess --type execute`) before swapping.
 #[cfg(target_os = "macos")]
 pub fn verify_macos_bundle_codesign(current_bundle: &Path, staged_bundle: &Path) -> AppResult<()> {
     use std::process::{Command, Stdio};
+    let current_team = read_codesign_team_id(current_bundle)?;
+    if let Some(expected_team) = current_team {
+        return verify_macos_bundle_codesign_with_team(staged_bundle, &expected_team);
+    }
     let verify = Command::new("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict", "--verbose=2"])
         .arg(staged_bundle)
@@ -2152,30 +2301,24 @@ pub fn verify_macos_bundle_codesign(current_bundle: &Path, staged_bundle: &Path)
             detail.trim()
         )));
     }
-    let current_team = read_codesign_team_id(current_bundle)?;
-    let staged_team = read_codesign_team_id(staged_bundle)?;
-    if let Some(expected_team) = current_team {
-        if staged_team.as_deref() != Some(expected_team.as_str()) {
-            return Err(invalid(
-                "New app bundle TeamIdentifier does not match the installed application",
-            ));
-        }
-        let assess = Command::new("/usr/sbin/spctl")
-            .args(["--assess", "--type", "execute", "--verbose=2"])
-            .arg(staged_bundle)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()?;
-        if !assess.status.success() {
-            let detail = String::from_utf8_lossy(&assess.stderr);
-            return Err(invalid(format!(
-                "New app bundle failed macOS Gatekeeper assessment: {}",
-                detail.trim()
-            )));
-        }
-    }
     Ok(())
+}
+
+/// Strict authentication used by startup rollback recovery: BOTH the running bundle and the
+/// candidate previous bundle must carry a valid non-empty matching `TeamIdentifier` and pass
+/// `codesign --verify --deep --strict` + Gatekeeper before any bundle exchange occurs.
+#[cfg(target_os = "macos")]
+fn verify_macos_bundle_codesign_strict(
+    running_bundle: &Path,
+    candidate_bundle: &Path,
+) -> AppResult<()> {
+    let running_team = read_codesign_team_id(running_bundle)?.ok_or_else(|| {
+        invalid(
+            "Running app bundle has no Developer ID TeamIdentifier; refusing automated rollback",
+        )
+    })?;
+    verify_macos_bundle_codesign_with_team(running_bundle, &running_team)?;
+    verify_macos_bundle_codesign_with_team(candidate_bundle, &running_team)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -2380,21 +2523,13 @@ pub(crate) fn swap_macos_app_bundle_with(
         return Err(MacosSwapError::RolledBack(error));
     }
 
-    // Commit point: mark journal Cleaning so any crash during old-bundle deletion finishes
-    // cleanup rather than rolling back an accepted installation. If writing/syncing Cleaning
-    // fails, inspect the on-disk journal: if Cleaning already reached disk, the new app is
-    // committed (never roll back the engine); otherwise roll back atomically now.
+    // Commit point: mark journal Cleaning durably (atomic rename + parent directory fsync).
+    // If writing or syncing Cleaning fails for ANY reason (including `atomic-sync` after rename),
+    // commit durability is NOT established — leave the transaction pending as `RecoveryRequired`
+    // so downloads and engine recovery stay intact until the next startup reconciles durably.
     record.phase = MacosSwapPhase::Cleaning;
     if let Err(error) = write_macos_swap_journal(journal, &record) {
-        let committed_on_disk = fs::read(journal)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<MacosSwapJournal>(&bytes).ok())
-            .is_some_and(|on_disk| on_disk.phase == MacosSwapPhase::Cleaning);
-        if committed_on_disk {
-            touch_bundle(current_bundle);
-            return Ok(MacosSwapOutcome::CommittedNeedsCleanup);
-        }
-        return Err(rollback_after_swap(error));
+        return Err(MacosSwapError::RecoveryRequired(error));
     }
     touch_bundle(current_bundle);
 
@@ -2409,31 +2544,58 @@ pub(crate) fn swap_macos_app_bundle_with(
     Ok(MacosSwapOutcome::Committed)
 }
 
+/// Outcome of macOS startup swap recovery. Separates the rollback decision from trailing
+/// cleanup so normal startup NEVER continues or confirms an engine after a rollback or
+/// unresolved recovery state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacosSwapRecovery {
+    /// No interrupted macOS bundle swap needed rollback (or pre-swap leftovers were cleaned).
+    None,
+    /// A previously committed `Cleaning` swap finished removing its backup and journal.
+    CleanedCommitted,
+    /// An unaccepted swap was rolled back to the authenticated previous `.app` bundle cleanly;
+    /// the current process must exit without launching any executable or confirming engines.
+    RolledBack,
+    /// The authenticated previous `.app` bundle was swapped back in place, but trailing cleanup
+    /// or sync failed; the current process must still exit without confirming engines.
+    RolledBackNeedsCleanup,
+}
+
 /// Recover an interrupted macOS `.app` bundle swap at startup before anything else runs.
-/// Bound strictly to `running_bundle` (the actual `.app` bundle containing `current_exe`) and
-/// verified filesystem `(dev, ino)` identities — never executes any journal-selected path and
-/// no-ops on non-macOS platforms.
-///
-/// Returns `Ok(Some(restored_executable))` if a rollback restored the previous `.app` bundle
-/// so the caller can relaunch it when this process is running the unaccepted copy.
+/// Bound strictly to `running_bundle`, verifies any rollback candidate independently with
+/// `codesign --verify --deep --strict` + matching non-empty `TeamIdentifier` + Gatekeeper,
+/// NEVER executes any executable, and no-ops on non-macOS platforms.
 #[cfg(target_os = "macos")]
 pub fn recover_interrupted_macos_swap(
     journal: &Path,
     running_bundle: &Path,
-) -> AppResult<Option<PathBuf>> {
+) -> AppResult<MacosSwapRecovery> {
+    recover_interrupted_macos_swap_with(
+        journal,
+        running_bundle,
+        verify_macos_bundle_codesign_strict,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn recover_interrupted_macos_swap_with(
+    journal: &Path,
+    running_bundle: &Path,
+    verify_rollback_bundle: impl Fn(&Path, &Path) -> AppResult<()>,
+) -> AppResult<MacosSwapRecovery> {
     let journal_parent = journal
         .parent()
         .ok_or_else(|| invalid("macOS swap journal has no parent directory"))?;
     if !journal_parent.is_dir() {
-        return Ok(None);
+        return Ok(MacosSwapRecovery::None);
     }
     let _journal_lock = update_storage::lock_folder(journal_parent)?;
     update_storage::remove_stale_temporaries(journal);
     if fs::symlink_metadata(journal).is_err() {
-        return Ok(None);
+        return Ok(MacosSwapRecovery::None);
     }
     let Ok(bytes) = fs::read(journal) else {
-        return Ok(None);
+        return Ok(MacosSwapRecovery::None);
     };
     let record: MacosSwapJournal = serde_json::from_slice(&bytes)
         .map_err(|e| invalid(format!("Corrupt macOS swap journal: {e}")))?;
@@ -2474,7 +2636,7 @@ pub fn recover_interrupted_macos_swap(
 
     // Re-read journal under both locks in case a rival start already completed recovery.
     let Ok(bytes) = fs::read(journal) else {
-        return Ok(None);
+        return Ok(MacosSwapRecovery::None);
     };
     let record: MacosSwapJournal = serde_json::from_slice(&bytes)
         .map_err(|e| invalid(format!("Corrupt macOS swap journal: {e}")))?;
@@ -2499,7 +2661,7 @@ pub fn recover_interrupted_macos_swap(
             }
             fs::remove_file(journal)?;
             update_storage::sync_dir(journal_parent)?;
-            Ok(None)
+            Ok(MacosSwapRecovery::None)
         }
         MacosSwapPhase::Cleaning => {
             if cur_id.is_some()
@@ -2510,7 +2672,7 @@ pub fn recover_interrupted_macos_swap(
             }
             fs::remove_file(journal)?;
             update_storage::sync_dir(journal_parent)?;
-            Ok(None)
+            Ok(MacosSwapRecovery::CleanedCommitted)
         }
         MacosSwapPhase::Swapping => {
             let Some(new_id) = record.new_bundle_id else {
@@ -2519,24 +2681,32 @@ pub fn recover_interrupted_macos_swap(
                 ));
             };
             if cur_id == Some(new_id) && staged_id == Some(record.old_bundle_id) {
-                // Exchange completed before the crash: restore the exact original bundle.
+                // Independently authenticate the candidate previous bundle BEFORE exchanging it
+                // onto `running_bundle` — never trust unsigned journal identities alone.
+                verify_rollback_bundle(running_bundle, &record.staged)?;
                 atomic_swap_bundles(&record.staged, &record.current)?;
-                update_storage::sync_dir(parent)?;
+                // Rollback decision is now live on disk: separate trailing cleanup from the
+                // rollback outcome so a cleanup error never allows normal startup to continue.
                 touch_bundle(&record.current);
-                remove_staged_bundle_safely(&record.staged, running_bundle)?;
-                fs::remove_file(journal)?;
-                update_storage::sync_dir(journal_parent)?;
-                Ok(Some(running_bundle.join(&record.executable_relpath)))
+                let cleanup_ok = update_storage::sync_dir(parent).is_ok()
+                    && remove_staged_bundle_safely(&record.staged, running_bundle).is_ok()
+                    && fs::remove_file(journal).is_ok()
+                    && update_storage::sync_dir(journal_parent).is_ok();
+                if cleanup_ok {
+                    Ok(MacosSwapRecovery::RolledBack)
+                } else {
+                    Ok(MacosSwapRecovery::RolledBackNeedsCleanup)
+                }
             } else if cur_id == Some(record.old_bundle_id) && staged_id == Some(new_id) {
                 // Crash occurred before renamex_np ran: current is still the working old bundle.
                 remove_staged_bundle_safely(&record.staged, running_bundle)?;
                 fs::remove_file(journal)?;
                 update_storage::sync_dir(journal_parent)?;
-                Ok(None)
+                Ok(MacosSwapRecovery::None)
             } else if staged_id.is_none() {
                 fs::remove_file(journal)?;
                 update_storage::sync_dir(journal_parent)?;
-                Ok(None)
+                Ok(MacosSwapRecovery::None)
             } else {
                 Err(invalid(
                     "macOS swap journal bundle identities do not match directories on disk",
@@ -2550,8 +2720,8 @@ pub fn recover_interrupted_macos_swap(
 pub fn recover_interrupted_macos_swap(
     _journal: &Path,
     _running_bundle: &Path,
-) -> AppResult<Option<PathBuf>> {
-    Ok(None)
+) -> AppResult<MacosSwapRecovery> {
+    Ok(MacosSwapRecovery::None)
 }
 
 #[cfg(test)]

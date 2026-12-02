@@ -373,6 +373,7 @@ fn cmd_verify_app(args: &[String]) -> Result<(), String> {
     let mut packs_dir: Option<PathBuf> = None;
     let mut verify_reconstructed = false;
     let mut verify_signing = false;
+    let mut expected_team_id: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -393,12 +394,22 @@ fn cmd_verify_app(args: &[String]) -> Result<(), String> {
                 verify_signing = true;
                 i += 1;
             }
+            "--expected-team-id" => {
+                expected_team_id = Some(take_flag(args, &mut i, "--expected-team-id")?);
+            }
             other => return Err(format!("unknown flag: {other}")),
         }
     }
     let index_path = index_path.ok_or_else(|| "missing --index".to_owned())?;
     let archive = archive.ok_or_else(|| "missing --archive".to_owned())?;
     let packs_dir = packs_dir.ok_or_else(|| "missing --packs-dir".to_owned())?;
+    if verify_signing
+        && expected_team_id
+            .as_deref()
+            .is_none_or(|t| t.trim().is_empty())
+    {
+        return Err("--verify-signing requires a non-empty --expected-team-id".to_owned());
+    }
 
     let index = macos_bundle_installer::verify_app_bundle_chunk_store(
         &index_path,
@@ -411,7 +422,11 @@ fn cmd_verify_app(args: &[String]) -> Result<(), String> {
         macos_bundle_installer::verify_reconstructed_app_bundle_from_packs(
             &index,
             &packs_dir,
-            verify_signing,
+            if verify_signing {
+                expected_team_id.as_deref()
+            } else {
+                None
+            },
         )
         .map_err(|e| e.to_string())?;
     }

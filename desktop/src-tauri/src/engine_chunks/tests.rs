@@ -883,6 +883,21 @@ fn adopt_built_engine_rejects_planted_symlinks_corrupted_bytes_and_mode_mismatch
     .unwrap();
     let staging3 = tmp.path().join("staging_bad_mode");
     assert!(adopt_built_engine(&bad_mode, &staging3, &list, Some(&built.index)).is_err());
+
+    // World-writable 0o777 executable must also be rejected against indexed 0o755 mode.
+    let wide_mode = tmp.path().join("wide_mode");
+    fs::create_dir_all(wide_mode.join("bin")).unwrap();
+    fs::create_dir_all(wide_mode.join("lib")).unwrap();
+    for f in &list.files {
+        fs::copy(engine_dir.join(&f.path), wide_mode.join(&f.path)).unwrap();
+    }
+    fs::set_permissions(
+        wide_mode.join(updates::worker_executable_name()),
+        fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
+    let staging4 = tmp.path().join("staging_wide_mode");
+    assert!(adopt_built_engine(&wide_mode, &staging4, &list, Some(&built.index)).is_err());
 }
 
 #[tokio::test]

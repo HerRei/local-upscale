@@ -12,7 +12,8 @@ export DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
 export PATH="$HOME/.cargo/bin:$(brew --prefix rustup)/bin:$PWD/.venv/bin:$PATH"
 VERSION=$(python3 -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')
 SHORT_VERSION=${VERSION%%-*}
-IDENTITY="Developer ID Application: Hermes Reisner (Z2TU844D84)"
+TEAM_ID="Z2TU844D84"
+IDENTITY="Developer ID Application: Hermes Reisner ($TEAM_ID)"
 PROFILE=LocalSR-Z2TU844D84-notary
 OUT="$PWD/build/release-$VERSION"
 mkdir -p "$OUT"
@@ -154,7 +155,8 @@ rm -f "$OUT/$APP_CHUNKS" "$OUT/$APP_CHUNKS.sig" "$OUT/$ENGINE_STEM.app-chunks.pa
   --executable-relpath "Contents/MacOS/localsr-next" \
   > "$OUT/$ENGINE_STEM.app-chunks.report.json"
 "$ENGINE_CHUNKS_BIN" verify-app --index "$OUT/$APP_CHUNKS" --archive "$UPDATE" \
-  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$OUT" --verify-signing
+  --engine-files "$ENGINE_OUT/$ENGINE_FILES" --packs-dir "$OUT" \
+  --verify-signing --expected-team-id "$TEAM_ID"
 python scripts/beta_update_signing.py sign "$OUT/$APP_CHUNKS"
 for file in "$ENGINE_OUT/$ENGINE_MANIFEST" "$ENGINE_OUT/$ENGINE_UPDATE" "$ENGINE_OUT/$ENGINE_FILES" "$ENGINE_OUT/$ENGINE_CHUNKS" "$ENGINE_OUT"/*.part-*; do
   python scripts/beta_update_signing.py sign "$file"

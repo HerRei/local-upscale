@@ -3801,7 +3801,12 @@ mod engine_from_app_archive {
         let state = AppState::from_paths(crate::paths::AppPaths::under(root.path())).unwrap();
         let mac = mac_config("https://localsr.com/updates");
         let release = matching_release();
-        *lock(&state.updates.staged).unwrap() = Some(root.path().join("downloads"));
+        *lock(&state.updates.staged).unwrap() = Some(StagedUpdate {
+            directory: root.path().join("downloads"),
+            version: "0.7.0".into(),
+            target: "test".into(),
+            artifact: StagedArtifact::FullArchive,
+        });
         let mut status = state.updates.status.lock().unwrap().clone();
         status.stage = "installing".into();
         fall_back_to_engine_package(&state, ID, 1000, Some(&release.engine), &mut status).unwrap();
@@ -4342,13 +4347,23 @@ mod engine_from_app_archive {
             "0.7.0",
             "0.7.0-beta.1",
             "0.7.0-beta.1+build.42",
+            "0.7.0-beta.A",
+            "0.7.0-beta.a",
             "1.2.3-rc.1",
         ] {
             let encoded = safe_version_dir_name(version)
                 .unwrap_or_else(|| panic!("expected valid version dir for {version}"));
             assert!(safe_id(&encoded), "encoded dir not safe_id: {encoded}");
             assert!(!encoded.contains('.'), "dots must be encoded: {encoded}");
-            assert!(seen.insert(encoded), "encoding collision for {version}");
+            assert_eq!(
+                encoded,
+                encoded.to_ascii_lowercase(),
+                "must use single-case alphabet for case-insensitive volumes: {encoded}"
+            );
+            assert!(
+                seen.insert(encoded.to_ascii_lowercase()),
+                "case-insensitive encoding collision for {version}"
+            );
         }
         for bad in ["", "not-semver", "../0.7.0", "0.7", "0.7.0/evil"] {
             assert!(

@@ -1184,101 +1184,178 @@ pub fn plan_ranges_for(
     }
 }
 
-/// Verified private cache directory handle that opens descendant `<pack>.cache` files without
-/// following symlinks, junctions, or hardlinked aliases.
+/// Verified private cache directory handle that opens descendant `<pack>.cache` files strictly
+/// relative to a retained directory handle (walked component-by-component without following
+/// symlinks, junctions, or hardlinked aliases).
 pub(crate) struct VerifiedCacheDir {
     #[cfg(unix)]
     dir_fd: std::os::fd::OwnedFd,
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    dir_handle: File,
+    #[cfg(all(not(unix), not(windows)))]
     path: PathBuf,
 }
 
-impl VerifiedCacheDir {
-    /// Ensure `cache_dir` exists as a non-symlink directory (creating missing components one by
-    /// one without following links) and retain a verified handle to it.
-    pub(crate) fn open_or_create(cache_dir: &Path) -> AppResult<Self> {
-        let mut missing: Vec<std::ffi::OsString> = Vec::new();
-        let mut cursor = cache_dir.to_path_buf();
-        loop {
-            match fs::symlink_metadata(&cursor) {
-                Ok(meta) => {
-                    if is_reparse_or_symlink(&cursor) || !meta.file_type().is_dir() {
-                        return Err(invalid(
-                            "Pack cache ancestor is a symlink or not a directory",
-                        ));
-                    }
-                    break;
-                }
-                Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    let Some(name) = cursor.file_name() else {
-                        return Err(invalid("Pack cache path has no existing ancestor"));
-                    };
-                    missing.push(name.to_os_string());
-                    let Some(parent) = cursor.parent() else {
-                        return Err(invalid("Pack cache path has no existing parent"));
-                    };
-                    cursor = parent.to_path_buf();
-                }
-                Err(err) => return Err(err.into()),
+#[cfg(unix)]
+fn normalize_macos_root_alias(path: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        for (alias, real) in [
+            ("/var", "/private/var"),
+            ("/tmp", "/private/tmp"),
+            ("/etc", "/private/etc"),
+        ] {
+            if let Ok(rest) = path.strip_prefix(alias) {
+                return if rest.as_os_str().is_empty() {
+                    PathBuf::from(real)
+                } else {
+                    Path::new(real).join(rest)
+                };
             }
         }
-        missing.reverse();
-        for name in missing {
-            cursor.push(name);
-            plain_folder(&cursor, true)?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(&cursor, fs::Permissions::from_mode(0o700))?;
-            }
-        }
-        plain_folder(cache_dir, false)?;
-        Self::open_existing(cache_dir)
     }
+    path.to_path_buf()
+}
 
-    pub(crate) fn open_existing(cache_dir: &Path) -> AppResult<Self> {
-        if is_reparse_or_symlink(cache_dir) {
-            return Err(invalid("Pack cache directory is a link"));
+#[cfg(unix)]
+fn walk_unix_cache_dir(cache_dir: &Path, create_missing: bool) -> AppResult<std::os::fd::OwnedFd> {
+    use std::ffi::CString;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Component;
+
+    let abs = if cache_dir.is_absolute() {
+        cache_dir.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(cache_dir)
+    };
+    let normalized = normalize_macos_root_alias(&abs);
+    let root_c = CString::new("/").unwrap();
+    let root_fd = unsafe {
+        libc::open(
+            root_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if root_fd < 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let mut cur_fd = unsafe { OwnedFd::from_raw_fd(root_fd) };
+    let mut created_leaf = false;
+    for component in normalized.components() {
+        match component {
+            Component::RootDir | Component::CurDir => continue,
+            Component::ParentDir | Component::Prefix(_) => {
+                return Err(invalid("Pack cache path contains traversal component"));
+            }
+            Component::Normal(part) => {
+                let c_part = CString::new(part.as_bytes())
+                    .map_err(|_| invalid("Pack cache path contains NUL"))?;
+                let mut next = unsafe {
+                    libc::openat(
+                        cur_fd.as_raw_fd(),
+                        c_part.as_ptr(),
+                        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if next < 0 {
+                    let err = io::Error::last_os_error();
+                    if create_missing && err.kind() == io::ErrorKind::NotFound {
+                        let mk = unsafe {
+                            libc::mkdirat(
+                                cur_fd.as_raw_fd(),
+                                c_part.as_ptr(),
+                                0o700 as libc::mode_t,
+                            )
+                        };
+                        if mk != 0 {
+                            let mk_err = io::Error::last_os_error();
+                            if mk_err.kind() != io::ErrorKind::AlreadyExists {
+                                return Err(mk_err.into());
+                            }
+                        } else {
+                            created_leaf = true;
+                        }
+                        next = unsafe {
+                            libc::openat(
+                                cur_fd.as_raw_fd(),
+                                c_part.as_ptr(),
+                                libc::O_RDONLY
+                                    | libc::O_DIRECTORY
+                                    | libc::O_NOFOLLOW
+                                    | libc::O_CLOEXEC,
+                            )
+                        };
+                        if next < 0 {
+                            return Err(io::Error::last_os_error().into());
+                        }
+                    } else {
+                        return Err(err.into());
+                    }
+                } else {
+                    created_leaf = false;
+                }
+                cur_fd = unsafe { OwnedFd::from_raw_fd(next) };
+            }
         }
+    }
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(cur_fd.as_raw_fd(), &mut st) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(invalid("Pack cache path is not a directory"));
+    }
+    let euid = unsafe { libc::geteuid() };
+    if st.st_uid != euid {
+        return Err(invalid("Pack cache directory is not owned by this user"));
+    }
+    if created_leaf && (st.st_mode & 0o777) != 0o700 {
+        let _ = unsafe { libc::fchmod(cur_fd.as_raw_fd(), 0o700 as libc::mode_t) };
+    }
+    Ok(cur_fd)
+}
+
+impl VerifiedCacheDir {
+    /// Ensure `cache_dir` exists as a non-symlink directory (walking and creating components one
+    /// by one from the volume root without following links) and retain a verified directory handle.
+    pub(crate) fn open_or_create(cache_dir: &Path) -> AppResult<Self> {
         #[cfg(unix)]
         {
-            use std::ffi::CString;
-            use std::os::fd::{FromRawFd, OwnedFd};
-            use std::os::unix::ffi::OsStrExt;
-            let c_path = CString::new(cache_dir.as_os_str().as_bytes())
-                .map_err(|_| invalid("Pack cache path contains NUL"))?;
-            let fd = unsafe {
-                libc::open(
-                    c_path.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                )
-            };
-            if fd < 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            let dir_fd = unsafe { OwnedFd::from_raw_fd(fd) };
-            let mut st: libc::stat = unsafe { std::mem::zeroed() };
-            if unsafe { libc::fstat(fd, &mut st) } != 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
-                return Err(invalid("Pack cache path is not a directory"));
-            }
-            let euid = unsafe { libc::geteuid() };
-            if st.st_uid != euid {
-                return Err(invalid("Pack cache directory is not owned by this user"));
-            }
+            let dir_fd = walk_unix_cache_dir(cache_dir, true)?;
             Ok(Self { dir_fd })
         }
         #[cfg(windows)]
         {
-            verify_windows_dir_handle(cache_dir)?;
+            let dir_handle = win_handle::walk_windows_cache_dir(cache_dir, true)?;
+            Ok(Self { dir_handle })
+        }
+        #[cfg(all(not(unix), not(windows)))]
+        {
+            fs::create_dir_all(cache_dir)?;
+            plain_folder(cache_dir, false)?;
             Ok(Self {
                 path: cache_dir.to_path_buf(),
             })
         }
+    }
+
+    pub(crate) fn open_existing(cache_dir: &Path) -> AppResult<Self> {
+        #[cfg(unix)]
+        {
+            let dir_fd = walk_unix_cache_dir(cache_dir, false)?;
+            Ok(Self { dir_fd })
+        }
+        #[cfg(windows)]
+        {
+            let dir_handle = win_handle::walk_windows_cache_dir(cache_dir, false)?;
+            Ok(Self { dir_handle })
+        }
         #[cfg(all(not(unix), not(windows)))]
         {
+            if is_reparse_or_symlink(cache_dir) {
+                return Err(invalid("Pack cache directory is a link"));
+            }
             Ok(Self {
                 path: cache_dir.to_path_buf(),
             })
@@ -1325,19 +1402,7 @@ impl VerifiedCacheDir {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            verify_windows_dir_handle(&self.path)?;
-            let path = self.path.join(&leaf);
-            let file = OpenOptions::new()
-                .create(true)
-                .read(true)
-                .write(true)
-                .truncate(false)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&path)?;
-            verify_windows_plain_file_handle(&file)?;
-            Ok(file)
+            win_handle::open_relative_pack_rw(&self.dir_handle, &leaf)
         }
         #[cfg(all(not(unix), not(windows)))]
         {
@@ -1354,7 +1419,8 @@ impl VerifiedCacheDir {
         }
     }
 
-    /// Open an existing `<pack_name>.cache` read-only without following symlinks or hardlinks.
+    /// Open an existing `<pack_name>.cache` read-only strictly inside this retained directory
+    /// handle without following symlinks or hardlinks.
     pub(crate) fn open_pack_ro(&self, pack_name: &str) -> AppResult<Option<File>> {
         if !safe_file_name(pack_name) {
             return Err(invalid("Invalid pack cache filename"));
@@ -1393,22 +1459,7 @@ impl VerifiedCacheDir {
         }
         #[cfg(windows)]
         {
-            use std::os::windows::fs::OpenOptionsExt;
-            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-            verify_windows_dir_handle(&self.path)?;
-            let path = self.path.join(&leaf);
-            match OpenOptions::new()
-                .read(true)
-                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(&path)
-            {
-                Ok(file) => {
-                    verify_windows_plain_file_handle(&file)?;
-                    Ok(Some(file))
-                }
-                Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-                Err(err) => Err(err.into()),
-            }
+            win_handle::open_relative_pack_ro(&self.dir_handle, &leaf)
         }
         #[cfg(all(not(unix), not(windows)))]
         {
@@ -1427,7 +1478,17 @@ impl VerifiedCacheDir {
 
 #[cfg(windows)]
 mod win_handle {
-    use std::{fs::File, io, os::windows::io::AsRawHandle, path::Path};
+    use std::{
+        ffi::OsStr,
+        fs::{self, File},
+        io,
+        os::windows::{
+            ffi::OsStrExt,
+            fs::OpenOptionsExt,
+            io::{AsRawHandle, FromRawHandle, RawHandle},
+        },
+        path::{Component, Path, PathBuf},
+    };
 
     use crate::{error::AppResult, updates::invalid};
 
@@ -1451,15 +1512,75 @@ mod win_handle {
         n_file_index_low: u32,
     }
 
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: *mut core::ffi::c_void,
+        object_name: *mut UnicodeString,
+        attributes: u32,
+        security_descriptor: *mut core::ffi::c_void,
+        security_quality_of_service: *mut core::ffi::c_void,
+    }
+
+    #[repr(C)]
+    struct IoStatusBlock {
+        status_or_ptr: usize,
+        information: usize,
+    }
+
+    #[link(name = "kernel32")]
     extern "system" {
         fn GetFileInformationByHandle(
             h_file: *mut core::ffi::c_void,
             lp_file_information: *mut ByHandleFileInformation,
         ) -> i32;
+        fn CreateDirectoryW(
+            lp_path_name: *const u16,
+            lp_security_attributes: *mut core::ffi::c_void,
+        ) -> i32;
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtCreateFile(
+            file_handle: *mut *mut core::ffi::c_void,
+            desired_access: u32,
+            object_attributes: *mut ObjectAttributes,
+            io_status_block: *mut IoStatusBlock,
+            allocation_size: *mut i64,
+            file_attributes: u32,
+            share_access: u32,
+            create_disposition: u32,
+            create_options: u32,
+            ea_buffer: *mut core::ffi::c_void,
+            ea_length: u32,
+        ) -> i32;
     }
 
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+    const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
+    const FILE_GENERIC_READ: u32 = 0x0012_0089;
+    const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_SHARE_DELETE: u32 = 0x4;
+    const FILE_OPEN: u32 = 0x0000_0001;
+    const FILE_OPEN_IF: u32 = 0x0000_0003;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+    const FILE_OPEN_REPARSE_POINT_OPT: u32 = 0x0020_0000;
+    const STATUS_OBJECT_NAME_NOT_FOUND: i32 = -1_073_741_772;
 
     fn file_info(file: &File) -> io::Result<ByHandleFileInformation> {
         let mut info = std::mem::MaybeUninit::<ByHandleFileInformation>::zeroed();
@@ -1470,11 +1591,8 @@ mod win_handle {
         Ok(unsafe { info.assume_init() })
     }
 
-    pub(super) fn verify_windows_dir_handle(path: &Path) -> AppResult<()> {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let dir = std::fs::OpenOptions::new()
+    fn open_windows_dir_no_reparse(path: &Path) -> io::Result<File> {
+        let dir = fs::OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
@@ -1482,14 +1600,64 @@ mod win_handle {
         if (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
             || (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
         {
-            return Err(invalid(
-                "Pack cache directory is a reparse point or non-directory",
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Pack cache directory component is a reparse point or non-directory",
             ));
         }
-        Ok(())
+        Ok(dir)
     }
 
-    pub(super) fn verify_windows_plain_file_handle(file: &File) -> AppResult<()> {
+    pub(super) fn walk_windows_cache_dir(
+        cache_dir: &Path,
+        create_missing: bool,
+    ) -> AppResult<File> {
+        let abs = if cache_dir.is_absolute() {
+            cache_dir.to_path_buf()
+        } else {
+            std::env::current_dir()?.join(cache_dir)
+        };
+        let mut built = PathBuf::new();
+        let mut handle: Option<File> = None;
+        for component in abs.components() {
+            match component {
+                Component::Prefix(prefix) => built.push(prefix.as_os_str()),
+                Component::RootDir => {
+                    built.push(Component::RootDir.as_os_str());
+                    handle = Some(open_windows_dir_no_reparse(&built)?);
+                }
+                Component::CurDir => continue,
+                Component::ParentDir => {
+                    return Err(invalid("Pack cache path contains traversal component"));
+                }
+                Component::Normal(part) => {
+                    built.push(part);
+                    match open_windows_dir_no_reparse(&built) {
+                        Ok(dir) => handle = Some(dir),
+                        Err(err) if create_missing && err.kind() == io::ErrorKind::NotFound => {
+                            let wide: Vec<u16> = built
+                                .as_os_str()
+                                .encode_wide()
+                                .chain(std::iter::once(0))
+                                .collect();
+                            if unsafe { CreateDirectoryW(wide.as_ptr(), std::ptr::null_mut()) } == 0
+                            {
+                                let mk_err = io::Error::last_os_error();
+                                if mk_err.kind() != io::ErrorKind::AlreadyExists {
+                                    return Err(mk_err.into());
+                                }
+                            }
+                            handle = Some(open_windows_dir_no_reparse(&built)?);
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+            }
+        }
+        handle.ok_or_else(|| invalid("Pack cache path is empty"))
+    }
+
+    fn verify_windows_plain_file_handle(file: &File) -> AppResult<()> {
         let info = file_info(file)?;
         if (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
             || (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0
@@ -1501,10 +1669,87 @@ mod win_handle {
         }
         Ok(())
     }
-}
 
-#[cfg(windows)]
-use win_handle::{verify_windows_dir_handle, verify_windows_plain_file_handle};
+    fn nt_open_relative(
+        dir_handle: &File,
+        leaf: &str,
+        desired_access: u32,
+        disposition: u32,
+    ) -> Result<File, i32> {
+        let mut wide: Vec<u16> = OsStr::new(leaf).encode_wide().collect();
+        let byte_len = u16::try_from(wide.len() * 2).map_err(|_| -1)?;
+        let mut uname = UnicodeString {
+            length: byte_len,
+            maximum_length: byte_len,
+            buffer: wide.as_mut_ptr(),
+        };
+        let mut obj_attr = ObjectAttributes {
+            length: std::mem::size_of::<ObjectAttributes>() as u32,
+            root_directory: dir_handle.as_raw_handle(),
+            object_name: &mut uname,
+            attributes: OBJ_CASE_INSENSITIVE,
+            security_descriptor: std::ptr::null_mut(),
+            security_quality_of_service: std::ptr::null_mut(),
+        };
+        let mut io_status = IoStatusBlock {
+            status_or_ptr: 0,
+            information: 0,
+        };
+        let mut out_handle: *mut core::ffi::c_void = std::ptr::null_mut();
+        let status = unsafe {
+            NtCreateFile(
+                &mut out_handle,
+                desired_access,
+                &mut obj_attr,
+                &mut io_status,
+                std::ptr::null_mut(),
+                FILE_ATTRIBUTE_NORMAL,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                disposition,
+                FILE_SYNCHRONOUS_IO_NONALERT
+                    | FILE_NON_DIRECTORY_FILE
+                    | FILE_OPEN_REPARSE_POINT_OPT,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if status < 0 {
+            return Err(status);
+        }
+        Ok(unsafe { File::from_raw_handle(out_handle as RawHandle) })
+    }
+
+    pub(super) fn open_relative_pack_rw(dir_handle: &File, leaf: &str) -> AppResult<File> {
+        let file = nt_open_relative(
+            dir_handle,
+            leaf,
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+            FILE_OPEN_IF,
+        )
+        .map_err(|status| {
+            invalid(format!(
+                "Could not open pack cache file relative to handle (NTSTATUS 0x{:08x})",
+                status as u32
+            ))
+        })?;
+        verify_windows_plain_file_handle(&file)?;
+        Ok(file)
+    }
+
+    pub(super) fn open_relative_pack_ro(dir_handle: &File, leaf: &str) -> AppResult<Option<File>> {
+        match nt_open_relative(dir_handle, leaf, FILE_GENERIC_READ, FILE_OPEN) {
+            Ok(file) => {
+                verify_windows_plain_file_handle(&file)?;
+                Ok(Some(file))
+            }
+            Err(STATUS_OBJECT_NAME_NOT_FOUND) => Ok(None),
+            Err(status) => Err(invalid(format!(
+                "Could not open pack cache file relative to handle (NTSTATUS 0x{:08x})",
+                status as u32
+            ))),
+        }
+    }
+}
 
 /// Check which chunks are already present and digest-verified in `cache_dir/<pack>.cache`,
 /// returning the subset of `needed_chunk_indices` still missing from the cache.
@@ -1596,11 +1841,47 @@ struct ResolvedPackUrl {
     resolved_at: Instant,
 }
 
+/// Shared request-count and absolute-deadline budget enforced across all HTTP sends (initial
+/// requests, redirect hops, retries, and assembly refetches) of a single delta download.
+pub struct FetchBudget {
+    remaining_requests: std::sync::atomic::AtomicUsize,
+    deadline: tokio::time::Instant,
+}
+
+impl FetchBudget {
+    pub fn new(policy: &FetchPolicy) -> Arc<Self> {
+        Arc::new(Self {
+            remaining_requests: std::sync::atomic::AtomicUsize::new(policy.max_range_requests),
+            deadline: tokio::time::Instant::now() + policy.overall_timeout,
+        })
+    }
+
+    pub fn deadline(&self) -> tokio::time::Instant {
+        self.deadline
+    }
+
+    pub fn try_charge(&self) -> AppResult<()> {
+        if tokio::time::Instant::now() >= self.deadline {
+            return Err(invalid("Delta pack fetch exceeded overall time budget"));
+        }
+        let prev =
+            self.remaining_requests
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |rem| rem.checked_sub(1));
+        if prev.is_err() {
+            return Err(invalid(
+                "Delta pack fetch exceeded maximum HTTP request budget",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Fetch all `ranges` from `pack_urls` (up to `MAX_CONCURRENT_RANGES` at a time), strictly
 /// requiring HTTP `206` + exact `Content-Range` + exact pack total, verifying every chunk's
 /// stored and decoded digests, and persisting verified ranges to `cache_dir/<pack>.cache`.
-/// Enforces `policy` host allowlists (initial + redirects), hard request budget, overall deadline,
-/// and immediate cancellation of sibling tasks on first terminal failure.
+/// Enforces `policy` host allowlists (initial + redirects), shared request budget (charging every
+/// HTTP send including redirects and retries), shared deadline, and immediate cancellation of
+/// sibling tasks on first terminal failure.
 #[allow(clippy::too_many_arguments)]
 pub async fn fetch_ranges_into_cache(
     index: &ChunkIndex,
@@ -1611,13 +1892,15 @@ pub async fn fetch_ranges_into_cache(
     cancel: Arc<AtomicBool>,
     on_progress: Arc<dyn Fn(u64) + Send + Sync>,
 ) -> AppResult<()> {
-    fetch_ranges_into_cache_for(
+    let budget = FetchBudget::new(policy);
+    fetch_ranges_into_cache_for_with_budget(
         &index.packs,
         &index.chunks,
         pack_urls,
         ranges,
         cache_dir,
         policy,
+        budget,
         cancel,
         on_progress,
     )
@@ -1632,6 +1915,33 @@ pub async fn fetch_ranges_into_cache_for(
     ranges: &[PackRange],
     cache_dir: &Path,
     policy: &FetchPolicy,
+    cancel: Arc<AtomicBool>,
+    on_progress: Arc<dyn Fn(u64) + Send + Sync>,
+) -> AppResult<()> {
+    let budget = FetchBudget::new(policy);
+    fetch_ranges_into_cache_for_with_budget(
+        packs,
+        chunks,
+        pack_urls,
+        ranges,
+        cache_dir,
+        policy,
+        budget,
+        cancel,
+        on_progress,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn fetch_ranges_into_cache_for_with_budget(
+    packs: &[PackMeta],
+    chunks: &[ChunkRecord],
+    pack_urls: &[PackUrl],
+    ranges: &[PackRange],
+    cache_dir: &Path,
+    policy: &FetchPolicy,
+    budget: Arc<FetchBudget>,
     cancel: Arc<AtomicBool>,
     on_progress: Arc<dyn Fn(u64) + Send + Sync>,
 ) -> AppResult<()> {
@@ -1684,7 +1994,7 @@ pub async fn fetch_ranges_into_cache_for(
     let chunks_arc: Arc<[ChunkRecord]> = Arc::from(chunks);
     let policy_arc = Arc::new(policy.clone());
     let abort_flag = Arc::new(AtomicBool::new(false));
-    let deadline = tokio::time::Instant::now() + policy.overall_timeout;
+    let deadline = budget.deadline();
 
     let mut join_set = tokio::task::JoinSet::new();
     for range in ranges.iter().cloned() {
@@ -1697,6 +2007,7 @@ pub async fn fetch_ranges_into_cache_for(
         let chunks_arc = chunks_arc.clone();
         let verified_cache = verified_cache.clone();
         let policy_arc = policy_arc.clone();
+        let budget = budget.clone();
         let cancel = cancel.clone();
         let abort_flag = abort_flag.clone();
         let on_progress = on_progress.clone();
@@ -1724,7 +2035,7 @@ pub async fn fetch_ranges_into_cache_for(
                     &range,
                     &verified_cache,
                     &policy_arc,
-                    deadline,
+                    &budget,
                     attempt > 0,
                     &cancel,
                     &abort_flag,
@@ -1784,12 +2095,13 @@ async fn fetch_one_range(
     range: &PackRange,
     verified_cache: &VerifiedCacheDir,
     policy: &FetchPolicy,
-    deadline: tokio::time::Instant,
+    budget: &FetchBudget,
     force_resolve: bool,
     cancel: &AtomicBool,
     abort_flag: &AtomicBool,
     on_progress: &Arc<dyn Fn(u64) + Send + Sync>,
 ) -> AppResult<()> {
+    let deadline = budget.deadline();
     let range_header = format!("bytes={}-{}", range.start, range.end_inclusive);
     let expected_len =
         usize::try_from(range.len()).map_err(|_| invalid("Range length overflows memory"))?;
@@ -1823,6 +2135,7 @@ async fn fetch_one_range(
             if abort_flag.load(Ordering::SeqCst) {
                 return Err(invalid("Delta pack fetch aborted"));
             }
+            budget.try_charge()?;
             let r = tokio::time::timeout_at(
                 deadline,
                 client
@@ -2010,7 +2323,34 @@ pub(crate) fn apply_file_mode(path: &Path, mode: u32) -> AppResult<()> {
     Ok(())
 }
 
-pub(crate) fn clone_or_copy_into_new(src_path: &Path, dst_path: &Path) -> AppResult<()> {
+/// Clone `src_path` into a brand-new regular file at `dst_path` (using APFS `fclonefileat` on
+/// macOS or `reflink_file` elsewhere), falling back to a size-bounded streaming copy that removes
+/// any incomplete destination on error so callers can safely fall back to `create_new`.
+pub(crate) fn clone_or_copy_into_new(
+    src_path: &Path,
+    dst_path: &Path,
+    expected_size: u64,
+) -> AppResult<()> {
+    fn copy_bounded_or_clean(
+        src: &mut File,
+        dst: &mut File,
+        dst_path: &Path,
+        expected_size: u64,
+    ) -> AppResult<()> {
+        let mut bounded = src.take(expected_size.saturating_add(1));
+        match io::copy(&mut bounded, dst) {
+            Ok(copied) if copied == expected_size => Ok(()),
+            Ok(_) => {
+                let _ = fs::remove_file(dst_path);
+                Err(invalid("Local source file size changed during copy"))
+            }
+            Err(err) => {
+                let _ = fs::remove_file(dst_path);
+                Err(err.into())
+            }
+        }
+    }
+
     #[cfg(target_os = "macos")]
     {
         use std::ffi::CString;
@@ -2030,8 +2370,11 @@ pub(crate) fn clone_or_copy_into_new(src_path: &Path, dst_path: &Path) -> AppRes
             return Err(io::Error::last_os_error().into());
         }
         let mut src = unsafe { File::from_raw_fd(src_fd) };
-        if !src.metadata()?.file_type().is_file() {
-            return Err(invalid("Local source is not a regular file"));
+        let src_meta = src.metadata()?;
+        if !src_meta.file_type().is_file() || src_meta.len() != expected_size {
+            return Err(invalid(
+                "Local source is not a regular file of the expected size",
+            ));
         }
 
         let dst_parent = dst_path
@@ -2087,8 +2430,12 @@ pub(crate) fn clone_or_copy_into_new(src_path: &Path, dst_path: &Path) -> AppRes
             return Err(io::Error::last_os_error().into());
         }
         let mut dst = unsafe { File::from_raw_fd(dst_fd) };
-        io::copy(&mut src, &mut dst)?;
-        Ok(())
+        let copy_res = copy_bounded_or_clean(&mut src, &mut dst, dst_path, expected_size);
+        drop(dst);
+        if copy_res.is_err() {
+            let _ = unsafe { libc::unlinkat(dir_fd.as_raw_fd(), c_name.as_ptr(), 0) };
+        }
+        copy_res
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -2096,14 +2443,22 @@ pub(crate) fn clone_or_copy_into_new(src_path: &Path, dst_path: &Path) -> AppRes
             return Err(invalid("Local source file is a link"));
         }
         let mut src = File::open(src_path)?;
+        let src_meta = src.metadata()?;
+        if !src_meta.file_type().is_file() || src_meta.len() != expected_size {
+            return Err(invalid(
+                "Local source is not a regular file of the expected size",
+            ));
+        }
         let mut dst = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(dst_path)?;
-        // Try zero-copy reflink between verified open handles first; fall back to streaming copy.
+        // Try zero-copy reflink between verified open handles first; fall back to bounded copy.
         if reflink_copy::reflink_file(&src, &dst).is_err() {
             src.seek(SeekFrom::Start(0))?;
-            io::copy(&mut src, &mut dst)?;
+            let copy_res = copy_bounded_or_clean(&mut src, &mut dst, dst_path, expected_size);
+            drop(dst);
+            copy_res?;
         }
         Ok(())
     }
@@ -2166,7 +2521,7 @@ pub(crate) fn assemble_engine_dir(
         // that changed after scan.
         let mut built_whole = false;
         if let Some(src_path) = inventory.whole_files.get(&listed.sha256) {
-            if clone_or_copy_into_new(src_path, &dest).is_ok() {
+            if clone_or_copy_into_new(src_path, &dest, listed.size).is_ok() {
                 let whole_res = (|| -> AppResult<Option<(u64, String)>> {
                     apply_file_mode(&dest, entry.mode)?;
                     update_storage::sync_file(&dest)?;
@@ -2357,12 +2712,15 @@ pub(crate) async fn download_and_build_delta_engine(
 
     let ranges = plan_ranges(&index, &missing);
     let fetched_bytes: u64 = ranges.iter().map(PackRange::len).sum();
-    fetch_ranges_into_cache(
-        &index,
+    let budget = FetchBudget::new(policy);
+    fetch_ranges_into_cache_for_with_budget(
+        &index.packs,
+        &index.chunks,
         pack_urls,
         &ranges,
         cache_dir,
         policy,
+        budget.clone(),
         cancel.clone(),
         on_progress.clone(),
     )
@@ -2379,15 +2737,17 @@ pub(crate) async fn download_and_build_delta_engine(
         Ok(_) => Ok(fetched_bytes),
         Err(AssembleError::MissingLocalChunks(extra_missing)) => {
             // A local engine changed between scan and read: fetch only the affected chunks from
-            // the packs and reassemble once.
+            // the packs under the SAME shared request budget and deadline, then reassemble once.
             let extra_ranges = plan_ranges(&index, &extra_missing);
             let extra_bytes: u64 = extra_ranges.iter().map(PackRange::len).sum();
-            fetch_ranges_into_cache(
-                &index,
+            fetch_ranges_into_cache_for_with_budget(
+                &index.packs,
+                &index.chunks,
                 pack_urls,
                 &extra_ranges,
                 cache_dir,
                 policy,
+                budget,
                 cancel.clone(),
                 on_progress,
             )
@@ -2452,15 +2812,16 @@ pub(crate) fn adopt_built_engine(
         }
         #[cfg(unix)]
         if let Some(modes) = expected_modes.as_ref() {
+            use std::os::unix::fs::PermissionsExt;
             let expected_mode = modes.get(relative.as_str()).copied().ok_or_else(|| {
                 invalid(format!(
                     "Adopted engine file missing from index: {relative}"
                 ))
             })?;
-            let actual_mode = file_mode_of(&full)?;
+            let actual_mode = fs::symlink_metadata(&full)?.permissions().mode() & 0o777;
             if actual_mode != expected_mode {
                 return Err(invalid(format!(
-                    "Adopted engine file mode mismatch for {relative}"
+                    "Adopted engine file mode mismatch for {relative} (got {actual_mode:o}, expected {expected_mode:o})"
                 )));
             }
         }

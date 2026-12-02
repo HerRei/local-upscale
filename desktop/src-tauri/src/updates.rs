@@ -319,6 +319,23 @@ struct CheckedUpdate {
     engine_package: Option<EngineUpdate>,
     engine_unpacked_size: u64,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum StagedArtifact {
+    FullArchive,
+    MacosAppDelta {
+        build_root: PathBuf,
+        archive_sha256: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct StagedUpdate {
+    directory: PathBuf,
+    version: String,
+    target: String,
+    artifact: StagedArtifact,
+}
+
 #[derive(Default)]
 pub struct UpdateControl {
     checked: std::sync::Mutex<Option<CheckedUpdate>>,
@@ -326,7 +343,7 @@ pub struct UpdateControl {
     pub installing: AtomicBool,
     pub cancel: AtomicBool,
     status: std::sync::Mutex<UpdateStatus>,
-    staged: std::sync::Mutex<Option<PathBuf>>,
+    staged: std::sync::Mutex<Option<StagedUpdate>>,
     /// Engine ids whose engine could not be taken from the app archive in this session: their
     /// updates download the engine package instead (`engine_source_for`).
     app_archive_refused: std::sync::Mutex<HashSet<String>>,
@@ -1593,7 +1610,14 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
                 }
             }
         }
-        if !app_delta_built {
+        if app_delta_built {
+            // Remove any stale full archive so only the verified delta artifact is staged.
+            let _ = fs::remove_file(directory.join(&file.name));
+        } else {
+            // Remove any stale delta build dir for this version before staging the full archive.
+            if let Ok(build_root) = app_delta_build_root(&directory, &version) {
+                let _ = fs::remove_dir_all(build_root);
+            }
             download_application(
                 &file,
                 &contract.parts,
@@ -1636,7 +1660,7 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
                 .await?;
             }
         }
-        Ok::<_, AppError>(())
+        Ok::<_, AppError>(app_delta_built)
     }
     .await;
     let mut status = status
@@ -1653,11 +1677,24 @@ pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) ->
     } else {
         "Signature verified. Install when your queue has finished.".into()
     };
-    if result.is_ok() {
-        *lock(&state.updates.staged)? = Some(directory);
+    if let Ok(built_delta) = &result {
+        let artifact = if *built_delta {
+            StagedArtifact::MacosAppDelta {
+                build_root: app_delta_build_root(&directory, &version)?,
+                archive_sha256: contract.sha256.clone(),
+            }
+        } else {
+            StagedArtifact::FullArchive
+        };
+        *lock(&state.updates.staged)? = Some(StagedUpdate {
+            directory,
+            version,
+            target: config.target(),
+            artifact,
+        });
     }
     publish(&state, &app, &mut status);
-    result
+    result.map(|_| ())
 }
 #[tauri::command]
 pub fn cancel_update(state: State<'_, Arc<AppState>>) {
@@ -1758,24 +1795,20 @@ pub(crate) fn safe_id(id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
 
-/// Validate a SemVer release version and encode it injectively as a single safe directory name
-/// (ASCII alphanumeric, `-`, `_`, `<= 128` bytes) so production versions containing dots and
-/// prerelease/build tags (`0.7.0`, `0.7.0-beta.1`) map cleanly without path-traversal risks.
+/// Validate a SemVer release version and encode its original bytes injectively into a
+/// single-case lowercase hex directory name (`v-<hex>`, `<= 128` chars) so distinct versions
+/// (including case variants like `0.7.0-beta.A` vs `0.7.0-beta.a`) never alias on
+/// case-insensitive macOS/Windows volumes.
 pub(crate) fn safe_version_dir_name(version: &str) -> Option<String> {
-    if version.is_empty() || version.len() > 64 {
+    if version.is_empty() || version.len() > 63 {
         return None;
     }
     semver::Version::parse(version).ok()?;
-    let mut encoded = String::with_capacity(version.len() + 8);
+    let mut encoded = String::with_capacity(2 + version.len() * 2);
     encoded.push_str("v-");
     for byte in version.bytes() {
-        match byte {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' => encoded.push(byte as char),
-            b'.' => encoded.push_str("_2e"),
-            b'+' => encoded.push_str("_2b"),
-            b'_' => encoded.push_str("_5f"),
-            _ => return None,
-        }
+        use std::fmt::Write as _;
+        let _ = write!(&mut encoded, "{byte:02x}");
     }
     if safe_id(&encoded) {
         Some(encoded)
@@ -3081,15 +3114,17 @@ pub async fn install_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> 
         let result = install_checked(&state, &app);
         if let Err(error) = &result {
             let mut status = lock(&state.updates.status)?.clone();
-            status.stage = if lock(&state.updates.staged)?.is_some() {
-                "downloaded"
-            } else if lock(&state.updates.checked)?.is_some() {
-                // The engine could not be taken from the app package: download again.
-                "available"
-            } else {
-                "error"
+            if status.stage != "error" {
+                status.stage = if lock(&state.updates.staged)?.is_some() {
+                    "downloaded"
+                } else if lock(&state.updates.checked)?.is_some() {
+                    // The staged artifact could not be used: download again.
+                    "available"
+                } else {
+                    "error"
+                }
+                .into();
             }
-            .into();
             status.message = error.to_string();
             publish(&state, &app, &mut status);
         }
@@ -4351,15 +4386,22 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
             "Finish processing, cancellation and model downloads before installing",
         ));
     }
-    let directory = lock(&state.updates.staged)?
+    let staged = lock(&state.updates.staged)?
         .clone()
         .ok_or_else(|| invalid("Download and verify the update first"))?;
+    let directory = staged.directory.clone();
     let checked = lock(&state.updates.checked)?;
     let checked = checked
         .as_ref()
         .ok_or_else(|| invalid("Check for updates first"))?;
     let config = &checked.config;
     let contract = &checked.contract;
+    if staged.version != checked.update.version || staged.target != config.target() {
+        *lock(&state.updates.staged)? = None;
+        return Err(invalid(
+            "The staged update belongs to a different release; download the update again",
+        ));
+    }
     validate_contract(config, &channel(state), &checked.update.version, contract)?;
     verify_statement(
         config,
@@ -4394,9 +4436,10 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         };
         contract.size.saturating_add(engine_bytes)
     };
-    let delta_build_root = app_delta_build_root(&directory, &checked.update.version).ok();
-    let has_staged_app_delta = delta_build_root.as_ref().is_some_and(|root| root.is_dir())
-        && !directory.join(&file.name).exists();
+    let delta_build_root = match &staged.artifact {
+        StagedArtifact::MacosAppDelta { build_root, .. } => Some(build_root.clone()),
+        StagedArtifact::FullArchive => None,
+    };
     let reset_app_delta_to_full = |reason: String| -> AppResult<()> {
         refuse_app_delta(state, &checked.update.version);
         if let Some(root) = delta_build_root.as_ref() {
@@ -4415,77 +4458,91 @@ fn install_checked(state: &Arc<AppState>, app: &AppHandle) -> AppResult<()> {
         PathBuf,
         PathBuf,
         crate::macos_bundle_installer::AppBundleChunkIndex,
-    )> = if has_staged_app_delta {
-        let Some(current_bundle) =
-            use_macos_app_delta(state, config, contract, &checked.update.version)
-        else {
-            let msg = "macOS delta installation is no longer eligible for this app location. \
-                       Download the update again to fetch the full app archive."
-                .to_owned();
-            reset_app_delta_to_full(msg.clone())?;
-            return Err(invalid(msg));
-        };
-        let Some(app_chunks) = contract.app_chunks.as_ref() else {
-            let msg = "The release contract no longer lists a macOS app chunk store. \
-                       Download the update again to fetch the full app archive."
-                .to_owned();
-            reset_app_delta_to_full(msg.clone())?;
-            return Err(invalid(msg));
-        };
-        let build_root = delta_build_root
-            .as_ref()
-            .expect("has_staged_app_delta implies delta_build_root");
-        let verify_delta = (|| -> AppResult<_> {
-            let index_bytes = read_verified(
-                &directory.join(&app_chunks.name),
-                app_chunks,
-                &config.public_key,
-            )?;
-            let expected_list = if changed_engine {
-                let engine = checked
-                    .engine_package
-                    .as_ref()
-                    .ok_or_else(|| invalid("The changed engine has no package"))?;
-                let (_, _, list) = verified_engine_list(
-                    &directory,
-                    engine,
-                    &config.public_key,
-                    std::env::consts::OS,
-                    std::env::consts::ARCH,
-                )?;
-                Some(list)
-            } else {
-                None
-            };
-            let app_index = crate::macos_bundle_installer::parse_and_verify_app_bundle_index(
-                &index_bytes,
-                contract,
-                &checked.update.version,
-                &config.target(),
-                std::env::consts::ARCH,
-                expected_list.as_ref(),
-            )?;
-            let built_bundle = build_root.join(&app_index.bundle_name);
-            crate::macos_bundle_installer::verify_built_app_bundle(&built_bundle, &app_index)?;
-            Ok((current_bundle, built_bundle, app_index))
-        })();
-        match verify_delta {
-            Ok(verified_delta) => Some(verified_delta),
-            Err(error) => {
-                let msg = format!(
-                    "The macOS delta app bundle could not be verified ({error}). \
-                     Download the update again to fetch the full app archive."
-                );
+    )> = match &staged.artifact {
+        StagedArtifact::MacosAppDelta {
+            build_root,
+            archive_sha256,
+        } => {
+            if *archive_sha256 != contract.sha256 {
+                let msg = "The staged macOS delta bundle belongs to a different release archive. \
+                           Download the update again to fetch the full app archive."
+                    .to_owned();
                 reset_app_delta_to_full(msg.clone())?;
                 return Err(invalid(msg));
             }
+            let Some(current_bundle) =
+                use_macos_app_delta(state, config, contract, &checked.update.version)
+            else {
+                let msg = "macOS delta installation is no longer eligible for this app location. \
+                           Download the update again to fetch the full app archive."
+                    .to_owned();
+                reset_app_delta_to_full(msg.clone())?;
+                return Err(invalid(msg));
+            };
+            let Some(app_chunks) = contract.app_chunks.as_ref() else {
+                let msg = "The release contract no longer lists a macOS app chunk store. \
+                           Download the update again to fetch the full app archive."
+                    .to_owned();
+                reset_app_delta_to_full(msg.clone())?;
+                return Err(invalid(msg));
+            };
+            let verify_delta = (|| -> AppResult<_> {
+                if !build_root.is_dir() {
+                    return Err(invalid("Staged macOS delta build directory is missing"));
+                }
+                let index_bytes = read_verified(
+                    &directory.join(&app_chunks.name),
+                    app_chunks,
+                    &config.public_key,
+                )?;
+                let expected_list = if changed_engine {
+                    let engine = checked
+                        .engine_package
+                        .as_ref()
+                        .ok_or_else(|| invalid("The changed engine has no package"))?;
+                    let (_, _, list) = verified_engine_list(
+                        &directory,
+                        engine,
+                        &config.public_key,
+                        std::env::consts::OS,
+                        std::env::consts::ARCH,
+                    )?;
+                    Some(list)
+                } else {
+                    None
+                };
+                let app_index = crate::macos_bundle_installer::parse_and_verify_app_bundle_index(
+                    &index_bytes,
+                    contract,
+                    &checked.update.version,
+                    &config.target(),
+                    std::env::consts::ARCH,
+                    expected_list.as_ref(),
+                )?;
+                let built_bundle = build_root.join(&app_index.bundle_name);
+                crate::macos_bundle_installer::verify_built_app_bundle(&built_bundle, &app_index)?;
+                Ok((current_bundle, built_bundle, app_index))
+            })();
+            match verify_delta {
+                Ok(verified_delta) => Some(verified_delta),
+                Err(error) => {
+                    let msg = format!(
+                        "The macOS delta app bundle could not be verified ({error}). \
+                         Download the update again to fetch the full app archive."
+                    );
+                    reset_app_delta_to_full(msg.clone())?;
+                    return Err(invalid(msg));
+                }
+            }
         }
-    } else {
-        None
+        StagedArtifact::FullArchive => None,
     };
 
     if macos_delta_install.is_none() {
-        verify_file(&directory.join(&file.name), &file, &config.public_key)?;
+        if let Err(error) = verify_file(&directory.join(&file.name), &file, &config.public_key) {
+            *lock(&state.updates.staged)? = None;
+            return Err(error);
+        }
     }
     require_space(
         fs2::available_space(&directory)?,
@@ -4925,6 +4982,14 @@ fn record_previous_active_engine(
 /// swap completed, restore the previous engine selection when the old app starts again; if the
 /// target version is running, discard the journal.
 pub(crate) fn recover_previous_active_engine(next_root: &Path, running_version: &str) {
+    // Never confirm or consume engine recovery while an interrupted macOS bundle swap journal
+    // remains unresolved on disk.
+    if next_root
+        .join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL)
+        .exists()
+    {
+        return;
+    }
     let journal_path = next_root.join(PREVIOUS_ACTIVE_ENGINE_JOURNAL);
     update_storage::remove_stale_temporaries(&journal_path);
     let Ok(bytes) = fs::read(&journal_path) else {
@@ -5020,29 +5085,50 @@ pub fn recover_interrupted_update() -> bool {
         return false;
     };
     #[cfg(target_os = "macos")]
-    if let Ok(running_exe) = std::env::current_exe() {
-        if let Ok(running_bundle) =
-            crate::macos_bundle_installer::running_macos_app_bundle(&running_exe)
-        {
-            match crate::macos_bundle_installer::recover_interrupted_macos_swap(
-                &paths
-                    .next_root
-                    .join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL),
-                &running_bundle,
-            ) {
-                Ok(Some(restored_bundle_exe)) => {
-                    if same_file(&running_exe, &restored_bundle_exe)
-                        || running_exe == restored_bundle_exe
-                    {
-                        return relaunch(&restored_bundle_exe);
+    {
+        let macos_journal = paths
+            .next_root
+            .join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL);
+        if let Ok(running_exe) = std::env::current_exe() {
+            if let Ok(running_bundle) =
+                crate::macos_bundle_installer::running_macos_app_bundle(&running_exe)
+            {
+                match crate::macos_bundle_installer::recover_interrupted_macos_swap(
+                    &macos_journal,
+                    &running_bundle,
+                ) {
+                    Ok(
+                        crate::macos_bundle_installer::MacosSwapRecovery::None
+                        | crate::macos_bundle_installer::MacosSwapRecovery::CleanedCommitted,
+                    ) => {}
+                    Ok(
+                        crate::macos_bundle_installer::MacosSwapRecovery::RolledBack
+                        | crate::macos_bundle_installer::MacosSwapRecovery::RolledBackNeedsCleanup,
+                    ) => {
+                        // Never automatically execute any journal-selected path; exit this
+                        // unaccepted process cleanly so normal startup does not confirm the
+                        // wrong engine and the user reopens the restored app bundle.
+                        eprintln!(
+                            "LocalSR restored the previous version after an interrupted update; reopen LocalSR."
+                        );
+                        return true;
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "LocalSR: could not recover an interrupted macOS bundle update: {error}"
+                        );
+                        // Stop normal startup while the macOS swap journal remains unresolved so
+                        // engine recovery cannot confirm the wrong version.
+                        if macos_journal.exists() {
+                            return true;
+                        }
                     }
                 }
-                Ok(None) => {}
-                Err(error) => {
-                    eprintln!(
-                        "LocalSR: could not recover an interrupted macOS bundle update: {error}"
-                    );
-                }
+            } else if macos_journal.exists() {
+                eprintln!(
+                    "LocalSR: an interrupted macOS bundle update journal exists outside a running .app bundle; refusing to confirm startup state."
+                );
+                return true;
             }
         }
     }
