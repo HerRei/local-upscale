@@ -632,3 +632,36 @@ def test_a_benchmark_request_outside_the_schema_is_refused_with_its_field_named(
     }
     with pytest.raises(InvalidRequest, match=named):
         validate_benchmark_request(data)
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        {"kind": "face_restore", "role": "face", "model_id": "m", "model_path": "/models/face.pth"},
+        {"step": "face_restore", "role": "step"},
+        {"kind": "face_restore", "step": "face_restore"},
+    ],
+)
+def test_requests_naming_removed_face_restore_step_are_refused(stage):
+    from localsr.worker.request_validation import validate_patch_request
+
+    with pytest.raises(InvalidRequest, match="face_restore"):
+        validate_image_job(
+            image_request(
+                stages=[
+                    {"kind": "upscale", "model_id": "m", "model_path": "/models/m.safetensors"},
+                    stage,
+                ]
+            )
+        )
+    with pytest.raises(InvalidRequest, match="face_restore"):
+        validate_video_job(
+            video_request(
+                stages=[
+                    {"kind": "upscale", "model_id": "m", "model_path": "/models/m.safetensors"},
+                    stage,
+                ]
+            )
+        )
+    with pytest.raises(InvalidRequest, match="face_restore"):
+        validate_patch_request(patch_request(stages=[stage]))

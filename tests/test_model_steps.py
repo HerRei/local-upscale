@@ -422,18 +422,11 @@ def test_step_stages_with_a_model_need_one_and_count_apart_from_the_model_stages
         for fix in ("blur", "noise", "colour")
     ] + [{"kind": "deblock", "role": "fix", "fix": "jpeg", "model_id": "j", "model_path": "/j"}]
     upscale = {"kind": "upscale", "role": "primary", "model_id": "up", "model_path": "/up.pth"}
-    face = {
-        "kind": "face_restore",
-        "model_id": "face",
-        "model_path": "/face.pth",
-        "execution": "fused-with-upscale",
-    }
 
     full = resolve_image_pipeline(
-        raw_stages=[cutout, *fixes, upscale, face],
+        raw_stages=[cutout, *fixes, upscale],
         model_path="/up.pth",
         output_scale=2,
-        face_model_path="/face.pth",
     )
     assert [stage.step_id for stage in full.preprocess_stages][0] == CUTOUT.id
     assert full.preprocess_stages[0].model_path == "/models/cut.pth"
@@ -454,14 +447,13 @@ def test_step_stages_with_a_model_need_one_and_count_apart_from_the_model_stages
         ([{"step": CUTOUT.id, "model_id": "cut"}], "requires a model ID"),
         ([cutout, cutout, upscale], "only once"),
         ([{**cutout, "role": "primary"}], "primary"),
-        ([upscale, {**cutout, "step": late.id, "kind": late.id}, face], "Face restoration"),
+        ([upscale, cutout], "Only added steps"),
     ]:
         with pytest.raises(ValueError, match=message):
             resolve_image_pipeline(
                 raw_stages=raw,
                 model_path="/up.pth" if upscale in raw else "",
                 output_scale=2 if upscale in raw else 1,
-                face_model_path="/face.pth",
             )
     with pytest.raises(ValueError, match="does not run on video"):
         resolve_image_pipeline(raw_stages=[cutout], model_path="", output_scale=1, media="video")
@@ -482,7 +474,6 @@ def test_the_hosts_model_step_sample_resolves_in_the_worker(monkeypatch):
         raw_stages=data["stages"],
         model_path=data["model_path"],
         output_scale=data["output_scale"],
-        face_model_path=data["face_model_path"],
     )
     assert pipeline.primary is None
     (stage,) = pipeline.stages

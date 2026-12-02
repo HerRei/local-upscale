@@ -33,7 +33,7 @@ from localsr.core.kandinsky_sr import photo_model
 from localsr.core.output_writer import default_work_directory
 from localsr.core.pipeline import ImagePipeline, PipelineStage, resolve_image_pipeline
 from localsr.core.sharpen_steps import SHARPENING_STEPS, photo_noise
-from localsr.core.steps import FACE_STAGE_KIND, is_model_step_stage
+from localsr.core.steps import is_model_step_stage
 from localsr.protocol.messages import (
     PatchCompleted,
     PatchStage,
@@ -63,17 +63,16 @@ _REMOVE_FILLS_KEPT = 32
 LOWLIGHT_STEP = "lowlight"
 REMOVE_STEP = "remove"
 
-FACE_NOTE = "Face restoration is not shown in the preview patch."
 GENERATIVE_NOTE = "The Generative fill shows in the result, not in the preview."
 NO_PAINT_NOTE = "No paint in this square."
 ALPHA_NOTE = "This step changes transparency, which the preview patch cannot show."
 TEXT_NOTE = "Text is found on the whole photo, which the preview patch does not see."
 
 
-def _strength_of(chip: PipelineStage | None) -> float:
+def _strength_of(chip: PipelineStage) -> float:
     from localsr.worker.image_job import stage_strength
 
-    return 1.0 if chip is None else stage_strength(chip)
+    return stage_strength(chip)
 
 
 def _file_identity(path: str) -> tuple:
@@ -593,12 +592,9 @@ class PatchRunner:
         }
 
     @staticmethod
-    def _plan(data: Mapping[str, Any]) -> tuple[ImagePipeline, list[PipelineStage | None]]:
-        """The stages a job would resolve, and one entry per chip: ``None`` is Faces, which is
-        fused with the upscaler in a job and is not run here."""
+    def _plan(data: Mapping[str, Any]) -> tuple[ImagePipeline, list[PipelineStage]]:
+        """The stages a job would resolve, and one entry per chip."""
         raw = [item for item in data["stages"] if isinstance(item, dict)]
-        faced = any(item.get("kind") == FACE_STAGE_KIND for item in raw)
-        raw = [item for item in raw if item.get("kind") != FACE_STAGE_KIND]
         if not raw:
             raise ValueError("The preview has no step to run.")
         primary_path = ""
@@ -616,22 +612,17 @@ class PatchRunner:
             model_path=primary_path,
             output_scale=data.get("output_scale"),
         )
-        chips: list[PipelineStage | None] = list(pipeline.stages)
-        if faced and pipeline.primary_index is not None:
-            chips.insert(pipeline.primary_index + 1, None)
-        return pipeline, chips
+        return pipeline, list(pipeline.stages)
 
     @staticmethod
     def _stage_key(
-        chip: PipelineStage | None,
+        chip: PipelineStage,
         job: Mapping[str, Any],
         pipeline: ImagePipeline,
         *,
         whole: bool = False,
     ) -> tuple:
         """What a finished step is cached under; ``whole`` leaves the strength out."""
-        if chip is None:
-            return ("face",)
         params = {k: v for k, v in chip.params.items() if not (whole and k == "strength")}
         return (
             chip.kind,
@@ -649,7 +640,7 @@ class PatchRunner:
     def _run_one(
         self,
         position: tuple[str, int, int],
-        chip: PipelineStage | None,
+        chip: PipelineStage,
         pipeline: ImagePipeline,
         job: dict[str, Any],
         working: np.ndarray,
@@ -665,7 +656,6 @@ class PatchRunner:
         skip_note = self._skip_reason(chip)
         if skip_note:
             return self._finish(working, scale, geometry, 0.0, skipped=True, note=skip_note)
-        assert chip is not None
         area = step_registry.STEPS_BY_ID.get(chip.step_id)
         if chip.mask_path and area is not None and not area.requires_mask:
             return self._run_area(
@@ -920,9 +910,7 @@ class PatchRunner:
         return self._finish(np.ascontiguousarray(mixed), whole.scale, geometry, whole.seconds)
 
     @staticmethod
-    def _skip_reason(chip: PipelineStage | None) -> str:
-        if chip is None:
-            return FACE_NOTE
+    def _skip_reason(chip: PipelineStage) -> str:
         step = step_registry.STEPS_BY_ID.get(chip.step_id)
         if step is not None and step.mask_edits_detection:
             return TEXT_NOTE

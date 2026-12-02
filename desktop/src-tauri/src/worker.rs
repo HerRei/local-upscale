@@ -2384,7 +2384,7 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             runtime.job_steps[at].state = "running".into();
             // The face pass starts with the upscaler and runs inside it: the title stays
             // on the upscaler, which is still running.
-            if kind == crate::steps::registry().face_stage_kind() {
+            if kind == "face_restore" {
                 return Ok(());
             }
             for step in &mut runtime.job_steps[..at] {
@@ -2946,6 +2946,8 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
             };
             crate::step_results::remove_kept_folder(unkept);
             cleanup_stale_previews(state, stale)?;
+            // Refresh catalog metadata in case the engine fetched a step detector on first use.
+            let _ = state.refresh_catalog();
         }
         "job_cancelled" => {
             let id = string(data, "job_id");
@@ -3865,7 +3867,7 @@ fn job_steps_for(message: &Value) -> (Vec<JobStep>, Vec<String>) {
             let step = string(stage, "step");
             let role = match string(stage, "role").as_str() {
                 role @ ("fix" | "primary") => role.to_owned(),
-                _ if kind == steps.face_stage_kind() => "face".into(),
+                _ if kind == "face_restore" => "face".into(),
                 _ => "step".into(),
             };
             let label = steps

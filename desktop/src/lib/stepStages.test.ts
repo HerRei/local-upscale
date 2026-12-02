@@ -354,3 +354,110 @@ describe('a step with an optional model', () => {
     expect(plan(listed, false, without).stages[0]).toEqual(today);
   });
 });
+
+describe('step detectors in the plan and pending downloads', () => {
+  it('counts a ticked step detector when missing, once per shared file, and drops it once installed', () => {
+    const base = demoSnapshot();
+    for (const model of base.catalog.models) model.installed = true;
+    const textSettings: UiSettings = {
+      ...base.settings,
+      task: 'upscale',
+      selected_model_id: 'span_photo_x4',
+      output_scale: 4,
+      step_stages: [{ step: 'text' }],
+    };
+    const textPlan = resolvePlan(base, textSettings, {
+      usingTemporalVideo: false,
+      features: ['image_text', 'image_faces'],
+    });
+    const textStage = textPlan.find((stage) => stage.kind === 'text')!;
+    expect(textStage).toMatchObject({
+      kind: 'text',
+      role: 'step',
+      installed: false,
+      canDownload: true,
+      needsFile: false,
+      sizeBytes: 4_745_517,
+    });
+    expect(pendingDownloads(textPlan)).toMatchObject({
+      bytes: 4_745_517,
+      left: { ppocrv4_text_detector: 4_745_517 },
+    });
+
+    const facesSettings: UiSettings = {
+      ...textSettings,
+      step_stages: [{ step: 'faces', model_id: 'localsr_faces_x1', params: { strength: 0.7 } }],
+    };
+    const facesInstalledModelPlan = resolvePlan(base, facesSettings, {
+      usingTemporalVideo: false,
+      features: ['image_faces'],
+    });
+    expect(facesInstalledModelPlan.find((stage) => stage.kind === 'faces')).toMatchObject({
+      installed: false,
+      canDownload: true,
+      sizeBytes: 3_758_596,
+    });
+    expect(pendingDownloads(facesInstalledModelPlan)).toMatchObject({
+      bytes: 3_758_596,
+      left: { face_landmarker_bundle: 3_758_596 },
+    });
+
+    const faceModel = base.catalog.models.find((m) => m.model_id === 'localsr_faces_x1')!;
+    faceModel.installed = false;
+    const facesBothPlan = resolvePlan(base, facesSettings, {
+      usingTemporalVideo: false,
+      features: ['image_faces'],
+    });
+    expect(facesBothPlan.find((stage) => stage.kind === 'faces')).toMatchObject({
+      installed: false,
+      canDownload: true,
+      sizeBytes: faceModel.size_bytes + 3_758_596,
+    });
+    expect(pendingDownloads(facesBothPlan)).toMatchObject({
+      bytes: faceModel.size_bytes + 3_758_596,
+      left: {
+        localsr_faces_x1: faceModel.size_bytes,
+        face_landmarker_bundle: 3_758_596,
+      },
+    });
+    faceModel.installed = true;
+
+    const facesStep = STEPS.find((step) => step.id === 'faces')!;
+    const sharedStep: StepDefinition = {
+      ...STEPS.find((step) => step.id === 'dehalo')!,
+      id: 'shared_face_probe',
+      label: 'Shared detector',
+      required_feature: null,
+      downloads: facesStep.downloads,
+    };
+    const twoSteps = [...STEPS, sharedStep];
+    const sharedPlan = resolvePlan(
+      base,
+      {
+        ...facesSettings,
+        step_stages: [...facesSettings.step_stages!, { step: 'shared_face_probe' }],
+      },
+      { usingTemporalVideo: false, features: ['image_faces'], steps: twoSteps },
+    );
+    expect(pendingDownloads(sharedPlan).bytes).toBe(3_758_596);
+    expect(
+      sharedPlan
+        .filter((s) => s.kind === 'faces' || String(s.kind) === 'shared_face_probe')
+        .reduce((sum, s) => sum + s.sizeBytes, 0),
+    ).toBe(3_758_596);
+
+    const withInstalledDetectors = demoSnapshot();
+    for (const model of withInstalledDetectors.catalog.models) model.installed = true;
+    for (const dl of withInstalledDetectors.catalog.step_downloads ?? []) dl.installed = true;
+    const cleanTextPlan = resolvePlan(withInstalledDetectors, textSettings, {
+      usingTemporalVideo: false,
+      features: ['image_text'],
+    });
+    expect(cleanTextPlan.find((stage) => stage.kind === 'text')).toMatchObject({
+      installed: true,
+      canDownload: false,
+      sizeBytes: 0,
+    });
+    expect(pendingDownloads(cleanTextPlan).bytes).toBe(0);
+  });
+});

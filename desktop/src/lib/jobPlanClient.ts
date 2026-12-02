@@ -33,6 +33,9 @@ export function toHostStage(stage: PlanStage): HostPlanStage {
     ...(stage.audioModel ? { audio_model_id: stage.audioModel.model_id } : {}),
     ...(stage.editModel ? { edit_model_id: stage.editModel.model_id } : {}),
     ...(stage.photoModel ? { photo_model_id: stage.photoModel.model_id } : {}),
+    ...(stage.downloads?.length
+      ? { download_ids: stage.downloads.map((file) => file.model_id) }
+      : {}),
     ...(stage.custom !== undefined ? { custom: stage.custom } : {}),
     installed: stage.installed,
     can_download: stage.canDownload,
@@ -96,6 +99,13 @@ export function hydrateStage(stage: HostPlanStage, snapshot: AppSnapshot): PlanS
       : {}),
     ...(stage.photo_model_id !== undefined
       ? { photoModel: find(snapshot.catalog.photo_models, stage.photo_model_id, 'photo') }
+      : {}),
+    ...(stage.download_ids?.length
+      ? {
+          downloads: stage.download_ids.map((id) =>
+            find(snapshot.catalog.step_downloads, id, 'step download'),
+          ),
+        }
       : {}),
     ...(stage.custom !== undefined ? { custom: stage.custom } : {}),
     installed: stage.installed,
@@ -177,6 +187,7 @@ export function planKey(
       interpolation: installedIds(snapshot.catalog.interpolation_models),
       audio: installedIds(snapshot.catalog.audio_models),
       photo: installedIds(snapshot.catalog.photo_models),
+      stepDownloads: installedIds(snapshot.catalog.step_downloads),
       edit: installedIds(snapshot.edit.models),
       editAddons: installedIds(snapshot.edit.addons),
       stepModels: installedIds(snapshot.edit.step_models),

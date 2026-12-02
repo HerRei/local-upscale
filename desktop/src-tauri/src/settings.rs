@@ -51,6 +51,7 @@ pub fn load(paths: &AppPaths) -> (UiSettings, Vec<Recipe>) {
             interpolation_models: Vec::new(),
             audio_models: Vec::new(),
             photo_models: Vec::new(),
+            step_downloads: Vec::new(),
         });
         keep_runnable_step_stages(&mut document.ui, &catalog);
         keep_valid_recipe_lists(&mut document.ui);

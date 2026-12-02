@@ -394,16 +394,27 @@ def test_low_priority_switched_on_mid_edit_reaches_sd_cli_behind_the_guard(tmp_p
                     break
                 time.sleep(0.05)
             sd_cli = int(pid_file.read_text())
+            start_nice = ps(sd_cli, "nice")
             normal = ps(sd_cli, "pri" if sys.platform == "darwin" else "nice")
             set_low_priority(True)
             low = ps(sd_cli, "pri" if sys.platform == "darwin" else "nice")
             if sys.platform == "darwin":
-                assert low < normal, (normal, low)
+                assert low <= 10 and low < normal, (normal, low)
             else:
                 assert low == 10, (normal, low)
             if sys.platform == "darwin":
                 set_low_priority(False)
-                assert ps(sd_cli, "pri") == normal
+                # Dynamic Mach scheduling priority can shift by a few points between startup and
+                # sleep; leaving background QoS raises pri back out of the <= 10 throttle band.
+                after = ps(sd_cli, "pri")
+                for _ in range(50):
+                    if after > 10 and after > low:
+                        break
+                    time.sleep(0.02)
+                    after = ps(sd_cli, "pri")
+                assert after > 10 and after > low, (normal, low, after)
+                after_nice = ps(sd_cli, "nice")
+                assert after_nice == start_nice, (start_nice, after_nice)
         finally:
             guard.stdin.close()
             stop(guard, grace=5.0)

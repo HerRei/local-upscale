@@ -394,14 +394,12 @@
         { "required": ["step"] }
       ],
       "properties": {
-        "kind": { "type": "string", "minLength": 1 },
-        "step": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "minLength": 1, "not": { "const": "face_restore" } },
+        "step": { "type": "string", "minLength": 1, "not": { "const": "face_restore" } },
         "role": { "type": "string", "minLength": 1 },
         "fix": { "type": ["string", "null"] },
         "model_id": { "type": ["string", "null"] },
         "model_path": { "type": ["string", "null"] },
-        "fidelity": { "type": ["number", "null"], "minimum": 0, "maximum": 1 },
-        "execution": { "enum": ["sequential", "fused-with-upscale"] },
         "params": { "type": ["object", "null"] },
         "mask_path": { "type": ["string", "null"], "minLength": 1 }
       },

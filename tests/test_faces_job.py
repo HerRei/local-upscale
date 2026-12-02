@@ -176,7 +176,7 @@ def test_a_face_step_may_follow_the_primary_stage_and_other_step_stages():
     ]
     pipeline = resolve_image_pipeline(raw_stages=stages, model_path="/m/up.pth", output_scale=2)
     assert [stage.step_id for stage in pipeline.postprocess_stages] == ["faces"]
-    assert pipeline.face is None  # the older fused Faces stage is a different thing
+    assert not hasattr(pipeline, "face")
 
 
 def test_a_face_model_that_returns_its_input_leaves_the_file_exactly_as_it_was(

@@ -20,7 +20,9 @@ from localsr.core.model_catalog import (  # noqa: E402
     INTERPOLATION_MODEL_CATALOG,
     MODEL_CATALOG,
     PHOTO_MODEL_CATALOG,
+    STEP_DOWNLOADS,
     VIDEO_MODEL_CATALOG,
+    CatalogModel,
     ModelPurpose,
 )
 
@@ -43,44 +45,47 @@ def _license_policy(name: str, commercial_status: str, license_url: str) -> dict
     }
 
 
+def _encode_catalog_model(model: CatalogModel) -> dict:
+    entry = asdict(model)
+    entry["purposes"] = [purpose.value for purpose in model.purposes]
+    entry["quality_tier"] = int(model.quality_tier)
+    entry["speed_tier"] = int(model.speed_tier)
+    entry.update(
+        _license_policy(model.license_name, model.commercial_use_status, model.license_url)
+    )
+    # Dust & scratches and Text detector run on ONNX Runtime inside their step, not through Spandrel.
+    entry["engine_id"] = (
+        "localsr.onnx" if model.filename.endswith(".onnx") else "localsr.pytorch-spandrel"
+    )
+    # Two separate axes: `support_tier` is validation status (supported or
+    # labs); `rights_status` is what the checkpoint's terms allow. Presets
+    # may use Labs models whose rights are verified, never the reverse.
+    entry["support_tier"] = "labs" if model.commercial_use_status != "allowed" else "supported"
+    if ModelPurpose.LOWLIGHT in model.purposes or ModelPurpose.FACE_RECOVERY in model.purposes:
+        # Low light is a Labs step: measured on one machine, and the most memory of a fix.
+        # Faces starts as Labs too, until its model has been through the owner's blind test.
+        entry["support_tier"] = "labs"
+    entry["rights_status"] = model.rights_status
+    entry["display_name"] = model.display_name
+    entry["role"] = model.role
+    entry["stage"] = model.stage_kind
+    entry["fixes"] = list(model.fixes)
+    entry["content"] = list(model.content)
+    if model.model_id in {"realplksr_hfa2k_anime_x4", "realplksr_nomoswebphoto_x4"}:
+        # Both author's model cards explicitly declare CC BY 4.0; the
+        # checkpoint provenance is recorded in docs/model-licenses.md.
+        # This describes the license grant, not a decision to bundle weights.
+        entry["redistribution_allowed"] = (
+            model.license_name == "CC BY 4.0" and model.commercial_use_status == "allowed"
+        )
+        # License clarification does not broaden quality/hardware claims.
+        entry["support_tier"] = "labs"
+    return entry
+
+
 def build_manifest() -> dict:
-    models = []
-    for model in MODEL_CATALOG:
-        entry = asdict(model)
-        entry["purposes"] = [purpose.value for purpose in model.purposes]
-        entry["quality_tier"] = int(model.quality_tier)
-        entry["speed_tier"] = int(model.speed_tier)
-        entry.update(
-            _license_policy(model.license_name, model.commercial_use_status, model.license_url)
-        )
-        # The Dust & scratches model runs on ONNX Runtime inside its step, not through Spandrel.
-        entry["engine_id"] = (
-            "localsr.onnx" if model.filename.endswith(".onnx") else "localsr.pytorch-spandrel"
-        )
-        # Two separate axes: `support_tier` is validation status (supported or
-        # labs); `rights_status` is what the checkpoint's terms allow. Presets
-        # may use Labs models whose rights are verified, never the reverse.
-        entry["support_tier"] = "labs" if model.commercial_use_status != "allowed" else "supported"
-        if ModelPurpose.LOWLIGHT in model.purposes or ModelPurpose.FACE_RECOVERY in model.purposes:
-            # Low light is a Labs step: measured on one machine, and the most memory of a fix.
-            # Faces starts as Labs too, until its model has been through the owner's blind test.
-            entry["support_tier"] = "labs"
-        entry["rights_status"] = model.rights_status
-        entry["display_name"] = model.display_name
-        entry["role"] = model.role
-        entry["stage"] = model.stage_kind
-        entry["fixes"] = list(model.fixes)
-        entry["content"] = list(model.content)
-        if model.model_id in {"realplksr_hfa2k_anime_x4", "realplksr_nomoswebphoto_x4"}:
-            # Both author's model cards explicitly declare CC BY 4.0; the
-            # checkpoint provenance is recorded in docs/model-licenses.md.
-            # This describes the license grant, not a decision to bundle weights.
-            entry["redistribution_allowed"] = (
-                model.license_name == "CC BY 4.0" and model.commercial_use_status == "allowed"
-            )
-            # License clarification does not broaden quality/hardware claims.
-            entry["support_tier"] = "labs"
-        models.append(entry)
+    models = [_encode_catalog_model(model) for model in MODEL_CATALOG]
+    step_downloads = [_encode_catalog_model(model) for model in STEP_DOWNLOADS.values()]
 
     video_models = []
     for model in VIDEO_MODEL_CATALOG:
@@ -138,6 +143,7 @@ def build_manifest() -> dict:
         "interpolation_models": interpolation_models,
         "audio_models": audio_models,
         "photo_models": photo_models,
+        "step_downloads": step_downloads,
     }
 
 

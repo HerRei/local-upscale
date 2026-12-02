@@ -244,6 +244,8 @@ export interface CatalogManifest {
   /** Photo models that come as several files (Kandinsky ImageSR 2.0, Labs): a photo job's main
    * model in Upscale, at 1× too. */
   photo_models?: CatalogVideoModel[];
+  /** Files that pipeline steps fetch for themselves (detectors listed under StepDefinition.downloads). */
+  step_downloads?: CatalogModel[];
 }
 
 export interface MediaItem {

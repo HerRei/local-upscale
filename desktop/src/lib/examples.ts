@@ -272,7 +272,7 @@ function exampleLabel(example: ModelExampleEntry, models: CatalogModel[]): strin
     case 'fix':
       return FIX_LABELS[example.fix as FixKind];
     case 'face':
-      return FIX_LABELS.faces;
+      return FIX_LABELS.faces ?? 'Faces';
     case 'step':
       return STEPS.find((step) => step.id === example.step)?.label ?? 'Step';
     case 'video':

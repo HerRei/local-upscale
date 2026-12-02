@@ -17494,6 +17494,17 @@ describe('Finish list: Text', () => {
     await open({ target_size: { kind: 'long_edge', pixels: 6000 } });
     expect(textBox().disabled).toBe(false);
   });
+
+  it('counts missing step detectors in the footer total and downloads them on start', async () => {
+    const user = await open();
+    await user.click(textBox());
+    const start = await screen.findByRole('button', { name: 'Download 5 MB, then upscale' });
+    expect(start).toBeTruthy();
+    await user.click(start);
+    await waitFor(() =>
+      expect(api.downloadModel).toHaveBeenCalledWith('ppocrv4_text_detector', false),
+    );
+  });
 });
 
 describe('Custom size', () => {

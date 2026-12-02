@@ -190,6 +190,8 @@ export interface PlanStage {
   /** The main model when it is a photo bundle (Kandinsky ImageSR). */
   photoModel?: CatalogVideoModel;
   editModel?: EditModel;
+  /** Detectors listed on `StepDefinition.downloads` that this stage still needs. */
+  downloads?: CatalogModel[];
   custom?: string;
   installed: boolean;
   /** Missing, and the catalog allows LocalSR to fetch it. */
@@ -432,22 +434,77 @@ export function resolvePlan(
     needsFile: false,
     sizeBytes: 0,
   });
+  const stepDownloadCatalog = snapshot.catalog.step_downloads ?? [];
+  const seenDownloads = new Set<string>();
+  const attachStepDownloads = (stage: PlanStage, step: StepDefinition): PlanStage => {
+    for (const download of step.downloads ?? []) {
+      if (seenDownloads.has(download.id)) continue;
+      seenDownloads.add(download.id);
+      const entry = stepDownloadCatalog.find((item) => item.model_id === download.id);
+      if (entry?.installed) continue;
+      const model: CatalogModel =
+        entry ??
+        ({
+          model_id: download.id,
+          name: download.name,
+          filename: '',
+          description: '',
+          size_bytes: download.size_bytes,
+          sha256: '',
+          download_url: '',
+          architecture: '',
+          native_scale: 1,
+          purposes: [],
+          quality_tier: 2,
+          speed_tier: 3,
+          recommended_halo: 0,
+          source_url: '',
+          license_name: '',
+          license_url: '',
+          author: '',
+          memory_factor: 0,
+          time_factor: 0,
+          speed_factor: 1,
+          vram_estimate_mb: 0,
+          pair_with: '',
+          commercial_use_status: 'allowed',
+          commercial_use_allowed: true,
+          preset_eligible: false,
+          automated_download_allowed: true,
+          redistribution_allowed: false,
+          attribution_required: false,
+          terms_acceptance_required: false,
+          engine_id: 'localsr.onnx',
+          support_tier: 'supported',
+          installed: false,
+        } satisfies CatalogModel);
+      stage.downloads = [...(stage.downloads ?? []), model];
+      stage.installed = false;
+      stage.sizeBytes += model.size_bytes;
+      if (model.automated_download_allowed) stage.canDownload = true;
+      else stage.needsFile = true;
+    }
+    return stage;
+  };
   const stepStageRow = (step: StepDefinition, selection: StepStageSelection): PlanStage => {
     const kind = step.id as PlanStage['kind'];
     if (step.native_bundle) {
       // A bundle of several files that downloads with the start, as Quick's add-on does.
       const bundle = stepBundle(options.stepModels ?? [], step, selection);
-      if (!bundle) return missingStage(kind, 'step', step.label);
-      return {
-        kind,
-        role: 'step',
-        label: step.label,
-        editModel: bundle,
-        installed: bundle.installed,
-        canDownload: !bundle.installed && bundle.automated_download_allowed,
-        needsFile: !bundle.installed && !bundle.automated_download_allowed,
-        sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
-      };
+      if (!bundle) return attachStepDownloads(missingStage(kind, 'step', step.label), step);
+      return attachStepDownloads(
+        {
+          kind,
+          role: 'step',
+          label: step.label,
+          editModel: bundle,
+          installed: bundle.installed,
+          canDownload: !bundle.installed && bundle.automated_download_allowed,
+          needsFile: !bundle.installed && !bundle.automated_download_allowed,
+          sizeBytes: bundle.installed ? 0 : bundle.total_size_bytes,
+        },
+        step,
+      );
     }
     // Classic removal fills from the photo itself and carries no model, as Start queues it.
     const carriesNoModel = step.id === 'remove' && selection.params?.remove_method === 'classic';
@@ -456,22 +513,31 @@ export function resolvePlan(
       : optionalStepModel(snapshot.catalog.models, step, options.features ?? []);
     if (optional) {
       // Runs without it, uses it when named: the row waits for the download like a fix.
-      return stageFor(kind, 'step', step.label, optional) ?? missingStage(kind, 'step', step.label);
+      return attachStepDownloads(
+        stageFor(kind, 'step', step.label, optional) ?? missingStage(kind, 'step', step.label),
+        step,
+      );
     }
     if (step.needs_model) {
       // Like a fix: the chosen model's row, or a row that waits for one.
       const model = stepStageModel(snapshot.catalog.models, step, selection);
-      return stageFor(kind, 'step', step.label, model) ?? missingStage(kind, 'step', step.label);
+      return attachStepDownloads(
+        stageFor(kind, 'step', step.label, model) ?? missingStage(kind, 'step', step.label),
+        step,
+      );
     }
-    return {
-      kind,
-      role: 'step',
-      label: step.label,
-      installed: true,
-      canDownload: false,
-      needsFile: false,
-      sizeBytes: 0,
-    };
+    return attachStepDownloads(
+      {
+        kind,
+        role: 'step',
+        label: step.label,
+        installed: true,
+        canDownload: false,
+        needsFile: false,
+        sizeBytes: 0,
+      },
+      step,
+    );
   };
 
   const stepStages = activeStepStages(
@@ -727,6 +793,24 @@ export interface PendingDownloads {
   left: Record<string, number>;
 }
 
+export type StageTarget = CatalogModel | CatalogVideoModel | EditModel;
+
+export function stagePrimaryTarget(stage: PlanStage): StageTarget | undefined {
+  return (
+    stage.model ??
+    stage.videoModel ??
+    stage.interpolationModel ??
+    stage.audioModel ??
+    stage.photoModel ??
+    stage.editModel
+  );
+}
+
+export function stageTargets(stage: PlanStage): StageTarget[] {
+  const primary = stagePrimaryTarget(stage);
+  return [...(primary ? [primary] : []), ...(stage.downloads ?? [])];
+}
+
 /**
  * Stages LocalSR can fetch itself before the job, and what is left to fetch for them.
  * `kept` holds the bytes an interrupted or cancelled download left behind per model id;
@@ -738,17 +822,30 @@ export function pendingDownloads(
 ): PendingDownloads {
   const left: Record<string, number> = {};
   const pending = stages.filter((stage) => {
-    const id = (
-      stage.model ??
-      stage.videoModel ??
-      stage.interpolationModel ??
-      stage.audioModel ??
-      stage.photoModel ??
-      stage.editModel
-    )?.model_id;
-    if (!stage.canDownload || !id || id in left) return false;
-    left[id] = Math.max(0, stage.sizeBytes - Math.max(0, kept[id] ?? 0));
-    return true;
+    if (!stage.canDownload) return false;
+    const downloads = stage.downloads ?? [];
+    const primary = stagePrimaryTarget(stage);
+    const detectorBytes = downloads.reduce(
+      (sum, file) => sum + (file.installed ? 0 : file.size_bytes),
+      0,
+    );
+    let added = false;
+    if (primary && !primary.installed && primary.automated_download_allowed) {
+      const id = primary.model_id;
+      if (!(id in left)) {
+        const primaryBytes = Math.max(0, stage.sizeBytes - detectorBytes);
+        left[id] = Math.max(0, primaryBytes - Math.max(0, kept[id] ?? 0));
+        added = true;
+      }
+    }
+    for (const file of downloads) {
+      if (file.installed || !file.automated_download_allowed) continue;
+      const id = file.model_id;
+      if (id in left) continue;
+      left[id] = Math.max(0, file.size_bytes - Math.max(0, kept[id] ?? 0));
+      added = true;
+    }
+    return added;
   });
   const bytes = Object.values(left).reduce((total, size) => total + size, 0);
   return { stages: pending, bytes, left };

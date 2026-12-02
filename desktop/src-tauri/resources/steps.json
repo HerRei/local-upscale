@@ -1,11 +1,11 @@
 {
   "limits": {
     "max_denoise_prefix_stages": 3,
-    "max_face_stages": 1,
-    "max_fix_chips": 5,
+    "max_face_stages": 0,
+    "max_fix_chips": 4,
     "max_fix_stages": 4,
-    "max_image_pipeline_stages": 6,
-    "max_recipe_stages": 6,
+    "max_image_pipeline_stages": 5,
+    "max_recipe_stages": 5,
     "max_step_stages": 14,
     "max_upscale_prefix_stages": 4,
     "max_video_upscale_prefix_stages": 3,
@@ -492,66 +492,6 @@
       "short_name": "",
       "stage_kind": "edit",
       "stage_label": "Preparing edit",
-      "supports_mask": false
-    },
-    {
-      "dev_only": false,
-      "downloads": [],
-      "fix_chip_order": 5,
-      "fix_kind": "faces",
-      "id": "face_restore",
-      "in_image_pipeline": true,
-      "in_recipe_stages": true,
-      "is_fix_stage": false,
-      "label": "Faces",
-      "mask_edits_detection": false,
-      "media": [
-        "image",
-        "video"
-      ],
-      "model_task": null,
-      "native_bundle": false,
-      "needs_model": true,
-      "order": 10,
-      "output_alpha": false,
-      "parameters": [
-        {
-          "choices": [],
-          "default": 0.7,
-          "int_choices": [],
-          "kind": "number",
-          "maximum": 1.0,
-          "minimum": 0.0,
-          "name": "fidelity",
-          "nullable": false,
-          "required": false,
-          "ui_default": null,
-          "ui_maximum": null,
-          "ui_minimum": null
-        },
-        {
-          "choices": [],
-          "default": 70,
-          "int_choices": [],
-          "kind": "int",
-          "maximum": 100,
-          "minimum": 0,
-          "name": "face_fidelity",
-          "nullable": false,
-          "required": false,
-          "ui_default": null,
-          "ui_maximum": null,
-          "ui_minimum": null
-        }
-      ],
-      "phase": "face",
-      "required_feature": null,
-      "requires_mask": false,
-      "role": "face",
-      "row_label": "",
-      "short_name": "",
-      "stage_kind": "face_restore",
-      "stage_label": "Restoring faces",
       "supports_mask": false
     },
     {

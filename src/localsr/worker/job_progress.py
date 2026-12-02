@@ -77,7 +77,7 @@ class ImageJobProgress:
         self.active_stage = pipeline.primary or (
             pipeline.stages[-1] if pipeline.stages else PipelineStage("restore", "none", "")
         )
-        self.active_span = 1 + int(pipeline.face is not None)
+        self.active_span = 1
         self.inference_started_at: float | None = None
         self.last_memory_sample_at = 0.0
         self.memory_snapshot: dict[str, Any] = {}
@@ -147,12 +147,7 @@ class ImageJobProgress:
         if self.speed_table is None:
             self.speed_table = SpeedTable()
         known: dict[int, float] = {}
-        face_index = None
-        if self.pipeline.face is not None and self.pipeline.primary_index is not None:
-            face_index = self.pipeline.primary_index + 1
         for index in range(len(stages)):
-            if index == face_index:
-                continue
             seconds_per_unit = self.speed_table.lookup(self._subject_at(index), self.request)
             if seconds_per_unit is not None:
                 known[index] = seconds_per_unit * units[index]
@@ -161,20 +156,12 @@ class ImageJobProgress:
         ratios = [seconds / fallback[index] for index, seconds in known.items() if fallback[index]]
         scale = statistics.median(ratios) if ratios else 1.0
         expected = [known.get(index, weight * scale) for index, weight in enumerate(fallback)]
-        # A face stage runs inside its primary's measurement, which already covers it.
-        if face_index is not None and self.pipeline.primary_index in known:
-            expected[face_index] = 0.0
         self.weights = expected
         self.weights_in_seconds = True
 
     def _subject_at(self, index: int) -> str:
-        """The speed table's name for the stage at ``index``; a primary with a face stage
-        is measured as the two together."""
-        stage = self.pipeline.stages[index]
-        face = self.pipeline.face
-        if face is not None and index == self.pipeline.primary_index:
-            return f"{_subject(stage)}+{_subject(face)}"
-        return _subject(stage)
+        """The speed table's name for the stage at ``index``."""
+        return _subject(self.pipeline.stages[index])
 
     def start(self, index: int, stage: PipelineStage, *, span: int = 1) -> None:
         self.active_index = index
@@ -317,21 +304,17 @@ class ImageJobProgress:
                 self.memory_snapshot = {}
             self.last_memory_sample_at = now
 
-        indexes = [(self.active_index, self.active_stage)]
-        if self.pipeline.face is not None and self.active_stage is self.pipeline.primary:
-            indexes.append((self.pipeline.primary_index + 1, self.pipeline.face))
-        for index, stage in indexes:
-            self.emit(
-                StageProgress(
-                    job_id=self.job_id,
-                    stage_index=index,
-                    stage_count=stage_count,
-                    stage_kind=stage.kind,
-                    completed_units=completed,
-                    total_units=total,
-                    percentage=percentage,
-                )
+        self.emit(
+            StageProgress(
+                job_id=self.job_id,
+                stage_index=self.active_index,
+                stage_count=stage_count,
+                stage_kind=self.active_stage.kind,
+                completed_units=completed,
+                total_units=total,
+                percentage=percentage,
             )
+        )
         memory = self.memory_snapshot
         tiles = self.piece_seconds is None
         self.emit(

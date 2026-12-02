@@ -271,6 +271,7 @@ export interface HostPlanStage {
   audio_model_id?: string;
   edit_model_id?: string;
   photo_model_id?: string;
+  download_ids?: string[];
   custom?: string;
   installed: boolean;
   can_download: boolean;

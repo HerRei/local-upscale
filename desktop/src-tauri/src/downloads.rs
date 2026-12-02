@@ -307,6 +307,7 @@ fn resolve_target(state: &AppState, model_id: &str) -> AppResult<DownloadTarget>
     if let Some(model) = catalog
         .models
         .iter()
+        .chain(&catalog.step_downloads)
         .find(|model| model.model_id == model_id)
     {
         Ok(DownloadTarget::Image(Box::new(model.clone())))

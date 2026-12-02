@@ -48,25 +48,21 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
     assert FIX_KINDS == frozenset({"blur", "jpeg", "noise", "colour"})
     assert DEFAULT_FIX_ORDER == ("blur", "jpeg", "noise", "colour")
     assert fix_chip_order == ("noise", "blur", "jpeg", "colour")
-    assert set(ALL_FIX_CHIPS) == {"blur", "jpeg", "noise", "colour", "faces"}
+    assert set(ALL_FIX_CHIPS) == {"blur", "jpeg", "noise", "colour"}
     assert MAX_FIX_STAGES == 4
     assert LIMITS.max_fix_stages == 4
-    assert LIMITS.max_fix_chips == 5
-    assert LIMITS.max_face_stages == 1
-    assert LIMITS.max_recipe_stages == 6
-    assert LIMITS.max_image_pipeline_stages == 6
+    assert LIMITS.max_fix_chips == 4
+    assert LIMITS.max_face_stages == 0
+    assert LIMITS.max_recipe_stages == 5
+    assert LIMITS.max_image_pipeline_stages == 5
     assert LIMITS.max_upscale_prefix_stages == 4
     assert LIMITS.max_denoise_prefix_stages == 3
     assert LIMITS.max_video_upscale_prefix_stages == 3
     assert LIMITS.multi_fix_feature == "image_multi_fix"
 
     assert FIX_STAGE_KINDS == frozenset({"deblock", "restore"})
-    assert IMAGE_PIPELINE_STAGE_KINDS == frozenset(
-        {"deblock", "restore", "upscale", "face_restore"}
-    )
-    assert recipe_stage_kinds == frozenset(
-        {"deblock", "restore", "upscale", "face_restore", "video"}
-    )
+    assert IMAGE_PIPELINE_STAGE_KINDS == frozenset({"deblock", "restore", "upscale"})
+    assert recipe_stage_kinds == frozenset({"deblock", "restore", "upscale", "video"})
 
     assert STEPS_BY_ID["jpeg"].stage_kind == "deblock"
     for fix in ("blur", "noise", "colour"):
@@ -95,10 +91,6 @@ def test_step_registry_matches_current_pipeline_and_catalog() -> None:
 
     assert parameter_for("deflicker", "deflicker_window").minimum == 1
     assert parameter_for("deflicker", "deflicker_window").maximum == 9
-    assert parameter_for("face_restore", "face_fidelity").minimum == 0
-    assert parameter_for("face_restore", "face_fidelity").maximum == 100
-    assert parameter_for("face_restore", "fidelity").minimum == 0.0
-    assert parameter_for("face_restore", "fidelity").maximum == 1.0
     assert parameter_for("interpolate", "interpolation").choices == (
         "off",
         "x2",

@@ -31,7 +31,6 @@ describe('step registry', () => {
       jpeg: 'JPEG artifacts',
       blur: 'Blur',
       colour: 'Colour',
-      faces: 'Faces',
     });
     expect(FIX_ROW_LABELS).toEqual({
       noise: 'Fix noise',
@@ -49,7 +48,6 @@ describe('step registry', () => {
       deblock: 'Removing JPEG artifacts',
       restore: 'Restoring',
       upscale: 'Upscaling',
-      face_restore: 'Restoring faces',
       edit: 'Preparing edit',
     });
     expect(MULTI_FIX_FEATURE).toBe('image_multi_fix');
@@ -57,8 +55,8 @@ describe('step registry', () => {
     expect(stepFeature('interpolate')).toBe('video_interpolation');
     expect(stepFeature('audio_denoise')).toBe('video_audio_denoise');
     expect(STEP_LIMITS.max_fix_stages).toBe(4);
-    expect(STEP_LIMITS.max_fix_chips).toBe(5);
-    expect(STEP_LIMITS.max_recipe_stages).toBe(6);
+    expect(STEP_LIMITS.max_fix_chips).toBe(4);
+    expect(STEP_LIMITS.max_recipe_stages).toBe(5);
     expect(fixDefaultStageKind('jpeg')).toBe('deblock');
     expect(fixDefaultStageKind('blur')).toBe('restore');
     expect(isFixStageKind('deblock')).toBe(true);
@@ -73,36 +71,23 @@ describe('step registry', () => {
     const fixKinds = STEPS.map((step) => step.fix_kind).filter(
       (fix): fix is FixKind => fix !== null,
     );
-    expect(new Set(fixKinds)).toEqual(new Set(['noise', 'jpeg', 'blur', 'colour', 'faces']));
+    expect(new Set(fixKinds)).toEqual(new Set(['noise', 'jpeg', 'blur', 'colour']));
 
     const imageStages = STEPS.filter((step) => step.in_image_pipeline && step.stage_kind !== null)
       .map((step) => step.stage_kind)
       .filter((kind): kind is StageKind => kind !== null);
-    expect(new Set(imageStages)).toEqual(
-      new Set(['deblock', 'restore', 'upscale', 'face_restore']),
-    );
+    expect(new Set(imageStages)).toEqual(new Set(['deblock', 'restore', 'upscale']));
 
     const recipeStages = STEPS.filter((step) => step.in_recipe_stages && step.stage_kind !== null)
       .map((step) => step.stage_kind)
       .filter((kind): kind is RecipeStage['kind'] => kind !== null);
-    expect(new Set(recipeStages)).toEqual(
-      new Set(['deblock', 'restore', 'upscale', 'face_restore', 'video']),
-    );
+    expect(new Set(recipeStages)).toEqual(new Set(['deblock', 'restore', 'upscale', 'video']));
 
     const planStages = STEPS.map((step) => step.stage_kind).filter(
       (kind): kind is PlanStage['kind'] => kind !== null,
     );
     expect(new Set(planStages)).toEqual(
-      new Set([
-        'deblock',
-        'restore',
-        'upscale',
-        'face_restore',
-        'video',
-        'edit',
-        'interpolate',
-        'audio_denoise',
-      ]),
+      new Set(['deblock', 'restore', 'upscale', 'video', 'edit', 'interpolate', 'audio_denoise']),
     );
   });
 

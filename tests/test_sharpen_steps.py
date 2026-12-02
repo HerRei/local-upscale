@@ -342,21 +342,14 @@ def test_a_step_may_run_only_once_and_takes_a_mask_as_its_area(tmp_path):
     assert stages[-1].mask_path == str(tmp_path / "mask.png")
 
 
-def test_the_steps_run_after_the_main_model_and_the_face_stage_and_never_before_it(tmp_path):
+def test_the_steps_run_after_the_main_model_and_never_before_it(tmp_path):
     from localsr.core.pipeline import parse_pipeline_stages
 
-    face = {
-        "kind": "face_restore",
-        "model_id": "face",
-        "model_path": str(tmp_path / "face.pth"),
-        "execution": "fused-with-upscale",
-    }
     stages = parse_pipeline_stages(
-        [_upscale(tmp_path), face, _stage("dehalo"), _stage("sharpen", strength=0.4)]
+        [_upscale(tmp_path), _stage("dehalo"), _stage("sharpen", strength=0.4)]
     )
     assert [stage.step_id for stage in stages] == [
         "upscale",
-        "face_restore",
         "dehalo",
         "sharpen",
     ]

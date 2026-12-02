@@ -252,14 +252,8 @@ def test_a_full_recipe_takes_grain_after_the_face_stage_but_only_once(tmp_path):
             ("restore", "colour"),
         )
     ]
-    face = {
-        "kind": "face_restore",
-        "model_id": "face",
-        "model_path": "/m/face",
-        "execution": "fused-with-upscale",
-    }
-    stages = parse_pipeline_stages([*fixes, _upscale(tmp_path), face, _grain(strength=30)])
-    assert [stage.step_id for stage in stages][-3:] == ["upscale", "face_restore", "grain"]
+    stages = parse_pipeline_stages([*fixes, _upscale(tmp_path), _grain(strength=30)])
+    assert [stage.step_id for stage in stages][-2:] == ["upscale", "grain"]
     assert stages[-1].params == {"strength": 30}
     with pytest.raises(ValueError, match="once"):
         parse_pipeline_stages([_upscale(tmp_path), _grain(), _grain(seed=1)])
@@ -332,7 +326,6 @@ def test_the_hosts_grain_sample_resolves_in_the_worker():
         raw_stages=data["stages"],
         model_path=data["model_path"],
         output_scale=data["output_scale"],
-        face_model_path=data["face_model_path"],
     )
     assert [stage.step_id for stage in pipeline.stages] == ["noise", "upscale", "grain"]
     assert [stage.step_id for stage in pipeline.postprocess_stages] == ["grain"]

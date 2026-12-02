@@ -75,8 +75,6 @@ def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
     """The recipe a photo shares with its batch, or None when it needs the normal runner."""
     if data.get("device") != "mps" or not data.get("neural_engine", True):
         return None
-    if data.get("face_model_path"):
-        return None
     if data.get("target_size") is not None:
         # Each photo resolves its own size from its own pixels; the normal runner does that.
         return None
@@ -85,11 +83,10 @@ def batch_settings(data: Mapping[str, Any]) -> dict[str, Any] | None:
             raw_stages=data.get("stages"),
             model_path=str(data["model_path"]),
             output_scale=data.get("output_scale"),
-            face_model_path=data.get("face_model_path"),
         )
     except (KeyError, ValueError):
         return None  # The normal runner reports an invalid recipe for each photo.
-    if pipeline.preprocess_stages or pipeline.face is not None or pipeline.postprocess_stages:
+    if pipeline.preprocess_stages or pipeline.postprocess_stages:
         return None
     if any(stage.params or stage.mask_path or not stage.model_path for stage in pipeline.stages):
         return None

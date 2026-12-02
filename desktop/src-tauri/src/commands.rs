@@ -1690,9 +1690,7 @@ fn validate_recipe_stages(recipe: &Recipe) -> AppResult<()> {
             let needs_model = step.is_none_or(|s| s.needs_model);
             (needs_model && stage.model_id.trim().is_empty())
                 || !steps.is_recipe_stage_kind(&stage.kind)
-                || stage.fidelity.is_some_and(|value| {
-                    !steps.param_float_in_range("face_restore", "fidelity", value)
-                })
+                || stage.fidelity.is_some()
                 || step.is_some_and(|s| {
                     steps
                         .validate_step_params(s, stage.params.as_ref())
@@ -1726,7 +1724,6 @@ fn validate_recipe_stages(recipe: &Recipe) -> AppResult<()> {
         .iter()
         .map(|stage| stage.kind.as_str())
         .collect();
-    let face_kind = steps.face_stage_kind();
     let valid = match recipe.task.as_str() {
         "upscale" => {
             let upscale = kinds.iter().position(|kind| *kind == "upscale");
@@ -1736,8 +1733,7 @@ fn validate_recipe_stages(recipe: &Recipe) -> AppResult<()> {
                     && kinds[..index]
                         .iter()
                         .all(|kind| steps.is_fix_stage_kind(kind))
-                    && kinds[index + 1..].iter().all(|kind| *kind == face_kind)
-                    && kinds[index + 1..].len() <= limits.max_face_stages
+                    && kinds[index + 1..].is_empty()
             })
         }
         // Up to three fixes, then the Restore model itself, which is always a restore stage.
@@ -1767,8 +1763,7 @@ fn validate_recipe_stages(recipe: &Recipe) -> AppResult<()> {
                         && kinds[..index]
                             .iter()
                             .all(|kind| steps.is_fix_stage_kind(kind))
-                        && kinds[index + 1..].iter().all(|kind| *kind == face_kind)
-                        && kinds[index + 1..].len() <= limits.max_face_stages
+                        && kinds[index + 1..].is_empty()
                 })
             }
         }

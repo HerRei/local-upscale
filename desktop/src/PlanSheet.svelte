@@ -12,7 +12,13 @@
   import type { EnhancePanelActions } from './lib/enhancePanel';
   import { mayBeUnstable } from './lib/fixStages';
   import type { PlanState } from './lib/jobPlanClient';
-  import { FIT_LABELS, displayName, frameRateChange, type PlanStage } from './lib/plan';
+  import {
+    FIT_LABELS,
+    displayName,
+    frameRateChange,
+    stageTargets,
+    type PlanStage,
+  } from './lib/plan';
   import { slowMotionName } from './lib/planLine';
   import { creativityLabel, creativityOf } from './lib/photoBundles';
   import {
@@ -203,7 +209,9 @@
     {@const fixIndex = stage.fix
       ? imageFixes.findIndex((selection) => selection.fix === stage.fix)
       : -1}
-    {@const stageDownload = target ? downloadMap.get(target.model_id) : undefined}
+    {@const stageDownload = stageTargets(stage)
+      .map((entry) => downloadMap.get(entry.model_id))
+      .find(Boolean)}
     <!-- Line 1: role, name, arrows and Change…; line 2 the library links; line 3 the note. -->
     <div class="plan-row" role="listitem">
       <span class="stage"

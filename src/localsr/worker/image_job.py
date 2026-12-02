@@ -1431,13 +1431,10 @@ class ImageJobRunner:
             raw_stages=data.get("stages"),
             model_path=str(data["model_path"]),
             output_scale=data.get("output_scale"),
-            face_model_path=data.get("face_model_path"),
-            face_fidelity=float(data.get("face_fidelity", 0.7)),
             resample_only=bool(data.get("resample_only")),
         )
         # The engine cache otherwise keeps every upscaler used since the engine started. A
         # fix runs alone: the upscaler is loaded after it, not kept beside it.
-        face_path = None if pipeline.primary is None else data.get("face_model_path")
         first_preprocess_model = next(
             (stage.model_path for stage in pipeline.preprocess_stages if _engine_model(stage)),
             None,
@@ -1446,7 +1443,6 @@ class ImageJobRunner:
             {first_preprocess_model}
             if first_preprocess_model is not None
             else {stage.model_path for stage in pipeline.stages if _engine_model(stage)}
-            | ({face_path} if face_path else set())
         )
         scratch = data.get("scratch_directory")
         if scratch:
@@ -1966,7 +1962,7 @@ class ImageJobRunner:
         import torch
 
         assert pipeline.primary_index is not None
-        start_index = pipeline.primary_index + 1 + (1 if pipeline.face is not None else 0)
+        start_index = pipeline.primary_index + 1
         native_pixels = np.asarray(writer.get_array())
         stages = list(pipeline.postprocess_stages)
         if (
@@ -2095,7 +2091,7 @@ class ImageJobRunner:
         *,
         kept_writer: list[OutputWriter | None] | None = None,
     ) -> tuple[OutputWriter, NormalizedModelInfo]:
-        primary, face = pipeline.primary, pipeline.face
+        primary = pipeline.primary
         height, width = image["tensor"].shape[-2:]
         if primary is None:
             if self.save_pipeline is not None:
@@ -2104,9 +2100,7 @@ class ImageJobRunner:
                 )
             return self._passthrough_1x(image, data, resources, width, height, kept_writer)
         assert pipeline.primary_index is not None
-        progress.start(pipeline.primary_index, primary, span=1 + int(face is not None))
-        if face is not None:
-            progress.emit_start(pipeline.primary_index + 1, face)
+        progress.start(pipeline.primary_index, primary)
         if kandinsky_sr.photo_model(primary.model_id) is not None:
             return self._kandinsky_primary(image, pipeline, data, progress, resources, kept_writer)
         if kandinsky_sr.CREATIVITY_PARAM in primary.params:
@@ -2132,37 +2126,11 @@ class ImageJobRunner:
             )
         # Before any memmap exists: a photo that cannot be written must not start.
         require_image_room(data, width, height, info.scale, image.get("alpha_image") is not None)
-        face_path = data.get("face_model_path")
-        face_info = self._inspect(face_path, face or primary) if face_path else None
-        if face_info is not None:
-            if face_info.scale != info.scale:
-                raise PipelineStageError(
-                    face or primary, "Face and primary checkpoints must have the same native scale."
-                )
-            if face_info.out_channels != info.out_channels:
-                raise PipelineStageError(
-                    face or primary,
-                    "Face and primary checkpoints must have compatible output channels.",
-                )
         try:
-            writer = None
-            if face_path and face_info is not None:
-                writer = self._process_faces(
-                    image,
-                    primary,
-                    info,
-                    face_path,
-                    face_info,
-                    data,
-                    progress,
-                    resources,
-                    kept_writer,
-                )
-            if writer is None:
-                writer = self._process_image(
-                    image, primary, info, data, progress, keep_partial=self.keep_partial
-                )
-                self._register_writer(resources, writer, kept_writer)
+            writer = self._process_image(
+                image, primary, info, data, progress, keep_partial=self.keep_partial
+            )
+            self._register_writer(resources, writer, kept_writer)
             self._mix_primary(primary, image, writer)
         except TilesStopped as stopped:
             # The finished tiles are saved as the whole result would be: at the asked strength
@@ -2176,10 +2144,8 @@ class ImageJobRunner:
         except InterruptedError:
             raise
         except Exception as error:  # noqa: BLE001
-            raise PipelineStageError(face or primary, str(error)) from error
+            raise PipelineStageError(primary, str(error)) from error
         progress.complete(pipeline.primary_index, primary)
-        if face is not None:
-            progress.complete(pipeline.primary_index + 1, face)
         return writer, info
 
     @staticmethod
@@ -2217,10 +2183,6 @@ class ImageJobRunner:
         assert primary is not None and pipeline.primary_index is not None
         model = kandinsky_sr.photo_model(primary.model_id)
         assert model is not None
-        if pipeline.face is not None:
-            raise PipelineStageError(
-                primary, f"Faces cannot run with {kandinsky_sr.shown_name(model)}."
-            )
         status = self.engine.status_callback
         try:
             factor = factor_for(primary.kind, requested_scale(data))
@@ -2387,60 +2349,6 @@ class ImageJobRunner:
                 total_tiles=stopped.total,
             )
         )
-
-    def _process_faces(
-        self,
-        image: dict[str, Any],
-        primary: PipelineStage,
-        info: NormalizedModelInfo,
-        face_path: str,
-        face_info: NormalizedModelInfo,
-        data: Mapping[str, Any],
-        progress: ImageJobProgress,
-        resources: ExitStack,
-        kept_writer: list[OutputWriter | None] | None = None,
-    ) -> OutputWriter | None:
-        from localsr.core.face_detection import detect_faces
-        from localsr.core.video_pipeline import process_frame_face_aware
-
-        tensor = image["tensor"]
-        rgb = tensor.permute(1, 2, 0).clamp(0, 1).mul(255).byte().numpy()
-        mask = detect_faces(rgb, cancel_event=self.cancel_event)
-        if not mask.has_faces:
-            self._log("No faces detected; proceeding with the primary model.")
-            return None
-        self._log(
-            f"Detected {len(mask.boxes)} face(s); applying fidelity-controlled face restoration."
-        )
-        bit_depth = int(data.get("output_bit_depth") or 8)
-        result = process_frame_face_aware(
-            engine=self.engine,
-            img_tensor=tensor,
-            face_mask=mask,
-            general_model_path=primary.model_path,
-            face_model_path=face_path,
-            general_model_info=info,
-            face_model_info=face_info,
-            device_str=data["device"],
-            precision_str=data["precision"],
-            tile_size=data["tile_size"],
-            halo=data["halo"],
-            cancel_event=self.cancel_event,
-            safe_memory=data["safe_memory"],
-            face_fidelity=float(data.get("face_fidelity", 0.7)),
-            progress_callback=progress.update,
-            tile_callback=progress.tile,
-            **({"bit_depth": 16} if bit_depth == 16 else {}),
-        )
-        writer = OutputWriter(
-            result.shape,
-            dtype=result.dtype,
-            temporary_directory=data.get("scratch_directory"),
-        )
-        self._register_writer(resources, writer, kept_writer)
-        writer.mmap[:] = result
-        writer.mmap.flush()
-        return writer
 
     def _passthrough_1x(
         self,

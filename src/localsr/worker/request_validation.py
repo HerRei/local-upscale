@@ -43,6 +43,7 @@ class Field:
     above: float | None = None  # exclusive lower bound
     choices: tuple[str, ...] = ()
     int_choices: tuple[int, ...] = ()
+    forbidden: tuple[str, ...] = ()
     non_empty: bool = False
     max_length: int | None = None
     pattern: str | None = None
@@ -147,11 +148,19 @@ def _field_from_schema(
 
     json_type = non_null_types[0] if non_null_types else "str"
     if json_type == "string":
+        not_rule = prop.get("not")
+        forbidden: tuple[str, ...] = ()
+        if isinstance(not_rule, dict):
+            if "const" in not_rule:
+                forbidden = (str(not_rule["const"]),)
+            elif "enum" in not_rule:
+                forbidden = tuple(str(v) for v in not_rule["enum"])
         return Field(
             name,
             "str",
             required=required,
             nullable=nullable,
+            forbidden=forbidden,
             non_empty=int(prop.get("minLength", 0)) >= 1,
             max_length=prop.get("maxLength"),
             pattern=prop.get("pattern"),
@@ -286,6 +295,8 @@ def _acceptable(field: Field, value: Any) -> bool:
     if field.kind == "str":
         if not isinstance(value, str):
             return False
+        if value in field.forbidden:
+            return False
         if field.non_empty and not value:
             return False
         if field.max_length is not None and len(value) > field.max_length:
@@ -346,6 +357,10 @@ def _validate_object(data: Any, spec: ObjectSpec, request: str) -> None:
         if value is None and field.nullable:
             continue
         if not _acceptable(field, value):
+            if field.forbidden and isinstance(value, str) and value in field.forbidden:
+                raise InvalidRequest(
+                    f'The {request} has an unsupported "{field.name}": "{value}" is no longer supported.'
+                )
             if field.kind == "str" and field.pattern is not None and isinstance(value, str):
                 raise InvalidRequest(f'The {request} has an invalid "{field.name}".')
             raise InvalidRequest(
