@@ -973,7 +973,9 @@ Function VerifyMicrosoftAuthenticode
         System::Call 'wintrust::WTHelperGetProvSignerFromChain(p r6, i 0, i 0, i 0) p .r7'
         ${If} $7 != 0
           ; Require the verified signer chain to terminate at an official Microsoft root
-          ; (CERT_CHAIN_POLICY_MICROSOFT_ROOT = 7, dwFlags = 0 -> no test roots).
+          ; (CERT_CHAIN_POLICY_MICROSOFT_ROOT = 7): check Microsoft product root (dwFlags = 0)
+          ; or Microsoft application root (MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG = 0x20000,
+          ; used by Microsoft Root Certificate Authority 2011 / WebView2 installers). Never allow test roots.
           ; On 32-bit x86, CRYPT_PROVIDER_SGNR.cbStruct >= 44 and pChainContext is at offset 40.
           StrCpy $R1 "0"
           System::Call '*$7(i .R4)'
@@ -993,6 +995,21 @@ Function VerifyMicrosoftAuthenticode
                   System::Call '*$R2(i .R2)'
                   ${If} $R2 = 0
                     StrCpy $R1 "1"
+                  ${EndIf}
+                ${EndIf}
+                ${If} $R1 != "1"
+                  ; Retry with MICROSOFT_ROOT_CERT_CHAIN_POLICY_CHECK_APPLICATION_ROOT_FLAG (0x00020000).
+                  IntPtrOp $R2 $R5 + 4
+                  System::Call '*$R2(i 0x00020000)'
+                  IntPtrOp $R2 $R6 + 4
+                  System::Call '*$R2(i 0)'
+                  System::Call 'crypt32::CertVerifyCertificateChainPolicy(p 7, p R4, p R5, p R6) i .R0'
+                  ${If} $R0 <> 0
+                    IntPtrOp $R2 $R6 + 4
+                    System::Call '*$R2(i .R2)'
+                    ${If} $R2 = 0
+                      StrCpy $R1 "1"
+                    ${EndIf}
                   ${EndIf}
                 ${EndIf}
               ${EndIf}
@@ -2677,11 +2694,21 @@ Section WebView2
           Abort "$(webview2AbortError)"
         ${EndIf}
         DetailPrint "$(installingWebview2)"
+        ; Ensure elevated child never inherits a user-writable working directory (DLL search order).
+        ${If} $InstallMode == "AllUsers"
+        ${OrIf} $InstallerElevated <> 0
+          SetOutPath "$R5"
+        ${EndIf}
         ClearErrors
         ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1
         StrCpy $R2 "0"
         ${If} ${Errors}
           StrCpy $R2 "1"
+        ${EndIf}
+        ${If} $InstallMode == "AllUsers"
+        ${OrIf} $InstallerElevated <> 0
+          ; Move off $INSTDIR before Delete / RMDir so Windows can remove an empty newly created $INSTDIR.
+          SetOutPath "$SYSDIR"
         ${EndIf}
         Delete "$6"
         ${If} $R2 == "0"
@@ -2729,6 +2756,11 @@ Section WebView2
             Pop $R0
             ${If} $R0 != "1"
               Abort "$(webview2AbortError)"
+            ${EndIf}
+            ; Ensure elevated EdgeUpdate never inherits a user-writable working directory.
+            ${If} $InstallMode == "AllUsers"
+            ${OrIf} $InstallerElevated <> 0
+              SetOutPath "$SYSDIR"
             ${EndIf}
             ClearErrors
             ExecWait `"$R1" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $1
@@ -3346,9 +3378,9 @@ Section Uninstall
       Abort
     ${EndIf}
 
-    ; Only tolerate an in-use lock on uninstall.exe when THIS process is running in place
-    ; from `$INSTDIR\uninstall.exe` (via `_?=`). When running from `%TEMP%`, any sharing
-    ; violation on `uninstall.exe` must fail closed before registry removal.
+    ; Only tolerate an in-use lock on the registered uninstaller when THIS process is
+    ; running in place from it (via `_?=`). When running from `%TEMP%`, any sharing
+    ; violation must fail closed before registry removal.
     Push "$EXEPATH"
     Call un.NormalizePath
     Pop $R1
@@ -3369,6 +3401,60 @@ Section Uninstall
       StrCpy $UninstallCleanupFailed 1
     ${EndIf}
 
+    ; If an earlier interrupted uninstall updated UninstallString to a surviving renamed
+    ; `.uninstall-old-*.exe` sibling inside $INSTDIR, clean that up on retry too.
+    StrCpy $R8 ""
+    ReadRegStr $R4 SHCTX "${UNINSTKEY}" "UninstallString"
+    ${If} $R4 != ""
+      StrCpy $R5 $R4 1
+      ${If} $R5 == '"'
+        StrCpy $R4 $R4 "" 1
+        StrLen $R6 $R4
+        IntOp $R6 $R6 - 1
+        ${If} $R6 > 0
+          StrCpy $R5 $R4 1 $R6
+          ${If} $R5 == '"'
+            StrCpy $R4 $R4 $R6
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      Push $R4
+      Call un.NormalizePath
+      Pop $R4
+      Push "$INSTDIR"
+      Call un.NormalizePath
+      Pop $R5
+      StrCpy $R6 $R5 1 -1
+      ${If} $R6 != "\"
+        StrCpy $R5 "$R5\"
+      ${EndIf}
+      StrCpy $R6 "$R5.uninstall-old-"
+      StrLen $R7 $R6
+      StrCpy $R9 $R4 $R7
+      ${If} $R9 == $R6
+        StrLen $R6 $R5
+        StrCpy $R7 $R4 "" $R6
+        ${If} $R7 != ""
+          StrCpy $R3 "0"
+          ${If} $R1 == $R4
+            StrCpy $R3 "1"
+          ${EndIf}
+          Push $UninstallRootHandle
+          Push $R7
+          Push "0"
+          Push $R3
+          Call un.DeleteRelativeInRoot
+          Pop $R0
+          ${If} $R0 != "1"
+            StrCpy $UninstallCleanupFailed 1
+          ${ElseIf} $UninstallSelfLocked = 1
+          ${AndIf} $R3 == "1"
+            StrCpy $R8 "$INSTDIR\$R7"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+
     StrCpy $0 $UninstallRootHandle
     System::Call 'kernel32::CloseHandle(p r0)'
     StrCpy $UninstallRootHandle 0
@@ -3385,15 +3471,13 @@ Section Uninstall
     RMDir "$INSTDIR"
     ${If} $UninstallSelfLocked = 1
       ; Running in place (`_?=`): rename the locked running image to a unique protected
-      ; sibling and confirm Win32 deferred deletion (MOVEFILE_DELAY_UNTIL_REBOOT = 4)
-      ; before clearing registration. If queueing fails after the rename, restore
-      ; uninstall.exe and abort so registration and the retry entry point stay intact.
-      System::Call 'kernel32::GetCurrentProcessId() i .r0'
-      System::Call 'kernel32::GetTickCount() i .r1'
-      StrCpy $2 "$INSTDIR\uninstall.exe"
-      StrCpy $3 "$INSTDIR\.uninstall-old-$0-$1.exe"
-      System::Call 'kernel32::MoveFileExW(w r2, w r3, i 0) i .r4'
-      ${If} $4 <> 0
+      ; sibling (unless already running from a `.uninstall-old-*.exe` retry) and confirm
+      ; Win32 deferred deletion (MOVEFILE_DELAY_UNTIL_REBOOT = 4) before clearing
+      ; registration. If queueing fails after renaming, restore uninstall.exe (or point
+      ; UninstallString at the surviving renamed image if restoring fails) and abort so
+      ; registration and retry stay intact.
+      ${If} $R8 != ""
+        StrCpy $3 $R8
         System::Call 'kernel32::MoveFileExW(w r3, p 0, i 4) i .r4'
         ${If} $4 <> 0
           System::Call 'kernel32::MoveFileExW(w "$INSTDIR", p 0, i 4) i .r5'
@@ -3401,7 +3485,6 @@ Section Uninstall
             SetRebootFlag true
           ${EndIf}
         ${Else}
-          System::Call 'kernel32::MoveFileExW(w r3, w r2, i 0) i .r5'
           DetailPrint "$(uninstallFilesIncomplete)"
           SetErrorLevel 2
           ${IfNot} ${Silent}
@@ -3410,12 +3493,40 @@ Section Uninstall
           Abort
         ${EndIf}
       ${Else}
-        DetailPrint "$(uninstallFilesIncomplete)"
-        SetErrorLevel 2
-        ${IfNot} ${Silent}
-          MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
+        System::Call 'kernel32::GetCurrentProcessId() i .r0'
+        System::Call 'kernel32::GetTickCount() i .r1'
+        StrCpy $2 "$INSTDIR\uninstall.exe"
+        StrCpy $3 "$INSTDIR\.uninstall-old-$0-$1.exe"
+        System::Call 'kernel32::MoveFileExW(w r2, w r3, i 0) i .r4'
+        ${If} $4 <> 0
+          System::Call 'kernel32::MoveFileExW(w r3, p 0, i 4) i .r4'
+          ${If} $4 <> 0
+            System::Call 'kernel32::MoveFileExW(w "$INSTDIR", p 0, i 4) i .r5'
+            ${IfNot} ${Silent}
+              SetRebootFlag true
+            ${EndIf}
+          ${Else}
+            System::Call 'kernel32::MoveFileExW(w r3, w r2, i 0) i .r5'
+            ${If} $5 = 0
+              ; Restore rename also failed: point UninstallString at the surviving renamed
+              ; executable so Add/Remove Programs retry remains valid instead of dangling.
+              WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" "$\"$3$\""
+            ${EndIf}
+            DetailPrint "$(uninstallFilesIncomplete)"
+            SetErrorLevel 2
+            ${IfNot} ${Silent}
+              MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
+            ${EndIf}
+            Abort
+          ${EndIf}
+        ${Else}
+          DetailPrint "$(uninstallFilesIncomplete)"
+          SetErrorLevel 2
+          ${IfNot} ${Silent}
+            MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
+          ${EndIf}
+          Abort
         ${EndIf}
-        Abort
       ${EndIf}
     ${EndIf}
   ${Else}
