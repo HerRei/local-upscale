@@ -2513,34 +2513,45 @@ fn a_replaced_or_changed_install_is_checked_at_once_whatever_the_time() {
     assert!(check(&meta));
     assert_eq!(walks.get(), 1);
 
+    let wait_ntfs_tick = || {
+        #[cfg(windows)]
+        std::thread::sleep(Duration::from_millis(25));
+    };
+
     // A new signed file list (an install or a repair writes one) with the same files.
     let list = install.join(crate::engine_files::SIGNED_LIST_FILE);
     let bytes = fs::read(&list).unwrap();
+    wait_ntfs_tick();
     fs::remove_file(&list).unwrap();
     fs::write(&list, &bytes).unwrap();
     assert!(check(&meta));
     assert_eq!(walks.get(), 2, "a rewritten list is checked again");
 
     // The list is lost: the engine no longer verifies, and the window learns it at once.
+    wait_ntfs_tick();
     fs::remove_file(&list).unwrap();
     assert!(!check(&meta));
     assert_eq!(walks.get(), 3);
+    wait_ntfs_tick();
     fs::write(&list, &bytes).unwrap();
     assert!(check(&meta));
     assert_eq!(walks.get(), 4, "a restored list is checked again");
 
     // Rewritten metadata.
+    wait_ntfs_tick();
     write_test_engine_meta(&paths.next_root, id);
     assert!(check(&meta));
     assert_eq!(walks.get(), 5, "rewritten metadata is checked again");
 
     // A file added to the engine's top folder, and a file removed from it.
+    wait_ntfs_tick();
     fs::write(engine.join("extra.bin"), b"x").unwrap();
     assert!(
         !check(&meta),
         "a new file in the engine folder shows at once"
     );
     assert_eq!(walks.get(), 6);
+    wait_ntfs_tick();
     fs::remove_file(engine.join("extra.bin")).unwrap();
     assert!(check(&meta));
     assert_eq!(walks.get(), 7);
