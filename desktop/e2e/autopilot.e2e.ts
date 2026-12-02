@@ -330,9 +330,14 @@ test('flipping shows the two pictures of the same square, and the row does not c
 
   const firstRow = await patchBar(page).locator('.patch-bar-line').boundingBox();
   const compareRow = await patchBar(page).locator('.patch-bar-compare').boundingBox();
+  const barBox = await patchBar(page).boundingBox();
+  const frameBox = await patchFrame(page).boundingBox();
   expect(firstRow).toBeTruthy();
   expect(compareRow).toBeTruthy();
+  expect(barBox).toBeTruthy();
+  expect(frameBox).toBeTruthy();
   expect(compareRow!.y).toBeGreaterThanOrEqual(firstRow!.y + firstRow!.height - 1);
+  expect(frameBox!.y).toBeGreaterThanOrEqual(barBox!.y + barBox!.height);
 
   await page.keyboard.press('x');
   await expect(patchChips(page).getByRole('button')).toHaveText(['Original', '4×']);

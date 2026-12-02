@@ -2501,6 +2501,38 @@ describe('Patch', () => {
     expect(zoomText()).toBe('269%');
   });
 
+  it('Show square offsets a top-edge patch below the measured preview bar height', async () => {
+    const view = await open({
+      patchShown: true,
+      patch: patchState('ready', stepsOf(['done', 'done', 'done'])),
+    });
+    const patchBarEl = bar()!;
+    Object.defineProperty(patchBarEl, 'offsetTop', { value: 8, configurable: true });
+    Object.defineProperty(patchBarEl, 'offsetHeight', { value: 76, configurable: true });
+    // Move the square to the top edge of the photo (0, 0).
+    await fireEvent.click(screen.getByRole('button', { name: 'Show square' }));
+    const pane = view.component as unknown as {
+      showPatch: (point?: { x: number; y: number } | null) => void;
+    };
+    await view.rerender({ patchShown: false });
+    pane.showPatch({ x: 100, y: 100 });
+    await view.rerender({ patchShown: true });
+    const newBar = bar()!;
+    Object.defineProperty(newBar, 'offsetTop', { value: 8, configurable: true });
+    Object.defineProperty(newBar, 'offsetHeight', { value: 76, configurable: true });
+    await fireEvent.click(screen.getByRole('button', { name: 'Show square' }));
+    const stage = view.container.querySelector<HTMLElement>('.image-stage')!;
+    const match = stage.style.transform.match(
+      /translate\(calc\(-50% \+ ([-\d.]+)px\), calc\(-50% \+ ([-\d.]+)px\)\) scale\(([-\d.]+)\)/,
+    )!;
+    const panY = Number(match[2]);
+    const scale = Number(match[3]);
+    const stageHeight = parseFloat(stage.style.height);
+    // Canvas height in `open` is 600; image top edge on canvas is 300 + panY - stageHeight * scale / 2.
+    const imageTop = 300 + panY - (stageHeight * scale) / 2;
+    expect(imageTop).toBeGreaterThanOrEqual(8 + 76);
+  });
+
   const canvasOf = () => screen.getByRole('application', { name: 'Media comparison canvas' });
   const press = async (
     from: [number, number],

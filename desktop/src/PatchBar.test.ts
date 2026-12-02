@@ -464,5 +464,17 @@ describe('PatchBar', () => {
       await fireEvent.click(within(row).getByRole('button', { name: 'Try again' }));
       expect(onUseB).toHaveBeenCalledTimes(1);
     });
+
+    it('groups the Plan label with an opaque step-chips-row track like the Showing row', () => {
+      render(PatchBar, { chips: done(), compare: planCompare });
+      const row = bar().querySelector('.patch-bar-compare') as HTMLElement;
+      const chipsGroup = row.querySelector('.step-chips') as HTMLElement | null;
+      expect(chipsGroup).not.toBeNull();
+      expect(chipsGroup?.querySelector('.step-chips-label')?.textContent).toBe('Plan');
+      const track = chipsGroup?.querySelector('.step-chips-row') as HTMLElement | null;
+      expect(track).not.toBeNull();
+      expect(track?.getAttribute('aria-label')).toBe('Compare plans');
+      expect(within(track!).getAllByRole('button')).toHaveLength(2);
+    });
   });
 });

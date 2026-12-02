@@ -5,7 +5,9 @@ import {
   matchedSteps,
   movePatch,
   openingZoom,
+  patchCentrePan,
   patchChips,
+  patchPanBounds,
   resultZoom,
   viewInsideFrame,
   patchPlanEntries,
@@ -770,5 +772,41 @@ describe('sideComplete, sideMark and alternative request key (W3.8)', () => {
     expect(patchRequestKey({ ...base, alternative: 'ap-1' })).not.toBe(
       patchRequestKey({ ...base, alternative: 'ap-2' }),
     );
+  });
+
+  it('patchPanBounds allows top headroom for the bar without freeing bottom or sides', () => {
+    const canvas = { width: 800, height: 600 };
+    const fitted = { width: 744, height: 496 };
+    // At 2× Fit, scaled height is 992: normal half-excess is 196. With 90 px top inset, maxY reaches 286.
+    const bounds = patchPanBounds(canvas, fitted, 2, 90);
+    expect(bounds.x).toBeCloseTo((744 * 2 - 800) / 2, 5);
+    expect(bounds.minY).toBeCloseTo(-196, 5);
+    expect(bounds.maxY).toBeCloseTo(286, 5);
+    expect(patchPanBounds(canvas, fitted, 2, 0)).toEqual({
+      x: bounds.x,
+      minY: -196,
+      maxY: 196,
+    });
+  });
+
+  it('patchCentrePan places a top-edge square cleanly below the preview bar', () => {
+    const image = { width: 1600, height: 1067 };
+    const canvas = { width: 880, height: 780 };
+    const fitted = { width: 824, height: 549.5 };
+    const topInset = 90;
+    const zoom = openingZoom(image, fitted, canvas, 384, topInset);
+    const topLeft = { x: 0, y: 0, width: 384, height: 384 };
+    const pan = patchCentrePan(topLeft, image, fitted, zoom, canvas, topInset);
+    const frame = frameOnScreen(topLeft, image, fitted, zoom, pan, canvas);
+    expect(frame.top).toBeCloseTo(topInset, 1);
+  });
+
+  it('openingZoom shrinks when a tall wrapped bar leaves less height than the square', () => {
+    const photo = { width: 6000, height: 4000 };
+    const fitted = { width: 768, height: 512 };
+    const canvas = { width: 800, height: 460 };
+    const zoom = openingZoom(photo, fitted, canvas, 384, 120);
+    const screenSide = (384 * zoom * fitted.width) / photo.width;
+    expect(screenSide).toBeLessThanOrEqual(460 - 120 - 32 + 0.001);
   });
 });

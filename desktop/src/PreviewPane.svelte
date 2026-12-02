@@ -18,7 +18,10 @@
   import PreviewPatch from './PreviewPatch.svelte';
   import {
     centreRegion,
+    clampPatchPan,
     openingZoom,
+    patchCentrePan,
+    patchPanBounds,
     pickPatchRegion,
     placeRegion,
     type PatchPlanEntry,
@@ -617,12 +620,20 @@
     patchMoved(selectedMedia.id, region);
   }
 
+  function patchTopInset(): number {
+    if (!patchBar) return 0;
+    const bar = paneRoot?.querySelector<HTMLElement>('.patch-bar');
+    if (!bar || bar.offsetHeight <= 0) return 0;
+    return bar.offsetTop + bar.offsetHeight + 8;
+  }
+
   /**
    * The view the preview opens with: the zoom at which the whole square is in view (one source
-   * pixel per screen pixel, or lower; see `openingZoom`), centred on the square.
+   * pixel per screen pixel, or lower; see `openingZoom`), centred below the preview bar.
    */
   function openingView(region: PatchRegion): void {
     if (!selectedMedia) return;
+    const topInset = patchTopInset();
     centreSquare(
       region,
       openingZoom(
@@ -630,26 +641,35 @@
         { width: stageWidth, height: stageHeight },
         { width: canvasWidth, height: canvasHeight },
         region.width,
+        topInset,
       ),
     );
   }
 
-  /** The viewer at `next` (relative to Fit), centred on the square. */
+  /** The viewer at `next` (relative to Fit), centred on the square below the preview bar. */
   function centreSquare(region: PatchRegion, next: number): void {
     if (!selectedMedia) return;
-    const offsetX = ((region.x + region.width / 2) / selectedMedia.width - 0.5) * stageWidth;
-    const offsetY = ((region.y + region.height / 2) / selectedMedia.height - 0.5) * stageHeight;
     zoom = next;
-    const bounded = clampPan(
-      { x: -offsetX * next, y: -offsetY * next },
-      panBounds(
-        { width: canvasWidth, height: canvasHeight },
-        { width: stageWidth, height: stageHeight },
-        next,
-      ),
+    const bounded = patchCentrePan(
+      region,
+      { width: Math.max(1, selectedMedia.width), height: Math.max(1, selectedMedia.height) },
+      { width: stageWidth, height: stageHeight },
+      next,
+      { width: canvasWidth, height: canvasHeight },
+      patchTopInset(),
     );
     panX = bounded.x;
     panY = bounded.y;
+  }
+
+  async function settleOpeningView(region: PatchRegion, session: number): Promise<void> {
+    await tick();
+    if (disposed || session !== patchSession || !patchBar) return;
+    if (patchTopInset() <= 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (disposed || session !== patchSession || !patchBar) return;
+    }
+    if (patchTopInset() > 0) openingView(region);
   }
 
   /** `Zoom to N%`: the result's own pixels, centred on the square. */
@@ -690,6 +710,16 @@
     if (patchShown) patchSession += 1;
   }
 
+  let wasPatchBar = false;
+  $: if (patchBar !== wasPatchBar) {
+    wasPatchBar = patchBar;
+    if (!patchBar && canvasWell) {
+      const bounded = clampPatchPan({ x: panX, y: panY }, currentPanBounds());
+      panX = bounded.x;
+      panY = bounded.y;
+    }
+  }
+
   /** Turning it on shows the Original, with the whole square in view, and focus on its chip. */
   export function showPatch(point?: { x: number; y: number } | null): void {
     if (!patchOffered || patchBlocked || patchEmpty || painting || !selectedMedia) return;
@@ -707,6 +737,8 @@
     }
     // A photo whose size is not known has no place for the square yet: nothing opens.
     if (!region) return;
+    const expectedSession = patchPressed ? patchSession : patchSession + 1;
+    const shouldCentre = !patchPressed || point !== undefined;
     if (!patchPressed) {
       patchReturn = {
         mediaId: selectedMedia.id,
@@ -722,6 +754,7 @@
       openingView(region);
     }
     setPatchShown(true);
+    if (shouldCentre) void settleOpeningView(region, expectedSession);
     void focusPressedChip();
   }
 
@@ -1721,7 +1754,7 @@
 
   function startPan(event: PointerEvent): void {
     const bounds = currentPanBounds();
-    if (bounds.x <= 0 && bounds.y <= 0) return;
+    if (bounds.x <= 0 && bounds.minY >= 0 && bounds.maxY <= 0) return;
     dragging = true;
     dragStartX = event.clientX;
     dragStartY = event.clientY;
@@ -1773,7 +1806,7 @@
       clickStart = null;
     }
     if (!dragging) return;
-    const bounded = clampPan(
+    const bounded = clampPatchPan(
       {
         x: panStartX + event.clientX - dragStartX,
         y: panStartY + event.clientY - dragStartY,
@@ -2038,16 +2071,17 @@
     actualPixelZoom = Math.max(limits.min, Math.min(limits.max, limits.actual));
     if (reset) zoom = 1;
     zoom = Math.max(limits.min, Math.min(limits.max, zoom));
-    const bounded = clampPan({ x: panX, y: panY }, currentPanBounds());
+    const bounded = clampPatchPan({ x: panX, y: panY }, currentPanBounds());
     panX = bounded.x;
     panY = bounded.y;
   }
 
-  function currentPanBounds() {
-    return panBounds(
+  function currentPanBounds(nextZoom = zoom) {
+    return patchPanBounds(
       { width: canvasWidth, height: canvasHeight },
       { width: stageWidth, height: stageHeight },
-      zoom,
+      nextZoom,
+      patchTopInset(),
     );
   }
 
@@ -2065,16 +2099,13 @@
       x: (clientX ?? rectangle.left + rectangle.width / 2) - rectangle.left - rectangle.width / 2,
       y: (clientY ?? rectangle.top + rectangle.height / 2) - rectangle.top - rectangle.height / 2,
     };
-    const nextPan = pointerCenteredPan(
-      { x: panX, y: panY },
-      pointer,
-      zoom,
-      boundedZoom,
-      panBounds(
-        { width: canvasWidth, height: canvasHeight },
-        { width: stageWidth, height: stageHeight },
-        boundedZoom,
-      ),
+    const bounds = currentPanBounds(boundedZoom);
+    const nextPan = clampPatchPan(
+      pointerCenteredPan({ x: panX, y: panY }, pointer, zoom, boundedZoom, {
+        x: bounds.x,
+        y: Math.max(Math.abs(bounds.minY), bounds.maxY),
+      }),
+      bounds,
     );
     zoom = boundedZoom;
     panX = nextPan.x;

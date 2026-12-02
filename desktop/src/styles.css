@@ -6115,10 +6115,6 @@ label.setting-label {
   object-fit: fill;
   user-select: none;
 }
-.patch-switch {
-  display: inline-flex;
-  gap: 4px;
-}
 .patch-action,
 .patch-link {
   min-height: 22px;
@@ -6245,13 +6241,14 @@ label.setting-label {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: 4px 10px;
   padding-top: 4px;
   border-top: 1px solid var(--hairline);
 }
+.patch-bar-compare > .patch-bar-state {
+  margin-left: auto;
+}
 .patch-bar-compare-label {
-  color: var(--secondary);
   white-space: nowrap;
 }
 .patch-action:disabled {

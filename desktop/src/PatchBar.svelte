@@ -192,35 +192,37 @@
   </div>
   {#if compare}
     <div class="patch-bar-compare">
-      <span class="patch-bar-compare-label">{compare.label}</span>
-      <div
-        class="patch-switch"
-        role="group"
-        aria-label={compare.groupLabel ?? 'Compare models'}
-        title="Press X to flip"
-      >
-        <button
-          type="button"
-          class="step-chip"
-          aria-pressed={compare.side === 'a'}
-          title={compare.aMark || undefined}
-          on:click={() => onSide('a')}
+      <div class="step-chips">
+        <span class="step-chips-label patch-bar-compare-label">{compare.label}</span>
+        <div
+          class="step-chips-row"
+          role="group"
+          aria-label={compare.groupLabel ?? 'Compare models'}
+          title="Press X to flip"
         >
-          {#if compare.side === 'a'}<span class="activity-dot" aria-hidden="true"></span>{/if}A {compare.aName}{#if compare.aMark}<span
-              class="patch-bar-note">{' '}· not complete</span
-            >{/if}
-        </button>
-        <button
-          type="button"
-          class="step-chip"
-          aria-pressed={compare.side === 'b'}
-          title={compare.bMark || undefined}
-          on:click={() => onSide('b')}
-        >
-          {#if compare.side === 'b'}<span class="activity-dot" aria-hidden="true"></span>{/if}B {compare.bName}{#if compare.bMark}<span
-              class="patch-bar-note">{' '}· not complete</span
-            >{/if}
-        </button>
+          <button
+            type="button"
+            class="step-chip"
+            aria-pressed={compare.side === 'a'}
+            title={compare.aMark || undefined}
+            on:click={() => onSide('a')}
+          >
+            {#if compare.side === 'a'}<span class="activity-dot" aria-hidden="true"></span>{/if}A {compare.aName}{#if compare.aMark}<span
+                class="patch-bar-note">{' '}· not complete</span
+              >{/if}
+          </button>
+          <button
+            type="button"
+            class="step-chip"
+            aria-pressed={compare.side === 'b'}
+            title={compare.bMark || undefined}
+            on:click={() => onSide('b')}
+          >
+            {#if compare.side === 'b'}<span class="activity-dot" aria-hidden="true"></span>{/if}B {compare.bName}{#if compare.bMark}<span
+                class="patch-bar-note">{' '}· not complete</span
+              >{/if}
+          </button>
+        </div>
       </div>
       <span class="patch-bar-state" role={compare.error ? 'status' : undefined}>
         {#if compare.error}
