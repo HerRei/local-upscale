@@ -131,6 +131,7 @@ def test_windows_smoke_uses_installed_host_without_starting_webview(
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(smoke, "run", fake_run)
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: False)
     smoke.smoke_windows(artifact, report, {}, 240)
 
     install_calls = [c for c in calls if "/S" in c and any(v.startswith("/D=") for v in c)]
@@ -147,6 +148,61 @@ def test_windows_smoke_uses_installed_host_without_starting_webview(
     evidence = json.loads(report.read_text(encoding="utf-8"))["package_architecture"]
     assert evidence["container"]["architecture"] == "x86"
     assert {item["architecture"] for item in evidence["native_payloads"]} == {"x86_64"}
+
+
+def test_windows_smoke_elevated_checks_refusal_and_runs_all_users_in_program_files(
+    tmp_path: Path, monkeypatch
+) -> None:
+    artifact = tmp_path / "LocalSR-setup.exe"
+    write_pe(artifact, 0x014C)
+    report = tmp_path / "report.json"
+    program_files = tmp_path / "Program Files"
+    program_files.mkdir()
+    monkeypatch.setenv("ProgramFiles", str(program_files))
+    monkeypatch.setattr(smoke, "_windows_is_elevated", lambda: True)
+    normal_calls: list[list[str]] = []
+    elevated_calls: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        elevated_calls.append(command)
+        if "/S" in command and any(v.startswith("/D=") for v in command):
+            install_dir = Path(next(v for v in command if v.startswith("/D=")).removeprefix("/D="))
+            install_dir.mkdir(parents=True)
+            write_pe(install_dir / "LocalSR.exe", 0x8664)
+            write_pe(install_dir / "uninstall.exe", 0x014C)
+            write_pe(install_dir / "engine" / "localsr-worker.exe", 0x8664)
+            return subprocess.CompletedProcess(command, 0)
+        if command[1:] == ["--headless-smoke-test"]:
+            worker = Path(command[0]).parent / "engine" / "localsr-worker.exe"
+            report.write_text(
+                json.dumps({"passed": True, "worker": "ready", "worker_path": str(worker)}),
+                encoding="utf-8",
+            )
+            return subprocess.CompletedProcess(command, 0)
+        if Path(command[0]).name == "uninstall.exe":
+            if kwargs.get("check", True) is False:
+                # Elevated CurrentUser uninstall refuses cleanly with exit code 2.
+                return subprocess.CompletedProcess(command, 2)
+            (Path(command[0]).parent / "LocalSR.exe").unlink(missing_ok=True)
+            return subprocess.CompletedProcess(command, 0)
+        return subprocess.CompletedProcess(command, 0)
+
+    def fake_normal(command, **_kwargs):
+        normal_calls.append(command)
+        (Path(command[0]).parent / "LocalSR.exe").unlink(missing_ok=True)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(smoke, "run", fake_run)
+    monkeypatch.setattr(smoke, "_run_windows_normal_user", fake_normal)
+    smoke.smoke_windows(artifact, report, {}, 240)
+
+    assert len(normal_calls) == 1
+    assert Path(normal_calls[0][0]).name == "uninstall.exe"
+    all_users_install = next(c for c in elevated_calls if "/AllUsers" in c)
+    all_users_dir = Path(
+        next(v for v in all_users_install if v.startswith("/D=")).removeprefix("/D=")
+    )
+    assert all_users_dir.parent == program_files
 
 
 def test_macos_smoke_bypasses_single_instance_forwarding(tmp_path: Path, monkeypatch) -> None:

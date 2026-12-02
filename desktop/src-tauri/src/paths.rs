@@ -780,15 +780,25 @@ mod safe_cleanup {
     const FILE_SHARE_READ: u32 = 0x0001;
     const FILE_SHARE_WRITE: u32 = 0x0002;
     const FILE_SHARE_DELETE: u32 = 0x0004;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
     const OPEN_EXISTING: u32 = 3;
     const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x0010;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const FILE_DISPOSITION_INFO: i32 = 4;
+    const FILE_FULL_DIRECTORY_INFO: i32 = 14;
+    const FILE_FULL_DIRECTORY_RESTART_INFO: i32 = 15;
 
-    const ERROR_FILE_NOT_FOUND: u32 = 2;
-    const ERROR_PATH_NOT_FOUND: u32 = 3;
+    const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
+    const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
+    const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
+    const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
+    const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034u32 as i32;
+    const STATUS_OBJECT_PATH_NOT_FOUND: i32 = 0xC000_003Au32 as i32;
+
     const ERROR_NO_MORE_FILES: u32 = 18;
     const ERROR_DIR_NOT_EMPTY: u32 = 145;
 
@@ -824,17 +834,45 @@ mod safe_cleanup {
 
     #[allow(dead_code)]
     #[repr(C)]
-    struct Win32FindDataW {
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *mut u16,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct ObjectAttributes {
+        length: u32,
+        root_directory: Handle,
+        object_name: *mut UnicodeString,
+        attributes: u32,
+        security_descriptor: *mut c_void,
+        security_quality_of_service: *mut c_void,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct IoStatusBlock {
+        status_or_pointer: *mut c_void,
+        information: usize,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct FileFullDirInfo {
+        next_entry_offset: u32,
+        file_index: u32,
+        creation_time: i64,
+        last_access_time: i64,
+        last_write_time: i64,
+        change_time: i64,
+        end_of_file: i64,
+        allocation_size: i64,
         file_attributes: u32,
-        creation_time: FileTime,
-        last_access_time: FileTime,
-        last_write_time: FileTime,
-        file_size_high: u32,
-        file_size_low: u32,
-        reserved0: u32,
-        reserved1: u32,
-        file_name: [u16; 260],
-        alternate_file_name: [u16; 14],
+        file_name_length: u32,
+        ea_size: u32,
+        file_name: [u16; 1],
     }
 
     #[repr(C)]
@@ -855,17 +893,32 @@ mod safe_cleanup {
         ) -> Handle;
         fn CloseHandle(handle: Handle) -> i32;
         fn GetFileInformationByHandle(handle: Handle, info: *mut ByHandleFileInformation) -> i32;
+        fn GetFileInformationByHandleEx(
+            handle: Handle,
+            class: i32,
+            info: *mut c_void,
+            buffer_size: u32,
+        ) -> i32;
         fn SetFileInformationByHandle(
             handle: Handle,
             class: i32,
             info: *const c_void,
             buffer_size: u32,
         ) -> i32;
-        fn FindFirstFileW(file_name: *const u16, find_data: *mut Win32FindDataW) -> Handle;
-        fn FindNextFileW(find_file: Handle, find_data: *mut Win32FindDataW) -> i32;
-        fn FindClose(find_file: Handle) -> i32;
         fn GetCurrentProcess() -> Handle;
         fn GetLastError() -> u32;
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn NtOpenFile(
+            file_handle: *mut Handle,
+            desired_access: u32,
+            object_attributes: *mut ObjectAttributes,
+            io_status_block: *mut IoStatusBlock,
+            share_access: u32,
+            open_options: u32,
+        ) -> i32;
     }
 
     #[link(name = "advapi32")]
@@ -965,23 +1018,103 @@ mod safe_cleanup {
             .map(|info| file_id_from_info(&info))
     }
 
+    /// Open a direct child `name` strictly relative to a verified parent directory handle
+    /// using `NtOpenFile` with `FILE_OPEN_REPARSE_POINT`, so no ancestor rename or junction
+    /// swap above `parent` can redirect the open.
+    fn nt_open_relative(
+        parent: Handle,
+        name: &std::ffi::OsStr,
+        access: u32,
+        share: u32,
+        open_options: u32,
+    ) -> Result<Option<OwnedHandle>, ()> {
+        let mut units: Vec<u16> = name.encode_wide().collect();
+        if units.is_empty()
+            || units
+                .iter()
+                .any(|&u| u == 0 || u == b'\\' as u16 || u == b'/' as u16)
+        {
+            return Err(());
+        }
+        let byte_len = units.len().checked_mul(2).ok_or(())?;
+        if byte_len > u16::MAX as usize {
+            return Err(());
+        }
+        let mut unicode = UnicodeString {
+            length: byte_len as u16,
+            maximum_length: byte_len as u16,
+            buffer: units.as_mut_ptr(),
+        };
+        let mut oa = ObjectAttributes {
+            length: std::mem::size_of::<ObjectAttributes>() as u32,
+            root_directory: parent,
+            object_name: &mut unicode,
+            attributes: OBJ_CASE_INSENSITIVE,
+            security_descriptor: std::ptr::null_mut(),
+            security_quality_of_service: std::ptr::null_mut(),
+        };
+        let mut iosb = IoStatusBlock {
+            status_or_pointer: std::ptr::null_mut(),
+            information: 0,
+        };
+        let mut handle: Handle = std::ptr::null_mut();
+        let status = unsafe {
+            NtOpenFile(
+                &mut handle,
+                access,
+                &mut oa,
+                &mut iosb,
+                share,
+                open_options | FILE_OPEN_REPARSE_POINT,
+            )
+        };
+        if status >= 0 && !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+            return Ok(Some(OwnedHandle(handle)));
+        }
+        if status == STATUS_OBJECT_NAME_NOT_FOUND || status == STATUS_OBJECT_PATH_NOT_FOUND {
+            return Ok(None);
+        }
+        Err(())
+    }
+
+    fn mark_handle_for_deletion(handle: Handle, ignore_not_empty: bool) -> Result<(), ()> {
+        let disp = FileDispositionInfo { delete_file: 1 };
+        let ok = unsafe {
+            SetFileInformationByHandle(
+                handle,
+                FILE_DISPOSITION_INFO,
+                (&disp as *const FileDispositionInfo).cast::<c_void>(),
+                std::mem::size_of::<FileDispositionInfo>() as u32,
+            )
+        };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            if ignore_not_empty && err == ERROR_DIR_NOT_EMPTY {
+                return Ok(());
+            }
+            return Err(());
+        }
+        Ok(())
+    }
+
     enum VerifiedChain {
         Ready(Vec<OwnedHandle>),
         NotFound,
         Protected,
     }
 
-    /// Open and verify every ancestor directory from the volume root down to `dir` with
-    /// `FILE_FLAG_OPEN_REPARSE_POINT`, rejecting any reparse point or metadata failure.
-    /// Ancestors inside `boundary` are pinned without `FILE_SHARE_DELETE` while held open so
-    /// they cannot be renamed or swapped for a junction while children are cleaned.
+    /// Open and verify every ancestor directory from the volume root down to `dir` by
+    /// opening each component strictly relative to the previously verified parent handle
+    /// with `FILE_OPEN_REPARSE_POINT`. Rejects any reparse point or protected identity
+    /// (including at the volume root), and pins directories inside `boundary` without
+    /// `FILE_SHARE_DELETE`.
     fn verify_dir_chain(
         dir: &Path,
         boundary: &Path,
         protected: &ProtectedSet,
     ) -> Result<VerifiedChain, ()> {
         let mut cur = PathBuf::new();
-        let mut handles = Vec::new();
+        let mut handles: Vec<OwnedHandle> = Vec::new();
         let mut reached_root = false;
 
         for comp in dir.components() {
@@ -996,7 +1129,7 @@ mod safe_cleanup {
                     let handle = unsafe {
                         CreateFileW(
                             wide.as_ptr(),
-                            FILE_READ_ATTRIBUTES,
+                            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             std::ptr::null_mut(),
                             OPEN_EXISTING,
@@ -1014,6 +1147,10 @@ mod safe_cleanup {
                     {
                         return Err(());
                     }
+                    let fid = file_id_from_info(&info);
+                    if protected.is_protected_or_inside(&cur, Some(fid)) {
+                        return Ok(VerifiedChain::Protected);
+                    }
                     handles.push(guard);
                 }
                 Component::CurDir => continue,
@@ -1022,38 +1159,31 @@ mod safe_cleanup {
                     if !reached_root {
                         return Err(());
                     }
+                    let Some(parent_handle) = handles.last().map(|h| h.0) else {
+                        return Err(());
+                    };
                     cur.push(part);
                     let inside_boundary = cur.starts_with(boundary) && cur != boundary;
                     let access = if inside_boundary {
-                        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES
+                        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE
                     } else {
-                        FILE_READ_ATTRIBUTES
+                        FILE_READ_ATTRIBUTES | SYNCHRONIZE
                     };
                     let share = if inside_boundary {
                         FILE_SHARE_READ | FILE_SHARE_WRITE
                     } else {
                         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
                     };
-                    let wide = to_wide(&cur);
-                    let handle = unsafe {
-                        CreateFileW(
-                            wide.as_ptr(),
-                            access,
-                            share,
-                            std::ptr::null_mut(),
-                            OPEN_EXISTING,
-                            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                            std::ptr::null_mut(),
-                        )
+                    let Some(guard) = nt_open_relative(
+                        parent_handle,
+                        part,
+                        access,
+                        share,
+                        FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+                    )?
+                    else {
+                        return Ok(VerifiedChain::NotFound);
                     };
-                    if handle == INVALID_HANDLE_VALUE {
-                        let err = unsafe { GetLastError() };
-                        if err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
-                            return Ok(VerifiedChain::NotFound);
-                        }
-                        return Err(());
-                    }
-                    let guard = OwnedHandle(handle);
                     let info = info_for_handle(guard.0)?;
                     if (info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
                         || (info.file_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
@@ -1074,39 +1204,33 @@ mod safe_cleanup {
         Ok(VerifiedChain::Ready(handles))
     }
 
-    /// Delete an exact file or empty directory by opening it with `FILE_FLAG_OPEN_REPARSE_POINT`,
-    /// verifying on the open handle that it is not a reparse point and not protected, and setting
-    /// `FileDispositionInfo` on that handle directly (eliminating check/use races).
-    fn delete_handle_no_reparse(
+    /// Delete a direct child file or empty directory by opening it strictly relative to the
+    /// verified parent directory handle with `FILE_OPEN_REPARSE_POINT`, verifying on the
+    /// open handle that it is not a reparse point and not protected, and setting
+    /// `FileDispositionInfo` on that handle directly.
+    fn delete_child_relative(
+        parent: Handle,
+        name: &std::ffi::OsStr,
         path: &Path,
         expect_dir: bool,
         protected: &ProtectedSet,
         ignore_not_empty: bool,
     ) -> Result<(), ()> {
-        let wide = to_wide(path);
-        let mut flags = FILE_FLAG_OPEN_REPARSE_POINT;
-        if expect_dir {
-            flags |= FILE_FLAG_BACKUP_SEMANTICS;
-        }
-        let handle = unsafe {
-            CreateFileW(
-                wide.as_ptr(),
-                DELETE | FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                std::ptr::null_mut(),
-                OPEN_EXISTING,
-                flags,
-                std::ptr::null_mut(),
-            )
+        let open_opts = if expect_dir {
+            FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT
+        } else {
+            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT
         };
-        if handle == INVALID_HANDLE_VALUE {
-            let err = unsafe { GetLastError() };
-            if err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
-                return Ok(());
-            }
-            return Err(());
-        }
-        let guard = OwnedHandle(handle);
+        let Some(guard) = nt_open_relative(
+            parent,
+            name,
+            DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            open_opts,
+        )?
+        else {
+            return Ok(());
+        };
         let info = info_for_handle(guard.0)?;
         if (info.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
             return Err(());
@@ -1121,65 +1245,69 @@ mod safe_cleanup {
         {
             return Ok(());
         }
-        let disp = FileDispositionInfo { delete_file: 1 };
-        let ok = unsafe {
-            SetFileInformationByHandle(
-                guard.0,
-                FILE_DISPOSITION_INFO,
-                (&disp as *const FileDispositionInfo).cast::<c_void>(),
-                std::mem::size_of::<FileDispositionInfo>() as u32,
-            )
-        };
-        if ok == 0 {
-            let err = unsafe { GetLastError() };
-            if ignore_not_empty && err == ERROR_DIR_NOT_EMPTY {
-                return Ok(());
-            }
-            return Err(());
-        }
-        Ok(())
+        mark_handle_for_deletion(guard.0, ignore_not_empty)
     }
 
-    fn list_children_no_follow(dir: &Path) -> Result<Vec<(OsString, u32)>, ()> {
-        let mut pattern = dir.as_os_str().encode_wide().collect::<Vec<u16>>();
-        if !pattern.ends_with(&[b'\\' as u16]) {
-            pattern.push(b'\\' as u16);
-        }
-        pattern.push(b'*' as u16);
-        pattern.push(0);
-
-        let mut data: Win32FindDataW = unsafe { std::mem::zeroed() };
-        let find = unsafe { FindFirstFileW(pattern.as_ptr(), &mut data) };
-        if find == INVALID_HANDLE_VALUE {
-            let err = unsafe { GetLastError() };
-            if err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES {
-                return Ok(Vec::new());
-            }
-            return Err(());
-        }
+    fn list_children_by_handle(dir_handle: Handle) -> Result<Vec<(OsString, u32)>, ()> {
+        // 8-byte aligned buffer as required by GetFileInformationByHandleEx.
+        let mut backing = vec![0u64; 8192];
+        let byte_cap = backing.len() * std::mem::size_of::<u64>();
+        let name_offset = std::mem::offset_of!(FileFullDirInfo, file_name);
         let mut out = Vec::new();
+        let mut class = FILE_FULL_DIRECTORY_RESTART_INFO;
+
         loop {
-            let len = data
-                .file_name
-                .iter()
-                .position(|&c| c == 0)
-                .unwrap_or(data.file_name.len());
-            let name = OsString::from_wide(&data.file_name[..len]);
-            if name != "." && name != ".." {
-                out.push((name, data.file_attributes));
-            }
-            if unsafe { FindNextFileW(find, &mut data) } == 0 {
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    dir_handle,
+                    class,
+                    backing.as_mut_ptr().cast::<c_void>(),
+                    byte_cap as u32,
+                )
+            };
+            class = FILE_FULL_DIRECTORY_INFO;
+            if ok == 0 {
                 let err = unsafe { GetLastError() };
-                unsafe { FindClose(find) };
                 if err == ERROR_NO_MORE_FILES {
                     return Ok(out);
                 }
                 return Err(());
             }
+            let base = backing.as_ptr().cast::<u8>();
+            let mut offset = 0usize;
+            loop {
+                if offset + name_offset > byte_cap {
+                    return Err(());
+                }
+                let entry = unsafe { &*(base.add(offset).cast::<FileFullDirInfo>()) };
+                let name_bytes = entry.file_name_length as usize;
+                if (name_bytes & 1) != 0 || offset + name_offset + name_bytes > byte_cap {
+                    return Err(());
+                }
+                let units = unsafe {
+                    std::slice::from_raw_parts(
+                        base.add(offset + name_offset).cast::<u16>(),
+                        name_bytes / 2,
+                    )
+                };
+                let name = OsString::from_wide(units);
+                if name != "." && name != ".." {
+                    out.push((name, entry.file_attributes));
+                }
+                if entry.next_entry_offset == 0 {
+                    break;
+                }
+                let next = entry.next_entry_offset as usize;
+                offset = offset.checked_add(next).ok_or(())?;
+                if offset >= byte_cap {
+                    return Err(());
+                }
+            }
         }
     }
 
     fn clean_pinned_dir(
+        dir_handle: Handle,
         dir: &Path,
         dir_fid: FileId,
         protected: &ProtectedSet,
@@ -1189,7 +1317,7 @@ mod safe_cleanup {
             return false;
         }
         let keep_self = protected.is_ancestor_of_protected(dir, Some(dir_fid));
-        let Ok(children) = list_children_no_follow(dir) else {
+        let Ok(children) = list_children_by_handle(dir_handle) else {
             *all_clean = false;
             return false;
         };
@@ -1202,27 +1330,22 @@ mod safe_cleanup {
             }
             let child = dir.join(&name);
             if (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
-                let wide = to_wide(&child);
-                let handle = unsafe {
-                    CreateFileW(
-                        wide.as_ptr(),
-                        FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE,
-                        std::ptr::null_mut(),
-                        OPEN_EXISTING,
-                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                        std::ptr::null_mut(),
-                    )
-                };
-                if handle == INVALID_HANDLE_VALUE {
-                    let err = unsafe { GetLastError() };
-                    if err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND {
+                let opened = nt_open_relative(
+                    dir_handle,
+                    &name,
+                    DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT,
+                );
+                let guard = match opened {
+                    Ok(Some(guard)) => guard,
+                    Ok(None) => continue,
+                    Err(()) => {
                         *all_clean = false;
                         any_kept = true;
+                        continue;
                     }
-                    continue;
-                }
-                let guard = OwnedHandle(handle);
+                };
                 let Ok(info) = info_for_handle(guard.0) else {
                     *all_clean = false;
                     any_kept = true;
@@ -1240,17 +1363,20 @@ mod safe_cleanup {
                     any_kept = true;
                     continue;
                 }
-                let removable = clean_pinned_dir(&child, child_fid, protected, all_clean);
-                drop(guard);
+                let removable = clean_pinned_dir(guard.0, &child, child_fid, protected, all_clean);
                 if removable {
-                    if delete_handle_no_reparse(&child, true, protected, false).is_err() {
+                    if protected.is_ancestor_of_protected(&child, Some(child_fid)) {
+                        any_kept = true;
+                    } else if mark_handle_for_deletion(guard.0, false).is_err() {
                         *all_clean = false;
                         any_kept = true;
                     }
                 } else {
                     any_kept = true;
                 }
-            } else if delete_handle_no_reparse(&child, false, protected, false).is_err() {
+            } else if delete_child_relative(dir_handle, &name, &child, false, protected, false)
+                .is_err()
+            {
                 *all_clean = false;
                 any_kept = true;
             }
@@ -1268,11 +1394,11 @@ mod safe_cleanup {
             *all_clean = false;
             return;
         }
-        let Some(parent) = root.parent() else {
+        let (Some(parent), Some(leaf)) = (root.parent(), root.file_name()) else {
             *all_clean = false;
             return;
         };
-        let _parent_handles = match verify_dir_chain(parent, boundary, protected) {
+        let parent_handles = match verify_dir_chain(parent, boundary, protected) {
             Ok(VerifiedChain::Ready(handles)) => handles,
             Ok(VerifiedChain::NotFound | VerifiedChain::Protected) => return,
             Err(()) => {
@@ -1280,26 +1406,24 @@ mod safe_cleanup {
                 return;
             }
         };
-        let wide = to_wide(root);
-        let handle = unsafe {
-            CreateFileW(
-                wide.as_ptr(),
-                FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                std::ptr::null_mut(),
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-                std::ptr::null_mut(),
-            )
-        };
-        if handle == INVALID_HANDLE_VALUE {
-            let err = unsafe { GetLastError() };
-            if err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND {
-                *all_clean = false;
-            }
+        let Some(parent_handle) = parent_handles.last().map(|h| h.0) else {
+            *all_clean = false;
             return;
-        }
-        let guard = OwnedHandle(handle);
+        };
+        let guard = match nt_open_relative(
+            parent_handle,
+            leaf,
+            DELETE | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_SYNCHRONOUS_IO_NONALERT,
+        ) {
+            Ok(Some(guard)) => guard,
+            Ok(None) => return,
+            Err(()) => {
+                *all_clean = false;
+                return;
+            }
+        };
         let Ok(info) = info_for_handle(guard.0) else {
             *all_clean = false;
             return;
@@ -1313,16 +1437,15 @@ mod safe_cleanup {
             return;
         }
         if (info.file_attributes & FILE_ATTRIBUTE_DIRECTORY) != 0 {
-            let removable = clean_pinned_dir(root, fid, protected, all_clean);
-            drop(guard);
-            if removable && delete_handle_no_reparse(root, true, protected, false).is_err() {
+            let removable = clean_pinned_dir(guard.0, root, fid, protected, all_clean);
+            if removable
+                && !protected.is_ancestor_of_protected(root, Some(fid))
+                && mark_handle_for_deletion(guard.0, false).is_err()
+            {
                 *all_clean = false;
             }
-        } else {
-            drop(guard);
-            if delete_handle_no_reparse(root, false, protected, false).is_err() {
-                *all_clean = false;
-            }
+        } else if mark_handle_for_deletion(guard.0, false).is_err() {
+            *all_clean = false;
         }
     }
 
@@ -1336,11 +1459,11 @@ mod safe_cleanup {
             *all_clean = false;
             return;
         }
-        let Some(parent) = path.parent() else {
+        let (Some(parent), Some(leaf)) = (path.parent(), path.file_name()) else {
             *all_clean = false;
             return;
         };
-        let _parent_handles = match verify_dir_chain(parent, boundary, protected) {
+        let parent_handles = match verify_dir_chain(parent, boundary, protected) {
             Ok(VerifiedChain::Ready(handles)) => handles,
             Ok(VerifiedChain::NotFound | VerifiedChain::Protected) => return,
             Err(()) => {
@@ -1348,7 +1471,11 @@ mod safe_cleanup {
                 return;
             }
         };
-        if delete_handle_no_reparse(path, false, protected, false).is_err() {
+        let Some(parent_handle) = parent_handles.last().map(|h| h.0) else {
+            *all_clean = false;
+            return;
+        };
+        if delete_child_relative(parent_handle, leaf, path, false, protected, false).is_err() {
             *all_clean = false;
         }
     }
@@ -1363,11 +1490,11 @@ mod safe_cleanup {
             *all_clean = false;
             return;
         }
-        let Some(parent) = dir.parent() else {
+        let (Some(parent), Some(leaf)) = (dir.parent(), dir.file_name()) else {
             *all_clean = false;
             return;
         };
-        let _parent_handles = match verify_dir_chain(parent, boundary, protected) {
+        let parent_handles = match verify_dir_chain(parent, boundary, protected) {
             Ok(VerifiedChain::Ready(handles)) => handles,
             Ok(VerifiedChain::NotFound | VerifiedChain::Protected) => return,
             Err(()) => {
@@ -1375,7 +1502,11 @@ mod safe_cleanup {
                 return;
             }
         };
-        if delete_handle_no_reparse(dir, true, protected, true).is_err() {
+        let Some(parent_handle) = parent_handles.last().map(|h| h.0) else {
+            *all_clean = false;
+            return;
+        };
+        if delete_child_relative(parent_handle, leaf, dir, true, protected, true).is_err() {
             *all_clean = false;
         }
     }

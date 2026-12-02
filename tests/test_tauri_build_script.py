@@ -595,7 +595,12 @@ def test_nsis_editions_offer_both_modes_with_per_user_default_and_preserve_insta
     assert "CustomInstallDir" in template
     assert 'StrCpy $InstallMode "CurrentUser"' in template
     assert "Page custom PageInstallMode PageLeaveInstallMode" in template
-    assert "ShellExecuteW" in template
+    assert "ShellExecuteExW" in template
+    assert "QueryTokenElevation" in template
+    assert "GetCommandLineW" in template
+    assert "NtOpenFile" in template
+    assert "GetFileInformationByHandleEx" in template
+    assert "SkipIfPassiveOrUpdate" in template
     assert "/AllUsers" in template
     assert "!insertmacro NSIS_HOOK_POSTINSTALL" in template
     assert "!insertmacro NSIS_HOOK_PREUNINSTALL" in template

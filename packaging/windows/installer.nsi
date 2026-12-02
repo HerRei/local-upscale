@@ -82,6 +82,7 @@ Var OldMainBinaryName
 Var InstallMode
 Var CustomInstallDir
 Var ElevatedRelaunch
+Var InstallerElevated
 Var UninstallerElevated
 Var ExplicitInstallMode
 Var InstallModeRadioCurrentUser
@@ -429,12 +430,94 @@ FunctionEnd
 !insertmacro DEFINE_LIVE_REG_READERS ""
 !insertmacro DEFINE_LIVE_REG_READERS "un."
 
-; Check that a single directory's DACL has no non-admin/non-system ALLOW ACE granting any
-; bit in `write_mask`. Pushes "1" if admin-controlled, "0" otherwise.
-Function CheckDirDaclAdminOnly
+; Query Win32 TokenElevation for the current process token.
+; Pushes "1" if elevated, "0" if confirmed non-elevated, or "-1" if indeterminate.
+!macro DEFINE_QUERY_TOKEN_ELEVATION UN
+Function ${UN}QueryTokenElevation
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  StrCpy $0 "-1"
+  System::Call 'kernel32::GetCurrentProcess() p .r1'
+  ; TOKEN_QUERY = 0x0008
+  System::Call 'advapi32::OpenProcessToken(p r1, i 0x0008, *p .r2) i .r3'
+  ${If} $3 <> 0
+  ${AndIf} $2 != 0
+    System::Call '*(i 0) p .r4'
+    ; TokenElevation = 20
+    System::Call 'advapi32::GetTokenInformation(p r2, i 20, p r4, i 4, *i .r5) i .r3'
+    System::Call 'kernel32::CloseHandle(p r2)'
+    ${If} $3 <> 0
+    ${AndIf} $5 >= 4
+      System::Call '*$4(i .r1)'
+      ${If} $1 <> 0
+        StrCpy $0 "1"
+      ${Else}
+        StrCpy $0 "0"
+      ${EndIf}
+    ${EndIf}
+    System::Free $4
+  ${EndIf}
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+!insertmacro DEFINE_QUERY_TOKEN_ELEVATION ""
+!insertmacro DEFINE_QUERY_TOKEN_ELEVATION "un."
+
+; Return "1" if SID pointer on stack is BUILTIN\Administrators, LocalSystem, or TrustedInstaller.
+!macro DEFINE_TRUSTED_ADMIN_SID UN
+Function ${UN}IsTrustedAdminSid
+  Exch $0 ; PSID
+  Push $1
+  Push $2
+  Push $3
+  StrCpy $1 "0"
+  ${If} $0 != 0
+    ; WinBuiltinAdministratorsSid = 26, WinLocalSystemSid = 22
+    System::Call 'advapi32::IsWellKnownSid(p r0, i 26) i .r1'
+    ${If} $1 = 0
+      System::Call 'advapi32::IsWellKnownSid(p r0, i 22) i .r1'
+    ${EndIf}
+    ${If} $1 = 0
+      System::Call 'advapi32::ConvertSidToStringSidW(p r0, *p .r2) i .r3'
+      ${If} $3 <> 0
+        System::Call '*$2(&w256 .r3)'
+        System::Call 'kernel32::LocalFree(p r2)'
+        ${If} $3 == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+          StrCpy $1 "1"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  ${If} $1 <> 0
+    StrCpy $0 "1"
+  ${Else}
+    StrCpy $0 "0"
+  ${EndIf}
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+!insertmacro DEFINE_TRUSTED_ADMIN_SID ""
+!insertmacro DEFINE_TRUSTED_ADMIN_SID "un."
+
+; Check that a single filesystem object has a trusted administrator owner AND a non-null DACL
+; with no non-admin effective ALLOW ACE granting any bit in `write_mask`. Pushes "1" if safe.
+!macro DEFINE_ADMIN_CONTROL_CHECKS UN
+Function ${UN}CheckObjectAdminOnly
   Exch $1 ; write_mask
   Exch
-  Exch $0 ; dir path
+  Exch $0 ; path
   Push $2
   Push $3
   Push $4
@@ -447,67 +530,68 @@ Function CheckDirDaclAdminOnly
   Push $R1
   Push $R2
   Push $R3
+  Push $R4
   StrCpy $R3 "0"
-  ; SE_FILE_OBJECT=1, DACL_SECURITY_INFORMATION=4
-  System::Call 'advapi32::GetNamedSecurityInfoW(w r0, i 1, i 4, p 0, p 0, *p .r2, p 0, *p .r3) i .r4'
+  StrCpy $3 0
+  ; SE_FILE_OBJECT=1, OWNER_SECURITY_INFORMATION(1)|DACL_SECURITY_INFORMATION(4)=5
+  System::Call 'advapi32::GetNamedSecurityInfoW(w r0, i 1, i 5, *p .R4, p 0, *p .r2, p 0, *p .r3) i .r4'
   ${If} $4 = 0
   ${AndIf} $2 != 0
-    ; ACL_SIZE_INFORMATION (12 bytes): AceCount, AclBytesInUse, AclBytesFree
-    System::Call '*(i,i,i) p .r5'
-    System::Call 'advapi32::GetAclInformation(p r2, p r5, i 12, i 2) i .r6'
-    ${If} $6 <> 0
-      System::Call '*$5(i .r7)'
-      StrCpy $R3 "1"
-      StrCpy $8 0
-      ${DoWhile} $8 < $7
-        System::Call 'advapi32::GetAce(p r2, i r8, *p .r9) i .r6'
-        ${If} $6 = 0
-          StrCpy $R3 "0"
-          ${ExitDo}
-        ${EndIf}
-        ; ACCESS_ALLOWED_ACE header: Byte AceType, Byte AceFlags, Word AceSize, DWORD Mask
-        System::Call '*$9(&i1 .R0, &i1 .R1, &i2, i .R2)'
-        ${If} $R0 = 0
-          ; Ignore INHERIT_ONLY_ACE (0x08), which does not apply to this directory object.
-          IntOp $R1 $R1 & 0x08
-          ${If} $R1 = 0
-            IntOp $R2 $R2 & $1
-            ${If} $R2 <> 0
-              IntPtrOp $R0 $9 + 8
-              ; Allow Administrators (26), LocalSystem (22), CreatorOwner (3), TrustedInstaller.
-              System::Call 'advapi32::IsWellKnownSid(p R0, i 26) i .r6'
-              ${If} $6 = 0
-                System::Call 'advapi32::IsWellKnownSid(p R0, i 22) i .r6'
-              ${EndIf}
-              ${If} $6 = 0
-                System::Call 'advapi32::IsWellKnownSid(p R0, i 3) i .r6'
-              ${EndIf}
-              ${If} $6 = 0
-                System::Call 'advapi32::ConvertSidToStringSidW(p R0, *p .R1) i .R2'
-                ${If} $R2 <> 0
-                  System::Call '*$R1(&w256 .R2)'
-                  System::Call 'kernel32::LocalFree(p R1)'
-                  ${If} $R2 == "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
-                    StrCpy $6 1
-                  ${EndIf}
+  ${AndIf} $R4 != 0
+    Push $R4
+    Call ${UN}IsTrustedAdminSid
+    Pop $6
+    ${If} $6 == "1"
+      ; ACL_SIZE_INFORMATION (12 bytes): AceCount, AclBytesInUse, AclBytesFree
+      System::Call '*(i,i,i) p .r5'
+      System::Call 'advapi32::GetAclInformation(p r2, p r5, i 12, i 2) i .r6'
+      ${If} $6 <> 0
+        System::Call '*$5(i .r7)'
+        StrCpy $R3 "1"
+        StrCpy $8 0
+        ${DoWhile} $8 < $7
+          System::Call 'advapi32::GetAce(p r2, i r8, *p .r9) i .r6'
+          ${If} $6 = 0
+            StrCpy $R3 "0"
+            ${ExitDo}
+          ${EndIf}
+          ; ACE_HEADER + ACCESS_MASK: Byte AceType, Byte AceFlags, Word AceSize, DWORD Mask
+          System::Call '*$9(&i1 .R0, &i1 .R1, &i2, i .R2)'
+          ${If} $R0 = 0
+            ; Ignore INHERIT_ONLY_ACE (0x08), which does not grant access to this object.
+            IntOp $R1 $R1 & 0x08
+            ${If} $R1 = 0
+              IntOp $R2 $R2 & $1
+              ${If} $R2 <> 0
+                IntPtrOp $R0 $9 + 8
+                Push $R0
+                Call ${UN}IsTrustedAdminSid
+                Pop $6
+                ${If} $6 != "1"
+                  StrCpy $R3 "0"
+                  ${ExitDo}
                 ${EndIf}
               ${EndIf}
-              ${If} $6 = 0
-                StrCpy $R3 "0"
-                ${ExitDo}
-              ${EndIf}
             ${EndIf}
+          ${ElseIf} $R0 = 5
+          ${OrIf} $R0 = 9
+          ${OrIf} $R0 = 13
+          ${OrIf} $R0 = 15
+            ; Fail closed on unexpected object/callback ALLOW ACE types.
+            StrCpy $R3 "0"
+            ${ExitDo}
           ${EndIf}
-        ${EndIf}
-        IntOp $8 $8 + 1
-      ${Loop}
+          IntOp $8 $8 + 1
+        ${Loop}
+      ${EndIf}
+      System::Free $5
     ${EndIf}
-    System::Free $5
   ${EndIf}
   ${If} $3 != 0
     System::Call 'kernel32::LocalFree(p r3)'
   ${EndIf}
   StrCpy $0 $R3
+  Pop $R4
   Pop $R3
   Pop $R2
   Pop $R1
@@ -524,9 +608,9 @@ Function CheckDirDaclAdminOnly
   Exch $0
 FunctionEnd
 
-; Verify that an elevated AllUsers update destination has no reparse-point ancestors and
-; cannot be modified or swapped by non-administrators. Pushes "1" if safe, else "0".
-Function IsAdminControlledDir
+; Verify that an elevated AllUsers directory has no reparse-point ancestors and that both
+; the directory itself and every ancestor have trusted admin ownership and admin-only DACLs.
+Function ${UN}IsAdminControlledDir
   Exch $0
   Push $1
   Push $2
@@ -535,16 +619,16 @@ Function IsAdminControlledDir
   StrCpy $4 "0"
   ${If} $0 != ""
     Push $0
-    Call HasReparseAncestor
+    Call ${UN}HasReparseAncestor
     Pop $1
     ${If} $1 == "0"
       Push $0
-      Call NormalizePath
+      Call ${UN}NormalizePath
       Pop $0
-      ; On $INSTDIR itself, reject any non-admin write, append, delete, or ACL-change ACE.
+      ; On the target dir, reject any non-admin write/append/EA/attr/delete/ACL-change ACE.
       Push $0
-      Push 0x500D0046
-      Call CheckDirDaclAdminOnly
+      Push 0x500D0156
+      Call ${UN}CheckObjectAdminOnly
       Pop $4
       ${DoWhile} $4 == "1"
         StrLen $2 $0
@@ -567,7 +651,7 @@ Function IsAdminControlledDir
         ; On ancestors, reject any non-admin delete/delete-child/ACL-change/generic-write ACE.
         Push $0
         Push 0x500D0040
-        Call CheckDirDaclAdminOnly
+        Call ${UN}CheckObjectAdminOnly
         Pop $4
       ${Loop}
     ${EndIf}
@@ -580,44 +664,145 @@ Function IsAdminControlledDir
   Exch $0
 FunctionEnd
 
-; Resolve `/LOCALSR_ENGINE_MANAGED=1` safely. For legacy 0.6.4 updaters whose `/ARGS`
-; replay can contain apostrophes, only accept an exact terminal ` /LOCALSR_ENGINE_MANAGED=1`
-; token and reject a `$CMDLINE` near NSIS's length ceiling as "TRUNCATED".
+; Verify an existing file or directory write target under an elevated AllUsers update:
+; if absent and `require_exists` is "0", returns "1"; if present, rejects reparse points,
+; type mismatches, untrusted owners, or non-admin write/delete/ACL-change ACEs.
+; Stack: (top) require_exists ("0"|"1"), expect_dir ("0"|"1"), path -> pushes "1"|"0".
+Function ${UN}CheckAdminTarget
+  Exch $2 ; require_exists
+  Exch
+  Exch $1 ; expect_dir
+  Exch 2
+  Exch $0 ; path
+  Push $3
+  Push $4
+  StrCpy $4 "0"
+  ${If} $0 != ""
+    System::Call 'kernel32::GetFileAttributesW(w r0) i .r3'
+    ${If} $3 = -1
+      ${If} $2 == "0"
+        StrCpy $4 "1"
+      ${EndIf}
+    ${Else}
+      IntOp $2 $3 & 0x0400 ; FILE_ATTRIBUTE_REPARSE_POINT
+      ${If} $2 = 0
+        IntOp $2 $3 & 0x0010 ; FILE_ATTRIBUTE_DIRECTORY
+        ${If} $1 == "1"
+          ${If} $2 <> 0
+            Push $0
+            Push 0x500D0156
+            Call ${UN}CheckObjectAdminOnly
+            Pop $4
+          ${EndIf}
+        ${Else}
+          ${If} $2 = 0
+            Push $0
+            Push 0x500D0156
+            Call ${UN}CheckObjectAdminOnly
+            Pop $4
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $4
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+!macroend
+!insertmacro DEFINE_ADMIN_CONTROL_CHECKS ""
+!insertmacro DEFINE_ADMIN_CONTROL_CHECKS "un."
+
+; Launch an elevated child via ShellExecuteExW(runas) with SEE_MASK_NOCLOSEPROCESS, wait for
+; it to exit, relay its exit code via SetErrorLevel, and quit. Returns only if UAC failed or
+; was cancelled. Stack: (top) params, exe_path, hwnd.
+!macro DEFINE_ELEVATE_AND_WAIT UN
+Function ${UN}ElevateAndWait
+  Exch $2 ; params
+  Exch
+  Exch $1 ; exe_path
+  Exch 2
+  Exch $0 ; hwnd
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  ; 32-bit SHELLEXECUTEINFOW (60 bytes): fMask = SEE_MASK_NOCLOSEPROCESS (0x40), nShow = 1
+  System::Call '*(i 60, i 0x40, p r0, w "runas", w r1, w r2, w "", i 1, p 0, p 0, p 0, p 0, i 0, p 0, p 0) p .r3'
+  System::Call 'shell32::ShellExecuteExW(p r3) i .r4'
+  ${If} $4 <> 0
+    System::Call '*$3(i,i,p,p,p,p,p,i,p,p,p,p,i,p,p .r5)'
+    System::Free $3
+    StrCpy $6 0
+    ${If} $5 != 0
+      System::Call 'kernel32::WaitForSingleObject(p r5, i -1)'
+      System::Call 'kernel32::GetExitCodeProcess(p r5, *i .r6)'
+      System::Call 'kernel32::CloseHandle(p r5)'
+    ${EndIf}
+    SetErrorLevel $6
+    Quit
+  ${EndIf}
+  System::Free $3
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+!macroend
+!insertmacro DEFINE_ELEVATE_AND_WAIT ""
+!insertmacro DEFINE_ELEVATE_AND_WAIT "un."
+
+; Resolve `/LOCALSR_ENGINE_MANAGED=1` safely. Measures the real Win32 command line BEFORE
+; ${GetOptions} so NSIS's 1024-char `$CMDLINE` limit cannot silently truncate or spoof the
+; flag, and when `/ARGS` is present (legacy 0.6.4 replay) accepts ONLY an exact terminal
+; ` /LOCALSR_ENGINE_MANAGED=1` token.
 Function ResolveEngineManagedFlag
   Push $0
   Push $1
   Push $2
   Push $3
   StrCpy $0 "0"
-  ${GetOptions} $CMDLINE "/LOCALSR_ENGINE_MANAGED=" $1
-  ${IfNot} ${Errors}
-    ${If} $1 == "1"
+  System::Call 'kernel32::GetCommandLineW() p .r1'
+  System::Call 'kernel32::lstrlenW(p r1) i .r2'
+  ${If} $2 >= 1015
+    StrCpy $0 "TRUNCATED"
+    Goto resolve_managed_done
+  ${EndIf}
+  ${StrCase} $2 $CMDLINE "U"
+  ${StrLoc} $1 $2 "/ARGS" ">"
+  ${If} $1 != ""
+    StrCpy $2 $CMDLINE
+    ${Do}
+      StrLen $1 $2
+      ${If} $1 = 0
+        ${ExitDo}
+      ${EndIf}
+      StrCpy $3 $2 1 -1
+      ${If} $3 != " "
+        ${ExitDo}
+      ${EndIf}
+      IntOp $1 $1 - 1
+      StrCpy $2 $2 $1
+    ${Loop}
+    StrCpy $3 $2 "" -26
+    ${If} $3 == " /LOCALSR_ENGINE_MANAGED=1"
       StrCpy $0 "1"
     ${EndIf}
-  ${ElseIf} $UpdateMode = 1
-    StrLen $1 $CMDLINE
-    ${If} $1 >= 1015
-      StrCpy $0 "TRUNCATED"
-    ${Else}
-      StrCpy $2 $CMDLINE
-      ${Do}
-        StrLen $1 $2
-        ${If} $1 = 0
-          ${ExitDo}
-        ${EndIf}
-        StrCpy $3 $2 1 -1
-        ${If} $3 != " "
-          ${ExitDo}
-        ${EndIf}
-        IntOp $1 $1 - 1
-        StrCpy $2 $2 $1
-      ${Loop}
-      StrCpy $3 $2 "" -26
-      ${If} $3 == " /LOCALSR_ENGINE_MANAGED=1"
+  ${Else}
+    ${GetOptions} $CMDLINE "/LOCALSR_ENGINE_MANAGED=" $1
+    ${IfNot} ${Errors}
+      ${If} $1 == "1"
         StrCpy $0 "1"
       ${EndIf}
     ${EndIf}
   ${EndIf}
+  resolve_managed_done:
   Pop $3
   Pop $2
   Pop $1
@@ -676,34 +861,141 @@ Function WriteUpdateCompletedMarker
   Exch $0
 FunctionEnd
 
-; Recursively remove a directory tree without ever traversing junctions or symlinks.
-Function un.RemoveDirNoReparseInner
-  Exch $0
+; Recursively remove children of a verified open directory handle using handle-based
+; enumeration (`GetFileInformationByHandleEx(FileFullDirectoryInfo)`), relative opens
+; (`NtOpenFile` with `RootDirectory` + `FILE_OPEN_REPARSE_POINT`), and handle-based
+; deletion (`SetFileInformationByHandle(FileDispositionInfo)`). Never traverses junctions,
+; symlinks, or replaceable pathnames.
+Function un.RemoveDirHandleInner
+  Exch $0 ; verified open directory HANDLE
   Push $1
   Push $2
   Push $3
   Push $4
-  FindFirst $1 $2 "$0\*"
-  ${DoWhile} $2 != ""
-    ${If} $2 != "."
-    ${AndIf} $2 != ".."
-      StrCpy $3 "$0\$2"
-      System::Call 'kernel32::GetFileAttributesW(w r3) i .r4'
-      ${If} $4 <> -1
-        IntOp $4 $4 & 0x0410 ; REPARSE_POINT | DIRECTORY
-        ${If} $4 = 0
-          System::Call 'kernel32::DeleteFileW(w r3)'
-        ${ElseIf} $4 = 0x10
-          Push $3
-          Call un.RemoveDirNoReparseInner
-        ${EndIf}
-        ; Reparse points (0x0400 set) are skipped without traversal.
+  Push $5
+  Push $6
+  Push $7
+  Push $8
+  Push $9
+  Push $R0
+  Push $R1
+  Push $R2
+  Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
+  System::Alloc 16384
+  Pop $1
+  ${If} $1 != 0
+    StrCpy $2 15 ; FileFullDirectoryRestartInfo (15), then FileFullDirectoryInfo (14)
+    ${Do}
+      System::Call 'kernel32::GetFileInformationByHandleEx(p r0, i r2, p r1, i 16384) i .r3'
+      StrCpy $2 14
+      ${If} $3 = 0
+        ${ExitDo}
       ${EndIf}
-    ${EndIf}
-    FindNext $1 $2
-  ${Loop}
-  FindClose $1
-  System::Call 'kernel32::RemoveDirectoryW(w r0)'
+      StrCpy $4 $1
+      ${Do}
+        ; FILE_FULL_DIR_INFO: NextEntryOffset@0, FileAttributes@56, FileNameLength@60, FileName@68
+        System::Call '*$4(i .r5)'
+        IntPtrOp $8 $4 + 56
+        System::Call '*$8(i .r6, i .r7)'
+        IntPtrOp $8 $4 + 68
+        StrCpy $9 0
+        ${If} $7 = 0
+        ${OrIf} $7 > 65534
+          StrCpy $9 1
+        ${ElseIf} $7 = 2
+          System::Call '*$8(&i2 .R0)'
+          ${If} $R0 = 46 ; "."
+            StrCpy $9 1
+          ${EndIf}
+        ${ElseIf} $7 = 4
+          System::Call '*$8(&i2 .R0, &i2 .R1)'
+          ${If} $R0 = 46
+          ${AndIf} $R1 = 46 ; ".."
+            StrCpy $9 1
+          ${EndIf}
+        ${EndIf}
+        ${If} $9 = 0
+          IntOp $9 $6 & 0x0400 ; FILE_ATTRIBUTE_REPARSE_POINT
+          ${If} $9 = 0
+            ; UNICODE_STRING { Length, MaximumLength, Buffer }
+            System::Call '*(&i2 r7, &i2 r7, p r8) p .R0'
+            ; 32-bit OBJECT_ATTRIBUTES (24 bytes): OBJ_CASE_INSENSITIVE = 0x40
+            System::Call '*(i 24, p r0, p R0, i 0x40, p 0, p 0) p .R1'
+            ; IO_STATUS_BLOCK (8 bytes on 32-bit)
+            System::Call '*(p 0, p 0) p .R2'
+            IntOp $9 $6 & 0x0010 ; FILE_ATTRIBUTE_DIRECTORY
+            ${If} $9 = 0
+              ; DELETE|FILE_READ_ATTRIBUTES|SYNCHRONIZE=0x00110080, share=READ|WRITE(3),
+              ; FILE_OPEN_REPARSE_POINT|FILE_NON_DIRECTORY_FILE|FILE_SYNCHRONOUS_IO_NONALERT=0x00200060
+              System::Call 'ntdll::NtOpenFile(*p .R3, i 0x00110080, p R1, p R2, i 3, i 0x00200060) i .R4'
+              ${If} $R4 = 0
+              ${AndIf} $R3 != 0
+                System::Call '*(i 0, i 0) p .R5'
+                ; FileAttributeTagInfo = 9
+                System::Call 'kernel32::GetFileInformationByHandleEx(p R3, i 9, p R5, i 8) i .R4'
+                ${If} $R4 <> 0
+                  System::Call '*$R5(i .R6)'
+                  IntOp $R6 $R6 & 0x0410
+                  ${If} $R6 = 0
+                    System::Call '*(&i1 1) p .R6'
+                    System::Call 'kernel32::SetFileInformationByHandle(p R3, i 4, p R6, i 1)'
+                    System::Free $R6
+                  ${EndIf}
+                ${EndIf}
+                System::Free $R5
+                System::Call 'kernel32::CloseHandle(p R3)'
+              ${EndIf}
+            ${Else}
+              ; DELETE|FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES|SYNCHRONIZE=0x00110081, share=3 (no delete),
+              ; FILE_OPEN_REPARSE_POINT|FILE_DIRECTORY_FILE|FILE_SYNCHRONOUS_IO_NONALERT=0x00200021
+              System::Call 'ntdll::NtOpenFile(*p .R3, i 0x00110081, p R1, p R2, i 3, i 0x00200021) i .R4'
+              ${If} $R4 = 0
+              ${AndIf} $R3 != 0
+                System::Call '*(i 0, i 0) p .R5'
+                System::Call 'kernel32::GetFileInformationByHandleEx(p R3, i 9, p R5, i 8) i .R4'
+                ${If} $R4 <> 0
+                  System::Call '*$R5(i .R6)'
+                  IntOp $R6 $R6 & 0x0410
+                  ${If} $R6 = 0x0010
+                    Push $R3
+                    Call un.RemoveDirHandleInner
+                    System::Call '*(&i1 1) p .R6'
+                    System::Call 'kernel32::SetFileInformationByHandle(p R3, i 4, p R6, i 1)'
+                    System::Free $R6
+                  ${EndIf}
+                ${EndIf}
+                System::Free $R5
+                System::Call 'kernel32::CloseHandle(p R3)'
+              ${EndIf}
+            ${EndIf}
+            System::Free $R2
+            System::Free $R1
+            System::Free $R0
+          ${EndIf}
+        ${EndIf}
+        ${If} $5 = 0
+          ${ExitDo}
+        ${EndIf}
+        IntPtrOp $4 $4 + $5
+      ${Loop}
+    ${Loop}
+    System::Free $1
+  ${EndIf}
+  Pop $R6
+  Pop $R5
+  Pop $R4
+  Pop $R3
+  Pop $R2
+  Pop $R1
+  Pop $R0
+  Pop $9
+  Pop $8
+  Pop $7
+  Pop $6
+  Pop $5
   Pop $4
   Pop $3
   Pop $2
@@ -714,15 +1006,52 @@ FunctionEnd
 Function un.RemoveDirNoReparse
   Exch $0
   Push $1
+  Push $2
+  Push $3
+  Push $4
   ${If} $0 != ""
-    Push $0
-    Call un.HasReparseAncestor
-    Pop $1
-    ${If} $1 == "0"
+    ${If} $UninstallerElevated <> 0
       Push $0
-      Call un.RemoveDirNoReparseInner
+      Call un.IsAdminControlledDir
+      Pop $1
+      ${If} $1 != "1"
+        Goto remove_dir_done
+      ${EndIf}
+    ${Else}
+      Push $0
+      Call un.HasReparseAncestor
+      Pop $1
+      ${If} $1 != "0"
+        Goto remove_dir_done
+      ${EndIf}
+    ${EndIf}
+    ; Open pinned root directory handle without FILE_SHARE_DELETE and without following reparse points.
+    ; DELETE|FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES|SYNCHRONIZE=0x00110081, share=READ|WRITE(3),
+    ; OPEN_EXISTING=3, FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT=0x02200000
+    System::Call 'kernel32::CreateFileW(w r0, i 0x00110081, i 3, p 0, i 3, i 0x02200000, p 0) p .r1'
+    ${If} $1 != -1
+    ${AndIf} $1 != 0
+      System::Call '*(i 0, i 0) p .r2'
+      System::Call 'kernel32::GetFileInformationByHandleEx(p r1, i 9, p r2, i 8) i .r3'
+      ${If} $3 <> 0
+        System::Call '*$2(i .r4)'
+        IntOp $4 $4 & 0x0410
+        ${If} $4 = 0x0010
+          Push $1
+          Call un.RemoveDirHandleInner
+          System::Call '*(&i1 1) p .r4'
+          System::Call 'kernel32::SetFileInformationByHandle(p r1, i 4, p r4, i 1)'
+          System::Free $4
+        ${EndIf}
+      ${EndIf}
+      System::Free $2
+      System::Call 'kernel32::CloseHandle(p r1)'
     ${EndIf}
   ${EndIf}
+  remove_dir_done:
+  Pop $4
+  Pop $3
+  Pop $2
   Pop $1
   Pop $0
 FunctionEnd
@@ -789,6 +1118,9 @@ Function BuildAllUsersRelaunchArgs
   ${EndIf}
   Call ResolveEngineManagedFlag
   Pop $R3
+  ${If} $R3 == "TRUNCATED"
+    !insertmacro FailWith "$(legacyUpdateArgsTruncated)"
+  ${EndIf}
   ${If} $R3 == "1"
     StrCpy $R2 "$R2 /LOCALSR_ENGINE_MANAGED=1"
   ${EndIf}
@@ -825,6 +1157,7 @@ FunctionEnd
 
 Function PageInstallMode
   ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
     Abort
   ${EndIf}
   ${If} $ElevatedRelaunch = 1
@@ -871,10 +1204,12 @@ Function PageLeaveInstallMode
     ${If} $R1 != "Admin"
       Call BuildAllUsersRelaunchArgs
       Pop $R2
-      System::Call 'shell32::ShellExecuteW(p $HWNDPARENT, w "runas", w "$EXEPATH", w R2, w "", i 1) p .r0'
-      ${If} $0 U> 32
-        Quit
-      ${EndIf}
+      HideWindow
+      Push $HWNDPARENT
+      Push "$EXEPATH"
+      Push $R2
+      Call ElevateAndWait
+      BringToFront
       Call UpdateInstallModeShield
       Abort
     ${EndIf}
@@ -941,6 +1276,7 @@ Function PageReinstall
   ${EndIf}
 
   ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
     Call PageLeaveReinstall
   ${Else}
     nsDialogs::Create 1018
@@ -1069,7 +1405,7 @@ Function PageLeaveReinstall
 FunctionEnd
 
 ; 5. Choose install directory page
-!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassiveOrUpdate
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -1188,6 +1524,26 @@ Function .onInit
     StrCpy $ElevatedRelaunch 1
   ${EndIf}
 
+  ; Fail closed before any UAC relaunch or file copy if a legacy update command line is
+  ; near NSIS's 1024-char ceiling and could have truncated /LOCALSR_ENGINE_MANAGED=1.
+  ${If} $UpdateMode = 1
+    Call ResolveEngineManagedFlag
+    Pop $R0
+    ${If} $R0 == "TRUNCATED"
+      !insertmacro FailWith "$(legacyUpdateArgsTruncated)"
+    ${EndIf}
+  ${EndIf}
+
+  StrCpy $InstallerElevated 0
+  Call QueryTokenElevation
+  Pop $R0
+  UserInfo::GetAccountType
+  Pop $R1
+  ${If} $R0 == "1"
+  ${OrIf} $R1 == "Admin"
+    StrCpy $InstallerElevated 1
+  ${EndIf}
+
   !if "${DISPLAYLANGUAGESELECTOR}" == "true"
     !insertmacro MUI_LANGDLL_DISPLAY
   !endif
@@ -1215,8 +1571,9 @@ Function .onInit
       !insertmacro FailWith "$(ambiguousUpdateInstall)"
     ${EndIf}
 
-    ; Elevated AllUsers updates (including over-the-shoulder UAC) validate against HKLM
-    ; before consulting HKCU so an administrator's own per-user copy cannot cause ambiguity.
+    ; Elevated AllUsers updates (whether relaunched via UAC or started already elevated)
+    ; resolve against HKLM before consulting HKCU so an admin's own per-user copy never
+    ; interferes or causes ambiguity.
     ${If} $UpdateMode = 1
     ${AndIf} $ElevatedRelaunch = 1
       ${If} $ExplicitInstallMode == "CurrentUser"
@@ -1239,7 +1596,28 @@ Function .onInit
         StrCpy $CustomInstallDir $R5
       ${EndIf}
       StrCpy $InstallMode "AllUsers"
-    ${Else}
+    ${ElseIf} $UpdateMode = 1
+    ${AndIf} $InstallerElevated = 1
+    ${AndIf} $ExplicitInstallMode != "CurrentUser"
+      Call ReadLiveHklmDir
+      Pop $R5
+      ${If} $R5 != ""
+        ${If} $CustomInstallDir == ""
+          StrCpy $CustomInstallDir $R5
+          StrCpy $InstallMode "AllUsers"
+        ${Else}
+          Push $R5
+          Push $CustomInstallDir
+          Call DirsHaveSameIdentity
+          Pop $R0
+          ${If} $R0 == "1"
+            StrCpy $InstallMode "AllUsers"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+
+    ${If} $InstallMode == ""
       Call ReadLiveHkcuDir
       Pop $R4
       Call ReadLiveHklmDir
@@ -1290,35 +1668,47 @@ Function .onInit
         ${If} $ExplicitInstallMode != ""
           ${If} $UpdateMode = 1
             ${If} $ExplicitInstallMode == "CurrentUser"
-            ${AndIf} $R4 == ""
-              !insertmacro FailWith "$(unregisteredUpdateDir)"
-            ${EndIf}
-            ${If} $ExplicitInstallMode == "AllUsers"
-            ${AndIf} $R5 == ""
-              !insertmacro FailWith "$(unregisteredUpdateDir)"
+              ${If} $R4 == ""
+                !insertmacro FailWith "$(unregisteredUpdateDir)"
+              ${EndIf}
+              StrCpy $CustomInstallDir $R4
+            ${ElseIf} $ExplicitInstallMode == "AllUsers"
+              ${If} $R5 == ""
+                !insertmacro FailWith "$(unregisteredUpdateDir)"
+              ${EndIf}
+              StrCpy $CustomInstallDir $R5
             ${EndIf}
           ${EndIf}
           StrCpy $InstallMode $ExplicitInstallMode
         ${Else}
           ${If} $UpdateMode = 1
-          ${AndIf} $R4 != ""
-          ${AndIf} $R5 != ""
-            ; Legacy updaters without /D= stop when both live HKCU and HKLM copies exist.
-            !insertmacro FailWith "$(ambiguousUpdateInstall)"
-          ${EndIf}
-          StrCpy $InstallMode "CurrentUser"
-          ${If} $R4 == ""
-          ${AndIf} $R5 != ""
-            StrCpy $InstallMode "AllUsers"
+            ${If} $R4 != ""
+            ${AndIf} $R5 != ""
+              ; Legacy updaters without /D= stop when both live HKCU and HKLM copies exist.
+              !insertmacro FailWith "$(ambiguousUpdateInstall)"
+            ${ElseIf} $R4 != ""
+              StrCpy $InstallMode "CurrentUser"
+              StrCpy $CustomInstallDir $R4
+            ${ElseIf} $R5 != ""
+              StrCpy $InstallMode "AllUsers"
+              StrCpy $CustomInstallDir $R5
+            ${Else}
+              ; Require a live registered target for every update (never fall back to defaults).
+              !insertmacro FailWith "$(unregisteredUpdateDir)"
+            ${EndIf}
+          ${Else}
+            StrCpy $InstallMode "CurrentUser"
+            ${If} $R4 == ""
+            ${AndIf} $R5 != ""
+              StrCpy $InstallMode "AllUsers"
+            ${EndIf}
           ${EndIf}
         ${EndIf}
       ${EndIf}
     ${EndIf}
 
     ${If} $InstallMode == "AllUsers"
-      UserInfo::GetAccountType
-      Pop $R1
-      ${If} $R1 != "Admin"
+      ${If} $InstallerElevated <> 1
         StrCpy $R3 0
         ${If} $ExplicitInstallMode == "AllUsers"
         ${OrIf} $PassiveMode = 1
@@ -1333,10 +1723,10 @@ Function .onInit
         ${ElseIf} $R3 = 1
           Call BuildAllUsersRelaunchArgs
           Pop $R2
-          System::Call 'shell32::ShellExecuteW(p 0, w "runas", w "$EXEPATH", w R2, w "", i 1) p .r0'
-          ${If} $0 U> 32
-            Quit
-          ${EndIf}
+          Push 0
+          Push "$EXEPATH"
+          Push $R2
+          Call ElevateAndWait
           Abort
         ${EndIf}
       ${ElseIf} $UpdateMode = 1
@@ -1516,6 +1906,72 @@ Section WebView2
 SectionEnd
 
 Section Install
+  ; Re-validate final AllUsers update destination and existing overwrite targets (trusted
+  ; ownership, admin-only DACL, no reparse points) immediately before the first write.
+  ${If} $UpdateMode = 1
+  ${AndIf} $InstallMode == "AllUsers"
+    Push $INSTDIR
+    Call IsAdminControlledDir
+    Pop $R0
+    ${If} $R0 != "1"
+      !insertmacro FailWith "$(adminUpdateDirWritable)"
+    ${EndIf}
+    Push "$INSTDIR\${MAINBINARYNAME}.exe"
+    Push "0"
+    Push "0"
+    Call CheckAdminTarget
+    Pop $R0
+    ${If} $R0 != "1"
+      !insertmacro FailWith "$(adminUpdateDirWritable)"
+    ${EndIf}
+    Push "$INSTDIR\uninstall.exe"
+    Push "0"
+    Push "0"
+    Call CheckAdminTarget
+    Pop $R0
+    ${If} $R0 != "1"
+      !insertmacro FailWith "$(adminUpdateDirWritable)"
+    ${EndIf}
+    Push "$INSTDIR\.update-completed"
+    Push "0"
+    Push "0"
+    Call CheckAdminTarget
+    Pop $R0
+    ${If} $R0 != "1"
+      !insertmacro FailWith "$(adminUpdateDirWritable)"
+    ${EndIf}
+    {{#each resources_dirs}}
+      Push "$INSTDIR\\{{this}}"
+      Push "1"
+      Push "0"
+      Call CheckAdminTarget
+      Pop $R0
+      ${If} $R0 != "1"
+        !insertmacro FailWith "$(adminUpdateDirWritable)"
+      ${EndIf}
+    {{/each}}
+    {{#each resources}}
+      Push "$INSTDIR\\{{this.[1]}}"
+      Push "0"
+      Push "0"
+      Call CheckAdminTarget
+      Pop $R0
+      ${If} $R0 != "1"
+        !insertmacro FailWith "$(adminUpdateDirWritable)"
+      ${EndIf}
+    {{/each}}
+    {{#each binaries}}
+      Push "$INSTDIR\\{{this}}"
+      Push "0"
+      Push "0"
+      Call CheckAdminTarget
+      Pop $R0
+      ${If} $R0 != "1"
+        !insertmacro FailWith "$(adminUpdateDirWritable)"
+      ${EndIf}
+    {{/each}}
+  ${EndIf}
+
   SetOutPath $INSTDIR
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -1679,11 +2135,19 @@ FunctionEnd
 Function un.onInit
   !insertmacro SetContext
 
+  ; Query Win32 TokenElevation directly and combine with AccountType; fail closed on
+  ; indeterminate tokens ("-1") so CurrentUser uninstall never runs with elevated or
+  ; unknown privileges.
   StrCpy $UninstallerElevated 0
+  Call un.QueryTokenElevation
+  Pop $R0
   UserInfo::GetAccountType
   Pop $R1
-  ${If} $R1 == "Admin"
+  ${If} $R0 == "1"
+  ${OrIf} $R1 == "Admin"
     StrCpy $UninstallerElevated 1
+  ${ElseIf} $R0 != "0"
+    StrCpy $UninstallerElevated -1
   ${EndIf}
 
   ${GetOptions} $CMDLINE "/P" $PassiveMode
@@ -1720,9 +2184,14 @@ Function un.onInit
     ${AndIf} $R8 = 1
       !insertmacro FailWith "$(unregisteredUninstallDir)"
     ${EndIf}
+    ${If} $ElevatedRelaunch = 1
+    ${AndIf} $ExplicitInstallMode == "CurrentUser"
+      !insertmacro FailWith "$(unregisteredUninstallDir)"
+    ${EndIf}
 
-    ; Elevated AllUsers uninstalls validate directly against HKLM before consulting HKCU
-    ; so an administrator's own HKCU registration never interferes during over-the-shoulder UAC.
+    ; Elevated AllUsers uninstalls (whether relaunched via UAC or started already elevated)
+    ; resolve against HKLM before consulting HKCU so an admin's own HKCU entry never conflicts.
+    StrCpy $R5 ""
     ${If} $ElevatedRelaunch = 1
     ${OrIf} $ExplicitInstallMode == "AllUsers"
       Call un.ReadLiveHklmDir
@@ -1738,7 +2207,22 @@ Function un.onInit
         !insertmacro FailWith "$(unregisteredUninstallDir)"
       ${EndIf}
       StrCpy $InstallMode "AllUsers"
-    ${Else}
+    ${ElseIf} $UninstallerElevated = 1
+    ${AndIf} $ExplicitInstallMode != "CurrentUser"
+      Call un.ReadLiveHklmDir
+      Pop $R5
+      ${If} $R5 != ""
+        Push $R5
+        Push $INSTDIR
+        Call un.DirsHaveSameIdentity
+        Pop $R0
+        ${If} $R0 == "1"
+          StrCpy $InstallMode "AllUsers"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+
+    ${If} $InstallMode == ""
       Call un.ReadLiveHkcuDir
       Pop $R4
       Call un.ReadLiveHklmDir
@@ -1779,13 +2263,41 @@ Function un.onInit
     ${EndIf}
 
     ${If} $InstallMode == "AllUsers"
+      ; Require a verified administrator-controlled machine install tree before any elevated
+      ; relaunch or uninstall operation.
+      Push $INSTDIR
+      Call un.IsAdminControlledDir
+      Pop $R0
+      ${If} $R0 != "1"
+        !insertmacro FailWith "$(adminUpdateDirWritable)"
+      ${EndIf}
       ${If} $UninstallerElevated <> 1
         ${If} ${Silent}
         ${OrIf} $ElevatedRelaunch = 1
           !insertmacro FailWith "$(unAllUsersNeedsAdmin)"
         ${Else}
-          ; Elevate this running copy (in %TEMP%), so the elevated run can delete
-          ; uninstall.exe and the install folder.
+          ; Elevate ONLY the registered uninstaller inside the verified admin-controlled
+          ; HKLM directory — never the unprivileged %TEMP% copy ($EXEPATH). Omit _?= so
+          ; the elevated uninstaller copies itself into the administrator's own %TEMP%
+          ; and can delete both uninstall.exe and the install directory.
+          ${If} $R5 == ""
+            Call un.ReadLiveHklmDir
+            Pop $R5
+          ${EndIf}
+          Push $R5
+          Call un.IsAdminControlledDir
+          Pop $R0
+          ${If} $R0 != "1"
+            !insertmacro FailWith "$(adminUpdateDirWritable)"
+          ${EndIf}
+          Push "$R5\uninstall.exe"
+          Push "0"
+          Push "1"
+          Call un.CheckAdminTarget
+          Pop $R0
+          ${If} $R0 != "1"
+            !insertmacro FailWith "$(adminUpdateDirWritable)"
+          ${EndIf}
           StrCpy $R2 "/AllUsers /ELEVATED"
           ${If} $PassiveMode = 1
             StrCpy $R2 "$R2 /P"
@@ -1793,16 +2305,20 @@ Function un.onInit
           ${If} $UpdateMode = 1
             StrCpy $R2 "$R2 /UPDATE"
           ${EndIf}
-          StrCpy $R2 "$R2 _?=$INSTDIR"
-          System::Call 'shell32::ShellExecuteW(p 0, w "runas", w "$EXEPATH", w R2, w "", i 1) p .r0'
-          ${If} $0 U> 32
-            Quit
-          ${EndIf}
+          Push 0
+          Push "$R5\uninstall.exe"
+          Push $R2
+          Call un.ElevateAndWait
           Abort
         ${EndIf}
       ${EndIf}
       SetShellVarContext all
     ${Else}
+      ; Refuse elevated or indeterminate tokens before touching HKCU, shortcuts, or
+      ; file associations for a CurrentUser installation.
+      ${If} $UninstallerElevated <> 0
+        !insertmacro FailWith "$(unCurrentUserNoAdmin)"
+      ${EndIf}
       SetShellVarContext current
     ${EndIf}
   !endif
@@ -1983,6 +2499,12 @@ FunctionEnd
 
 Function SkipIfPassive
   ${IfThen} $PassiveMode = 1 ${|} Abort ${|}
+FunctionEnd
+Function SkipIfPassiveOrUpdate
+  ${If} $PassiveMode = 1
+  ${OrIf} $UpdateMode = 1
+    Abort
+  ${EndIf}
 FunctionEnd
 Function SkipIfPassiveOrElevated
   ${If} $PassiveMode = 1

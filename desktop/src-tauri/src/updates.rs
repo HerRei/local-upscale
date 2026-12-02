@@ -4081,12 +4081,34 @@ const PENDING_INSTALL: &str = "update-pending.json";
 const UPDATE_COMPLETED_MARKER: &str = ".update-completed";
 
 /// Explicit representation of a prior `active-engine.txt` state so "was absent" serializes
-/// distinctly (`{"state":"absent"}`) instead of collapsing into JSON `null`.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+/// distinctly (`{"state":"absent"}`) instead of collapsing into JSON `null`. Also accepts
+/// legacy plain-string values (`"engine-id"`) when deserializing older journals.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(tag = "state", content = "engine_id", rename_all = "snake_case")]
 enum PreviousEngineState {
     Absent,
     Selected(String),
+}
+
+impl<'de> serde::Deserialize<'de> for PreviousEngineState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(tag = "state", content = "engine_id", rename_all = "snake_case")]
+        enum Tagged {
+            Absent,
+            Selected(String),
+        }
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Tagged(Tagged),
+            LegacySelected(String),
+        }
+        match Repr::deserialize(deserializer)? {
+            Repr::Tagged(Tagged::Absent) => Ok(Self::Absent),
+            Repr::Tagged(Tagged::Selected(id)) | Repr::LegacySelected(id) => Ok(Self::Selected(id)),
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -4159,6 +4181,105 @@ fn normalized_dir_equal(left: &Path, right: &Path) -> bool {
     norm(left) == norm(right)
 }
 
+#[cfg(target_os = "windows")]
+fn live_registered_windows_install_dirs() -> Vec<PathBuf> {
+    use std::ffi::{c_void, OsString};
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    type HKey = *mut c_void;
+    const HKEY_CURRENT_USER: HKey = 0x8000_0001usize as HKey;
+    const HKEY_LOCAL_MACHINE: HKey = 0x8000_0002usize as HKey;
+    const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+    const ERROR_SUCCESS: i32 = 0;
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            hkey: HKey,
+            sub_key: *const u16,
+            value: *const u16,
+            flags: u32,
+            pdw_type: *mut u32,
+            pv_data: *mut c_void,
+            pcb_data: *mut u32,
+        ) -> i32;
+    }
+
+    fn read_reg_sz(root: HKey, sub_key: &str, value_name: &str) -> Option<String> {
+        let sub_w: Vec<u16> = std::ffi::OsStr::new(sub_key)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let val_w: Vec<u16> = std::ffi::OsStr::new(value_name)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut bytes: u32 = 0;
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                sub_w.as_ptr(),
+                val_w.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS || bytes < 2 || bytes > 65_536 {
+            return None;
+        }
+        let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                sub_w.as_ptr(),
+                val_w.as_ptr(),
+                RRF_RT_REG_SZ,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast::<c_void>(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        let text = OsString::from_wide(&buf[..end])
+            .to_string_lossy()
+            .trim()
+            .to_owned();
+        if text.is_empty() {
+            None
+        } else {
+            Some(text)
+        }
+    }
+
+    let mut live: Vec<PathBuf> = Vec::new();
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let has_uninstall = read_reg_sz(
+            root,
+            r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LocalSR",
+            "UninstallString",
+        )
+        .is_some();
+        if !has_uninstall {
+            continue;
+        }
+        let Some(dir_str) = read_reg_sz(root, r"Software\LocalSR\LocalSR", "") else {
+            continue;
+        };
+        let dir = PathBuf::from(dir_str.trim_matches('"'));
+        if (dir.join("localsr-next.exe").is_file() || dir.join("uninstall.exe").is_file())
+            && !live.iter().any(|seen| normalized_dir_equal(seen, &dir))
+        {
+            live.push(dir);
+        }
+    }
+    live
+}
+
 /// At start: when the version the installer was given is the one running (from the intended
 /// install directory, with independent completion evidence in `.update-completed`), activate
 /// any deferred engine selection and finish its bookkeeping. If the previous version starts
@@ -4166,18 +4287,44 @@ fn normalized_dir_equal(left: &Path, right: &Path) -> bool {
 /// engine selection and keep the downloads for another try.
 pub fn confirm_pending_install(next_root: &Path, running_version: &str) -> bool {
     #[cfg(target_os = "windows")]
-    let running_dir = windows_install_dir();
+    {
+        let running_dir = windows_install_dir();
+        let live_dirs = live_registered_windows_install_dirs();
+        confirm_pending_install_with_live_dirs(
+            next_root,
+            running_version,
+            running_dir.as_deref(),
+            Some(&live_dirs),
+        )
+    }
     #[cfg(not(target_os = "windows"))]
-    let running_dir: Option<PathBuf> = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    confirm_pending_install_at(next_root, running_version, running_dir.as_deref())
+    {
+        let running_dir: Option<PathBuf> = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        confirm_pending_install_with_live_dirs(
+            next_root,
+            running_version,
+            running_dir.as_deref(),
+            None,
+        )
+    }
 }
 
+#[cfg(test)]
 pub(crate) fn confirm_pending_install_at(
     next_root: &Path,
     running_version: &str,
     running_install_dir: Option<&Path>,
+) -> bool {
+    confirm_pending_install_with_live_dirs(next_root, running_version, running_install_dir, None)
+}
+
+pub(crate) fn confirm_pending_install_with_live_dirs(
+    next_root: &Path,
+    running_version: &str,
+    running_install_dir: Option<&Path>,
+    live_registered_dirs: Option<&[PathBuf]>,
 ) -> bool {
     let marker = next_root.join(PENDING_INSTALL);
     // A crash while the marker was written leaves a temporary file.
@@ -4224,14 +4371,36 @@ pub(crate) fn confirm_pending_install_at(
     }
     // Always require independent installer completion evidence (`$INSTDIR\.update-completed`),
     // matching either the per-attempt token (0.7.0+) or `version:<ver>` (legacy 0.6.4 hop).
-    let expected_evidence = pending
-        .attempt_id
-        .clone()
-        .unwrap_or_else(|| format!("version:{}", pending.version));
     let Some(install_dir) = pending.install_dir.as_deref().or(running_install_dir) else {
         return false;
     };
-    let completed = fs::read_to_string(install_dir.join(UPDATE_COMPLETED_MARKER))
+    let completed_path = install_dir.join(UPDATE_COMPLETED_MARKER);
+    let expected_evidence = match pending.attempt_id.as_deref() {
+        Some(token) => token.to_owned(),
+        None => {
+            // A legacy 0.6.4 journal has neither destination nor token: require both a
+            // uniquely identified live registered copy matching `install_dir` (when live
+            // registrations are known) and a fresh `.update-completed` written no earlier
+            // than `update-pending.json`. Keep staged downloads otherwise.
+            if let Some(live_dirs) = live_registered_dirs {
+                if live_dirs.len() != 1 || !normalized_dir_equal(&live_dirs[0], install_dir) {
+                    return false;
+                }
+            }
+            let Ok(pending_mtime) = fs::metadata(&marker).and_then(|m| m.modified()) else {
+                return false;
+            };
+            let Ok(completed_mtime) = fs::metadata(&completed_path).and_then(|m| m.modified())
+            else {
+                return false;
+            };
+            if completed_mtime < pending_mtime {
+                return false;
+            }
+            format!("version:{}", pending.version)
+        }
+    };
+    let completed = fs::read_to_string(&completed_path)
         .ok()
         .map(|text| text.trim().to_owned());
     if completed.as_deref() != Some(expected_evidence.as_str()) {

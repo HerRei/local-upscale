@@ -1247,13 +1247,13 @@ fn a_windows_install_is_confirmed_by_the_version_that_starts_next() {
     assert!(downloads.join(APPLICATION_FILE).is_file());
     assert!(!backup.join("installed-version.txt").exists());
 
-    // Once the installer records `version:<ver>` completion evidence, confirmation succeeds.
+    // Once the installer records `version:<ver>` completion evidence after the pending
+    // journal was written, confirmation succeeds.
     fs::write(
         install_dir.join(UPDATE_COMPLETED_MARKER),
         b"version:0.3.7-beta",
     )
     .unwrap();
-    record_pending_install(&next, "0.3.7-beta", &downloads, &backup).unwrap();
     assert!(confirm_pending_install_at(
         &next,
         "0.3.7-beta",
@@ -1294,11 +1294,6 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
         fs::create_dir_all(&downloads).unwrap();
         fs::create_dir_all(&install_dir).unwrap();
         fs::write(downloads.join(APPLICATION_FILE), b"installer").unwrap();
-        fs::write(
-            install_dir.join(UPDATE_COMPLETED_MARKER),
-            b"version:0.3.8-beta",
-        )
-        .unwrap();
         Folders {
             _root: root,
             next,
@@ -1307,8 +1302,14 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
             install_dir,
         }
     };
-    let record =
-        |f: &Folders| record_pending_install(&f.next, "0.3.8-beta", &f.downloads, &f.backup);
+    let record = |f: &Folders| {
+        record_pending_install(&f.next, "0.3.8-beta", &f.downloads, &f.backup)?;
+        fs::write(
+            f.install_dir.join(UPDATE_COMPLETED_MARKER),
+            b"version:0.3.8-beta",
+        )?;
+        Ok::<(), AppError>(())
+    };
     let confirmed = |f: &Folders| {
         fs::read_to_string(f.backup.join("installed-version.txt")).ok() == Some("0.3.8-beta".into())
             && !f.downloads.exists()
@@ -1382,6 +1383,13 @@ fn every_crash_point_of_the_windows_install_marker_retries_or_confirms() {
             let old_start = confirm_pending_install_at(&f.next, "0.3.7-beta", Some(&f.install_dir));
             assert!(!old_start || confirmed(&f), "{why}");
             if marker.exists() {
+                if !f.install_dir.join(UPDATE_COMPLETED_MARKER).exists() {
+                    fs::write(
+                        f.install_dir.join(UPDATE_COMPLETED_MARKER),
+                        b"version:0.3.8-beta",
+                    )
+                    .unwrap();
+                }
                 assert!(
                     confirm_pending_install_at(&f.next, "0.3.8-beta", Some(&f.install_dir))
                         || confirmed(&f),
@@ -1403,13 +1411,13 @@ fn round2_confirmation_retries_failed_cleanup() {
     let install_dir = next.join("install");
     fs::create_dir_all(&backup).unwrap();
     fs::create_dir_all(&install_dir).unwrap();
+    fs::write(&downloads, b"blocks directory removal").unwrap();
+    record_pending_install(next, "0.3.7-beta", &downloads, &backup).unwrap();
     fs::write(
         install_dir.join(UPDATE_COMPLETED_MARKER),
         b"version:0.3.7-beta",
     )
     .unwrap();
-    fs::write(&downloads, b"blocks directory removal").unwrap();
-    record_pending_install(next, "0.3.7-beta", &downloads, &backup).unwrap();
     assert!(!confirm_pending_install_at(
         next,
         "0.3.7-beta",
@@ -3988,6 +3996,93 @@ fn windows_pending_install_defers_engine_activation_and_restores_explicit_absent
         Some(&intended_dir)
     ));
     assert!(!next.join("active-engine.txt").exists());
+}
+
+#[test]
+fn legacy_pending_install_requires_fresh_evidence_unique_target_and_accepts_string_previous_engine()
+{
+    let temp = tempfile::tempdir().unwrap();
+    let next = temp.path().join("next");
+    let downloads = next.join("updates");
+    let backup = next.join("backups").join("before-0.7.0-beta");
+    let copy_a = temp.path().join("CopyA");
+    let copy_b = temp.path().join("CopyB");
+    fs::create_dir_all(&downloads).unwrap();
+    fs::create_dir_all(&backup).unwrap();
+    fs::create_dir_all(&copy_a).unwrap();
+    fs::create_dir_all(&copy_b).unwrap();
+    fs::write(downloads.join(APPLICATION_FILE), b"staged").unwrap();
+
+    // Round-2 journal carrying a plain string `previous_engine` still deserializes and restores.
+    fs::write(next.join("active-engine.txt"), b"new-early").unwrap();
+    let legacy_prev = serde_json::json!({
+        "version": "0.7.0-beta",
+        "downloads": downloads,
+        "backup": backup,
+        "previous_engine": "legacy-old-engine"
+    });
+    fs::write(
+        next.join(PENDING_INSTALL),
+        serde_json::to_vec(&legacy_prev).unwrap(),
+    )
+    .unwrap();
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.6.4-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_a)),
+    ));
+    assert_eq!(
+        fs::read_to_string(next.join("active-engine.txt")).unwrap(),
+        "legacy-old-engine"
+    );
+
+    // Pre-existing `.update-completed` written earlier than `update-pending.json` must NOT
+    // confirm a legacy 0.6.4 journal (stale evidence cannot be reused across attempts).
+    let marker = copy_a.join(UPDATE_COMPLETED_MARKER);
+    fs::write(&marker, b"version:0.7.0-beta").unwrap();
+    let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(120);
+    let marker_file = fs::OpenOptions::new().write(true).open(&marker).unwrap();
+    marker_file.set_modified(old_time).unwrap();
+    drop(marker_file);
+
+    record_pending_install(&next, "0.7.0-beta", &downloads, &backup).unwrap();
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_a)),
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Fresh `.update-completed` still fails when multiple live copies exist (ambiguous target).
+    fs::write(&marker, b"version:0.7.0-beta").unwrap();
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(&[copy_a.clone(), copy_b.clone()]),
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Fresh `.update-completed` fails when the unique live target is another directory.
+    assert!(!confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_b)),
+    ));
+    assert!(downloads.join(APPLICATION_FILE).is_file());
+
+    // Fresh `.update-completed` matching the unique live target confirms and cleans downloads.
+    assert!(confirm_pending_install_with_live_dirs(
+        &next,
+        "0.7.0-beta",
+        Some(&copy_a),
+        Some(std::slice::from_ref(&copy_a)),
+    ));
+    assert!(!downloads.exists());
+    assert!(!next.join(PENDING_INSTALL).exists());
 }
 
 #[cfg(target_os = "windows")]
