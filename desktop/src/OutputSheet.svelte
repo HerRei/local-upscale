@@ -343,7 +343,7 @@
           /> AV1 film-grain synthesis</label
         ><HelpTip
           label="AV1 film-grain synthesis"
-          text="Signals Film grain as AV1 parameters instead of encoding noise into every frame, keeping files smaller. Playback uses the player's own grain generator."
+          text="Signals Film grain as AV1 parameters instead of keeping all the noise in every frame. This usually makes moderate or strong grain smaller, though low strengths or high CRF may save nothing. Playback uses the player's own grain generator."
         />
       </div>
     {/if}

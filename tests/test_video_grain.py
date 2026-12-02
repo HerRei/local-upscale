@@ -456,7 +456,10 @@ def test_av1_film_grain_synthesis_writes_sequence_params_and_saves_bitrate(tmp_p
 
     assert AV1_FILM_GRAIN_FEATURE in _engine_features([])
 
-    _write_textured_clip(tmp_path / "in.mkv")
+    # One second at crf=14 preserves the baked grain in the bitstream (~129 KB vs ~14 KB
+    # with synthesis); on a 12-frame crf=18 clip SVT-AV1 quantizes most grain away so
+    # both files collapse to ~4.8 KB and container/encoder variance flips the comparison.
+    _write_textured_clip(tmp_path / "in.mkv", count=24)
     grain_stage = VideoFixStage("", None, step_id="grain", params={"strength": 25, "seed": 3})
 
     pixel_out = tmp_path / "pixel.mp4"
@@ -473,7 +476,7 @@ def test_av1_film_grain_synthesis_writes_sequence_params_and_saves_bitrate(tmp_p
             safe_memory=False,
             container="mp4",
             video_codec="av1",
-            crf=18,
+            crf=14,
             output_scale=1,
             postprocess_stages=(grain_stage,),
         ),
@@ -497,7 +500,7 @@ def test_av1_film_grain_synthesis_writes_sequence_params_and_saves_bitrate(tmp_p
             safe_memory=False,
             container="mp4",
             video_codec="av1",
-            crf=18,
+            crf=14,
             output_scale=1,
             postprocess_stages=(grain_stage,),
             av1_film_grain=True,
@@ -510,7 +513,7 @@ def test_av1_film_grain_synthesis_writes_sequence_params_and_saves_bitrate(tmp_p
 
     with_grain = _decode_av1_with_filmgrain_option(fgs_out, filmgrain=True)
     without_grain = _decode_av1_with_filmgrain_option(fgs_out, filmgrain=False)
-    assert len(with_grain) == len(without_grain) == 12
+    assert len(with_grain) == len(without_grain) == 24
     synth_diff = float(
         np.mean(
             [
@@ -520,7 +523,7 @@ def test_av1_film_grain_synthesis_writes_sequence_params_and_saves_bitrate(tmp_p
         )
     )
     assert synth_diff > 1.0
-    assert fgs_out.stat().st_size < pixel_out.stat().st_size
+    assert fgs_out.stat().st_size < pixel_out.stat().st_size * 0.5
 
     # Without the Film grain step ticked, av1_film_grain=True does not emit grain params.
     no_step_out = tmp_path / "no_step.mp4"
@@ -537,7 +540,7 @@ def test_av1_film_grain_synthesis_writes_sequence_params_and_saves_bitrate(tmp_p
             safe_memory=False,
             container="mp4",
             video_codec="av1",
-            crf=18,
+            crf=14,
             output_scale=1,
             av1_film_grain=True,
         ),
