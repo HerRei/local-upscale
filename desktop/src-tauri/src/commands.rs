@@ -492,14 +492,20 @@ fn edit_runtime(state: &AppState, requested: &str) -> AppResult<PathBuf> {
     }
 }
 
-#[tauri::command]
-pub fn bootstrap(state: State<'_, Arc<AppState>>) -> AppResult<AppSnapshot> {
-    state.snapshot()
+async fn snapshot_async(state: Arc<AppState>) -> AppResult<AppSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || state.snapshot())
+        .await
+        .map_err(|error| AppError::Config(format!("Could not read snapshot: {error}")))?
 }
 
 #[tauri::command]
-pub fn get_snapshot(state: State<'_, Arc<AppState>>) -> AppResult<AppSnapshot> {
-    state.snapshot()
+pub async fn bootstrap(state: State<'_, Arc<AppState>>) -> AppResult<AppSnapshot> {
+    snapshot_async(Arc::clone(&state)).await
+}
+
+#[tauri::command]
+pub async fn get_snapshot(state: State<'_, Arc<AppState>>) -> AppResult<AppSnapshot> {
+    snapshot_async(Arc::clone(&state)).await
 }
 
 #[tauri::command]
@@ -702,9 +708,18 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
             let pair = std::mem::take(&mut runtime.comparison_pair);
             stale.push(pair.showing.preview_data_url);
             stale.push(pair.against.preview_data_url);
+            if let Some(region) = pair.showing.region {
+                stale.push(region.data_url);
+            }
+            if let Some(region) = pair.against.region {
+                stale.push(region.data_url);
+            }
         }
         if runtime.preview_original.media_id == id {
-            runtime.preview_original = Default::default();
+            let previous = std::mem::take(&mut runtime.preview_original);
+            if let Some(region) = previous.region {
+                stale.push(region.data_url);
+            }
         }
         // Step pictures of this file go with it.
         stale.extend(crate::step_results::release_locked(
@@ -714,6 +729,9 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
         ));
         for slot in &runtime.compare.slots {
             stale.push(slot.preview_data_url.clone());
+            if let Some(region) = &slot.region {
+                stale.push(region.data_url.clone());
+            }
         }
         crate::compare::refresh(&database, &mut runtime.compare)?;
         let refs: Vec<&str> = stale.iter().map(String::as_str).collect();
@@ -3400,12 +3418,13 @@ pub(crate) fn request_compare_checked(
     let (requests, stale) = {
         let database = lock(&state.database)?;
         let mut runtime = lock(&state.runtime)?;
-        let stale: Vec<String> = runtime
+        let mut stale: Vec<String> = runtime
             .compare
             .slots
             .iter()
             .map(|slot| slot.preview_data_url.clone())
             .collect();
+        stale.extend(crate::compare::compare_region_urls(&runtime.compare));
         let requests = crate::compare::plan(&database, &mut runtime.compare, picks)?;
         (requests, stale)
     };
@@ -3488,19 +3507,28 @@ pub(crate) fn request_compare_regions_checked(
     if !has_compare_regions_feature(state)? {
         return Ok(());
     }
-    let requests = {
+    let (requests, stale) = {
         let database = lock(&state.database)?;
         let mut runtime = lock(&state.runtime)?;
         if runtime.compare.generation != generation {
             return Ok(());
         }
-        crate::compare::plan_regions(&database, &mut runtime.compare, regions)?
+        let stale = crate::compare::compare_region_urls(&runtime.compare);
+        let requests = crate::compare::plan_regions(&database, &mut runtime.compare, regions)?;
+        (requests, stale)
     };
+    worker::cleanup_stale_previews(state, stale)?;
     for request in requests {
         if worker::send(state, &request).is_err() {
             let database = lock(&state.database)?;
             let mut runtime = lock(&state.runtime)?;
-            crate::compare::apply_region(&database, &mut runtime.compare, &request["data"], true)?;
+            crate::compare::apply_region(
+                &database,
+                &mut runtime.compare,
+                &state.paths.preview_root,
+                &request["data"],
+                true,
+            )?;
         }
     }
     Ok(())
@@ -3509,11 +3537,14 @@ pub(crate) fn request_compare_regions_checked(
 #[tauri::command]
 pub fn clear_compare_regions(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     let _scheduler = lock(&state.scheduler)?;
-    {
+    let stale = {
         let database = lock(&state.database)?;
         let mut runtime = lock(&state.runtime)?;
+        let stale = crate::compare::compare_region_urls(&runtime.compare);
         crate::compare::plan_regions(&database, &mut runtime.compare, &[])?;
-    }
+        stale
+    };
+    worker::cleanup_stale_previews(&state, stale)?;
     if has_compare_regions_feature(&state)? {
         let _ = worker::send(&state, &json!({"type":"region_clear", "data":{}}));
     }
@@ -3576,16 +3607,18 @@ pub(crate) fn request_preview_regions_checked(
     if !has_preview_regions_feature(state)? {
         return Ok(());
     }
-    let requests = {
+    let (requests, stale) = {
         let database = lock(&state.database)?;
         let mut runtime = lock(&state.runtime)?;
+        let stale =
+            crate::compare::pair_region_urls(&runtime.comparison_pair, &runtime.preview_original);
         let crate::types::RuntimeStatus {
             comparison_pair,
             preview_original,
             last_steps,
             ..
         } = &mut *runtime;
-        crate::compare::plan_pair_regions(
+        let requests = crate::compare::plan_pair_regions(
             &database,
             last_steps.as_ref(),
             comparison_pair,
@@ -3593,8 +3626,10 @@ pub(crate) fn request_preview_regions_checked(
             media_id,
             generation,
             regions,
-        )?
+        )?;
+        (requests, stale)
     };
+    worker::cleanup_stale_previews(state, stale)?;
     for request in requests {
         if worker::send(state, &request).is_err() {
             let database = lock(&state.database)?;
@@ -3610,6 +3645,7 @@ pub(crate) fn request_preview_regions_checked(
                 last_steps.as_ref(),
                 comparison_pair,
                 preview_original,
+                &state.paths.preview_root,
                 &request["data"],
                 true,
             )?;
@@ -3627,15 +3663,19 @@ pub fn clear_preview_regions(state: State<'_, Arc<AppState>>, app: AppHandle) ->
 
 pub(crate) fn clear_preview_regions_checked(state: &AppState) -> AppResult<()> {
     let _scheduler = lock(&state.scheduler)?;
-    {
+    let stale = {
         let mut runtime = lock(&state.runtime)?;
+        let stale =
+            crate::compare::pair_region_urls(&runtime.comparison_pair, &runtime.preview_original);
         let crate::types::RuntimeStatus {
             comparison_pair,
             preview_original,
             ..
         } = &mut *runtime;
         crate::compare::clear_pair_regions(comparison_pair, preview_original);
-    }
+        stale
+    };
+    worker::cleanup_stale_previews(state, stale)?;
     if has_preview_regions_feature(state)? {
         let _ = worker::send(state, &json!({"type":"region_clear", "data":{}}));
     }
@@ -3931,10 +3971,16 @@ pub fn request_image_comparison(
     native_menu::set_comparison_labels(&app, against != "original");
     let requests = {
         let mut runtime = lock(&state.runtime)?;
-        let stale = [
+        let mut stale = vec![
             runtime.comparison_pair.showing.preview_data_url.clone(),
             runtime.comparison_pair.against.preview_data_url.clone(),
         ];
+        if let Some(region) = &runtime.comparison_pair.showing.region {
+            stale.push(region.data_url.clone());
+        }
+        if let Some(region) = &runtime.comparison_pair.against.region {
+            stale.push(region.data_url.clone());
+        }
         let requests = plan_pair_requests(
             &mut runtime,
             &media,

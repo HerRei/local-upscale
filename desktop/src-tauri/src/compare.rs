@@ -426,16 +426,21 @@ fn region_request_message(
 fn apply_region_answer(
     requested: &mut Option<Region>,
     result: &mut Option<RegionResult>,
+    preview_root: &Path,
     data: &Value,
     failed: bool,
 ) {
     if let Some(bounds) = requested.take() {
         if !failed {
             if let Some(encoded) = data["png_base64"].as_str().filter(|s| !s.is_empty()) {
-                *result = Some(RegionResult {
-                    bounds,
-                    data_url: format!("data:image/png;base64,{encoded}"),
-                });
+                if let Ok(url) = crate::preview_cache::save_png_base64(preview_root, encoded) {
+                    if !url.is_empty() {
+                        *result = Some(RegionResult {
+                            bounds,
+                            data_url: url,
+                        });
+                    }
+                }
             }
         }
     }
@@ -489,6 +494,7 @@ pub fn plan_regions(
 pub fn apply_region(
     db: &Database,
     compare: &mut CompareState,
+    preview_root: &Path,
     data: &Value,
     failed: bool,
 ) -> AppResult<()> {
@@ -510,7 +516,13 @@ pub fn apply_region(
     {
         return Ok(());
     }
-    apply_region_answer(&mut slot.requested_region, &mut slot.region, data, failed);
+    apply_region_answer(
+        &mut slot.requested_region,
+        &mut slot.region,
+        preview_root,
+        data,
+        failed,
+    );
     Ok(())
 }
 
@@ -685,6 +697,7 @@ pub fn apply_pair_region(
     last_steps: Option<&crate::types::LastSteps>,
     pair: &mut ComparisonPair,
     original: &mut PreviewOriginalRegion,
+    preview_root: &Path,
     data: &Value,
     failed: bool,
 ) -> AppResult<()> {
@@ -715,6 +728,7 @@ pub fn apply_pair_region(
             apply_region_answer(
                 &mut original.requested_region,
                 &mut original.region,
+                preview_root,
                 data,
                 failed,
             );
@@ -757,7 +771,13 @@ pub fn apply_pair_region(
             {
                 return Ok(());
             }
-            apply_region_answer(&mut slot.requested_region, &mut slot.region, data, failed);
+            apply_region_answer(
+                &mut slot.requested_region,
+                &mut slot.region,
+                preview_root,
+                data,
+                failed,
+            );
         }
         _ => {}
     }
@@ -773,6 +793,29 @@ pub fn clear_pair_regions(pair: &mut ComparisonPair, original: &mut PreviewOrigi
     pair.against.region = None;
     pair.against.requested_region = None;
     pair.region_request_id = pair.region_request_id.saturating_add(1);
+}
+
+pub(crate) fn pair_region_urls(
+    pair: &ComparisonPair,
+    original: &PreviewOriginalRegion,
+) -> Vec<String> {
+    [
+        original.region.as_ref(),
+        pair.showing.region.as_ref(),
+        pair.against.region.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|r| r.data_url.clone())
+    .collect()
+}
+
+pub(crate) fn compare_region_urls(compare: &CompareState) -> Vec<String> {
+    compare
+        .slots
+        .iter()
+        .filter_map(|slot| slot.region.as_ref().map(|r| r.data_url.clone()))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1144,20 +1187,22 @@ mod tests {
         };
         let requests = plan_regions(&db, &mut compare, &[Some(region)]).unwrap();
         let mut response = requests[0]["data"].clone();
-        response["png_base64"] = json!("crop");
+        response["png_base64"] =
+            json!(base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-crop"));
         let mut stale = response.clone();
         stale["request_id"] = json!(999);
-        apply_region(&db, &mut compare, &stale, false).unwrap();
+        apply_region(&db, &mut compare, &preview_root, &stale, false).unwrap();
         assert!(compare.slots[0].region.is_none());
-        apply_region(&db, &mut compare, &response, false).unwrap();
-        assert_eq!(
-            compare.slots[0].region.as_ref().unwrap().data_url,
-            "data:image/png;base64,crop"
-        );
+        apply_region(&db, &mut compare, &preview_root, &response, false).unwrap();
+        let crop_url = &compare.slots[0].region.as_ref().unwrap().data_url;
+        assert!(!crop_url.starts_with("data:"));
+        let crop_path = crate::preview_cache::confined_preview_path(&preview_root, crop_url)
+            .expect("region crop must be a confined preview file URL");
+        assert_eq!(std::fs::read(crop_path).unwrap(), b"\x89PNG-crop");
         let newer = plan_regions(&db, &mut compare, &[Some(region)]).unwrap();
-        apply_region(&db, &mut compare, &response, false).unwrap();
+        apply_region(&db, &mut compare, &preview_root, &response, false).unwrap();
         assert!(compare.slots[0].region.is_none());
-        apply_region(&db, &mut compare, &newer[0]["data"], true).unwrap();
+        apply_region(&db, &mut compare, &preview_root, &newer[0]["data"], true).unwrap();
         assert!(compare.slots[0].region.is_none());
         let saved_path = crate::preview_cache::confined_preview_path(
             &preview_root,
@@ -1307,8 +1352,10 @@ mod tests {
 
     #[test]
     fn pair_regions_plan_for_original_and_outputs_and_reject_stale_or_failed_answers() {
+        use base64::Engine;
         let dir = tempfile::tempdir().unwrap();
         let dir_root = std::fs::canonicalize(dir.path()).unwrap();
+        let preview_root = dir_root.join("previews");
         let db = Database::open(&dir_root.join("queue.db")).unwrap();
         let source = dir_root.join("source.png");
         let output_a = dir_root.join("output_a.png");
@@ -1426,31 +1473,53 @@ mod tests {
         ] {
             let mut stale = requests[slot_idx]["data"].clone();
             stale[key] = bad_val;
-            stale["png_base64"] = json!("stale");
-            apply_pair_region(&db, None, &mut pair, &mut original, &stale, false).unwrap();
+            stale["png_base64"] =
+                json!(base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-stale"));
+            apply_pair_region(
+                &db,
+                None,
+                &mut pair,
+                &mut original,
+                &preview_root,
+                &stale,
+                false,
+            )
+            .unwrap();
         }
         assert!(original.region.is_none());
         assert!(pair.showing.region.is_none());
         assert!(pair.against.region.is_none());
 
-        // Valid answers populate all three sides.
-        for (idx, tag) in ["orig", "show", "against"].iter().enumerate() {
+        // Valid answers populate all three sides with file-backed PNG preview URLs.
+        let expected_bytes = [
+            b"\x89PNG-orig".as_slice(),
+            b"\x89PNG-show",
+            b"\x89PNG-against",
+        ];
+        for (idx, bytes) in expected_bytes.iter().enumerate() {
             let mut ok = requests[idx]["data"].clone();
-            ok["png_base64"] = json!(tag);
-            apply_pair_region(&db, None, &mut pair, &mut original, &ok, false).unwrap();
+            ok["png_base64"] = json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+            apply_pair_region(
+                &db,
+                None,
+                &mut pair,
+                &mut original,
+                &preview_root,
+                &ok,
+                false,
+            )
+            .unwrap();
         }
-        assert_eq!(
-            original.region.as_ref().unwrap().data_url,
-            "data:image/png;base64,orig"
-        );
-        assert_eq!(
-            pair.showing.region.as_ref().unwrap().data_url,
-            "data:image/png;base64,show"
-        );
-        assert_eq!(
-            pair.against.region.as_ref().unwrap().data_url,
-            "data:image/png;base64,against"
-        );
+        for (region_opt, bytes) in [
+            (&original.region, expected_bytes[0]),
+            (&pair.showing.region, expected_bytes[1]),
+            (&pair.against.region, expected_bytes[2]),
+        ] {
+            let url = &region_opt.as_ref().unwrap().data_url;
+            assert!(!url.starts_with("data:"));
+            let saved = crate::preview_cache::confined_preview_path(&preview_root, url).unwrap();
+            assert_eq!(std::fs::read(saved).unwrap(), bytes);
+        }
 
         // Coalescing: a newer plan drops prior answers and falls back cleanly on failure.
         let newer = plan_pair_regions(
@@ -1472,11 +1541,30 @@ mod tests {
         assert!(pair.against.region.is_none());
 
         let mut old_show = requests[1]["data"].clone();
-        old_show["png_base64"] = json!("old");
-        apply_pair_region(&db, None, &mut pair, &mut original, &old_show, false).unwrap();
+        old_show["png_base64"] =
+            json!(base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-old"));
+        apply_pair_region(
+            &db,
+            None,
+            &mut pair,
+            &mut original,
+            &preview_root,
+            &old_show,
+            false,
+        )
+        .unwrap();
         assert!(pair.showing.region.is_none());
 
-        apply_pair_region(&db, None, &mut pair, &mut original, &newer[1]["data"], true).unwrap();
+        apply_pair_region(
+            &db,
+            None,
+            &mut pair,
+            &mut original,
+            &preview_root,
+            &newer[1]["data"],
+            true,
+        )
+        .unwrap();
         assert!(pair.showing.region.is_none());
         assert_eq!(pair.showing.preview_data_url, "asset://b");
 
@@ -1498,12 +1586,23 @@ mod tests {
         )
         .unwrap();
         let mut orig_ok = newer2[0]["data"].clone();
-        orig_ok["png_base64"] = json!("fresh");
-        apply_pair_region(&db, None, &mut pair, &mut original, &orig_ok, false).unwrap();
-        assert_eq!(
-            original.region.as_ref().unwrap().data_url,
-            "data:image/png;base64,fresh"
-        );
+        orig_ok["png_base64"] =
+            json!(base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-fresh"));
+        apply_pair_region(
+            &db,
+            None,
+            &mut pair,
+            &mut original,
+            &preview_root,
+            &orig_ok,
+            false,
+        )
+        .unwrap();
+        let fresh_url = &original.region.as_ref().unwrap().data_url;
+        assert!(!fresh_url.starts_with("data:"));
+        let fresh_path =
+            crate::preview_cache::confined_preview_path(&preview_root, fresh_url).unwrap();
+        assert_eq!(std::fs::read(fresh_path).unwrap(), b"\x89PNG-fresh");
         clear_pair_regions(&mut pair, &mut original);
         assert!(original.region.is_none());
     }

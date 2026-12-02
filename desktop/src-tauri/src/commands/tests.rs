@@ -11415,4 +11415,117 @@ mod step_areas {
             .retain(|feature| feature != "image_step_areas");
         assert!(!features(&state).contains(&"step_areas".to_owned()));
     }
+
+    #[test]
+    fn get_snapshot_and_bootstrap_run_off_the_caller_thread_with_matching_output() {
+        let _ = crate::gpu_notice::engine_recommendation();
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(AppState::from_paths(AppPaths::under(dir.path())).unwrap());
+
+        let app = tauri::test::mock_app();
+        app.manage(state.clone());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let holder_state = Arc::clone(&state);
+        let holder = std::thread::spawn(move || {
+            let guard = lock(&holder_state.database).unwrap();
+            locked_tx.send(()).unwrap();
+            release_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("caller thread was blocked and could not release lock");
+            drop(guard);
+        });
+        locked_rx.recv().unwrap();
+
+        let (snap, boot) = rt.block_on(async {
+            let snap_fut = get_snapshot(app.state());
+            let releaser = async {
+                tokio::task::yield_now().await;
+                release_tx.send(()).unwrap();
+            };
+            let (snap_res, ()) = tokio::join!(snap_fut, releaser);
+            let boot_res = bootstrap(app.state()).await;
+            (snap_res.unwrap(), boot_res.unwrap())
+        });
+        holder.join().unwrap();
+
+        let expected = serde_json::to_value(state.snapshot().unwrap()).unwrap();
+        assert_eq!(serde_json::to_value(&snap).unwrap(), expected);
+        assert_eq!(serde_json::to_value(&boot).unwrap(), expected);
+    }
+
+    #[test]
+    fn clearing_preview_regions_deletes_unreferenced_crop_files() {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let dir_root = fs::canonicalize(dir.path()).unwrap();
+        let state = AppState::from_paths(AppPaths::under(&dir_root)).unwrap();
+        let photo = dir_root.join("photo.png");
+        fs::write(&photo, b"photo").unwrap();
+        state.grants.grant_media_file(&photo);
+        {
+            let db = lock(&state.database).unwrap();
+            db.insert_media("m1", photo.to_str().unwrap(), "photo.png", "image")
+                .unwrap();
+            db.update_media_probe(
+                photo.to_str().unwrap(),
+                "image",
+                1600,
+                1200,
+                1,
+                0.0,
+                0.0,
+                "",
+                "",
+                "",
+                false,
+                "",
+            )
+            .unwrap();
+        }
+        *lock(&state.engine).unwrap() = Some(crate::types::EngineInfo {
+            protocol_version: crate::types::PROTOCOL_VERSION,
+            minimum_protocol_version: crate::types::PROTOCOL_VERSION,
+            engine_id: "cpu".into(),
+            engine_version: crate::types::APP_VERSION.into(),
+            features: vec!["preview_regions".into()],
+            model_formats: vec![],
+            video_engines: vec![],
+        });
+        let crop_url = crate::preview_cache::save_png_base64(
+            &state.paths.preview_root,
+            &base64::engine::general_purpose::STANDARD.encode(b"\x89PNG-crop"),
+        )
+        .unwrap();
+        let crop_path =
+            crate::preview_cache::confined_preview_path(&state.paths.preview_root, &crop_url)
+                .unwrap();
+        assert!(crop_path.is_file());
+        lock(&state.runtime).unwrap().preview_original.region =
+            Some(crate::compare::RegionResult {
+                bounds: crate::compare::Region {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                    target_width: 20,
+                    target_height: 20,
+                },
+                data_url: crop_url,
+            });
+
+        clear_preview_regions_checked(&state).unwrap();
+        assert!(lock(&state.runtime)
+            .unwrap()
+            .preview_original
+            .region
+            .is_none());
+        assert!(!crop_path.exists());
+    }
 }
