@@ -24,7 +24,7 @@ from PIL import Image
 
 import localsr.core.steps as step_registry
 from localsr.core import kandinsky_sr, repair
-from localsr.core.disk_space import failure_fields, require_image_room
+from localsr.core.disk_space import failure_fields, low_step_room, require_image_room
 from localsr.core.dng_output import prepare_dng_source
 from localsr.core.face_compositing import blend_with_alpha, load_mask
 from localsr.core.faces.model import NonFiniteOutput
@@ -85,6 +85,8 @@ _OVERLAP_BYTES_PER_PIXEL = 16
 _FALLBACK_AVAILABLE_MEMORY = 1 * 2**30
 # A step's picture is encoded as the finished result's preview is (result_preview.py).
 STAGE_PICTURE_JPEG_QUALITY = 82
+# Full-size step files fall back to JPEG at this quality when free space on their volume is low.
+STEP_FILE_JPEG_QUALITY = 92
 
 
 def overlap_pixel_threshold(bit_depth: int = 8) -> int:
@@ -128,24 +130,34 @@ def _alpha_plane_8bit(alpha: Any) -> Image.Image:
 
 
 class StepFiles:
-    """Full-size pictures of the steps before the main model, written one PNG per step on a
-    background thread so the next step starts at once (the idea of ``SavePipeline``)."""
+    """Full-size pictures of the steps before the main model, written one file per step on a
+    background thread so the next step starts at once (the idea of ``SavePipeline``).
 
-    def __init__(self, directory: str, log: Callable[[str], None]) -> None:
+    Writes PNG normally, or quality-92 JPEG for opaque 8-bit steps when free disk space on the
+    target volume is low.
+    """
+
+    def __init__(self, directory: str, log: Callable[[str], None], *, bit_depth: int = 8) -> None:
         self._directory = directory
         self._log = log
+        self._bit_depth = bit_depth
         self._pool: ThreadPoolExecutor | None = None
         self._futures: list[Future[None]] = []
         self._usable: bool | None = None
+        self._low_disk = False
         self._finished = False
 
     @property
     def finished(self) -> bool:
         return self._finished
 
-    def path_of(self, index: int, variation: int = 0) -> str:
-        name = f"{index}-v{variation}.png" if variation else f"{index}.png"
+    def path_of(self, index: int, variation: int = 0, *, jpeg: bool = False) -> str:
+        ext = "jpg" if jpeg else "png"
+        name = f"{index}-v{variation}.{ext}" if variation else f"{index}.{ext}"
         return os.path.join(self._directory, name)
+
+    def _use_jpeg(self, alpha: Any) -> bool:
+        return self._low_disk and self._bit_depth != 16 and alpha is None
 
     def _prepare(self) -> bool:
         if self._usable is None:
@@ -155,6 +167,7 @@ class StepFiles:
                 with open(probe, "wb"):
                     pass
                 os.remove(probe)
+                self._low_disk = low_step_room(self._directory)
                 self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="localsr-steps")
                 self._usable = True
             except OSError as error:
@@ -166,32 +179,44 @@ class StepFiles:
         """Queue the step's picture; returns its path, or "" when no file can be written."""
         if not self._prepare() or self._pool is None:
             return ""
-        self._futures.append(self._pool.submit(self._write, index, pixels, alpha))
-        return self.path_of(index)
+        jpeg = self._use_jpeg(alpha)
+        self._futures.append(self._pool.submit(self._write, index, pixels, alpha, 0, jpeg))
+        return self.path_of(index, jpeg=jpeg)
 
     def submit_variation(
         self, index: int, variation: int, pixels: np.ndarray, alpha: Any = None
     ) -> str:
-        """Queue another picture of the step to choose from, as ``<index>-v<n>.png``."""
+        """Queue another picture of the step to choose from, as ``<index>-v<n>.png`` (or ``.jpg``)."""
         if not self._prepare() or self._pool is None:
             return ""
-        self._futures.append(self._pool.submit(self._write, index, pixels, alpha, variation))
-        return self.path_of(index, variation)
+        jpeg = self._use_jpeg(alpha)
+        self._futures.append(self._pool.submit(self._write, index, pixels, alpha, variation, jpeg))
+        return self.path_of(index, variation, jpeg=jpeg)
 
-    def _write(self, index: int, pixels: np.ndarray, alpha: Any, variation: int = 0) -> None:
-        path = self.path_of(index, variation)
+    def _write(
+        self,
+        index: int,
+        pixels: np.ndarray,
+        alpha: Any,
+        variation: int = 0,
+        jpeg: bool = False,
+    ) -> None:
+        path = self.path_of(index, variation, jpeg=jpeg)
         partial = path + ".part"
         try:
             array = np.asarray(pixels)
             if array.shape[0] == 1:
                 array = np.repeat(array, 3, axis=0)
             picture = Image.fromarray(np.ascontiguousarray(array[:3].transpose(1, 2, 0)))
-            if alpha is not None:
-                plane = _alpha_plane_8bit(alpha)
-                if plane.size != picture.size:
-                    plane = plane.resize(picture.size, Image.Resampling.BILINEAR)
-                picture.putalpha(plane)
-            picture.save(partial, format="PNG", compress_level=1)
+            if jpeg:
+                picture.save(partial, format="JPEG", quality=STEP_FILE_JPEG_QUALITY)
+            else:
+                if alpha is not None:
+                    plane = _alpha_plane_8bit(alpha)
+                    if plane.size != picture.size:
+                        plane = plane.resize(picture.size, Image.Resampling.BILINEAR)
+                    picture.putalpha(plane)
+                picture.save(partial, format="PNG", compress_level=1)
             os.replace(partial, path)
         except Exception as error:  # noqa: BLE001 - a missing step file must not stop the job
             self._log(f"The picture after step {index + 1} could not be kept: {error}")
@@ -1471,7 +1496,11 @@ class ImageJobRunner:
                     and data.get("stage_results_directory")
                     and (pipeline.preprocess_stages)
                 ):
-                    step_files = StepFiles(str(data["stage_results_directory"]), self._log)
+                    step_files = StepFiles(
+                        str(data["stage_results_directory"]),
+                        self._log,
+                        bit_depth=bit_depth,
+                    )
                 for index, stage in enumerate(pipeline.preprocess_stages):
                     working_image = self._run_stage(
                         working_image,

@@ -5235,6 +5235,48 @@ fn resolve_pair_target_gives_step_files_and_refuses_what_is_not_kept() {
 }
 
 #[test]
+fn resolve_pair_target_finds_jpeg_step_files_and_mixed_extensions() {
+    let directory = tempfile::tempdir().unwrap();
+    let (state, sent) = dispatch_to_engine(
+        directory.path(),
+        |output| three_step_job("p", output),
+        &["image", "stage_results"],
+    );
+    let folder = PathBuf::from(sent["data"]["stage_results_directory"].as_str().unwrap());
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("0.jpg"), b"\xff\xd8\xff\xe0jpg").unwrap();
+    std::fs::write(folder.join("1.png"), b"png").unwrap();
+    assert!(accept_envelope(&state, &envelope("job_started", json!({"job_id": "p"}))).unwrap());
+    assert!(accept_envelope(&state, &step_result_message("p", 0, &folder.join("0.jpg"))).unwrap());
+    assert!(accept_envelope(&state, &step_result_message("p", 1, &folder.join("1.png"))).unwrap());
+    assert!(accept_envelope(
+        &state,
+        &envelope(
+            "job_completed",
+            json!({"job_id": "p", "output_path": directory.path().join("out").join("p.png")})
+        )
+    )
+    .unwrap());
+
+    let runtime = lock(&state.runtime).unwrap();
+    let database = lock(&state.database).unwrap();
+    let last = runtime.last_steps.as_ref();
+    assert_eq!(
+        crate::compare::resolve_pair_target(&database, last, "p", "p#0").unwrap(),
+        folder.join("0.jpg").to_string_lossy()
+    );
+    assert_eq!(
+        crate::compare::resolve_pair_target(&database, last, "p", "p#1").unwrap(),
+        folder.join("1.png").to_string_lossy()
+    );
+    std::fs::remove_file(folder.join("0.jpg")).unwrap();
+    assert!(crate::compare::resolve_pair_target(&database, last, "p", "p#0").is_err());
+    drop(database);
+    drop(runtime);
+    lock(&state.worker.cancellation).unwrap().finish().unwrap();
+}
+
+#[test]
 fn step_files_go_with_the_next_job_clear_results_remove_media_and_clear_media() {
     type End = fn(&Arc<AppState>);
     let ends: [(&str, End); 4] = [

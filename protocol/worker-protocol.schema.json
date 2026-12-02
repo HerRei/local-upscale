@@ -452,7 +452,7 @@
                     },
                     "stage_results_directory": {
                       "type": ["string", "null"], "minLength": 1,
-                      "description": "A folder the engine writes each finished step's full-size picture into as <stage_index>.png (8-bit, sRGB), so the app can compare it with the original. The file's path is the stage_result's image_path. Used with stage_picture_max_dimension."
+                      "description": "A folder the engine writes each finished step's full-size picture into as <stage_index>.png (8-bit, sRGB; or .jpg for opaque 8-bit steps when free disk space on its volume is low), so the app can compare it with the original. The file's path is the stage_result's image_path. Used with stage_picture_max_dimension."
                     },
                     "stages": {
                       "type": ["array", "null"],

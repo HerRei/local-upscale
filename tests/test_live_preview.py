@@ -520,3 +520,191 @@ def test_without_the_directory_the_image_path_stays_empty(tmp_path, monkeypatch,
     data = _step_job(tmp_path, _TWO_FIXES, stage_picture_max_dimension=2048)
     messages = _run_step_job(tmp_path, monkeypatch, capsys, data, width=300, height=200)
     assert [m["data"]["image_path"] for m in messages if m["type"] == "stage_result"] == ["", ""]
+
+
+def test_low_disk_writes_jpeg_step_files_at_quality_92_and_readers_open_them(
+    tmp_path, monkeypatch, capsys
+):
+    import io
+
+    from localsr.core import disk_space
+    from localsr.worker import compare_regions, result_preview
+
+    monkeypatch.setattr(
+        disk_space,
+        "volume_of",
+        lambda _folder: disk_space.Volume(1, 500_000_000, 500_000_000_000, False),
+    )
+    steps = tmp_path / "steps" / "steps-job"
+    data = _step_job(
+        tmp_path,
+        _TWO_FIXES,
+        stage_picture_max_dimension=2048,
+        stage_results_directory=str(steps),
+    )
+    messages = _run_step_job(tmp_path, monkeypatch, capsys, data, width=640, height=480)
+    results = [m["data"] for m in messages if m["type"] == "stage_result"]
+    assert [result["image_path"] for result in results] == [
+        str(steps / "0.jpg"),
+        str(steps / "1.jpg"),
+    ]
+    assert sorted(path.name for path in steps.iterdir()) == ["0.jpg", "1.jpg"]
+
+    expected_buf = io.BytesIO()
+    Image.fromarray(np.full((480, 640, 3), 40, dtype=np.uint8)).save(
+        expected_buf, format="JPEG", quality=92
+    )
+    assert (steps / "0.jpg").read_bytes() == expected_buf.getvalue()
+
+    with Image.open(steps / "0.jpg") as picture:
+        assert picture.format == "JPEG" and picture.mode == "RGB"
+        assert picture.size == (640, 480)
+
+    preview = result_preview.render_result_preview(
+        {"image_path": str(steps / "0.jpg"), "max_dimension": 512}
+    )
+    assert preview.width == 640 and preview.height == 480 and preview.jpeg_base64
+
+    region = compare_regions.RegionCache().render(
+        {
+            "image_path": str(steps / "0.jpg"),
+            "slot": "showing",
+            "generation": 1,
+            "target_id": "steps-job#0",
+            "request_id": 1,
+            "x": 0,
+            "y": 0,
+            "width": 64,
+            "height": 64,
+            "target_width": 64,
+            "target_height": 64,
+        }
+    )
+    assert region.png_base64
+
+
+def test_normal_disk_keeps_png_step_files(tmp_path, monkeypatch, capsys):
+    from localsr.core import disk_space
+
+    monkeypatch.setattr(
+        disk_space,
+        "volume_of",
+        lambda _folder: disk_space.Volume(1, 20_000_000_000, 500_000_000_000, True),
+    )
+    steps = tmp_path / "steps" / "steps-job"
+    data = _step_job(
+        tmp_path,
+        _TWO_FIXES,
+        stage_picture_max_dimension=2048,
+        stage_results_directory=str(steps),
+    )
+    messages = _run_step_job(tmp_path, monkeypatch, capsys, data, width=320, height=240)
+    results = [m["data"] for m in messages if m["type"] == "stage_result"]
+    assert [result["image_path"] for result in results] == [
+        str(steps / "0.png"),
+        str(steps / "1.png"),
+    ]
+    assert sorted(path.name for path in steps.iterdir()) == ["0.png", "1.png"]
+
+
+def test_16bit_job_keeps_png_step_files_even_when_disk_is_low(tmp_path, monkeypatch, capsys):
+    from localsr.core import disk_space
+
+    monkeypatch.setattr(
+        disk_space,
+        "volume_of",
+        lambda _folder: disk_space.Volume(1, 500_000_000, 500_000_000_000, False),
+    )
+    steps = tmp_path / "steps" / "steps-job"
+    data = _step_job(
+        tmp_path,
+        _TWO_FIXES,
+        output_bit_depth=16,
+        stage_picture_max_dimension=2048,
+        stage_results_directory=str(steps),
+    )
+    messages = _run_step_job(tmp_path, monkeypatch, capsys, data, width=320, height=240)
+    results = [m["data"] for m in messages if m["type"] == "stage_result"]
+    assert [result["image_path"] for result in results] == [
+        str(steps / "0.png"),
+        str(steps / "1.png"),
+    ]
+    assert sorted(path.name for path in steps.iterdir()) == ["0.png", "1.png"]
+
+
+def test_transparent_picture_keeps_png_step_files_even_when_disk_is_low(
+    tmp_path, monkeypatch, capsys
+):
+    import json
+
+    import torch
+
+    from localsr.core import disk_space
+    from localsr.core.image_io import ImageManager
+    from localsr.worker.server import WorkerServer
+
+    monkeypatch.setattr(
+        disk_space,
+        "volume_of",
+        lambda _folder: disk_space.Volume(1, 500_000_000, 500_000_000_000, False),
+    )
+    steps = tmp_path / "steps" / "steps-job"
+    data = _step_job(
+        tmp_path,
+        _TWO_FIXES,
+        stage_picture_max_dimension=2048,
+        stage_results_directory=str(steps),
+    )
+    alpha = Image.new("L", (320, 240), 128)
+    server = WorkerServer()
+    server.model_adapter = _StepAdapter()
+    server.engine = _StepEngine()
+    monkeypatch.setattr(
+        ImageManager,
+        "load",
+        lambda *_args, **_kwargs: {
+            "tensor": torch.full((3, 240, 320), 0.5),
+            "alpha_image": alpha,
+            "safe_exif": {},
+            "icc_profile": None,
+        },
+    )
+    monkeypatch.setattr(ImageManager, "save", lambda *_args, **_kwargs: None)
+    server._run_job(data["job_id"], data)
+    messages = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+    results = [m["data"] for m in messages if m["type"] == "stage_result"]
+    assert [result["image_path"] for result in results] == [
+        str(steps / "0.png"),
+        str(steps / "1.png"),
+    ]
+    with Image.open(steps / "0.png") as picture:
+        assert picture.format == "PNG" and picture.mode == "RGBA"
+    assert sorted(path.name for path in steps.iterdir()) == ["0.png", "1.png"]
+
+
+def test_low_disk_switches_between_jpeg_and_png_per_step_when_alpha_appears(tmp_path, monkeypatch):
+    from localsr.core import disk_space
+    from localsr.worker.image_job import StepFiles
+
+    monkeypatch.setattr(
+        disk_space,
+        "volume_of",
+        lambda _folder: disk_space.Volume(1, 500_000_000, 500_000_000_000, False),
+    )
+    steps = tmp_path / "steps" / "steps-job"
+    logs: list[str] = []
+    step_files = StepFiles(str(steps), logs.append)
+    pixels = np.full((3, 120, 160), 90, dtype=np.uint8)
+    alpha = Image.new("L", (160, 120), 200)
+    path0 = step_files.submit(0, pixels, None)
+    path1 = step_files.submit(1, pixels, alpha)
+    step_files.finish()
+
+    assert not logs
+    assert path0 == str(steps / "0.jpg")
+    assert path1 == str(steps / "1.png")
+    with Image.open(path0) as pic0:
+        assert pic0.format == "JPEG" and pic0.mode == "RGB"
+    with Image.open(path1) as pic1:
+        assert pic1.format == "PNG" and pic1.mode == "RGBA"

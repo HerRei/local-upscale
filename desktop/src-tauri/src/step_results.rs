@@ -50,12 +50,13 @@ pub fn step_file(last_steps: Option<&LastSteps>, target: &str) -> AppResult<Stri
     if !last.steps.get(index).is_some_and(|step| step.kept) {
         return Err(unavailable());
     }
-    let path = last.directory.join(format!("{index}.png"));
-    let metadata = std::fs::symlink_metadata(&path).map_err(|_| unavailable())?;
-    if !metadata.is_file() {
-        return Err(unavailable());
+    for extension in ["png", "jpg"] {
+        let path = last.directory.join(format!("{index}.{extension}"));
+        if std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+            return Ok(path.to_string_lossy().into_owned());
+        }
     }
-    Ok(path.to_string_lossy().into_owned())
+    Err(unavailable())
 }
 
 /// Ends the folder of the running job when it is not going to be kept (cancelled, failed,
