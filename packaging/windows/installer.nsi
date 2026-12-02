@@ -934,8 +934,9 @@ FunctionEnd
 !insertmacro DEFINE_ADMIN_CONTROL_CHECKS "un."
 
 ; Verify that a Windows executable has a valid Microsoft Authenticode signature
-; (WinVerifyTrust WINTRUST_ACTION_GENERIC_VERIFY_V2 + signer simple display name
-; "Microsoft Corporation" or "Microsoft Windows"). Stack: (top) path -> pushes "1"|"0".
+; (WinVerifyTrust WINTRUST_ACTION_GENERIC_VERIFY_V2 + CERT_CHAIN_POLICY_MICROSOFT_ROOT
+; chain verification + signer simple display name "Microsoft Corporation" or
+; "Microsoft Windows"). Stack: (top) path -> pushes "1"|"0".
 Function VerifyMicrosoftAuthenticode
   Exch $0 ; path
   Push $1
@@ -951,6 +952,9 @@ Function VerifyMicrosoftAuthenticode
   Push $R1
   Push $R2
   Push $R3
+  Push $R4
+  Push $R5
+  Push $R6
   StrCpy $R3 "0"
   ${If} $0 != ""
     ; WINTRUST_FILE_INFO (16 bytes on 32-bit): cbStruct, pcwszFilePath, hFile, pgKnownSubject
@@ -968,24 +972,58 @@ Function VerifyMicrosoftAuthenticode
       ${If} $6 != 0
         System::Call 'wintrust::WTHelperGetProvSignerFromChain(p r6, i 0, i 0, i 0) p .r7'
         ${If} $7 != 0
-          System::Call 'wintrust::WTHelperGetProvCertFromChain(p r7, i 0) p .r8'
-          ${If} $8 != 0
-            IntPtrOp $9 $8 + 4 ; CRYPT_PROVIDER_CERT.pCert offset
-            System::Call '*$9(p .r9)'
-            ${If} $9 != 0
-              System::Alloc 520
-              Pop $R0
-              ${If} $R0 != 0
-                ; CERT_NAME_SIMPLE_DISPLAY_TYPE = 5
-                System::Call 'crypt32::CertGetNameStringW(p r9, i 5, i 0, p 0, p R0, i 260) i .R1'
-                ${If} $R1 > 1
-                  System::Call '*$R0(&w260 .R2)'
-                  ${If} $R2 == "Microsoft Corporation"
-                  ${OrIf} $R2 == "Microsoft Windows"
-                    StrCpy $R3 "1"
+          ; Require the verified signer chain to terminate at an official Microsoft root
+          ; (CERT_CHAIN_POLICY_MICROSOFT_ROOT = 7, dwFlags = 0 -> no test roots).
+          ; On 32-bit x86, CRYPT_PROVIDER_SGNR.cbStruct >= 44 and pChainContext is at offset 40.
+          StrCpy $R1 "0"
+          System::Call '*$7(i .R4)'
+          ${If} $R4 >= 44
+            IntPtrOp $R4 $7 + 40 ; CRYPT_PROVIDER_SGNR.pChainContext
+            System::Call '*$R4(p .R4)'
+            ${If} $R4 != 0
+              ; CERT_CHAIN_POLICY_PARA (12 bytes): cbSize, dwFlags, pvExtraPolicyPara
+              System::Call '*(i 12, i 0, p 0) p .R5'
+              ; CERT_CHAIN_POLICY_STATUS (20 bytes): cbSize, dwError, lChainIndex, lElementIndex, pvExtraPolicyStatus
+              System::Call '*(i 20, i 0, i 0, i 0, p 0) p .R6'
+              ${If} $R5 != 0
+              ${AndIf} $R6 != 0
+                System::Call 'crypt32::CertVerifyCertificateChainPolicy(p 7, p R4, p R5, p R6) i .R0'
+                ${If} $R0 <> 0
+                  IntPtrOp $R2 $R6 + 4 ; CERT_CHAIN_POLICY_STATUS.dwError
+                  System::Call '*$R2(i .R2)'
+                  ${If} $R2 = 0
+                    StrCpy $R1 "1"
                   ${EndIf}
                 ${EndIf}
-                System::Free $R0
+              ${EndIf}
+              ${If} $R6 != 0
+                System::Free $R6
+              ${EndIf}
+              ${If} $R5 != 0
+                System::Free $R5
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+          ${If} $R1 == "1"
+            System::Call 'wintrust::WTHelperGetProvCertFromChain(p r7, i 0) p .r8'
+            ${If} $8 != 0
+              IntPtrOp $9 $8 + 4 ; CRYPT_PROVIDER_CERT.pCert offset
+              System::Call '*$9(p .r9)'
+              ${If} $9 != 0
+                System::Alloc 520
+                Pop $R0
+                ${If} $R0 != 0
+                  ; CERT_NAME_SIMPLE_DISPLAY_TYPE = 4
+                  System::Call 'crypt32::CertGetNameStringW(p r9, i 4, i 0, p 0, p R0, i 260) i .R1'
+                  ${If} $R1 > 1
+                    System::Call '*$R0(&w260 .R2)'
+                    ${If} $R2 == "Microsoft Corporation"
+                    ${OrIf} $R2 == "Microsoft Windows"
+                      StrCpy $R3 "1"
+                    ${EndIf}
+                  ${EndIf}
+                  System::Free $R0
+                ${EndIf}
               ${EndIf}
             ${EndIf}
           ${EndIf}
@@ -1003,6 +1041,9 @@ Function VerifyMicrosoftAuthenticode
     System::Free $1
   ${EndIf}
   StrCpy $0 $R3
+  Pop $R6
+  Pop $R5
+  Pop $R4
   Pop $R3
   Pop $R2
   Pop $R1
@@ -2473,6 +2514,243 @@ Function .onInit
   !endif
 FunctionEnd
 
+Section WebView2
+  ; Run prerequisite WebView2 setup BEFORE Section Install publishes any LocalSR files,
+  ; registry entries, or shortcuts. Elevated AllUsers installs validate and stage inside
+  ; admin-controlled $INSTDIR (never user-writable $TEMP), verify Microsoft's Authenticode
+  ; signature + Microsoft root chain, check ExecWait launch errors immediately, and remove
+  ; any newly created empty $INSTDIR if prerequisite installation fails.
+  ${If} $InstallMode != "AllUsers"
+  ${AndIf} $InstallerElevated <> 0
+    !insertmacro FailWith "$(unCurrentUserNoAdmin)"
+  ${EndIf}
+
+  ${If} ${RunningX64}
+    ReadRegStr $4 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
+  ${Else}
+    ReadRegStr $4 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
+  ${EndIf}
+  ${If} $4 == ""
+  ${AndIf} $InstallMode != "AllUsers"
+  ${AndIf} $InstallerElevated = 0
+    ReadRegStr $4 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
+  ${EndIf}
+
+  ${If} $4 == ""
+    ; Skip if updating
+    ${If} $UpdateMode <> 1
+      StrCpy $R6 "0" ; "1" if we created $INSTDIR solely for prerequisite staging
+      ${If} $InstallMode == "AllUsers"
+      ${OrIf} $InstallerElevated <> 0
+        Push $INSTDIR
+        Call IsAdminControlledInstallRoot
+        Pop $R0
+        ${If} $R0 != "1"
+          !insertmacro FailWith "$(adminUpdateDirWritable)"
+        ${EndIf}
+        System::Call 'kernel32::GetFileAttributesW(w "$INSTDIR") i .R7'
+        ${If} $R7 = -1
+          CreateDirectory "$INSTDIR"
+          StrCpy $R6 "1"
+        ${EndIf}
+        Push $INSTDIR
+        Call IsAdminControlledDir
+        Pop $R0
+        ${If} $R0 != "1"
+          ${If} $R6 == "1"
+            RMDir "$INSTDIR"
+          ${EndIf}
+          !insertmacro FailWith "$(adminUpdateDirWritable)"
+        ${EndIf}
+        StrCpy $R5 "$INSTDIR"
+      ${Else}
+        StrCpy $R5 "$TEMP"
+      ${EndIf}
+
+      !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
+        StrCpy $6 "$R5\MicrosoftEdgeWebview2Setup.exe"
+        ${If} $InstallMode == "AllUsers"
+        ${OrIf} $InstallerElevated <> 0
+          Push $6
+          Push "0"
+          Push "0"
+          Call CheckAdminTarget
+          Pop $R0
+          ${If} $R0 != "1"
+            ${If} $R6 == "1"
+              RMDir "$INSTDIR"
+            ${EndIf}
+            !insertmacro FailWith "$(adminUpdateDirWritable)"
+          ${EndIf}
+        ${EndIf}
+        Delete "$6"
+        DetailPrint "$(webview2Downloading)"
+        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$6"
+        Pop $0
+        ${If} $0 == "success"
+          DetailPrint "$(webview2DownloadSuccess)"
+        ${Else}
+          Delete "$6"
+          ${If} $R6 == "1"
+            RMDir "$INSTDIR"
+          ${EndIf}
+          DetailPrint "$(webview2DownloadError)"
+          Abort "$(webview2AbortError)"
+        ${EndIf}
+        Goto install_webview2
+      !endif
+
+      !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
+        StrCpy $6 "$R5\MicrosoftEdgeWebview2Setup.exe"
+        ${If} $InstallMode == "AllUsers"
+        ${OrIf} $InstallerElevated <> 0
+          Push $6
+          Push "0"
+          Push "0"
+          Call CheckAdminTarget
+          Pop $R0
+          ${If} $R0 != "1"
+            ${If} $R6 == "1"
+              RMDir "$INSTDIR"
+            ${EndIf}
+            !insertmacro FailWith "$(adminUpdateDirWritable)"
+          ${EndIf}
+        ${EndIf}
+        Delete "$6"
+        ClearErrors
+        File "/oname=$6" "${WEBVIEW2BOOTSTRAPPERPATH}"
+        ${If} ${Errors}
+          Delete "$6"
+          ${If} $R6 == "1"
+            RMDir "$INSTDIR"
+          ${EndIf}
+          DetailPrint "$(webview2InstallError)"
+          Abort "$(webview2AbortError)"
+        ${EndIf}
+        DetailPrint "$(installingWebview2)"
+        Goto install_webview2
+      !endif
+
+      !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
+        StrCpy $6 "$R5\MicrosoftEdgeWebView2RuntimeInstaller.exe"
+        ${If} $InstallMode == "AllUsers"
+        ${OrIf} $InstallerElevated <> 0
+          Push $6
+          Push "0"
+          Push "0"
+          Call CheckAdminTarget
+          Pop $R0
+          ${If} $R0 != "1"
+            ${If} $R6 == "1"
+              RMDir "$INSTDIR"
+            ${EndIf}
+            !insertmacro FailWith "$(adminUpdateDirWritable)"
+          ${EndIf}
+        ${EndIf}
+        Delete "$6"
+        ClearErrors
+        File "/oname=$6" "${WEBVIEW2INSTALLERPATH}"
+        ${If} ${Errors}
+          Delete "$6"
+          ${If} $R6 == "1"
+            RMDir "$INSTDIR"
+          ${EndIf}
+          DetailPrint "$(webview2InstallError)"
+          Abort "$(webview2AbortError)"
+        ${EndIf}
+        DetailPrint "$(installingWebview2)"
+        Goto install_webview2
+      !endif
+
+      Goto webview2_done
+
+      install_webview2:
+        Push $6
+        Call VerifyMicrosoftAuthenticode
+        Pop $R0
+        ${If} $R0 != "1"
+          Delete "$6"
+          ${If} $R6 == "1"
+            RMDir "$INSTDIR"
+          ${EndIf}
+          DetailPrint "$(webview2AbortError)"
+          Abort "$(webview2AbortError)"
+        ${EndIf}
+        DetailPrint "$(installingWebview2)"
+        ClearErrors
+        ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1
+        StrCpy $R2 "0"
+        ${If} ${Errors}
+          StrCpy $R2 "1"
+        ${EndIf}
+        Delete "$6"
+        ${If} $R2 == "0"
+        ${AndIf} $1 = 0
+          DetailPrint "$(webview2InstallSuccess)"
+        ${Else}
+          ${If} $R6 == "1"
+            RMDir "$INSTDIR"
+          ${EndIf}
+          DetailPrint "$(webview2InstallError)"
+          Abort "$(webview2AbortError)"
+        ${EndIf}
+      webview2_done:
+    ${EndIf}
+  ${Else}
+    !if "${MINIMUMWEBVIEW2VERSION}" != ""
+      ${VersionCompare} "${MINIMUMWEBVIEW2VERSION}" "$4" $R0
+      ${If} $R0 = 1
+        update_webview:
+          DetailPrint "$(installingWebview2)"
+          ${If} ${RunningX64}
+            ReadRegStr $R1 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate" "path"
+          ${Else}
+            ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\EdgeUpdate" "path"
+          ${EndIf}
+          ${If} $R1 == ""
+          ${AndIf} $InstallMode != "AllUsers"
+          ${AndIf} $InstallerElevated = 0
+            ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate" "path"
+          ${EndIf}
+          ${If} $R1 != ""
+            ${If} $InstallMode == "AllUsers"
+            ${OrIf} $InstallerElevated <> 0
+              Push $R1
+              Push "0"
+              Push "1"
+              Call CheckAdminTarget
+              Pop $R0
+              ${If} $R0 != "1"
+                Abort "$(webview2AbortError)"
+              ${EndIf}
+            ${EndIf}
+            Push $R1
+            Call VerifyMicrosoftAuthenticode
+            Pop $R0
+            ${If} $R0 != "1"
+              Abort "$(webview2AbortError)"
+            ${EndIf}
+            ClearErrors
+            ExecWait `"$R1" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $1
+            ${IfNot} ${Errors}
+            ${AndIf} $1 = 0
+              DetailPrint "$(webview2InstallSuccess)"
+            ${Else}
+              ${If} ${Silent}
+                DetailPrint "$(webview2InstallError)"
+                Abort "$(webview2AbortError)"
+              ${Else}
+                MessageBox MB_ICONEXCLAMATION|MB_ABORTRETRYIGNORE "$(webview2InstallError)" IDIGNORE ignore IDRETRY update_webview
+                Quit
+                ignore:
+              ${EndIf}
+            ${EndIf}
+          ${EndIf}
+      ${EndIf}
+    !endif
+  ${EndIf}
+SectionEnd
+
 Section Install
   ; Defense in depth: require confirmed non-elevation for any CurrentUser install/update.
   ${If} $InstallMode != "AllUsers"
@@ -2696,140 +2974,6 @@ Section Install
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
     SetAutoClose true
-  ${EndIf}
-SectionEnd
-
-Section WebView2
-  ; Run AFTER Section Install has validated and created $INSTDIR. Elevated AllUsers
-  ; installs stage the bootstrapper inside verified admin-controlled $INSTDIR (never
-  ; user-writable $TEMP), verify Microsoft's Authenticode signature, launch it by
-  ; quoted absolute path, and delete the staged installer immediately afterwards.
-  ${If} ${RunningX64}
-    ReadRegStr $4 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
-  ${Else}
-    ReadRegStr $4 HKLM "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
-  ${EndIf}
-  ${If} $4 == ""
-  ${AndIf} $InstallMode != "AllUsers"
-  ${AndIf} $InstallerElevated = 0
-    ReadRegStr $4 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\${WEBVIEW2APPGUID}" "pv"
-  ${EndIf}
-
-  ${If} $4 == ""
-    ; Skip if updating
-    ${If} $UpdateMode <> 1
-      ${If} $InstallMode == "AllUsers"
-      ${OrIf} $InstallerElevated <> 0
-        Push $INSTDIR
-        Call IsAdminControlledDir
-        Pop $R0
-        ${If} $R0 != "1"
-          !insertmacro FailWith "$(adminUpdateDirWritable)"
-        ${EndIf}
-        StrCpy $R5 "$INSTDIR"
-      ${Else}
-        StrCpy $R5 "$TEMP"
-      ${EndIf}
-
-      !if "${INSTALLWEBVIEW2MODE}" == "downloadBootstrapper"
-        StrCpy $6 "$R5\MicrosoftEdgeWebview2Setup.exe"
-        Delete "$6"
-        DetailPrint "$(webview2Downloading)"
-        NSISdl::download "https://go.microsoft.com/fwlink/p/?LinkId=2124703" "$6"
-        Pop $0
-        ${If} $0 == "success"
-          DetailPrint "$(webview2DownloadSuccess)"
-        ${Else}
-          Delete "$6"
-          DetailPrint "$(webview2DownloadError)"
-          Abort "$(webview2AbortError)"
-        ${EndIf}
-        Goto install_webview2
-      !endif
-
-      !if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
-        StrCpy $6 "$R5\MicrosoftEdgeWebview2Setup.exe"
-        Delete "$6"
-        File "/oname=$6" "${WEBVIEW2BOOTSTRAPPERPATH}"
-        DetailPrint "$(installingWebview2)"
-        Goto install_webview2
-      !endif
-
-      !if "${INSTALLWEBVIEW2MODE}" == "offlineInstaller"
-        StrCpy $6 "$R5\MicrosoftEdgeWebView2RuntimeInstaller.exe"
-        Delete "$6"
-        File "/oname=$6" "${WEBVIEW2INSTALLERPATH}"
-        DetailPrint "$(installingWebview2)"
-        Goto install_webview2
-      !endif
-
-      Goto webview2_done
-
-      install_webview2:
-        Push $6
-        Call VerifyMicrosoftAuthenticode
-        Pop $R0
-        ${If} $R0 != "1"
-          Delete "$6"
-          DetailPrint "$(webview2AbortError)"
-          Abort "$(webview2AbortError)"
-        ${EndIf}
-        DetailPrint "$(installingWebview2)"
-        ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1
-        Delete "$6"
-        ${If} $1 = 0
-          DetailPrint "$(webview2InstallSuccess)"
-        ${Else}
-          DetailPrint "$(webview2InstallError)"
-          Abort "$(webview2AbortError)"
-        ${EndIf}
-      webview2_done:
-    ${EndIf}
-  ${Else}
-    !if "${MINIMUMWEBVIEW2VERSION}" != ""
-      ${VersionCompare} "${MINIMUMWEBVIEW2VERSION}" "$4" $R0
-      ${If} $R0 = 1
-        update_webview:
-          DetailPrint "$(installingWebview2)"
-          ${If} ${RunningX64}
-            ReadRegStr $R1 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate" "path"
-          ${Else}
-            ReadRegStr $R1 HKLM "SOFTWARE\Microsoft\EdgeUpdate" "path"
-          ${EndIf}
-          ${If} $R1 == ""
-          ${AndIf} $InstallMode != "AllUsers"
-          ${AndIf} $InstallerElevated = 0
-            ReadRegStr $R1 HKCU "SOFTWARE\Microsoft\EdgeUpdate" "path"
-          ${EndIf}
-          ${If} $R1 != ""
-            ${If} $InstallMode == "AllUsers"
-            ${OrIf} $InstallerElevated <> 0
-              Push $R1
-              Push "0"
-              Push "1"
-              Call CheckAdminTarget
-              Pop $R0
-              ${If} $R0 != "1"
-                Abort "$(webview2AbortError)"
-              ${EndIf}
-            ${EndIf}
-            Push $R1
-            Call VerifyMicrosoftAuthenticode
-            Pop $R0
-            ${If} $R0 != "1"
-              Abort "$(webview2AbortError)"
-            ${EndIf}
-            ExecWait `"$R1" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $1
-            ${If} $1 = 0
-              DetailPrint "$(webview2InstallSuccess)"
-            ${Else}
-              MessageBox MB_ICONEXCLAMATION|MB_ABORTRETRYIGNORE "$(webview2InstallError)" IDIGNORE ignore IDRETRY update_webview
-              Quit
-              ignore:
-            ${EndIf}
-          ${EndIf}
-      ${EndIf}
-    !endif
   ${EndIf}
 SectionEnd
 
@@ -3240,24 +3384,38 @@ Section Uninstall
 
     RMDir "$INSTDIR"
     ${If} $UninstallSelfLocked = 1
-      ${IfNot} ${Silent}
-        ; Running in place (`_?=`): rename the locked running image to a unique protected
-        ; sibling before scheduling reboot deletion so a reinstall before reboot cannot lose
-        ; its new uninstall.exe. If renaming fails, fail closed before registry removal.
-        System::Call 'kernel32::GetCurrentProcessId() i .r0'
-        System::Call 'kernel32::GetTickCount() i .r1'
-        StrCpy $2 "$INSTDIR\uninstall.exe"
-        StrCpy $3 "$INSTDIR\.uninstall-old-$0-$1.exe"
-        System::Call 'kernel32::MoveFileExW(w r2, w r3, i 0) i .r4'
+      ; Running in place (`_?=`): rename the locked running image to a unique protected
+      ; sibling and confirm Win32 deferred deletion (MOVEFILE_DELAY_UNTIL_REBOOT = 4)
+      ; before clearing registration. If queueing fails after the rename, restore
+      ; uninstall.exe and abort so registration and the retry entry point stay intact.
+      System::Call 'kernel32::GetCurrentProcessId() i .r0'
+      System::Call 'kernel32::GetTickCount() i .r1'
+      StrCpy $2 "$INSTDIR\uninstall.exe"
+      StrCpy $3 "$INSTDIR\.uninstall-old-$0-$1.exe"
+      System::Call 'kernel32::MoveFileExW(w r2, w r3, i 0) i .r4'
+      ${If} $4 <> 0
+        System::Call 'kernel32::MoveFileExW(w r3, p 0, i 4) i .r4'
         ${If} $4 <> 0
-          Delete /REBOOTOK "$3"
-          RMDir /REBOOTOK "$INSTDIR"
+          System::Call 'kernel32::MoveFileExW(w "$INSTDIR", p 0, i 4) i .r5'
+          ${IfNot} ${Silent}
+            SetRebootFlag true
+          ${EndIf}
         ${Else}
+          System::Call 'kernel32::MoveFileExW(w r3, w r2, i 0) i .r5'
           DetailPrint "$(uninstallFilesIncomplete)"
           SetErrorLevel 2
-          MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
+          ${IfNot} ${Silent}
+            MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
+          ${EndIf}
           Abort
         ${EndIf}
+      ${Else}
+        DetailPrint "$(uninstallFilesIncomplete)"
+        SetErrorLevel 2
+        ${IfNot} ${Silent}
+          MessageBox MB_OK|MB_ICONSTOP "$(uninstallFilesIncomplete)" /SD IDOK
+        ${EndIf}
+        Abort
       ${EndIf}
     ${EndIf}
   ${Else}
