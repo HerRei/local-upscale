@@ -749,6 +749,12 @@ fn extract_pax_size(pax_bytes: &[u8]) -> io::Result<Option<u64>> {
             let key = &body[..eq];
             let val = &body[eq + 1..];
             if key == b"size" {
+                if found.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Duplicate PAX size record",
+                    ));
+                }
                 let text = std::str::from_utf8(val).map_err(|_| {
                     io::Error::new(io::ErrorKind::InvalidData, "Invalid PAX size value")
                 })?;
@@ -778,7 +784,7 @@ fn parse_tar_size(field: &[u8]) -> io::Result<u64> {
         let mut value = u64::from(field[0] & 0x3f);
         for &byte in &field[1..] {
             value = value
-                .checked_shl(8)
+                .checked_mul(256)
                 .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Tar size overflow"))?
                 | u64::from(byte);
         }

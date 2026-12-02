@@ -1227,6 +1227,22 @@ fn inspect_app_archive_hashes_full_stream_and_enforces_header_and_compressed_lim
         g_err.to_string().contains("Global PAX"),
         "expected global PAX rejection, got: {g_err}"
     );
+
+    // Base-256 tar size exceeding u64 must return overflow (never silently truncate via shl).
+    let mut overflow_field = [0u8; 12];
+    overflow_field[0] = 0x80;
+    overflow_field[3] = 0x01; // bit 64+ once shifted across remaining 8 bytes
+    assert!(parse_tar_field_u64(&overflow_field).is_err());
+
+    // GNU tar (`"ustar  \0"`) timestamp bytes at 345.. must NOT be treated as a USTAR prefix.
+    let mut gnu_hdr = [0u8; 512];
+    gnu_hdr[0..19].copy_from_slice(b"LocalSR.app/a.txt\0\0");
+    gnu_hdr[257..265].copy_from_slice(b"ustar  \0");
+    gnu_hdr[345..356].copy_from_slice(b"14700000000");
+    assert_eq!(tar_header_path(&gnu_hdr).unwrap(), "LocalSR.app/a.txt");
+
+    // Duplicate local PAX `size` record must be rejected.
+    assert!(parse_pax_records(b"11 size=10\n11 size=20\n", false).is_err());
 }
 
 #[cfg(target_os = "macos")]

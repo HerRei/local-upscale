@@ -963,7 +963,7 @@ fn parse_tar_field_u64(field: &[u8]) -> AppResult<u64> {
         let mut value = u64::from(field[0] & 0x3f);
         for &byte in &field[1..] {
             value = value
-                .checked_shl(8)
+                .checked_mul(256)
                 .ok_or_else(|| invalid("Tar numeric field overflow"))?
                 | u64::from(byte);
         }
@@ -1005,7 +1005,9 @@ fn tar_cstr(field: &[u8]) -> AppResult<String> {
 
 fn tar_header_path(block: &[u8; 512]) -> AppResult<String> {
     let name = tar_cstr(&block[0..100])?;
-    if &block[257..262] == b"ustar" {
+    // Only true POSIX USTAR (`"ustar\0"` + `"00"`) uses bytes 345..500 as a path prefix;
+    // GNU tar (`"ustar  \0"`) stores timestamps in that region.
+    if &block[257..263] == b"ustar\0" && &block[263..265] == b"00" {
         let prefix = tar_cstr(&block[345..500])?;
         if !prefix.is_empty() {
             return Ok(format!("{prefix}/{name}"));
@@ -1081,6 +1083,9 @@ fn parse_pax_records(data: &[u8], is_global: bool) -> AppResult<PaxOverrides> {
                     "Global PAX size overrides are not allowed in app archive",
                 ));
             }
+            if out.size.is_some() {
+                return Err(invalid("Duplicate PAX size record in app archive"));
+            }
             let text = std::str::from_utf8(val)
                 .map_err(|_| invalid("Invalid PAX size value in app archive"))?;
             let parsed: u64 = text
@@ -1092,6 +1097,9 @@ fn parse_pax_records(data: &[u8], is_global: bool) -> AppResult<PaxOverrides> {
                 return Err(invalid(
                     "Global PAX path overrides are not allowed in app archive",
                 ));
+            }
+            if out.path.is_some() {
+                return Err(invalid("Duplicate PAX path record in app archive"));
             }
             if val.len() > MAX_ARCHIVE_PATH_BYTES {
                 return Err(invalid("App archive entry path exceeds maximum length"));
@@ -1106,6 +1114,9 @@ fn parse_pax_records(data: &[u8], is_global: bool) -> AppResult<PaxOverrides> {
                 return Err(invalid(
                     "Global PAX linkpath overrides are not allowed in app archive",
                 ));
+            }
+            if out.linkpath.is_some() {
+                return Err(invalid("Duplicate PAX linkpath record in app archive"));
             }
             if val.len() > MAX_ARCHIVE_PATH_BYTES {
                 return Err(invalid("App archive symlink target exceeds maximum length"));
