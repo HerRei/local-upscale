@@ -386,9 +386,7 @@ describe('step detectors in the plan and pending downloads', () => {
 
     const facesSettings: UiSettings = {
       ...textSettings,
-      step_stages: [
-        { step: 'faces', model_id: 'localsr_faces_x1', params: { strength: 0.7 } },
-      ],
+      step_stages: [{ step: 'faces', model_id: 'localsr_faces_x1', params: { strength: 0.7 } }],
     };
     const facesInstalledModelPlan = resolvePlan(base, facesSettings, {
       usingTemporalVideo: false,

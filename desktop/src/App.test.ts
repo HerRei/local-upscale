@@ -17501,7 +17501,9 @@ describe('Finish list: Text', () => {
     const start = await screen.findByRole('button', { name: 'Download 5 MB, then upscale' });
     expect(start).toBeTruthy();
     await user.click(start);
-    await waitFor(() => expect(api.downloadModel).toHaveBeenCalledWith('ppocrv4_text_detector', false));
+    await waitFor(() =>
+      expect(api.downloadModel).toHaveBeenCalledWith('ppocrv4_text_detector', false),
+    );
   });
 });
 

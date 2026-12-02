@@ -415,9 +415,7 @@ def test_an_image_job_keeps_only_the_models_it_runs_next_cached(tmp_path, monkey
 
     server._run_job("pipeline-job", data)
     keep = [entry for entry in log if entry[0] == "engine.keep_only"]
-    expected = (
-        {str(tmp_path / "restore.pth")} if with_fix else {str(tmp_path / "upscale.pth")}
-    )
+    expected = {str(tmp_path / "restore.pth")} if with_fix else {str(tmp_path / "upscale.pth")}
     assert keep == [("engine.keep_only", frozenset(expected))]
     assert log.index(keep[0]) < next(i for i, entry in enumerate(log) if entry[0] == "process")
 

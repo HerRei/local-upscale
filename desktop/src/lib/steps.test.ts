@@ -87,15 +87,7 @@ describe('step registry', () => {
       (kind): kind is PlanStage['kind'] => kind !== null,
     );
     expect(new Set(planStages)).toEqual(
-      new Set([
-        'deblock',
-        'restore',
-        'upscale',
-        'video',
-        'edit',
-        'interpolate',
-        'audio_denoise',
-      ]),
+      new Set(['deblock', 'restore', 'upscale', 'video', 'edit', 'interpolate', 'audio_denoise']),
     );
   });
 

@@ -125,10 +125,7 @@ function makeCase(
   const installedIds = [...new Set(spec.installedIds ?? [])].sort();
   const installedSet = new Set(installedIds);
 
-  for (const model of [
-    ...snapshot.catalog.models,
-    ...(snapshot.catalog.step_downloads ?? []),
-  ]) {
+  for (const model of [...snapshot.catalog.models, ...(snapshot.catalog.step_downloads ?? [])]) {
     model.installed = installedSet.has(model.model_id);
   }
   for (const model of [

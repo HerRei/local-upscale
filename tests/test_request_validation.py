@@ -665,4 +665,3 @@ def test_requests_naming_removed_face_restore_step_are_refused(stage):
         )
     with pytest.raises(InvalidRequest, match="face_restore"):
         validate_patch_request(patch_request(stages=[stage]))
-

@@ -308,7 +308,9 @@ def parse_pipeline_stages(raw: object, *, media: str = "image") -> tuple[Pipelin
     _check_each_runs_once(stages, steps_list)
     if stages[primary_index].role not in {"", "primary"}:
         raise ValueError("The primary stage must have the primary role.")
-    for stage, step in zip(stages[primary_index + 1 :], steps_list[primary_index + 1 :], strict=True):
+    for stage, step in zip(
+        stages[primary_index + 1 :], steps_list[primary_index + 1 :], strict=True
+    ):
         if (
             _PHASE_INDEX[step.phase] <= _PRIMARY_PHASE
             or not is_step_stage(step)
