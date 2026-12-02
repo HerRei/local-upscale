@@ -560,6 +560,9 @@ pub struct UiSettings {
     pub video_codec: String,
     #[serde(default = "default_video_bit_depth")]
     pub video_bit_depth: u8,
+    /// Signal Film grain via AV1 film-grain synthesis parameters instead of pixel noise.
+    #[serde(default)]
+    pub video_av1_film_grain: bool,
     // Set once the old AV1 default has moved to "auto"; false in older files.
     #[serde(default)]
     pub automatic_video_format: bool,
@@ -877,6 +880,7 @@ impl Default for UiSettings {
             video_container: "mp4".into(),
             video_codec: default_video_codec(),
             video_bit_depth: default_video_bit_depth(),
+            video_av1_film_grain: false,
             automatic_video_format: true,
             external_ffmpeg_path: String::new(),
             video_hdr_mode: default_hdr_mode(),
@@ -1792,6 +1796,8 @@ pub struct StartBatchInput {
     pub video_codec: String,
     #[serde(default = "default_video_bit_depth")]
     pub video_bit_depth: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_av1_film_grain: bool,
     #[serde(default)]
     pub external_ffmpeg_path: String,
     #[serde(default = "default_hdr_mode")]

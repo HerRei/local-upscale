@@ -537,6 +537,8 @@ export interface UiSettings {
   video_codec: VideoCodec;
   /** SDR video bit depth; 10 needs HEVC, AV1, VP9, FFV1 or ProRes 422 HQ. */
   video_bit_depth?: 8 | 10;
+  /** Signal Film grain via AV1 film-grain synthesis parameters instead of pixel noise. */
+  video_av1_film_grain?: boolean;
   /** Set once the old AV1 default moved to 'auto'; kept so it is not repeated. */
   automatic_video_format?: boolean;
   external_ffmpeg_path: string;
@@ -1115,6 +1117,7 @@ export interface StartBatchInput {
   video_container: string;
   video_codec: string;
   video_bit_depth?: number;
+  video_av1_film_grain?: boolean;
   external_ffmpeg_path: string;
   video_crf: number;
   enable_live_preview: boolean;

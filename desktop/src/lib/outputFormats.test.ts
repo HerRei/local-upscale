@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import { demoSnapshot } from './demo';
 import {
+  AV1_FILM_GRAIN_FEATURE,
+  av1ExportSelected,
+  av1FilmGrainOffered,
   bitDepthState,
   colourOutputChoices,
   colourOutputValue,
@@ -630,5 +633,61 @@ describe('SDR to HDR', () => {
     expect(sdrOnlyFormat('auto', 'mp4')).toBe(false);
     // The container alone: the option Image sequence.
     expect(sdrOnlyFormat(undefined, 'sequence')).toBe(true);
+  });
+});
+
+describe('AV1 film-grain synthesis option', () => {
+  const settings = (overrides: Partial<UiSettings> = {}): UiSettings => ({
+    ...demoSnapshot().settings,
+    task: 'video',
+    video_container: 'mp4',
+    video_codec: 'av1',
+    step_stages: [{ step: 'grain', params: { strength: 25, size: 1, colour: false } }],
+    ...overrides,
+  });
+  const grainCtx = (
+    overrides: Partial<Parameters<typeof av1FilmGrainOffered>[1]> = {},
+  ): Parameters<typeof av1FilmGrainOffered>[1] => ({
+    capabilities: mac,
+    features: [AV1_FILM_GRAIN_FEATURE],
+    usingTemporalVideo: false,
+    preservingHdr: false,
+    ...overrides,
+  });
+
+  it('recognises when video output resolves to AV1', () => {
+    expect(av1ExportSelected(settings({ video_codec: 'av1' }), mac)).toBe(true);
+    expect(av1ExportSelected(settings({ video_codec: 'auto' }), mac)).toBe(false);
+    expect(av1ExportSelected(settings({ video_codec: 'auto' }), linuxWithFfmpeg)).toBe(true);
+    expect(av1ExportSelected(settings({ video_codec: 'auto', video_container: 'mkv' }), mac)).toBe(
+      true,
+    );
+    expect(
+      av1ExportSelected(
+        settings({
+          video_codec: 'auto',
+          step_stages: [{ step: 'sdr_to_hdr', params: { format: 'pq', strength: 0.5 } }],
+        }),
+        mac,
+      ),
+    ).toBe(true);
+    expect(av1ExportSelected(settings({ video_codec: 'vp9' }), mac)).toBe(false);
+    expect(av1ExportSelected(settings({ video_container: 'mov', video_codec: 'hevc' }), mac)).toBe(
+      false,
+    );
+  });
+
+  it('is offered only behind the Film grain step for AV1 frame-by-frame SDR/tone-mapped output', () => {
+    expect(AV1_FILM_GRAIN_FEATURE).toBe('video_av1_film_grain');
+    expect(av1FilmGrainOffered(settings(), grainCtx())).toBe(true);
+    expect(av1FilmGrainOffered(settings({ task: 'upscale' }), grainCtx())).toBe(false);
+    expect(av1FilmGrainOffered(settings({ step_stages: [] }), grainCtx())).toBe(false);
+    expect(av1FilmGrainOffered(settings({ video_codec: 'vp9' }), grainCtx())).toBe(false);
+    expect(av1FilmGrainOffered(settings(), grainCtx({ usingTemporalVideo: true }))).toBe(false);
+    expect(av1FilmGrainOffered(settings(), grainCtx({ preservingHdr: true }))).toBe(false);
+    expect(av1FilmGrainOffered(settings(), grainCtx({ features: [] }))).toBe(false);
+    expect(
+      av1FilmGrainOffered(settings({ video_av1_film_grain: true }), grainCtx({ features: [] })),
+    ).toBe(true);
   });
 });

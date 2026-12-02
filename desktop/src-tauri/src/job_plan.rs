@@ -1062,6 +1062,10 @@ pub fn build_start_input(
             .collect();
     let output_format = output_format_keeping_alpha(steps, &step_stages, &settings.output_format);
 
+    let av1_film_grain = settings.task == "video"
+        && !using_temporal_video
+        && settings.video_av1_film_grain
+        && step_stages.iter().any(|stage| stage.step == "grain");
     StartBatchInput {
         name_by_model: false,
         ui: Some(ResultUi {
@@ -1125,6 +1129,7 @@ pub fn build_start_input(
             settings.video_codec.clone()
         },
         video_bit_depth: settings.video_bit_depth,
+        video_av1_film_grain: av1_film_grain,
         external_ffmpeg_path: settings.external_ffmpeg_path.clone(),
         video_hdr_mode: if using_temporal_video || settings.video_hdr_mode.is_empty() {
             "tone_map".into()

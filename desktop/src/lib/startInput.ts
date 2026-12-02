@@ -133,6 +133,12 @@ export function buildStartInput(
     deflicker_window: settings.deflicker_window,
     video_container: settings.video_container,
     video_codec: settings.video_codec ?? 'auto',
+    ...(settings.task === 'video' &&
+    !usingTemporalVideo &&
+    Boolean(settings.video_av1_film_grain) &&
+    stepStages.some((stage) => stage.step === 'grain')
+      ? { video_av1_film_grain: true }
+      : {}),
     external_ffmpeg_path: settings.external_ffmpeg_path ?? '',
     video_hdr_mode: usingTemporalVideo ? 'tone_map' : (settings.video_hdr_mode ?? 'tone_map'),
     video_target_resolution: settings.video_target_resolution ?? 0,

@@ -226,6 +226,59 @@ export function codecPatch(codec: VideoCodec, bitDepth: 8 | 10 = 8): Partial<UiS
 /** The engine lists 10-bit SDR export (`server.py`; the host names it for the window, H3). */
 export const HIGH_DEPTH_FEATURE = 'video_high_depth_sdr';
 
+/** The engine lists SVT-AV1 film-grain synthesis (`server.py`). */
+export const AV1_FILM_GRAIN_FEATURE = 'video_av1_film_grain';
+
+/** Whether the chosen video output resolves to AV1 (explicitly or via Automatic). */
+export function av1ExportSelected(
+  settings: Pick<UiSettings, 'video_codec' | 'video_container' | 'video_hdr_mode' | 'step_stages'>,
+  capabilities?: CapabilityInfo | null,
+): boolean {
+  const container = settings.video_container ?? 'mp4';
+  if (container === 'mov' || container === 'sequence') return false;
+  const codec = settings.video_codec ?? 'auto';
+  if (codec === 'av1') return true;
+  if (codec !== 'auto') return false;
+  const system = capabilities?.media?.system_codecs;
+  const hasSdrToHdr = (settings.step_stages ?? []).some((stage) => stage.step === 'sdr_to_hdr');
+  const automaticHardware =
+    Boolean(system?.containers?.includes('mp4') && system.encode?.includes('hevc')) &&
+    container === 'mp4' &&
+    settings.video_hdr_mode !== 'preserve' &&
+    !hasSdrToHdr;
+  return !automaticHardware;
+}
+
+export interface Av1FilmGrainContext {
+  capabilities?: CapabilityInfo | null;
+  features: readonly string[];
+  usingTemporalVideo: boolean;
+  preservingHdr: boolean;
+}
+
+/** AV1 film-grain synthesis is offered when Film grain is ticked and output is AV1. */
+export function av1FilmGrainOffered(
+  settings: Pick<
+    UiSettings,
+    | 'task'
+    | 'video_codec'
+    | 'video_container'
+    | 'video_hdr_mode'
+    | 'step_stages'
+    | 'video_av1_film_grain'
+  >,
+  context: Av1FilmGrainContext,
+): boolean {
+  return (
+    settings.task === 'video' &&
+    !context.usingTemporalVideo &&
+    !context.preservingHdr &&
+    (settings.step_stages ?? []).some((stage) => stage.step === 'grain') &&
+    av1ExportSelected(settings, context.capabilities) &&
+    (context.features.includes(AV1_FILM_GRAIN_FEATURE) || Boolean(settings.video_av1_film_grain))
+  );
+}
+
 /** The things that work on 8-bit pictures and so cannot be on with 10-bit output. */
 export function highDepthBlocks(
   settings: Pick<UiSettings, 'deflicker' | 'video_interpolation' | 'fix_stages'>,

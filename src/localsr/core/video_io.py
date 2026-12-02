@@ -1281,6 +1281,7 @@ def _encode_video(
     hdr_metadata: HdrMetadata | None = None,
     video_bit_depth: int = 8,
     ffv1_pixel_format: str | None = None,
+    av1_film_grain: int = 0,
 ) -> str:
     """Encode H×W×3 RGB frames into a video file or sequence.
 
@@ -1364,6 +1365,7 @@ def _encode_video(
         fast=fast,
         video_bit_depth=video_bit_depth,
         ffv1_pixel_format=ffv1_pixel_format,
+        av1_film_grain=av1_film_grain if video_codec == "av1" else 0,
     )
     require_bundled_encoder(spec)
     pixel_format = spec.pixel_format

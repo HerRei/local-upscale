@@ -206,6 +206,7 @@ class VideoJobRequest:
     neural_engine: bool = True
     stages: list[dict[str, object]] | None = None
     video_bit_depth: int = 8
+    av1_film_grain: bool = False
     image_sequence: bool = False
     sequence_fps: float | None = None
 

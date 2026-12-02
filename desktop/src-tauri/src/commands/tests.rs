@@ -1015,6 +1015,7 @@ fn input(task: &str) -> StartBatchInput {
         video_container: "mp4".into(),
         video_codec: "av1".into(),
         video_bit_depth: 8,
+        video_av1_film_grain: false,
         external_ffmpeg_path: String::new(),
         video_hdr_mode: "tone_map".into(),
         video_target_resolution: 0,
@@ -10762,6 +10763,66 @@ fn a_completed_sequence_folder_can_be_reimported_as_video() {
         worker::media_probe_request(&state, path)["data"]["image_sequence"],
         true
     );
+}
+
+#[test]
+fn av1_film_grain_defaults_off_and_forwards_only_when_grain_step_is_active() {
+    assert!(!UiSettings::default().video_av1_film_grain);
+    let mut older: serde_json::Value = serde_json::to_value(UiSettings::default()).unwrap();
+    older
+        .as_object_mut()
+        .unwrap()
+        .remove("video_av1_film_grain");
+    let parsed: UiSettings = serde_json::from_value(older).unwrap();
+    assert!(!parsed.video_av1_film_grain);
+
+    let directory = tempfile::tempdir().unwrap();
+    let media = video_media();
+    let selection = ModelSelection::Image {
+        approved_checkpoint_sha256: None,
+        model_id: "model".into(),
+        path: "/models/upscaler.safetensors".into(),
+        preprocess: Vec::new(),
+        step_models: Vec::new(),
+        native_scale: 4,
+        skip_upscale: false,
+        interpolation: None,
+        audio_denoise: None,
+    };
+    let mut options = input("video");
+    options.video_codec = "av1".into();
+    options.video_av1_film_grain = true;
+    let output = directory.path().join("out.mp4");
+
+    // Without the grain step, av1_film_grain is omitted from the worker request.
+    let without_grain = build_job_message(
+        "no-grain",
+        &media,
+        &output,
+        directory.path(),
+        &options,
+        &selection,
+    )
+    .unwrap();
+    assert!(without_grain["data"].get("av1_film_grain").is_none());
+
+    // With the grain step ticked, av1_film_grain is forwarded as true.
+    options.step_stages = vec![StepStageSelection {
+        step: "grain".into(),
+        params: serde_json::json!({"strength": 25}).as_object().cloned(),
+        mask_path: None,
+        model_id: None,
+    }];
+    let with_grain = build_job_message(
+        "with-grain",
+        &media,
+        &output,
+        directory.path(),
+        &options,
+        &selection,
+    )
+    .unwrap();
+    assert_eq!(with_grain["data"]["av1_film_grain"], true);
 }
 
 mod video_section {

@@ -274,8 +274,14 @@ pattern that stays put would stay at full strength). The grain is compressed wit
 CRF 18 in SVT-AV1 a strength of 15 made the file twice and 30 four times the size of the
 same clip without grain, and most of it survives (measured standard deviation left: 100 to
 120 % of what was added, the clean encode's own coding error included). A size of 3 costs less
-(2.6 times the size instead of 4 at strength 30), and AV1's film-grain synthesis, which stores
-a grain description instead of grain, adds about 1 %: see `Notes/070-work/vtemp`.
+(2.6 times the size instead of 4 at strength 30). When **AV1 film-grain synthesis** is ticked
+for an AV1 export, SVT-AV1 models and denoises the grain (`film-grain` and
+`film-grain-denoise=1`) and stores synthesis parameters in the sequence header for the player
+to render. On four test clips (720×480 and 1080p) at CRF 18 and strength 25, synthesis still
+wrote 1.26–1.86 times the grain-free size, while saving 31–71 % compared with baked grain
+(36–86 % at strength 40); at strength 10 or CRF 24, savings shrank or reversed (up to 14 %
+larger on a dark clip at CRF 24, strength 10). Without the denoiser on ungrained frames,
+the parameter overhead alone was about 1 % (`Notes/070-work/vtemp`).
 
 ### De-flicker
 

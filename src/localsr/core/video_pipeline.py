@@ -30,9 +30,9 @@ from .face_compositing import blend_tile_outputs, classify_tile
 from .face_detection import FaceMask, detect_faces, face_mask_for_tile_core
 from .frame_interpolation import ORDERS, InterpolationTarget
 from .inference import InferenceEngine
-from .media_codecs import EXTERNAL_OUTPUT_CODECS, validate_output
+from .media_codecs import EXTERNAL_OUTPUT_CODECS, av1_film_grain_level, validate_output
 from .sdr_to_hdr import SdrToHdr
-from .steps import STEPS_BY_ID
+from .steps import STEPS_BY_ID, resolved_step_params
 from .tiling import generate_tiles
 from .video_chain import VideoChainContext, build_video_stages, run_video_chain
 from .video_chain import rgb_to_tensor as rgb_to_tensor
@@ -239,6 +239,7 @@ class VideoJobConfig:
     # The SDR to HDR step's parameters (``format``, ``strength``), when the job has it.
     sdr_to_hdr: dict[str, Any] | None = None
     video_bit_depth: int = 8
+    av1_film_grain: bool = False
     image_sequence: bool = False
     sequence_fps: float | None = None
 
@@ -750,6 +751,19 @@ def _sdr_to_hdr_converter(config: VideoJobConfig, probe, engine) -> SdrToHdr | N
     )
 
 
+def _av1_film_grain_level(config: VideoJobConfig) -> int:
+    if not config.av1_film_grain or config.video_codec != "av1":
+        return 0
+    grain_stage = next(
+        (stage for stage in config.postprocess_stages if stage.step_id == "grain"),
+        None,
+    )
+    if grain_stage is None:
+        return 0
+    params = resolved_step_params("grain", grain_stage.params)
+    return av1_film_grain_level(int(params["strength"]))
+
+
 def _video_has_colour(config: "VideoJobConfig", sample_frames: int = 3) -> bool:
     """True when the first frames carry real colour (the photo colour check, per frame)."""
     import cv2
@@ -1001,6 +1015,7 @@ def _run_video_frames(
             container_format=config.container,
             video_codec=config.video_codec,
             video_bit_depth=config.video_bit_depth,
+            av1_film_grain=_av1_film_grain_level(config),
             automatic_codec=config.automatic_codec,
             note_callback=getattr(engine, "add_note", None),
             crf=config.crf,

@@ -880,3 +880,41 @@ describe('HDR colour output and audio cleanup', () => {
     expect(screen.getByText('This video has no audio track.')).toBeTruthy();
   });
 });
+
+describe('AV1 film-grain synthesis option in OutputSheet', () => {
+  it('stays hidden until Film grain is ticked and output is AV1, defaults off, and updates settings', async () => {
+    renderSheet({ task: 'video', video_codec: 'av1' }, mac, {
+      features: ['video_av1_film_grain'],
+    });
+    expect(screen.queryByRole('checkbox', { name: 'AV1 film-grain synthesis' })).toBeNull();
+
+    cleanup();
+    renderSheet(
+      {
+        task: 'video',
+        video_codec: 'vp9',
+        step_stages: [{ step: 'grain', params: { strength: 25, size: 1, colour: false } }],
+      },
+      mac,
+      { features: ['video_av1_film_grain'] },
+    );
+    expect(screen.queryByRole('checkbox', { name: 'AV1 film-grain synthesis' })).toBeNull();
+
+    cleanup();
+    const update = renderSheet(
+      {
+        task: 'video',
+        video_codec: 'av1',
+        step_stages: [{ step: 'grain', params: { strength: 25, size: 1, colour: false } }],
+      },
+      mac,
+      { features: ['video_av1_film_grain'] },
+    );
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'AV1 film-grain synthesis',
+    }) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+    await fireEvent.click(checkbox);
+    expect(update).toHaveBeenCalledWith({ video_av1_film_grain: true });
+  });
+});
