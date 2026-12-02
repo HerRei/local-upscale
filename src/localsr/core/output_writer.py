@@ -83,22 +83,69 @@ class OutputWriter:
         shape: tuple[int, int, int],
         dtype=None,
         temporary_directory: str | os.PathLike | None = None,
+        *,
+        expected_dir_identity: dict[str, int] | None = None,
     ):
         """
         shape is (C, H, W).
-        Creates a temporary memmap.
+        Creates a temporary memmap. When ``expected_dir_identity`` is provided, verifies the
+        scratch directory handle before creating the backing file exclusively relative to that
+        handle and maps the already-open file descriptor directly without reopening by pathname.
         """
         import numpy as np
 
         self.shape = shape
         self.dtype = np.uint8 if dtype is None else dtype
         self.mmap = None
+        self._dir: Path | None = None
+        self._dir_identity = expected_dir_identity
+        self._file_identity: dict[str, int] | None = None
+        self._handle = None
 
         work_directory = (
             Path(temporary_directory)
             if temporary_directory is not None
             else default_work_directory()
         )
+        if expected_dir_identity is not None and temporary_directory is not None:
+            from localsr.core.output_publish import (
+                delete_open_verified_file,
+                file_identity_of_open_file,
+                open_owned_temporary_verified,
+            )
+
+            tmp_path, handle = open_owned_temporary_verified(
+                work_directory,
+                "output",
+                expected_dir_identity=expected_dir_identity,
+                mode="w+b",
+            )
+            self._dir = work_directory
+            self._handle = handle
+            self._file_identity = file_identity_of_open_file(handle)
+            self.temp_path = str(tmp_path)
+            try:
+                self.mmap = np.memmap(
+                    handle,
+                    dtype=self.dtype,
+                    mode="w+",
+                    shape=self.shape,
+                )
+            except BaseException:
+                self._handle = None
+                try:
+                    delete_open_verified_file(
+                        work_directory,
+                        tmp_path.name,
+                        handle,
+                        expected_dir_identity=expected_dir_identity,
+                        expected_file_identity=self._file_identity,
+                    )
+                except OSError:
+                    pass
+                raise
+            return
+
         work_directory.mkdir(parents=True, exist_ok=True)
         fd, self.temp_path = tempfile.mkstemp(
             prefix="localsr-output-", suffix=".dat", dir=work_directory
@@ -156,6 +203,27 @@ class OutputWriter:
 
     def cleanup(self):
         self.close()
+        handle = self._handle
+        self._handle = None
+        if handle is not None and self._dir is not None and self.temp_path:
+            from localsr.core.output_publish import delete_open_verified_file
+
+            try:
+                delete_open_verified_file(
+                    self._dir,
+                    Path(self.temp_path).name,
+                    handle,
+                    expected_dir_identity=self._dir_identity,
+                    expected_file_identity=self._file_identity,
+                )
+            except OSError as error:
+                warnings.warn(
+                    f"Could not remove LocalSR temporary output {self.temp_path}: {error}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+            self.temp_path = ""
+            return
         if self.temp_path:
             try:
                 os.unlink(self.temp_path)

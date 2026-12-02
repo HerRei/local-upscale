@@ -160,6 +160,8 @@ export interface StartEditInput {
   media_id: string;
   /** The photos of a batch, edited one after another in this order; absent is `[media_id]`. */
   media_ids?: string[];
+  /** The launches whose own automatic start this is (`LaunchIntent.launch_id`). */
+  launch_ids?: string[];
   model_id: string;
   prompt: string;
   runtime_path: string;
@@ -1085,6 +1087,8 @@ export interface WorkerEnvelope {
 export interface StartBatchInput {
   ui?: ResultUi;
   media_ids: string[];
+  /** The launches whose own automatic start this is (`LaunchIntent.launch_id`). */
+  launch_ids?: string[];
   batch_mode: boolean;
   task: TaskKind;
   video_task?: 'upscale' | 'denoise';
@@ -1259,6 +1263,19 @@ export interface LaunchIntent {
   preset: 'quick' | 'best' | null;
   recipe: string | null;
   auto_start: boolean;
+  // Host-side only: where the results go and where the progress file is written.
+  result_file?: string | null;
+  output_dir?: string | null;
+  /** A request file without LocalSR's plugin token was opened: files await user consent. */
+  untrusted_run_file?: boolean;
+  /** Host-issued token for approving or dismissing an untrusted request file's candidates. */
+  untrusted_request_id?: string | null;
+  /** Names the launch whose own automatic start may use the folders it asked for. */
+  launch_id?: string | null;
+  /** The request came from a request file: its files go through the photos-only path. */
+  from_request_file?: boolean;
+  /** Why the host did not take a signed request (an output folder it refuses). */
+  refused?: string | null;
 }
 
 export interface IntegrationStatus {

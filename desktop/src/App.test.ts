@@ -105,7 +105,10 @@ const api = vi.hoisted(() => ({
   ),
   chooseCustomModel: vi.fn(async () => null),
   checkpointConsent: vi.fn(async (_path: string, _allow?: boolean) => false),
-  addMedia: vi.fn(async (_paths: string[], _replace: boolean): Promise<void> => undefined),
+  addMedia: vi.fn(async (_paths: string[], _replace: boolean): Promise<string[]> => []),
+  addRequestMedia: vi.fn(async (_paths: string[], _launchId?: string): Promise<string[]> => []),
+  approveUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<string[]> => []),
+  dismissUntrustedLaunchRequest: vi.fn(async (_requestId: string): Promise<void> => undefined),
   selectMedia: vi.fn(async (_id: string): Promise<void> => undefined),
   getStepStrokes: vi.fn(async (_id: string, _step: string): Promise<RepairStroke[]> => []),
   setStepStrokes: vi.fn(
@@ -1422,7 +1425,10 @@ beforeEach(() => {
   api.refreshSnapshot.mockReset();
   if (planFetch.defaultImpl) planFetch.mock.mockImplementation(planFetch.defaultImpl);
   api.isTauri.mockReturnValue(true);
-  api.addMedia.mockResolvedValue(undefined);
+  api.addMedia.mockResolvedValue([]);
+  api.addRequestMedia.mockReset().mockResolvedValue([]);
+  api.approveUntrustedLaunchRequest.mockReset().mockResolvedValue([]);
+  api.dismissUntrustedLaunchRequest.mockReset().mockResolvedValue(undefined);
   api.selectMedia.mockResolvedValue(undefined);
   api.saveSettings.mockResolvedValue(undefined);
   api.checkpointConsent.mockReset().mockResolvedValue(false);
@@ -2700,6 +2706,106 @@ describe('LocalSR desktop interface', () => {
       await user.click(menuRow(name));
       await waitFor(() => expect(screen.queryByRole('group', { name: 'Recipes' })).toBeNull());
     };
+
+    it('a plugin launch that runs an Edit recipe names its launch in the edit start', async () => {
+      const current = editHost([colourise()]);
+      api.bootstrap.mockResolvedValue(structuredClone(current));
+      api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+      api.addMedia.mockImplementation(async () => {
+        current.media.push(image('plugin-photo'));
+        return ['plugin-photo'];
+      });
+      api.selectMedia.mockImplementation(async (id: string) => {
+        current.media.forEach((item) => (item.selected = item.id === id));
+      });
+      api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+        current.settings = structuredClone(settings);
+      });
+      api.takeLaunchIntents
+        .mockResolvedValueOnce([
+          {
+            files: ['/tmp/plugin-photo.tif'],
+            preset: null,
+            recipe: 'Colourise prints',
+            auto_start: true,
+            launch_id: 'L-edit',
+          },
+        ])
+        .mockResolvedValueOnce([]);
+
+      render(App);
+
+      await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+      expect(api.startEdit).toHaveBeenCalledWith(
+        expect.objectContaining({ media_ids: ['plugin-photo'], launch_ids: ['L-edit'] }),
+      );
+    });
+
+    it('keeps each staged Edit recipe prompt isolated when two launches arrive back-to-back', async () => {
+      const firstRecipe = colourise();
+      const secondRecipe: Recipe = {
+        ...colourise(),
+        id: 'recipe-brighten',
+        name: 'Brighten daylight',
+        edit_prompt: 'Brighten shadows gently in warm daylight',
+      };
+      const current = editHost([firstRecipe, secondRecipe]);
+      api.bootstrap.mockResolvedValue(structuredClone(current));
+      api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+      api.addRequestMedia.mockImplementation(async (paths: string[]) =>
+        paths.map((path) => {
+          const id = path.split('/').at(-1)!.replace('.tif', '');
+          current.media.push(image(id));
+          return id;
+        }),
+      );
+      api.selectMedia.mockImplementation(async (id: string) => {
+        current.media.forEach((item) => (item.selected = item.id === id));
+      });
+      api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+        current.settings = structuredClone(settings);
+      });
+      api.takeLaunchIntents
+        .mockResolvedValueOnce([
+          {
+            files: ['/tmp/first.tif'],
+            preset: null,
+            recipe: 'Colourise prints',
+            auto_start: true,
+            from_request_file: true,
+            launch_id: 'L-edit-1',
+          },
+          {
+            files: ['/tmp/second.tif'],
+            preset: null,
+            recipe: 'Brighten daylight',
+            auto_start: true,
+            from_request_file: true,
+            launch_id: 'L-edit-2',
+          },
+        ])
+        .mockResolvedValueOnce([]);
+
+      render(App);
+
+      await waitFor(() => expect(api.startEdit).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+      expect(api.startEdit).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          media_ids: ['first'],
+          launch_ids: ['L-edit-1'],
+          prompt: firstRecipe.edit_prompt,
+        }),
+      );
+      expect(api.startEdit).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          media_ids: ['second'],
+          launch_ids: ['L-edit-2'],
+          prompt: secondRecipe.edit_prompt,
+        }),
+      );
+    });
 
     it('saves the instruction and the six settings, and the row is active', async () => {
       const snapshot = editHost();
@@ -4419,6 +4525,7 @@ describe('LocalSR desktop interface', () => {
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
     api.addMedia.mockImplementation(async () => {
       current.media.push(image('opened-photo', true));
+      return ['opened-photo'];
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -4783,6 +4890,12 @@ describe('LocalSR desktop interface', () => {
         const id = path.split('/').at(-1)!.replace('.png', '');
         current.media.push(image(id, current.media.length === 0));
       }
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -4810,6 +4923,592 @@ describe('LocalSR desktop interface', () => {
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ batch_mode: true }));
   });
 
+  it('names the launches whose own start it is, so only it uses the folders they asked for', async () => {
+    const current = readySnapshot();
+    current.settings.task = 'upscale';
+    current.settings.selected_model_id = current.catalog.models.find(
+      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+    )!.model_id;
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.addMedia.mockImplementation(async (paths: string[]) => {
+      for (const path of paths) {
+        const id = path.split('/').at(-1)!.replace('.png', '');
+        current.media.push(image(id, current.media.length === 0));
+      }
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+      current.settings = structuredClone(settings);
+    });
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/private/first.png'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L1',
+        },
+        {
+          files: ['/private/second.png'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L2',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    // Each request starts on its own, named by its own launch.
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+    expect(api.startJobs).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ media_ids: ['first'], launch_ids: ['L1'] }),
+    );
+    expect(api.startJobs).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ media_ids: ['second'], launch_ids: ['L2'] }),
+    );
+  });
+
+  const upscaleHost = (media: MediaItem[] = []) => {
+    const current = readySnapshot(media);
+    current.settings.task = 'upscale';
+    current.settings.selected_model_id = current.catalog.models.find(
+      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+    )!.model_id;
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    const add = async (paths: string[]) => {
+      for (const path of paths) {
+        const id = path.split('/').at(-1)!.replace('.png', '');
+        current.media.push(image(id, current.media.length === 0));
+      }
+      return paths.map((path) => path.split('/').at(-1)!.replace('.png', ''));
+    };
+    api.addMedia.mockImplementation(add);
+    api.addRequestMedia.mockImplementation(add);
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    api.saveSettings.mockImplementation(async (settings: UiSettings) => {
+      current.settings = structuredClone(settings);
+    });
+    return current;
+  };
+
+  it('starts each request with its own settings, one after the other', async () => {
+    upscaleHost();
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/private/first.png'],
+          preset: 'quick',
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L1',
+        },
+        {
+          files: ['/private/second.png'],
+          preset: 'best',
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L2',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+    const [first, second] = api.startJobs.mock.calls.map((call) => call[0] as StartBatchInput);
+    expect(first).toMatchObject({ media_ids: ['first'], launch_ids: ['L1'] });
+    expect(first.ui?.quality).toBe('quick');
+    expect(second).toMatchObject({ media_ids: ['second'], launch_ids: ['L2'] });
+    expect(second.ui?.quality).toBe('best');
+  });
+
+  it('a request that fails does not drop the next one', async () => {
+    const current = upscaleHost();
+    api.addMedia.mockRejectedValueOnce('unsupported media file type');
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/private/broken.xyz'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L1',
+        },
+        {
+          files: ['/private/fine.png'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L2',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ media_ids: ['fine'], launch_ids: ['L2'] }),
+    );
+    expect(current.media.map((item) => item.id)).toEqual(['fine']);
+  });
+
+  it('a request with a missing recipe does not stop an earlier request from starting', async () => {
+    upscaleHost();
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/private/first.png'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L1',
+        },
+        {
+          files: ['/private/second.png'],
+          preset: null,
+          recipe: 'Gone',
+          auto_start: true,
+          launch_id: 'L2',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ media_ids: ['first'], launch_ids: ['L1'] }),
+    );
+  });
+
+  it('adds the files of a request file through the photos-only path', async () => {
+    upscaleHost();
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/private/from-plugin.png'],
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          from_request_file: true,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() =>
+      expect(api.addRequestMedia).toHaveBeenCalledWith(['/private/from-plugin.png'], undefined),
+    );
+    expect(api.addMedia).not.toHaveBeenCalled();
+  });
+
+  it('asks for explicit approval before adding files from an unsigned request file, and dismisses on cancel', async () => {
+    const user = userEvent.setup();
+    upscaleHost();
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/private/downloaded.png'],
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          untrusted_run_file: true,
+          untrusted_request_id: 'untrusted-1',
+          from_request_file: true,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    expect(await screen.findByText('Add photos from external request file?')).toBeTruthy();
+    expect(screen.getByText(/\/private\/downloaded\.png/)).toBeTruthy();
+    // Nothing was granted, added, probed, or selected before explicit consent.
+    expect(api.addRequestMedia).not.toHaveBeenCalled();
+    expect(api.addMedia).not.toHaveBeenCalled();
+    expect(api.approveUntrustedLaunchRequest).not.toHaveBeenCalled();
+    expect(api.selectMedia).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() =>
+      expect(api.dismissUntrustedLaunchRequest).toHaveBeenCalledWith('untrusted-1'),
+    );
+    expect(api.approveUntrustedLaunchRequest).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
+  });
+
+  it('says why a plugin request was refused, and adds nothing', async () => {
+    upscaleHost();
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: [],
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          refused: 'The output folder /etc that a plugin asked for is a system folder.',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    expect(await screen.findByText(/output folder \/etc that a plugin asked for/)).toBeTruthy();
+    expect(api.addMedia).not.toHaveBeenCalled();
+    expect(api.startJobs).not.toHaveBeenCalled();
+  });
+
+  it('starts the items the host names for a launch, whatever path the list keeps for them', async () => {
+    const current = readySnapshot();
+    current.settings.task = 'upscale';
+    current.settings.selected_model_id = current.catalog.models.find(
+      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+    )!.model_id;
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    // The request says C:\\Photos\\a.png; the list keeps the canonical \\?\C:\\Photos\\a.png.
+    api.addMedia.mockImplementation(async () => {
+      current.media.push({ ...image('a', true), path: '\\\\?\\C:\\Photos\\a.png' });
+      return ['a'];
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['C:\\Photos\\a.png'],
+          preset: null,
+          recipe: null,
+          auto_start: true,
+          launch_id: 'L1',
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+    expect(api.startJobs).toHaveBeenCalledWith(
+      expect.objectContaining({ media_ids: ['a'], launch_ids: ['L1'] }),
+    );
+  });
+
+  it('a launch whose files could not be added starts nothing, not what is selected', async () => {
+    const current = readySnapshot([image('already-here', true)]);
+    current.settings.task = 'upscale';
+    current.settings.selected_model_id = current.catalog.models.find(
+      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+    )!.model_id;
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.addMedia.mockImplementation(async () => []);
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        { files: ['/tmp/gone.png'], preset: null, recipe: null, auto_start: true, launch_id: 'L2' },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    expect(await screen.findByText(/did not contain compatible media/)).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(api.startJobs).not.toHaveBeenCalled();
+  });
+
+  it('explains when an unsigned request file has no eligible photos without probing disk', async () => {
+    const current = readySnapshot();
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: [],
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          untrusted_run_file: true,
+          untrusted_request_id: null,
+          from_request_file: true,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    expect(
+      await screen.findByText(
+        /does not carry LocalSR’s plugin token, and lists no eligible local photos/,
+      ),
+    ).toBeTruthy();
+    expect(api.addMedia).not.toHaveBeenCalled();
+    expect(api.addRequestMedia).not.toHaveBeenCalled();
+    expect(api.approveUntrustedLaunchRequest).not.toHaveBeenCalled();
+  });
+
+  it('adds unsigned request files only after the user explicitly clicks Add photo', async () => {
+    const user = userEvent.setup();
+    const current = readySnapshot();
+    current.settings.task = 'upscale';
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.approveUntrustedLaunchRequest.mockImplementation(async () => {
+      current.media.push(image('downloaded', true));
+      return ['downloaded'];
+    });
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/private/downloaded.png'],
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          untrusted_run_file: true,
+          untrusted_request_id: 'untrusted-2',
+          from_request_file: true,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    expect(await screen.findByText(/does not carry LocalSR’s plugin token/)).toBeTruthy();
+    expect(api.approveUntrustedLaunchRequest).not.toHaveBeenCalled();
+    expect(api.addMedia).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('button', { name: 'Add photo' }));
+    await waitFor(() =>
+      expect(api.approveUntrustedLaunchRequest).toHaveBeenCalledWith('untrusted-2'),
+    );
+    expect(api.selectMedia).toHaveBeenCalledWith('downloaded');
+    expect(api.startJobs).not.toHaveBeenCalled();
+  });
+
+  it('lists every candidate path in the unsigned request consent modal without truncation', async () => {
+    const current = readySnapshot();
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    const paths = Array.from({ length: 8 }, (_, index) => `/private/batch/photo-${index + 1}.png`);
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: paths,
+          preset: null,
+          recipe: null,
+          auto_start: false,
+          untrusted_run_file: true,
+          untrusted_request_id: 'untrusted-8',
+          from_request_file: true,
+        },
+      ])
+      .mockResolvedValueOnce([]);
+
+    render(App);
+
+    const dialog = await screen.findByRole('dialog');
+    for (const candidate of paths) {
+      expect(within(dialog).getByText(candidate)).toBeTruthy();
+    }
+    expect(dialog.textContent).not.toContain('and 3 more');
+  });
+
+  it('prevents a concurrent launch intent from replacing settings while auto-start waits for plan settlement', async () => {
+    api.isTauri.mockReturnValue(true);
+    const current = readySnapshot();
+    current.settings.task = 'upscale';
+    current.settings.quality = 'best';
+    const upscaleModel = current.catalog.models.find(
+      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+    )!.model_id;
+    current.settings.selected_model_id = upscaleModel;
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.saveSettings.mockImplementation(async (next: UiSettings) => {
+      current.settings = structuredClone(next);
+    });
+    api.addRequestMedia.mockImplementation(async (paths: string[]) => {
+      const ids: string[] = [];
+      for (const path of paths) {
+        const id = path
+          .split('/')
+          .at(-1)!
+          .replace(/\.png$/, '');
+        if (!current.media.some((item) => item.id === id)) {
+          current.media.push(image(id, current.media.length === 0));
+        }
+        ids.push(id);
+      }
+      return ids;
+    });
+    api.selectMedia.mockImplementation(async (id: string) => {
+      current.media.forEach((item) => (item.selected = item.id === id));
+    });
+
+    let releasePlan: (() => void) | null = null;
+    const planPaused = new Promise<void>((resolve) => {
+      releasePlan = resolve;
+    });
+    let pausedQuickPlan = false;
+    planFetch.mock.mockImplementation(async (snap, nextSettings, opts) => {
+      if (nextSettings.quality === 'quick' && !pausedQuickPlan) {
+        pausedQuickPlan = true;
+        await planPaused;
+      }
+      return planFetch.defaultImpl!(snap, nextSettings, opts);
+    });
+
+    let emitLaunch: (() => void) | null = null;
+    api.listenForLaunchIntent.mockImplementation(async (cb: () => void) => {
+      emitLaunch = cb;
+      return () => undefined;
+    });
+
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/tmp/first.png'],
+          preset: 'quick',
+          recipe: null,
+          auto_start: true,
+          launch_id: 'launch-first',
+          from_request_file: true,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          files: ['/tmp/second.png'],
+          preset: 'best',
+          recipe: null,
+          auto_start: true,
+          launch_id: 'launch-second',
+          from_request_file: true,
+        },
+      ])
+      .mockResolvedValue([]);
+
+    render(App);
+
+    // Wait until the first launch's auto-start is in flight and waiting on plan settlement.
+    await waitFor(() => expect(pausedQuickPlan).toBe(true));
+    expect(emitLaunch).toBeTruthy();
+    // Deliver a second launch intent while the first is awaiting plan settlement.
+    emitLaunch!();
+    await Promise.resolve();
+    releasePlan!();
+
+    await waitFor(() => expect(api.startJobs).toHaveBeenCalledTimes(1));
+    expect(api.startJobs.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        launch_ids: ['launch-first'],
+        media_ids: ['first'],
+        ui: expect.objectContaining({ quality: 'quick' }),
+      }),
+    );
+  });
+
+  it('drains a launch intent received during startingRequest even when the first request waits', async () => {
+    api.isTauri.mockReturnValue(true);
+    const current = readySnapshot();
+    current.settings.task = 'upscale';
+    current.settings.quality = 'best';
+    const upscaleModel = current.catalog.models.find(
+      (model) => model.native_scale > 1 && !model.purposes.includes('face'),
+    )!.model_id;
+    current.settings.selected_model_id = upscaleModel;
+    api.bootstrap.mockResolvedValue(structuredClone(current));
+    api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+    api.saveSettings.mockImplementation(async (next: UiSettings) => {
+      current.settings = structuredClone(next);
+    });
+    api.addRequestMedia.mockImplementation(async (paths: string[]) => {
+      const ids: string[] = [];
+      for (const path of paths) {
+        const id = path
+          .split('/')
+          .at(-1)!
+          .replace(/\.png$/, '');
+        const item = image(id, current.media.length === 0);
+        // Keep the first photo pending probe so `autoStartVerdict` returns 'wait' while
+        // `startingRequest` is held across `await tick()`.
+        if (id === 'waiting-first') {
+          item.probe_status = 'pending';
+        }
+        current.media.push(item);
+        ids.push(id);
+      }
+      return ids;
+    });
+
+    let emitLaunch: (() => void) | null = null;
+    api.listenForLaunchIntent.mockImplementation(async (cb: () => void) => {
+      emitLaunch = cb;
+      return () => undefined;
+    });
+
+    let secondTaken = false;
+    api.takeLaunchIntents
+      .mockResolvedValueOnce([
+        {
+          files: ['/tmp/waiting-first.png'],
+          preset: 'quick',
+          recipe: null,
+          auto_start: true,
+          launch_id: 'launch-wait',
+          from_request_file: true,
+        },
+      ])
+      .mockImplementationOnce(async () => {
+        secondTaken = true;
+        return [
+          {
+            files: ['/tmp/arrived-second.png'],
+            preset: 'best',
+            recipe: null,
+            auto_start: false,
+            launch_id: null,
+            from_request_file: true,
+          },
+        ];
+      })
+      .mockResolvedValue([]);
+
+    // Emit the second launch as soon as `saveSettings` runs for the first request's restore.
+    let emitted = false;
+    api.saveSettings.mockImplementation(async (next: UiSettings) => {
+      current.settings = structuredClone(next);
+      if (!emitted && next.quality === 'quick' && emitLaunch) {
+        emitted = true;
+        emitLaunch();
+      }
+    });
+
+    render(App);
+
+    await waitFor(() => expect(secondTaken).toBe(true));
+    await waitFor(() =>
+      expect(api.addRequestMedia).toHaveBeenCalledWith(['/tmp/arrived-second.png'], undefined),
+    );
+  });
+
   it('keeps separately forwarded mixed media but cancels automatic processing', async () => {
     const current = readySnapshot();
     current.settings.task = 'upscale';
@@ -4828,6 +5527,12 @@ describe('LocalSR desktop interface', () => {
             : image(id, current.media.length === 0),
         );
       }
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -8115,7 +8820,7 @@ describe('automatic starts and comparison labels', () => {
     )!.model_id;
     api.bootstrap.mockResolvedValue(structuredClone(current));
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
-    api.addMedia.mockImplementation(async () => undefined);
+    api.addMedia.mockImplementation(async () => ['photo1']);
     api.saveSettings.mockImplementation(async (s: UiSettings) => {
       current.settings = structuredClone(s);
     });
@@ -8145,6 +8850,12 @@ describe('automatic starts and comparison labels', () => {
         if (id === 'slow') item.probe_status = 'pending';
         current.media.push(item);
       }
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -8233,6 +8944,12 @@ describe('automatic starts and comparison labels', () => {
         const id = path.split('/').at(-1)!.replace('.mp4', '');
         current.media.push(video(id, current.media.length === 0));
       }
+      return paths.map((path) =>
+        path
+          .split('/')
+          .at(-1)!
+          .replace(/\.(png|mp4)$/, ''),
+      );
     });
     api.selectMedia.mockImplementation(async (id: string) => {
       current.media.forEach((item) => (item.selected = item.id === id));
@@ -8263,6 +8980,8 @@ it('waits for hardware detection before automatically starting an unavailable sa
   );
   api.bootstrap.mockResolvedValue(structuredClone(current));
   api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
+  // The file is already in the list: the host names its item.
+  api.addMedia.mockResolvedValue(['photo']);
   api.takeLaunchIntents
     .mockResolvedValueOnce([
       { files: ['/private/photo.png'], preset: null, recipe: null, auto_start: true },
@@ -9304,6 +10023,7 @@ describe('Model folder and Windows CPU GPU download notice', () => {
     api.refreshSnapshot.mockImplementation(async () => structuredClone(current));
     api.addMedia.mockImplementation(async () => {
       current.media.push(image('photo', true));
+      return ['photo'];
     });
     api.selectMedia.mockImplementation(async (id) => {
       current.media.forEach((item) => (item.selected = item.id === id));

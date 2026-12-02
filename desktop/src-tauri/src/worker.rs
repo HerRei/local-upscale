@@ -840,6 +840,9 @@ fn image_batch_key(message: &Value, policy: BatchPolicy) -> Option<Value> {
         "output_path",
         "scratch_directory",
         "output_temporary_directory",
+        "expected_output_dir_identity",
+        "expected_scratch_dir_identity",
+        "expected_source_file_identity",
     ] {
         key.remove(field);
     }
@@ -1394,8 +1397,8 @@ fn cancelled_reason(state: &AppState) -> &'static str {
 fn record_scratch_folders(state: &AppState) -> AppResult<()> {
     let folders = lock(&state.worker.cancellation)?.scratch_folders();
     let database = lock(&state.database)?;
-    for (id, folder) in folders {
-        database.record_scratch(&id, &folder)?;
+    for (id, folder, identity) in folders {
+        database.record_scratch_with_identity(&id, &folder, identity)?;
     }
     Ok(())
 }
@@ -2026,7 +2029,13 @@ fn apply_background_photo(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> A
                 (true, notes) => format!("{}. {notes}", stopped_title(data)),
             };
             let database = lock(&state.database)?;
-            database.finish_job(&id, "completed", &output, &notes)?;
+            database.finish_job_with_sha256(
+                &id,
+                "completed",
+                &output,
+                &notes,
+                &string(data, "output_sha256"),
+            )?;
             database.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
             if partial {
                 database.record_partial(&id, &partial_record(data))?;
@@ -2917,10 +2926,19 @@ fn apply_job_envelope(state: &Arc<AppState>, envelope: &WorkerEnvelope) -> AppRe
                     format!("{stopped}. {notes}")
                 };
             }
-            lock(&state.database)?.finish_job(&id, "completed", &output, &notes)?;
-            lock(&state.database)?.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
-            if partial {
-                lock(&state.database)?.record_partial(&id, &partial_record(data))?;
+            {
+                let database = lock(&state.database)?;
+                database.finish_job_with_sha256(
+                    &id,
+                    "completed",
+                    &output,
+                    &notes,
+                    &string(data, "output_sha256"),
+                )?;
+                database.record_job_duration(&id, seconds(data, "elapsed_seconds"))?;
+                if partial {
+                    database.record_partial(&id, &partial_record(data))?;
+                }
             }
             let (stale, unkept) = {
                 let mut runtime = lock(&state.runtime)?;
@@ -3138,7 +3156,8 @@ fn attach_preview_url_to_envelope(state: &AppState, envelope: &mut WorkerEnvelop
     }
 }
 
-/// A media probe carries the user's optional FFmpeg for formats LocalSR omits.
+/// A media probe carries the user's optional FFmpeg for formats LocalSR omits, plus any verified
+/// source file identity pinned when a launch or approved unsigned request admitted `path`.
 pub(crate) fn media_probe_request(state: &AppState, path: &str) -> serde_json::Value {
     let external = state
         .settings
@@ -3153,6 +3172,16 @@ pub(crate) fn media_probe_request(state: &AppState, path: &str) -> serde_json::V
     {
         data["image_sequence"] = json!(true);
         data["sequence_fps"] = json!(media.sequence_fps);
+    }
+    if let Some(identity) = state
+        .verified_media_identities
+        .lock()
+        .ok()
+        .and_then(|identities| identities.get(path).copied())
+    {
+        if let Ok(value) = serde_json::to_value(identity) {
+            data["expected_source_file_identity"] = value;
+        }
     }
     json!({"type": "media_probe_request", "data": data})
 }

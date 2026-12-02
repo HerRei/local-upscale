@@ -27,7 +27,7 @@ def missing_encodings(source):
             text = True
         elif name in {"open", "TemporaryFile", "NamedTemporaryFile", "SpooledTemporaryFile"}:
             if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
-                if func.value.id in {"Image", "av", "wave"}:
+                if func.value.id in {"Image", "av", "wave", "os"}:
                     continue
             default = "w+b" if name != "open" else "r"
             position = (
@@ -66,6 +66,7 @@ def missing_encodings(source):
         ('tempfile.TemporaryFile(mode="w+t")', True),
         ("tempfile.TemporaryFile()", False),
         ('Image.open("x")', False),
+        ('os.open("x", os.O_RDONLY)', False),
     ],
 )
 def test_encoding_guard_examples(source, missing):

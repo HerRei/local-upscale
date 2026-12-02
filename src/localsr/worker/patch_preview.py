@@ -324,6 +324,7 @@ def load_source(
     *,
     bit_depth: int = 8,
     keep_pixels: bool = False,
+    expected_source_file_identity: dict[str, int] | None = None,
 ) -> _Source:
     """The picture the patch cuts from: the photo as a job decodes it, or a video's frame."""
     import torch
@@ -343,7 +344,10 @@ def load_source(
             raise ValueError("This video has no frame to preview.")
         rgb = np.ascontiguousarray(np.asarray(frame.rgb, dtype=np.uint8).transpose(2, 0, 1))
         return _Source(torch.from_numpy(rgb).float().div_(255.0))
-    image = ImageManager().load(path, bit_depth=bit_depth, keep_pixels=keep_pixels)
+    load_kw: dict[str, Any] = {"bit_depth": bit_depth, "keep_pixels": keep_pixels}
+    if expected_source_file_identity is not None:
+        load_kw["expected_source_file_identity"] = expected_source_file_identity
+    image = ImageManager().load(path, **load_kw)
     return _Source(
         image["tensor"], image.get("alpha_image"), image.get("icc_profile"), image.get("pixels")
     )
@@ -467,6 +471,7 @@ class PatchRunner:
             emit_preview=lambda _packet: None,
         )
         self.source: _Source | None = None
+        self.expected_source_id: dict[str, int] | None = None
         self.may_run_tiles = True
         self.may_run_remove = True
 
@@ -494,9 +499,16 @@ class PatchRunner:
         padding = int(data.get("padding", 32))
         self.may_run_tiles = bool(data.get("may_run_tiles", True))
         self.may_run_remove = bool(data.get("may_run_remove", True))
+        raw_expected_id = data.get("expected_source_file_identity")
+        expected_source_id: dict[str, int] | None = (
+            dict(raw_expected_id) if isinstance(raw_expected_id, Mapping) else None
+        )
+        self.expected_source_id = expected_source_id
         identity = _file_identity(path)
+        expected_id_key = tuple(sorted(expected_source_id.items())) if expected_source_id else None
         base_key = (
             identity,
+            expected_id_key,
             frame,
             region_key,
             padding,
@@ -533,7 +545,7 @@ class PatchRunner:
             self.engine.release_models_except(keep)
             geometry = self.cache.geometries.get(geometry_key)
             if len(finished) < stage_count and (not finished or geometry is None):
-                source = self._load(path, frame)
+                source = self._load(path, frame, expected_source_id)
                 geometry = _geometry(source, region, padding)
                 self.cache.remember(self.cache.geometries, geometry_key, geometry, _GEOMETRIES_KEPT)
             for index in range(len(finished), stage_count):
@@ -600,6 +612,7 @@ class PatchRunner:
             return
         finally:
             self.source = None
+            self.expected_source_id = None
         self.emit(PatchCompleted(patch_id=patch_id, elapsed_seconds=time.monotonic() - started_at))
 
     def _announce(
@@ -631,26 +644,47 @@ class PatchRunner:
             )
         )
 
-    def _load(self, path: str, frame: int) -> _Source:
+    def _load(
+        self,
+        path: str,
+        frame: int,
+        expected_source_file_identity: dict[str, int] | None = None,
+    ) -> _Source:
         if self.source is None:
-            self.source = self._decode(path, frame)
+            expected = (
+                expected_source_file_identity
+                if expected_source_file_identity is not None
+                else getattr(self, "expected_source_id", None)
+            )
+            self.source = self._decode(path, frame, expected)
         return self.source
 
-    def _decode(self, path: str, frame: int) -> _Source:
+    def _decode(
+        self,
+        path: str,
+        frame: int,
+        expected_source_file_identity: dict[str, int] | None = None,
+    ) -> _Source:
         """The photo's pixels: kept from the last patch while the file is the one that was
         decoded (same place, size, change times, file number and sampled bytes), decoded again
         otherwise. A video's frame is never kept."""
         if is_video_input(path):
             return load_source(path, frame, self.cancel_event, bit_depth=self.bit_depth)
-        key = (_file_identity(path), frame, self.bit_depth)
+        expected_id_key = (
+            tuple(sorted(expected_source_file_identity.items()))
+            if expected_source_file_identity
+            else None
+        )
+        key = (_file_identity(path), expected_id_key, frame, self.bit_depth)
         kept = self.cache.source
         if kept is not None:
             if kept[0] == key:
                 return _Source(None, kept[1].alpha, kept[1].profile, kept[1].pixels)
             self.cache.source = None
-        source = load_source(
-            path, frame, self.cancel_event, bit_depth=self.bit_depth, keep_pixels=True
-        )
+        load_kw: dict[str, Any] = {"bit_depth": self.bit_depth, "keep_pixels": True}
+        if expected_source_file_identity is not None:
+            load_kw["expected_source_file_identity"] = expected_source_file_identity
+        source = load_source(path, frame, self.cancel_event, **load_kw)
         if source.pixels is not None and source.pixels.nbytes <= PATCH_SOURCE_BYTES:
             self.cache.source = (key, _Source(None, source.alpha, source.profile, source.pixels))
         return source

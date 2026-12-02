@@ -6,7 +6,7 @@ import os
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, BinaryIO
 
 import numpy as np
 
@@ -81,7 +81,7 @@ def dng_metadata(
 
 
 def write_raw_dng(
-    destination: str | os.PathLike,
+    destination: str | os.PathLike | BinaryIO,
     picture: np.ndarray,
     source: str | os.PathLike,
     *,

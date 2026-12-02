@@ -118,6 +118,16 @@ pub struct AppState {
     pub download_sequence: AtomicU64,
     pub download_file_locks: Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>,
     pub launch_intents: Mutex<Vec<LaunchIntent>>,
+    /// The output folders that launches asked for (`run_report.rs`).
+    pub run_outputs: crate::run_report::RunOutputs,
+    /// The jobs each launch's own start admitted (`run_report.rs`).
+    pub run_jobs: crate::run_report::RunJobs,
+    /// Candidate photo lists from unsigned `.localsr-run` files waiting for explicit user approval
+    /// before any filesystem metadata check, grant, or media probe occurs.
+    pub pending_untrusted_requests: Mutex<HashMap<String, (Vec<String>, std::time::Instant)>>,
+    /// Filesystem identities pinned when launch/unsigned-request photos were verified at admission,
+    /// forwarded to media probing and jobs so an in-place swap before probing or starting is refused.
+    pub verified_media_identities: Mutex<HashMap<String, crate::verified_dir::FileIdentity>>,
     /// Set when no settings file existed at launch: the first device report
     /// then replaces the CPU default with the computer's GPU.
     pub choose_device: AtomicBool,
@@ -247,6 +257,10 @@ impl AppState {
             download_sequence: AtomicU64::new(0),
             download_file_locks: Mutex::new(HashMap::new()),
             launch_intents: Mutex::new(Vec::new()),
+            run_outputs: crate::run_report::RunOutputs::default(),
+            run_jobs: crate::run_report::RunJobs::default(),
+            pending_untrusted_requests: Mutex::new(HashMap::new()),
+            verified_media_identities: Mutex::new(HashMap::new()),
             choose_device: AtomicBool::new(first_run),
             startup_notices: Mutex::new(notices),
             programs,
@@ -268,6 +282,13 @@ impl AppState {
     }
 
     /// The start-up notices, once: a second call returns nothing.
+    /// A notice to show once at start, beside the ones `AppState::new` found.
+    pub fn add_startup_notice(&self, notice: String) {
+        if let Ok(mut notices) = self.startup_notices.lock() {
+            notices.push(notice);
+        }
+    }
+
     pub fn take_startup_notices(&self) -> Vec<String> {
         self.startup_notices
             .lock()

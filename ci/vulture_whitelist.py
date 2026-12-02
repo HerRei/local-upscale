@@ -18,6 +18,9 @@ end_to_end_fps
 engine_kind
 engine_version
 estimated_remaining_seconds
+expected_output_dir_identity  # Serialized dataclass field read from request dicts by the worker
+expected_scratch_dir_identity  # Serialized dataclass field read from request dicts by the worker
+expected_source_file_identity  # Serialized dataclass field read from request dicts by the worker
 gpu_suggestion
 holder  # ComponentLicense field of a photo bundle, read by the desktop catalog export
 image_path
@@ -42,6 +45,7 @@ mps_recommended_max_memory
 mps_tensor_allocated_memory
 npu_hint
 oom
+output_sha256  # JobCompleted field serialized by asdict() and recorded by the Rust host
 output_temporary_directory
 p05_ms
 p95_inference_ms

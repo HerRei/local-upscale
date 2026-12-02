@@ -144,8 +144,18 @@ export async function chooseCustomModel(): Promise<string | null> {
   return invoke<string | null>('choose_custom_model');
 }
 
-export const addMedia = (paths: string[], replace: boolean): Promise<void> =>
+/** Adds media; resolves with the ids of the items for `paths` (added or already listed). */
+export const addMedia = (paths: string[], replace: boolean): Promise<string[]> =>
   invoke('add_media', { paths, replace });
+/** Adds the files of a signed request file: photos that are regular files only. Ids as `addMedia`. */
+export const addRequestMedia = (paths: string[], launchId?: string): Promise<string[]> =>
+  invoke('add_request_media', launchId ? { paths, launchId } : { paths });
+/** Grants and imports the candidate photos of an untrusted request file after explicit consent. */
+export const approveUntrustedLaunchRequest = (requestId: string): Promise<string[]> =>
+  invoke('approve_untrusted_launch_request', { requestId });
+/** Drops a pending untrusted request file without granting or probing any of its paths. */
+export const dismissUntrustedLaunchRequest = (requestId: string): Promise<void> =>
+  invoke('dismiss_untrusted_launch_request', { requestId });
 export const selectMedia = (id: string): Promise<void> => invoke('select_media', { id });
 export const removeMedia = (id: string): Promise<void> => invoke('remove_media', { id });
 export const clearMedia = (): Promise<void> => invoke('clear_media');

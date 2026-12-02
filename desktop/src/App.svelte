@@ -696,11 +696,14 @@
   let modalKind: 'message' | 'performance' | 'integrations' = 'message';
   let modalTitle = '';
   let modalMessage = '';
+  let modalDetails: string[] = [];
   let modalElement: HTMLElement | undefined;
-  /** Set for a yes/no question: the modal then offers Cancel and the destructive action. */
+  /** Set for a yes/no question: the modal then offers Cancel and the confirm action. */
   let modalConfirm: {
     label: string;
     run: () => Promise<void>;
+    cancel?: () => void;
+    primary?: boolean;
     /** Words the question for the list as it is now. */
     titleFor?: (count: number) => string;
     /** What the question counts; the Inputs by default. */
@@ -755,7 +758,19 @@
   let autoStartTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingAutoStartIds: string[] = [];
   let stagedAutoStartIds: string[] = [];
+  // Requests from request files (`LaunchIntent.launch_id`) start one by one, each with its own
+  // media, settings, and edit prompt so one request never runs with another's choices and only
+  // its own start uses the output folders it asked for.
+  type PendingRequest = {
+    mediaIds: string[];
+    launchId: string;
+    settings: UiSettings;
+    editPrompt: string;
+  };
+  let pendingRequests: PendingRequest[] = [];
+  let startingRequest = false;
   let handlingLaunchIntents = false;
+  let queuedLaunchIntake = false;
   let lastImageTask: Exclude<TaskKind, 'video'> = 'upscale';
   let upscalerBeforeSameSize = '';
   let livePreviewWarning = '';
@@ -828,6 +843,7 @@
   // shows none: its row is queued or starting until the next refresh brings it up.
   $: settingsLocked =
     startingJob ||
+    startingRequest ||
     movingModels ||
     Boolean(snapshot.runtime.active_job_id) ||
     snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
@@ -5694,16 +5710,27 @@
     if (patchOn) patchOpener = fix;
   }
 
-  async function start(mediaIds?: string[]): Promise<void> {
+  async function start(
+    mediaIds?: string[],
+    launchIds: string[] = [],
+    editPromptOverride?: string,
+    expectedSettings?: UiSettings,
+  ): Promise<void> {
     const settled = await planClient.settled();
     if (settled.status === 'error') return;
     await tick();
+    if (
+      expectedSettings &&
+      JSON.stringify(snapshot.settings) !== JSON.stringify(expectedSettings)
+    ) {
+      return;
+    }
     if (movingModels || (!mediaIds && !canQueue) || !selectedMedia || !settings.task) return;
     const ids = mediaIds ?? queueSelection.map((media) => media.id);
     if (!ids.length) return;
     downloadedNote = '';
     if (settings.task === 'edit') {
-      await startEdit(ids);
+      await startEdit(ids, false, launchIds, editPromptOverride);
       return;
     }
     if (exportNeedsExternalFFmpeg(settings, snapshot.capabilities)) {
@@ -5715,6 +5742,7 @@
       settings.task,
       mediaIds ? ids.length > 1 : settings.batch_mode,
     );
+    if (launchIds.length) input.launch_ids = launchIds;
     rememberedFailureIds = [];
     // Start runs the whole video: the section preview ends.
     sectionOn = false;
@@ -5734,11 +5762,17 @@
   }
 
   /** What Start sends for an edit, and what the time estimate asks about. */
-  function makeEditInput(mediaId: string, model: EditModel, deviceId: string): StartEditInput {
+  function makeEditInput(
+    mediaId: string,
+    model: EditModel,
+    deviceId: string,
+    promptOverride?: string,
+  ): StartEditInput {
+    const promptText = promptOverride !== undefined ? promptOverride : editPrompt;
     return {
       media_id: mediaId,
       model_id: model.model_id,
-      prompt: editPrompt.trim(),
+      prompt: promptText.trim(),
       runtime_path: editRuntime,
       device: deviceId,
       max_dimension: editSizeFor(settings.edit_max_dimension, editSizeAllowed, editExpertState),
@@ -5758,15 +5792,21 @@
    * One edit per photo, in list order. The worker rechecks memory before each one loads the
    * bundle. `rest` continues the last batch (`Edit the other 3`), which keeps its record.
    */
-  async function startEdit(ids: string[], rest = false): Promise<void> {
+  async function startEdit(
+    ids: string[],
+    rest = false,
+    launchIds: string[] = [],
+    promptOverride?: string,
+  ): Promise<void> {
     if (!editModel || !editingDevice || !ids.length) return;
     rememberedFailureIds = [];
     startingJob = true;
     const before = new Set(snapshot.jobs.map((job) => job.id));
     try {
       await api.startEdit({
-        ...makeEditInput(ids[0], editModel, editingDevice.id),
+        ...makeEditInput(ids[0], editModel, editingDevice.id, promptOverride),
         media_ids: ids,
+        ...(launchIds.length ? { launch_ids: launchIds } : {}),
       });
       if (!(rest && editBatch)) {
         editBatch =
@@ -6234,31 +6274,104 @@
   }
 
   async function consumeLaunchIntents(): Promise<void> {
-    if (!api.isTauri() || handlingLaunchIntents) return;
+    if (!api.isTauri()) return;
+    if (handlingLaunchIntents || startingRequest) {
+      queuedLaunchIntake = true;
+      return;
+    }
     handlingLaunchIntents = true;
     try {
-      while (true) {
+      while (!startingRequest) {
+        queuedLaunchIntake = false;
         const intents = await api.takeLaunchIntents();
         if (!intents.length) break;
-        for (const intent of intents) await applyLaunchIntent(intent);
+        // Each request on its own: one that fails does not drop the others.
+        for (const intent of intents) {
+          try {
+            await applyLaunchIntent(intent);
+          } catch (error) {
+            showModal('Could not open requested media', String(error));
+          }
+        }
       }
     } catch (error) {
       showModal('Could not open requested media', String(error));
     } finally {
       handlingLaunchIntents = false;
+      if (queuedLaunchIntake && !startingRequest) {
+        queuedLaunchIntake = false;
+        void consumeLaunchIntents();
+      } else if (pendingRequests.length || pendingAutoStartIds.length) {
+        void maybeAutoStart();
+      }
     }
   }
 
   async function applyLaunchIntent(intent: LaunchIntent): Promise<void> {
+    if (intent.refused) {
+      showModal('Request not taken', intent.refused);
+      return;
+    }
+    if (intent.untrusted_run_file) {
+      const requestId = intent.untrusted_request_id;
+      if (!requestId || !intent.files.length) {
+        showModal(
+          'Request file opened',
+          'This request file does not carry LocalSR’s plugin token, and lists no eligible local photos. Nothing was added or started.',
+        );
+        return;
+      }
+      showModal(
+        'Add photos from external request file?',
+        `This request file does not carry LocalSR’s plugin token. Nothing has been opened or started, and any output folder or progress file in it was ignored.\n\nOnly approve if you expect LocalSR to read all ${intent.files.length} path${intent.files.length === 1 ? '' : 's'} listed below:`,
+      );
+      modalDetails = [...intent.files];
+      modalConfirm = {
+        label: intent.files.length === 1 ? 'Add photo' : 'Add photos',
+        primary: true,
+        cancel: () => {
+          void api.dismissUntrustedLaunchRequest(requestId).catch(() => {});
+        },
+        run: async () => {
+          try {
+            const approvedIds = await api.approveUntrustedLaunchRequest(requestId);
+            page = 'preview';
+            await refresh();
+            if (approvedIds.length) {
+              try {
+                await api.selectMedia(approvedIds[0]);
+                await refresh();
+              } catch {
+                // The photos were added; the list shows them.
+              }
+            } else {
+              showModal(
+                'No photos were added',
+                'None of the paths in this request file were eligible local photo files.',
+              );
+            }
+          } catch (error) {
+            showModal('Could not add photos from request file', String(error));
+          }
+        },
+      };
+      return;
+    }
     const previousIds = new Set(snapshot.media.map((media) => media.id));
+    // The host names the items it added or found for the request's files: their paths in the
+    // list are canonical and need not be spelled as the request spelled them.
+    let addedIds: string[] = [];
     if (intent.files.length) {
-      await api.addMedia(intent.files, false);
+      // A signed request file's files go through the host's photos-only, launch-bound path.
+      addedIds = intent.from_request_file
+        ? await api.addRequestMedia(intent.files, intent.launch_id ?? undefined)
+        : await api.addMedia(intent.files, false);
       page = 'preview';
       await refresh();
     }
     const added = snapshot.media.filter((media) => !previousIds.has(media.id));
     const requested = intent.files.length
-      ? snapshot.media.filter((media) => intent.files.includes(media.path))
+      ? snapshot.media.filter((media) => addedIds.includes(media.id))
       : added;
     if (requested.length) {
       await api.selectMedia(requested[0].id);
@@ -6277,7 +6390,8 @@
       );
       if (!requested) {
         showModal('Recipe not found', `No saved recipe named “${intent.recipe}” exists.`);
-        continueWithoutAutoStart();
+        // A request file's own start is dropped; other requests keep theirs.
+        if (!intent.launch_id) continueWithoutAutoStart();
         return;
       }
       applyRecipe(requested);
@@ -6285,6 +6399,7 @@
     await api.saveSettings(snapshot.settings);
 
     if (!intent.auto_start) return;
+    // A request whose files could not be added starts nothing, never what is selected now.
     const candidates = intent.files.length
       ? requested
       : settings.batch_mode
@@ -6308,6 +6423,19 @@
       await tick();
       await api.saveSettings(snapshot.settings);
     }
+    if (intent.launch_id) {
+      pendingRequests = [
+        ...pendingRequests,
+        {
+          mediaIds: candidates.map((media) => media.id),
+          launchId: intent.launch_id,
+          settings: structuredClone(snapshot.settings),
+          editPrompt,
+        },
+      ];
+      void maybeAutoStart();
+      return;
+    }
     stagedAutoStartIds = Array.from(
       new Set([...stagedAutoStartIds, ...candidates.map((media) => media.id)]),
     );
@@ -6325,42 +6453,41 @@
     }, 300);
   }
 
-  async function maybeAutoStart(): Promise<void> {
-    await tick();
-    if (!pendingAutoStartIds.length || movingModels) return;
+  /**
+   * Whether `ids` can start now: `wait` (not yet), `missing` (not all in the list), `drop` (they
+   * cannot start; the reason is shown) or `ready`.
+   */
+  function autoStartVerdict(ids: string[]): 'wait' | 'missing' | 'drop' | 'ready' {
     if (
       snapshot.capabilities.system_ram_total === 0 &&
       !snapshot.capabilities.devices.some((device) => device.id === snapshot.settings.device_id)
     )
-      return;
-    const media = snapshot.media.filter((item) => pendingAutoStartIds.includes(item.id));
-    if (media.length !== pendingAutoStartIds.length) return;
-    if (media.some((item) => item.probe_status === 'pending')) return;
+      return 'wait';
+    const media = snapshot.media.filter((item) => ids.includes(item.id));
+    if (media.length !== ids.length) return 'missing';
+    if (media.some((item) => item.probe_status === 'pending')) return 'wait';
     if (media.some((item) => item.probe_status === 'failed')) {
-      pendingAutoStartIds = [];
       if (!ffmpegNotice) {
         showModal(
           'Could not inspect requested media',
           'At least one file could not be read, so automatic processing was cancelled.',
         );
       }
-      return;
+      return 'drop';
     }
     if (new Set(media.map((item) => item.kind)).size > 1) {
-      pendingAutoStartIds = [];
       showModal(
         'Mixed media needs two runs',
         'Images and videos use different tasks. They remain in the media list; choose one type and start it from LocalSR.',
       );
-      return;
+      return 'drop';
     }
     if (media.some((item) => (settings.task === 'video') !== (item.kind === 'video'))) {
-      pendingAutoStartIds = [];
       showModal(
         'Task does not match the requested media',
         'The files remain in LocalSR. Choose a compatible task or recipe, then start them manually.',
       );
-      return;
+      return 'drop';
     }
     const ready =
       media.every((item) => item.probe_status === 'ready') &&
@@ -6372,10 +6499,71 @@
       fixesReady &&
       interpolationReady &&
       stepsReady;
-    if (!ready) return;
-    const mediaIds = [...pendingAutoStartIds];
-    pendingAutoStartIds = [];
-    await start(mediaIds);
+    return ready ? 'ready' : 'wait';
+  }
+
+  async function maybeAutoStart(): Promise<void> {
+    await tick();
+    if (movingModels || handlingLaunchIntents || startingRequest) return;
+    if (pendingAutoStartIds.length) {
+      const verdict = autoStartVerdict(pendingAutoStartIds);
+      if (verdict === 'drop') pendingAutoStartIds = [];
+      if (verdict !== 'ready') return;
+      const mediaIds = [...pendingAutoStartIds];
+      pendingAutoStartIds = [];
+      await start(mediaIds);
+      return;
+    }
+    if (!pendingRequests.length) return;
+    // Lock settings and incoming launch intake for the entire restore -> verdict -> start
+    // transition so no concurrent launch or UI edit can swap settings mid-start.
+    const request = pendingRequests[0];
+    const busyWithOtherWork =
+      startingJob ||
+      movingModels ||
+      Boolean(snapshot.runtime.active_job_id) ||
+      snapshot.jobs.some((job) => job.status === 'queued' || job.status === 'starting');
+    if (
+      JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings) &&
+      busyWithOtherWork
+    ) {
+      return;
+    }
+    startingRequest = true;
+    let shouldReenterAutoStart = false;
+    try {
+      let restored = false;
+      if (JSON.stringify(snapshot.settings) !== JSON.stringify(request.settings)) {
+        updateSettings(request.settings);
+        restored = true;
+      }
+      if (request.settings.task === 'edit' && editPrompt !== request.editPrompt) {
+        editPrompt = request.editPrompt;
+        restored = true;
+      }
+      if (restored) await tick();
+      const verdict = autoStartVerdict(request.mediaIds);
+      if (verdict === 'wait') return;
+      pendingRequests = pendingRequests.slice(1);
+      shouldReenterAutoStart = true;
+      if (verdict === 'ready') {
+        await start(
+          request.mediaIds,
+          [request.launchId],
+          request.settings.task === 'edit' ? request.editPrompt : undefined,
+          request.settings,
+        );
+      }
+    } finally {
+      startingRequest = false;
+      if (queuedLaunchIntake) {
+        queuedLaunchIntake = false;
+        void consumeLaunchIntents();
+      } else if (shouldReenterAutoStart) {
+        void maybeAutoStart();
+        void consumeLaunchIntents();
+      }
+    }
   }
 
   function continueWithoutAutoStart(): void {
@@ -6624,11 +6812,14 @@
     message: string,
     kind: 'message' | 'performance' | 'integrations' = 'message',
   ): void {
+    const replacedCancel = modalConfirm?.cancel;
     modalTitle = title;
     modalMessage = message;
+    modalDetails = [];
     modalKind = kind;
     // A new dialog replaces a question that was open, answers included.
     modalConfirm = null;
+    replacedCancel?.();
     // The button that had the keyboard may go with the dialog it replaces.
     void tick().then(() => {
       if (modalElement && !modalElement.contains(document.activeElement))
@@ -6670,12 +6861,19 @@
   }
 
   function closeModal(): void {
+    resetModal(true);
+  }
+
+  function resetModal(cancelled: boolean): void {
+    const onCancel = cancelled ? modalConfirm?.cancel : undefined;
     modalTitle = '';
     modalMessage = '';
+    modalDetails = [];
     modalConfirm = null;
     modalKind = 'message';
     diagnostics = '';
     integration = null;
+    onCancel?.();
   }
 
   /** Clear removes the list entries only, so it asks first and says what stays. */
@@ -6724,7 +6922,7 @@
 
   async function confirmModal(): Promise<void> {
     const confirm = modalConfirm;
-    closeModal();
+    resetModal(false);
     await confirm?.run();
   }
 
@@ -7861,6 +8059,13 @@
     >
       <h2 id="modal-title">{modalTitle}</h2>
       <p class="modal-message">{modalMessage}</p>
+      {#if modalDetails.length}
+        <ul class="modal-path-list" aria-label="Candidate photo paths">
+          {#each modalDetails as detail}
+            <li>{detail}</li>
+          {/each}
+        </ul>
+      {/if}
       {#if modalKind === 'performance'}
         <section class="crash-reports-panel" aria-label="Crash reports">
           {#if !settings.crash_reports}
@@ -8545,8 +8750,13 @@
             >{integration.installed ? 'Remove integrations' : 'Install integrations'}</button
           >{/if}
         {#if modalConfirm}
-          <button class="button" data-autofocus on:click={closeModal}>Cancel</button>
-          <button class="button danger" on:click={confirmModal}>{modalConfirm.label}</button>
+          <button class="button" data-autofocus on:click={() => closeModal()}>Cancel</button>
+          <button
+            class="button"
+            class:primary={Boolean(modalConfirm.primary)}
+            class:danger={!modalConfirm.primary}
+            on:click={confirmModal}>{modalConfirm.label}</button
+          >
         {:else}
           <button
             class="button primary"

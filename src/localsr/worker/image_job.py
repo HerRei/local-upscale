@@ -350,6 +350,7 @@ class SavePipeline:
                     inference_seconds=completed_at - task.inference_started_at,
                     output_path=task.data["output_path"],
                     notes=" ".join(notes),
+                    output_sha256=getattr(task.manager, "last_published_sha256", None) or "",
                 )
             )
         finally:
@@ -387,6 +388,11 @@ def save_output(
     Returns what the save left out or changed, as sentences for the job's notes.
     """
     bit_depth = int(data.get("output_bit_depth") or 8)
+    identity_kw: dict[str, Any] = {}
+    if data.get("expected_output_dir_identity") is not None:
+        identity_kw["expected_dir_identity"] = data["expected_output_dir_identity"]
+    if data.get("expected_scratch_dir_identity") is not None:
+        identity_kw["expected_scratch_dir_identity"] = data["expected_scratch_dir_identity"]
     manager.save(
         writer,
         data["output_path"],
@@ -399,6 +405,7 @@ def save_output(
         output_scale=int(data.get("output_scale") or info.scale),
         temporary_directory=data.get("output_temporary_directory"),
         cancel_event=cancel_event,
+        **identity_kw,
         **({"output_bit_depth": 16} if bit_depth == 16 else {}),
         # A DNG is made in the camera colours of the RAW photo the job started from.
         **({"raw_source": data["image_path"]} if str(data["output_format"]) == "dng" else {}),
@@ -1510,7 +1517,7 @@ class ImageJobRunner:
             keep = {stage.model_path for stage in pipeline.stages if _engine_model(stage)}
         self.engine.release_models_except(keep)
         scratch = data.get("scratch_directory")
-        if scratch:
+        if scratch and data.get("expected_scratch_dir_identity") is None:
             cleanup_stale_work_files(scratch)
 
         step_files: StepFiles | None = None
@@ -1539,10 +1546,12 @@ class ImageJobRunner:
                 self._check_cancelled()
                 self._log("Loading image...")
                 manager = ImageManager()
-                image = manager.load(
-                    data["image_path"],
-                    **({"bit_depth": 16} if bit_depth == 16 else {}),
-                )
+                load_kw: dict[str, Any] = {}
+                if bit_depth == 16:
+                    load_kw["bit_depth"] = 16
+                if data.get("expected_source_file_identity") is not None:
+                    load_kw["expected_source_file_identity"] = data["expected_source_file_identity"]
+                image = manager.load(data["image_path"], **load_kw)
                 height, width = image["tensor"].shape[-2:]
                 progress.configure_work(width, height, primary_scale(pipeline, data))
                 self._log("Starting inference pipeline...")
@@ -1694,6 +1703,7 @@ class ImageJobRunner:
                     ),
                     output_path=data["output_path"],
                     notes=" ".join(notes),
+                    output_sha256=getattr(manager, "last_published_sha256", None) or "",
                 )
             )
         except InterruptedError:
@@ -2074,7 +2084,10 @@ class ImageJobRunner:
             )
             out_dtype = np.uint8
         out_writer = OutputWriter(
-            final_pixels.shape, dtype=out_dtype, temporary_directory=data.get("scratch_directory")
+            final_pixels.shape,
+            dtype=out_dtype,
+            temporary_directory=data.get("scratch_directory"),
+            expected_dir_identity=data.get("expected_scratch_dir_identity"),
         )
         self._register_writer(resources, out_writer, kept_writer)
         out_writer.mmap[:] = final_pixels
@@ -2282,6 +2295,7 @@ class ImageJobRunner:
             (3, output_height, output_width),
             dtype=np.uint16 if bit_depth == 16 else np.uint8,
             temporary_directory=data.get("scratch_directory"),
+            expected_dir_identity=data.get("expected_scratch_dir_identity"),
         )
 
         def started(index: int, total: int) -> None:
@@ -2377,6 +2391,11 @@ class ImageJobRunner:
             safe_memory=data["safe_memory"],
             tile_callback=progress.tile,
             temporary_directory=data.get("scratch_directory"),
+            **(
+                {"expected_scratch_dir_identity": data["expected_scratch_dir_identity"]}
+                if data.get("expected_scratch_dir_identity") is not None
+                else {}
+            ),
             **({"keep_partial": keep_partial} if keep_partial is not None else {}),
             **({"output_bit_depth": 16} if bit_depth == 16 else {}),
         )
@@ -2414,6 +2433,7 @@ class ImageJobRunner:
                 partial=True,
                 finished_tiles=saved_tiles(stopped.finished, info.scale, output_scale),
                 total_tiles=stopped.total,
+                output_sha256=getattr(manager, "last_published_sha256", None) or "",
             )
         )
 
@@ -2446,7 +2466,10 @@ class ImageJobRunner:
             pixels = image["tensor"].clamp(0, 1).mul(255).round().byte().numpy()
             out_dtype = np.uint8
         writer = OutputWriter(
-            pixels.shape, dtype=out_dtype, temporary_directory=data.get("scratch_directory")
+            pixels.shape,
+            dtype=out_dtype,
+            temporary_directory=data.get("scratch_directory"),
+            expected_dir_identity=data.get("expected_scratch_dir_identity"),
         )
         self._register_writer(resources, writer, kept_writer)
         writer.mmap[:] = pixels

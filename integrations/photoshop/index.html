@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <h3>LocalSR</h3>
+    <p class="hint">Enhances the active document on this computer. LocalSR opens, works, and the result comes back here.</p>
+
+    <label for="choice">Settings</label>
+    <select id="choice"></select>
+
+    <label for="recipe-name">Recipe name (optional)</label>
+    <input id="recipe-name" type="text" maxlength="60" placeholder="Overrides the list" />
+
+    <label for="placement">Bring the result back as</label>
+    <select id="placement">
+      <option value="document">A new document</option>
+      <option value="layer">A layer in this document</option>
+    </select>
+
+    <div class="row">
+      <button id="start" type="button">Enhance this document</button>
+      <button id="stop" type="button" disabled>Stop waiting</button>
+    </div>
+
+    <progress id="bar" max="100" value="0"></progress>
+    <p id="status" role="status"></p>
+    <ul id="problems"></ul>
+
+    <script src="index.js"></script>
+  </body>
+</html>

@@ -1727,3 +1727,25 @@ fn a_sections_result_is_never_a_photos_latest_result() {
         "the video's own newest result left the job list"
     );
 }
+
+#[test]
+fn jobs_are_found_by_their_ids_and_unknown_ids_are_skipped() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(&directory.path().join("queue.db")).unwrap();
+    db.insert_media("a", "/p/a.tif", "a", "image").unwrap();
+    db.insert_job("first", "a", "{}").unwrap();
+    db.finish_job("first", "failed", "", "boom").unwrap();
+    db.insert_job("second", "a", "{}").unwrap();
+    db.set_job_status("second", "running").unwrap();
+    db.connection
+        .execute(
+            "UPDATE jobs SET partial_json='{\"tiles\":3}' WHERE id='first'",
+            [],
+        )
+        .unwrap();
+    let jobs = db.jobs_by_id(&["first".into(), "gone".into()]).unwrap();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs["first"].status, "failed");
+    assert_eq!(jobs["first"].error, "boom");
+    assert!(jobs["first"].partial);
+}

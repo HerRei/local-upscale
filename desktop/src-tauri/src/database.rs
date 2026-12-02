@@ -81,6 +81,19 @@ pub struct ScratchRecord {
     pub id: String,
     pub output: PathBuf,
     pub scratch: PathBuf,
+    pub scratch_identity: Option<crate::verified_dir::FileIdentity>,
+}
+
+/// How one job stands, for a launch's report (`Database::jobs_by_id`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunJob {
+    pub status: String,
+    pub progress: f64,
+    pub output_path: String,
+    pub output_sha256: String,
+    pub error: String,
+    /// The job was stopped and kept its finished part (`partial_json`).
+    pub partial: bool,
 }
 
 pub struct Database {
@@ -285,6 +298,28 @@ impl Database {
                 [],
             )?;
         }
+        let has_scratch_identity: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='scratch_identity_json')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_scratch_identity {
+            connection.execute(
+                "ALTER TABLE jobs ADD COLUMN scratch_identity_json TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        let has_output_sha256: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='output_sha256')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_output_sha256 {
+            connection.execute(
+                "ALTER TABLE jobs ADD COLUMN output_sha256 TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
         // What a job stopped with its finished part kept left behind (results.rs reads it).
         let has_partial: bool = connection.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='partial_json')",
@@ -323,7 +358,7 @@ impl Database {
     /// made and no engine of this run can be using.
     fn interrupt_stale_jobs(&self) -> AppResult<Vec<ScratchRecord>> {
         let mut statement = self.connection.prepare(
-            "SELECT id, request_json, scratch_path FROM jobs WHERE scratch_path != ''
+            "SELECT id, request_json, scratch_path, scratch_identity_json FROM jobs WHERE scratch_path != ''
              AND status IN ('queued', 'starting', 'running', 'cancelling', 'interrupted')",
         )?;
         let records = statement
@@ -332,15 +367,22 @@ impl Database {
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
                 ))
             })?
             .filter_map(Result::ok)
-            .filter_map(|(id, request, scratch)| {
+            .filter_map(|(id, request, scratch, identity_json)| {
                 let request = serde_json::from_str::<serde_json::Value>(&request).ok()?;
+                let scratch_identity = if identity_json.is_empty() {
+                    None
+                } else {
+                    serde_json::from_str::<crate::verified_dir::FileIdentity>(&identity_json).ok()
+                };
                 Some(ScratchRecord {
                     id,
                     output: PathBuf::from(request_output(&request)?),
                     scratch: PathBuf::from(scratch),
+                    scratch_identity,
                 })
             })
             .collect();
@@ -357,20 +399,40 @@ impl Database {
         std::mem::take(&mut self.interrupted_scratch)
     }
 
-    /// Remember the scratch folder made for a job, so a later run removes that folder
-    /// and no other.
-    pub fn record_scratch(&self, id: &str, scratch: &Path) -> AppResult<()> {
+    /// Remember the scratch folder and its verified directory identity made for a job, so a
+    /// later crash-recovery run removes that exact directory and never a replacement.
+    pub fn record_scratch_with_identity(
+        &self,
+        id: &str,
+        scratch: &Path,
+        identity: Option<crate::verified_dir::FileIdentity>,
+    ) -> AppResult<()> {
+        let identity_json = identity
+            .as_ref()
+            .and_then(|value| serde_json::to_string(value).ok())
+            .unwrap_or_default();
         self.connection.execute(
-            "UPDATE jobs SET scratch_path=?2 WHERE id=?1",
-            params![id, scratch.to_string_lossy()],
+            "UPDATE jobs SET scratch_path=?2, scratch_identity_json=?3 WHERE id=?1",
+            params![id, scratch.to_string_lossy(), identity_json],
         )?;
         Ok(())
     }
 
+    /// Remember the scratch folder made for a job, capturing its directory identity when present.
+    #[cfg(test)]
+    pub fn record_scratch(&self, id: &str, scratch: &Path) -> AppResult<()> {
+        let identity = crate::verified_dir::VerifiedDirHandle::open_existing(scratch)
+            .ok()
+            .map(|handle| handle.identity());
+        self.record_scratch_with_identity(id, scratch, identity)
+    }
+
     /// The recorded folder is gone or removed; it needs no more attention.
     pub fn forget_scratch(&self, id: &str) -> AppResult<()> {
-        self.connection
-            .execute("UPDATE jobs SET scratch_path='' WHERE id=?1", [id])?;
+        self.connection.execute(
+            "UPDATE jobs SET scratch_path='', scratch_identity_json='' WHERE id=?1",
+            [id],
+        )?;
         Ok(())
     }
 
@@ -792,6 +854,34 @@ impl Database {
         })?;
         let mut jobs = rows.collect::<Result<Vec<_>, _>>()?;
         crate::queue_timing::attach_typical_speeds(&mut jobs);
+        Ok(jobs)
+    }
+
+    /// The jobs with `ids`, by id (a launch's report, `run_report::RunJobs`).
+    pub fn jobs_by_id(&self, ids: &[String]) -> AppResult<HashMap<String, RunJob>> {
+        let mut statement = self.connection.prepare(
+            "SELECT status, progress, output_path, output_sha256, error, partial_json != '' FROM jobs WHERE id = ?1",
+        )?;
+        let mut jobs = HashMap::new();
+        for id in ids {
+            let job = statement.query_row([id], |row| {
+                Ok(RunJob {
+                    status: row.get(0)?,
+                    progress: row.get(1)?,
+                    output_path: row.get(2)?,
+                    output_sha256: row.get(3)?,
+                    error: row.get(4)?,
+                    partial: row.get(5)?,
+                })
+            });
+            match job {
+                Ok(job) => {
+                    jobs.insert(id.clone(), job);
+                }
+                Err(rusqlite::Error::QueryReturnedNoRows) => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
         Ok(jobs)
     }
 
@@ -1448,11 +1538,32 @@ impl Database {
     }
 
     pub fn finish_job(&self, id: &str, status: &str, output: &str, error: &str) -> AppResult<()> {
+        self.finish_job_with_sha256(id, status, output, error, "")
+    }
+
+    pub fn finish_job_with_sha256(
+        &self,
+        id: &str,
+        status: &str,
+        output: &str,
+        error: &str,
+        sha256: &str,
+    ) -> AppResult<()> {
         let progress = if status == "completed" { 100.0 } else { 0.0 };
+        let valid_sha = if status == "completed"
+            && sha256.len() == 64
+            && sha256
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
+            sha256
+        } else {
+            ""
+        };
         self.connection.execute(
-            "UPDATE jobs SET status=?2, progress=?3, output_path=?4, error=?5, updated_at=?6 WHERE id=?1
+            "UPDATE jobs SET status=?2, progress=?3, output_path=?4, error=?5, output_sha256=?6, updated_at=?7 WHERE id=?1
              AND status NOT IN ('completed','failed','cancelled','interrupted')",
-            params![id, status, progress, output, error, now_millis()],
+            params![id, status, progress, output, error, valid_sha, now_millis()],
         )?;
         Ok(())
     }
@@ -1727,7 +1838,7 @@ fn set_aside(path: &Path) -> AppResult<PathBuf> {
 pub const CANNOT_REMOVE_RUNNING: &str =
     "Cannot remove while it is running. Cancel the run instead.";
 
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

@@ -67,6 +67,18 @@
               "accepted_terms": { "type": "boolean" },
               "scratch_directory": { "type": ["string", "null"] },
               "output_temporary_directory": { "type": ["string", "null"] },
+              "expected_output_dir_identity": {
+                "type": ["object", "null"],
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              },
+              "expected_scratch_dir_identity": {
+                "type": ["object", "null"],
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              },
+              "expected_source_file_identity": {
+                "type": ["object", "null"],
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              },
               "family": { "type": "string" },
               "custom_files": {
                 "type": ["object", "null"],
@@ -322,7 +334,11 @@
               "neural_engine": { "type": "boolean" },
               "safe_memory": { "type": "boolean" },
               "may_run_tiles": { "type": "boolean" },
-              "may_run_remove": { "type": "boolean" }
+              "may_run_remove": { "type": "boolean" },
+              "expected_source_file_identity": {
+                "type": ["object", "null"],
+                "additionalProperties": { "type": "integer", "minimum": 0 }
+              }
             },
             "additionalProperties": false
           }
@@ -352,6 +368,10 @@
                 "max_dimension": { "type": "integer", "minimum": 64, "maximum": 2048 },
                 "image_sequence": { "type": "boolean", "default": false },
                 "sequence_fps": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1000 },
+                "expected_source_file_identity": {
+                  "type": ["object", "null"],
+                  "additionalProperties": { "type": "integer", "minimum": 0 }
+                },
                 "external_ffmpeg": { "type": "string" }
               },
               "minProperties": 1,
@@ -398,6 +418,18 @@
         "safe_memory": { "type": "boolean" },
         "scratch_directory": { "type": ["string", "null"], "minLength": 1 },
         "output_temporary_directory": { "type": ["string", "null"], "minLength": 1 },
+        "expected_output_dir_identity": {
+          "type": ["object", "null"],
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "expected_scratch_dir_identity": {
+          "type": ["object", "null"],
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
+        "expected_source_file_identity": {
+          "type": ["object", "null"],
+          "additionalProperties": { "type": "integer", "minimum": 0 }
+        },
         "face_model_path": { "type": ["string", "null"] },
         "face_fidelity": { "type": "number", "minimum": 0, "maximum": 1 },
         "allow_unverified_checkpoint": { "type": ["boolean", "null"] },

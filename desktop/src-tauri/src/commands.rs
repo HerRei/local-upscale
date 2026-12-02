@@ -176,12 +176,29 @@ pub(crate) fn start_edit_checked(
     let runtime = edit_runtime(state, &input.runtime_path)?;
     // Every photo is checked before anything is queued: one that cannot run refuses the batch.
     let photos = edit_photos(state, &input.photo_ids())?;
-    let directory = prepare_output_directory(state, &input.output_directory)?;
-    check_room_for_ending(
-        &directory,
-        EDIT_NAME_ENDING.len() + 8,
-        platform_path_limit(),
-    )?;
+    // Photos that a launch (a plugin) asked to be saved in a folder of their own go there,
+    // checked as in `start_jobs_checked`; the saved output folder only when a photo goes there.
+    let (launch_bindings, launch_media_paths) =
+        validate_launch_outputs(state, &input.photo_ids(), &input.launch_ids)?;
+    let directory = if photos.iter().any(|media| {
+        launch_bindings
+            .get(&media.id)
+            .and_then(|binding| binding.folder.as_ref())
+            .is_none()
+    }) {
+        Some(prepare_output_directory(state, &input.output_directory)?)
+    } else {
+        None
+    };
+    for folder in directory.iter().chain(
+        launch_bindings
+            .values()
+            .filter_map(|binding| binding.folder.as_ref())
+            .map(|verified| &verified.path),
+    ) {
+        check_room_for_ending(folder, EDIT_NAME_ENDING.len() + 8, platform_path_limit())?;
+    }
+    let mut admitted = Vec::with_capacity(photos.len());
     let photo_ids: Vec<&str> = photos.iter().map(|media| media.id.as_str()).collect();
     // One job per photo in list order, each with its own id and output name, in one
     // transaction: all of them are queued or none.
@@ -190,8 +207,17 @@ pub(crate) fn start_edit_checked(
             .iter()
             .map(|media| -> AppResult<NewJob> {
                 let id = Uuid::new_v4().to_string();
-                let output = edit_output_path(&directory, &media.path, &id, platform_path_limit());
-                let request = build_edit_request(
+                admitted.push((media.path.clone(), id.clone()));
+                let launch_binding = launch_bindings.get(&media.id);
+                let launch_folder = launch_binding.and_then(|binding| binding.folder.as_ref());
+                let folder = launch_folder
+                    .map(|verified| &verified.path)
+                    .or(directory.as_ref())
+                    .ok_or_else(|| {
+                        AppError::Validation("This photo has no output folder.".into())
+                    })?;
+                let output = edit_output_path(folder, &media.path, &id, platform_path_limit());
+                let mut request = build_edit_request(
                     &id,
                     &media.path,
                     &output,
@@ -204,15 +230,35 @@ pub(crate) fn start_edit_checked(
                     edit_allow_any_size,
                     lightning_lora.as_deref(),
                 );
+                if let crate::protocol::WorkerJobRequest::Edit(ref mut edit) = request {
+                    edit.expected_output_dir_identity =
+                        launch_folder.map(|verified| verified.identity);
+                    edit.expected_source_file_identity = launch_binding
+                        .and_then(|binding| binding.source_file_id)
+                        .or_else(|| {
+                            state
+                                .verified_media_identities
+                                .lock()
+                                .ok()
+                                .and_then(|map| map.get(&media.path).copied())
+                        });
+                }
                 Ok(NewJob {
                     id,
                     media_id: media.id.clone(),
                     request_json: serde_json::to_string(&request)?,
+                    // No mark for a launch's folder: an edit is never retried on the CPU.
                     ui_json: String::new(),
                 })
             })
             .collect()
     })?;
+    // Consume the launch plan ONLY after job admission succeeds, so failed checks never burn it.
+    state
+        .run_outputs
+        .consume_for_media(&input.launch_ids, &launch_media_paths);
+    // A launch's report covers the jobs its own start admitted.
+    state.run_jobs.record(&input.launch_ids, &admitted);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -377,6 +423,9 @@ fn build_edit_request(
         accepted_terms: input.accepted_terms,
         scratch_directory: None,
         output_temporary_directory: None,
+        expected_output_dir_identity: None,
+        expected_scratch_dir_identity: None,
+        expected_source_file_identity: None,
         family: custom_files.as_ref().map(|_| model.family.clone()),
         custom_files,
         edit_text_encoder: input.edit_text_encoder.parse().unwrap_or_default(),
@@ -550,21 +599,286 @@ pub fn add_media(
     app: AppHandle,
     paths: Vec<String>,
     replace: bool,
-) -> AppResult<()> {
+) -> AppResult<Vec<String>> {
     crate::updates::ensure_not_installing(&state)?;
     let _scheduler = lock(&state.scheduler)?;
-    for encoded in add_media_checked(&state, paths, replace)? {
+    let (to_probe, ids) = add_media_with_ids(&state, paths, replace, false)?;
+    for encoded in to_probe {
         let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
     }
     emit_state_changed(&app);
+    Ok(ids)
+}
+
+/// Adds the files of a trusted request file: photos that are regular files, nothing else (no
+/// video, no folder). When `launch_id` is supplied, verifies every path against the pre-resolved
+/// source approved at launch intake (never re-resolving a retargeted symlink) and binds the
+/// admitted media IDs directly to the launch's approved output destinations.
+#[tauri::command]
+pub fn add_request_media(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    paths: Vec<String>,
+    launch_id: Option<String>,
+) -> AppResult<Vec<String>> {
+    crate::updates::ensure_not_installing(&state)?;
+    let _scheduler = lock(&state.scheduler)?;
+    let (to_probe, ids) = add_request_media_checked(&state, paths, launch_id.as_deref())?;
+    for encoded in to_probe {
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
+    }
+    emit_state_changed(&app);
+    Ok(ids)
+}
+
+pub(crate) fn add_request_media_checked(
+    state: &AppState,
+    paths: Vec<String>,
+    launch_id: Option<&str>,
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    let (to_probe, ids) = if let Some(lid) = launch_id {
+        let mut verified_with_id: Vec<(PathBuf, crate::verified_dir::FileIdentity)> =
+            Vec::with_capacity(paths.len());
+        let mut fallback_paths: Vec<String> = Vec::new();
+        for raw in paths {
+            let Some((approved_canonical, expected_id)) =
+                state.run_outputs.approved_source(lid, &raw)
+            else {
+                return Err(AppError::Validation(
+                    "The requested photo does not match the file approved for this plugin launch."
+                        .into(),
+                ));
+            };
+            if let Some(expected_id) = expected_id {
+                let approved_path = Path::new(&approved_canonical);
+                let Some(parent) = approved_path.parent() else {
+                    return Err(AppError::Validation(
+                        "The photo approved for this plugin launch is no longer available as a plain local file."
+                            .into(),
+                    ));
+                };
+                let Some(file_name) = approved_path.file_name().and_then(|name| name.to_str())
+                else {
+                    return Err(AppError::Validation(
+                        "The photo approved for this plugin launch is no longer available as a plain local file."
+                            .into(),
+                    ));
+                };
+                let parent_dir = crate::verified_dir::VerifiedDirHandle::open_existing(parent)
+                    .map_err(|_| {
+                        AppError::Validation(
+                            "The photo approved for this plugin launch is no longer available as a plain local file."
+                                .into(),
+                        )
+                    })?;
+                let (file, live_id, _meta) = parent_dir
+                    .open_regular_file_ro(file_name, false)
+                    .map_err(|_| {
+                        AppError::Validation(
+                            "The photo approved for this plugin launch is no longer available as a plain local file."
+                                .into(),
+                        )
+                    })?;
+                if live_id != expected_id {
+                    return Err(AppError::Validation(
+                        "The photo changed after this plugin launch arrived; start it again from the plugin."
+                            .into(),
+                    ));
+                }
+                let canonical = parent_dir
+                    .canonical_path_of_open_file(file_name, &file)
+                    .map_err(|_| {
+                        AppError::Validation(
+                            "The photo approved for this plugin launch is no longer available as a plain local file."
+                                .into(),
+                        )
+                    })?;
+                if !crate::grants::is_local_volume(&canonical)
+                    || media_kind(&canonical) != Some("image")
+                {
+                    return Err(AppError::Validation(format!(
+                        "A request file can only add photos: {raw} is not one."
+                    )));
+                }
+                verified_with_id.push((canonical, live_id));
+            } else {
+                fallback_paths.push(approved_canonical);
+            }
+        }
+        if fallback_paths.is_empty() {
+            insert_verified_request_media(state, verified_with_id)?
+        } else {
+            let mut combined = verified_with_id
+                .into_iter()
+                .map(|(path, _)| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            combined.extend(fallback_paths);
+            add_media_with_ids(state, combined, false, true)?
+        }
+    } else {
+        add_media_with_ids(state, paths, false, true)?
+    };
+    if let Some(lid) = launch_id {
+        let database = lock(&state.database)?;
+        for id in &ids {
+            if let Some(media) = database.get_media(id)? {
+                state.run_outputs.bind_media(lid, id, &media.path);
+            }
+        }
+    }
+    Ok((to_probe, ids))
+}
+
+/// Explicitly approve an unsigned `.localsr-run` request after user confirmation: validates
+/// volume locality and plain regular photo files through open verified handles, pins each
+/// file's identity for media probing and job execution without re-resolving pathnames, and
+/// grants ONLY those verified files.
+#[tauri::command]
+pub fn approve_untrusted_launch_request(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    request_id: String,
+) -> AppResult<Vec<String>> {
+    crate::updates::ensure_not_installing(&state)?;
+    let _scheduler = lock(&state.scheduler)?;
+    let (to_probe, ids) = approve_untrusted_launch_request_checked(&state, &request_id)?;
+    for encoded in to_probe {
+        let _ = worker::send(&state, &worker::media_probe_request(&state, &encoded));
+    }
+    emit_state_changed(&app);
+    Ok(ids)
+}
+
+pub(crate) fn approve_untrusted_launch_request_checked(
+    state: &AppState,
+    request_id: &str,
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    let candidates = {
+        let mut pending = lock(&state.pending_untrusted_requests)?;
+        pending.remove(request_id).map(|(files, _)| files)
+    }
+    .ok_or_else(|| {
+        AppError::Validation("This unsigned request has already been handled or expired.".into())
+    })?;
+    let mut verified_files: Vec<(PathBuf, crate::verified_dir::FileIdentity)> = Vec::new();
+    for raw in candidates {
+        if crate::launch::has_parent_traversal(&raw) || !crate::launch::plain_path(&raw) {
+            continue;
+        }
+        let path = Path::new(&raw);
+        if !crate::grants::is_local_volume(path) {
+            continue;
+        }
+        let Some(parent) = path.parent() else {
+            continue;
+        };
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        // Pin the verified non-symlink parent directory handle and open the candidate file
+        // strictly relative to it, deriving its canonical path and identity from the open handle
+        // so neither granting nor admission re-resolves the pathname on disk.
+        let Ok(parent_dir) = crate::verified_dir::VerifiedDirHandle::open_existing(parent) else {
+            continue;
+        };
+        let Ok((file, file_id, _meta)) = parent_dir.open_regular_file_ro(file_name, false) else {
+            continue;
+        };
+        let Ok(verified_path) = parent_dir.canonical_path_of_open_file(file_name, &file) else {
+            continue;
+        };
+        if !crate::grants::is_local_volume(&verified_path)
+            || media_kind(&verified_path) != Some("image")
+        {
+            continue;
+        }
+        if verified_path.to_str().is_some() {
+            verified_files.push((verified_path, file_id));
+        }
+    }
+    if verified_files.is_empty() {
+        return Err(AppError::Validation(
+            "None of the local photos named in this request file could be opened.".into(),
+        ));
+    }
+    insert_verified_request_media(state, verified_files)
+}
+
+/// Admit already-opened, identity-verified request photos directly into grants, the verified
+/// identity map (consumed by `media_probe_request` and job dispatch), and the queue database
+/// without calling `fs::canonicalize` or `grants::resolve_path` on pathnames again.
+fn insert_verified_request_media(
+    state: &AppState,
+    verified: Vec<(PathBuf, crate::verified_dir::FileIdentity)>,
+) -> AppResult<(Vec<String>, Vec<String>)> {
+    crate::updates::ensure_not_installing(state)?;
+    if verified.len() > MAX_MEDIA_ITEMS {
+        return Err(AppError::Validation(
+            "too many media files were selected".into(),
+        ));
+    }
+    if lock(&state.database)?.has_inflight_jobs()? {
+        return Err(AppError::Validation(
+            "wait for the current queue to finish or cancel it before changing media".into(),
+        ));
+    }
+    let mut seen = HashSet::new();
+    let mut to_probe = Vec::new();
+    let mut ids = Vec::with_capacity(verified.len());
+    for (canonical_path, file_id) in verified {
+        if !seen.insert(canonical_path.clone()) {
+            continue;
+        }
+        let encoded = canonical_path.to_string_lossy().into_owned();
+        let name = canonical_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or("Media")
+            .to_owned();
+        state.grants.grant_verified_media_file(&canonical_path);
+        if let Ok(mut identities) = state.verified_media_identities.lock() {
+            identities.insert(encoded.clone(), file_id);
+        }
+        let id = Uuid::new_v4().to_string();
+        let database = lock(&state.database)?;
+        if database.insert_media(&id, &encoded, &name, "image")? {
+            to_probe.push(encoded);
+            ids.push(id);
+        } else if let Some(existing) = database.get_media_by_path(&encoded)? {
+            ids.push(existing.id);
+        }
+    }
+    Ok((to_probe, ids))
+}
+
+/// Dismiss an unsigned `.localsr-run` request without touching or granting any of its paths.
+#[tauri::command]
+pub fn dismiss_untrusted_launch_request(
+    state: State<'_, Arc<AppState>>,
+    request_id: String,
+) -> AppResult<()> {
+    lock(&state.pending_untrusted_requests)?.remove(&request_id);
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn add_media_checked(
     state: &AppState,
     paths: Vec<String>,
     replace: bool,
 ) -> AppResult<Vec<String>> {
+    Ok(add_media_with_ids(state, paths, replace, false)?.0)
+}
+
+/// Adds the media and returns the paths to probe and the ids of every added or already listed
+/// item, in order: the window starts a launch's files by these ids, never by comparing the
+/// paths it sent with the canonical paths the list keeps.
+fn add_media_with_ids(
+    state: &AppState,
+    paths: Vec<String>,
+    replace: bool,
+    request: bool,
+) -> AppResult<(Vec<String>, Vec<String>)> {
     crate::updates::ensure_not_installing(state)?;
     if paths.len() > MAX_MEDIA_ITEMS {
         return Err(AppError::Validation(
@@ -576,13 +890,18 @@ pub(crate) fn add_media_checked(
             "wait for the current queue to finish or cancel it before changing media".into(),
         ));
     }
-    let normalized = normalize_media_paths_checked(paths, &state.grants)?;
+    let normalized = if request {
+        normalize_request_paths_checked(paths, &state.grants)?
+    } else {
+        normalize_media_paths_checked(paths, &state.grants)?
+    };
     if replace {
         clear_all_media_and_previews(state)?;
     }
 
     let mut granted = Vec::with_capacity(normalized.len());
     let mut to_probe = Vec::new();
+    let mut ids = Vec::with_capacity(normalized.len());
     for (path, kind) in normalized {
         let encoded = path.to_string_lossy().into_owned();
         let name = path
@@ -590,14 +909,15 @@ pub(crate) fn add_media_checked(
             .and_then(|value| value.to_str())
             .unwrap_or("Media")
             .to_owned();
-        if lock(&state.database)?.insert_media(
-            &Uuid::new_v4().to_string(),
-            &encoded,
-            &name,
-            kind,
-        )? {
+        let id = Uuid::new_v4().to_string();
+        let database = lock(&state.database)?;
+        if database.insert_media(&id, &encoded, &name, kind)? {
             to_probe.push(encoded);
+            ids.push(id);
+        } else if let Some(existing) = database.get_media_by_path(&encoded)? {
+            ids.push(existing.id);
         }
+        drop(database);
         granted.push(path);
     }
     if replace {
@@ -605,7 +925,7 @@ pub(crate) fn add_media_checked(
     } else {
         state.grants.grant_media_files(&granted);
     }
-    Ok(to_probe)
+    Ok((to_probe, ids))
 }
 
 /// Adds a finished result as a new input and selects it. The result is named the way Reveal
@@ -746,6 +1066,10 @@ pub(crate) fn remove_media_checked(state: &AppState, id: &str) -> AppResult<()> 
     let _ = stale;
     if let Some(media) = existing {
         state.grants.revoke_media_file(Path::new(&media.path));
+        state.run_outputs.forget(&media.path);
+        if let Ok(mut identities) = state.verified_media_identities.lock() {
+            identities.remove(&media.path);
+        }
     }
     crate::repair_mask::remove_masks_of(
         &crate::repair_mask::masks_root(&state.paths.next_root),
@@ -802,6 +1126,7 @@ pub(crate) fn clear_media_checked(state: &AppState) -> AppResult<()> {
     ensure_queue_idle(state)?;
     clear_all_media_and_previews(state)?;
     state.grants.clear_media();
+    state.run_outputs.clear();
     crate::repair_mask::remove_all_masks(&crate::repair_mask::masks_root(&state.paths.next_root));
     crate::found_marks::remove_all_found(&crate::found_marks::found_root(&state.paths.next_root));
     Ok(())
@@ -1051,6 +1376,9 @@ pub(crate) fn step_mask_path(
 fn clear_all_media_and_previews(state: &AppState) -> AppResult<()> {
     let database = lock(&state.database)?;
     database.clear_media()?;
+    if let Ok(mut identities) = state.verified_media_identities.lock() {
+        identities.clear();
+    }
     let mut runtime = lock(&state.runtime)?;
     runtime.comparison_media_id.clear();
     runtime.comparison_output_path.clear();
@@ -1953,13 +2281,15 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     // A deliberate catalog refresh belongs on a background maintenance path,
     // never in this latency-sensitive command.
 
-    // The clip of a video section is a cache file, never in the output folder.
-    let output_directory = if input.video_range.is_some() {
-        prepare_section_directory(state)?
-    } else {
-        prepare_output_directory(state, &input.output_directory)?
-    };
-    check_output_room(&output_directory, &input, platform_path_limit())?;
+    // Files that a launch (a plugin) asked to be saved in a folder of their own go there.
+    let (launch_bindings, launch_media_paths) =
+        validate_launch_outputs(state, &input.media_ids, &input.launch_ids)?;
+    for folder in launch_bindings
+        .values()
+        .filter_map(|binding| binding.folder.as_ref())
+    {
+        check_output_room(&folder.path, &input, platform_path_limit())?;
+    }
     let selection = resolve_model_selection(state, &input)?;
     validate_checkpoint_engine(&selection, lock(&state.engine)?.as_ref())?;
     let media = {
@@ -2072,24 +2402,69 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
     for (_, photo_input, photo_selection) in &mut runnable {
         apply_effective_tile_size(state, photo_input, photo_selection)?;
     }
-    refuse_when_disk_is_short(&input, &selection, &runnable[0].0, &output_directory)?;
+    // The clip of a video section is a cache file, never in the output folder.
+    // Otherwise, the saved output folder is prepared and checked only when a job writes there.
+    let output_directory = if input.video_range.is_some() {
+        let directory = prepare_section_directory(state)?;
+        check_output_room(&directory, &input, platform_path_limit())?;
+        Some(directory)
+    } else if runnable.iter().any(|(item, ..)| {
+        launch_bindings
+            .get(&item.id)
+            .and_then(|binding| binding.folder.as_ref())
+            .is_none()
+    }) {
+        let directory = prepare_output_directory(state, &input.output_directory)?;
+        check_output_room(&directory, &input, platform_path_limit())?;
+        Some(directory)
+    } else {
+        None
+    };
+    let destination = |id: &str| -> AppResult<&PathBuf> {
+        if input.video_range.is_some() {
+            return output_directory
+                .as_ref()
+                .ok_or_else(|| AppError::Validation("This video has no section folder.".into()));
+        }
+        launch_bindings
+            .get(id)
+            .and_then(|binding| binding.folder.as_ref())
+            .map(|verified| &verified.path)
+            .or(output_directory.as_ref())
+            .ok_or_else(|| AppError::Validation("This photo has no output folder.".into()))
+    };
+    refuse_when_disk_is_short(
+        &input,
+        &selection,
+        &runnable[0].0,
+        destination(&runnable[0].0.id)?,
+    )?;
     let engine = lock(&state.engine)?.clone();
+    // A job whose result goes to a launch's folder is marked, so a retry never goes there.
+    let launch_ui_json = ui_json(Some(&ResultUi {
+        launch_folder: true,
+        ..input.ui.clone().unwrap_or_default()
+    }))?;
     let ui_json = ui_json(input.ui.as_ref())?;
     let media_ids: Vec<&str> = runnable.iter().map(|(item, ..)| item.id.as_str()).collect();
+    let mut admitted = Vec::with_capacity(runnable.len());
     lock(&state.database)?.admit_jobs(&media_ids, |reserved| {
         runnable
             .iter()
             .map(
                 |(item, photo_input, photo_selection)| -> AppResult<NewJob> {
                     let job_id = Uuid::new_v4().to_string();
-                    let output = section_output_path(
-                        &output_directory,
-                        &item.path,
-                        photo_input,
-                        reserved,
-                        &job_id,
-                    );
-                    let message = build_job_message_for_engine(
+                    admitted.push((item.path.clone(), job_id.clone()));
+                    let launch_binding = launch_bindings.get(&item.id);
+                    let launch_folder = if input.video_range.is_some() {
+                        None
+                    } else {
+                        launch_binding.and_then(|binding| binding.folder.as_ref())
+                    };
+                    let directory = destination(&item.id)?;
+                    let output =
+                        section_output_path(directory, &item.path, photo_input, reserved, &job_id);
+                    let mut request = build_job_request(
                         &job_id,
                         item,
                         &output,
@@ -2098,16 +2473,39 @@ pub(crate) fn start_jobs_checked(state: &AppState, mut input: StartBatchInput) -
                         photo_selection,
                         engine.as_ref(),
                     )?;
+                    if let crate::protocol::WorkerJobRequest::Job(ref mut job) = request {
+                        job.expected_output_dir_identity =
+                            launch_folder.map(|verified| verified.identity);
+                        job.expected_source_file_identity = launch_binding
+                            .and_then(|binding| binding.source_file_id)
+                            .or_else(|| {
+                                state
+                                    .verified_media_identities
+                                    .lock()
+                                    .ok()
+                                    .and_then(|map| map.get(&item.path).copied())
+                            });
+                    }
                     Ok(NewJob {
                         id: job_id,
                         media_id: item.id.clone(),
-                        request_json: serde_json::to_string(&message)?,
-                        ui_json: ui_json.clone(),
+                        request_json: serde_json::to_string(&request)?,
+                        ui_json: if launch_folder.is_some() {
+                            launch_ui_json.clone()
+                        } else {
+                            ui_json.clone()
+                        },
                     })
                 },
             )
             .collect()
     })?;
+    // Consume the launch plan ONLY after job admission succeeds, so failed checks never burn it.
+    state
+        .run_outputs
+        .consume_for_media(&input.launch_ids, &launch_media_paths);
+    // A launch's report covers the jobs its own start admitted.
+    state.run_jobs.record(&input.launch_ids, &admitted);
     crate::stay_awake::sync(state);
     Ok(())
 }
@@ -2717,6 +3115,13 @@ pub(crate) fn retry_job_on_cpu_checked(state: &AppState, job_id: &str) -> AppRes
         .filter(|path| !path.trim().is_empty())
         .ok_or_else(|| AppError::Validation("The failed job has no output path.".into()))?
         .to_owned();
+    let from_launch =
+        serde_json::from_str::<ResultUi>(&source.ui_json).is_ok_and(|ui| ui.launch_folder);
+    if from_launch {
+        return Err(AppError::Validation(
+            "This job saved its result in the folder a plugin asked for, which is used only once. Start the photo again, from the plugin or in LocalSR.".into(),
+        ));
+    }
     let output_path = Path::new(&original_output);
     let output_parent = output_path
         .parent()
@@ -5847,7 +6252,9 @@ fn prepare_start_input(
 fn validate_start(input: &StartBatchInput, state: &AppState) -> AppResult<()> {
     validate_start_input(input, external_codecs_available(state))?;
     state.programs.check(&input.external_ffmpeg_path)?;
-    if !input.output_directory.trim().is_empty() {
+    // A launch's own start checks the saved output folder only when a job writes there
+    // (`start_jobs_checked`, through `prepare_output_directory`).
+    if !input.output_directory.trim().is_empty() && input.launch_ids.is_empty() {
         state
             .grants
             .check_output_folder(Path::new(&input.output_directory))?;
@@ -7470,6 +7877,9 @@ fn build_job_request(
             output_path: output,
             scratch_directory: Some(scratch_directory.to_string_lossy().into_owned()),
             output_temporary_directory: None,
+            expected_output_dir_identity: None,
+            expected_scratch_dir_identity: None,
+            expected_source_file_identity: None,
             output_format: input.output_format.parse::<OutputFormat>()?,
             output_bit_depth: input.output_bit_depth,
             device: input.device.clone(),
@@ -8018,6 +8428,98 @@ fn section_frames(range: Option<crate::types::VideoRange>) -> (Option<u32>, Opti
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedLaunchFolder {
+    path: PathBuf,
+    identity: crate::verified_dir::FileIdentity,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VerifiedLaunchBinding {
+    folder: Option<VerifiedLaunchFolder>,
+    source_file_id: Option<crate::verified_dir::FileIdentity>,
+}
+
+/// Validate (without consuming) the folders and source identities that a launch asked for the
+/// files of this start, by media id: only in the launch's own automatic start (`input.launch_ids`).
+/// Callers MUST invoke `state.run_outputs.consume_for_media(launch_ids, &paths)` ONLY after job
+/// admission succeeds. Rejects immediately if any named launch plan is missing/expired or any
+/// selected item lost its bound folder, and verifies both intake ancestor/directory identities
+/// before creating or using the output directory.
+#[allow(clippy::type_complexity)]
+fn validate_launch_outputs(
+    state: &AppState,
+    media_ids: &[String],
+    launch_ids: &[String],
+) -> AppResult<(
+    std::collections::HashMap<String, VerifiedLaunchBinding>,
+    Vec<(String, String)>,
+)> {
+    let paths = {
+        let database = lock(&state.database)?;
+        let mut paths = Vec::with_capacity(media_ids.len());
+        for id in media_ids {
+            if let Some(media) = database.get_media(id)? {
+                paths.push((id.clone(), media.path));
+            }
+        }
+        paths
+    };
+    let asked = state
+        .run_outputs
+        .validate_for_media(launch_ids, &paths)
+        .map_err(AppError::Validation)?;
+    let mut bindings = std::collections::HashMap::new();
+    for (id, _) in &paths {
+        if let Some(binding) = asked.get(id) {
+            let folder = match &binding.folder {
+                Some(approved) => Some(prepare_launch_folder(approved)?),
+                None => None,
+            };
+            bindings.insert(
+                id.clone(),
+                VerifiedLaunchBinding {
+                    folder,
+                    source_file_id: binding.source_file_id,
+                },
+            );
+        }
+    }
+    Ok((bindings, paths))
+}
+
+#[cfg(test)]
+fn launch_output_directories(
+    state: &AppState,
+    media_ids: &[String],
+    launch_ids: &[String],
+) -> AppResult<std::collections::HashMap<String, VerifiedLaunchFolder>> {
+    let (bindings, paths) = validate_launch_outputs(state, media_ids, launch_ids)?;
+    state.run_outputs.consume_for_media(launch_ids, &paths);
+    Ok(bindings
+        .into_iter()
+        .filter_map(|(id, binding)| binding.folder.map(|folder| (id, folder)))
+        .collect())
+}
+
+fn prepare_launch_folder(
+    approved: &crate::run_report::ApprovedFolder,
+) -> AppResult<VerifiedLaunchFolder> {
+    let handle = approved.open_verified().map_err(AppError::Validation)?;
+    let canonical = fs::canonicalize(handle.path())?;
+    let expected = fs::canonicalize(&approved.path)?;
+    if canonical != expected || !canonical.is_dir() {
+        return Err(AppError::Validation(format!(
+            "The output folder {} that the plugin asked for has changed since. Start the photos again from the plugin.",
+            approved.path.display()
+        )));
+    }
+    Ok(VerifiedLaunchFolder {
+        path: canonical,
+        identity: handle.identity(),
+    })
+}
+
 fn prepare_output_directory(state: &AppState, requested: &str) -> AppResult<PathBuf> {
     let path = if requested.trim().is_empty() {
         state.paths.default_output.clone()
@@ -8379,7 +8881,7 @@ fn model_slug(id: &str) -> String {
     }
 }
 
-fn media_kind(path: &Path) -> Option<&'static str> {
+pub(crate) fn media_kind(path: &Path) -> Option<&'static str> {
     let extension = extension(path)?;
     if IMAGE_EXTENSIONS.contains(&extension.as_str())
         || SYSTEM_IMAGE_EXTENSIONS.contains(&extension.as_str())
@@ -8430,6 +8932,29 @@ fn normalize_media_paths_checked(
                 }
             }
         }
+    }
+    Ok(normalized)
+}
+
+/// The files of a request file, as `normalize_media_paths_checked` but for photos that are
+/// regular files only: a folder is never listed, and a video or anything else is refused.
+fn normalize_request_paths_checked(
+    paths: Vec<String>,
+    grants: &crate::grants::GrantRegistry,
+) -> AppResult<Vec<(PathBuf, &'static str)>> {
+    let mut normalized = Vec::new();
+    let mut seen = HashSet::new();
+    for requested in paths {
+        grants.check_media_input(Path::new(&requested))?;
+        let canonical = fs::canonicalize(&requested)
+            .map_err(|_| AppError::Validation(format!("media path is unavailable: {requested}")))?;
+        grants.check_media_input(&canonical)?;
+        if !canonical.is_file() || media_kind(&canonical) != Some("image") {
+            return Err(AppError::Validation(format!(
+                "A request file can only add photos: {requested} is not one."
+            )));
+        }
+        push_normalized_media(&mut normalized, &mut seen, canonical, "image")?;
     }
     Ok(normalized)
 }

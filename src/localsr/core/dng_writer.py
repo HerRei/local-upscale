@@ -23,9 +23,11 @@ import struct
 import threading
 import unicodedata
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from typing import BinaryIO
 from xml.sax.saxutils import escape
 
 import numpy as np
@@ -384,7 +386,7 @@ def _exif_entries(metadata: DngMetadata) -> list[_Entry]:
 
 
 def write_linear_dng(
-    destination: str | Path,
+    destination: str | Path | BinaryIO,
     picture: np.ndarray,
     colour: RawColour,
     metadata: DngMetadata,
@@ -412,7 +414,10 @@ def write_linear_dng(
     rows_per_strip = max(1, _STRIP_BYTES // (width * 6))
     strips = -(-height // rows_per_strip)
 
-    with open(destination, "wb") as out:
+    target_cm = (
+        nullcontext(destination) if hasattr(destination, "write") else open(destination, "wb")
+    )
+    with target_cm as out:
         out.write(b"II" + struct.pack("<HI", 42, 0))
         preview = np.ascontiguousarray(_preview(picture))
         preview_offset = out.tell()

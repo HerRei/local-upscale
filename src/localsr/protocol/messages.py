@@ -78,6 +78,9 @@ class JobRequest:
     preview_max_dimension: int = 320
     scratch_directory: str | None = None
     output_temporary_directory: str | None = None
+    expected_output_dir_identity: dict[str, int] | None = None
+    expected_scratch_dir_identity: dict[str, int] | None = None
+    expected_source_file_identity: dict[str, int] | None = None
     stages: list[dict[str, object]] | None = None
     # Apple silicon: run supported models through Core ML on the Neural Engine.
     neural_engine: bool = True
@@ -117,6 +120,9 @@ class EditJobRequest:
     accepted_terms: bool = False
     scratch_directory: str | None = None
     output_temporary_directory: str | None = None
+    expected_output_dir_identity: dict[str, int] | None = None
+    expected_scratch_dir_identity: dict[str, int] | None = None
+    expected_source_file_identity: dict[str, int] | None = None
     family: str = ""
     custom_files: dict[str, str] | None = None
     edit_text_encoder: str = "auto"
@@ -178,6 +184,9 @@ class VideoJobRequest:
     external_ffmpeg: str | None = None
     scratch_directory: str | None = None
     output_temporary_directory: str | None = None
+    expected_output_dir_identity: dict[str, int] | None = None
+    expected_scratch_dir_identity: dict[str, int] | None = None
+    expected_source_file_identity: dict[str, int] | None = None
     # Frame-by-frame engines run at the checkpoint's native scale, then
     # downsample each restored frame when a smaller 2×/3× output is requested.
     output_scale: int | None = None
@@ -237,9 +246,13 @@ class MediaProbeRequest:
     max_dimension: int = 1600
     image_sequence: bool = False
     sequence_fps: float | None = None
+    expected_source_file_identity: dict[str, int] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "media_probe_request", "data": asdict(self)})
+        data = asdict(self)
+        if data["expected_source_file_identity"] is None:
+            del data["expected_source_file_identity"]
+        return json.dumps({"type": "media_probe_request", "data": data})
 
 
 @dataclass
@@ -550,9 +563,13 @@ class JobCompleted:
     partial: bool = False
     finished_tiles: list[list[int]] = field(default_factory=list)
     total_tiles: int = 0
+    output_sha256: str = ""
 
     def to_json(self) -> str:
-        return json.dumps({"type": "job_completed", "data": asdict(self)})
+        data = asdict(self)
+        if not data["output_sha256"]:
+            del data["output_sha256"]
+        return json.dumps({"type": "job_completed", "data": data})
 
 
 @dataclass
@@ -980,9 +997,13 @@ class PatchRequest:
     # Whether the engine may run slow or untimed Remove objects fills for this request.
     may_run_remove: bool = True
     output_bit_depth: int = 8
+    expected_source_file_identity: dict[str, int] | None = None
 
     def to_json(self) -> str:
-        return json.dumps({"type": "patch_request", "data": asdict(self)})
+        data = asdict(self)
+        if data["expected_source_file_identity"] is None:
+            del data["expected_source_file_identity"]
+        return json.dumps({"type": "patch_request", "data": data})
 
 
 @dataclass

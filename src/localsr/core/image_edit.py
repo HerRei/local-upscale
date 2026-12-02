@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
@@ -15,6 +16,7 @@ import time
 from collections import deque
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from PIL import Image, ImageOps
 
@@ -42,7 +44,14 @@ from localsr.core.memory_errors import (
     is_edit_out_of_memory,
 )
 from localsr.core.model_catalog import verify_file_checksum
-from localsr.core.output_publish import publish_output, require_output_name
+from localsr.core.output_publish import (
+    file_identity_of_open_file,
+    open_owned_temporary_verified,
+    owned_temporary,
+    publish_output,
+    require_output_name,
+    unlink_verified_child,
+)
 from localsr.protocol.messages import JobCompleted, LogMessage, ProgressUpdate, StageStarted
 
 CATALOG_PATH = Path(__file__).with_name("edit_catalog.json")
@@ -922,13 +931,27 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
     output = Path(data["output_path"])
     if output.exists():
         raise FileExistsError("The edit result already exists; choose a new output filename.")
-    output.parent.mkdir(parents=True, exist_ok=True)
+    expected_dir_identity = data.get("expected_output_dir_identity")
+    expected_scratch_identity = data.get("expected_scratch_dir_identity")
+    expected_source_identity = data.get("expected_source_file_identity")
+    if expected_dir_identity is None:
+        output.parent.mkdir(parents=True, exist_ok=True)
     scratch = data.get("output_temporary_directory") or data.get("scratch_directory")
-    require_room([(scratch or output.parent, edit_bytes(plan.max_dimension))])
-    with tempfile.TemporaryDirectory(prefix="localsr-edit-", dir=scratch or output.parent) as work:
-        work = Path(work)
+    stage_parent = scratch or output.parent
+    stage_parent_identity = (
+        expected_scratch_identity if scratch is not None else expected_dir_identity
+    )
+    require_room([(stage_parent, edit_bytes(plan.max_dimension))])
+    # Run the native runtime and its `guard.json` inside a private 0700 OS temp directory
+    # (never inside a replaceable scratch folder), then stream the verified result bytes into
+    # a handle-anchored staging file inside `stage_parent` for atomic publication.
+    with tempfile.TemporaryDirectory(prefix="localsr-edit-") as work_dir:
+        work = Path(work_dir)
         reference, result = work / "reference.png", work / "result.png"
-        with open_photo(data["image_path"]) as source:
+        source_ctx = open_photo(
+            data["image_path"], expected_source_file_identity=expected_source_identity
+        )
+        with source_ctx as source:
             if source.width * source.height > 100_000_000:
                 raise ValueError("The source image is too large for a safe edit.")
             image = ImageOps.exif_transpose(source)
@@ -972,10 +995,46 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
         )
         if not result.is_file():
             raise RuntimeError("The editing runtime returned no image.")
-        with Image.open(result, formats=PILLOW_INPUT_FORMATS) as image:
+        result_bytes = result.read_bytes()
+        with Image.open(io.BytesIO(result_bytes), formats=PILLOW_INPUT_FORMATS) as image:
             image.verify()
         # Publish without overwriting an existing result, even in a filename race.
-        publish_output(result, output, cancel)
+        publish_kw: dict[str, Any] = {}
+        if expected_dir_identity is not None:
+            publish_kw["expected_dir_identity"] = expected_dir_identity
+        published_sha256: str | None = None
+        if stage_parent_identity is not None:
+            publish_kw["expected_scratch_dir_identity"] = stage_parent_identity
+            staged_path, staged_handle = open_owned_temporary_verified(
+                stage_parent, "edit", expected_dir_identity=stage_parent_identity
+            )
+            staged_id = file_identity_of_open_file(staged_handle)
+            if staged_id is not None:
+                publish_kw["expected_staged_file_identity"] = staged_id
+            try:
+                with staged_handle:
+                    staged_handle.write(result_bytes)
+                    staged_handle.flush()
+                published_sha256 = publish_output(staged_path, output, cancel, **publish_kw)
+            except BaseException:
+                unlink_verified_child(
+                    stage_parent,
+                    staged_path.name,
+                    expected_dir_identity=stage_parent_identity,
+                    expected_file_identity=staged_id,
+                )
+                raise
+        else:
+            staged_path = owned_temporary(stage_parent, "edit")
+            try:
+                staged_path.write_bytes(result_bytes)
+                published_sha256 = publish_output(staged_path, output, cancel, **publish_kw)
+            except BaseException:
+                try:
+                    staged_path.unlink()
+                except OSError:
+                    pass
+                raise
         emit(
             JobCompleted(
                 job_id,
@@ -983,5 +1042,6 @@ def run_edit_job(data: dict, cancel: threading.Event, emit, *, sampler=read_edit
                 output_path=str(output),
                 notes=placement_note(model, plan, device)
                 + (f" Lightning: {steps} steps." if addon else ""),
+                output_sha256=published_sha256 or "",
             )
         )

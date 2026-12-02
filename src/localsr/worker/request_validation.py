@@ -485,6 +485,13 @@ def validate_text_detect_request(data: Any) -> None:
 def validate_patch_request(data: Any) -> None:
     _validate_object(data, _PATCH_SPEC, "preview patch request")
     _validate_object(data["region"], _PATCH_REGION_SPEC, "preview patch region")
+    identity = data.get("expected_source_file_identity")
+    if identity is not None:
+        if not isinstance(identity, dict) or not all(
+            isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 0
+            for k, v in identity.items()
+        ):
+            raise InvalidRequest("expected_source_file_identity must be a file identity object.")
     try:
         require_ordinary_source(data["image_path"])
     except ValueError as error:
@@ -516,6 +523,13 @@ def validate_benchmark_request(data: Any) -> None:
 
 def validate_probe(data: Any) -> None:
     validate_fields(data, PROBE_FIELDS, "media probe request")
+    identity = data.get("expected_source_file_identity")
+    if identity is not None:
+        if not isinstance(identity, dict) or not all(
+            isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v >= 0
+            for k, v in identity.items()
+        ):
+            raise InvalidRequest("expected_source_file_identity must be a file identity object.")
     try:
         require_ordinary_source(data["media_path"])
     except ValueError as error:

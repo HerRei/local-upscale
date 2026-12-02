@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import io
 import struct
 import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import cv2
 import numpy as np
@@ -36,14 +37,17 @@ def apply_exif_orientation(arr: np.ndarray, orientation: int) -> np.ndarray:
     return arr
 
 
-def read_png_16(path: str | Path) -> tuple[np.ndarray, int] | None:
+def read_png_16(source: str | Path | bytes) -> tuple[np.ndarray, int] | None:
     """Decode a 16-bit PNG (grey, RGB, grey+alpha, or RGBA) without 8-bit truncation.
 
     Returns ``(pixels_uint16, colour_type)`` or ``None`` when the file is not a 16-bit PNG
     of one of those colour types (letting Pillow handle 8-bit and indexed PNGs).
     """
-    with open(path, "rb") as file:
-        header = file.read(29)
+    if isinstance(source, bytes):
+        header = source[:29]
+    else:
+        with open(source, "rb") as file:
+            header = file.read(29)
     if len(header) < 29 or header[:8] != _PNG_SIG:
         return None
     length, kind = struct.unpack(">I4s", header[8:16])
@@ -59,8 +63,12 @@ def read_png_16(path: str | Path) -> tuple[np.ndarray, int] | None:
     ):
         return None
 
-    # Use np.fromfile so non-ASCII Windows paths work without cv2.imread encoding issues.
-    raw = np.fromfile(path, dtype=np.uint8)
+    # Use np.frombuffer for pre-verified bytes or np.fromfile for non-ASCII Windows paths.
+    raw = (
+        np.frombuffer(source, dtype=np.uint8)
+        if isinstance(source, bytes)
+        else np.fromfile(source, dtype=np.uint8)
+    )
     decoded = cv2.imdecode(raw, cv2.IMREAD_UNCHANGED)
     if decoded is None:
         raise OSError("OpenCV could not decode 16-bit PNG.")
@@ -99,7 +107,7 @@ def _png_chunk(tag: bytes, payload: bytes) -> bytes:
 
 
 def write_png_16(
-    destination: Path,
+    destination: Path | BinaryIO,
     pixels: np.ndarray,
     *,
     icc_profile: bytes | None = None,
@@ -134,18 +142,25 @@ def write_png_16(
         if raw_exif:
             extra.extend(_png_chunk(b"eXIf", raw_exif))
 
-    with open(destination, "wb") as file:
+    def _emit(file_obj) -> None:
         if extra:
-            file.write(png_bytes[:_IHDR_END])
-            file.write(extra)
-            file.write(png_bytes[_IHDR_END:])
+            file_obj.write(png_bytes[:_IHDR_END])
+            file_obj.write(extra)
+            file_obj.write(png_bytes[_IHDR_END:])
         else:
-            file.write(png_bytes)
+            file_obj.write(png_bytes)
+
+    if hasattr(destination, "write"):
+        _emit(destination)
+        return
+    with open(destination, "wb") as file:
+        _emit(file)
 
 
-def read_tiff_16(path: str | Path, sample_bits: int = 16) -> np.ndarray:
+def read_tiff_16(source: str | Path | bytes, sample_bits: int = 16) -> np.ndarray:
     """Read the first page of a high-bit-depth integer TIFF via tifffile as uint16."""
-    with tifffile.TiffFile(path) as tf:
+    tiff_input = io.BytesIO(source) if isinstance(source, bytes) else source
+    with tifffile.TiffFile(tiff_input) as tf:
         arr = tf.pages[0].asarray()
     if arr.ndim == 3 and arr.shape[2] == 1:
         arr = arr[:, :, 0]
@@ -161,7 +176,7 @@ def read_tiff_16(path: str | Path, sample_bits: int = 16) -> np.ndarray:
 
 
 def write_tiff_16(
-    destination: Path,
+    destination: Path | BinaryIO,
     pixels: np.ndarray,
     *,
     icc_profile: bytes | None = None,
