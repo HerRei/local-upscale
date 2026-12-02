@@ -520,7 +520,7 @@ for (const scale of [100, 125]) {
     await showPane(page, 'enhance');
     await page.getByRole('button', { name: 'Not now' }).click();
     for (const name of ['Blur', 'JPEG artifacts', 'Noise', 'Colour']) await fix(page, name).check();
-    const names = ['NAFNet GoPro Deblur', 'FBCNN Color', 'RealPLKSR Denoise', 'DDColor'];
+    const names = ['NAFNet REDS Deblur', 'FBCNN Color', 'RealPLKSR Denoise', 'DDColor'];
     const rowNames = ['Blur', 'JPEG artifacts', 'Noise', 'Colour'];
     for (const [i, name] of rowNames.entries()) {
       // No size on the row, and no `Full`.

@@ -234,7 +234,7 @@ test.describe('downloads', () => {
     await expect(page.locator('.status-copy strong')).toContainText('Downloading 3 models');
     await expect(page.getByRole('progressbar')).toHaveCount(1);
 
-    await progressDownload(page, 'nafnet_gopro_deblur', 80);
+    await progressDownload(page, 'nafnet_reds_deblur', 80);
     await progressDownload(page, 'denoise_realplksr_1x', 12);
     await progressDownload(page, 'localsr_quick_x4_v1', 33);
 
@@ -242,7 +242,7 @@ test.describe('downloads', () => {
     const before = Number(await bar.getAttribute('aria-valuenow'));
     expect(before).toBeGreaterThan(0);
 
-    await finishDownload(page, 'nafnet_gopro_deblur');
+    await finishDownload(page, 'nafnet_reds_deblur');
     const after = Number(await bar.getAttribute('aria-valuenow'));
     expect(after).toBeGreaterThanOrEqual(before);
     await expect(page.locator('.status-copy strong')).toContainText('Downloading 3 models');

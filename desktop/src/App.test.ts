@@ -5536,7 +5536,7 @@ describe('LocalSR desktop interface', () => {
         expect.objectContaining({
           fixes: ['blur', 'jpeg'],
           fix_stages: [
-            { fix: 'blur' as const, model_id: 'nafnet_gopro_deblur' },
+            { fix: 'blur' as const, model_id: 'nafnet_reds_deblur' },
             { fix: 'jpeg', model_id: 'fbcnn_color' },
           ],
         }),
@@ -5795,7 +5795,7 @@ describe('LocalSR desktop interface', () => {
           fixes: ['blur', 'noise'],
           selected_model_id: 'scunet_color_real_psnr',
           fix_stages: [
-            { fix: 'blur', model_id: 'nafnet_gopro_deblur' },
+            { fix: 'blur', model_id: 'nafnet_reds_deblur' },
             { fix: 'noise', model_id: 'scunet_color_real_psnr' },
           ],
         }),
@@ -6229,7 +6229,7 @@ it('asks for FFmpeg before starting an H.264 export instead of failing later', a
 });
 
 describe('Several fixes in one pass', () => {
-  const blur = { fix: 'blur' as const, model_id: 'nafnet_gopro_deblur' };
+  const blur = { fix: 'blur' as const, model_id: 'nafnet_reds_deblur' };
   const jpeg = { fix: 'jpeg' as const, model_id: 'fbcnn_color' };
   const rows = () => within(screen.getByRole('list', { name: 'Stages' })).getAllByRole('listitem');
   const labels = () => rows().map((row) => row.querySelector('.stage')?.textContent);
@@ -6383,7 +6383,7 @@ describe('Several fixes in one pass', () => {
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
         quality: 'best',
-        selected_model_id: 'nafnet_gopro_deblur',
+        selected_model_id: 'nafnet_reds_deblur',
         halo: 32,
         fixes: ['jpeg', 'noise', 'blur'],
         fix_stages: [jpeg, noise, blur],
@@ -6501,7 +6501,7 @@ describe('Several fixes in one pass', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
-        selected_model_id: 'nafnet_gopro_deblur',
+        selected_model_id: 'nafnet_reds_deblur',
         fix_stages: [blur],
       }),
     );
@@ -6553,7 +6553,7 @@ describe('Several fixes in one pass', () => {
     expect(recipe.fixes).toEqual(['noise', 'blur']);
     expect(recipe.stages).toEqual([
       { kind: 'restore', model_id: 'nafnet_sidd_width64', fix: 'noise' },
-      { kind: 'restore', model_id: 'nafnet_gopro_deblur', fix: 'blur' },
+      { kind: 'restore', model_id: 'nafnet_reds_deblur', fix: 'blur' },
       { kind: 'upscale', model_id: 'realplksr_nomoswebphoto_x4' },
     ]);
     const saved = await screen.findByRole('button', { name: /^Two fixes/ });
@@ -6769,7 +6769,7 @@ describe('Several fixes in one pass', () => {
       fixes: ['blur', 'jpeg'],
       fix_stages: [blur, jpeg],
     });
-    for (const id of ['nafnet_gopro_deblur', 'fbcnn_color']) {
+    for (const id of ['nafnet_reds_deblur', 'fbcnn_color']) {
       const model = snapshot.catalog.models.find((entry) => entry.model_id === id)!;
       model.installed = false;
       model.terms_acceptance_required = true;
@@ -6777,7 +6777,7 @@ describe('Several fixes in one pass', () => {
     const user = await mountWith(snapshot);
     const foot = document.querySelector('.panel-foot') as HTMLElement;
     const blurNeeds = within(foot)
-      .getByText('Blur · NAFNet GoPro Deblur')
+      .getByText('Blur · NAFNet REDS Deblur')
       .closest('.needs-you') as HTMLElement;
     const jpegNeeds = within(foot)
       .getByText('JPEG · FBCNN Color')
@@ -10742,11 +10742,11 @@ describe('Size decides', () => {
     expect(document.querySelectorAll('.recipe-grid small')).toHaveLength(0);
     expect(screen.queryByRole('button', { name: 'Change…' })).toBeNull();
 
-    // Tick Blur: Start enabled, row Fix blur, selected_model_id nafnet_gopro_deblur.
+    // Tick Blur: Start enabled, row Fix blur, selected_model_id nafnet_reds_deblur.
     await user.click(screen.getByRole('checkbox', { name: 'Blur' }));
     await waitFor(() =>
       expect(lastSaved()).toMatchObject({
-        selected_model_id: 'nafnet_gopro_deblur',
+        selected_model_id: 'nafnet_reds_deblur',
       }),
     );
     expect(startBtn.disabled).toBe(false);

@@ -744,7 +744,7 @@ test.describe('screens @visual', () => {
     await page.getByRole('checkbox', { name: 'Blur', exact: true }).check();
     await page.getByRole('checkbox', { name: 'Noise', exact: true }).check();
     await page.getByRole('button', { name: /^Download .*, then upscale$/ }).click();
-    await progressDownload(page, 'nafnet_gopro_deblur', 80);
+    await progressDownload(page, 'nafnet_reds_deblur', 80);
     await progressDownload(page, 'denoise_realplksr_1x', 12);
     await progressDownload(page, 'localsr_quick_x4_v1', 33);
     await expect(page.locator('.status-copy strong')).toContainText('Downloading 3 models');

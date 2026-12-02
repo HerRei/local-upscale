@@ -43,7 +43,7 @@ test.describe('Size decides', () => {
       installed: [
         'span_photo_x4',
         'denoise_realplksr_1x',
-        'nafnet_gopro_deblur',
+        'nafnet_reds_deblur',
         'nafnet_sidd_width64',
       ],
     });

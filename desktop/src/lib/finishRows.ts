@@ -20,6 +20,13 @@ export const FINISH_DEFAULT_FACES = 0.7;
 export const SHARPEN_DEFAULT = 0.5;
 export const GRAIN_DEFAULT = { strength: 25, size: 1, colour: false } as const;
 
+/** Dehalo's stops: Full is the engine's default. */
+export const DEHALO_STOPS = [
+  { value: 0.4, label: 'Light', title: '40 %' },
+  { value: 0.7, label: 'Medium', title: '70 %' },
+  { value: 1, label: 'Full', title: '100 %' },
+] as const;
+
 /** Natural sharpen's stops: a quarter, a half and the whole effect. Medium is the engine's default. */
 export const SHARPEN_STOPS = [
   { value: 0.25, label: 'Light', title: '25 % of the effect' },
@@ -148,7 +155,7 @@ export function finishRows(
               choice: {
                 param: 'strength' as const,
                 name: 'Strength' as const,
-                options: STRENGTH_STOPS,
+                options: DEHALO_STOPS,
                 fallback: 1,
               },
             }

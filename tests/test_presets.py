@@ -314,14 +314,21 @@ class TestStandardCatalogRankings:
         ranked = rank_models_for_preset([*MODEL_CATALOG, louder], Preset.QUALITY)
         assert louder not in ranked
 
-    def test_deblur_selects_nafnet_gopro_deblur(self):
-        selected = select_model_for_preset(MODEL_CATALOG, Preset.FAST, purpose=ModelPurpose.DEBLUR)
-        assert selected.model_id == "nafnet_gopro_deblur"
+    def test_deblur_selects_nafnet_reds_deblur(self):
+        for mode in (Preset.FAST, Preset.BALANCED, Preset.QUALITY, Preset.ULTRA):
+            selected = select_model_for_preset(MODEL_CATALOG, mode, purpose=ModelPurpose.DEBLUR)
+            assert selected.model_id == "nafnet_reds_deblur"
 
         selected_restoration = select_model_for_preset(
             MODEL_CATALOG, Preset.QUALITY, purpose="restoration"
         )
-        assert selected_restoration.model_id == "nafnet_gopro_deblur"
+        assert selected_restoration.model_id == "nafnet_reds_deblur"
+
+        ranked = rank_models_for_preset(MODEL_CATALOG, Preset.FAST, purpose=ModelPurpose.DEBLUR)
+        assert [model.model_id for model in ranked[:2]] == [
+            "nafnet_reds_deblur",
+            "nafnet_gopro_deblur",
+        ]
 
 
 class TestEdgeCases:

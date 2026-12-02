@@ -773,7 +773,7 @@
         "restoration",
         "photo"
       ],
-      "quality_tier": 2,
+      "quality_tier": 3,
       "recommended_halo": 32,
       "redistribution_allowed": false,
       "relative_time": 0.0,
@@ -783,7 +783,7 @@
       "shared_tile_statistics": false,
       "size_bytes": 271756689,
       "source_url": "https://github.com/megvii-research/NAFNet",
-      "speed_factor": 0.64,
+      "speed_factor": 0.65,
       "speed_tier": 2,
       "stage": "restore",
       "support_tier": "supported",

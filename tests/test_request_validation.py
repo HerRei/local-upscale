@@ -665,3 +665,49 @@ def test_requests_naming_removed_face_restore_step_are_refused(stage):
         )
     with pytest.raises(InvalidRequest, match="face_restore"):
         validate_patch_request(patch_request(stages=[stage]))
+
+
+def test_acceptance_worker_image_job_request_passes_validation(tmp_path):
+    import importlib.util
+
+    import numpy as np
+    from PIL import Image
+
+    spec = importlib.util.spec_from_file_location(
+        "acceptance_worker", ROOT / "scripts" / "acceptance_worker.py"
+    )
+    assert spec and spec.loader
+    acceptance = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(acceptance)
+
+    class StopAfterImageJob(Exception):
+        pass
+
+    class ValidatingWorker:
+        def __init__(self) -> None:
+            self.sent: list[tuple[str, dict]] = []
+
+        def until(self, kind: str, *, cancel_job=None, timeout=180):
+            if kind == "media_info":
+                return {"width": 129, "height": 97}
+            if kind == "job_completed":
+                out = Path(self.sent[-1][1]["output_path"])
+                rgba = np.zeros((194, 258, 4), dtype=np.uint8)
+                rgba[:, :, 3] = np.linspace(0, 255, 258, dtype=np.uint8)[None, :]
+                Image.fromarray(rgba).save(out)
+                raise StopAfterImageJob()
+            return {}
+
+        def send(self, kind: str, data: dict) -> None:
+            self.sent.append((kind, data))
+            if kind == "media_probe_request":
+                validate_probe(data)
+            elif kind == "job_request":
+                validate_image_job(data)
+
+    worker = ValidatingWorker()
+    with pytest.raises(StopAfterImageJob):
+        acceptance.run(worker, tmp_path, tmp_path / "span.pth", "cpu")
+    image_jobs = [data for kind, data in worker.sent if kind == "job_request"]
+    assert len(image_jobs) == 1
+    assert image_jobs[0]["output_format"] == "png"
