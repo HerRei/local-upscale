@@ -412,20 +412,112 @@ Function ${UN}ReadLiveHkcuDir
   Exch $0
 FunctionEnd
 
+; Resolve the registered HKLM uninstaller executable directly inside `install_dir`:
+; returns `$install_dir\uninstall.exe` if present, otherwise a direct-child
+; `$install_dir\.uninstall-old-*.exe` recorded in HKLM `UninstallString` (from an earlier
+; interrupted in-place uninstall), or `""` if none exists. Stack: (top) install_dir -> path|"".
+Function ${UN}ResolveRegisteredHklmUninstaller
+  Exch $0 ; install_dir
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  StrCpy $7 ""
+  ${If} $0 != ""
+    ${If} ${FileExists} "$0\uninstall.exe"
+      StrCpy $7 "$0\uninstall.exe"
+    ${Else}
+      ReadRegStr $1 HKLM "${UNINSTKEY}" "UninstallString"
+      ${If} $1 != ""
+        StrCpy $2 $1 1
+        ${If} $2 == '"'
+          StrCpy $1 $1 "" 1
+          StrLen $3 $1
+          IntOp $3 $3 - 1
+          ${If} $3 > 0
+            StrCpy $2 $1 1 $3
+            ${If} $2 == '"'
+              StrCpy $1 $1 $3
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+        Push $1
+        Call ${UN}NormalizePath
+        Pop $2
+        Push $0
+        Call ${UN}NormalizePath
+        Pop $3
+        StrCpy $4 $3 1 -1
+        ${If} $4 != "\"
+          StrCpy $3 "$3\"
+        ${EndIf}
+        StrCpy $4 "$3.uninstall-old-"
+        StrLen $5 $4
+        StrCpy $6 $2 $5
+        ${If} $6 == $4
+          StrLen $5 $3
+          StrCpy $4 $2 "" $5 ; candidate leaf filename
+          StrLen $5 $4
+          StrCpy $6 $4 4 -4
+          ${If} $5 > 19 ; ".uninstall-old-" (15) + at least 1 char + ".exe" (4)
+          ${AndIf} $6 == ".exe"
+            StrCpy $1 "1"
+            StrCpy $6 0
+            ${DoWhile} $6 < $5
+              StrCpy $2 $4 1 $6
+              ${If} $2 == "\"
+              ${OrIf} $2 == "/"
+              ${OrIf} $2 == ":"
+                StrCpy $1 "0"
+                ${ExitDo}
+              ${EndIf}
+              IntOp $6 $6 + 1
+            ${Loop}
+            ${If} $1 == "1"
+            ${AndIf} ${FileExists} "$0\$4"
+              StrCpy $7 "$0\$4"
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+  StrCpy $0 $7
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Exch $0
+FunctionEnd
+
 Function ${UN}ReadLiveHklmDir
   Push $0
   Push $1
+  Push $2
   StrCpy $0 ""
   ReadRegStr $1 HKLM "${UNINSTKEY}" "UninstallString"
   ${If} $1 != ""
     ReadRegStr $1 HKLM "${MANUPRODUCTKEY}" ""
     ${If} $1 != ""
       ${If} ${FileExists} "$1\${MAINBINARYNAME}.exe"
-      ${OrIf} ${FileExists} "$1\uninstall.exe"
         StrCpy $0 $1
+      ${Else}
+        Push $1
+        Call ${UN}ResolveRegisteredHklmUninstaller
+        Pop $2
+        ${If} $2 != ""
+          StrCpy $0 $1
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${EndIf}
+  Pop $2
   Pop $1
   Exch $0
 FunctionEnd
@@ -2048,7 +2140,13 @@ Function PageLeaveReinstall
         ${If} $R0 != "1"
           !insertmacro FailWith "$(adminUpdateDirWritable)"
         ${EndIf}
-        Push "$4\uninstall.exe"
+        Push $4
+        Call ResolveRegisteredHklmUninstaller
+        Pop $R2
+        ${If} $R2 == ""
+          !insertmacro FailWith "$(adminUpdateDirWritable)"
+        ${EndIf}
+        Push $R2
         Push "0"
         Push "1"
         Call CheckAdminTarget
@@ -2056,7 +2154,7 @@ Function PageLeaveReinstall
         ${If} $R0 != "1"
           !insertmacro FailWith "$(adminUpdateDirWritable)"
         ${EndIf}
-        StrCpy $R1 '$\"$4\uninstall.exe$\"'
+        StrCpy $R1 '$\"$R2$\"'
       ${Else}
         ReadRegStr $R1 SHCTX "${UNINSTKEY}" "UninstallString"
       ${EndIf}
@@ -2095,6 +2193,10 @@ Function PageLeaveReinstall
     ; and the install directory, clean them up here once the uninstall succeeded
     ${If} $WixMode = 0
     ${AndIf} $4 != ""
+      ${If} $InstallMode == "AllUsers"
+      ${AndIf} $R2 != ""
+        Delete "$R2"
+      ${EndIf}
       Delete "$4\uninstall.exe"
       RMDir "$4"
     ${EndIf}
@@ -2697,7 +2799,16 @@ Section WebView2
         ; Ensure elevated child never inherits a user-writable working directory (DLL search order).
         ${If} $InstallMode == "AllUsers"
         ${OrIf} $InstallerElevated <> 0
+          ClearErrors
           SetOutPath "$R5"
+          ${If} ${Errors}
+            Delete "$6"
+            ${If} $R6 == "1"
+              RMDir "$INSTDIR"
+            ${EndIf}
+            DetailPrint "$(webview2InstallError)"
+            Abort "$(webview2AbortError)"
+          ${EndIf}
         ${EndIf}
         ClearErrors
         ExecWait '"$6" ${WEBVIEW2INSTALLERARGS} /install' $1
@@ -2760,7 +2871,12 @@ Section WebView2
             ; Ensure elevated EdgeUpdate never inherits a user-writable working directory.
             ${If} $InstallMode == "AllUsers"
             ${OrIf} $InstallerElevated <> 0
+              ClearErrors
               SetOutPath "$SYSDIR"
+              ${If} ${Errors}
+                DetailPrint "$(webview2InstallError)"
+                Abort "$(webview2AbortError)"
+              ${EndIf}
             ${EndIf}
             ClearErrors
             ExecWait `"$R1" /install appguid=${WEBVIEW2APPGUID}&needsadmin=true` $1
@@ -3194,7 +3310,13 @@ Function un.onInit
           ${If} $R0 != "1"
             !insertmacro FailWith "$(adminUpdateDirWritable)"
           ${EndIf}
-          Push "$R5\uninstall.exe"
+          Push $R5
+          Call un.ResolveRegisteredHklmUninstaller
+          Pop $R3
+          ${If} $R3 == ""
+            !insertmacro FailWith "$(adminUpdateDirWritable)"
+          ${EndIf}
+          Push $R3
           Push "0"
           Push "1"
           Call un.CheckAdminTarget
@@ -3211,7 +3333,7 @@ Function un.onInit
           ${EndIf}
           StrCpy $R2 "$R2 _?=$R5"
           Push 0
-          Push "$R5\uninstall.exe"
+          Push $R3
           Push $R2
           Call un.ElevateAndWait
           Abort
