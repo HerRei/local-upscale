@@ -1189,7 +1189,43 @@ fn inspect_app_archive_hashes_full_stream_and_enforces_header_and_compressed_lim
         .expect("oversized tar extension header must fail");
     assert!(
         err.to_string().contains("extension header"),
-        "expected BoundedTarStream extension rejection, got: {err}"
+        "expected tar extension rejection, got: {err}"
+    );
+
+    // Global PAX (`g`) header carrying a `size=` override must be rejected.
+    let pax_body = b"13 size=1024\n";
+    let mut g_tar = Vec::new();
+    let mut g_hdr = [0u8; 512];
+    g_hdr[0..10].copy_from_slice(b"pax_global");
+    g_hdr[100..107].copy_from_slice(b"0000644");
+    g_hdr[108..115].copy_from_slice(b"0000000");
+    g_hdr[116..123].copy_from_slice(b"0000000");
+    let sz_oct = format!("{:011o}", pax_body.len());
+    g_hdr[124..135].copy_from_slice(sz_oct.as_bytes());
+    g_hdr[136..147].copy_from_slice(b"00000000000");
+    g_hdr[148..156].copy_from_slice(b"        ");
+    g_hdr[156] = b'g';
+    g_hdr[257..263].copy_from_slice(b"ustar\0");
+    g_hdr[263..265].copy_from_slice(b"00");
+    let g_sum: u32 = g_hdr.iter().map(|&b| u32::from(b)).sum();
+    g_hdr[148..156].copy_from_slice(format!("{g_sum:06o}\0 ").as_bytes());
+    g_tar.extend_from_slice(&g_hdr);
+    g_tar.extend_from_slice(pax_body);
+    g_tar.extend(std::iter::repeat_n(0u8, 512 - pax_body.len()));
+    g_tar.extend(std::iter::repeat_n(0u8, 1024));
+    let global_pax_path = dir.path().join("global-pax-size.app.tar.gz");
+    let mut g_enc = flate2::write::GzEncoder::new(
+        File::create(&global_pax_path).unwrap(),
+        flate2::Compression::fast(),
+    );
+    g_enc.write_all(&g_tar).unwrap();
+    g_enc.finish().unwrap();
+    let g_err = inspect_app_archive_inventory(&global_pax_path)
+        .err()
+        .expect("global PAX size override must fail");
+    assert!(
+        g_err.to_string().contains("Global PAX"),
+        "expected global PAX rejection, got: {g_err}"
     );
 }
 
@@ -1262,7 +1298,30 @@ fn macos_recovery_binds_rollback_candidate_and_fails_closed_on_unreadable_journa
         "0.7.1"
     );
 
-    // 3. An unreadable journal must fail closed (never Ok(None)) and block engine recovery.
+    // 3. If a rival replaces `current` DURING post-exchange verification, the post-verify
+    //    identity re-check detects it, leaves the journal in place, and returns Err.
+    let decoy2 = app_parent.join("Decoy2.app");
+    make_bundle(&decoy2, "0.2.0");
+    let moved_after = app_parent.join("MovedAfter.app");
+    let calls2 = std::sync::atomic::AtomicUsize::new(0);
+    let post_swap_tamper = recover_interrupted_macos_swap_with(&journal, &running, |_a, cur| {
+        if calls2.fetch_add(1, Ordering::SeqCst) == 1 {
+            fs::rename(cur, &moved_after).unwrap();
+            fs::rename(&decoy2, cur).unwrap();
+        }
+        Ok(())
+    });
+    assert!(post_swap_tamper.is_err());
+    assert!(
+        journal.exists(),
+        "journal must remain on post-verify tamper"
+    );
+    // Restore original pre-swap layout (`running` = new_id, `staged` = old_bundle_id).
+    fs::remove_dir_all(&running).unwrap();
+    fs::rename(&staged, &running).unwrap();
+    fs::rename(&moved_after, &staged).unwrap();
+
+    // 4. An unreadable journal must fail closed (never Ok(None)) and block engine recovery.
     fs::set_permissions(&journal, fs::Permissions::from_mode(0o000)).unwrap();
     assert!(!is_macos_swap_journal_absent(&journal));
     let unreadable = recover_interrupted_macos_swap_with(&journal, &running, |_, _| Ok(()));
@@ -1270,5 +1329,14 @@ fn macos_recovery_binds_rollback_candidate_and_fails_closed_on_unreadable_journa
     assert!(
         unreadable.is_err(),
         "unreadable journal must error instead of returning None"
+    );
+
+    // 5. Missing staged backup while uncommitted `new_id` is at `running` must fail closed and
+    //    NOT clear the journal.
+    fs::remove_dir_all(&staged).unwrap();
+    assert!(recover_interrupted_macos_swap_with(&journal, &running, |_, _| Ok(())).is_err());
+    assert!(
+        journal.exists(),
+        "journal must NOT be cleared when staged backup vanished while uncommitted bundle is live"
     );
 }

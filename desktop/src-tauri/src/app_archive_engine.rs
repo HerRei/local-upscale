@@ -579,6 +579,7 @@ pub(crate) struct BoundedTarStream<'a, R> {
     block_len: usize,
     payload_remaining: u64,
     inspect_pax: bool,
+    pax_is_global: bool,
     pax_bytes: Vec<u8>,
     pending_pax_size: Option<u64>,
     total_decompressed: u64,
@@ -602,6 +603,7 @@ impl<'a, R: Read> BoundedTarStream<'a, R> {
             block_len: 0,
             payload_remaining: 0,
             inspect_pax: false,
+            pax_is_global: false,
             pax_bytes: Vec::new(),
             pending_pax_size: None,
             total_decompressed: 0,
@@ -655,6 +657,12 @@ impl<'a, R: Read> BoundedTarStream<'a, R> {
         }
         let typeflag = self.block[156];
         let header_size = parse_tar_size(&self.block[124..136])?;
+        if !verify_tar_checksum(&self.block) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Invalid tar header checksum",
+            ));
+        }
         if typeflag == b'S' {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -679,23 +687,80 @@ impl<'a, R: Read> BoundedTarStream<'a, R> {
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Tar size overflow"))?;
         self.payload_remaining = padded;
         self.inspect_pax = matches!(typeflag, b'x' | b'g');
+        self.pax_is_global = typeflag == b'g';
         self.pax_bytes.clear();
         Ok(filled)
     }
 }
 
-fn extract_pax_size(pax_bytes: &[u8]) -> Option<u64> {
-    let text = std::str::from_utf8(pax_bytes).ok()?;
-    for line in text.split('\n') {
-        if let Some((_, rest)) = line.split_once(' ') {
-            if let Some(value) = rest.strip_prefix("size=") {
-                if let Ok(parsed) = value.trim().parse::<u64>() {
-                    return Some(parsed);
-                }
+fn verify_tar_checksum(block: &[u8; 512]) -> bool {
+    let Ok(expected) = parse_tar_size(&block[148..156]) else {
+        return false;
+    };
+    let mut unsigned_sum: u64 = 0;
+    let mut signed_sum: i64 = 0;
+    for (idx, &byte) in block.iter().enumerate() {
+        let v = if (148..156).contains(&idx) {
+            b' '
+        } else {
+            byte
+        };
+        unsigned_sum += u64::from(v);
+        signed_sum += i64::from(v as i8);
+    }
+    expected == unsigned_sum || (signed_sum >= 0 && expected == signed_sum as u64)
+}
+
+fn extract_pax_size(pax_bytes: &[u8]) -> io::Result<Option<u64>> {
+    let mut pos = 0usize;
+    let mut found = None;
+    while pos < pax_bytes.len() {
+        let rest = &pax_bytes[pos..];
+        let Some(sp) = rest.iter().position(|&b| b == b' ') else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Malformed PAX record header",
+            ));
+        };
+        let len_str = std::str::from_utf8(&rest[..sp])
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid PAX record length"))?;
+        let rec_len: usize = len_str
+            .parse()
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "Invalid PAX record length"))?;
+        if rec_len <= sp + 2
+            || pos
+                .checked_add(rec_len)
+                .is_none_or(|end| end > pax_bytes.len())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Out-of-bounds PAX record length",
+            ));
+        }
+        let rec = &pax_bytes[pos + sp + 1..pos + rec_len];
+        if rec.last() != Some(&b'\n') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unterminated PAX record",
+            ));
+        }
+        let body = &rec[..rec.len() - 1];
+        if let Some(eq) = body.iter().position(|&b| b == b'=') {
+            let key = &body[..eq];
+            let val = &body[eq + 1..];
+            if key == b"size" {
+                let text = std::str::from_utf8(val).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Invalid PAX size value")
+                })?;
+                let parsed: u64 = text.parse().map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, "Invalid PAX size value")
+                })?;
+                found = Some(parsed);
             }
         }
+        pos += rec_len;
     }
-    None
+    Ok(found)
 }
 
 fn parse_tar_size(field: &[u8]) -> io::Result<u64> {
@@ -763,10 +828,24 @@ impl<R: Read> Read for BoundedTarStream<'_, R> {
                 }
             }
             if self.payload_remaining == 0 && self.inspect_pax {
-                if let Some(sz) = extract_pax_size(&self.pax_bytes) {
+                let raw_size = self.pax_bytes.len();
+                let trimmed = self
+                    .pax_bytes
+                    .iter()
+                    .rposition(|&b| b != 0)
+                    .map_or(0, |idx| idx + 1);
+                let _ = raw_size;
+                if let Some(sz) = extract_pax_size(&self.pax_bytes[..trimmed])? {
+                    if self.pax_is_global {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "Global PAX size overrides are not allowed",
+                        ));
+                    }
                     self.pending_pax_size = Some(sz);
                 }
                 self.inspect_pax = false;
+                self.pax_is_global = false;
                 self.pax_bytes.clear();
             }
             return Ok(n);

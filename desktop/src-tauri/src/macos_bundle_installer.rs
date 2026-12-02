@@ -908,18 +908,25 @@ const MAX_ARCHIVE_COMPRESSED_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_DECOMPRESSED_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 const MAX_ARCHIVE_PATH_BYTES: usize = 4096;
+const MAX_ARCHIVE_PAX_BYTES: u64 = 64 * 1024;
 
 struct BoundedCompressedReader<R> {
     inner: R,
     remaining: u64,
+    error_message: &'static str,
 }
 
 impl<R> BoundedCompressedReader<R> {
-    fn new(inner: R, limit: u64) -> Self {
+    fn new(inner: R, limit: u64, error_message: &'static str) -> Self {
         Self {
             inner,
             remaining: limit,
+            error_message,
         }
+    }
+
+    fn into_inner(self) -> R {
+        self.inner
     }
 }
 
@@ -933,7 +940,7 @@ impl<R: Read> Read for BoundedCompressedReader<R> {
             if self.inner.read(&mut probe)? > 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "App archive exceeds maximum compressed size limit",
+                    self.error_message,
                 ));
             }
             return Ok(0);
@@ -945,6 +952,175 @@ impl<R: Read> Read for BoundedCompressedReader<R> {
     }
 }
 
+fn parse_tar_field_u64(field: &[u8]) -> AppResult<u64> {
+    if field.is_empty() {
+        return Ok(0);
+    }
+    if (field[0] & 0x80) != 0 {
+        if (field[0] & 0x40) != 0 {
+            return Err(invalid("Negative tar numeric field"));
+        }
+        let mut value = u64::from(field[0] & 0x3f);
+        for &byte in &field[1..] {
+            value = value
+                .checked_shl(8)
+                .ok_or_else(|| invalid("Tar numeric field overflow"))?
+                | u64::from(byte);
+        }
+        return Ok(value);
+    }
+    let trimmed = std::str::from_utf8(field)
+        .map_err(|_| invalid("Invalid tar octal field"))?
+        .trim_matches(|c: char| c == '\0' || c == ' ');
+    if trimmed.is_empty() {
+        return Ok(0);
+    }
+    u64::from_str_radix(trimmed, 8).map_err(|_| invalid("Invalid tar octal field"))
+}
+
+fn verify_tar_header_checksum(block: &[u8; 512]) -> bool {
+    let Ok(expected) = parse_tar_field_u64(&block[148..156]) else {
+        return false;
+    };
+    let mut unsigned_sum: u64 = 0;
+    let mut signed_sum: i64 = 0;
+    for (idx, &byte) in block.iter().enumerate() {
+        let v = if (148..156).contains(&idx) {
+            b' '
+        } else {
+            byte
+        };
+        unsigned_sum += u64::from(v);
+        signed_sum += i64::from(v as i8);
+    }
+    expected == unsigned_sum || (signed_sum >= 0 && expected == signed_sum as u64)
+}
+
+fn tar_cstr(field: &[u8]) -> AppResult<String> {
+    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
+    std::str::from_utf8(&field[..end])
+        .map(str::to_owned)
+        .map_err(|_| invalid("Non-UTF-8 tar header field in app archive"))
+}
+
+fn tar_header_path(block: &[u8; 512]) -> AppResult<String> {
+    let name = tar_cstr(&block[0..100])?;
+    if &block[257..262] == b"ustar" {
+        let prefix = tar_cstr(&block[345..500])?;
+        if !prefix.is_empty() {
+            return Ok(format!("{prefix}/{name}"));
+        }
+    }
+    Ok(name)
+}
+
+fn read_exact_or_eof(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = reader.read(&mut buf[filled..])?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
+}
+
+fn skip_exact(reader: &mut impl Read, count: u64) -> AppResult<()> {
+    if count == 0 {
+        return Ok(());
+    }
+    let copied = io::copy(&mut reader.take(count), &mut io::sink())?;
+    if copied != count {
+        return Err(invalid("Truncated tar entry in app archive"));
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct PaxOverrides {
+    path: Option<String>,
+    linkpath: Option<String>,
+    size: Option<u64>,
+}
+
+fn parse_pax_records(data: &[u8], is_global: bool) -> AppResult<PaxOverrides> {
+    let mut out = PaxOverrides::default();
+    let mut pos = 0usize;
+    while pos < data.len() {
+        let rest = &data[pos..];
+        let sp = rest
+            .iter()
+            .position(|&b| b == b' ')
+            .ok_or_else(|| invalid("Malformed PAX record in app archive"))?;
+        let len_str = std::str::from_utf8(&rest[..sp])
+            .map_err(|_| invalid("Invalid PAX record length in app archive"))?;
+        let rec_len: usize = len_str
+            .parse()
+            .map_err(|_| invalid("Invalid PAX record length in app archive"))?;
+        if rec_len <= sp + 2 || pos.checked_add(rec_len).is_none_or(|end| end > data.len()) {
+            return Err(invalid("Out-of-bounds PAX record length in app archive"));
+        }
+        let rec = &data[pos + sp + 1..pos + rec_len];
+        if rec.last() != Some(&b'\n') {
+            return Err(invalid("Unterminated PAX record in app archive"));
+        }
+        let body = &rec[..rec.len() - 1];
+        let eq = body
+            .iter()
+            .position(|&b| b == b'=')
+            .ok_or_else(|| invalid("Malformed PAX key/value in app archive"))?;
+        let key = &body[..eq];
+        let val = &body[eq + 1..];
+        if key.starts_with(b"GNU.sparse.") {
+            return Err(invalid("Sparse entries are not allowed in app archive"));
+        }
+        if key == b"size" {
+            if is_global {
+                return Err(invalid(
+                    "Global PAX size overrides are not allowed in app archive",
+                ));
+            }
+            let text = std::str::from_utf8(val)
+                .map_err(|_| invalid("Invalid PAX size value in app archive"))?;
+            let parsed: u64 = text
+                .parse()
+                .map_err(|_| invalid("Invalid PAX size value in app archive"))?;
+            out.size = Some(parsed);
+        } else if key == b"path" {
+            if is_global {
+                return Err(invalid(
+                    "Global PAX path overrides are not allowed in app archive",
+                ));
+            }
+            if val.len() > MAX_ARCHIVE_PATH_BYTES {
+                return Err(invalid("App archive entry path exceeds maximum length"));
+            }
+            out.path = Some(
+                std::str::from_utf8(val)
+                    .map_err(|_| invalid("Non-UTF-8 PAX path in app archive"))?
+                    .to_owned(),
+            );
+        } else if key == b"linkpath" {
+            if is_global {
+                return Err(invalid(
+                    "Global PAX linkpath overrides are not allowed in app archive",
+                ));
+            }
+            if val.len() > MAX_ARCHIVE_PATH_BYTES {
+                return Err(invalid("App archive symlink target exceeds maximum length"));
+            }
+            out.linkpath = Some(
+                std::str::from_utf8(val)
+                    .map_err(|_| invalid("Non-UTF-8 PAX linkpath in app archive"))?
+                    .to_owned(),
+            );
+        }
+        pos += rec_len;
+    }
+    Ok(out)
+}
+
 fn inspect_app_archive_inventory(archive_path: &Path) -> AppResult<ArchiveInventory> {
     inspect_app_archive_inventory_with_limits(
         archive_path,
@@ -954,6 +1130,9 @@ fn inspect_app_archive_inventory(archive_path: &Path) -> AppResult<ArchiveInvent
     )
 }
 
+/// Single-parser streaming tar+gzip inspector: enforces compressed cap, decompressed cap,
+/// per-extension header cap BEFORE allocation, checksum validation, sparse rejection, and full
+/// raw stream SHA-256 without dual-parser offset divergence.
 fn inspect_app_archive_inventory_with_limits(
     archive_path: &Path,
     max_compressed_bytes: u64,
@@ -973,16 +1152,17 @@ fn inspect_app_archive_inventory_with_limits(
             "App archive is not a regular file or exceeds compressed size limit",
         ));
     }
-    let bounded_compressed = BoundedCompressedReader::new(file, max_compressed_bytes);
-    let hashing = HashingReader::new(bounded_compressed);
-    let cancel = AtomicBool::new(false);
-    let gz = crate::app_archive_engine::BoundedTarStream::with_limits(
-        GzDecoder::new(hashing),
-        &cancel,
-        max_decompressed_bytes,
-        max_entries,
+    let bounded_compressed = BoundedCompressedReader::new(
+        file,
+        max_compressed_bytes,
+        "App archive exceeds maximum compressed size limit",
     );
-    let mut archive = tar::Archive::new(gz);
+    let hashing = HashingReader::new(bounded_compressed);
+    let mut stream = BoundedCompressedReader::new(
+        GzDecoder::new(hashing),
+        max_decompressed_bytes,
+        "App archive exceeds maximum decompressed size budget",
+    );
 
     let mut bundle_name: Option<String> = None;
     let mut files: Vec<ArchiveFileMeta> = Vec::new();
@@ -990,6 +1170,12 @@ fn inspect_app_archive_inventory_with_limits(
     let mut declared_dirs: HashSet<String> = HashSet::new();
     let mut non_empty_dirs: HashSet<String> = HashSet::new();
     let mut entry_count: usize = 0;
+    let mut header_count: usize = 0;
+    let max_headers = max_entries.saturating_mul(3);
+
+    let mut pending_gnu_path: Option<String> = None;
+    let mut pending_gnu_link: Option<String> = None;
+    let mut pending_pax: Option<PaxOverrides> = None;
 
     let mark_ancestors_non_empty = |rel: &str, non_empty: &mut HashSet<String>| {
         let mut cur = rel;
@@ -999,30 +1185,86 @@ fn inspect_app_archive_inventory_with_limits(
         }
     };
 
-    for entry in archive
-        .entries()
-        .map_err(|e| invalid(format!("Could not read app archive entries: {e}")))?
-    {
+    let mut block = [0u8; 512];
+    loop {
+        let n = read_exact_or_eof(&mut stream, &mut block)?;
+        if n == 0 {
+            break;
+        }
+        if n < 512 {
+            return Err(invalid("Truncated tar header block in app archive"));
+        }
+        if block.iter().all(|&b| b == 0) {
+            break;
+        }
+        header_count += 1;
+        if header_count > max_headers {
+            return Err(invalid("App archive exceeds maximum entry count"));
+        }
+        if !verify_tar_header_checksum(&block) {
+            return Err(invalid("Invalid tar header checksum in app archive"));
+        }
+        let typeflag = block[156];
+        let header_size = parse_tar_field_u64(&block[124..136])?;
+        if typeflag == b'S' {
+            return Err(invalid("Sparse entries are not allowed in app archive"));
+        }
+        match typeflag {
+            b'L' | b'K' => {
+                if header_size > (MAX_ARCHIVE_PATH_BYTES + 1) as u64 {
+                    return Err(invalid("Tar extension header exceeds size limit"));
+                }
+                let mut payload = vec![0u8; header_size as usize];
+                stream.read_exact(&mut payload)?;
+                let pad = (512 - (header_size % 512)) % 512;
+                skip_exact(&mut stream, pad)?;
+                while payload.last() == Some(&0) {
+                    payload.pop();
+                }
+                if payload.len() > MAX_ARCHIVE_PATH_BYTES {
+                    return Err(invalid("App archive entry path exceeds maximum length"));
+                }
+                let text = String::from_utf8(payload)
+                    .map_err(|_| invalid("Non-UTF-8 GNU long name/link in app archive"))?;
+                if typeflag == b'L' {
+                    pending_gnu_path = Some(text);
+                } else {
+                    pending_gnu_link = Some(text);
+                }
+                continue;
+            }
+            b'x' | b'g' => {
+                if header_size > MAX_ARCHIVE_PAX_BYTES {
+                    return Err(invalid("Tar extension header exceeds size limit"));
+                }
+                let mut payload = vec![0u8; header_size as usize];
+                stream.read_exact(&mut payload)?;
+                let pad = (512 - (header_size % 512)) % 512;
+                skip_exact(&mut stream, pad)?;
+                let parsed = parse_pax_records(&payload, typeflag == b'g')?;
+                if typeflag == b'x' {
+                    pending_pax = Some(parsed);
+                }
+                continue;
+            }
+            _ => {}
+        }
+
         entry_count += 1;
         if entry_count > max_entries {
             return Err(invalid("App archive exceeds maximum entry count"));
         }
-        let mut entry =
-            entry.map_err(|e| invalid(format!("Could not read app archive entry: {e}")))?;
-        let kind = entry.header().entry_type();
-        if kind.is_pax_global_extensions() {
-            continue;
-        }
-        if kind.is_gnu_sparse() {
-            return Err(invalid("Sparse entries are not allowed in app archive"));
-        }
-        let raw_path = entry
-            .path()
-            .map_err(|e| invalid(format!("Invalid tar path in app archive: {e}")))?
-            .into_owned();
-        if raw_path.as_os_str().len() > MAX_ARCHIVE_PATH_BYTES {
+        let pax = pending_pax.take().unwrap_or_default();
+        let entry_size = pax.size.unwrap_or(header_size);
+        let raw_path_str = pax
+            .path
+            .or_else(|| pending_gnu_path.take())
+            .map_or_else(|| tar_header_path(&block), Ok)?;
+        let raw_link_opt = pax.linkpath.or_else(|| pending_gnu_link.take());
+        if raw_path_str.len() > MAX_ARCHIVE_PATH_BYTES {
             return Err(invalid("App archive entry path exceeds maximum length"));
         }
+        let raw_path = Path::new(&raw_path_str);
         let components: Vec<String> = raw_path
             .components()
             .map(|c| match c {
@@ -1047,8 +1289,12 @@ fn inspect_app_archive_inventory_with_limits(
                 bundle_name = Some(components[0].clone());
             }
         }
+        let is_dir = typeflag == b'5' || (typeflag == 0 && raw_path_str.ends_with('/'));
+        let is_symlink = typeflag == b'2';
+        let is_file = (typeflag == b'0' || typeflag == 0) && !is_dir;
+
         if components.len() == 1 {
-            if !kind.is_dir() {
+            if !is_dir || entry_size != 0 {
                 return Err(invalid("App archive top-level entry is not a directory"));
             }
             continue;
@@ -1058,32 +1304,48 @@ fn inspect_app_archive_inventory_with_limits(
             return Err(invalid(format!("Unsafe path inside app archive: {rel}")));
         }
 
-        if kind.is_dir() {
+        if is_dir {
+            if entry_size != 0 {
+                return Err(invalid(format!(
+                    "Directory tar entry has non-zero size in app archive: {rel}"
+                )));
+            }
             declared_dirs.insert(rel.clone());
             mark_ancestors_non_empty(&rel, &mut non_empty_dirs);
-        } else if kind.is_symlink() {
-            let link_name = entry
-                .link_name()
-                .map_err(|e| invalid(format!("Invalid symlink target in app archive: {e}")))?
-                .ok_or_else(|| invalid(format!("Missing symlink target in app archive: {rel}")))?;
-            let target = link_name
-                .to_str()
-                .ok_or_else(|| invalid(format!("Non-UTF-8 symlink target in app archive: {rel}")))?
-                .to_owned();
+        } else if is_symlink {
+            if entry_size != 0 {
+                return Err(invalid(format!(
+                    "Symlink tar entry has non-zero size in app archive: {rel}"
+                )));
+            }
+            let target = match raw_link_opt {
+                Some(t) => t,
+                None => tar_cstr(&block[157..257])?,
+            };
+            if target.is_empty() {
+                return Err(invalid(format!(
+                    "Missing symlink target in app archive: {rel}"
+                )));
+            }
             validate_bundle_symlink_target(&rel, &target)?;
             mark_ancestors_non_empty(&rel, &mut non_empty_dirs);
             symlinks.push(AppBundleSymlink { path: rel, target });
-        } else if kind.is_file() {
-            let raw_mode = entry
-                .header()
-                .mode()
-                .map_err(|e| invalid(format!("Invalid file mode in app archive: {e}")))?;
+        } else if is_file {
+            let raw_mode = parse_tar_field_u64(&block[100..108])? as u32;
             let mode = if (raw_mode & 0o111) != 0 {
                 MODE_EXEC
             } else {
                 MODE_FILE
             };
-            let (size, sha256) = engine_payload::sha256_reader(&mut entry)?;
+            let (size, sha256) =
+                engine_payload::sha256_reader(&mut (&mut stream).take(entry_size))?;
+            if size != entry_size {
+                return Err(invalid(format!(
+                    "Truncated regular file entry in app archive: {rel}"
+                )));
+            }
+            let pad = (512 - (entry_size % 512)) % 512;
+            skip_exact(&mut stream, pad)?;
             mark_ancestors_non_empty(&rel, &mut non_empty_dirs);
             files.push(ArchiveFileMeta {
                 path: rel,
@@ -1098,16 +1360,17 @@ fn inspect_app_archive_inventory_with_limits(
         }
     }
 
-    let mut bounded = archive.into_inner();
+    if pending_gnu_path.is_some() || pending_gnu_link.is_some() || pending_pax.is_some() {
+        return Err(invalid(
+            "Dangling tar extension header at end of app archive",
+        ));
+    }
+
     const TRAILING_LIMIT: u64 = 1024 * 1024;
-    if io::copy(
-        &mut (&mut bounded).take(TRAILING_LIMIT + 1),
-        &mut io::sink(),
-    )? > TRAILING_LIMIT
-    {
+    if io::copy(&mut (&mut stream).take(TRAILING_LIMIT + 1), &mut io::sink())? > TRAILING_LIMIT {
         return Err(invalid("App archive has excess trailing data"));
     }
-    let archive_sha256 = bounded.into_inner().into_inner().finish()?;
+    let archive_sha256 = stream.into_inner().into_inner().finish()?;
     let bundle_name =
         bundle_name.ok_or_else(|| invalid("App archive does not contain an .app bundle"))?;
 
@@ -2828,14 +3091,32 @@ pub(crate) fn recover_interrupted_macos_swap_with(
         ));
     }
 
-    let cur_id = bundle_file_id(&record.current).ok();
-    let staged_id = bundle_file_id(&record.staged).ok();
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BundleIdProbe {
+        Present(BundleFileId),
+        Absent,
+    }
+
+    fn probe_bundle_file_id(path: &Path) -> AppResult<BundleIdProbe> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if !meta.file_type().is_dir() {
+                    return Err(invalid("Bundle path is a symlink or not a directory"));
+                }
+                Ok(BundleIdProbe::Present(bundle_file_id(path)?))
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(BundleIdProbe::Absent),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    let cur_id = probe_bundle_file_id(&record.current)?;
+    let staged_id = probe_bundle_file_id(&record.staged)?;
 
     match record.phase {
         MacosSwapPhase::Preparing => {
-            if cur_id == Some(record.old_bundle_id)
-                && staged_id.is_some()
-                && (record.new_bundle_id.is_none() || staged_id == record.new_bundle_id)
+            if cur_id == BundleIdProbe::Present(record.old_bundle_id)
+                && matches!(staged_id, BundleIdProbe::Present(id) if record.new_bundle_id.is_none() || Some(id) == record.new_bundle_id)
             {
                 remove_staged_bundle_safely(&record.staged, running_bundle)?;
             }
@@ -2853,9 +3134,8 @@ pub(crate) fn recover_interrupted_macos_swap_with(
             update_storage::sync_file(journal)?;
             update_storage::sync_dir(journal_parent)?;
             update_storage::fault("macos-recovery-cleaning-remove-backup")?;
-            if cur_id.is_some()
-                && cur_id == record.new_bundle_id
-                && staged_id == Some(record.old_bundle_id)
+            if matches!(cur_id, BundleIdProbe::Present(id) if Some(id) == record.new_bundle_id)
+                && staged_id == BundleIdProbe::Present(record.old_bundle_id)
             {
                 remove_staged_bundle_safely(&record.staged, running_bundle)?;
             }
@@ -2869,7 +3149,9 @@ pub(crate) fn recover_interrupted_macos_swap_with(
                     "macOS swap journal in swapping phase is missing staged bundle identity",
                 ));
             };
-            if cur_id == Some(new_id) && staged_id == Some(record.old_bundle_id) {
+            if cur_id == BundleIdProbe::Present(new_id)
+                && staged_id == BundleIdProbe::Present(record.old_bundle_id)
+            {
                 let canon_parent = canon_running
                     .parent()
                     .ok_or_else(|| invalid("Canonical running bundle has no parent directory"))?;
@@ -2917,25 +3199,52 @@ pub(crate) fn recover_interrupted_macos_swap_with(
                 atomic_swap_bundles_at(parent_fd.as_raw_fd(), &c_staged, &c_cur)?;
 
                 // While `cur_fd` and `staged_fd` are STILL open (preventing inode reuse), prove
-                // that the exact authenticated `old_bundle_id` directory landed at `current` and
-                // re-verify the now-live bundle's signature against the displaced `new_id` bundle.
-                let post_cur_ok = fstatat_bundle_id(parent_fd.as_raw_fd(), &c_cur)
-                    .is_ok_and(|id| id == record.old_bundle_id);
-                let post_staged_ok = fstatat_bundle_id(parent_fd.as_raw_fd(), &c_staged)
-                    .is_ok_and(|id| id == new_id);
-                let post_verify_ok = post_cur_ok
-                    && post_staged_ok
-                    && verify_rollback_bundle(&record.staged, &record.current).is_ok();
-                if !post_verify_ok {
-                    if fstatat_bundle_id(parent_fd.as_raw_fd(), &c_staged)
-                        .is_ok_and(|id| id == new_id)
-                    {
-                        let _ = atomic_swap_bundles_at(parent_fd.as_raw_fd(), &c_staged, &c_cur);
-                        let _ = update_storage::sync_dir(parent);
+                // that the exact authenticated `old_bundle_id` directory landed at `current`,
+                // re-verify the now-live bundle's signature against the displaced `new_id` bundle,
+                // AND confirm the pinned identities did NOT change during pathname-based signing
+                // verification before allowing cleanup.
+                let post_ids_before_verify = fstatat_bundle_id(parent_fd.as_raw_fd(), &c_cur)
+                    .is_ok_and(|id| id == record.old_bundle_id)
+                    && fstatat_bundle_id(parent_fd.as_raw_fd(), &c_staged)
+                        .is_ok_and(|id| id == new_id);
+                let post_verify_res = if post_ids_before_verify {
+                    verify_rollback_bundle(&record.staged, &record.current)
+                } else {
+                    Err(invalid(
+                        "macOS rollback bundle identity mismatch immediately after exchange",
+                    ))
+                };
+                let post_ids_after_verify = fstatat_bundle_id(parent_fd.as_raw_fd(), &c_cur)
+                    .is_ok_and(|id| id == record.old_bundle_id)
+                    && fstatat_bundle_id(parent_fd.as_raw_fd(), &c_staged)
+                        .is_ok_and(|id| id == new_id);
+                if post_verify_res.is_err() || !post_ids_after_verify {
+                    let mut detail = match post_verify_res {
+                        Err(err) => err.to_string(),
+                        Ok(()) => {
+                            "macOS rollback bundle identity changed during post-exchange verification"
+                                .into()
+                        }
+                    };
+                    let cur_now = fstatat_bundle_id(parent_fd.as_raw_fd(), &c_cur).ok();
+                    let staged_now = fstatat_bundle_id(parent_fd.as_raw_fd(), &c_staged).ok();
+                    if cur_now == Some(record.old_bundle_id) && staged_now == Some(new_id) {
+                        if let Err(revert_err) =
+                            atomic_swap_bundles_at(parent_fd.as_raw_fd(), &c_staged, &c_cur)
+                                .and_then(|()| update_storage::sync_dir(parent))
+                        {
+                            detail.push_str(&format!(
+                                "; reverse exchange or sync failed: {revert_err}"
+                            ));
+                        }
+                    } else {
+                        detail.push_str(
+                            "; skipped reverse exchange because bundle identities changed unexpectedly",
+                        );
                     }
-                    return Err(invalid(
-                        "macOS rollback bundle failed post-exchange identity or signature check",
-                    ));
+                    return Err(invalid(format!(
+                        "macOS rollback bundle failed post-exchange check: {detail}"
+                    )));
                 }
                 drop(cur_fd);
                 drop(staged_fd);
@@ -2953,13 +3262,18 @@ pub(crate) fn recover_interrupted_macos_swap_with(
                 } else {
                     Ok(MacosSwapRecovery::RolledBackNeedsCleanup)
                 }
-            } else if cur_id == Some(record.old_bundle_id) && staged_id == Some(new_id) {
+            } else if cur_id == BundleIdProbe::Present(record.old_bundle_id)
+                && staged_id == BundleIdProbe::Present(new_id)
+            {
                 // Crash occurred before renamex_np ran: current is still the working old bundle.
                 remove_staged_bundle_safely(&record.staged, running_bundle)?;
                 fs::remove_file(journal)?;
                 update_storage::sync_dir(journal_parent)?;
                 Ok(MacosSwapRecovery::None)
-            } else if staged_id.is_none() {
+            } else if cur_id == BundleIdProbe::Present(record.old_bundle_id)
+                && staged_id == BundleIdProbe::Absent
+            {
+                // Confirmed swap never ran and staged copy is genuinely absent: safe to clear.
                 fs::remove_file(journal)?;
                 update_storage::sync_dir(journal_parent)?;
                 Ok(MacosSwapRecovery::None)

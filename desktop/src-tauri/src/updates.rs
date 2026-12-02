@@ -802,8 +802,8 @@ pub async fn check_update(
         return Err(invalid("Choose update privacy settings first"));
     }
     crate::distribution::require_direct_updates()?;
-    require_no_swap_recovery_pending(&state.paths)?;
     let _busy = acquire(&state.updates.busy)?;
+    require_no_swap_recovery_pending(&state.paths)?;
     if !matches!(channel.as_str(), "stable" | "beta") {
         return Err(invalid("Unknown update channel"));
     }
@@ -1389,12 +1389,12 @@ async fn download_application(
 #[tauri::command]
 pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
-    require_no_swap_recovery_pending(&state.paths)?;
     require_self_update(&UpdateConfig::load(), state.paths.is_portable_copy())?;
     if state.engines.busy.load(Ordering::SeqCst) {
         return Err(invalid("An engine installation is already running"));
     }
     let _busy = acquire(&state.updates.busy)?;
+    require_no_swap_recovery_pending(&state.paths)?;
     state.updates.cancel.store(false, Ordering::SeqCst);
     let (version, file, config, contract, engine_backend, engine_package, engine_unpacked_size) = {
         let checked = lock(&state.updates.checked)?;
@@ -1723,11 +1723,11 @@ pub fn cancel_update(state: State<'_, Arc<AppState>>) {
 #[tauri::command]
 pub fn discard_update(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
-    require_no_swap_recovery_pending(&state.paths)?;
     if state.engines.busy.load(Ordering::SeqCst) {
         return Err(invalid("An engine installation is already running"));
     }
     let _busy = acquire(&state.updates.busy)?;
+    require_no_swap_recovery_pending(&state.paths)?;
     let directory = state.paths.next_root.join("updates");
     if directory.exists() {
         for entry in fs::read_dir(&directory)? {
@@ -3124,7 +3124,6 @@ pub(crate) fn active_engine_for_host(
 #[tauri::command]
 pub async fn install_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
-    require_no_swap_recovery_pending(&state.paths)?;
     require_self_update(&UpdateConfig::load(), state.paths.is_portable_copy())?;
     if state.engines.busy.load(Ordering::SeqCst) {
         return Err(invalid("An engine installation is already running"));
@@ -3133,6 +3132,7 @@ pub async fn install_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> 
     tauri::async_runtime::spawn_blocking(move || {
         // A second request while one runs must not rewrite the first one's status.
         let _busy = acquire(&state.updates.busy)?;
+        require_no_swap_recovery_pending(&state.paths)?;
         let result = install_checked(&state, &app);
         if let Err(error) = &result {
             let mut status = lock(&state.updates.status)?.clone();
@@ -5104,8 +5104,22 @@ pub fn confirm_pending_install(next_root: &Path, running_version: &str) -> bool 
 /// and start the restored executable when it is the one this process runs. Returns
 /// whether this process should exit for it.
 pub fn recover_interrupted_update() -> bool {
-    let Ok(paths) = crate::paths::AppPaths::discover() else {
-        return false;
+    let paths = match crate::paths::AppPaths::discover() {
+        Ok(paths) => paths,
+        Err(error) => {
+            #[cfg(target_os = "macos")]
+            {
+                eprintln!(
+                    "LocalSR: could not discover application data folder to check macOS update recovery: {error}"
+                );
+                return true;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = error;
+                return false;
+            }
+        }
     };
     #[cfg(target_os = "macos")]
     {
