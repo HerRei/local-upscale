@@ -711,9 +711,11 @@ fn verify_tar_checksum(block: &[u8; 512]) -> bool {
     expected == unsigned_sum || (signed_sum >= 0 && expected == signed_sum as u64)
 }
 
-fn extract_pax_size(pax_bytes: &[u8]) -> io::Result<Option<u64>> {
+fn extract_pax_size(pax_bytes: &[u8], is_global: bool) -> io::Result<Option<u64>> {
     let mut pos = 0usize;
     let mut found = None;
+    let mut seen_path = false;
+    let mut seen_linkpath = false;
     while pos < pax_bytes.len() {
         let rest = &pax_bytes[pos..];
         let Some(sp) = rest.iter().position(|&b| b == b' ') else {
@@ -749,6 +751,12 @@ fn extract_pax_size(pax_bytes: &[u8]) -> io::Result<Option<u64>> {
             let key = &body[..eq];
             let val = &body[eq + 1..];
             if key == b"size" {
+                if is_global {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Global PAX size overrides are not allowed",
+                    ));
+                }
                 if found.is_some() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -762,6 +770,34 @@ fn extract_pax_size(pax_bytes: &[u8]) -> io::Result<Option<u64>> {
                     io::Error::new(io::ErrorKind::InvalidData, "Invalid PAX size value")
                 })?;
                 found = Some(parsed);
+            } else if key == b"path" {
+                if is_global {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Global PAX path overrides are not allowed",
+                    ));
+                }
+                if seen_path {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Duplicate PAX path record",
+                    ));
+                }
+                seen_path = true;
+            } else if key == b"linkpath" {
+                if is_global {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Global PAX linkpath overrides are not allowed",
+                    ));
+                }
+                if seen_linkpath {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Duplicate PAX linkpath record",
+                    ));
+                }
+                seen_linkpath = true;
             }
         }
         pos += rec_len;
@@ -841,13 +877,8 @@ impl<R: Read> Read for BoundedTarStream<'_, R> {
                     .rposition(|&b| b != 0)
                     .map_or(0, |idx| idx + 1);
                 let _ = raw_size;
-                if let Some(sz) = extract_pax_size(&self.pax_bytes[..trimmed])? {
-                    if self.pax_is_global {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "Global PAX size overrides are not allowed",
-                        ));
-                    }
+                if let Some(sz) = extract_pax_size(&self.pax_bytes[..trimmed], self.pax_is_global)?
+                {
                     self.pending_pax_size = Some(sz);
                 }
                 self.inspect_pax = false;
