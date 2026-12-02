@@ -1,7 +1,7 @@
 import { DEREFLECT_FAMILY } from './dereflect';
 import { displayName, type PlanStage } from './plan';
 import { planLine } from './planLine';
-import { zoomLimits, type Size } from './viewport';
+import { panBounds, zoomLimits, type Point, type Size } from './viewport';
 import type { PatchRegion, PatchState, PatchStep, StartBatchInput, UiSettings } from './types';
 
 /** The patch is this many source pixels on a side, or the picture's shorter side when smaller. */
@@ -32,15 +32,77 @@ const OPENING_MARGIN = 120;
 
 /**
  * The viewer's zoom for opening the preview: one source pixel per screen pixel, or lower when the
- * canvas's shorter side minus 120 px is smaller than the square, so the whole square is in view.
+ * canvas's unobstructed height or width is smaller than the square, so the whole square is in view.
  * The viewer's zoom is relative to Fit (1 is Fit), so it comes from the fitted size: a 6000 px
  * photo fitted to 768 px is 7.8 at 1:1. It never goes above the viewer's own limits.
  */
-export function openingZoom(image: Size, fitted: Size, canvas: Size, square: number): number {
+export function openingZoom(
+  image: Size,
+  fitted: Size,
+  canvas: Size,
+  square: number,
+  topInset = 0,
+): number {
   const limits = zoomLimits(image, fitted);
-  const room = Math.max(1, Math.min(canvas.width, canvas.height) - OPENING_MARGIN);
+  const verticalMargin = Math.max(OPENING_MARGIN, topInset + 32);
+  const room = Math.max(1, Math.min(canvas.width - OPENING_MARGIN, canvas.height - verticalMargin));
   const roomZoom = (room * image.width) / (Math.max(1, square) * Math.max(1, fitted.width));
   return Math.max(limits.min, Math.min(limits.max, limits.actual, roomZoom));
+}
+
+export interface PatchPanBounds {
+  x: number;
+  minY: number;
+  maxY: number;
+}
+
+/**
+ * Pan limits while the preview bar sits at the top of the canvas: the sides and bottom stay
+ * clamped to the canvas, while the top edge can pan down to `topInset` so a square near the
+ * top of the photo is not hidden behind the bar.
+ */
+export function patchPanBounds(
+  canvas: Size,
+  fitted: Size,
+  zoom: number,
+  topInset = 0,
+): PatchPanBounds {
+  const base = panBounds(canvas, fitted, zoom);
+  if (!(topInset > 0)) {
+    return { x: base.x, minY: -base.y, maxY: base.y };
+  }
+  const scaledHeight = Math.max(1, fitted.height) * zoom;
+  const halfExcessY = (scaledHeight - Math.max(1, canvas.height)) / 2;
+  return {
+    x: base.x,
+    minY: -base.y,
+    maxY: Math.max(topInset / 2, halfExcessY + topInset),
+  };
+}
+
+export function clampPatchPan(point: Point, bounds: PatchPanBounds): Point {
+  return {
+    x: Math.max(-bounds.x, Math.min(bounds.x, point.x)),
+    y: Math.max(bounds.minY, Math.min(bounds.maxY, point.y)),
+  };
+}
+
+/** Pan that centres `region` in the area below `topInset`, held to `patchPanBounds`. */
+export function patchCentrePan(
+  region: PatchRegion,
+  image: Size,
+  fitted: Size,
+  zoom: number,
+  canvas: Size,
+  topInset = 0,
+): Point {
+  const offsetX = ((region.x + region.width / 2) / Math.max(1, image.width) - 0.5) * fitted.width;
+  const offsetY =
+    ((region.y + region.height / 2) / Math.max(1, image.height) - 0.5) * fitted.height;
+  return clampPatchPan(
+    { x: -offsetX * zoom, y: -offsetY * zoom + topInset / 2 },
+    patchPanBounds(canvas, fitted, zoom, topInset),
+  );
 }
 
 /**
@@ -365,6 +427,49 @@ export function shownStep(steps: PatchStep[], picked: string | null): number {
   return -1;
 }
 
+/** Whether a slot has settled with a picture of every step for this photo and square. */
+export function sideComplete(
+  state: PatchState | null | undefined,
+  mediaId: string,
+  region: PatchRegion | null | undefined,
+  pending: boolean,
+): boolean {
+  if (pending || !state || state.state !== 'ready') return false;
+  if (state.media_id !== mediaId || !state.region || !region) return false;
+  if (
+    state.region.x !== region.x ||
+    state.region.y !== region.y ||
+    state.region.width !== region.width ||
+    state.region.height !== region.height
+  ) {
+    return false;
+  }
+  return state.steps.every((step) => step.state === 'done' || step.state === 'skipped');
+}
+
+/**
+ * The segment's `title` when a settled side is not complete, or empty while it is complete,
+ * still running, idle or busy.
+ */
+export function sideMark(
+  state: PatchState | null | undefined,
+  pending: boolean,
+  modelName: (modelId: string) => string = (id) => id,
+): string {
+  if (!state || state.state === 'idle' || state.state === 'running' || state.state === 'busy') {
+    return '';
+  }
+  if (state.state === 'failed') return 'The preview failed.';
+  const missing = state.steps.find((step) => step.state === 'missing');
+  if (missing) {
+    const name = missing.model_id ? modelName(missing.model_id) : '';
+    return `${name || missing.fix || missing.kind || 'A model'} is not downloaded.`;
+  }
+  if (state.state === 'stale') return 'Waits for Update preview.';
+  if (pending) return 'Made with earlier settings.';
+  return '';
+}
+
 /** What a patch request depends on; the same key means the same picture. */
 export function patchRequestKey(request: {
   mediaId: string;
@@ -372,6 +477,7 @@ export function patchRequestKey(request: {
   region: PatchRegion;
   input: Partial<StartBatchInput>;
   replace?: { slot: 'a' | 'b'; fix: string; model_id: string } | null;
+  alternative?: string | null;
   stageLimit?: number | null;
   /** The photo's `repair_rev`: new paint is a new mask, so the same plan asks again. */
   repairRev?: number;
@@ -403,6 +509,7 @@ export function patchRequestKey(request: {
     input.neural_engine,
     input.safe_memory,
     request.replace ?? null,
+    request.alternative ?? null,
     request.stageLimit ?? null,
     request.repairRev ?? 0,
     request.removeRev ?? 0,

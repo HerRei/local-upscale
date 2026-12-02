@@ -248,3 +248,162 @@ test('a switch left on by an engine without the check stays in Labs and can be t
     value: false,
   });
 });
+
+const QUICK = 'localsr_quick_x4_v1';
+const patchScenario = (suggestions: NonNullable<Scenario['suggestions']> = {}): Scenario => ({
+  ...scenario(suggestions),
+  features: [
+    ...(ready.features ?? []),
+    'diagnosis',
+    'fix_strength',
+    'stage_params_and_masks',
+    'patch_preview',
+  ],
+});
+
+const patchBar = (page: Page) => page.getByRole('group', { name: 'Preview on photo' });
+const patchChips = (page: Page) =>
+  patchBar(page).getByRole('group', { name: 'Step the preview shows' });
+const patchFrame = (page: Page) => page.getByTestId('patch-frame');
+
+test('Preview opens the square with side B shown, and at 1024 switches to Viewer', async ({
+  page,
+}) => {
+  await open(
+    page,
+    patchScenario({
+      regions: [
+        { x: 100, y: 100, size: 224, noise: 0.1, jpeg: 0.1 },
+        { x: 960, y: 640, size: 224, noise: 0.95, jpeg: 0.1 },
+      ],
+    }),
+  );
+  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
+  const previewButton = rows(page).getByRole('button', { name: 'Preview' });
+  await expect(previewButton).toBeVisible();
+  await previewButton.click();
+
+  await expect(patchBar(page)).toBeVisible();
+  const compare = patchBar(page).getByRole('group', { name: 'Compare plans' });
+  await expect(compare).toBeVisible();
+  await expect(compare.getByRole('button', { name: 'A As set' })).toHaveAttribute(
+    'aria-pressed',
+    'false',
+  );
+  await expect(compare.getByRole('button', { name: 'B Suggested' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect
+    .poll(async () =>
+      (await hostCalls(page, 'request_patch_preview'))
+        .map((c) => c.args as Record<string, unknown>)
+        .filter((a) => a.slot === 'b'),
+    )
+    .toHaveLength(1);
+  const reqB = (await hostCalls(page, 'request_patch_preview'))
+    .map(
+      (c) =>
+        c.args as {
+          slot: string;
+          alternative?: string | null;
+          replace?: unknown;
+          region: { x: number; y: number };
+        },
+    )
+    .find((a) => a.slot === 'b')!;
+  expect(reqB.alternative).toMatch(/^ap-suggest-/);
+  expect(reqB.replace).toBeNull();
+  expect(reqB.region).toMatchObject({ x: 880, y: 560 });
+});
+
+test('flipping shows the two pictures of the same square, and the row does not cover the first row at 1024', async ({
+  page,
+}) => {
+  await open(page, patchScenario());
+  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
+  await rows(page).getByRole('button', { name: 'Preview' }).click();
+  await expect(patchBar(page)).toBeVisible();
+  await expect(patchChips(page).getByRole('button')).toHaveText(['Original', 'Noise', '4×']);
+  await expect(patchFrame(page).locator('img')).toHaveCount(1);
+  const srcB = await patchFrame(page).locator('img').getAttribute('src');
+
+  const firstRow = await patchBar(page).locator('.patch-bar-line').boundingBox();
+  const compareRow = await patchBar(page).locator('.patch-bar-compare').boundingBox();
+  const barBox = await patchBar(page).boundingBox();
+  const frameBox = await patchFrame(page).boundingBox();
+  expect(firstRow).toBeTruthy();
+  expect(compareRow).toBeTruthy();
+  expect(barBox).toBeTruthy();
+  expect(frameBox).toBeTruthy();
+  expect(compareRow!.y).toBeGreaterThanOrEqual(firstRow!.y + firstRow!.height - 1);
+  expect(frameBox!.y).toBeGreaterThanOrEqual(barBox!.y + barBox!.height);
+
+  await page.keyboard.press('x');
+  await expect(patchChips(page).getByRole('button')).toHaveText(['Original', '4×']);
+  const srcA = await patchFrame(page).locator('img').getAttribute('src');
+  expect(srcA).toBeTruthy();
+  expect(srcA).not.toBe(srcB);
+
+  await page.keyboard.press('x');
+  await expect(patchChips(page).getByRole('button')).toHaveText(['Original', 'Noise', '4×']);
+  await expect(patchFrame(page).locator('img')).toHaveAttribute('src', srcB!);
+});
+
+test('a suggestion whose model is missing marks B, offers download, and enables Use B once done', async ({
+  page,
+}) => {
+  await open(page, {
+    ...patchScenario({ download: 464_000_000 }),
+    installed: [QUICK],
+    concurrentDownloads: true,
+  });
+  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
+  await rows(page).getByRole('button', { name: 'Preview' }).click();
+
+  const compare = patchBar(page).getByRole('group', { name: 'Compare plans' });
+  await expect(compare.getByRole('button', { name: 'A As set' })).toHaveText('A As set');
+  const segB = compare.getByRole('button', { name: /B Suggested/ });
+  await expect(segB).toHaveText(/B Suggested\s*· not complete/);
+  await expect(segB).toHaveAttribute('title', 'NAFNet SIDD Width64 is not downloaded.');
+  const useB = patchBar(page).getByRole('button', { name: 'Use B' });
+  await expect(useB).toBeDisabled();
+  await expect(useB).toHaveAttribute('title', 'Available when both sides show their last step.');
+  await expect(patchBar(page).getByRole('button', { name: 'Keep A' })).toBeEnabled();
+
+  const dl = patchBar(page).getByRole('button', { name: 'Download 464 MB and preview' });
+  await expect(dl).toBeVisible();
+  await dl.click();
+  await finishDownload(page, NAFNET);
+
+  await expect(segB).toHaveText('B Suggested');
+  await expect(useB).toBeEnabled();
+});
+
+test('Keep A leaves the Fix list as it was; Use B ticks Noise and Suggested reads In use for this photo', async ({
+  page,
+}) => {
+  await open(page, patchScenario());
+  await rows(page).getByRole('button', { name: 'Check this photo' }).click();
+  await rows(page).getByRole('button', { name: 'Preview' }).click();
+  const useB = patchBar(page).getByRole('button', { name: 'Use B' });
+  await expect(useB).toBeEnabled();
+
+  await patchBar(page).getByRole('button', { name: 'Keep A' }).click();
+  await expect(patchBar(page).getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
+  await expect(patchBar(page)).toBeVisible();
+  await expect(patchBar(page).getByRole('button', { name: 'Show square' })).toBeFocused();
+  await showPane(page, 'enhance');
+  await expect(fix(page, 'Noise')).not.toBeChecked();
+  await expect(rows(page).getByRole('button', { name: 'Use' })).toBeVisible();
+
+  await rows(page).getByRole('button', { name: 'Preview' }).click();
+  await expect(useB).toBeEnabled();
+  await useB.click();
+  await expect(patchBar(page).getByRole('group', { name: 'Compare plans' })).toHaveCount(0);
+  await expect(patchBar(page)).toBeVisible();
+  await expect(patchBar(page).getByRole('button', { name: 'Show square' })).toBeFocused();
+  await showPane(page, 'enhance');
+  await expect(fix(page, 'Noise')).toBeChecked();
+  await expect(rows(page).getByText('In use for this photo')).toBeVisible();
+});

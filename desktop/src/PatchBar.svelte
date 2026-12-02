@@ -18,13 +18,27 @@
     | { kind: 'empty'; reason: string };
 
   export interface PatchBarCompare {
-    /** `Noise model` or `Upscaler`. */
+    /** `Noise model`, `Upscaler`, or `Plan`. */
     label: string;
     aName: string;
     bName: string;
     side: 'a' | 'b';
     /** B's picture is there for the square's place: `Use B` waits for it. */
     bReady: boolean;
+    /** Accessible name of the A/B switch (`Compare models` or `Compare plans`). */
+    groupLabel?: string;
+    /** `title` on A when marked (`not complete`), empty when complete or running. */
+    aMark?: string;
+    /** `title` on B when marked (`not complete`), empty when complete or running. */
+    bMark?: string;
+    /** `title` on `Use B` when ready. */
+    useTitle?: string;
+    /** `title` on `Keep A`. */
+    keepTitle?: string;
+    /** Error message from `Use B` (not the refusal), shown in the row's state place. */
+    error?: string;
+    /** Sentence appended to the bar's `?` tip. */
+    tip?: string;
   }
 </script>
 
@@ -74,8 +88,14 @@
   $: shownChips = chips.map((chip) =>
     chip.id === 'original' && !chip.title ? { ...chip, title: ORIGINAL_TITLE } : chip,
   );
+  $: tipText = compare?.tip ? `${TIP} ${compare.tip.trimStart()}` : TIP;
 
   let squareButton: HTMLButtonElement | undefined;
+
+  /** Focuses `Show square` when a comparison ends by `Use B` or `Keep A`. */
+  export function focusSquare(): void {
+    squareButton?.focus();
+  }
 
   /** The button goes away once the zoom is reached: focus goes on to Show square, not to the page. */
   function zoomed(event: MouseEvent): void {
@@ -160,7 +180,7 @@
       >
     {/if}
     <span class="patch-bar-end">
-      <HelpTip label="Preview on photo" text={TIP} />
+      <HelpTip label="Preview on photo" text={tipText} />
       <button
         type="button"
         class="patch-bar-close"
@@ -172,30 +192,58 @@
   </div>
   {#if compare}
     <div class="patch-bar-compare">
-      <span class="patch-bar-compare-label">{compare.label}</span>
-      <div class="patch-switch" role="group" aria-label="Compare models" title="Press X to flip">
-        <button
-          type="button"
-          class="step-chip"
-          aria-pressed={compare.side === 'a'}
-          on:click={() => onSide('a')}
+      <div class="step-chips">
+        <span class="step-chips-label patch-bar-compare-label">{compare.label}</span>
+        <div
+          class="step-chips-row"
+          role="group"
+          aria-label={compare.groupLabel ?? 'Compare models'}
+          title="Press X to flip"
         >
-          {#if compare.side === 'a'}<span class="activity-dot" aria-hidden="true"></span>{/if}A {compare.aName}
-        </button>
-        <button
-          type="button"
-          class="step-chip"
-          aria-pressed={compare.side === 'b'}
-          on:click={() => onSide('b')}
-        >
-          {#if compare.side === 'b'}<span class="activity-dot" aria-hidden="true"></span>{/if}B {compare.bName}
-        </button>
+          <button
+            type="button"
+            class="step-chip"
+            aria-pressed={compare.side === 'a'}
+            title={compare.aMark || undefined}
+            on:click={() => onSide('a')}
+          >
+            {#if compare.side === 'a'}<span class="activity-dot" aria-hidden="true"></span>{/if}A {compare.aName}{#if compare.aMark}<span
+                class="patch-bar-note">{' '}· not complete</span
+              >{/if}
+          </button>
+          <button
+            type="button"
+            class="step-chip"
+            aria-pressed={compare.side === 'b'}
+            title={compare.bMark || undefined}
+            on:click={() => onSide('b')}
+          >
+            {#if compare.side === 'b'}<span class="activity-dot" aria-hidden="true"></span>{/if}B {compare.bName}{#if compare.bMark}<span
+                class="patch-bar-note">{' '}· not complete</span
+              >{/if}
+          </button>
+        </div>
       </div>
-      <span class="patch-bar-state">
-        <button type="button" class="patch-action" disabled={!compare.bReady} on:click={onUseB}
-          >Use B</button
+      <span class="patch-bar-state" role={compare.error ? 'status' : undefined}>
+        {#if compare.error}
+          <span title={compare.error || undefined}>Could not use the suggestion.</span>
+          <button type="button" class="patch-link" on:click={onUseB}>Try again</button>
+        {/if}
+        <button
+          type="button"
+          class="patch-action"
+          disabled={!compare.bReady}
+          title={!compare.bReady
+            ? 'Available when both sides show their last step.'
+            : compare.useTitle || undefined}
+          on:click={onUseB}>Use B</button
         >
-        <button type="button" class="patch-action" on:click={onKeepA}>Keep A</button>
+        <button
+          type="button"
+          class="patch-action"
+          title={compare.keepTitle || undefined}
+          on:click={onKeepA}>Keep A</button
+        >
       </span>
     </div>
   {/if}

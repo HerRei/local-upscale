@@ -14551,9 +14551,44 @@ describe('Patch, two models', () => {
   });
 
   it('Use B applies the candidate like Use for this job and the second row goes', async () => {
-    const user = await mountWith(pairSnapshot());
+    const snapshot = pairSnapshot();
+    const user = await mountWith(snapshot);
     const tab = await tryCandidate(user);
-    await user.click(within(tab).getByRole('button', { name: 'Use B' }));
+    const useB = within(tab).getByRole('button', { name: 'Use B' }) as HTMLButtonElement;
+    // W3.11: Use B waits until both sides have settled ready for the square.
+    expect(useB.disabled).toBe(true);
+    await waitFor(() => expect(sent().some((request) => request.slot === 'a')).toBe(true));
+    await waitFor(() => expect(sent().some((request) => request.slot === 'b')).toBe(true));
+    const region = sent().at(-1)!.region as import('./lib/types').PatchRegion;
+    const readyFor = (modelId: string, url: string) => ({
+      state: 'ready' as const,
+      media_id: 'photo',
+      region,
+      estimate_seconds: 0,
+      error: '',
+      steps: [
+        {
+          kind: 'upscale',
+          fix: '',
+          model_id: modelId,
+          state: 'done' as const,
+          url,
+          width: 1536,
+          height: 1536,
+          seconds: 1.5,
+          note: '',
+        },
+      ],
+    });
+    const updated = structuredClone(snapshot);
+    updated.runtime.patches = {
+      a: readyFor('localsr_quick_x4_v1', 'asset://a.png'),
+      b: readyFor('hat_s_x4', 'asset://b.png'),
+    };
+    api.refreshSnapshot.mockResolvedValue(updated);
+    (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+    await waitFor(() => expect(useB.disabled).toBe(false), { timeout: 2000 });
+    await user.click(useB);
     await waitFor(() =>
       expect(api.saveSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ selected_model_id: 'hat_s_x4' }),
@@ -14588,6 +14623,318 @@ describe('Patch, two models', () => {
     await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare models' })).toBeNull());
     expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
     expect(sent().filter((request) => request.slot === 'b')).toHaveLength(1);
+  });
+});
+
+describe('Suggestion preview (W3.9 - W3.12)', () => {
+  const NAFNET = 'nafnet_sidd_width64';
+  const UPSCALER = 'span_photo_x4';
+
+  function suggestPlan(overrides: Partial<import('./lib/types').AutopilotPlan> = {}) {
+    return {
+      plan_id: 'ap-1',
+      media_id: 'photo',
+      quality: 'best',
+      data_version: 'v',
+      measured: true,
+      check: 'checked' as const,
+      findings: [
+        {
+          defect: 'noise',
+          level: 'strong' as const,
+          severity: 0.8,
+          sure: true,
+          evidence: { iso: 6400, crops_over: 8 },
+        },
+      ],
+      regions: [
+        { x: 16, y: 16, size: 224, noise: 0.2, jpeg: 0.1 },
+        { x: 352, y: 208, size: 224, noise: 0.9, jpeg: 0.1 },
+      ],
+      state: 'suggest' as const,
+      change: { fix: 'noise' as const, model_id: NAFNET, strength: 1 },
+      reason: { code: 'found', args: { defect: 'noise', level: 'strong' } },
+      notes: [],
+      added_cost: 79,
+      download_bytes: 0,
+      ...overrides,
+    };
+  }
+
+  function suggestSnapshot(
+    media: MediaItem[] = [image('photo', true), image('other')],
+    planOverrides: Partial<import('./lib/types').AutopilotPlan> = {},
+  ): AppSnapshot {
+    const snapshot = readySnapshot(media);
+    snapshot.engine!.features.push(
+      'patch_preview',
+      'diagnosis',
+      'fix_strength',
+      'stage_params_and_masks',
+    );
+    snapshot.settings = {
+      ...snapshot.settings,
+      preview_patch_shown: false,
+      task: 'upscale',
+      quality: 'best',
+      output_scale: 4,
+      selected_model_id: UPSCALER,
+      suggestions: true,
+    };
+    const nafnet = snapshot.catalog.models.find((m) => m.model_id === NAFNET);
+    if (nafnet) nafnet.installed = true;
+    const upscaler = snapshot.catalog.models.find((m) => m.model_id === UPSCALER);
+    if (upscaler) upscaler.installed = true;
+    snapshot.runtime.autopilot = suggestPlan(planOverrides);
+    return snapshot;
+  }
+
+  const sent = () => api.requestPatchPreview.mock.calls.map(([request]) => request);
+  const stateChanged = () => (api.listenForStateChange.mock.calls.at(-1)![0] as () => void)();
+
+  function readyPatches(snapshot: AppSnapshot, region: import('./lib/types').PatchRegion) {
+    const updated = structuredClone(snapshot);
+    updated.runtime.patches = {
+      a: {
+        state: 'ready',
+        media_id: 'photo',
+        region,
+        estimate_seconds: 0,
+        error: '',
+        steps: [
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: UPSCALER,
+            state: 'done',
+            url: 'asset://a-up.png',
+            width: 1536,
+            height: 1536,
+            seconds: 1.5,
+            note: '',
+          },
+        ],
+      },
+      b: {
+        state: 'ready',
+        media_id: 'photo',
+        region,
+        estimate_seconds: 0,
+        error: '',
+        steps: [
+          {
+            kind: 'restore',
+            fix: 'noise',
+            model_id: NAFNET,
+            state: 'done',
+            url: 'asset://b-noise.png',
+            width: 384,
+            height: 384,
+            seconds: 2.0,
+            note: '',
+          },
+          {
+            kind: 'upscale',
+            fix: '',
+            model_id: UPSCALER,
+            state: 'done',
+            url: 'asset://b-up.png',
+            width: 1536,
+            height: 1536,
+            seconds: 1.5,
+            note: '',
+          },
+        ],
+      },
+    };
+    return updated;
+  }
+
+  it('Preview asks slot b with planId and no replace, opens on strongest place when off, and stays when on', async () => {
+    const snapshot = suggestSnapshot();
+    const user = await mountWith(snapshot);
+    const group = screen.getByRole('group', { name: 'Suggestions' });
+    const previewButton = within(group).getByRole('button', { name: 'Preview' });
+    await user.click(previewButton);
+
+    await waitFor(() => expect(sent().some((request) => request.slot === 'b')).toBe(true));
+    const reqB = sent().find((request) => request.slot === 'b')!;
+    expect(reqB.alternative).toBe('ap-1');
+    expect(reqB.replace ?? null).toBeNull();
+    // Strongest noise region is (352, 208) size 224 -> centre (464, 320) -> 464-192=272 -> 256 (max x for 640-384), 320-192=128 -> max y is 96 for 480-384.
+    expect(reqB.region).toEqual({ x: 256, y: 96, width: 384, height: 384 });
+    expect(previewButton.getAttribute('aria-pressed')).toBe('true');
+
+    // Plan row and chips.
+    const bar = screen.getByRole('group', { name: 'Preview on photo' });
+    expect(bar.querySelector('.patch-bar-compare-label')?.textContent).toBe('Plan');
+    const compare = within(bar).getByRole('group', { name: 'Compare plans' });
+    const [a, b] = within(compare).getAllByRole('button');
+    expect(a.textContent?.replace(/\s+/g, ' ').trim()).toBe('A As set');
+    expect(b.textContent?.replace(/\s+/g, ' ').trim()).toBe('B Suggested');
+    expect(b.getAttribute('aria-pressed')).toBe('true');
+    const chips = within(bar).getByRole('group', { name: 'Step the preview shows' });
+    expect(
+      within(chips)
+        .getAllByRole('button')
+        .map((c) => c.textContent?.trim()),
+    ).toEqual(['Original', 'Noise', '4×']);
+    expect(bar.textContent).toContain('Plan flips between your settings and the suggested ones');
+    cleanup();
+    api.requestPatchPreview.mockClear();
+
+    // When preview was already on at a different square, Preview keeps the square there.
+    const already = suggestSnapshot();
+    const user2 = await mountWith(already);
+    await openPatchPreview(user2);
+    await waitFor(() => expect(sent().some((r) => r.slot === 'a')).toBe(true));
+    const originalRegion = sent().find((r) => r.slot === 'a')!.region;
+    api.requestPatchPreview.mockClear();
+    await user2.click(
+      within(screen.getByRole('group', { name: 'Suggestions' })).getByRole('button', {
+        name: 'Preview',
+      }),
+    );
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
+    expect(sent().find((r) => r.slot === 'b')!.region).toEqual(originalRegion);
+  });
+
+  it('another photo ends the comparison, and Try on this photo replaces it', async () => {
+    const snapshot = suggestSnapshot();
+    const user = await mountWith(snapshot);
+    await user.click(
+      within(screen.getByRole('group', { name: 'Suggestions' })).getByRole('button', {
+        name: 'Preview',
+      }),
+    );
+    await screen.findByRole('group', { name: 'Compare plans' });
+
+    // Selecting another photo ends the comparison.
+    const nextPhoto = structuredClone(snapshot);
+    nextPhoto.media = [image('photo', false), image('other', true)];
+    nextPhoto.runtime.autopilot = suggestPlan({ plan_id: 'ap-2', media_id: 'other' });
+    api.refreshSnapshot.mockResolvedValue(nextPhoto);
+    stateChanged();
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    cleanup();
+
+    // Try on this photo replaces a suggestion comparison.
+    const snap2 = suggestSnapshot();
+    snap2.catalog.models.find((m) => m.model_id === 'hat_s_x4')!.installed = true;
+    const user2 = await mountWith(snap2);
+    await user2.click(
+      within(screen.getByRole('group', { name: 'Suggestions' })).getByRole('button', {
+        name: 'Preview',
+      }),
+    );
+    await screen.findByRole('group', { name: 'Compare plans' });
+    await openPlanSheet(user2);
+    await openFromUpscalerRow(user2);
+    const library = screen.getByRole('dialog', { name: 'Model library' });
+    await user2.click(within(library).getByRole('button', { name: /^HAT-S ×4/ }));
+    await user2.click(within(library).getByRole('button', { name: 'Try on this photo' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    await screen.findByRole('group', { name: 'Compare models' });
+    const lastB = sent()
+      .filter((r) => r.slot === 'b')
+      .at(-1)!;
+    expect(lastB.replace).toEqual({ slot: 'b', fix: 'upscale', model_id: 'hat_s_x4' });
+    expect(lastB.alternative ?? null).toBeNull();
+  });
+
+  it('Use B calls useSuggestion with planId, ends comparison, keeps preview open and focuses Show square', async () => {
+    const snapshot = suggestSnapshot();
+    const user = await mountWith(snapshot);
+    await user.click(
+      within(screen.getByRole('group', { name: 'Suggestions' })).getByRole('button', {
+        name: 'Preview',
+      }),
+    );
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
+    const region = sent().find((r) => r.slot === 'b')!.region as import('./lib/types').PatchRegion;
+    const ready = readyPatches(snapshot, region);
+    api.refreshSnapshot.mockResolvedValue(ready);
+    stateChanged();
+    const bar = screen.getByRole('group', { name: 'Preview on photo' });
+    const useB = within(bar).getByRole('button', { name: 'Use B' }) as HTMLButtonElement;
+    await waitFor(() => expect(useB.disabled).toBe(false), { timeout: 2000 });
+
+    api.saveSettings.mockClear();
+    await user.click(useB);
+    expect(api.useSuggestion).toHaveBeenCalledExactlyOnceWith('ap-1');
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    expect(screen.getByRole('group', { name: 'Preview on photo' })).toBeTruthy();
+    expect(api.cancelPatchPreview).toHaveBeenCalledWith('b');
+    expect(document.activeElement).toBe(within(bar).getByRole('button', { name: 'Show square' }));
+  });
+
+  it('Use B refused with CHANGED ends comparison, shows Not used in panel and focuses Show square', async () => {
+    const snapshot = suggestSnapshot();
+    api.useSuggestion.mockRejectedValueOnce(new Error('The photo or the settings changed.'));
+    const user = await mountWith(snapshot);
+    await user.click(
+      within(screen.getByRole('group', { name: 'Suggestions' })).getByRole('button', {
+        name: 'Preview',
+      }),
+    );
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
+    const region = sent().find((r) => r.slot === 'b')!.region as import('./lib/types').PatchRegion;
+    api.refreshSnapshot.mockResolvedValue(readyPatches(snapshot, region));
+    stateChanged();
+    const bar = screen.getByRole('group', { name: 'Preview on photo' });
+    const useB = within(bar).getByRole('button', { name: 'Use B' }) as HTMLButtonElement;
+    await waitFor(() => expect(useB.disabled).toBe(false), { timeout: 2000 });
+
+    await user.click(useB);
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    expect(
+      await within(screen.getByRole('group', { name: 'Suggestions' })).findByText(
+        'Not used: the photo or the settings changed.',
+      ),
+    ).toBeTruthy();
+    expect(document.activeElement).toBe(within(bar).getByRole('button', { name: 'Show square' }));
+  });
+
+  it('Use B other failure stays in row with Try again; Keep A writes nothing and focuses Show square', async () => {
+    const snapshot = suggestSnapshot();
+    api.useSuggestion.mockRejectedValueOnce(new Error('The settings file is locked.'));
+    const user = await mountWith(snapshot);
+    await user.click(
+      within(screen.getByRole('group', { name: 'Suggestions' })).getByRole('button', {
+        name: 'Preview',
+      }),
+    );
+    await waitFor(() => expect(sent().some((r) => r.slot === 'b')).toBe(true));
+    const region = sent().find((r) => r.slot === 'b')!.region as import('./lib/types').PatchRegion;
+    api.refreshSnapshot.mockResolvedValue(readyPatches(snapshot, region));
+    stateChanged();
+    const bar = screen.getByRole('group', { name: 'Preview on photo' });
+    const useB = within(bar).getByRole('button', { name: 'Use B' }) as HTMLButtonElement;
+    await waitFor(() => expect(useB.disabled).toBe(false), { timeout: 2000 });
+
+    await user.click(useB);
+    const row = bar.querySelector('.patch-bar-compare') as HTMLElement;
+    const err = await within(row).findByText('Could not use the suggestion.');
+    expect(err.getAttribute('title')).toBe('The settings file is locked.');
+    await user.click(within(row).getByRole('button', { name: 'Try again' }));
+    expect(api.useSuggestion).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+
+    // Keep A writes nothing and focuses Show square.
+    await user.click(
+      within(screen.getByRole('group', { name: 'Suggestions' })).getByRole('button', {
+        name: 'Preview',
+      }),
+    );
+    await screen.findByRole('group', { name: 'Compare plans' });
+    api.useSuggestion.mockClear();
+    api.saveSettings.mockClear();
+    await user.click(within(bar).getByRole('button', { name: 'Keep A' }));
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Compare plans' })).toBeNull());
+    expect(api.useSuggestion).not.toHaveBeenCalled();
+    expect(api.saveSettings).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(within(bar).getByRole('button', { name: 'Show square' }));
   });
 });
 
