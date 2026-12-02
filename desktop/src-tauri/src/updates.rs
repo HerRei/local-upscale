@@ -309,6 +309,7 @@ pub struct UpdateStatus {
     pub downloaded: u64,
     pub message: String,
     pub settings_recovery: bool,
+    pub recovery_restart_required: bool,
 }
 struct CheckedUpdate {
     update: tauri_plugin_updater::Update,
@@ -626,6 +627,21 @@ pub(crate) fn channel(state: &AppState) -> String {
         .filter(|s| matches!(s.as_str(), "stable" | "beta"))
         .unwrap_or("beta".into())
 }
+fn swap_recovery_pending(paths: &crate::paths::AppPaths) -> bool {
+    !crate::macos_bundle_installer::is_macos_swap_journal_absent(
+        &paths
+            .next_root
+            .join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL),
+    )
+}
+fn require_no_swap_recovery_pending(paths: &crate::paths::AppPaths) -> AppResult<()> {
+    if swap_recovery_pending(paths) {
+        return Err(invalid(
+            "Update recovery is pending; restart LocalSR before changing or discarding updates",
+        ));
+    }
+    Ok(())
+}
 fn attach_status_metadata(state: &AppState, status: &mut UpdateStatus) {
     status.managed_by_package_manager = installed_by_package_manager();
     status.portable = state.paths.is_portable_copy();
@@ -633,6 +649,7 @@ fn attach_status_metadata(state: &AppState, status: &mut UpdateStatus) {
         status.skipped_version = settings.skipped_update_version.clone();
     }
     status.settings_recovery = crate::settings::needs_recovery(&state.paths);
+    status.recovery_restart_required = swap_recovery_pending(&state.paths);
 }
 fn publish(state: &AppState, app: &AppHandle, status: &mut UpdateStatus) {
     attach_status_metadata(state, status);
@@ -661,6 +678,7 @@ pub fn update_status(state: State<'_, Arc<AppState>>) -> AppResult<UpdateStatus>
     status.portable = state.paths.is_portable_copy();
     status.skipped_version = lock(&state.settings)?.skipped_update_version.clone();
     status.settings_recovery = crate::settings::needs_recovery(&state.paths);
+    status.recovery_restart_required = swap_recovery_pending(&state.paths);
     if status.channel.is_empty() {
         status.channel = channel(&state);
         status.target = config.target();
@@ -784,6 +802,7 @@ pub async fn check_update(
         return Err(invalid("Choose update privacy settings first"));
     }
     crate::distribution::require_direct_updates()?;
+    require_no_swap_recovery_pending(&state.paths)?;
     let _busy = acquire(&state.updates.busy)?;
     if !matches!(channel.as_str(), "stable" | "beta") {
         return Err(invalid("Unknown update channel"));
@@ -1370,6 +1389,7 @@ async fn download_application(
 #[tauri::command]
 pub async fn download_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
+    require_no_swap_recovery_pending(&state.paths)?;
     require_self_update(&UpdateConfig::load(), state.paths.is_portable_copy())?;
     if state.engines.busy.load(Ordering::SeqCst) {
         return Err(invalid("An engine installation is already running"));
@@ -1703,6 +1723,7 @@ pub fn cancel_update(state: State<'_, Arc<AppState>>) {
 #[tauri::command]
 pub fn discard_update(state: State<'_, Arc<AppState>>) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
+    require_no_swap_recovery_pending(&state.paths)?;
     if state.engines.busy.load(Ordering::SeqCst) {
         return Err(invalid("An engine installation is already running"));
     }
@@ -3103,6 +3124,7 @@ pub(crate) fn active_engine_for_host(
 #[tauri::command]
 pub async fn install_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> AppResult<()> {
     crate::distribution::require_direct_updates()?;
+    require_no_swap_recovery_pending(&state.paths)?;
     require_self_update(&UpdateConfig::load(), state.paths.is_portable_copy())?;
     if state.engines.busy.load(Ordering::SeqCst) {
         return Err(invalid("An engine installation is already running"));
@@ -3114,6 +3136,7 @@ pub async fn install_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> 
         let result = install_checked(&state, &app);
         if let Err(error) = &result {
             let mut status = lock(&state.updates.status)?.clone();
+            let preserve_error_message = status.stage == "error" && !status.message.is_empty();
             if status.stage != "error" {
                 status.stage = if lock(&state.updates.staged)?.is_some() {
                     "downloaded"
@@ -3125,7 +3148,9 @@ pub async fn install_update(state: State<'_, Arc<AppState>>, app: AppHandle) -> 
                 }
                 .into();
             }
-            status.message = error.to_string();
+            if !preserve_error_message {
+                status.message = error.to_string();
+            }
             publish(&state, &app, &mut status);
         }
         result
@@ -4983,11 +5008,9 @@ fn record_previous_active_engine(
 /// target version is running, discard the journal.
 pub(crate) fn recover_previous_active_engine(next_root: &Path, running_version: &str) {
     // Never confirm or consume engine recovery while an interrupted macOS bundle swap journal
-    // remains unresolved on disk.
-    if next_root
-        .join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL)
-        .exists()
-    {
+    // is not confirmed absent (`NotFound`) on disk.
+    let macos_journal = next_root.join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL);
+    if !crate::macos_bundle_installer::is_macos_swap_journal_absent(&macos_journal) {
         return;
     }
     let journal_path = next_root.join(PREVIOUS_ACTIVE_ENGINE_JOURNAL);
@@ -5089,76 +5112,98 @@ pub fn recover_interrupted_update() -> bool {
         let macos_journal = paths
             .next_root
             .join(crate::macos_bundle_installer::MACOS_SWAP_JOURNAL);
-        if let Ok(running_exe) = std::env::current_exe() {
-            if let Ok(running_bundle) =
-                crate::macos_bundle_installer::running_macos_app_bundle(&running_exe)
-            {
-                match crate::macos_bundle_installer::recover_interrupted_macos_swap(
-                    &macos_journal,
-                    &running_bundle,
-                ) {
-                    Ok(
-                        crate::macos_bundle_installer::MacosSwapRecovery::None
-                        | crate::macos_bundle_installer::MacosSwapRecovery::CleanedCommitted,
-                    ) => {}
-                    Ok(
-                        crate::macos_bundle_installer::MacosSwapRecovery::RolledBack
-                        | crate::macos_bundle_installer::MacosSwapRecovery::RolledBackNeedsCleanup,
-                    ) => {
-                        // Never automatically execute any journal-selected path; exit this
-                        // unaccepted process cleanly so normal startup does not confirm the
-                        // wrong engine and the user reopens the restored app bundle.
-                        eprintln!(
-                            "LocalSR restored the previous version after an interrupted update; reopen LocalSR."
-                        );
-                        return true;
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "LocalSR: could not recover an interrupted macOS bundle update: {error}"
-                        );
-                        // Stop normal startup while the macOS swap journal remains unresolved so
-                        // engine recovery cannot confirm the wrong version.
-                        if macos_journal.exists() {
-                            return true;
-                        }
-                    }
+        let running_exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(error) => {
+                if !crate::macos_bundle_installer::is_macos_swap_journal_absent(&macos_journal) {
+                    eprintln!(
+                        "LocalSR: could not resolve running executable while macOS swap journal is unresolved: {error}"
+                    );
+                    return true;
                 }
-            } else if macos_journal.exists() {
+                return false;
+            }
+        };
+        let running_bundle = match crate::macos_bundle_installer::running_macos_app_bundle(
+            &running_exe,
+        ) {
+            Ok(bundle) => bundle,
+            Err(_) => {
+                if !crate::macos_bundle_installer::is_macos_swap_journal_absent(&macos_journal) {
+                    eprintln!(
+                            "LocalSR: an interrupted macOS bundle update journal is unresolved outside a running .app bundle; refusing to confirm startup state."
+                        );
+                    return true;
+                }
+                return false;
+            }
+        };
+        match crate::macos_bundle_installer::recover_interrupted_macos_swap(
+            &macos_journal,
+            &running_bundle,
+        ) {
+            Ok(
+                crate::macos_bundle_installer::MacosSwapRecovery::None
+                | crate::macos_bundle_installer::MacosSwapRecovery::CleanedCommitted,
+            ) => false,
+            Ok(
+                crate::macos_bundle_installer::MacosSwapRecovery::RolledBack
+                | crate::macos_bundle_installer::MacosSwapRecovery::RolledBackNeedsCleanup,
+            ) => {
+                // Never automatically execute any journal-selected path; exit this
+                // unaccepted process cleanly so normal startup does not confirm the
+                // wrong engine and the user reopens the restored app bundle.
                 eprintln!(
-                    "LocalSR: an interrupted macOS bundle update journal exists outside a running .app bundle; refusing to confirm startup state."
+                    "LocalSR restored the previous version after an interrupted update; reopen LocalSR."
                 );
-                return true;
+                true
+            }
+            Err(error) => {
+                eprintln!("LocalSR: could not recover an interrupted macOS bundle update: {error}");
+                // Stop normal startup unless the macOS swap journal is confirmed NotFound so
+                // engine recovery cannot confirm the wrong version.
+                !crate::macos_bundle_installer::is_macos_swap_journal_absent(&macos_journal)
             }
         }
     }
-    match update_storage::recover_swap(&paths.next_root.join(SWAP_JOURNAL)) {
-        Ok(Some(restored)) => {
-            let running = std::env::var_os("APPIMAGE")
-                .map(PathBuf::from)
-                .or_else(|| std::env::current_exe().ok());
-            if !running.is_some_and(|running| same_file(&running, &restored)) {
-                return false;
-            }
-            match restart_service() {
-                Ok(true) => true,
-                Ok(false) => relaunch(&restored),
-                Err(error) => {
-                    eprintln!("LocalSR: restored the previous version; reopen LocalSR: {error}");
-                    // Exit the unaccepted process even when the service manager failed.
-                    true
+    #[cfg(target_os = "linux")]
+    {
+        match update_storage::recover_swap(&paths.next_root.join(SWAP_JOURNAL)) {
+            Ok(Some(restored)) => {
+                let running = std::env::var_os("APPIMAGE")
+                    .map(PathBuf::from)
+                    .or_else(|| std::env::current_exe().ok());
+                if !running.is_some_and(|running| same_file(&running, &restored)) {
+                    return false;
+                }
+                match restart_service() {
+                    Ok(true) => true,
+                    Ok(false) => relaunch(&restored),
+                    Err(error) => {
+                        eprintln!(
+                            "LocalSR: restored the previous version; reopen LocalSR: {error}"
+                        );
+                        // Exit the unaccepted process even when the service manager failed.
+                        true
+                    }
                 }
             }
+            Ok(None) => false,
+            Err(error) => {
+                eprintln!("LocalSR: could not roll back an interrupted update: {error}");
+                false
+            }
         }
-        Ok(None) => false,
-        Err(error) => {
-            eprintln!("LocalSR: could not roll back an interrupted update: {error}");
-            false
-        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = paths;
+        false
     }
 }
 
 /// Whether two paths name one file, also through links.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn same_file(a: &Path, b: &Path) -> bool {
     match (a.canonicalize(), b.canonicalize()) {
         (Ok(a), Ok(b)) => a == b,
@@ -5168,6 +5213,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Start the restored executable. This process is the unaccepted one and exits either
 /// way: a failed start leaves the user to reopen LocalSR, never to keep it running.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn relaunch(restored: &Path) -> bool {
     if let Err(error) = std::process::Command::new(restored)
         .args(std::env::args_os().skip(1))

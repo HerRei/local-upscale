@@ -909,12 +909,49 @@ fn real_macos_atomic_bundle_swap_rollback_and_crash_recovery_matrix() {
         update_storage::fault::arm(None);
         assert!(matches!(err, MacosSwapError::RecoveryRequired(_)));
         assert!(journal.exists());
-        // Startup recovery sees durable Cleaning journal and cleans up cleanly.
+        let pending_record: MacosSwapJournal =
+            serde_json::from_slice(&fs::read(&journal).unwrap()).unwrap();
+        assert_eq!(pending_record.phase, MacosSwapPhase::Cleaning);
+        assert!(
+            pending_record.staged.exists(),
+            "rollback backup must still exist after RecoveryRequired"
+        );
+        // If establishing Cleaning durability fails during startup recovery, the rollback backup
+        // and journal MUST remain intact on disk.
+        update_storage::fault::arm(Some((0, update_storage::fault::Mode::Fail)));
+        assert!(recover_interrupted_macos_swap_with(&journal, &current, |_, _| Ok(())).is_err());
+        update_storage::fault::arm(None);
+        assert!(
+            journal.exists(),
+            "journal must stay when Cleaning sync fails"
+        );
+        assert!(
+            pending_record.staged.exists(),
+            "rollback backup must NOT be deleted before Cleaning is durably synced"
+        );
+        // Once durability sync succeeds, `parent`, `journal`, and `journal_parent` are all
+        // synced BEFORE `macos-recovery-cleaning-remove-backup`, and backup + journal are cleaned.
+        update_storage::fault::arm(None);
         assert_eq!(
             recover_interrupted_macos_swap_with(&journal, &current, |_, _| Ok(())).unwrap(),
             MacosSwapRecovery::CleanedCommitted
         );
+        let steps = update_storage::fault::seen();
+        let remove_step = steps
+            .iter()
+            .position(|&s| s == "macos-recovery-cleaning-remove-backup")
+            .unwrap();
+        let synced = update_storage::fault::synced();
+        let synced_before_remove = |target: &Path| {
+            synced
+                .iter()
+                .any(|(at, p)| *at <= remove_step && p == target)
+        };
+        assert!(synced_before_remove(current.parent().unwrap()));
+        assert!(synced_before_remove(&journal));
+        assert!(synced_before_remove(journal.parent().unwrap()));
         assert!(!journal.exists());
+        assert!(!pending_record.staged.exists());
     }
     {
         let dir = TempDir::new().unwrap();
@@ -1078,4 +1115,160 @@ fn validate_contract_rejects_half_configured_or_colliding_app_chunks() {
         url: "https://example.com/p1".into(),
     });
     assert!(contract.has_app_delta_store());
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_exact_executable_version_requires_exact_match() {
+    let dir = TempDir::new().unwrap();
+    let exe = dir.path().join("localsr-next");
+    fs::write(&exe, "#!/bin/sh\necho 0.7.1\n").unwrap();
+    apply_file_mode(&exe, MODE_EXEC).unwrap();
+    assert!(verify_exact_executable_version(&exe, "0.7.1", "Reconstructed").is_ok());
+    assert!(verify_exact_executable_version(&exe, "0.7.0", "Reconstructed").is_err());
+    assert!(verify_exact_executable_version(&exe, "0.7.2", "Reconstructed").is_err());
+}
+
+#[test]
+fn inspect_app_archive_hashes_full_stream_and_enforces_header_and_compressed_limits() {
+    let dir = TempDir::new().unwrap();
+    let shared = make_deterministic_bytes(11, 2048);
+    let changing = make_deterministic_bytes(22, 1024);
+    let (_app, archive_path, _) =
+        create_sample_app_bundle(dir.path(), "0.7.1", &shared, &changing, true);
+
+    // Append >8 KiB of trailing bytes after the gzip member: HashingReader::finish must hash
+    // every trailing byte so `archive_sha256` matches the full raw file digest.
+    let mut padded = fs::read(&archive_path).unwrap();
+    let base_len = padded.len() as u64;
+    padded.extend(std::iter::repeat_n(0x5au8, 16 * 1024));
+    let padded_path = dir.path().join("padded.app.tar.gz");
+    fs::write(&padded_path, &padded).unwrap();
+    let inv = inspect_app_archive_inventory(&padded_path).unwrap();
+    assert_eq!(inv.archive_sha256, hex_sha256(&padded));
+
+    // Stream-enforced compressed limit must reject the padded archive when cap < file len.
+    assert!(inspect_app_archive_inventory_with_limits(
+        &padded_path,
+        base_len,
+        MAX_ARCHIVE_DECOMPRESSED_BYTES,
+        MAX_ARCHIVE_ENTRIES,
+    )
+    .is_err());
+
+    // Oversized GNU long-name (`L`) tar extension header (> 1 MiB MAX_TAR_EXTENSION_BYTES)
+    // must be rejected by BoundedTarStream on the header block before tar::Archive buffers it.
+    let mut raw_tar = Vec::new();
+    let mut header = [0u8; 512];
+    header[0..10].copy_from_slice(b"././@LongL");
+    header[100..107].copy_from_slice(b"0000644");
+    header[108..115].copy_from_slice(b"0000000");
+    header[116..123].copy_from_slice(b"0000000");
+    // Size = 0o4000001 = 1_048_577 bytes (> 1 MiB MAX_TAR_EXTENSION_BYTES).
+    header[124..135].copy_from_slice(b"00004000001");
+    header[136..147].copy_from_slice(b"00000000000");
+    header[148..156].copy_from_slice(b"        ");
+    header[156] = b'L';
+    header[257..263].copy_from_slice(b"ustar\0");
+    header[263..265].copy_from_slice(b"00");
+    let sum: u32 = header.iter().map(|&b| u32::from(b)).sum();
+    let cksum = format!("{sum:06o}\0 ");
+    header[148..156].copy_from_slice(cksum.as_bytes());
+    raw_tar.extend_from_slice(&header);
+    raw_tar.extend(std::iter::repeat_n(0u8, 1024));
+
+    let bad_ext_path = dir.path().join("huge-ext.app.tar.gz");
+    let mut encoder = flate2::write::GzEncoder::new(
+        File::create(&bad_ext_path).unwrap(),
+        flate2::Compression::fast(),
+    );
+    encoder.write_all(&raw_tar).unwrap();
+    encoder.finish().unwrap();
+    let err = inspect_app_archive_inventory(&bad_ext_path)
+        .err()
+        .expect("oversized tar extension header must fail");
+    assert!(
+        err.to_string().contains("extension header"),
+        "expected BoundedTarStream extension rejection, got: {err}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_recovery_binds_rollback_candidate_and_fails_closed_on_unreadable_journal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new().unwrap();
+    let app_parent = dir.path().join("Apps");
+    fs::create_dir_all(&app_parent).unwrap();
+    let running = app_parent.join("LocalSR.app");
+    let staged = app_parent.join(format!(".LocalSR.app.new-{}.app", uuid::Uuid::new_v4()));
+    let make_bundle = |root: &Path, version: &str| {
+        let exe = root.join("Contents/MacOS/localsr-next");
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::write(&exe, format!("#!/bin/sh\necho {version}\n")).unwrap();
+        apply_file_mode(&exe, MODE_EXEC).unwrap();
+    };
+    make_bundle(&running, "0.7.1");
+    make_bundle(&staged, "0.7.0");
+
+    let journal_dir = dir.path().join("data");
+    fs::create_dir_all(&journal_dir).unwrap();
+    let journal = journal_dir.join(MACOS_SWAP_JOURNAL);
+    let record = MacosSwapJournal {
+        current: running.clone(),
+        staged: staged.clone(),
+        expected_version: "0.7.1".into(),
+        executable_relpath: "Contents/MacOS/localsr-next".into(),
+        old_bundle_id: bundle_file_id(&staged).unwrap(),
+        new_bundle_id: Some(bundle_file_id(&running).unwrap()),
+        phase: MacosSwapPhase::Swapping,
+    };
+    fs::write(&journal, serde_json::to_vec(&record).unwrap()).unwrap();
+
+    // 1. If a rival process replaces `staged` during signature verification, recovery detects
+    //    the inode mismatch before `renameatx_np` and leaves `running` untouched.
+    let decoy = app_parent.join("Decoy.app");
+    make_bundle(&decoy, "0.1.0");
+    let moved_orig = app_parent.join("MovedOrig.app");
+    let swap_res = recover_interrupted_macos_swap_with(&journal, &running, |_cur, cand| {
+        fs::rename(cand, &moved_orig).unwrap();
+        fs::rename(&decoy, cand).unwrap();
+        Ok(())
+    });
+    assert!(swap_res.is_err());
+    assert_eq!(
+        updates::read_executable_update_version(&running.join("Contents/MacOS/localsr-next"))
+            .unwrap(),
+        "0.7.1"
+    );
+    // Restore original `staged` for test #2.
+    fs::remove_dir_all(&staged).unwrap();
+    fs::rename(&moved_orig, &staged).unwrap();
+
+    // 2. If post-exchange verification fails, recovery swaps `running` back and returns Err.
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let post_fail = recover_interrupted_macos_swap_with(&journal, &running, |_a, _b| {
+        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            Ok(())
+        } else {
+            Err(invalid("tampered after exchange"))
+        }
+    });
+    assert!(post_fail.is_err());
+    assert_eq!(
+        updates::read_executable_update_version(&running.join("Contents/MacOS/localsr-next"))
+            .unwrap(),
+        "0.7.1"
+    );
+
+    // 3. An unreadable journal must fail closed (never Ok(None)) and block engine recovery.
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(!is_macos_swap_journal_absent(&journal));
+    let unreadable = recover_interrupted_macos_swap_with(&journal, &running, |_, _| Ok(()));
+    fs::set_permissions(&journal, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        unreadable.is_err(),
+        "unreadable journal must error instead of returning None"
+    );
 }

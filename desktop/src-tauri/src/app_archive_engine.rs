@@ -571,7 +571,7 @@ fn walk<R: Read>(
 ///   `MAX_TAR_EXTENSION_BYTES` before `tar` buffers them,
 /// - rejects GNU sparse (`S`) and PAX `GNU.sparse.*` headers deterministically even if the raw
 ///   entry bytes would otherwise look normal.
-struct BoundedTarStream<'a, R> {
+pub(crate) struct BoundedTarStream<'a, R> {
     inner: R,
     cancel: &'a AtomicBool,
     block: [u8; 512],
@@ -588,7 +588,7 @@ struct BoundedTarStream<'a, R> {
 }
 
 impl<'a, R: Read> BoundedTarStream<'a, R> {
-    fn with_limits(
+    pub(crate) fn with_limits(
         inner: R,
         cancel: &'a AtomicBool,
         max_decompressed: u64,
@@ -612,7 +612,7 @@ impl<'a, R: Read> BoundedTarStream<'a, R> {
         }
     }
 
-    fn into_inner(self) -> R {
+    pub(crate) fn into_inner(self) -> R {
         self.inner
     }
 

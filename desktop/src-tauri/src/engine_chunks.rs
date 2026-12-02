@@ -1541,10 +1541,6 @@ mod win_handle {
             h_file: *mut core::ffi::c_void,
             lp_file_information: *mut ByHandleFileInformation,
         ) -> i32;
-        fn CreateDirectoryW(
-            lp_path_name: *const u16,
-            lp_security_attributes: *mut core::ffi::c_void,
-        ) -> i32;
     }
 
     #[link(name = "ntdll")]
@@ -1570,6 +1566,9 @@ mod win_handle {
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
+    const FILE_TRAVERSE: u32 = 0x0000_0020;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+    const SYNCHRONIZE: u32 = 0x0010_0000;
     const FILE_GENERIC_READ: u32 = 0x0012_0089;
     const FILE_GENERIC_WRITE: u32 = 0x0012_0116;
     const FILE_SHARE_READ: u32 = 0x1;
@@ -1577,6 +1576,7 @@ mod win_handle {
     const FILE_SHARE_DELETE: u32 = 0x4;
     const FILE_OPEN: u32 = 0x0000_0001;
     const FILE_OPEN_IF: u32 = 0x0000_0003;
+    const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
     const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
     const FILE_NON_DIRECTORY_FILE: u32 = 0x0000_0040;
     const FILE_OPEN_REPARSE_POINT_OPT: u32 = 0x0020_0000;
@@ -1591,12 +1591,8 @@ mod win_handle {
         Ok(unsafe { info.assume_init() })
     }
 
-    fn open_windows_dir_no_reparse(path: &Path) -> io::Result<File> {
-        let dir = fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let info = file_info(&dir)?;
+    fn verify_windows_dir_handle(dir: &File) -> io::Result<()> {
+        let info = file_info(dir)?;
         if (info.dw_file_attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0
             || (info.dw_file_attributes & FILE_ATTRIBUTE_DIRECTORY) == 0
         {
@@ -1605,7 +1601,65 @@ mod win_handle {
                 "Pack cache directory component is a reparse point or non-directory",
             ));
         }
+        Ok(())
+    }
+
+    fn open_windows_root_no_reparse(path: &Path) -> io::Result<File> {
+        let dir = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        verify_windows_dir_handle(&dir)?;
         Ok(dir)
+    }
+
+    fn nt_open_relative_dir(
+        parent_handle: &File,
+        component: &OsStr,
+        disposition: u32,
+    ) -> Result<File, i32> {
+        let mut wide: Vec<u16> = component.encode_wide().collect();
+        if wide.is_empty() || wide.contains(&0) {
+            return Err(-1);
+        }
+        let byte_len = u16::try_from(wide.len() * 2).map_err(|_| -1)?;
+        let mut uname = UnicodeString {
+            length: byte_len,
+            maximum_length: byte_len,
+            buffer: wide.as_mut_ptr(),
+        };
+        let mut obj_attr = ObjectAttributes {
+            length: std::mem::size_of::<ObjectAttributes>() as u32,
+            root_directory: parent_handle.as_raw_handle(),
+            object_name: &mut uname,
+            attributes: OBJ_CASE_INSENSITIVE,
+            security_descriptor: std::ptr::null_mut(),
+            security_quality_of_service: std::ptr::null_mut(),
+        };
+        let mut io_status = IoStatusBlock {
+            status_or_ptr: 0,
+            information: 0,
+        };
+        let mut out_handle: *mut core::ffi::c_void = std::ptr::null_mut();
+        let status = unsafe {
+            NtCreateFile(
+                &mut out_handle,
+                FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE,
+                &mut obj_attr,
+                &mut io_status,
+                std::ptr::null_mut(),
+                FILE_ATTRIBUTE_DIRECTORY,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                disposition,
+                FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT_OPT | FILE_SYNCHRONOUS_IO_NONALERT,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if status < 0 {
+            return Err(status);
+        }
+        Ok(unsafe { File::from_raw_handle(out_handle as RawHandle) })
     }
 
     pub(super) fn walk_windows_cache_dir(
@@ -1617,40 +1671,45 @@ mod win_handle {
         } else {
             std::env::current_dir()?.join(cache_dir)
         };
-        let mut built = PathBuf::new();
+        let mut root_path = PathBuf::new();
         let mut handle: Option<File> = None;
         for component in abs.components() {
             match component {
-                Component::Prefix(prefix) => built.push(prefix.as_os_str()),
+                Component::Prefix(prefix) => root_path.push(prefix.as_os_str()),
                 Component::RootDir => {
-                    built.push(Component::RootDir.as_os_str());
-                    handle = Some(open_windows_dir_no_reparse(&built)?);
+                    root_path.push(Component::RootDir.as_os_str());
+                    handle = Some(open_windows_root_no_reparse(&root_path)?);
                 }
                 Component::CurDir => continue,
                 Component::ParentDir => {
                     return Err(invalid("Pack cache path contains traversal component"));
                 }
                 Component::Normal(part) => {
-                    built.push(part);
-                    match open_windows_dir_no_reparse(&built) {
-                        Ok(dir) => handle = Some(dir),
-                        Err(err) if create_missing && err.kind() == io::ErrorKind::NotFound => {
-                            let wide: Vec<u16> = built
-                                .as_os_str()
-                                .encode_wide()
-                                .chain(std::iter::once(0))
-                                .collect();
-                            if unsafe { CreateDirectoryW(wide.as_ptr(), std::ptr::null_mut()) } == 0
-                            {
-                                let mk_err = io::Error::last_os_error();
-                                if mk_err.kind() != io::ErrorKind::AlreadyExists {
-                                    return Err(mk_err.into());
-                                }
-                            }
-                            handle = Some(open_windows_dir_no_reparse(&built)?);
+                    let parent = handle
+                        .as_ref()
+                        .ok_or_else(|| invalid("Pack cache path has no root directory"))?;
+                    let child = match nt_open_relative_dir(parent, part, FILE_OPEN) {
+                        Ok(dir) => dir,
+                        Err(STATUS_OBJECT_NAME_NOT_FOUND) if create_missing => {
+                            nt_open_relative_dir(parent, part, FILE_OPEN_IF).map_err(|status| {
+                                invalid(format!(
+                                    "Could not create pack cache directory component relative to handle (NTSTATUS 0x{:08x})",
+                                    status as u32
+                                ))
+                            })?
                         }
-                        Err(err) => return Err(err.into()),
-                    }
+                        Err(STATUS_OBJECT_NAME_NOT_FOUND) => {
+                            return Err(io::Error::from(io::ErrorKind::NotFound).into());
+                        }
+                        Err(status) => {
+                            return Err(invalid(format!(
+                                "Could not open pack cache directory component relative to handle (NTSTATUS 0x{:08x})",
+                                status as u32
+                            )));
+                        }
+                    };
+                    verify_windows_dir_handle(&child)?;
+                    handle = Some(child);
                 }
             }
         }
@@ -2339,24 +2398,13 @@ pub(crate) fn clone_or_copy_into_new(
     dst_path: &Path,
     expected_size: u64,
 ) -> AppResult<()> {
-    fn copy_bounded_or_clean(
-        src: &mut File,
-        dst: &mut File,
-        dst_path: &Path,
-        expected_size: u64,
-    ) -> AppResult<()> {
+    fn copy_bounded(src: &mut File, dst: &mut File, expected_size: u64) -> AppResult<()> {
         let mut bounded = src.take(expected_size.saturating_add(1));
-        match io::copy(&mut bounded, dst) {
-            Ok(copied) if copied == expected_size => Ok(()),
-            Ok(_) => {
-                let _ = fs::remove_file(dst_path);
-                Err(invalid("Local source file size changed during copy"))
-            }
-            Err(err) => {
-                let _ = fs::remove_file(dst_path);
-                Err(err.into())
-            }
+        let copied = io::copy(&mut bounded, dst)?;
+        if copied != expected_size {
+            return Err(invalid("Local source file size changed during copy"));
         }
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]
@@ -2438,7 +2486,7 @@ pub(crate) fn clone_or_copy_into_new(
             return Err(io::Error::last_os_error().into());
         }
         let mut dst = unsafe { File::from_raw_fd(dst_fd) };
-        let copy_res = copy_bounded_or_clean(&mut src, &mut dst, dst_path, expected_size);
+        let copy_res = copy_bounded(&mut src, &mut dst, expected_size);
         drop(dst);
         if copy_res.is_err() {
             let _ = unsafe { libc::unlinkat(dir_fd.as_raw_fd(), c_name.as_ptr(), 0) };
@@ -2461,14 +2509,20 @@ pub(crate) fn clone_or_copy_into_new(
             .write(true)
             .create_new(true)
             .open(dst_path)?;
-        // Try zero-copy reflink between verified open handles first; fall back to bounded copy.
-        if reflink_copy::reflink_file(&src, &dst).is_err() {
-            src.seek(SeekFrom::Start(0))?;
-            let copy_res = copy_bounded_or_clean(&mut src, &mut dst, dst_path, expected_size);
-            drop(dst);
-            copy_res?;
+        // Try zero-copy reflink between verified open handles first; fall back to bounded copy
+        // and clean up the created destination on any post-create error (including seek).
+        let write_res: AppResult<()> = if reflink_copy::reflink_file(&src, &dst).is_ok() {
+            Ok(())
+        } else {
+            src.seek(SeekFrom::Start(0))
+                .map_err(AppError::from)
+                .and_then(|_| copy_bounded(&mut src, &mut dst, expected_size))
+        };
+        drop(dst);
+        if write_res.is_err() {
+            let _ = fs::remove_file(dst_path);
         }
-        Ok(())
+        write_res
     }
 }
 

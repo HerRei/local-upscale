@@ -863,7 +863,7 @@ impl<R: Read> HashingReader<R> {
     }
 
     fn finish(mut self) -> io::Result<String> {
-        io::copy(&mut self.inner, &mut io::sink())?;
+        io::copy(&mut self, &mut io::sink())?;
         Ok(self
             .hasher
             .finalize()
@@ -909,25 +909,21 @@ const MAX_ARCHIVE_DECOMPRESSED_BYTES: u64 = 6 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 const MAX_ARCHIVE_PATH_BYTES: usize = 4096;
 
-struct BoundedDecompressedReader<R> {
+struct BoundedCompressedReader<R> {
     inner: R,
     remaining: u64,
 }
 
-impl<R> BoundedDecompressedReader<R> {
+impl<R> BoundedCompressedReader<R> {
     fn new(inner: R, limit: u64) -> Self {
         Self {
             inner,
             remaining: limit,
         }
     }
-
-    fn into_inner(self) -> R {
-        self.inner
-    }
 }
 
-impl<R: Read> Read for BoundedDecompressedReader<R> {
+impl<R: Read> Read for BoundedCompressedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -937,7 +933,7 @@ impl<R: Read> Read for BoundedDecompressedReader<R> {
             if self.inner.read(&mut probe)? > 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "App archive exceeds maximum decompressed size budget",
+                    "App archive exceeds maximum compressed size limit",
                 ));
             }
             return Ok(0);
@@ -950,16 +946,42 @@ impl<R: Read> Read for BoundedDecompressedReader<R> {
 }
 
 fn inspect_app_archive_inventory(archive_path: &Path) -> AppResult<ArchiveInventory> {
+    inspect_app_archive_inventory_with_limits(
+        archive_path,
+        MAX_ARCHIVE_COMPRESSED_BYTES,
+        MAX_ARCHIVE_DECOMPRESSED_BYTES,
+        MAX_ARCHIVE_ENTRIES,
+    )
+}
+
+fn inspect_app_archive_inventory_with_limits(
+    archive_path: &Path,
+    max_compressed_bytes: u64,
+    max_decompressed_bytes: u64,
+    max_entries: usize,
+) -> AppResult<ArchiveInventory> {
     let meta = fs::symlink_metadata(archive_path)?;
-    if !meta.file_type().is_file() || meta.len() > MAX_ARCHIVE_COMPRESSED_BYTES {
+    if !meta.file_type().is_file() || meta.len() > max_compressed_bytes {
         return Err(invalid(
             "App archive is not a regular file or exceeds compressed size limit",
         ));
     }
     let file = File::open(archive_path)?;
-    let hashing = HashingReader::new(file);
-    let gz =
-        BoundedDecompressedReader::new(GzDecoder::new(hashing), MAX_ARCHIVE_DECOMPRESSED_BYTES);
+    let open_meta = file.metadata()?;
+    if !open_meta.file_type().is_file() || open_meta.len() > max_compressed_bytes {
+        return Err(invalid(
+            "App archive is not a regular file or exceeds compressed size limit",
+        ));
+    }
+    let bounded_compressed = BoundedCompressedReader::new(file, max_compressed_bytes);
+    let hashing = HashingReader::new(bounded_compressed);
+    let cancel = AtomicBool::new(false);
+    let gz = crate::app_archive_engine::BoundedTarStream::with_limits(
+        GzDecoder::new(hashing),
+        &cancel,
+        max_decompressed_bytes,
+        max_entries,
+    );
     let mut archive = tar::Archive::new(gz);
 
     let mut bundle_name: Option<String> = None;
@@ -982,7 +1004,7 @@ fn inspect_app_archive_inventory(archive_path: &Path) -> AppResult<ArchiveInvent
         .map_err(|e| invalid(format!("Could not read app archive entries: {e}")))?
     {
         entry_count += 1;
-        if entry_count > MAX_ARCHIVE_ENTRIES {
+        if entry_count > max_entries {
             return Err(invalid("App archive exceeds maximum entry count"));
         }
         let mut entry =
@@ -1287,7 +1309,21 @@ pub fn verify_reconstructed_app_bundle_from_packs(
         // Verify independent release TeamIdentifier + Gatekeeper strictly BEFORE execution.
         verify_macos_bundle_codesign_with_team(&bundle_dir, team_id)?;
         let exe = bundle_dir.join(&index.executable_relpath);
-        updates::require_newer_executable(&exe, &index.version)?;
+        verify_exact_executable_version(&exe, &index.version, "Reconstructed")?;
+    }
+    Ok(())
+}
+
+fn verify_exact_executable_version(
+    exe: &Path,
+    expected_version: &str,
+    label: &str,
+) -> AppResult<()> {
+    let reported = updates::read_executable_update_version(exe)?;
+    if reported != expected_version {
+        return Err(invalid(format!(
+            "{label} app bundle reported version {reported} instead of {expected_version}"
+        )));
     }
     Ok(())
 }
@@ -2577,25 +2613,165 @@ pub fn recover_interrupted_macos_swap(
     )
 }
 
+/// Returns `true` ONLY when `path` is confirmed absent (`ErrorKind::NotFound`).
+/// Any other metadata error (permission denied, I/O error, non-directory parent, etc.)
+/// is treated as unresolved so startup and engine recovery fail closed.
+pub(crate) fn is_macos_swap_journal_absent(path: &Path) -> bool {
+    matches!(fs::symlink_metadata(path), Err(err) if err.kind() == io::ErrorKind::NotFound)
+}
+
+#[cfg(target_os = "macos")]
+fn open_dir_nofollow(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "Path contains NUL"))?;
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+}
+
+#[cfg(target_os = "macos")]
+fn open_dir_at_nofollow(
+    parent_fd: std::os::fd::RawFd,
+    name: &std::ffi::CStr,
+) -> io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let fd = unsafe {
+        libc::openat(
+            parent_fd,
+            name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) })
+}
+
+#[cfg(target_os = "macos")]
+fn fd_bundle_id(fd: std::os::fd::RawFd) -> io::Result<BundleFileId> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    if unsafe { libc::fstat(fd, stat.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let stat = unsafe { stat.assume_init() };
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Bundle descriptor is not a directory",
+        ));
+    }
+    Ok(BundleFileId {
+        dev: stat.st_dev as u64,
+        ino: stat.st_ino,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn fstatat_bundle_id(
+    parent_fd: std::os::fd::RawFd,
+    name: &std::ffi::CStr,
+) -> io::Result<BundleFileId> {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::zeroed();
+    if unsafe {
+        libc::fstatat(
+            parent_fd,
+            name.as_ptr(),
+            stat.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } != 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let stat = unsafe { stat.assume_init() };
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Bundle entry is not a directory",
+        ));
+    }
+    Ok(BundleFileId {
+        dev: stat.st_dev as u64,
+        ino: stat.st_ino,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn atomic_swap_bundles_at(
+    parent_fd: std::os::fd::RawFd,
+    a_name: &std::ffi::CStr,
+    b_name: &std::ffi::CStr,
+) -> AppResult<()> {
+    let rc = unsafe {
+        libc::renameatx_np(
+            parent_fd,
+            a_name.as_ptr(),
+            parent_fd,
+            b_name.as_ptr(),
+            libc::RENAME_SWAP,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn recover_interrupted_macos_swap_with(
     journal: &Path,
     running_bundle: &Path,
     verify_rollback_bundle: impl Fn(&Path, &Path) -> AppResult<()>,
 ) -> AppResult<MacosSwapRecovery> {
+    use std::ffi::CString;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
     let journal_parent = journal
         .parent()
         .ok_or_else(|| invalid("macOS swap journal has no parent directory"))?;
-    if !journal_parent.is_dir() {
-        return Ok(MacosSwapRecovery::None);
+    match fs::metadata(journal_parent) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => {
+            return Err(invalid(
+                "macOS swap journal parent exists and is not a directory",
+            ));
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(MacosSwapRecovery::None);
+        }
+        Err(err) => return Err(err.into()),
     }
     let _journal_lock = update_storage::lock_folder(journal_parent)?;
     update_storage::remove_stale_temporaries(journal);
-    if fs::symlink_metadata(journal).is_err() {
-        return Ok(MacosSwapRecovery::None);
+    match fs::symlink_metadata(journal) {
+        Ok(meta) => {
+            if !meta.file_type().is_file() {
+                return Err(invalid("macOS swap journal is not a regular file"));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(MacosSwapRecovery::None);
+        }
+        Err(err) => return Err(err.into()),
     }
-    let Ok(bytes) = fs::read(journal) else {
-        return Ok(MacosSwapRecovery::None);
+    let bytes = match fs::read(journal) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(MacosSwapRecovery::None);
+        }
+        Err(err) => return Err(err.into()),
     };
     let record: MacosSwapJournal = serde_json::from_slice(&bytes)
         .map_err(|e| invalid(format!("Corrupt macOS swap journal: {e}")))?;
@@ -2635,8 +2811,12 @@ pub(crate) fn recover_interrupted_macos_swap_with(
     };
 
     // Re-read journal under both locks in case a rival start already completed recovery.
-    let Ok(bytes) = fs::read(journal) else {
-        return Ok(MacosSwapRecovery::None);
+    let bytes = match fs::read(journal) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(MacosSwapRecovery::None);
+        }
+        Err(err) => return Err(err.into()),
     };
     let record: MacosSwapJournal = serde_json::from_slice(&bytes)
         .map_err(|e| invalid(format!("Corrupt macOS swap journal: {e}")))?;
@@ -2664,6 +2844,15 @@ pub(crate) fn recover_interrupted_macos_swap_with(
             Ok(MacosSwapRecovery::None)
         }
         MacosSwapPhase::Cleaning => {
+            // Establish durability of the swapped bundle parent directory AND the Cleaning
+            // journal file + journal parent directory BEFORE deleting the rollback backup.
+            // Without this, a Cleaning record whose rename was visible without its parent
+            // fsync could cause startup to delete the backup before Cleaning is durable.
+            update_storage::fault("macos-recovery-cleaning-sync")?;
+            update_storage::sync_dir(parent)?;
+            update_storage::sync_file(journal)?;
+            update_storage::sync_dir(journal_parent)?;
+            update_storage::fault("macos-recovery-cleaning-remove-backup")?;
             if cur_id.is_some()
                 && cur_id == record.new_bundle_id
                 && staged_id == Some(record.old_bundle_id)
@@ -2681,10 +2870,77 @@ pub(crate) fn recover_interrupted_macos_swap_with(
                 ));
             };
             if cur_id == Some(new_id) && staged_id == Some(record.old_bundle_id) {
+                let canon_parent = canon_running
+                    .parent()
+                    .ok_or_else(|| invalid("Canonical running bundle has no parent directory"))?;
+                let cur_name = record
+                    .current
+                    .file_name()
+                    .ok_or_else(|| invalid("Current bundle path has no filename"))?;
+                let staged_name = record
+                    .staged
+                    .file_name()
+                    .ok_or_else(|| invalid("Staged bundle path has no filename"))?;
+                let c_cur = CString::new(cur_name.as_bytes())
+                    .map_err(|_| invalid("Current bundle filename contains NUL"))?;
+                let c_staged = CString::new(staged_name.as_bytes())
+                    .map_err(|_| invalid("Staged bundle filename contains NUL"))?;
+
+                // Pin parent, current, and staged directory handles across signature verification
+                // and `renameatx_np` so the kernel cannot recycle either bundle's inode while
+                // we verify identity before and after the exchange.
+                let parent_fd = open_dir_nofollow(canon_parent)?;
+                let cur_fd = open_dir_at_nofollow(parent_fd.as_raw_fd(), &c_cur)?;
+                let staged_fd = open_dir_at_nofollow(parent_fd.as_raw_fd(), &c_staged)?;
+                if fd_bundle_id(cur_fd.as_raw_fd())? != new_id
+                    || fd_bundle_id(staged_fd.as_raw_fd())? != record.old_bundle_id
+                {
+                    return Err(invalid(
+                        "macOS swap bundle identities changed while pinning handles",
+                    ));
+                }
+
                 // Independently authenticate the candidate previous bundle BEFORE exchanging it
                 // onto `running_bundle` — never trust unsigned journal identities alone.
-                verify_rollback_bundle(running_bundle, &record.staged)?;
-                atomic_swap_bundles(&record.staged, &record.current)?;
+                verify_rollback_bundle(&record.current, &record.staged)?;
+
+                // Re-confirm the pinned directory objects are still at their exact directory
+                // entries immediately before `renameatx_np`.
+                if fstatat_bundle_id(parent_fd.as_raw_fd(), &c_cur)? != new_id
+                    || fstatat_bundle_id(parent_fd.as_raw_fd(), &c_staged)? != record.old_bundle_id
+                {
+                    return Err(invalid(
+                        "macOS rollback candidate changed before bundle exchange",
+                    ));
+                }
+
+                atomic_swap_bundles_at(parent_fd.as_raw_fd(), &c_staged, &c_cur)?;
+
+                // While `cur_fd` and `staged_fd` are STILL open (preventing inode reuse), prove
+                // that the exact authenticated `old_bundle_id` directory landed at `current` and
+                // re-verify the now-live bundle's signature against the displaced `new_id` bundle.
+                let post_cur_ok = fstatat_bundle_id(parent_fd.as_raw_fd(), &c_cur)
+                    .is_ok_and(|id| id == record.old_bundle_id);
+                let post_staged_ok = fstatat_bundle_id(parent_fd.as_raw_fd(), &c_staged)
+                    .is_ok_and(|id| id == new_id);
+                let post_verify_ok = post_cur_ok
+                    && post_staged_ok
+                    && verify_rollback_bundle(&record.staged, &record.current).is_ok();
+                if !post_verify_ok {
+                    if fstatat_bundle_id(parent_fd.as_raw_fd(), &c_staged)
+                        .is_ok_and(|id| id == new_id)
+                    {
+                        let _ = atomic_swap_bundles_at(parent_fd.as_raw_fd(), &c_staged, &c_cur);
+                        let _ = update_storage::sync_dir(parent);
+                    }
+                    return Err(invalid(
+                        "macOS rollback bundle failed post-exchange identity or signature check",
+                    ));
+                }
+                drop(cur_fd);
+                drop(staged_fd);
+                drop(parent_fd);
+
                 // Rollback decision is now live on disk: separate trailing cleanup from the
                 // rollback outcome so a cleanup error never allows normal startup to continue.
                 touch_bundle(&record.current);

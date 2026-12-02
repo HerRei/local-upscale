@@ -469,6 +469,7 @@ pub fn replace_executable(
 
 /// Roll back a swap that a crash interrupted: the previous executable takes its name
 /// back and the staged file goes. Returns the path it restored, if any.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn recover_swap(journal: &Path) -> AppResult<Option<PathBuf>> {
     let journal_parent = journal
         .parent()
