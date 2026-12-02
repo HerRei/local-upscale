@@ -1,22 +1,26 @@
 # Known limitations
 
-These apply to v0.6.4-beta. Please read them before starting a long job.
+These apply to v0.7.0-beta. Please read them before starting a long job.
 
 ## Platforms
 
-- Published packages: macOS on Apple Silicon (v0.6.4-beta); Windows CPU, DirectML
-  and NVIDIA CUDA installers and Linux CPU, AMD ROCm and NVIDIA CUDA AppImages
-  (v0.6.4-beta; image editing is tested only on the Mac). The CUDA and
-  DirectML editions are **untested**: CUDA has never run on an NVIDIA GPU (the app
-  labels it Labs), and
-  DirectML's NAFNet denoising results still miss the accuracy tolerance. Intel XPU
-  packages are held back; [Platforms](docs/platforms.md) explains why.
+- Published packages: macOS on Apple Silicon (v0.7.0-beta); Windows CPU, DirectML
+  and NVIDIA CUDA installers and Linux CPU (AppImage and `.deb`), AMD ROCm and NVIDIA CUDA
+  AppImages, plus portable `.zip` copies for all three platforms (v0.7.0-beta; image editing
+  is tested only on the Mac). The CUDA and DirectML editions are **untested**: CUDA has never
+  run on an NVIDIA GPU (the app labels it Labs), and DirectML's NAFNet denoising results still
+  miss the accuracy tolerance. Intel XPU packages are held back; [Platforms](docs/platforms.md)
+  explains why.
 - The CUDA engine needs compute capability 7.5 or higher (Turing, including the
   RTX 20 series) and NVIDIA driver 580 or newer. When the driver reports only
-  older NVIDIA cards, LocalSR skips CUDA and recommends DirectML on Windows or
-  CPU on Linux. If the copy has no compatible engine, download or import one
-  under **Settings → Performance → Engine**. Drivers that cannot report compute
-  capability leave the usual engine selection in place.
+  older NVIDIA cards, or a driver older than 580, LocalSR skips CUDA and recommends
+  DirectML on Windows, ROCm beside an AMD card on Linux, or CPU on Linux, with a
+  message naming the card or asking to update the driver. The card verdict is kept
+  in `gpu-verdict.json`, so a slow `nvidia-smi` at a later start gives the same
+  answer. If the copy has no compatible engine, download or import one under
+  **Settings → Performance → Engine**. Older drivers that cannot report compute
+  capability (before about 510) whose driver version cannot be read leave the usual
+  engine selection in place.
 - The CUDA and ROCm editions are several gigabytes and come in parts that must be
   downloaded into one folder (see the download page).
 - The macOS build is the most tested. The Windows and Linux packages pass the
@@ -87,6 +91,17 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
 - A `.mov` extension says little about compatibility: the codec, colour metadata,
   transforms and audio tracks all matter. Spatial audio and unsupported tracks
   are dropped with a warning.
+- **10-bit SDR video, ProRes 422 HQ and image sequences.** 10-bit SDR export runs on
+  the frame-by-frame engine and requires a 10-bit format (HEVC, AV1, VP9, FFV1 or
+  ProRes 422 HQ); De-flicker, frame interpolation and Colour work on 8-bit pictures
+  and are disabled in 10-bit mode. Exporting an 8-bit source as 10-bit retains
+  source quantization. ProRes 422 and 422 HQ require macOS (AVFoundation) or a
+  user-installed FFmpeg (`prores_ks`); ProRes 4444 and DNxHD/DNxHR are not offered.
+  Image sequences accept and export 8- and 16-bit integer PNG and TIFF only (EXR
+  and alpha-preserving sequence export are not supported), unprofiled stills are
+  treated as SDR RGB, separate 48 kHz PCM WAV soundtracks are written on export and
+  not re-attached on import, and sequence output was verified with ffprobe and
+  decoders rather than Premiere or After Effects.
 
 ## Time and memory
 
@@ -143,10 +158,18 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   from the frames, so a clip with almost none is left almost unchanged, and noise that is
   the same in neighbouring frames (compression blocks, a fixed-pattern sensor) is not
   noise to it. It cannot be used while HDR is kept, and the preview patch does not show it.
+  On 4K video, motion estimation runs per neighbour pair (measured on an M1 Pro at
+  about 1.36 s per frame at strength 75 and 1.65 s at 100, ~1.4–1.5 GB RAM).
 - Film grain on video is added to the finished frames and compressed with them: at the same
   quality setting a clip with grain is several times the size of one without, and a coarser
   grain (size 3) is the cheaper of the two. The live preview while a video exports shows
-  the frames before the grain.
+  the frames before the grain. On photos with grain size above 1 px, grain generation uses
+  a full-image float buffer rather than row bands (adding about 1.8 GB on a 50 MP photo).
+- **Preview on photo and Video section preview.** Preview on photo works on photos only
+  and skips steps that act on the whole photo or change transparency (Remove objects,
+  Text, Remove background). Video section preview writes clips into LocalSR's cache
+  (`sections/`, with its own cache cap); retrying a failed section preview on the CPU is
+  refused because the cache folder is not a user-granted output folder.
 - Estimates are measured from completed tiles and frames, so they appear only
   after the first results and change with the scene.
 
@@ -225,15 +248,18 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   (a bush, a forest) instead of removing the object, and Flex.2 preview (the one real
   inpainting model, 20 steps) paints a new object (a second car, a flower) in most cases and
   removed people cleanly in one, at 15 to 75 minutes and 8 GiB per window on a CPU. Neither
-  beat Classic and GAN, which at least invent nothing. The preview patch does not show the step.
+  beat Classic and GAN, which at least invent nothing. Remove objects is now in the window
+  (`Fill`: Automatic, Classic, GAN); the preview patch does not show the step.
   Videos are not supported.
   The host can also find marks itself (`find_marks`, docs/dust-detection.md): on smooth areas
   at the default it finds about half of the marks that change the picture by 25 grey levels or
   more and marks about 16 other places per megapixel; on fine texture (foliage, fabric, rough
   water) it finds few and stays quiet, a star in a night sky is a speck to it, and details such
-  as eye highlights, teeth or window glints can be marked at the higher sensitivities. Marks
+  as eye highlights, teeth or window glints can be marked at the default and higher sensitivities
+  (`Many marks. Check them first.` warns above 50 marks/MP from 20 marks on). Marks
   broader than about 20 pixels and faint ones are left to your brush. Found marks stay
-  editable: strokes paint over and erase them.
+  editable: strokes paint over and erase them. Loading the photo for `find_marks` peaks at
+  about 2.2 GB at 24 MP and 3.5 GB at 50 MP.
 - **Low light** (HVI-CIDNet) is Labs, for photos only, and has been measured on one machine (an
   M1 Pro). It looks at the whole photo reduced to about 1.9 megapixels whatever its shape
   (1600 × 1200 for a 4:3 photo, 1386 × 1386 for a square one), or 1.3 megapixels on a device
@@ -315,14 +341,15 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   there the pass sometimes does not fit; LocalSR then makes the matte on the CPU in FP32 and says
   so in the job's notes. That takes about 12 s on an M1 Pro and about 6 GiB of memory, so
   a Mac with 8 GB is slow while it runs; close other apps first.
-- **Text** (Labs, engine only so far: the window has no row for it yet) puts a photo's own
-  lettering back into the result after the main model, so a model that redraws the picture cannot
-  change it ("903-A" became "9035A" at Kandinsky's Creative). A small detector (PP-OCRv4, 4.7 MB,
-  downloaded on first use, on the CPU) finds the lines; you can add text it missed and take out
-  what is not text; a strength mixes the lettering back toward the main model's result. It
-  does not make small lettering readable. We measured the character error rate of a recogniser
-  (PaddleOCR's, a development tool that is not shipped) on 163 lines of lettering from 19 CC0
-  photos, each enlarged 4× from a quarter of its size with JPEG 75 (the recogniser read the
+- **Text** (Labs, in the Finish list; off at Same size and for resize-only targets) puts a
+  photo's own lettering back into the result after the main model, so a model that redraws the
+  picture cannot change it ("903-A" became "9035A" at Kandinsky's Creative). A small detector
+  (PP-OCRv4, 4.7 MB, downloaded on first use before the main model starts, on the CPU) finds the
+  lines; in the engine you can add text it missed and take out what is not text (the window has
+  no mask editor for Text yet); a strength mixes the lettering back toward the main model's
+  result. It does not make small lettering readable. We measured the character error rate of a
+  recogniser (PaddleOCR's, a development tool that is not shipped) on 163 lines of lettering from
+  19 CC0 photos, each enlarged 4× from a quarter of its size with JPEG 75 (the recogniser read the
   full-size lines at 2.9 %): plain bilinear resampling 19.4 %, bicubic 20.8 %, Lanczos 23.5 %,
   bicubic with sharpening 21.2 to 22.4 %, and the catalog's upscalers 23.3 % (RealWebPhoto DAT2),
   24.0 (HFA2k), 24.4 (Photo S), 25.4 (BHI DAT2, "lettering and buildings"), 27.0 (NomosWebPhoto), 27.5
@@ -339,22 +366,38 @@ These apply to v0.6.4-beta. Please read them before starting a long job.
   only the small, line-shaped boxes of the tiles count: on four text-free photos of 12 to 16 MP the area
   marked as text stayed under 0.5 % (it was 2 to 4 % on three of them when every tile box counted). Low light and Colour
   are not kept out of the mask: Low light left the recogniser's error rate on 863 characters of
-  darkened photos at 1.4 %, against 1.6 % without it and 1.5 % with a plain gain, and Colour keeps
-  the photo's own luminance. SeedVR2 (video only) and Edit (a task of its own that rewrites the
-  whole picture) cannot carry a text mask. The preview patch skips the step, because it sees too
-  little of the photo to find the text.
-- **Suggestions** (Labs, photo check with `localsr_diagnosis_v1`, hybrid: the neural network reads
-  noise and the pixel/table rules read JPEG blocking) is released against the real gates rather than
-  the synthetic noise gate 7.1 (0.9 Spearman), which stays a target for the next model: on PolyU
-  real camera noise pairs v7 reached AUROC 0.94 (0.943 overall; Canon 600D 0.88 lowest, others 0.93
-  to 1.00), clean synthetic pictures never received a sure finding (45/45), and the JPEG rules
-  reached Spearman 0.92 against leave-one-out SSIM-Y (0.93 against recipe quality, 63/63 monotone
-  steps), while held-out synthetic noise reached Spearman 0.81 (0.74 on texture scenes, 0.87 on
-  other scenes). Noise suggestions are only offered when the calibrated finding is `sure` (margin
-  0.02, crop IQR spread ≤ 0.05): on the fit split 53.7 % of clear or strong noise pictures are
-  `sure` (1.2 % clean false, 0.6 % wrong) and on held-out synthetic 58 % (0 % clean false), while on
-  the 100 real PolyU noisy shots 8 read clear or strong and 0 of 8 are `sure` (53 none, 39 slight),
-  so real camera noise rarely receives a noise suggestion yet.
+  darkened photos at 1.4 %, against 1.6 % without it and 1.5 % with a plain gain, and when Colour
+  runs as the main step Text keeps Colour's output hue while taking luminance from the photo. SeedVR2
+  (video only) and Edit (a task of its own that rewrites the whole picture) cannot carry a text
+  mask. The preview patch skips the step, because it sees too little of the photo to find the
+  text.
+- **Dehalo and Natural sharpen** run at the final output size after Text and Faces, for SDR only
+  (refused when HDR is preserved on video, including mixed SDR/PQ clips). On video, Natural sharpen
+  resets its noise average at scene cuts using a 32×32 luma thumbnail difference heuristic rather
+  than container cut metadata. On 16-bit photos, luminance weights follow linear matrix ICC profiles;
+  non-linear or LUT profiles fall back to Rec.709 weights.
+- **Suggestions** (**Settings → Labs**, photo check with `localsr_diagnosis_v1`, hybrid: the neural
+  network reads noise and the pixel/table rules read JPEG blocking) checks photos only, one at a
+  time, with Content on Photo, Quality on Quick or Best, Size on Same size, 2× or 4× and the
+  preset's upscaler (not offered for HDR photos, photos under 96 px on a side, Edit, Illustration,
+  Custom size or when another step is ticked). It checks only for noise and JPEG compression (not
+  blur, low light, dust, halos or text) and suggests at most one fix; `localsr_diagnosis_v1` is not
+  hosted yet and the bundled suggestion table currently ships as an unmeasured pilot prior
+  (`"measured": false`), which blocks release until both are in place. It is released against the
+  real gates rather than the synthetic noise gate 7.1 (0.9 Spearman), which stays a target for the
+  next model: on PolyU real camera noise pairs v7 reached AUROC 0.94 (0.943 overall; Canon 600D 0.88
+  lowest, others 0.93 to 1.00), clean synthetic pictures never received a sure finding (45/45), and
+  the JPEG rules reached Spearman 0.92 against leave-one-out SSIM-Y (0.93 against recipe quality,
+  63/63 monotone steps), while held-out synthetic noise reached Spearman 0.81 (0.74 on texture
+  scenes, 0.87 on other scenes). Noise suggestions are only offered when the calibrated finding is
+  `sure` (margin 0.02, crop IQR spread ≤ 0.05): on the fit split 53.7 % of clear or strong noise
+  pictures are `sure` (1.2 % clean false, 0.6 % wrong) and on held-out synthetic 58 % (0 % clean
+  false), while on the 100 real PolyU noisy shots 8 read clear or strong and 0 of 8 are `sure`
+  (53 none, 39 slight), so real camera noise rarely receives a noise suggestion yet.
+- **Target size (Exact output size)** resizes with Lanczos only (no model runs) when the target is
+  under 5 % above the photo's size, and fits print sizes into the sheet without cropping. Format
+  edge limits (WebP 16,383 px, JPEG 65,500 px, others 65,535 px), the 1 gigapixel cap and estimated
+  save memory (above 70 % of RAM) are checked before inference.
 - **SeedVR2 Light** (SeedVR2-3B Q4, Labs) is the smallest of the three SeedVR2 sizes and is for
   video only. It is a 2.0 GB download, against 3.4 GB for Compact (FP8). The catalog asks for 8 GB
   of graphics memory or a Mac with 16 GB; Compact asks for 12 GB or a Mac with 24 GB, and Full

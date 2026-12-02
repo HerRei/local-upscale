@@ -34,13 +34,20 @@ need more memory than this computer has**.
 **Advanced** holds the edit size (512, 768 or 1024 px; sizes above this
 computer's profile are disabled, and the photo is scaled down to that longest edge
 before editing), the step count, the seed, the output folder and the GPU. When Edit is chosen for the first
-time, a Mac starts with the best bundle whose estimated peak stays within 35% of
-its unified memory, so macOS and open apps keep the rest: FLUX.2 klein Q4_0 on
-16 GB, Q8_0 on 24–32 GB, then Qwen Q3_K_S (36 GB), Q4_K_M (48 GB), Q6_K (64 GB)
-and Q8_0 (96 GB). Qwen at 2 bits is never the automatic choice. A dedicated GPU
-starts with the largest Qwen bundle its memory holds. A saved choice is kept as
-long as it fits; if nothing fits, the smallest bundle is shown with the reason it
-cannot start.
+time, LocalSR defaults to **Quick** (unless a Qwen bundle is already installed without its
+Lightning add-on, which keeps **Best**). On a Mac, it starts with the preferred family's largest
+bundle (excluding Qwen at 2 bits) whose estimated peak stays within 35% of unified memory, so
+macOS and open apps keep the rest, counting the Lightning add-on when Quick is active: with
+**Quick**, FLUX.2 klein Q4_0 on 16 GB, Q8_0 on 24–36 GB, then Qwen Image Edit 2511 Q3_K_S (48 GB),
+Q6_K (64 GB) and Q8_0 (96 GB); with **Best**, FLUX.2 klein Q4_0 on 16 GB, Q8_0 on 24–32 GB, then
+Qwen Q3_K_S (36 GB), Q4_K_M (48 GB), Q6_K (64 GB) and Q8_0 (96 GB). Qwen at 2 bits (`Q2_K` and
+`Small`) is never chosen automatically on a Mac. On a dedicated GPU (or on a Mac if nothing fits
+that 35% share), it walks the families in order (Qwen Image Edit 2511, FLUX.2 klein 4B,
+Mage-Flow-Edit-Turbo) and picks the largest fitting bundle in the first family that has one
+(excluding `Small`): the largest Qwen bundle the card's memory holds, or Mage-Flow-Edit-Turbo Q6_K
+from system memory when the card holds no Qwen or FLUX.2 klein bundle. A saved choice is kept as
+long as it fits (or when nothing else fits); if nothing fits anywhere, the smallest bundle by
+download size (FLUX.2 klein Q4_0) is shown with the reason it cannot start.
 
 While an edit runs, the canvas and the status bar name its phase (checking the
 model files, loading, reading the photo, reading your instruction, the sampling
@@ -51,12 +58,12 @@ The catalog contains three families: Qwen Image Edit 2511 in seven GGUF sizes (t
 Unsloth quantizations and LocalSR's own Small, below),
 FLUX.2 klein 4B in two sizes, and Mage-Flow-Edit-Turbo in Q6_K. FLUX.2 klein
 is Black Forest Labs' distilled four-step editor (Apache-2.0, with a Qwen3-4B text
-encoder and the FLUX.2 autoencoder); it is the default bundle for 16 GB computers, where
-the 20B Qwen editors do not fit, and LocalSR falls back to it automatically.
+encoder and the FLUX.2 autoencoder); it is the default family on 16–36 GB Macs with Quick
+(16–32 GB with Best), where Qwen Image Edit 2511 needs more than 35% of unified memory.
 Mage-Flow-Edit-Turbo is a four-step, 4B editor (MIT via Comfy-Org's repack and
 johnsor's Q6_K GGUF, with Qwen3-VL-4B-Instruct under Apache-2.0 for text and
-reference vision); it is offered as an optional choice in the library and is not
-chosen automatically. The
+reference vision); it runs on the CPU on every computer and is chosen automatically only beside a
+card too small for Qwen and FLUX.2 klein when system memory holds it. The
 bundled native runtime is stable-diffusion.cpp revision
 `3f8527a46c54ecf4cb4ed6003da8e8982283c73c`. Qwen and Mage-Flow bundles have four components
 (diffusion transformer, text encoder, vision projection, VAE); a FLUX.2 klein bundle
@@ -69,8 +76,8 @@ family, so changing quantization does not redownload a matching encoder or VAE.
 
 ## Qwen Image Edit 2511 Small
 
-Small is a second, smaller size of Qwen Image Edit 2511 beside Q2_K, which stays the size the
-app offers and starts with everywhere (`qwen_edit_2511_small`, quantization label `Q2_K mix`,
+Small is a second, smaller size of Qwen Image Edit 2511 beside Q2_K, which stays the starting 2-bit
+Qwen size everywhere (`qwen_edit_2511_small`, quantization label `Q2_K mix`,
 shown as **Small** in the library). It is LocalSR's own file, `qwen16-M-imat.gguf` (6,861,712,576
 bytes, SHA-256 `137c641553f851362b23871680a339540df287fe44f86321c275056058273fba`): the Unsloth
 Q8_0 GGUF of Qwen-Image-Edit-2511 (Qwen, Apache-2.0; revision
@@ -176,13 +183,16 @@ fails until it has been run, and the Rust (`editing.rs`) and TypeScript
 | FLUX.2 klein 4B | Q8_0 | 8.3 GiB | 4.0 GiB | 16 GiB | 8 GiB |
 | Mage-Flow-Edit-Turbo | Q6_K | 6.2 GiB | 3.2 GiB | 16 GiB | 8 GiB |
 
-Default maximum edit size: 512 px below 36 GiB of unified memory, 768 px below
-48 GiB, 1024 px above (dedicated GPUs: 512 px below 12 GiB, 768 px below 16 GiB).
-The app always defaults to a 512 px edit, even on larger hardware; larger sizes
+Default maximum edit size: on a Mac, 512 px below 36 GiB of unified memory, 768 px below
+48 GiB, 1024 px above; on dedicated GPUs, calculated from total VRAM (or the expert GPU memory
+limit), free VRAM, the chosen bundle (including the Lightning add-on when active) and VAE/text
+encoder placement; for CPU-only Mage-Flow-Edit-Turbo beside a dedicated GPU, 512 px below 20 GiB
+of system memory, 768 px at 20 GiB and 1024 px at 32 GiB or more (requiring 10 GiB of system memory
+to fit). The app always defaults to a 512 px edit, even on larger hardware; larger sizes
 are explicit choices. A 16 GB Mac starts on FLUX.2 klein 4B; Mage-Flow-Edit-Turbo
-and Qwen Image Edit 2511 Q2_K are extra options for 16 GB Macs, Mage-Flow-Edit-Turbo also
-beside a dedicated GPU, where it runs on the CPU from system memory. Below 16 GiB the app shows
-the smallest bundle, says why it cannot start, and the worker refuses to load it.
+and Qwen Image Edit 2511 Q2_K are extra options for 16 GB Macs, and Mage-Flow-Edit-Turbo runs on
+the CPU from system memory beside a dedicated GPU as well. Below 16 GiB on a Mac, the app shows
+the smallest bundle (FLUX.2 klein 4B Q4_0), says why it cannot start, and the worker refuses to load it.
 Each model carries its own step count (40 for the Qwen editors, 4 for FLUX.2
 klein and Mage-Flow-Edit-Turbo) and guidance; **Steps** under Advanced overrides it for the chosen model
 only. Dimensions are aligned to 32 pixels and the source is resized to the chosen
