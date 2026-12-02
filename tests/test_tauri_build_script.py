@@ -643,6 +643,20 @@ def test_nsis_shows_version_launch_and_optional_appdata_removal() -> None:
     assert "$UpdateMode <> 1" in common
 
 
+def test_nsis_update_preserves_custom_install_dir_and_uninstall_cleans_appdata_caches() -> None:
+    template = (ROOT / "packaging/windows/installer.nsi").read_text(encoding="utf-8")
+    on_init = template.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
+    assert 'ReadRegStr $R0 HKCU "${MANUPRODUCTKEY}" ""' in on_init
+    assert 'ReadRegStr $R0 HKLM "${MANUPRODUCTKEY}" ""' in on_init
+    assert "StrCmp $R0 $CustomInstallDir" in on_init or "${If} $R0 == $CustomInstallDir" in on_init
+
+    common = (ROOT / "packaging/windows/common.nsh").read_text(encoding="utf-8")
+    assert '${If} $LOCALAPPDATA != ""' in common
+    assert 'RMDir /r "$LOCALAPPDATA\\LocalSR\\next\\engines"' in common
+    assert 'RMDir /r "$LOCALAPPDATA\\LocalSR\\next\\updates"' in common
+    assert 'RMDir /r "$LOCALAPPDATA\\LocalSR\\previews"' in common
+
+
 def test_cuda_overlay_keeps_payload_hook(monkeypatch, tmp_path: Path) -> None:
     config = _isolated_bundle_paths(monkeypatch, tmp_path)
     monkeypatch.setattr(build.sys, "platform", "win32")

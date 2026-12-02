@@ -282,7 +282,9 @@ Function BuildAllUsersRelaunchArgs
     StrCpy $R2 "$R2 /R"
     ${GetOptions} $CMDLINE "/ARGS" $R3
     ${IfNot} ${Errors}
-      StrCpy $R2 "$R2 /ARGS $R3"
+      ${If} $R3 != ""
+        StrCpy $R2 "$R2 /ARGS $R3"
+      ${EndIf}
     ${EndIf}
   ${EndIf}
   ; NSIS requires /D= to come last.
@@ -667,13 +669,29 @@ Function .onInit
   !insertmacro SetContext
 
   !if "${INSTALLMODE}" == "both"
-    StrCpy $InstallMode "CurrentUser"
+    StrCpy $InstallMode ""
 
-    ReadRegStr $R0 HKCU "${UNINSTKEY}" "UninstallString"
-    ${If} $R0 == ""
-      ReadRegStr $R0 HKLM "${UNINSTKEY}" "UninstallString"
-      ${If} $R0 != ""
-        StrCpy $InstallMode "AllUsers"
+    ${If} $CustomInstallDir != ""
+      ReadRegStr $R0 HKCU "${MANUPRODUCTKEY}" ""
+      ${If} $R0 == $CustomInstallDir
+        StrCpy $InstallMode "CurrentUser"
+      ${Else}
+        ReadRegStr $R0 HKLM "${MANUPRODUCTKEY}" ""
+        ${If} $R0 == $CustomInstallDir
+          StrCpy $InstallMode "AllUsers"
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+
+    ${If} $InstallMode == ""
+      StrCpy $InstallMode "CurrentUser"
+
+      ReadRegStr $R0 HKCU "${UNINSTKEY}" "UninstallString"
+      ${If} $R0 == ""
+        ReadRegStr $R0 HKLM "${UNINSTKEY}" "UninstallString"
+        ${If} $R0 != ""
+          StrCpy $InstallMode "AllUsers"
+        ${EndIf}
       ${EndIf}
     ${EndIf}
 
@@ -977,6 +995,9 @@ Function .onInstSuccess
     ${GetOptions} $CMDLINE "/R" $R0
     ${IfNot} ${Errors}
       ${GetOptions} $CMDLINE "/ARGS" $R0
+      ${If} ${Errors}
+        StrCpy $R0 ""
+      ${EndIf}
       nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "$R0"
     ${EndIf}
   ${EndIf}

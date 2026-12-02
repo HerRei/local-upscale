@@ -669,6 +669,78 @@ pub async fn check_update_at_launch(
     check_update(state, app, channel).await
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn windows_install_dir_from_exe_str(exe: &str) -> Option<String> {
+    if exe.is_empty() {
+        return None;
+    }
+    let normalized = if let Some(unc) = exe
+        .strip_prefix(r"\\?\UNC\")
+        .or_else(|| exe.strip_prefix(r"\\?\unc\"))
+    {
+        std::borrow::Cow::Owned(format!(r"\\{unc}"))
+    } else if let Some(rest) = exe.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(exe)
+    };
+    let sep = normalized.rfind(['\\', '/'])?;
+    let parent = &normalized[..sep];
+    if parent.is_empty() || parent == r"\\" || parent == r"\" {
+        return None;
+    }
+    // A UNC server alone (`\\server`) without a share is not a directory.
+    if parent.starts_with(r"\\") && !parent[2..].contains(['\\', '/']) {
+        return None;
+    }
+    let trimmed = parent.trim_end_matches(['\\', '/']);
+    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+        Some(format!(r"{trimmed}\"))
+    } else if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_install_dir_from_exe(exe: &Path) -> Option<PathBuf> {
+    if let Some(text) = exe.to_str() {
+        return windows_install_dir_from_exe_str(text).map(PathBuf::from);
+    }
+    exe.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_install_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| windows_install_dir_from_exe(&exe))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_updater_installer_args_os(install_dir: Option<&Path>) -> Vec<std::ffi::OsString> {
+    let mut args = vec![std::ffi::OsString::from("/LOCALSR_ENGINE_MANAGED=1")];
+    // NSIS requires /D=<dir> to be unquoted and last on the command line so paths with
+    // spaces are parsed in full instead of falling back to %LOCALAPPDATA%\LocalSR.
+    if let Some(dir) = install_dir.filter(|dir| !dir.as_os_str().is_empty()) {
+        let mut arg = std::ffi::OsString::from("/D=");
+        arg.push(dir.as_os_str());
+        args.push(arg);
+    }
+    args
+}
+
+#[cfg(test)]
+fn windows_updater_installer_args(install_dir: Option<&str>) -> Vec<String> {
+    windows_updater_installer_args_os(install_dir.map(Path::new))
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect()
+}
+
 #[tauri::command]
 pub async fn check_update(
     state: State<'_, Arc<AppState>>,
@@ -707,26 +779,29 @@ pub async fn check_update(
     };
     let portable = state.paths.is_portable_copy();
     publish(&state, &app, &mut status);
-    let result = async {
-        let builder = app
-            .updater_builder()
-            .pubkey(&config.public_key)
-            .target(config.target());
-        #[cfg(target_os = "windows")]
-        let builder = builder.installer_arg("/LOCALSR_ENGINE_MANAGED=1");
-        builder
-            .endpoints(vec![endpoint
-                .parse()
-                .map_err(|e| invalid(format!("Invalid update URL: {e}")))?])
-            .map_err(|e| invalid(e.to_string()))?
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| invalid(e.to_string()))?
-            .check()
-            .await
-            .map_err(|e| invalid(e.to_string()))
-    }
-    .await;
+    let result =
+        async {
+            let builder = app
+                .updater_builder()
+                .pubkey(&config.public_key)
+                .target(config.target());
+            #[cfg(target_os = "windows")]
+            let builder = builder.restart_after_install(true).installer_args(
+                windows_updater_installer_args_os(windows_install_dir().as_deref()),
+            );
+            builder
+                .endpoints(vec![endpoint
+                    .parse()
+                    .map_err(|e| invalid(format!("Invalid update URL: {e}")))?])
+                .map_err(|e| invalid(e.to_string()))?
+                .timeout(Duration::from_secs(30))
+                .build()
+                .map_err(|e| invalid(e.to_string()))?
+                .check()
+                .await
+                .map_err(|e| invalid(e.to_string()))
+        }
+        .await;
     if result.is_ok() && !config.feed.starts_with("http://127.0.0.1:") {
         send_usage_ping(&state, &app, &installed, &channel);
     }
@@ -3727,12 +3802,11 @@ fn install_package(
     {
         let _ = app;
         let bytes = read_verified(&package, file, &checked.config.public_key)?;
-        if cfg!(windows) {
+        #[cfg(windows)]
+        {
             // NSIS writes the new files in place, on the install folder's own volume.
-            let folder = std::env::current_exe()?
-                .parent()
-                .map(Path::to_path_buf)
-                .ok_or_else(|| invalid("The installation has no folder"))?;
+            let folder =
+                windows_install_dir().ok_or_else(|| invalid("The installation has no folder"))?;
             require_space(
                 fs2::available_space(&folder)?,
                 checked.contract.unpacked_size + 256 * 1024 * 1024,
@@ -3753,11 +3827,14 @@ fn install_package(
             let _ = fs::remove_file(state.paths.next_root.join(PENDING_INSTALL));
             return handed_over;
         }
-        let _ = (state, backup, downloads);
-        checked
-            .update
-            .install(bytes)
-            .map_err(|e| invalid(e.to_string()))
+        #[cfg(not(windows))]
+        {
+            let _ = (state, backup, downloads);
+            checked
+                .update
+                .install(bytes)
+                .map_err(|e| invalid(e.to_string()))
+        }
     }
 }
 

@@ -12,10 +12,27 @@
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\CommandStore\shell\LocalSRNext.Quick"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\CommandStore\shell\LocalSRNext.Best"
     DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\CommandStore\shell\LocalSRNext.Picker"
-  ${EndIf}
-  ${If} $DeleteAppDataCheckboxState = 1
-  ${AndIf} $UpdateMode <> 1
+
     SetShellVarContext current
-    RMDir /r "$LOCALAPPDATA\LocalSR"
+    ${If} $LOCALAPPDATA != ""
+      ${If} $DeleteAppDataCheckboxState = 1
+        RMDir /r "$LOCALAPPDATA\LocalSR"
+      ${Else}
+        RMDir /r "$LOCALAPPDATA\LocalSR\next\engines"
+        RMDir /r "$LOCALAPPDATA\LocalSR\next\updates"
+        RMDir /r "$LOCALAPPDATA\LocalSR\next\work"
+        Delete "$LOCALAPPDATA\LocalSR\next\active-engine.txt"
+        Delete "$LOCALAPPDATA\LocalSR\next\update-pending.json"
+        Delete "$LOCALAPPDATA\LocalSR\next\swap-journal.json"
+        Delete "$LOCALAPPDATA\LocalSR\next\engine-after-move.txt"
+        Delete "$LOCALAPPDATA\LocalSR\next\gpu-verdict.json"
+        RMDir "$LOCALAPPDATA\LocalSR\next"
+        RMDir /r "$LOCALAPPDATA\LocalSR\previews"
+        RMDir /r "$LOCALAPPDATA\LocalSR\sections"
+        RMDir /r "$LOCALAPPDATA\LocalSR\gpu-checks"
+        RMDir /r "$LOCALAPPDATA\LocalSR\coreml"
+        RMDir "$LOCALAPPDATA\LocalSR"
+      ${EndIf}
+    ${EndIf}
   ${EndIf}
 !macroend

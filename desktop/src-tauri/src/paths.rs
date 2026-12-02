@@ -114,6 +114,50 @@ impl AppPaths {
     pub(crate) fn is_portable_copy(&self) -> bool {
         self.portable_copy.is_some()
     }
+
+    /// App-managed payloads, caches, and staged updates under `%LOCALAPPDATA%\LocalSR`
+    /// that the Windows uninstaller removes without deleting user data.
+    #[cfg(any(target_os = "windows", test))]
+    pub(crate) fn uninstall_cleanup_paths(&self) -> UninstallCleanup {
+        if self.is_portable_copy() {
+            return UninstallCleanup::default();
+        }
+        let Some(shared_root) = self.model_root.parent() else {
+            return UninstallCleanup::default();
+        };
+        let cache_root = self.cache_base.join("LocalSR");
+        let mut empty_dirs = vec![self.next_root.clone(), shared_root.to_path_buf()];
+        if cache_root != shared_root {
+            empty_dirs.push(cache_root.clone());
+        }
+        UninstallCleanup {
+            recursive_dirs: vec![
+                self.next_root.join("engines"),
+                self.next_root.join("updates"),
+                self.work_root.clone(),
+                self.preview_root.clone(),
+                self.sections_root.clone(),
+                cache_root.join("gpu-checks"),
+                cache_root.join("coreml"),
+            ],
+            files: vec![
+                self.next_root.join("active-engine.txt"),
+                self.next_root.join("update-pending.json"),
+                self.next_root.join("swap-journal.json"),
+                self.next_root.join("engine-after-move.txt"),
+                self.next_root.join("gpu-verdict.json"),
+            ],
+            empty_dirs,
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct UninstallCleanup {
+    pub recursive_dirs: Vec<PathBuf>,
+    pub files: Vec<PathBuf>,
+    pub empty_dirs: Vec<PathBuf>,
 }
 
 #[cfg(test)]
@@ -229,5 +273,141 @@ mod tests {
         .unwrap_err();
         assert!(error.to_string().contains("cannot write"));
         assert_eq!(std::fs::read_dir(account.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn uninstall_cleanup_paths_remove_runtime_payloads_and_caches_and_never_user_data_or_outputs() {
+        let root = tempfile::tempdir().unwrap();
+        let data_local = root.path().join("AppData/Local");
+        let cache = root.path().join("AppData/Local");
+        let user_output = root.path().join("Pictures/LocalSR Outputs");
+        let paths = AppPaths::laid_out(None, &data_local, &cache, user_output.clone()).unwrap();
+        let shared = data_local.join("LocalSR");
+
+        let cleanup = paths.uninstall_cleanup_paths();
+        assert!(cleanup
+            .recursive_dirs
+            .contains(&paths.next_root.join("engines")));
+        assert!(cleanup
+            .recursive_dirs
+            .contains(&paths.next_root.join("updates")));
+        assert!(cleanup.recursive_dirs.contains(&paths.work_root));
+        assert!(cleanup.recursive_dirs.contains(&paths.preview_root));
+        assert!(cleanup.recursive_dirs.contains(&paths.sections_root));
+        assert!(cleanup.recursive_dirs.contains(&shared.join("gpu-checks")));
+        assert!(cleanup
+            .files
+            .contains(&paths.next_root.join("active-engine.txt")));
+        assert!(cleanup.empty_dirs.contains(&paths.next_root));
+        assert!(cleanup.empty_dirs.contains(&shared));
+
+        let protected = [
+            paths.settings.as_path(),
+            paths.legacy_settings.as_path(),
+            paths.database.as_path(),
+            paths.model_root.as_path(),
+            paths.default_output.as_path(),
+            user_output.as_path(),
+        ];
+        for candidate in cleanup
+            .recursive_dirs
+            .iter()
+            .chain(&cleanup.files)
+            .chain(&cleanup.empty_dirs)
+        {
+            assert!(
+                candidate.starts_with(&shared) || candidate.starts_with(cache.join("LocalSR")),
+                "{} escaped LocalSR folders",
+                candidate.display()
+            );
+            for keep in protected {
+                assert!(
+                    !keep.starts_with(candidate) || cleanup.empty_dirs.contains(candidate),
+                    "{} would delete protected path {}",
+                    candidate.display(),
+                    keep.display()
+                );
+                assert_ne!(
+                    candidate.as_path(),
+                    keep,
+                    "{} is protected",
+                    candidate.display()
+                );
+            }
+        }
+
+        let portable = AppPaths::portable_under(root.path());
+        assert_eq!(
+            portable.uninstall_cleanup_paths(),
+            UninstallCleanup::default()
+        );
+    }
+
+    #[test]
+    fn windows_uninstaller_hook_matches_cleanup_list_and_stays_inside_localsr() {
+        let root = tempfile::tempdir().unwrap();
+        let data_local = root.path().join("AppData/Local");
+        let paths = AppPaths::laid_out(None, &data_local, &data_local, root.path().join("Desktop"))
+            .unwrap();
+        let localsr_root = data_local.join("LocalSR");
+        let cleanup = paths.uninstall_cleanup_paths();
+
+        let common = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../packaging/windows/common.nsh"),
+        )
+        .unwrap();
+        let post = common
+            .split("!macro NSIS_HOOK_POSTUNINSTALL")
+            .nth(1)
+            .unwrap()
+            .split("!macroend")
+            .next()
+            .unwrap();
+        assert!(post.contains(r#"${If} $LOCALAPPDATA != """#));
+        let keep_data_branch = post
+            .split("${Else}")
+            .nth(1)
+            .expect("common.nsh should clean app caches when DeleteAppData is unchecked");
+
+        let windows_rel = |path: &Path| -> String {
+            path.strip_prefix(&localsr_root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('/', r"\")
+        };
+        for dir in &cleanup.recursive_dirs {
+            let expected = format!(r#"RMDir /r "$LOCALAPPDATA\LocalSR\{}""#, windows_rel(dir));
+            assert!(
+                keep_data_branch.contains(&expected),
+                "missing in common.nsh: {expected}"
+            );
+        }
+        for file in &cleanup.files {
+            let expected = format!(r#"Delete "$LOCALAPPDATA\LocalSR\{}""#, windows_rel(file));
+            assert!(
+                keep_data_branch.contains(&expected),
+                "missing in common.nsh: {expected}"
+            );
+        }
+        for dir in &cleanup.empty_dirs {
+            let rel = windows_rel(dir);
+            let expected = if rel.is_empty() {
+                r#"RMDir "$LOCALAPPDATA\LocalSR""#.to_owned()
+            } else {
+                format!(r#"RMDir "$LOCALAPPDATA\LocalSR\{rel}""#)
+            };
+            assert!(
+                keep_data_branch.contains(&expected),
+                "missing in common.nsh: {expected}"
+            );
+        }
+
+        assert!(!keep_data_branch.contains(r#"RMDir /r "$LOCALAPPDATA\LocalSR""#));
+        assert!(!keep_data_branch.contains("models"));
+        assert!(!keep_data_branch.contains("settings.json"));
+        assert!(!keep_data_branch.contains("queue.sqlite3"));
+        assert!(!keep_data_branch.contains("backups"));
+        assert!(!keep_data_branch.contains("found"));
+        assert!(!keep_data_branch.contains("masks"));
     }
 }

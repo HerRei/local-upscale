@@ -3688,3 +3688,52 @@ fn a_store_package_runs_its_own_unnamed_engine() {
     assert!(bundled_engine_is_hosts(&bundled, &store));
     assert!(!bundled_engine_is_hosts(&bundled, &CUDA_HOST));
 }
+
+#[test]
+fn windows_install_dir_detection_preserves_custom_and_default_locations_and_strips_verbatim_prefix()
+{
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"D:\LocalSR\localsr-next.exe").as_deref(),
+        Some(r"D:\LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"E:\Apps\My LocalSR\localsr-next.exe").as_deref(),
+        Some(r"E:\Apps\My LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"C:\Users\alice\AppData\Local\LocalSR\localsr-next.exe")
+            .as_deref(),
+        Some(r"C:\Users\alice\AppData\Local\LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\D:\Games\LocalSR\localsr-next.exe").as_deref(),
+        Some(r"D:\Games\LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"\\?\UNC\fileserver\apps\LocalSR\localsr-next.exe")
+            .as_deref(),
+        Some(r"\\fileserver\apps\LocalSR")
+    );
+    assert_eq!(
+        windows_install_dir_from_exe_str(r"D:\localsr-next.exe").as_deref(),
+        Some(r"D:\")
+    );
+    assert_eq!(windows_install_dir_from_exe_str("localsr-next.exe"), None);
+    assert_eq!(windows_install_dir_from_exe_str(""), None);
+}
+
+#[test]
+fn windows_updater_installer_args_pass_engine_managed_and_unquoted_dir_last() {
+    let args = windows_updater_installer_args(Some(r"D:\Program Files\LocalSR"));
+    assert_eq!(
+        args,
+        vec![
+            "/LOCALSR_ENGINE_MANAGED=1".to_owned(),
+            r"/D=D:\Program Files\LocalSR".to_owned(),
+        ]
+    );
+    assert_eq!(
+        windows_updater_installer_args(None),
+        vec!["/LOCALSR_ENGINE_MANAGED=1".to_owned()]
+    );
+}

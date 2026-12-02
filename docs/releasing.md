@@ -191,6 +191,15 @@ it with `sudo apt-get remove` and fails if a file it installed is left. The .deb
 its checksum are attached with the AppImages; it is never split, it has no updater
 file or engine package, and the feed has no entry for it.
 
+### Windows
+
+By hand on a Windows machine before publishing a Windows release:
+
+1. Install the previous release (including the CUDA edition) into a custom folder such as `D:\LocalSR`, in both per-user ("Just me") and per-machine ("Everyone on this computer") modes.
+2. Run the in-app update and confirm it writes the new version into that custom folder rather than `C:\Users\<user>\AppData\Local\LocalSR`, and launches the updated binary from that folder when finished.
+3. Uninstall without ticking "Remove downloaded models and settings": confirm the install folder is gone, `%LOCALAPPDATA%\LocalSR` no longer contains `next\engines`, `next\updates`, `next\work`, `previews`, `sections`, `gpu-checks`, or transient update markers, and user `models`, `settings.json`, `next\settings.json`, `next\queue.sqlite3`, and output folders remain untouched.
+4. Uninstall with "Remove downloaded models and settings" ticked and confirm `%LOCALAPPDATA%\LocalSR` is removed while user output folders remain untouched.
+
 ### Portable zips
 
 Every edition with `"portable_zip": true` in `ci/tauri-targets.json` (Windows CPU, DirectML
