@@ -27,10 +27,12 @@ These apply to v0.7.0-beta. Please read them before starting a long job.
   codec policy and an automated smoke test of the installed app, but this release
   has not been run through the manual desktop checks on those systems.
 - Every direct download updates itself; the Microsoft Store edition, when it ships,
-  updates through the Store. An update downloads the package and its inference
-  engine, so a Linux CUDA or ROCm update is about twice the AppImage's size. The
-  Windows installers are not code-signed, so SmartScreen warns before one runs; the
-  Microsoft Store edition is signed by the Store.
+  updates through the Store. From 0.7.0, updates reuse unchanged engine chunks (and on
+  macOS, unchanged `.app` bundle chunks) from the installed copy using signed chunk
+  stores, falling back to full archives when needed; updating from 0.6.x into 0.7.0 still
+  runs the 0.6.x updater and downloads the full packages. The Windows installers are not
+  code-signed, so SmartScreen warns before one runs; the Microsoft Store edition is signed
+  by the Store.
 - A working launch does not prove GPU compatibility. Some operators fall back to
   the CPU (for example `aten::roll` on DirectML), and drivers vary.
 - On Apple Silicon, the first job with a Neural Engine model (Quick photo, Real-ESRGAN,

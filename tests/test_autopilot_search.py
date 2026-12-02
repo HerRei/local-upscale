@@ -667,3 +667,126 @@ def test_backend_gate_passes_agreeing_tables_and_fails_below_rank_correlation_or
     cuda_tiny["cells"] = cuda_tiny["cells"][:2]
     cuda.write_text(json.dumps(cuda_tiny), encoding="utf-8")
     assert search.main(["backend-gate", str(rocm), str(cuda)]) == 1
+
+
+def test_plan_runner_and_run_square_record_skipped_stage_without_crashing(tmp_path, monkeypatch):
+    from localsr.protocol.messages import PatchCompleted, PatchStage
+    from localsr.worker import patch_preview
+
+    img = np.arange(64 * 64 * 3, dtype=np.uint8).reshape(64, 64, 3)
+    img_path = tmp_path / "crop.png"
+    Image.fromarray(img).save(img_path)
+
+    class _AllSkippedPatchRunner:
+        def __init__(self, *, emit, **_kwargs):
+            self._emit = emit
+
+        def run(self, patch_id: str, _data):
+            self._emit(
+                PatchStage(
+                    patch_id=patch_id,
+                    stage_index=0,
+                    stage_count=1,
+                    state="skipped",
+                    note="Unstable restoration output; skipped.",
+                )
+            )
+            self._emit(PatchCompleted(patch_id=patch_id, elapsed_seconds=0.01))
+
+    monkeypatch.setattr(patch_preview, "PatchRunner", _AllSkippedPatchRunner)
+
+    runner = search.PlanRunner(device="cpu", precision="fp32", verify_models=False)
+    stage = [{"kind": "restore", "step_id": "noise", "model_path": "fake.pth"}]
+    out = runner.run(img_path, 8, 12, 16, stage, output_scale=1)
+    assert np.array_equal(out, img[12:28, 8:24])
+    assert runner.last_skipped == ["Unstable restoration output; skipped."]
+
+    with pytest.raises(RuntimeError, match="scale 2"):
+        runner.run(img_path, 8, 12, 16, stage, output_scale=2)
+
+    clean = np.repeat(np.repeat(img, 4, axis=0), 4, axis=1)
+    picture = search.Picture(
+        picture_id="p1",
+        source="s",
+        recipe_name="clean",
+        recipe={},
+        seed=0,
+        path=img_path,
+        area=(0, 0, 64, 64),
+        clean=img_path,
+    )
+    plans, _ = search.menu()
+    plan = next(p for p in plans if p.fix == "noise")
+    log = tmp_path / "runs.jsonl"
+    made = search.run_square(
+        runner=runner,
+        judge=search.make_judge("smoke", "cpu"),
+        log=log,
+        done=set(),
+        picture=picture,
+        defects={
+            "noise": {"level": "strong", "sure": True},
+            "jpeg": {"level": "none", "sure": True},
+        },
+        clean=clean,
+        place=(8, 12),
+        crop=16,
+        quality="best",
+        size=1,
+        baseline=None,
+        plans=[plan],
+        path_of=lambda _m: "fake.pth",
+    )
+    assert made == 2
+    rows = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    plan_row = next(r for r in rows if r["plan"] == plan.plan_id)
+    base_row = next(r for r in rows if r["plan"] == search.BASELINE)
+    assert plan_row["skipped"] is True
+    assert plan_row["skip_notes"] == ["Unstable restoration output; skipped."]
+    assert plan_row["judges"] == base_row["judges"]
+    assert "skipped" not in base_row
+
+    # Partial skip: first stage skipped, second stage produces PNG output.
+    import base64
+    import io
+
+    done_img = np.full((32, 32, 3), 77, dtype=np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(done_img).save(buf, format="PNG")
+    done_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    class _PartialSkipPatchRunner:
+        def __init__(self, *, emit, **_kwargs):
+            self._emit = emit
+
+        def run(self, patch_id: str, _data):
+            self._emit(
+                PatchStage(
+                    patch_id=patch_id,
+                    stage_index=0,
+                    stage_count=2,
+                    state="skipped",
+                    note="Skipped first step.",
+                )
+            )
+            self._emit(
+                PatchStage(
+                    patch_id=patch_id,
+                    stage_index=1,
+                    stage_count=2,
+                    state="done",
+                    png_base64=done_b64,
+                    width=32,
+                    height=32,
+                )
+            )
+            self._emit(PatchCompleted(patch_id=patch_id, elapsed_seconds=0.01))
+
+    monkeypatch.setattr(patch_preview, "PatchRunner", _PartialSkipPatchRunner)
+    two_stages = [
+        {"kind": "restore", "step_id": "noise", "model_path": "fake.pth"},
+        {"kind": "upscale", "model_path": "fake-up.pth"},
+    ]
+    partial_out = runner.run(img_path, 8, 12, 16, two_stages, output_scale=2)
+    assert np.array_equal(partial_out, done_img)
+    assert runner.last_skipped == ["Skipped first step."]

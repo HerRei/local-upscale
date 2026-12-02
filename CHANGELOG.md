@@ -2,6 +2,30 @@
 
 ## [0.7.0-beta] - Unreleased
 
+- **Adobe Photoshop & Lightroom Classic plugins.** Two MIT-licensed plugins under `integrations/`
+  send photos to LocalSR and bring the finished results back on macOS and Windows. In Lightroom
+  Classic (**Edit in LocalSR…**), selected originals or 16-bit TIFF copies with edits are sent
+  with your chosen preset or saved recipe, saved beside each original, and imported and stacked
+  with it as each photo finishes. In Photoshop (**Window > Plug-ins > LocalSR**), the UXP panel
+  sends the active document and brings the result back as a new document or a placed smart-object
+  layer. Requests travel as local `.localsr-run` files authenticated with a per-user plugin token
+  from LocalSR's settings folder (unsigned files never auto-start or choose an output folder),
+  and outputs are checked against their recorded SHA-256 before completion is reported.
+- **Smaller in-app updates.** From 0.7.0 on, updates no longer re-download unchanged engine files
+  every release: each build publishes a signed FastCDC/zstd chunk index and pack files beside the
+  full archives, so Windows and Linux engine updates fetch only the chunks not already on disk
+  before checking every rebuilt file against the signed engine file list. On macOS, app updates
+  use the same signed chunk store to rebuild `LocalSR.app` from the installed bundle and swap it
+  atomically with rollback and crash recovery, falling back to the full `.app.tar.gz` archive (and
+  taking a changed engine straight from that archive instead of a second download) if needed.
+- **Windows custom-folder updates and clean uninstall (#212).** In-app Windows updates now target
+  the running executable's validated installation folder rather than falling back to
+  `%LOCALAPPDATA%\LocalSR`, relaunch from that folder, and defer engine activation until the new
+  version confirms completion. Uninstalling a CurrentUser copy now removes LocalSR's managed
+  engine payloads, staged updates, and caches from `%LOCALAPPDATA%\LocalSR` while keeping
+  settings, the queue, downloaded models, and output folders unless "Remove downloaded models and
+  settings" is ticked (and leaves shared user data untouched when an All Users copy is still
+  installed).
 - **A smaller size of Qwen Image Edit 2511.** The model library lists **Small** beside Compact
   (Q2_K): our own quantisation of the same model, with the same picture quality in our blind
   comparison and about 0.5 GB less memory while it edits. Compact stays the starting 2-bit Qwen

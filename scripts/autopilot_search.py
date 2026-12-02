@@ -450,6 +450,7 @@ class PlanRunner:
         self.device = device
         self.precision = precision
         self.messages: list[dict[str, Any]] = []
+        self.last_skipped: list[str] = []
         self.counter = 0
 
     def _emit(self, message: Any) -> None:
@@ -468,6 +469,7 @@ class PlanRunner:
 
         self.counter += 1
         self.messages.clear()
+        self.last_skipped = []
         data = {
             "patch_id": f"search{self.counter}",
             "slot": "a",
@@ -501,8 +503,16 @@ class PlanRunner:
             for m in self.messages
             if m["type"] == "patch_stage" and m["data"]["state"] == "skipped"
         ]
-        if skipped or len(done) != len(stages):
+        if len(done) + len(skipped) != len(stages):
             raise RuntimeError(f"The plan did not run to its last step: {skipped or self.messages}")
+        self.last_skipped = [str(m.get("note") or "") for m in skipped]
+        if not done:
+            if output_scale != 1:
+                raise RuntimeError(
+                    f"Every step was skipped at scale {output_scale}: {skipped or self.messages}"
+                )
+            with Image.open(image_path) as image:
+                return np.asarray(image.convert("RGB"))[y : y + size, x : x + size]
         with Image.open(io.BytesIO(base64.b64decode(done[-1]["png_base64"]))) as image:
             return np.asarray(image.convert("RGB"))
 
@@ -906,8 +916,10 @@ def run_square(
         if run_key(row) in done:
             continue
         started = time.monotonic()
+        skipped_notes: list[str] = []
         if stages:
             output = runner.run(picture.path, x, y, crop, stages, size)
+            skipped_notes = list(runner.last_skipped)
         else:  # Same size with nothing added: the picture as it is
             with Image.open(picture.path) as image:
                 output = np.asarray(image.convert("RGB"))[y : y + crop, x : x + crop]
@@ -949,6 +961,9 @@ def run_square(
                 "seconds": round(time.monotonic() - started, 3),
             }
         )
+        if skipped_notes:
+            row["skipped"] = True
+            row["skip_notes"] = skipped_notes
         append(log, row)
         done.add(run_key(row))
         made += 1
