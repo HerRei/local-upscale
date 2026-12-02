@@ -493,6 +493,7 @@
                     "container": { "enum": ["mp4", "mkv", "mov", "sequence"] },
                     "video_codec": { "enum": ["auto", "av1", "vp9", "ffv1", "h264", "hevc", "prores", "prores_hq", "png16", "tiff16"], "default": "av1" },
                     "video_bit_depth": { "enum": [8, 10], "default": 8 },
+                    "av1_film_grain": { "type": "boolean", "default": false },
                     "image_sequence": { "type": "boolean", "default": false },
                     "sequence_fps": { "type": ["number", "null"], "exclusiveMinimum": 0, "maximum": 1000 },
                     "external_ffmpeg": { "type": ["string", "null"] },

@@ -333,6 +333,8 @@ pub struct VideoJobRequest {
     )]
     pub video_bit_depth: u8,
     #[serde(default, skip_serializing_if = "is_false")]
+    pub av1_film_grain: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub image_sequence: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence_fps: Option<f64>,

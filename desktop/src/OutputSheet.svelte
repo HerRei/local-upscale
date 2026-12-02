@@ -5,6 +5,7 @@
   import { detectedFfmpeg, systemCodecs } from './lib/ffmpeg';
   import { formatOptionLimit, resultEdge } from './lib/targetSize';
   import {
+    av1FilmGrainOffered,
     bitDepthState,
     codecPatch,
     codecsForContainer,
@@ -88,6 +89,12 @@
     settings.video_container !== 'sequence' && codec !== 'prores' && codec !== 'prores_hq';
   $: sourceHdr = Boolean(selectedMedia?.hdr_format);
   $: bitDepth = bitDepthState(settings, { features, usingTemporalVideo, preservingHdr, sourceHdr });
+  $: av1GrainOffered = av1FilmGrainOffered(settings, {
+    capabilities,
+    features,
+    usingTemporalVideo,
+    preservingHdr,
+  });
   // SDR to HDR: the Colour output row of an SDR video. While HDR is chosen the formats that
   // cannot hold it are disabled.
   $: hdrOffered = sdrToHdrOffered(settings, {
@@ -324,6 +331,22 @@
           on:change={(event) => updateSettings({ video_crf: Number(event.currentTarget.value) })}
         />
       </div>{/if}
+    {#if av1GrainOffered}
+      <div class="check-line">
+        <label class="check-row"
+          ><input
+            type="checkbox"
+            {disabled}
+            checked={Boolean(settings.video_av1_film_grain)}
+            on:change={(event) =>
+              updateSettings({ video_av1_film_grain: event.currentTarget.checked })}
+          /> AV1 film-grain synthesis</label
+        ><HelpTip
+          label="AV1 film-grain synthesis"
+          text="Signals Film grain as AV1 parameters instead of encoding noise into every frame, keeping files smaller. Playback uses the player's own grain generator."
+        />
+      </div>
+    {/if}
     {#if selectedMedia?.hdr_format}
       <div class="field-row">
         <span class="label-with-tip"

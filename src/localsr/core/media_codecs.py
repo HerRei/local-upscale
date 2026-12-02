@@ -73,6 +73,9 @@ class VideoEncodeSpec:
 # Engine feature (worker `engine_info`): `video_bit_depth` 10 on an SDR video job. Whether the
 # chosen codec can be written on this computer is checked per job (`validate_export`).
 HIGH_DEPTH_SDR_FEATURE = "video_high_depth_sdr"
+# Engine feature: SVT-AV1 film-grain synthesis/denoise options on AV1 video export.
+AV1_FILM_GRAIN_FEATURE = "video_av1_film_grain"
+_MAX_SVT_FILM_GRAIN_LEVEL = 50
 
 
 def normalize_container(container: str) -> str:
@@ -139,6 +142,12 @@ def _vpx_crf(crf: int) -> int:
     return max(0, min(63, round(int(crf) * 1.25 + 8)))
 
 
+def av1_film_grain_level(strength: int) -> int:
+    """Map LocalSR's 0-100 Film grain strength onto SVT-AV1's 0-50 film-grain level."""
+    value = int(strength)
+    return 0 if value <= 0 else max(1, min(_MAX_SVT_FILM_GRAIN_LEVEL, value))
+
+
 def encode_spec(
     video_codec: str,
     *,
@@ -148,6 +157,7 @@ def encode_spec(
     fast: bool = False,
     video_bit_depth: int = 8,
     ffv1_pixel_format: str | None = None,
+    av1_film_grain: int = 0,
 ) -> VideoEncodeSpec:
     """Return the bundled encoder settings for an AV1, VP9 or FFV1 stream.
 
@@ -160,8 +170,16 @@ def encode_spec(
         os.environ.setdefault("SVT_LOG", "1")
         preset = "10" if fast else "8"
         options = {"crf": str(_svt_crf(crf)), "preset": preset}
+        svt_params: list[str] = []
         if threads > 0:
-            options["svtav1-params"] = f"lp={max(1, min(8, int(threads)))}"
+            svt_params.append(f"lp={max(1, min(8, int(threads)))}")
+        if av1_film_grain > 0 and not fast:
+            level = av1_film_grain_level(av1_film_grain)
+            if level > 0:
+                svt_params.append(f"film-grain={level}")
+                svt_params.append("film-grain-denoise=1")
+        if svt_params:
+            options["svtav1-params"] = ":".join(svt_params)
         return VideoEncodeSpec("av1", "libsvtav1", pixel_format, options)
     if video_codec == "vp9":
         options = {

@@ -105,6 +105,17 @@ const variants: Variant[] = [
     preservingHdr: true,
     expected: [...VIDEO, 'Colour output', ...TAIL],
   },
+  {
+    name: 'AV1 video with Film grain synthesis',
+    settings: {
+      task: 'video',
+      video_codec: 'av1',
+      step_stages: [{ step: 'grain', params: { strength: 25, size: 1, colour: false } }],
+    },
+    capabilities: mac,
+    features: ['video_av1_film_grain'],
+    expected: [...VIDEO, 'AV1 film-grain synthesis', ...TAIL],
+  },
 ];
 
 /** A control that needs no tip, keyed by its label, with the reason. */
