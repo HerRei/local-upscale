@@ -1481,13 +1481,14 @@ def test_the_kept_photo_keeps_its_transparency_and_profile(tmp_path):
 def test_a_photo_rewritten_in_place_is_decoded_again_even_with_its_old_times(tmp_path, decodes):
     import os
 
-    path = tmp_path / "photo.png"
+    path = tmp_path / "photo.bmp"
     Image.fromarray(np.full((10, 12, 3), 20, dtype=np.uint8)).save(path)
     before = os.stat(path)
     runner = _source_runner()
     first = _loaded(runner, path).tensor.clone()
     assert len(decodes) == 1
-    # Same size, same modification time: only the change time and the bytes differ.
+    # Uncompressed BMP keeps the exact byte size across platforms; restore mtime to isolate
+    # content/ctime invalidation from size and mtime changes.
     Image.fromarray(np.full((10, 12, 3), 200, dtype=np.uint8)).save(path)
     os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
     assert os.stat(path).st_size == before.st_size
@@ -1497,17 +1498,68 @@ def test_a_photo_rewritten_in_place_is_decoded_again_even_with_its_old_times(tmp
     assert float(changed[0, 0, 0]) == pytest.approx(200 / 255)
 
 
+def test_a_photo_rewritten_in_place_with_identical_stat_is_decoded_again(
+    tmp_path, decodes, monkeypatch
+):
+    import os
+
+    # Simulate Windows NTFS where st_ctime_ns is birthtime and does not change on in-place write.
+    real_stat = os.stat
+    frozen: dict[str, os.stat_result] = {}
+
+    def ntfs_stat(target, *args, **kwargs):
+        if not isinstance(target, int):
+            key = os.fspath(target)
+            if key in frozen:
+                return frozen[key]
+        return real_stat(target, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", ntfs_stat)
+
+    # Small file (<= 12 KiB) and larger file (> 12 KiB) where only the middle pixels change.
+    small = tmp_path / "small.bmp"
+    Image.fromarray(np.full((10, 12, 3), 20, dtype=np.uint8)).save(small)
+    small_before = real_stat(small)
+    runner = _source_runner()
+    first_small = _loaded(runner, small).tensor.clone()
+    Image.fromarray(np.full((10, 12, 3), 200, dtype=np.uint8)).save(small)
+    os.utime(small, ns=(small_before.st_atime_ns, small_before.st_mtime_ns))
+    assert real_stat(small).st_size == small_before.st_size
+    frozen[str(small)] = small_before
+    changed_small = _loaded(runner, small).tensor
+    assert len(decodes) == 2
+    assert not torch.equal(changed_small, first_small)
+    assert float(changed_small[0, 0, 0]) == pytest.approx(200 / 255)
+
+    large = tmp_path / "large.bmp"
+    pixels = np.full((80, 80, 3), 30, dtype=np.uint8)
+    Image.fromarray(pixels).save(large)
+    large_before = real_stat(large)
+    assert large_before.st_size > 12 * 1024
+    first_large = _loaded(runner, large).tensor.clone()
+    pixels[38:42, :, :] = 210
+    Image.fromarray(pixels).save(large)
+    os.utime(large, ns=(large_before.st_atime_ns, large_before.st_mtime_ns))
+    assert real_stat(large).st_size == large_before.st_size
+    frozen[str(large)] = large_before
+    changed_large = _loaded(runner, large).tensor
+    assert len(decodes) == 4
+    assert not torch.equal(changed_large, first_large)
+    assert float(changed_large[0, 40, 0]) == pytest.approx(210 / 255)
+
+
 def test_a_photo_replaced_by_another_file_of_the_same_size_is_decoded_again(tmp_path, decodes):
     import os
 
-    path = tmp_path / "photo.png"
+    path = tmp_path / "photo.bmp"
     Image.fromarray(np.full((10, 12, 3), 20, dtype=np.uint8)).save(path)
     before = os.stat(path)
     runner = _source_runner()
     first = _loaded(runner, path).tensor.clone()
-    other = tmp_path / "other.png"
+    other = tmp_path / "other.bmp"
     Image.fromarray(np.full((10, 12, 3), 200, dtype=np.uint8)).save(other)
     os.utime(other, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert os.stat(other).st_size == before.st_size
     os.replace(other, path)
     changed = _loaded(runner, path).tensor
     assert len(decodes) == 2

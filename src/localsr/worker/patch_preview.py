@@ -9,6 +9,7 @@ a changed last step runs only itself.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import os
@@ -45,6 +46,7 @@ PATCH_CACHE_BYTES = 128 * 1024 * 1024
 # The decoded 8-bit pixels of the last photo a patch cut from (72 MB at 24 MP), so the next
 # square of that photo does not decode it again. A photo of more pixels is decoded each time.
 PATCH_SOURCE_BYTES = 96 * 1024 * 1024
+_IDENTITY_CHUNK_BYTES = 4096
 # DDColor looks at a 512 x 512 picture whatever it is given, so a bigger picture only costs
 # time to reduce.
 COLOUR_REDUCED_SIDE = 512
@@ -77,6 +79,21 @@ def _strength_of(chip: PipelineStage | None) -> float:
     return 1.0 if chip is None else stage_strength(chip)
 
 
+def _file_fingerprint(path: str, size: int) -> bytes:
+    """Bounded content digest so in-place rewrites invalidate even when stat times match."""
+    digest = hashlib.blake2b(digest_size=16)
+    with open(path, "rb") as handle:
+        if size <= _IDENTITY_CHUNK_BYTES * 3:
+            digest.update(handle.read())
+        else:
+            digest.update(handle.read(_IDENTITY_CHUNK_BYTES))
+            handle.seek((size - _IDENTITY_CHUNK_BYTES) // 2)
+            digest.update(handle.read(_IDENTITY_CHUNK_BYTES))
+            handle.seek(size - _IDENTITY_CHUNK_BYTES)
+            digest.update(handle.read(_IDENTITY_CHUNK_BYTES))
+    return digest.digest()
+
+
 def _file_identity(path: str) -> tuple:
     stat = os.stat(path)
     return (
@@ -86,6 +103,7 @@ def _file_identity(path: str) -> tuple:
         stat.st_size,
         stat.st_mtime_ns,
         stat.st_ctime_ns,
+        _file_fingerprint(path, stat.st_size),
     )
 
 
@@ -612,8 +630,8 @@ class PatchRunner:
 
     def _decode(self, path: str, frame: int) -> _Source:
         """The photo's pixels: kept from the last patch while the file is the one that was
-        decoded (same place, size, change times and file number), decoded again otherwise.
-        A video's frame is never kept."""
+        decoded (same place, size, change times, file number and sampled bytes), decoded again
+        otherwise. A video's frame is never kept."""
         if is_video_input(path):
             return load_source(path, frame, self.cancel_event, bit_depth=self.bit_depth)
         key = (_file_identity(path), frame, self.bit_depth)
@@ -1080,8 +1098,6 @@ class PatchRunner:
         photo (with the steps before it on the square), the ones the padded square touches run
         whole and blended as in the job. Finished tiles are kept per file, model, tile and the
         tile's pixels, so a square moved inside them runs nothing; True when none ran."""
-        import hashlib
-
         from localsr.core import dereflect
 
         identity, frame, path = source
